@@ -49,7 +49,7 @@ HTACCESS
 }
 
 self_test() {
-  local d fail=0 got rc
+  local d fail=0 rc
   d=$(mktemp -d)
   mkdir -p "$d/bin"
   # The stub: logs every call; `is-installed --network` answers from a
