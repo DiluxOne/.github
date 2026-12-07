@@ -200,3 +200,18 @@ def test_c3_a_single_site_spec_runs_on_a_single_site_exactly_as_before(fresh, pa
         "run": f"npx playwright test -c playwright.dx-repro.config.ts --project=chromium {path}",
         "junit": "build/dx-repro-junit.xml", "teardown": "npx wp-env stop", "minutes": 20, "test": path}
     assert "network" not in " ".join(test["spec"]["setup"])
+
+
+def test_c4_a_network_that_cannot_be_set_up_fails_the_check_as_could_not_run(fresh, tmp_path):
+    # The conversion runs and leaves no network: `wp core is-installed
+    # --network` still fails after it.
+    bin_dir, state = stub(tmp_path, takes=False)
+    _, ran, said = run_cli(fresh, tmp_path, bin_dir)
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+    assert "| `tests/e2e/network/x.spec.ts` | limit | limit |" in said
+    assert "`tests/e2e/network/x.spec.ts` could not run" in said
+    assert "not a network after converting it" in ran.stdout + ran.stderr
+    calls = (state / "calls").read_text(encoding="utf-8").splitlines()
+    # Neither the plugin nor the spec ran on the single site.
+    assert not any(c.startswith("playwright test ") for c in calls)
+    assert not any(" plugin activate " in c for c in calls)
