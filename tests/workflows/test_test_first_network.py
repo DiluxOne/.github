@@ -184,3 +184,19 @@ def test_c2_a_network_spec_failing_an_assertion_at_the_base_and_passing_at_the_h
     assert len(runs) == 2 and len(activations) == 2 and all(a < r for a, r in zip(activations, runs))
     assert all(calls[r] == "playwright test -c playwright.dx-repro-network.config.ts --project=chromium tests/e2e/network/x.spec.ts"
                for r in runs)
+
+
+@pytest.mark.parametrize("path", ["tests/e2e/specs/login.spec.ts", "tests/e2e/repro/issue-69.spec.ts", "tests/e2e/specs/network.spec.ts"])
+def test_c3_a_single_site_spec_runs_on_a_single_site_exactly_as_before(fresh, path):
+    plan, _, _ = plan_of(fresh, path)
+    assert plan["result"] == "run", plan["message"]
+    [test] = plan["tests"]
+    assert (test["test"], test["way"], test["sandbox"]) == (path, "browser", "")
+    kind = str(KIND)
+    # The way as it was before #1032, word for word: no network setup.
+    assert test["spec"] == {
+        "setup": ["npm ci --no-audit --no-fund", "npx playwright install --with-deps chromium",
+                  f"cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts", "npx wp-env start"],
+        "run": f"npx playwright test -c playwright.dx-repro.config.ts --project=chromium {path}",
+        "junit": "build/dx-repro-junit.xml", "teardown": "npx wp-env stop", "minutes": 20, "test": path}
+    assert "network" not in " ".join(test["spec"]["setup"])
