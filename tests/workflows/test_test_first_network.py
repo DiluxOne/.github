@@ -86,6 +86,7 @@ def test_c1_a_network_spec_plans_the_network_way(fresh):
 
 def test_c1_the_network_way_is_declared_after_the_browser_way_so_a_reproduction_keeps_the_single_site():
     ways = list(PACK["repro"]["ways"])
+    assert "browser-network" in ways, ways
     assert ways.index("browser") < ways.index("browser-network")
     assert WAYS.pick(WAYS.merged(PACK, {}), "browser")[0] == "browser"
     assert WAYS.problems(WAYS.merged(PACK, {})) == []
@@ -93,7 +94,9 @@ def test_c1_the_network_way_is_declared_after_the_browser_way_so_a_reproduction_
 
 
 def test_c1_the_network_configuration_builds_on_the_repositorys_network_one():
-    config = (KIND / "playwright.dx-repro-network.config.ts").read_text(encoding="utf-8")
+    path = KIND / "playwright.dx-repro-network.config.ts"
+    assert path.is_file(), f"{path} is missing"
+    config = path.read_text(encoding="utf-8")
     assert "import base from './playwright.network.config';" in config
     for said in ("retries: 0", "outputFile: 'build/dx-repro-junit.xml'", "name: 'chromium'", "testMatch: /\\.spec\\.ts$/"):
         assert said in config, said
