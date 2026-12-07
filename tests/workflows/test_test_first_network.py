@@ -97,3 +97,90 @@ def test_c1_the_network_configuration_builds_on_the_repositorys_network_one():
     assert "import base from './playwright.network.config';" in config
     for said in ("retries: 0", "outputFile: 'build/dx-repro-junit.xml'", "name: 'chromium'", "testMatch: /\\.spec\\.ts$/"):
         assert said in config, said
+
+
+# What Playwright's JUnit report holds for the spec: a failed assertion, a
+# pass, and a fixture's REST call that failed before any assertion.
+FAILS = ('<testsuites><testsuite><testcase name="menu" classname="x.spec.ts">'
+         '<failure message="expect(received).toBe(expected)">Expected: 2 Received: 1</failure></testcase></testsuite></testsuites>')
+PASSES = '<testsuites><testsuite><testcase name="menu" classname="x.spec.ts"/></testsuite></testsuites>'
+NO_NETWORK = ('<testsuites><testsuite><testcase name="menu" classname="x.spec.ts">'
+              '<error message="apiRequestContext.get: 404 /alpha/wp-json/"/></testcase></testsuite></testsuites>')
+
+# npx and npm on PATH, as the way's setup and run call them. wp-env's state
+# lives in STATE, as a site's database: `wp-env start` gives a fresh single
+# site (each run's tree is a wp-env of its own); `multisite-convert` makes it
+# a network unless TAKES is off; `plugin activate ... --network` records the
+# network activation. Playwright passes only with the network configuration,
+# on a network with the plugin network-activated, on the head's code.
+STUB = r"""#!/usr/bin/env bash
+state=@STATE@
+printf '%s\n' "$*" >> "$state/calls"
+case "$*" in
+  "wp-env start") rm -f "$state/network" "$state/active" ;;
+  *"core is-installed --network"*) [ -f "$state/network" ] ;;
+  *"core multisite-convert"*) [ "@TAKES@" = no ] || : > "$state/network" ;;
+  *"plugin activate"*"--network"*) : > "$state/active" ;;
+  "playwright test "*)
+    mkdir -p build
+    if [ "$3 $4" = "-c playwright.dx-repro-network.config.ts" ] && [ -f playwright.dx-repro-network.config.ts ] \
+       && [ -f "$state/network" ] && [ -f "$state/active" ] && [ -f "${@: -1}" ]; then
+      if grep -q fixed plugin.php; then printf '%s' '@PASSES@' > build/dx-repro-junit.xml; exit 0; fi
+      printf '%s' '@FAILS@' > build/dx-repro-junit.xml; exit 1
+    fi
+    printf '%s' '@NO_NETWORK@' > build/dx-repro-junit.xml; exit 1 ;;
+  *) : ;;
+esac
+"""
+
+
+def stub(tmp_path, takes=True):
+    state = tmp_path / "state"
+    state.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    text = (STUB.replace("@STATE@", str(state)).replace("@TAKES@", "yes" if takes else "no")
+            .replace("@PASSES@", PASSES).replace("@FAILS@", FAILS).replace("@NO_NETWORK@", NO_NETWORK))
+    for name in ("npx", "npm"):
+        (bin_dir / name).write_text(text, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    return bin_dir, state
+
+
+def run_cli(repo, tmp_path, bin_dir, title="fix: menu"):
+    """plan then run, through the CLI as test-first.yml calls it, with the
+    stubs first on PATH: (plan's output, run's process, summary)."""
+    import os
+    import subprocess
+    base = repo.commit({".github/review-policy.yml": "kind: wordpress-plugin\n", "plugin.php": "<?php // buggy\n"}, "chore: base")
+    head = repo.commit({"plugin.php": "<?php // fixed\n", "tests/e2e/network/x.spec.ts": "test('menu', () => {});\n"}, title)
+    summary = tmp_path / "summary.md"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "DIR": str(repo.path), "CENTRAL": str(ROOT), "TITLE": title,
+           "BASE": base, "HEAD": head, "NUMBER": "7", "REPO": "Acme/none-such", "GITHUB_STEP_SUMMARY": str(summary),
+           "RUNNER_TEMP": str(tmp_path), "DX_REPRO_UNCONFINED": "1"}
+    env.pop("GITHUB_OUTPUT", None)
+    script = str(ROOT / "scripts" / "test-first.py")
+    planned = subprocess.run(["python3", script, "plan"], env=env, cwd=repo.path, capture_output=True, text=True)
+    assert planned.returncode == 0, planned.stdout + planned.stderr
+    tests = next(line[len("tests="):] for line in planned.stdout.splitlines() if line.startswith("tests="))
+    ran = subprocess.run(["python3", script, "run"], env={**env, "TESTS": tests, "TYPE": "fix"}, cwd=repo.path,
+                         capture_output=True, text=True, timeout=300)
+    return tests, ran, summary.read_text(encoding="utf-8")
+
+
+def test_c2_a_network_spec_failing_an_assertion_at_the_base_and_passing_at_the_head_is_reproduced(fresh, tmp_path):
+    bin_dir, state = stub(tmp_path)
+    tests, ran, said = run_cli(fresh, tmp_path, bin_dir)
+    assert '"way":"browser-network"' in tests
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "| `tests/e2e/network/x.spec.ts` | reproduced | passed |" in said
+    assert "`tests/e2e/network/x.spec.ts` fails at the base and passes at the head" in said
+    calls = (state / "calls").read_text(encoding="utf-8").splitlines()
+    # Base, then head: each on a site of its own, made a network, the plugin
+    # network-activated, before Playwright ran with the network configuration.
+    assert [c for c in calls if c == "wp-env start"] == ["wp-env start"] * 2
+    runs = [i for i, c in enumerate(calls) if c.startswith("playwright test ")]
+    activations = [i for i, c in enumerate(calls) if c.startswith("wp-env run tests-cli wp plugin activate ") and c.endswith(" --network")]
+    assert len(runs) == 2 and len(activations) == 2 and all(a < r for a, r in zip(activations, runs))
+    assert all(calls[r] == "playwright test -c playwright.dx-repro-network.config.ts --project=chromium tests/e2e/network/x.spec.ts"
+               for r in runs)
