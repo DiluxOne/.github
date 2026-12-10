@@ -165,6 +165,7 @@ jobs:
       - run: python3 scripts/repro-lane.py --test
       - run: python3 scripts/repro-ways.py --test
       - run: bash scripts/repro-run.sh --test
+      - run: bash kinds/wordpress-plugin/network-setup.sh --test
       - run: python3 scripts/test-first.py --test
       # A test cuts a workflow's text between two literals (#845): it tests
       # the wording, not the step. No test may: KNOWN in the script is
