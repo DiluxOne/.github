@@ -311,3 +311,35 @@ def test_c2_the_spec_project_runs_as_chromium_with_the_repositorys_use_and_depen
     assert "tests/e2e/network/repro/x.spec.ts".startswith(chromium["testDir"].removeprefix("./") + "/")
     assert (chromium["testMatch"], chromium["testIgnore"]) == (r"\.spec\.ts$", [])
     assert "network" not in found
+
+
+# A base whose projects are named as the way first expected them.
+PW_NAMED = """
+import { defineConfig } from '@playwright/test';
+export default defineConfig({
+  testDir: './tests/e2e',
+  projects: [
+    { name: 'setup', testMatch: /global\\.setup\\.ts/, teardown: 'teardown' },
+    { name: 'teardown', testDir: './tests/e2e/global', testMatch: /global\\.teardown\\.ts/ },
+    { name: 'chromium', dependencies: ['setup'], use: { storageState: 'build/admin.json' } },
+  ],
+});
+"""
+
+
+def test_c3_a_base_named_setup_teardown_and_chromium_resolves_exactly_as_before(tmp_path):
+    found, names = projects(tmp_path, PW_NAMED)
+    # What the config gave before #1038, field by field.
+    assert names == ["setup", "teardown", "chromium"]
+    assert found["setup"] == {"name": "setup", "testMatch": r"global\.setup\.ts", "teardown": "teardown", "testDir": "./tests/e2e"}
+    assert found["teardown"] == {"name": "teardown", "testDir": "./tests/e2e/global", "testMatch": r"global\.teardown\.ts"}
+    assert found["chromium"] == {"name": "chromium", "dependencies": ["setup"], "testDir": "./tests/e2e",
+                                 "testMatch": r"\.spec\.ts$", "testIgnore": [],
+                                 "use": {**PW_CHROME, "storageState": "build/admin.json"}}
+
+
+def test_c3_a_base_with_no_projects_still_runs_its_specs_in_chromium(tmp_path):
+    found, names = projects(tmp_path, "export default { testDir: './tests/e2e' };\n")
+    assert names == ["chromium"]
+    assert found["chromium"] == {"name": "chromium", "testDir": "./tests/e2e", "testMatch": r"\.spec\.ts$",
+                                 "testIgnore": [], "use": PW_CHROME}
