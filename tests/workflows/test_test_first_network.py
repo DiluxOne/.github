@@ -299,3 +299,15 @@ def test_c1_the_network_way_keeps_the_repositorys_setup_and_teardown_by_their_na
     for project in found.values():
         for name in [*project.get("dependencies", []), *([project["teardown"]] if project.get("teardown") else [])]:
             assert name in found, (project["name"], name)
+
+
+def test_c2_the_spec_project_runs_as_chromium_with_the_repositorys_use_and_dependencies(tmp_path):
+    found, _ = projects(tmp_path, PW_USERS)
+    chromium = found["chromium"]
+    assert chromium["use"] == {**PW_CHROME, "storageState": "build/network-admin.json",
+                               "launchOptions": {"args": ["--host-resolver-rules=MAP *.test 127.0.0.1"]}}
+    assert chromium["dependencies"] == ["network-setup"]
+    assert chromium["testDir"] == "./tests/e2e/network"
+    assert "tests/e2e/network/repro/x.spec.ts".startswith(chromium["testDir"].removeprefix("./") + "/")
+    assert (chromium["testMatch"], chromium["testIgnore"]) == (r"\.spec\.ts$", [])
+    assert "network" not in found
