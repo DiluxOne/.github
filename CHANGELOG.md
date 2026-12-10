@@ -2,6 +2,16 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.23.2](https://github.com/DiluxOne/.github/releases/tag/v7.23.2) · 2026-12-10
+
+### Fixes
+
+- test first runs a plugin's network specs on a single site ([#1033](https://github.com/DiluxOne/.github/pull/1033))
+
+### CI
+
+- **deps:** Bump the github-actions group across 1 directory with 4 updates ([#1001](https://github.com/DiluxOne/.github/pull/1001))
+
 ## [7.23.1](https://github.com/DiluxOne/.github/releases/tag/v7.23.1) · 2026-11-23
 
 ### Fixes
@@ -11,6 +21,10 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 - the review stops before examining every file, inside its limits ([#988](https://github.com/DiluxOne/.github/pull/988))
 - each release run leaves a reproduced bug's pull request open ([#987](https://github.com/DiluxOne/.github/pull/987))
 - the Claims daily run fails when a Dependabot pull request is open ([#990](https://github.com/DiluxOne/.github/pull/990))
+
+### Maintenance
+
+- release v7.23.1 ([#1006](https://github.com/DiluxOne/.github/pull/1006))
 
 ## [7.23.0](https://github.com/DiluxOne/.github/releases/tag/v7.23.0) · 2026-11-23
 
