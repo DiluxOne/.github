@@ -18,24 +18,24 @@ const SAMPLE = 'tests/e2e/network/x.spec.ts';
 // Whether a project's testMatch takes a spec: a RegExp is tested, a glob is
 // matched against the sample path or any tail of it, a list takes it when
 // one entry does, and no testMatch is Playwright's default, which takes it.
-const glob = (pattern) =>
-	new RegExp(
-		'^' +
-			pattern
-				.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-				.replace(/\*\*\//g, '\u0000')
-				.replace(/\*\*/g, '.*')
-				.replace(/\*/g, '[^/]*')
-				.replace(/\?/g, '[^/]')
-				.replace(/\u0000/g, '(?:.*/)?') +
-			'$'
-	);
-const tails = SAMPLE.split('/').map((_, i, parts) => parts.slice(i).join('/'));
+// A glob's `**` takes any number of folders, `*` and `?` stay in one name.
+const inName = (pattern, text) => {
+	if (!pattern) return !text;
+	if (pattern[0] === '*') return [...Array(text.length + 1).keys()].some((i) => inName(pattern.slice(1), text.slice(i)));
+	return !!text && (pattern[0] === '?' || pattern[0] === text[0]) && inName(pattern.slice(1), text.slice(1));
+};
+const inPath = (globs, parts) => {
+	if (!globs.length) return !parts.length;
+	if (globs[0] === '**') return [...Array(parts.length + 1).keys()].some((i) => inPath(globs.slice(1), parts.slice(i)));
+	return !!parts.length && inName(globs[0], parts[0]) && inPath(globs.slice(1), parts.slice(1));
+};
+const tails = SAMPLE.split('/').map((_, i, parts) => parts.slice(i));
 const takes = (match) => {
 	if (match === undefined) return true;
 	if (Array.isArray(match)) return match.some(takes);
-	if (match instanceof RegExp) return tails.some((tail) => new RegExp(match.source, match.flags.replace('g', '')).test(tail));
-	if (typeof match === 'string') return tails.some((tail) => glob(match).test(tail));
+	// search() starts at 0 whatever a `g` or `y` flag left in lastIndex.
+	if (match instanceof RegExp) return tails.some((tail) => tail.join('/').search(match) !== -1);
+	if (typeof match === 'string') return tails.some((tail) => inPath(match.replace(/^\.\//, '').split('/'), tail));
 	return false;
 };
 
