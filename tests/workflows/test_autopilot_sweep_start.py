@@ -58,6 +58,18 @@ elif cmd[:1] == ["holder"]:
 elif cmd[:1] == ["verify-prd"]:
     print("match")
 elif cmd[:1] == ["may-start"]:
+    # The real start's inputs (#1003, round 3): the kill switch, the
+    # repository's autonomy.yml and, for a Bug, its review policy.
+    seen = {k: os.environ.get(k) for k in ("DX_AUTOPILOT", "REPO_AUTONOMY", "ISSUE_TYPE", "REPO_POLICY")}
+    for k in ("REPO_AUTONOMY", "REPO_POLICY"):
+        seen[k + "_TEXT"] = open(seen[k]).read() if seen[k] and os.path.exists(seen[k]) else None
+    open(os.path.join(os.environ["RUNNER_TEMP"], "may-start.json"), "a").write(json.dumps(seen) + "\\n")
+    if seen["DX_AUTOPILOT"] == "off":
+        print("the organisation's DX_AUTOPILOT is off"); sys.exit(1)
+    if "autopilot: off" in (seen["REPO_AUTONOMY_TEXT"] or ""):
+        print("the repository turned the autopilot off"); sys.exit(1)
+    if seen["ISSUE_TYPE"] == "Bug" and "reproduce:" not in (seen["REPO_POLICY_TEXT"] or ""):
+        print("a bug needs a way to reproduce it"); sys.exit(2)
     print("ready")
 elif cmd[:1] == ["taken"]:
     sys.exit(0)
@@ -79,11 +91,16 @@ def sweep(tmp_path, labels=("accepted",), closed="[]", **env):
     issue = {"body": PRD, "labels": [{"name": l} for l in labels]}
     (tmp_path / "issue.json").write_text(json.dumps(issue))
     (tmp_path / "closed.json").write_text(closed)
+    (tmp_path / "autonomy.yml").write_text(env.pop("AUTONOMY", "lanes: {}\n"))
+    (tmp_path / "policy.yml").write_text(env.pop("POLICY", "risk: {}\n"))
     gh = ('case "$*" in\n'
           '  "search issues"*"--label accepted "*) echo "o/r 9" ;;\n'
           '  "search issues"*) ;;\n'
           f'  "issue view 9"*) cat {tmp_path / "issue.json"} ;;\n'
           f'  "pr list"*) cat {tmp_path / "closed.json"} ;;\n'
+          f'  "api repos/o/r/issues/9 "*) echo {env.pop("ISSUE_TYPE", "Feature")} ;;\n'
+          f'  "api repos/o/r/contents/.github/autonomy.yml"*) {env.pop("AUTONOMY_READ", "cat " + str(tmp_path / "autonomy.yml"))} ;;\n'
+          f'  "api repos/o/r/contents/.github/review-policy.yml"*) {env.pop("POLICY_READ", "cat " + str(tmp_path / "policy.yml"))} ;;\n'
           f'  "api -X GET search/issues"*"label:\\"accepted\\""*) echo {env.pop("TOTAL", "1")} ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
           "esac\n")
@@ -256,3 +273,46 @@ def test_the_missed_start_step_passes_shellcheck():
     checked = subprocess.run(["shellcheck", "-s", "bash", "-e", "SC1091,SC2194,SC2050,SC2154,SC2157", "-"],
                              input=script, capture_output=True, text=True)
     assert checked.returncode == 0, checked.stdout
+
+
+# #1003, round 3: the sweep's may-start sees what the real start's sees
+# (autopilot.yml "May it start"), so an issue the real start refuses gets
+# no `swept_start` and no label, and is started once the refusal lifts.
+def test_may_start_gets_the_real_start_s_inputs(tmp_path):
+    ran, log = sweep(tmp_path, AUTONOMY="lanes: {x: 1}\n", POLICY="ways: y\n", DX_AUTOPILOT="on")
+    assert len(continued(ran)) == 1, ran.stdout + ran.stderr
+    seen = json.loads((ran.temp / "may-start.json").read_text().splitlines()[0])
+    assert seen["DX_AUTOPILOT"] == "on"
+    assert seen["REPO_AUTONOMY_TEXT"] == "lanes: {x: 1}\n"
+    assert seen["REPO_POLICY_TEXT"] == "ways: y\n"
+    assert seen["ISSUE_TYPE"] == "Feature"
+
+
+def test_what_the_real_start_refuses_is_not_swept(tmp_path):
+    cases = ({"DX_AUTOPILOT": "off"}, {"AUTONOMY": "autopilot: off\n"}, {"ISSUE_TYPE": "Bug"})
+    for i, case in enumerate(cases):
+        ran, log = sweep(tmp_path / str(i), **case)
+        assert ran.code == 0, (case, ran.stdout + ran.stderr)
+        assert not continued(ran) and not marked(log), (case, ran.stdout)
+    # A Bug in a repository that declares a way starts.
+    ran, log = sweep(tmp_path / "way", ISSUE_TYPE="Bug", POLICY="reproduce: wp\n")
+    assert len(continued(ran)) == 1, ran.stdout
+
+
+def test_a_repository_s_policy_that_cannot_be_read_starts_nothing(tmp_path):
+    # None is none (404); any other failure fails closed.
+    for i, read in enumerate(("AUTONOMY_READ", "POLICY_READ")):
+        ran, log = sweep(tmp_path / str(i), **{read: "echo 'HTTP 500' >&2; exit 1"})
+        assert ran.code == 0, ran.stdout + ran.stderr
+        assert not continued(ran) and not marked(log), (read, ran.stdout)
+        assert "could not be read" in ran.stdout
+    ran, log = sweep(tmp_path / "none", AUTONOMY_READ="echo 'HTTP 404' >&2; exit 1", POLICY_READ="echo 'HTTP 404' >&2; exit 1")
+    assert len(continued(ran)) == 1, ran.stdout
+    # An issue whose type cannot be read is not started either.
+    ran, log = sweep(tmp_path / "type", ISSUE_TYPE="x; exit 1")
+    assert not continued(ran) and not marked(log), ran.stdout
+
+
+def test_the_step_reads_the_organisation_s_kill_switch():
+    env = steps.step("autopilot-sweep.yml", "Start a missed one", job="sweep").get("env") or {}
+    assert env.get("DX_AUTOPILOT") == "${{ vars.DX_AUTOPILOT }}", env

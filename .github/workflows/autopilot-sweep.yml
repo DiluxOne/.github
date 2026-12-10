@@ -312,7 +312,10 @@ jobs:
       # above is on its board, and no autopilot pull request of it was
       # closed unmerged by a person (the maintainer's answer on #1003: a
       # missed start is recovered, a decision never undone; read once per
-      # repository). `swept_start` goes on its board before dilux-bot adds
+      # repository). may-start reads what the real start's reads
+      # (DX_AUTOPILOT, the repository's autonomy.yml, the issue's type and
+      # its review policy), so an issue the real start refuses is not
+      # marked and is started once the refusal lifts. `swept_start` goes on its board before dilux-bot adds
       # `autopilot:continue`, and the sweep never clears it: one start per
       # issue, and a run refused again is left to a person.
       - name: Start a missed one
@@ -321,6 +324,9 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ inputs.repo }}
+          # The kill switch the real start reads (autopilot.yml "May it
+          # start"): with it off, may-start refuses every issue.
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
         run: |
           set -euo pipefail
           if [ -n "$REPO" ]; then where=(--repo "$REPO"); else where=(--owner "$OWNER"); fi
@@ -368,14 +374,31 @@ jobs:
               fi
             fi
             jq -e 'type == "array"' "$prs" >/dev/null 2>&1 || { echo "::warning::$repo: its autopilot pull requests could not be read in full; #$n is not started."; continue; }
+            # What the real start's may-start reads (autopilot.yml "May it
+            # start", #1003): the repository's .github/autonomy.yml (its
+            # lanes, or the autopilot turned off) and its review policy (a
+            # Bug starts only where it declares a way to reproduce one,
+            # #377), once per repository. None is an empty one; one that
+            # cannot be read starts nothing there (fails closed).
+            conf="$RUNNER_TEMP/conf/${repo//\//_}"
+            if [ ! -d "$conf" ]; then
+              mkdir -p "$conf"
+              for f in autonomy review-policy; do
+                gh api "repos/$repo/contents/.github/$f.yml" -H "Accept: application/vnd.github.raw" > "$conf/$f.yml" 2> "$conf/$f.err" && continue
+                : > "$conf/$f.yml"
+                grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
+              done
+            fi
+            [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n is not started."; continue; }
+            type=$(gh api "repos/$repo/issues/$n" --jq '.type.name // ""') || { echo "::warning::$repo#$n: its type could not be read; it is not started."; continue; }
             # The state next-step reads, gathered as the edit-start job of
-            # issue-triage.yml gathers it.
-            on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md")
+            # issue-triage.yml gathers it, with the real start's inputs.
+            on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$conf/autonomy.yml")
             lane=""; if LANE=$("${on[@]}" python3 .dx-central/scripts/autopilot.py lane 2>/dev/null); then lane=$LANE; fi
             holder=""; rc=0; why=$("${on[@]}" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
             [ "$rc" -eq 0 ] || holder=$why
             seal=$("${on[@]}" python3 .dx-central/scripts/receipts.py verify-prd || true)
-            ok=true; may=$("${on[@]}" LANE="$lane" python3 .dx-central/scripts/autopilot.py may-start) || ok=false
+            ok=true; may=$("${on[@]}" LANE="$lane" ISSUE_TYPE="$type" REPO_POLICY="$conf/review-policy.yml" python3 .dx-central/scripts/autopilot.py may-start) || ok=false
             taken=false; "${on[@]}" python3 .dx-central/scripts/autopilot.py taken >/dev/null || taken=true
             spec=false; ! grep -q '^### Spec: ' "$RUNNER_TEMP/body.md" || spec=true
             jq -n --arg lane "$lane" --arg holder "$holder" --arg seal "$seal" --argjson ok "$ok" --arg may "$may" \
