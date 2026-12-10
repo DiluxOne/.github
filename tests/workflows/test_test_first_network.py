@@ -343,3 +343,23 @@ def test_c3_a_base_with_no_projects_still_runs_its_specs_in_chromium(tmp_path):
     assert names == ["chromium"]
     assert found["chromium"] == {"name": "chromium", "testDir": "./tests/e2e", "testMatch": r"\.spec\.ts$",
                                  "testIgnore": [], "use": PW_CHROME}
+
+
+SPEC_MATCH = r"testMatch: /.*\.spec\.ts/,"
+
+
+@pytest.mark.parametrize("spec_match", [SPEC_MATCH, "testMatch: '**/*.spec.ts',",
+                                        "testMatch: ['**/*.unit.ts', 'network/*.spec.ts'],", ""])
+def test_c4_the_users_network_setup_runs_before_the_spec_that_calls_its_sites(tmp_path, spec_match):
+    # The spec project's testMatch as a RegExp, a glob, a list or none.
+    assert SPEC_MATCH in PW_USERS
+    config = PW_USERS.replace(SPEC_MATCH, spec_match)
+    found, names = projects(tmp_path, config)
+    # The setup that creates /alpha/ and /beta/ and keeps the super admin's
+    # session, where the repository put it, before the spec's fixtures run.
+    assert "network-setup" in found, names
+    assert found["network-setup"]["testMatch"] == r"network\.setup\.ts"
+    assert found["network-setup"]["testDir"] == "./tests/e2e/network"
+    assert found["chromium"]["dependencies"] == ["network-setup"]
+    assert names.index("network-setup") < names.index("chromium")
+    assert "network" not in found
