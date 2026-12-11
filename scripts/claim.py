@@ -476,10 +476,26 @@ def close_beyond(repo, author, number, created, action, found, cfg):
     return close
 
 
+def outside(repo, author):
+    """True when the person has no write access to the repository, False
+    when they have it, None when GitHub's answer cannot be read (#1043): a
+    limit that closes pull requests never takes "could not tell" for "no
+    write access", so a maintainer's failed read closes nothing."""
+    try:
+        perm = gh("api", f"repos/{repo}/collaborators/{author}/permission", "--jq", ".permission").strip()
+    except RuntimeError as err:
+        print(f"::warning::{author}'s permission on {repo} could not be read, the open-PR limit is left out: {err}")
+        return None
+    if not perm:
+        print(f"::warning::{author}'s permission on {repo} came back empty, the open-PR limit is left out")
+        return None
+    return perm not in WRITERS
+
+
 def enforce_limit(repo, author, number, created, action, cfg):
     """The open-prs limit on a pull request's event, for a person without
     write access; True when it closed it."""
-    return permission(repo, author) not in WRITERS and close_beyond(repo, author, number, created, action, open_prs(repo, author), cfg)
+    return bool(outside(repo, author)) and close_beyond(repo, author, number, created, action, open_prs(repo, author), cfg)
 
 
 def daily_list(repo, claims, waiting, given_up):
@@ -930,12 +946,16 @@ def daily_limit(repo, pr, cfg, found_by):
     artifact is never read on its event, so each open pull request by a
     person without write access is held to it here, beyond the limit the
     newest closed. FOUND_BY caches each author's open pull requests (None
-    for a writer). True when it closed it."""
+    for a writer); a permission that cannot be read closes nothing and is
+    not cached, so the next one asks again. True when it closed it."""
     author = (pr.get("author") or {}).get("login") or ""
     if (pr.get("author") or {}).get("__typename") != "User" or is_bot(author):
         return False
     if author not in found_by:
-        found_by[author] = None if permission(repo, author) in WRITERS else open_prs(repo, author)
+        held = outside(repo, author)
+        if held is None:
+            return False
+        found_by[author] = open_prs(repo, author) if held else None
     if found_by[author] is None:
         return False
     return close_beyond(repo, author, pr["number"], pr.get("createdAt") or "", "sweep", found_by[author], cfg)
@@ -1272,9 +1292,9 @@ def self_test():
           [limit_others(found, u, c, a) for (u, c), a in ((found[2], "synchronize"), (found[0], "synchronize"), (found[2], "sweep"))],
           [["u/1", "u/2"], [], ["u/1", "u/2"]])
     check("#1043 the same minute is ordered by its link", limit_others([("u/1", "t"), ("u/2", "t")], "u/2", "t", "sweep"), ["u/1"])
-    real_gh, real_permission, real_open, made = gh, permission, open_prs, []
+    real_gh, real_outside, real_open, made = gh, outside, open_prs, []
     try:
-        globals().update(gh=lambda *a, **k: made.append(a) or "", permission=lambda repo, login: {"ana": "read", "w": "write"}[login],
+        globals().update(gh=lambda *a, **k: made.append(a) or "", outside=lambda repo, login: {"ana": True, "w": False, "lost": None}[login],
                          open_prs=lambda repo, author: [("https://github.com/o/a/pull/1", "2026-12-01"), ("https://github.com/o/b/pull/2", "2026-12-02"),
                                                         ("https://github.com/o/r/pull/9", "2026-12-03")])
         cache = {}
@@ -1287,8 +1307,21 @@ def self_test():
                daily_limit("o/r", dict(third, author={"__typename": "User", "login": "w"}), cfg, {}),
                daily_limit("o/r", dict(third, author={"__typename": "Bot", "login": "x"}), cfg, {}), made],
               [False, False, False, []])
+        cache = {}
+        check("#1043 ... nor anyone's whose permission cannot be read, and that is not cached",
+              (daily_limit("o/r", dict(third, author={"__typename": "User", "login": "lost"}), cfg, cache), made, cache), (False, [], {}))
     finally:
-        globals().update(gh=real_gh, permission=real_permission, open_prs=real_open)
+        globals().update(gh=real_gh, outside=real_outside, open_prs=real_open)
+    failing = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("gh api: HTTP 502"))
+    try:
+        globals().update(gh=failing)
+        check("#1043 a failed permission read is None, never 'no write access'", outside("o/r", "w"), None)
+        globals().update(gh=lambda *a, **k: "\n")
+        check("#1043 ... and so is an empty one", outside("o/r", "w"), None)
+        globals().update(gh=lambda *a, **k: "admin\n")
+        check("#1043 ... a writer is not outside", outside("o/r", "w"), False)
+    finally:
+        globals().update(gh=real_gh)
     # #989: one pull request GitHub refuses is Unreadable, naming the field.
     refused = json.dumps({"data": {"repository": {"pullRequest": None}},
                           "errors": [{"type": "FORBIDDEN", "path": ["repository", "pullRequest", "commits"], "message": "Resource not accessible by integration"}]})

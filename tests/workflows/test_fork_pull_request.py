@@ -130,7 +130,7 @@ def gh_stub(tmp_path, pr):
     calls.write_text("")
     gh = bin_dir / "gh"
     gh.write_text("#!/usr/bin/env bash\npython3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' \"$@\" >> \"$DX_CALLS\"\n"
-                  f"case \"$*\" in *pulls/5*) cat '{tmp_path / 'pr.json'}';; *closingIssuesReferences*) echo '{{\"closingIssuesReferences\": []}}';; esac\n")
+                  f"case \"$*\" in *collaborators*) echo none;; *pulls/5*) cat '{tmp_path / 'pr.json'}';; *closingIssuesReferences*) echo '{{\"closingIssuesReferences\": []}}';; esac\n")
     gh.chmod(0o755)
     return bin_dir, calls
 
@@ -217,8 +217,9 @@ def test_event_builds_what_claims_on_pull_request_reads(tmp_path):
 
 
 def limit_stub(tmp_path, permission, found):
-    """gh for claim.py: PERMISSION for the person, FOUND (url created_at
-    lines) for their open pull requests, no issue closed by #5."""
+    """gh for claim.py: PERMISSION for the person (FAIL: the read fails),
+    FOUND (url created_at lines) for their open pull requests, no issue
+    closed by #5."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (tmp_path / "found.txt").write_text("".join(f"{u} {c}\n" for u, c in found))
@@ -226,7 +227,7 @@ def limit_stub(tmp_path, permission, found):
     calls.write_text("")
     gh = bin_dir / "gh"
     gh.write_text("#!/usr/bin/env bash\npython3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' \"$@\" >> \"$DX_CALLS\"\n"
-                  f"case \"$*\" in *collaborators*) echo {permission};; *search/issues*) cat '{tmp_path / 'found.txt'}';; "
+                  f"case \"$*\" in *collaborators*) [ {permission} = FAIL ] && {{ echo 'HTTP 502' >&2; exit 1; }}; echo {permission};; *search/issues*) cat '{tmp_path / 'found.txt'}';; "
                   "*closingIssuesReferences*) echo '{\"closingIssuesReferences\": []}';; esac\n")
     gh.chmod(0o755)
     return bin_dir, calls
@@ -270,6 +271,13 @@ def test_a_push_to_an_older_pull_request_never_closes_it_for_a_newer_one(tmp_pat
 def test_a_writer_and_a_closed_pull_request_are_not_held_to_it(tmp_path):
     assert closed(run_claim_event(tmp_path, "synchronize", "write", OLDER)) == []
     made = run_claim_event(tmp_path, "closed", "read", OLDER)
+    assert closed(made) == [] and not any("search/issues" in c for c in made)
+
+
+def test_a_permission_read_that_fails_closes_nothing(tmp_path):
+    # "Could not tell" is not "no write access": a maintainer whose read
+    # fails once is never held to an outside contributor's limit.
+    made = run_claim_event(tmp_path, "synchronize", "FAIL", OLDER)
     assert closed(made) == [] and not any("search/issues" in c for c in made)
 
 
