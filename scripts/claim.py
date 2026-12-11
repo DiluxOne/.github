@@ -11,7 +11,9 @@ decision is a pure function here; the CLI reads GitHub, asks them, and
 applies the plan they return (.github/workflows/issue-claim.yml runs it with
 dilux-bot's key and none of the repository's code).
 
-  claim.py event     one event (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH): a
+  claim.py event     one event (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, or
+                     DX_EVENT_NAME, DX_EVENT_PATH first: a fork's pull
+                     request rebuilt on workflow_run, fork-pr.py): a
                      command in a comment (`/claim`, `/unclaim [@login]`,
                      `/yield @login`, `/adopt` on a pull request, the
                      claimant's "still on it"), an issue opened, edited or
@@ -1002,9 +1004,11 @@ def main(argv):
         return repro(repo, cfg, when)
     start, failed = [], []
     if argv[:1] == ["event"]:
-        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
+        # A fork's pull request comes rebuilt from the API on workflow_run
+        # (scripts/fork-pr.py event, #1043): DX_EVENT_* before GITHUB_EVENT_*.
+        with open(os.environ.get("DX_EVENT_PATH") or os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
             event = json.load(fh)
-        name = os.environ.get("GITHUB_EVENT_NAME", "")
+        name = os.environ.get("DX_EVENT_NAME") or os.environ.get("GITHUB_EVENT_NAME", "")
         if name == "issue_comment" and event.get("action") == "created":
             start = on_comment(repo, event, cfg, when)
         elif name == "issues":

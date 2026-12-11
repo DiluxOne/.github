@@ -379,7 +379,15 @@ flows:
 # and lasts: Test first is red on every scenario's feat pull request, so
 # none does once ready, a draft turns ready faster than the play loop
 # polls, and a retitle with no type fails conventions at once (#906, #919).
+# A fork's pull request (#1043): its `Issues` run's record and
+# issues-fork.yml's workflow_run after it need a fork of the test
+# repository, which it has not.
 statically:
+  autopilot-sweep.yml:workflow_run: "tests/workflows/test_fork_pull_request.py; scripts/fork-pr.py --test"
+  fork-pull-request.yml:pull_request: "tests/workflows/test_fork_pull_request.py; scripts/fork-pr.py --test"
+  fork-pull-request.yml:workflow_run: "tests/workflows/test_fork_pull_request.py; scripts/fork-pr.py --test"
+  issue-claim.yml:workflow_run: "tests/workflows/test_fork_pull_request.py; scripts/fork-pr.py --test"
+  waiting-update.yml:workflow_run: "tests/workflows/test_fork_pull_request.py; scripts/fork-pr.py --test"
   flow:edit-starts: "scripts/autopilot.py --test: '#699 C2: next-step on an edited accepted issue that passes now starts it, once refused for its shape'; scripts/issue-schema.py --test; tests/workflows/test_edit_starts_autopilot.py"
   flow:hint-no-needs-human: "scripts/autopilot.py --test: '#699 C4: a decider's comment on an autopilot pull request that waits on the autopilot is a hint, stopped or not'; tests/workflows/test_hint_without_needs_human.py"
   flow:release-bug-reproduced: "scripts/release-lane.py --test and scripts/autonomy.py --test (#699 C6); tests/workflows/test_release_bug_reproduced.py"

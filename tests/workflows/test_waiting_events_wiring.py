@@ -26,7 +26,7 @@ def test_issues_yml_runs_the_update_on_every_issue_and_pull_request_event():
         on = events(doc)
         assert {"issues", "issue_comment", "pull_request"} <= set(on) and "pull_request_target" not in on, path
         job = doc["jobs"]["waiting"]
-        assert job["uses"] == uses and job["if"] == "github.event_name != 'schedule'"
+        assert job["uses"] == uses and job["if"] == "github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
         assert job["permissions"] == {"contents": "read"}
         assert job["secrets"] == {"DILUX_BOT_PRIVATE_KEY": "${{ secrets.DILUX_BOT_PRIVATE_KEY }}"}
 

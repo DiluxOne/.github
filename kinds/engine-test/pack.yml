@@ -43,6 +43,7 @@ security:
 # nothing writes the test repository's main.
 callers:
   - issues.yml
+  - issues-fork.yml
   - pull-request-comments.yml
   - test-pull-request.yml
 

@@ -94,23 +94,36 @@ jobs:
   # branch of this repository alone and reads the pull request's metadata
   # only. A fork's pull request reaches it through issues-fork.yml (#1043).
   claim:
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
     uses: DiluxOne/.github/.github/workflows/issue-claim.yml@v7
     secrets: inherit
 
   # What waits on whom (#564, waiting-update.yml): on every event of an
-  # issue or a pull request (a fork's by its metadata only), whom it waits
+  # issue or a pull request (a fork's through issues-fork.yml), whom it waits
   # on, on its board, with one mention of that person, and the
   # organisation's "What waits" view in DiluxOne/.github. A bot's comment
   # starts nothing.
   waiting:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
     uses: DiluxOne/.github/.github/workflows/waiting-update.yml@v7
     secrets:
       DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+
+  # A fork's pull request, step one (#1043): its run has no secrets, and
+  # this job, the only one that runs on it, passes none, grants none and
+  # checks out nothing. It records the pull request's number and action;
+  # issues-fork.yml, on workflow_run of this run, does the claim, the board
+  # and the sweep from them.
+  fork-record:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    permissions: {}
+    uses: DiluxOne/.github/.github/workflows/fork-pull-request.yml@v7
+    with:
+      mode: pull_request
 
   # A pull request merged into the default branch (#669): the open autopilot
   # pull requests it leaves behind or in conflict come back in step within
