@@ -212,3 +212,17 @@ def test_at_its_cap_the_autopilot_says_anyone_may_claim_the_issue():
     assert may["run"].count('--body "${OPEN_TO_CLAIM:-}"') == 1
     assert 'cap-comment --issue "$why"' in may["run"] and '|| claim="${OPEN_TO_CLAIM:-}"' in may["run"]
     assert '--body "$claim"' in may["run"]
+
+
+def test_the_claims_fetch_the_engine_at_the_very_commit_they_run_from():
+    # On pull_request here (#1043), job.workflow_sha is the pull request's
+    # merge commit, which no branch holds: `git clone --branch` cannot take
+    # it and `git checkout` of it after a clone ends in exit code 128. The
+    # commit itself is fetched, as waiting-update.yml and the sweep do.
+    wf = workflow("issue-claim.yml")
+    for job in ("claim", "more", "daily"):
+        s = next(s for s in steps(wf, job) if s.get("name") == "The organisation's scripts and policy")
+        assert s["env"]["REF"] == "${{ inputs.central-ref || job.workflow_sha }}", job
+        assert "git clone" not in s["run"], job
+        assert 'git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF"' in s["run"], job
+        assert "git -C .dx-central checkout -q FETCH_HEAD" in s["run"], job

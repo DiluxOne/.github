@@ -144,9 +144,10 @@ jobs:
           REF: ${{ inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
-          git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
-            || { git clone -q https://github.com/DiluxOne/.github .dx-central && git -C .dx-central checkout -q "$REF"; }
-          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          # The commit itself (#1043): on pull_request here, job.workflow_sha
+          # is the merge commit, which no branch holds.
+          git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
 
       - name: The claim
         id: claim
@@ -196,9 +197,10 @@ jobs:
           REF: ${{ inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
-          git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
-            || { git clone -q https://github.com/DiluxOne/.github .dx-central && git -C .dx-central checkout -q "$REF"; }
-          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          # The commit itself (#1043): on pull_request here, job.workflow_sha
+          # is the merge commit, which no branch holds.
+          git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
 
       # Who commented, the comment and its link from the event's file. Who
       # decides is read live (`deciders.py may continue`, as for adding
@@ -249,9 +251,10 @@ jobs:
           REF: ${{ inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
-          git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
-            || { git clone -q https://github.com/DiluxOne/.github .dx-central && git -C .dx-central checkout -q "$REF"; }
-          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          # The commit itself (#1043): on pull_request here, job.workflow_sha
+          # is the merge commit, which no branch holds.
+          git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
 
       - name: Reminders, releases, stalled pull requests and the daily list
         id: daily
