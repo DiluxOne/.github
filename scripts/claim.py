@@ -1009,7 +1009,7 @@ def main(argv):
             start = on_comment(repo, event, cfg, when)
         elif name == "issues":
             start = on_issue(repo, event, cfg, when)
-        elif name == "pull_request_target":
+        elif name == "pull_request":
             start = on_pull_request(repo, event, cfg, when)
     elif argv[:1] == ["daily"]:
         # One that fails is said and the rest go on; what was released still

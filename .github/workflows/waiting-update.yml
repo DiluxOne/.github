@@ -1,8 +1,9 @@
 name: What waits (update)
 
 # Reusable (#564). On every event of an issue or a pull request, from the
-# repository's issues.yml (issues, comments, and pull_request_target, so a
-# fork's pull request too, by its metadata only) and from the pull request
+# repository's issues.yml (issues, comments, and a pull request from a
+# branch of the same repository; a fork's through issues-fork.yml on
+# workflow_run, by its metadata only, #1043) and from the pull request
 # pipelines (pull-request.yml here, org-pull-request.yml everywhere else,
 # after the review): whom the item waits on now (scripts/waiting.py update:
 # needs-human, an acceptance, the autopilot's question, a failed check, an
@@ -55,7 +56,7 @@ jobs:
   update:
     name: What waits on whom
     if: >-
-      (github.event_name == 'issues' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issues' || github.event_name == 'issue_comment' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       !(github.event_name == 'issue_comment' && github.event.comment.user.type == 'Bot') &&
       !contains(join(github.event.issue.labels.*.name, ','), 'run:')

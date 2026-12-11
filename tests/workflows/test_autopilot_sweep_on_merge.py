@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FLOWS = ROOT / ".github" / "workflows"
 CALLERS = ((ROOT / "workflow-templates" / "issues.yml", "DiluxOne/.github/.github/workflows/autopilot-sweep.yml@v7"),
            (FLOWS / "issues.yml", "./.github/workflows/autopilot-sweep.yml"))
-MERGED = ("github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true"
+MERGED = ("github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.action == 'closed' && github.event.pull_request.merged == true"
           " && github.event.pull_request.base.ref == github.event.repository.default_branch")
 
 

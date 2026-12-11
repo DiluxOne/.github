@@ -45,8 +45,9 @@ def test_the_update_reads_the_item_then_rewrites_the_view_and_never_runs_a_pull_
     assert set(events(doc)) == {"workflow_call"}
     update, view = doc["jobs"]["update"], doc["jobs"]["view"]
     cond = " ".join(update["if"].split())
-    for event in ("issues", "issue_comment", "pull_request_target"):
+    for event in ("issues", "issue_comment", "pull_request"):
         assert f"github.event_name == '{event}'" in cond
+    assert "pull_request_target" not in cond
     assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
     assert "github.event.comment.user.type == 'Bot'" in cond, "the bot's own comments (the board, the mention) start nothing"
     assert "'run:'" in cond, "nor do the bot's run: issues, the view among them"
