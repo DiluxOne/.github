@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.23.4](https://github.com/DiluxOne/.github/releases/tag/v7.23.4) · 2026-12-11
+
+### Fixes
+
+- an accepted issue with a Spec never starts after a fixing edit ([#1003](https://github.com/DiluxOne/.github/pull/1003))
+
 ## [7.23.3](https://github.com/DiluxOne/.github/releases/tag/v7.23.3) · 2026-12-10
 
 ### Fixes
 
 - test first's network way skips the repository's network setup proj… ([#1039](https://github.com/DiluxOne/.github/pull/1039))
+
+### Maintenance
+
+- release v7.23.3 ([#1040](https://github.com/DiluxOne/.github/pull/1040))
 
 ## [7.23.2](https://github.com/DiluxOne/.github/releases/tag/v7.23.2) · 2026-12-10
 
