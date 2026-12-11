@@ -148,7 +148,7 @@ def env_for(tmp_path, bin_dir, calls, event):
 def the_pr(state="open", merged=False, sha=SHA, head="someone/r", base="main"):
     return {"number": 5, "state": state, "merged": merged, "user": {"login": "a-person", "type": "User"},
             "head": {"sha": sha, "ref": "main; rm -rf /", "repo": {"full_name": head}}, "base": {"ref": base},
-            "title": "$(touch /tmp/pwned)"}
+            "title": "$(touch /tmp/pwned)", "created_at": "2026-12-10T00:00:00Z"}
 
 
 RUN_EVENT = {"workflow_run": {"id": 9, "event": "pull_request", "head_sha": SHA, "head_repository": {"full_name": "someone/r"}},
@@ -209,7 +209,68 @@ def test_event_builds_what_claims_on_pull_request_reads(tmp_path):
     ran = subprocess.run([sys.executable, str(ROOT / "scripts/claim.py"), "event"], env=env, capture_output=True, text=True, cwd=tmp_path)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     made = [json.loads(line) for line in calls.read_text().splitlines() if line.strip()]
-    assert made == [["pr", "view", "5", "--repo", "o/r", "--json", "closingIssuesReferences"]]
+    # The open-prs limit is read on a `synchronize` too (#1043): the
+    # person's permission, their open pull requests, then the issues it closes.
+    assert made[0][:2] == ["api", "repos/o/r/collaborators/a-person/permission"]
+    assert made[1][:3] == ["api", "-X", "GET"] and "q=org:o is:pr is:open author:a-person" in made[1]
+    assert made[2:] == [["pr", "view", "5", "--repo", "o/r", "--json", "closingIssuesReferences"]]
+
+
+def limit_stub(tmp_path, permission, found):
+    """gh for claim.py: PERMISSION for the person, FOUND (url created_at
+    lines) for their open pull requests, no issue closed by #5."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (tmp_path / "found.txt").write_text("".join(f"{u} {c}\n" for u, c in found))
+    calls = tmp_path / "calls.jsonl"
+    calls.write_text("")
+    gh = bin_dir / "gh"
+    gh.write_text("#!/usr/bin/env bash\npython3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' \"$@\" >> \"$DX_CALLS\"\n"
+                  f"case \"$*\" in *collaborators*) echo {permission};; *search/issues*) cat '{tmp_path / 'found.txt'}';; "
+                  "*closingIssuesReferences*) echo '{\"closingIssuesReferences\": []}';; esac\n")
+    gh.chmod(0o755)
+    return bin_dir, calls
+
+
+def run_claim_event(tmp_path, action, permission, found, created="2026-12-10T00:00:00Z"):
+    bin_dir, calls = limit_stub(tmp_path, permission, found)
+    env = env_for(tmp_path, bin_dir, calls, RUN_EVENT)
+    (tmp_path / "rebuilt.json").write_text(json.dumps({"action": action, "pull_request": dict(the_pr(), created_at=created),
+                                                       "repository": {"full_name": "o/r"}}))
+    env.update({"DX_EVENT_PATH": str(tmp_path / "rebuilt.json"), "DX_EVENT_NAME": "pull_request"})
+    ran = subprocess.run([sys.executable, str(ROOT / "scripts/claim.py"), "event"], env=env, capture_output=True, text=True, cwd=tmp_path)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return [json.loads(line) for line in calls.read_text().splitlines() if line.strip()]
+
+
+OLDER = [("https://github.com/o/a/pull/1", "2026-12-01T00:00:00Z"), ("https://github.com/o/b/pull/2", "2026-12-02T00:00:00Z"),
+         ("https://github.com/o/r/pull/5", "2026-12-10T00:00:00Z")]
+
+
+def closed(made):
+    return [c for c in made if c[:2] == ["pr", "close"]]
+
+
+def test_a_fork_that_says_synchronize_on_its_third_open_pull_request_is_still_held_to_the_limit(tmp_path):
+    # The fork's own run writes the action (#1043): it cannot skip the
+    # limit by never saying `opened`.
+    made = run_claim_event(tmp_path, "synchronize", "read", OLDER)
+    assert len(closed(made)) == 1 and closed(made)[0][2] == "5"
+    assert "https://github.com/o/a/pull/1" in closed(made)[0][-1]
+
+
+def test_a_push_to_an_older_pull_request_never_closes_it_for_a_newer_one(tmp_path):
+    newer = [("https://github.com/o/a/pull/1", "2026-12-11T00:00:00Z"), ("https://github.com/o/b/pull/2", "2026-12-12T00:00:00Z"),
+             ("https://github.com/o/r/pull/5", "2026-12-10T00:00:00Z")]
+    assert closed(run_claim_event(tmp_path, "synchronize", "read", newer)) == []
+    # ... while an `opened` or `reopened` counts every other one (choice 3a).
+    assert len(closed(run_claim_event(tmp_path, "reopened", "read", newer))) == 1
+
+
+def test_a_writer_and_a_closed_pull_request_are_not_held_to_it(tmp_path):
+    assert closed(run_claim_event(tmp_path, "synchronize", "write", OLDER)) == []
+    made = run_claim_event(tmp_path, "closed", "read", OLDER)
+    assert closed(made) == [] and not any("search/issues" in c for c in made)
 
 
 def test_every_repository_gets_the_fork_caller():

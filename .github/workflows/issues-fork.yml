@@ -31,7 +31,9 @@ jobs:
       mode: workflow_run
 
   # Its claim (#488): a person's pull request stops their claim's clock,
-  # and a third open one by an outside contributor is closed.
+  # and a third open one by an outside contributor is closed, on any
+  # action but closed: the action is the fork's own run's to write, and
+  # the daily sweep closes one a fork never sent.
   claim:
     needs: pull-request
     if: needs.pull-request.outputs.number != ''

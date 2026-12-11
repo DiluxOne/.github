@@ -444,6 +444,44 @@ def pr_limit(author, others, cfg):
                   f"and you have {len(others)} ({links}). This one is closed for now: reopen it once one of those is merged or closed.")
 
 
+def limit_others(found, url, created, action):
+    """The person's other open pull requests that count against this one
+    (URL, opened at CREATED) under the limit, from FOUND, (url, created_at)
+    pairs. On opened or reopened, every other one (choice 3a). Otherwise
+    only the older ones (#1043): a fork's action is written by the fork's
+    own run, so a `synchronize` it says, or the daily sweep for a fork that
+    said nothing, still closes the newest beyond the limit, and never an
+    older one an honest push reaches. Pure."""
+    others = [(u, c) for u, c in found if u != url]
+    if action not in ("opened", "reopened"):
+        others = [(u, c) for u, c in others if c and created and (c, u) < (created, url)]
+    return [u for u, _ in others]
+
+
+def open_prs(repo, author):
+    """(url, created_at) of the person's open pull requests across the
+    organisation."""
+    out = gh("api", "-X", "GET", "search/issues", "-f", f"q=org:{org_of(repo)} is:pr is:open author:{author}", "-f", "per_page=100",
+             "--jq", '.items[] | "\\(.html_url) \\(.created_at)"')
+    return [tuple(line.split(" ", 1)) for line in out.splitlines() if " " in line]
+
+
+def close_beyond(repo, author, number, created, action, found, cfg):
+    """Closes pull request NUMBER (opened at CREATED) when it is beyond the
+    organisation's open-prs limit, FOUND the person's open ones; True when
+    it closed it."""
+    close, why = pr_limit(author, limit_others(found, f"https://github.com/{repo}/pull/{number}", created, action), cfg)
+    if close:
+        gh("pr", "close", str(number), "--repo", repo, "--comment", f"{why}\n\n{SIGN}")
+    return close
+
+
+def enforce_limit(repo, author, number, created, action, cfg):
+    """The open-prs limit on a pull request's event, for a person without
+    write access; True when it closed it."""
+    return permission(repo, author) not in WRITERS and close_beyond(repo, author, number, created, action, open_prs(repo, author), cfg)
+
+
 def daily_list(repo, claims, waiting, given_up):
     """This repository's part of the daily list (the `run:claims` issue)."""
     lines = [f"<!-- {LIST} {repo} -->", f"### {repo}", ""]
@@ -757,13 +795,13 @@ def on_pull_request(repo, event, cfg, when):
     if is_bot(author) or (pr.get("user") or {}).get("type") == "Bot":
         return []
     number = pr["number"]
-    if action in ("opened", "reopened") and permission(repo, author) not in WRITERS:
-        found = gh("api", "-X", "GET", "search/issues", "-f", f"q=org:{org_of(repo)} is:pr is:open author:{author}", "--jq", ".items[].html_url").split()
-        others = [u for u in found if not u.endswith(f"{repo}/pull/{number}")]
-        close, why = pr_limit(author, others, cfg)
-        if close:
-            gh("pr", "close", str(number), "--repo", repo, "--comment", f"{why}\n\n{SIGN}")
-            return []
+    # On a fork's, every action but closed (#1043): its action is its own
+    # run's to write, so the limit never waits for an `opened` it may not
+    # send. A branch of the repository's event is GitHub's own.
+    fork = ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repo
+    held = action in ("opened", "reopened") or (fork and action != "closed" and pr.get("state", "open") == "open")
+    if held and enforce_limit(repo, author, number, pr.get("created_at") or "", action, cfg):
+        return []
     data = gh_json("pr", "view", str(number), "--repo", repo, "--json", "closingIssuesReferences")
     for ref in (data or {}).get("closingIssuesReferences") or []:
         issue = read_issue(repo, ref["number"])
@@ -838,6 +876,7 @@ def daily(repo, cfg, when):
             print(f"::warning::#{n}: {str(err)[:300]}")
             failed.append(n)
     data = gh_json("api", "graphql", "-f", f"query={PRS_QUERY}", "-F", f"q=repo:{repo} is:pr is:open")
+    limited = {}
     for found in ((data or {}).get("data") or {}).get("search", {}).get("nodes") or []:
         if not (found or {}).get("number"):
             continue
@@ -849,6 +888,8 @@ def daily(repo, cfg, when):
                 # Left out, never counted in `failed`: one pull request
                 # GitHub will not show this token does not fail the run.
                 print(f"::warning::#{found['number']} could not be read, left out today: {err}")
+                continue
+            if daily_limit(repo, pr, cfg, limited):
                 continue
             start += daily_pull(repo, pr, cfg, when, waiting)
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as err:
@@ -882,6 +923,22 @@ def daily_issue(repo, n, cfg, when, claims):
         return apply_plan(repo, n, plan_end({**issue, "claim": state}, f"no pull request or push by {day(release)}"), state_id)
     claims.append((n, state["login"], {"pending": "its clock waits for acceptance", "waiting": "a pull request stopped its clock"}.get(what, f"released on {day(release)}" if release else "")))
     return start
+
+
+def daily_limit(repo, pr, cfg, found_by):
+    """The open-prs limit, from the sweep (#1043): a fork that sends no
+    artifact is never read on its event, so each open pull request by a
+    person without write access is held to it here, beyond the limit the
+    newest closed. FOUND_BY caches each author's open pull requests (None
+    for a writer). True when it closed it."""
+    author = (pr.get("author") or {}).get("login") or ""
+    if (pr.get("author") or {}).get("__typename") != "User" or is_bot(author):
+        return False
+    if author not in found_by:
+        found_by[author] = None if permission(repo, author) in WRITERS else open_prs(repo, author)
+    if found_by[author] is None:
+        return False
+    return close_beyond(repo, author, pr["number"], pr.get("createdAt") or "", "sweep", found_by[author], cfg)
 
 
 def daily_pull(repo, pr, cfg, when, waiting):
@@ -1206,6 +1263,32 @@ def self_test():
     close, why = pr_limit("ana", others, cfg)
     check("3a a third open pull request is closed, linking the other two", (close, all(u in why for u in others)), (True, True))
     check("3a a second is not", pr_limit("ana", others[:1], cfg), (False, ""))
+    # #1043: a fork's action is its own run's to write; the limit counts the
+    # older ones on any other action, and the sweep holds to it a fork that
+    # sent nothing.
+    found = [("u/1", "2026-12-01"), ("u/2", "2026-12-02"), ("u/3", "2026-12-03")]
+    check("#1043 opened counts every other one", limit_others(found, "u/1", "2026-12-01", "opened"), ["u/2", "u/3"])
+    check("#1043 synchronize or the sweep counts only the older ones",
+          [limit_others(found, u, c, a) for (u, c), a in ((found[2], "synchronize"), (found[0], "synchronize"), (found[2], "sweep"))],
+          [["u/1", "u/2"], [], ["u/1", "u/2"]])
+    check("#1043 the same minute is ordered by its link", limit_others([("u/1", "t"), ("u/2", "t")], "u/2", "t", "sweep"), ["u/1"])
+    real_gh, real_permission, real_open, made = gh, permission, open_prs, []
+    try:
+        globals().update(gh=lambda *a, **k: made.append(a) or "", permission=lambda repo, login: {"ana": "read", "w": "write"}[login],
+                         open_prs=lambda repo, author: [("https://github.com/o/a/pull/1", "2026-12-01"), ("https://github.com/o/b/pull/2", "2026-12-02"),
+                                                        ("https://github.com/o/r/pull/9", "2026-12-03")])
+        cache = {}
+        third = {"number": 9, "createdAt": "2026-12-03", "author": {"__typename": "User", "login": "ana"}}
+        check("#1043 the sweep closes a third open pull request a fork never sent", (daily_limit("o/r", third, cfg, cache), made[0][:3]),
+              (True, ("pr", "close", "9")))
+        made.clear()
+        check("#1043 ... not an older one, nor a writer's, nor a bot's",
+              [daily_limit("o/r", dict(third, number=1, createdAt="2026-12-01"), cfg, {}),
+               daily_limit("o/r", dict(third, author={"__typename": "User", "login": "w"}), cfg, {}),
+               daily_limit("o/r", dict(third, author={"__typename": "Bot", "login": "x"}), cfg, {}), made],
+              [False, False, False, []])
+    finally:
+        globals().update(gh=real_gh, permission=real_permission, open_prs=real_open)
     # #989: one pull request GitHub refuses is Unreadable, naming the field.
     refused = json.dumps({"data": {"repository": {"pullRequest": None}},
                           "errors": [{"type": "FORBIDDEN", "path": ["repository", "pullRequest", "commits"], "message": "Resource not accessible by integration"}]})
