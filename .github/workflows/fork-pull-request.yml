@@ -97,6 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
       # The run's head SHA and head repository are read from the event's
       # file, never through an expression in the script.
       - name: Checked against the run and the API
