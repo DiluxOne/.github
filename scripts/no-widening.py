@@ -35,7 +35,9 @@ What widens:
     with a permission its file did not grant before, a job (or the
     workflow's own `env`) that passes or reads a secret it did not, all of
     them through toJSON(secrets) included, a new `pull_request_target` or
-    `workflow_run` trigger
+    `workflow_run` trigger (the engine uses no pull_request_target, which
+    caller-contract.py check refuses outright, #1043; this guard stays,
+    so G7 never merges one on its own)
   any other protected path (`constitution` of the policy in force:
     ORG_AUTONOMY, default policy/autonomy.yml next to this script, made
     stricter by REPO_AUTONOMY, the repository's .github/autonomy.yml), a

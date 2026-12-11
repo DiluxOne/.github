@@ -410,7 +410,7 @@ def self_test():
     ok("C5: the check gets the author's trust and the kind from the base's policy",
        "TRUSTED: ${{ steps.gate.outputs.trusted }}" in job and "KIND: ${{ steps.gate.outputs.kind }}" in job)
     org = open(os.path.join(CENTRAL, ".github", "workflows", "org-pull-request.yml"), encoding="utf-8").read()
-    ok("C5: the organisation's pipeline runs it on pull_request (forks included), never pull_request_target",
+    ok("C5: the organisation's pipeline runs it on pull_request (forks included), never pull_request_target (no workflow declares it, #1043)",
        "\n  pull_request:\n" in org and "pull_request_target" not in org)
     am = open(os.path.join(CENTRAL, ".github", "workflows", "auto-merge.yml"), encoding="utf-8").read()
     ok("#287: the auto-merge decision reads the sensitive code a change touches, and not knowing counts as touching",

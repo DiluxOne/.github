@@ -81,7 +81,8 @@ GITHUB_ONLY = ("plugin-release-wp.yml", "plugin-publish-wp.yml", "svn-auth-check
                # What it finds can be a vulnerability (#234): a fresh runner.
                "nightly-review.yml",
                # It holds dilux-bot's key on a fork's pull request
-               # (pull_request_target, #488): a fresh runner.
+               # (through workflow_run, issues-fork.yml, #488, #1043): a
+               # fresh runner.
                "issue-claim.yml",
                # It runs a pull request's tests (#734), a fork's included:
                # a fresh runner.
