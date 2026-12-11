@@ -451,7 +451,7 @@ scenarios:
     steps: [{comment: "/claim"}, {until: {labels: [claimed]}}, {label: accepted}, {comment: "/unclaim"}]
     expect: {absent: [claim:long]}
   - id: claim-pull-request
-    covers: [issue-claim.yml:pull_request_target, waiting-update.yml:pull_request_target]
+    covers: [issue-claim.yml:pull_request, waiting-update.yml:pull_request]
     # Claimed before it is accepted (`comments` go first), so the autopilot
     # steps aside and the hand-written pull request is the claimant's.
     opens: {pull: {title: "feat: a greeting by hand", body: pull, issue: {title: "feat: a greeting, claimed for a hand", body: complete-feature, labels: [accepted], comments: ["/claim"]}}}
@@ -576,7 +576,7 @@ scenarios:
     expect: {check: {conventions: success}, merged: false}
   - id: merge-queue
     review: model # tests the review or reads its verdict (#943)
-    covers: [runner-wake.yml:merge_group, next_step:queue, autopilot-sweep.yml:pull_request_target]
+    covers: [runner-wake.yml:merge_group, next_step:queue, autopilot-sweep.yml:pull_request]
     opens: {pull: {title: "docs: a greeting, queued", body: pull, issue: {title: "docs: a greeting, queued", body: task, labels: [accepted]}}}
     steps: [{label: risk:low}]
     expect: {merged: true}

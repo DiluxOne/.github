@@ -24,7 +24,7 @@ def test_issues_yml_runs_the_update_on_every_issue_and_pull_request_event():
                        (ROOT / "workflow-templates/issues.yml", "DiluxOne/.github/.github/workflows/waiting-update.yml@v7")):
         doc = load(path)
         on = events(doc)
-        assert {"issues", "issue_comment", "pull_request_target"} <= set(on), path
+        assert {"issues", "issue_comment", "pull_request"} <= set(on) and "pull_request_target" not in on, path
         job = doc["jobs"]["waiting"]
         assert job["uses"] == uses and job["if"] == "github.event_name != 'schedule'"
         assert job["permissions"] == {"contents": "read"}

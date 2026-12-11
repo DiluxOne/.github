@@ -51,7 +51,7 @@ def test_every_issues_caller_runs_the_claims_daily_and_on_comments():
     for path in (".github/workflows/issues.yml", "workflow-templates/issues.yml"):
         wf = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
         on = wf[True] if True in wf else wf["on"]
-        assert "schedule" in on and on["issue_comment"]["types"] == ["created"] and "pull_request_target" in on, path
+        assert "schedule" in on and on["issue_comment"]["types"] == ["created"] and "pull_request" in on and "pull_request_target" not in on, path
         claim = wf["jobs"]["claim"]
         # This repository calls its own engine at `./` (#563 C10).
         assert claim["uses"] in ("./.github/workflows/issue-claim.yml",) or claim["uses"].startswith("DiluxOne/.github/.github/workflows/issue-claim.yml@"), path

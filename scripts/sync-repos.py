@@ -1661,7 +1661,7 @@ def sync_callers(repo, conf, dry):
         # A file that is the caller of two templates takes both rewrites.
         new, missing = rewrite_caller(wanted.get(path, moved[path]), text, set(owned.get(name) or []))
         # And the template's triggers (#324), unless the file has its own.
-        triggered = (new if path in shared else with_triggers(new, text, branch)) if new is not None else None
+        triggered = (new if path in shared else with_triggers(new, text, branch, RETIRED_TRIGGERS.get(name, ()))) if new is not None else None
         if new is not None and triggered is None:
             notes.append(f"{path}: has triggers of its own that workflow-templates/{name} lacks; bring them in step by hand")
             stuck.add(path)
@@ -2030,7 +2030,7 @@ def callers_drift(files, conf, central=False, major=None, default="main", kind=N
         # Its triggers too (#324), unless the file is the caller of two
         # templates: then they are the union of both.
         if path not in shared and not central:
-            missing, extra, _own = trigger_gaps(triggers(parsed[path][1]), triggers(data), default)
+            missing, extra, _own = trigger_gaps(triggers(parsed[path][1]), triggers(data), default, RETIRED_TRIGGERS.get(name, ()))
             found += missing + [f"{e}, which the template does not (bring it in step by hand)" for e in extra]
             # And the permissions the template grants (#329).
             found += [f"lacks the permission `{k}`" for k in permission_gaps(parsed[path][1], data)]
@@ -2307,6 +2307,13 @@ INPUT_RE = re.compile(r"^      ([A-Za-z0-9_-]+):")
 COMPARED = ("uses", "needs", "if", "permissions", "with", "secrets")
 
 
+# Triggers a template no longer declares that a caller's copy must not keep
+# (#1043): the sync drops them, and the drift check reports a caller that
+# still declares one, instead of taking it for a trigger of the
+# repository's own.
+RETIRED_TRIGGERS = {"issues.yml": ["pull_request_target"]}
+
+
 def triggers(data):
     """A workflow's `on:` as {event: settings} (#324): a string or a list of
     events reads as events with no settings. YAML 1.1 reads `on` as true."""
@@ -2322,12 +2329,14 @@ def _as_list(v):
     return [v] if isinstance(v, str) else list(v or [])
 
 
-def trigger_gaps(have, want, default):
+def trigger_gaps(have, want, default, retired=()):
     """([what the caller lacks], [what it has that the template does not],
     [events it sets its own way]) between two triggers(), the template's
     `$default-branch` read as the repository's default branch. An event set
     its own way (a schedule's crons) is the repository's: never drift, but
-    a rewrite would lose it. Pure."""
+    a rewrite would lose it. A `retired` event the caller still has
+    (RETIRED_TRIGGERS, #1043) counts with what it lacks: the rewrite drops
+    it. Pure."""
     missing, extra, own = [], [], []
     sub = lambda x: default if x == "$default-branch" else x
     for event in want:
@@ -2350,7 +2359,8 @@ def trigger_gaps(have, want, default):
             wl, hl = [sub(x) for x in _as_list(w.get(key))], [sub(x) for x in _as_list(h.get(key))]
             missing += [f"`{event}.{key}` lacks `{x}`" for x in wl if x not in hl]
             extra += [f"`{event}.{key}` has `{x}`" for x in hl if x not in wl]
-    extra += [f"has the trigger `{e}`" for e in have if e not in want]
+    missing += [f"has the retired trigger `{e}`, which the sync drops" for e in have if e not in want and e in retired]
+    extra += [f"has the trigger `{e}`" for e in have if e not in want and e not in retired]
     return missing, extra, own
 
 
@@ -2369,12 +2379,13 @@ def on_block(lines):
     return start, end
 
 
-def with_triggers(text, template_text, default):
+def with_triggers(text, template_text, default, retired=()):
     """The caller's text with its template's triggers (#324), the default
-    branch for `$default-branch`; the text itself when they are in step;
-    None when the caller has a trigger of its own the template lacks (a
-    person brings those in step)."""
-    missing, extra, own = trigger_gaps(triggers(parse_yaml(text)), triggers(parse_yaml(template_text)), default)
+    branch for `$default-branch`, and without its `retired` ones (#1043);
+    the text itself when they are in step; None when the caller has a
+    trigger of its own the template lacks (a person brings those in
+    step)."""
+    missing, extra, own = trigger_gaps(triggers(parse_yaml(text)), triggers(parse_yaml(template_text)), default, retired)
     if not missing:
         return text
     if extra or own:
@@ -3710,6 +3721,17 @@ def triggers_test(check):
     both = rel.rstrip("\n") + "\n\n  auth:\n    uses: DiluxOne/.github/.github/workflows/svn-auth-check.yml@v7\n"
     got2 = [f for n, p, f in callers_drift({".github/workflows/all.yml": both}, conf) if any("trigger" in x or "lacks `" in x for x in f)]
     check("#324 drift: a file that is the caller of two templates is held to neither's triggers", got2 == [], got2)
+    # #1043: a retired trigger is dropped by the rewrite and reported as drift, never left to a person.
+    issues_tpl = open(os.path.join(TEMPLATES, "issues.yml"), encoding="utf-8").read()
+    old = issues_tpl.replace("\n  pull_request:\n", "\n  pull_request_target:\n")
+    new = with_triggers(old, issues_tpl, "main", RETIRED_TRIGGERS["issues.yml"])
+    check("#1043 triggers: an adopted issues.yml loses pull_request_target and gets pull_request",
+          new is not None and "pull_request_target" not in triggers(parse_yaml(new)) and "pull_request" in triggers(parse_yaml(new)), new)
+    check("#1043 triggers: without the retired list, the same caller is a person's", with_triggers(old, issues_tpl, "main") is None, "rewritten")
+    conf3 = {"callers": {"every-repository": ["issues.yml"], "repository-owned": {"issues.yml": ["support-url"]}}}
+    got3 = [x for n, p, f in callers_drift({".github/workflows/issues.yml": old}, conf3) if n == "issues.yml" for x in f]
+    check("#1043 drift: a caller that still declares pull_request_target is reported, for the sync",
+          any("retired trigger `pull_request_target`" in x for x in got3) and not any("by hand" in x for x in got3), got3)
 
 
 def callers_test(check, conf):
