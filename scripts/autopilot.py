@@ -155,6 +155,14 @@
                              without a verdict (#741, the jobs of the run
                              GITHUB_RUN_ID): exit 0 (a check round), 1 (a
                              review round), 2 when unread
+  autopilot.py test-first-unrunnable
+                             whether "Test first" failed at the head because
+                             its test could not run (#1047, the failed logs
+                             of its jobs in the run GITHUB_RUN_ID): exit 0,
+                             printing the stop comment that quotes its
+                             reason and its last error lines (the round
+                             stops, `needs-human`, and no agent starts), 1
+                             when not, 2 when unread
   autopilot.py superseded    whether a newer run of the pipeline supersedes
                              the run GITHUB_RUN_ID (#820): the pull request's
                              head moved past RUN_HEAD, or its review was
@@ -3435,7 +3443,73 @@ def test_first_note(failed):
             "A test that is \"broken\" at the base asserted nothing there (an ImportError, a missing file: #845): make it fail at the base "
             "on an assertion of what the change brings (look things up so that their absence fails an assert, not the import or the file "
             "read), and pass at the head. A test that passes at the base tests nothing the change adds: make it assert on what the change "
-            "does. Never weaken or delete the test to pass the check.")
+            "does. Never weaken or delete the test to pass the check. A test the log says \"could not run\" (#1047, its last error "
+            "lines below it) never reached a verdict: fix what keeps it from running if it is in the change (its setup, an import), "
+            "else end with `finish stop` saying what the lines show; never ask for a re-run, which gives the same.")
+
+
+# #1047: what scripts/test-first.py prints when a test could not run: its
+# reason per side, then each side's last error lines in a fence. The failed
+# jobs' log prefixes each line with the job, the step and a timestamp
+# (`gh run view --log-failed`), and checks_log_text breaks ``` apart.
+LOG_PREFIX = re.compile(r"^[^\t\n]*\t[^\t\n]*\t\d{4}-\d\d-\d\dT[0-9:.]+Z ?", re.M)
+COULD_NOT_RUN = re.compile(r"Test first: `([^`\n]{1,300})` could not run (at the base|at the head): (.{1,300}?)(?= Test first: | The check has no verdict|$)", re.M)
+LAST_LINES_HEAD = re.compile(r"^Last error lines of `([^`\n]{1,300})` (at the base|at the head):$")
+FENCE_LINE = re.compile(r"^(?:`{3,}|` ` `)$")
+UNRUNNABLE_LINES = 40
+
+
+def test_first_unrunnable(failed):
+    """What a failed "Test first" says when its test could not run (#1047),
+    from the failed jobs' log (raw, or as checks_log_text gives it):
+    {reasons: ["Test first: `t` could not run at the base: why", ...],
+    lines: [the quoted last error lines, each block after its heading]};
+    {} when the log holds no such block. Pure."""
+    text = LOG_PREFIX.sub("", failed or "")
+    reasons = []
+    for m in COULD_NOT_RUN.finditer(text):
+        said = f"Test first: `{m.group(1)}` could not run {m.group(2)}: {m.group(3).strip()}"
+        if said not in reasons:
+            reasons.append(said)
+    lines, seen, rows, i = [], set(), text.splitlines(), 0
+    while i < len(rows):
+        head = LAST_LINES_HEAD.match(rows[i].strip())
+        i += 1
+        if not head:
+            continue
+        while i < len(rows) and not rows[i].strip():
+            i += 1
+        if i >= len(rows) or not FENCE_LINE.match(rows[i].strip()):
+            continue
+        i += 1
+        block = []
+        while i < len(rows) and not FENCE_LINE.match(rows[i].strip()):
+            block.append(rows[i].rstrip())
+            i += 1
+        i += 1
+        key = (head.group(1), head.group(2))
+        if key not in seen:
+            seen.add(key)
+            lines += [f"{head.group(1)} {head.group(2)}:", *block]
+    if not reasons or not lines:
+        return {}
+    return {"reasons": reasons[:6], "lines": lines[:UNRUNNABLE_LINES]}
+
+
+def unrunnable_comment(found):
+    """The stop of a fix round whose "Test first" could not run its test
+    (#1047): no agent starts, since nothing in the change failed; it quotes
+    the check's reasons and last error lines, scrubbed and fenced (untrusted
+    text: they never reach the comment's own words). Pure."""
+    quoted = [scrub(line)[:400] for line in [*found.get("reasons", []), "", *found.get("lines", [])]]
+    longest = max([len(m) for line in quoted for m in re.findall(r"`+", line)] + [0])
+    mark = "`" * max(3, longest + 1)
+    why = ("The \"Test first\" check could not run its test in the check's environment: the run ended before the test gave a "
+           "verdict, at the base or at the head, so there is no failure in the change for a fix round to fix. What the check says, "
+           f"and the run's last error lines:\n\n{mark}\n" + "\n".join(quoted) + f"\n{mark}\n\n"
+           "What keeps the test from running is the environment the check gives it (the way in the kind's pack) or the "
+           "repository's own test setup; once it is fixed, the check runs the test again on the next push.")
+    return stop_comment(why)
 
 
 def describe_note(pr, description_ok):
@@ -4291,6 +4365,13 @@ A class on html.
            "Never weaken or delete the test" in prompt_fix("o/r", "8", 1, 3, checks=True, failed=tf_log),
            test_first_note(checks_log_text(8, [({"name": "conventions / Conventions"}, "x")])), test_first_note("")),
           (["test-first / Test first (plan)", "test-first / Test first"], True, "", ""))
+    could_not = ("Test first: `t.ts` could not run at the base: no JUnit report. The check has no verdict.\n\n"
+                 "Last error lines of `t.ts` at the base:\n\n```\nError [ERR_SOCKET_CLOSED_BEFORE_CONNECTION]\n```\n")
+    found = test_first_unrunnable(checks_log_text(8, [({"name": "test-first / Test first", "html_url": "u"}, could_not)]))
+    check("#1047 C3: a test that could not run is picked out of the failed log, and its stop quotes it with no re-run",
+          (found.get("lines"), "ERR_SOCKET_CLOSED" in unrunnable_comment(found), "re-run" in unrunnable_comment(found),
+           test_first_unrunnable(tf_log)),
+          (["t.ts at the base:", "Error [ERR_SOCKET_CLOSED_BEFORE_CONNECTION]"], True, False, {}))
     check("#699 C3: the draft's title, which the fixed change gives back, is the one draft() opens with",
           (draft_title("Feature", "feat: a greeting [conventions-fix]"), draft_title("Feature", "a greeting"), draft("7", "Bug", "Fix: The thing", "### Acceptance criteria\n\n- C1: Given a, when b, then c.\n")["title"]),
           ("feat: a greeting [conventions-fix]", "feat: a greeting", "fix: the thing"))
@@ -6934,6 +7015,26 @@ def main(argv):
             return 2
         print(", ".join(f"{j.get('name')} ({j.get('html_url')})" for j in failed) or "no check of the pipeline failed at its head")
         return 0 if failed else 1
+    if argv[:1] == ["test-first-unrunnable"]:
+        # #1047: exit 0, printing the stop comment, when "Test first" failed
+        # at the head because its test could not run; 1 when not; 2 unread.
+        try:
+            failed = [j for j in failed_checks_of(repo, pr) if str(j.get("name") or "").startswith(TEST_FIRST_JOB)]
+            logs = []
+            for j in failed:
+                got = subprocess.run(["gh", "run", "view", "--job", str(j["id"]), "--repo", repo, "--log-failed"], capture_output=True, text=True)
+                if got.returncode != 0:
+                    raise RuntimeError(got.stderr.strip()[:200])
+                logs.append(got.stdout)
+        except (RuntimeError, ValueError, KeyError) as err:
+            print(f"the failed jobs' logs could not be read ({str(err)[:200]})", file=sys.stderr)
+            return 2
+        found = test_first_unrunnable("\n".join(logs))
+        if not found:
+            print("\"Test first\" did not fail on a test that could not run", file=sys.stderr)
+            return 1
+        print(unrunnable_comment(found))
+        return 0
     if argv[:1] == ["superseded"]:
         # #820: exit 0 when a newer run supersedes this one (the fix round
         # waits for its review), 1 when not, 2 when it could not be read.

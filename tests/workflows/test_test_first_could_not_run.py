@@ -112,8 +112,96 @@ def test_c2_the_last_error_lines_are_scrubbed_cut_and_fenced(tmp_path):
     assert len(got["lines"]) == 3
     results = [{"test": TEST, "base": "limit", "head": "limit", "why": {"base": got, "head": got}}]
     text = TF.summary(TF.verdict("fix", results)[1], results)
-    block = text.split("Last error lines", 1)[1]
-    assert "`````" in block and "Error: ```` breaks a fence" in block
+    assert "Last error lines" in text
+    assert "\n`````\nError: [redacted]\n" in text and "\nError: ```` breaks a fence\n`````\n" in text
     # No error line: the last 15 lines.
     (out / "output-tail.txt").write_text("\n".join(f"line {i}" for i in range(40)) + "\n", encoding="utf-8")
     assert TF.unrunnable(str(out))["lines"] == [f"line {i}" for i in range(25, 40)]
+
+
+AP = load("autopilot")
+JOB = "test-first / Test first"
+WHY = {"reason": "The run ended before any test reported (no JUnit report): the test could not run.",
+       "lines": [ERR, "    at runWpEnv (tests/e2e/support/cli.ts:44:11)", ERR, "  1 failed"]}
+UNRUNNABLE = [{"test": TEST, "base": "limit", "head": "limit", "why": {"base": WHY, "head": WHY}}]
+
+
+def failed_log(results):
+    """The run job's log as `gh run view --log-failed` gives it: each line
+    after the job's name, the step's and a timestamp."""
+    text = TF.summary(TF.verdict("fix", results)[1], results)
+    return "\n".join(f"{JOB}\tRun the tests\t2026-12-12T10:00:00.0000000Z {line}" for line in text.splitlines())
+
+
+def test_c3_the_autopilot_picks_the_lines_out_of_the_failed_jobs_log():
+    raw = failed_log(UNRUNNABLE)
+    for log in (raw, AP.checks_log_text(8, [({"name": JOB, "html_url": "u"}, raw)])):
+        found = AP.test_first_unrunnable(log)
+        assert found, log
+        assert any(f"`{TEST}` could not run at the base: " in r for r in found["reasons"]), found
+        assert ERR in "\n".join(found["lines"]) and "  1 failed" in found["lines"], found
+
+
+def test_c3_its_stop_comment_quotes_them_and_asks_for_no_re_run():
+    found = AP.test_first_unrunnable(failed_log(UNRUNNABLE))
+    comment = AP.unrunnable_comment(found)
+    assert comment.startswith(AP.STOP)
+    assert "could not run" in comment and ERR in comment and "at runWpEnv (tests/e2e/support/cli.ts:44:11)" in comment
+    assert "re-run" not in comment.lower() and "run it again" not in comment.lower(), comment
+    assert "needs-human" in comment
+
+
+def test_c3_its_quote_is_fenced_and_scrubbed():
+    token = "ghp_" + "b" * 36
+    why = {"reason": WHY["reason"], "lines": ["Error: ```` @maintainer " + token]}
+    found = AP.test_first_unrunnable(failed_log([{"test": TEST, "base": "limit", "head": "passed", "why": {"base": why}}]))
+    comment = AP.unrunnable_comment(found)
+    assert token not in comment and "`````" in comment
+    # Every quoted line is inside the fence: no mention reaches the comment's text.
+    rows = comment.splitlines()
+    fences = [i for i, row in enumerate(rows) if row == "`````"]
+    assert len(fences) == 2, comment
+    assert not [row for i, row in enumerate(rows) if "@maintainer" in row and not fences[0] < i < fences[1]]
+
+
+def test_c3_a_log_with_no_such_block_gives_nothing():
+    for log in ("", AP.checks_log_text(8, [({"name": JOB, "html_url": "u"}, "| t.py | broken | passed |")]),
+                failed_log([{"test": TEST, "base": "broken", "head": "passed"}])):
+        assert not AP.test_first_unrunnable(log)
+
+
+# gh, as the fix round's `may` step calls it: the run's failed jobs, the
+# pull request's comments and head, and each job's failed log.
+GH = r"""#!/usr/bin/env bash
+case "$*" in
+  "api repos/o/r/actions/runs/1/jobs"*) printf '[{"jobs":[{"id":5,"name":"test-first / Test first","conclusion":"failure","html_url":"u"}]}]' ;;
+  "api repos/o/r/issues/8/comments"*) printf '[[]]' ;;
+  "pr view 8"*) printf '{"headRefOid":"abc"}' ;;
+  "run view --job 5"*) cat "@LOG@" ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+"""
+
+
+@pytest.mark.parametrize("unrunnable", [True, False])
+def test_c3_the_fix_round_stops_on_it_and_starts_the_agent_otherwise(tmp_path, unrunnable):
+    log = tmp_path / "log.txt"
+    log.write_text(failed_log(UNRUNNABLE if unrunnable else [{"test": TEST, "base": "broken", "head": "passed"}]), encoding="utf-8")
+    (tmp_path / "gh").write_text(GH.replace("@LOG@", str(log)), encoding="utf-8")
+    (tmp_path / "gh").chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "PR": "8", "GITHUB_RUN_ID": "1"}
+    done = subprocess.run(["python3", str(ROOT / "scripts" / "autopilot.py"), "test-first-unrunnable"], env=env,
+                          capture_output=True, text=True, timeout=60)
+    if unrunnable:
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert done.stdout.startswith(AP.STOP) and ERR in done.stdout and "re-run" not in done.stdout.lower()
+    else:
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert AP.STOP not in done.stdout
+    workflow = (ROOT / ".github" / "workflows" / "autopilot.yml").read_text(encoding="utf-8")
+    assert "autopilot.py test-first-unrunnable" in workflow
+
+
+def test_c3_the_fix_prompt_never_asks_for_a_re_run_of_a_test_that_could_not_run():
+    note = AP.test_first_note(AP.checks_log_text(8, [({"name": JOB, "html_url": "u"}, "| t.py | broken | passed |")]))
+    assert "could not run" in note and "never ask for a re-run" in note.lower()
