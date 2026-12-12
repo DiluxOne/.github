@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1098,
+  "prd_sha256": "958b20db7e6706c605e7e06246a2d5c697a461e8fe3961566f2208fcc69ef5dd",
+  "prd": "### Problem\n\nA test that does not pass in Test first or in the reproduction leaves no trace of why in the log.\n\n### Scope\n\n- `scripts/repro-ways.py`: a `failures JUNIT` command printing each failed or errored test case's name and message, bounded.\n- `scripts/repro-run.sh`: prints it, in a group, when the verdict is not `passed`.\n\n### Out of scope\n\n- Uploading the way's output folder as an artifact.\n\n### Acceptance criteria\n\n- C1: Given a JUnit report with a failed test case, when `repro-ways.py failures` reads it, then it prints the case's name and its failure's message and text, cut at a bound.\n- C2: Given a run whose verdict is not `passed`, when `repro-run.sh` ends, then its output carries those lines; given one that passed, it carries none.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T12:37:36Z",
+  "policy": "DiluxOne/.github@b546ca6e732e"
+}
