@@ -187,7 +187,8 @@ jobs:
 
   # `/autopilot more [hint]` on an issue (#856): someone `who-decides`
   # allows gives its autopilot pull request, at its cap, `autopilot-runs`
-  # more runs, at most twice (scripts/autopilot.py more). Anyone else gets
+  # more runs, at most twice (scripts/autopilot.py more); one ready for
+  # review runs a fix round, below its cap too (#1104). Anyone else gets
   # one reply that a maintainer decides, and nothing changes.
   more:
     name: Claims · /autopilot more

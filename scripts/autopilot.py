@@ -931,13 +931,15 @@ def more_hint(body):
     return (head[len(MORE):].strip() + "\n" + rest).strip()
 
 
-def more_plan(allowed, state, intact, policy_cap, at_cap, said_before):
-    """What a `/autopilot more` does (#856): {go, reply, cap}. `go`, the
-    extension is given; `reply`, the kind of dilux-bot's answer on the issue
-    (more_reply), "" for none. Someone `who-decides` does not allow gets no
-    run and one reply ever (`said_before`); a board edited by hand, a pull
-    request below its cap, or one already extended MAX_EXTENSIONS times, a
-    refusal that says why. Pure."""
+def more_plan(allowed, state, intact, policy_cap, at_cap, said_before, ready=False):
+    """What a `/autopilot more` does (#856): {go, reply, cap}. `go`, it
+    continues; `reply`, the kind of dilux-bot's answer on the issue
+    (more_reply), "" for none: "extended" gives an extension, "resumed"
+    none. Someone `who-decides` does not allow gets no run and one reply
+    ever (`said_before`); a board edited by hand, a draft below its cap, or
+    one already extended MAX_EXTENSIONS times, a refusal that says why. A
+    pull request `ready` for review below its cap does not continue by
+    itself, unlike a draft: it resumes (#1104). Pure."""
     if not allowed:
         return {"go": False, "reply": "" if said_before else "refused", "cap": None}
     if not intact:
@@ -946,7 +948,7 @@ def more_plan(allowed, state, intact, policy_cap, at_cap, said_before):
     if len(had) >= MAX_EXTENSIONS:
         return {"go": False, "reply": "spent", "cap": runs_cap(policy_cap, state)}
     if not at_cap:
-        return {"go": False, "reply": "below", "cap": runs_cap(policy_cap, state)}
+        return {"go": ready, "reply": "resumed" if ready else "below", "cap": runs_cap(policy_cap, state)}
     return {"go": True, "reply": "extended", "cap": runs_cap(policy_cap, {"extensions": had + [{}]})}
 
 
@@ -993,6 +995,8 @@ def more_reply(kind, issue_url, pr="", cap=0, runs=0, policy_cap=5, n=0, unread=
                   f"does not go on while it is there. Comment `{MORE}` again in a while."),
         "extended": (f"{MORE_MARK}\nThe autopilot gets {policy_cap} more runs on #{pr}: its cap is now {cap}, extension "
                      f"{n} of {MAX_EXTENSIONS}. It continues now, with the rest of the comment as its hint."),
+        "resumed": (f"{MORE_MARK}\nThe autopilot resumes #{pr}, ready for review, below its cap (it ran {runs} of {cap} "
+                    f"times), with no new extension: one fix round now, with the rest of the comment as its hint."),
     }
     return f"{texts[kind]}\n\n{AI_LINE}"
 
@@ -7985,27 +7989,36 @@ def main(argv):
                 return reply(plan["reply"])
             print(f"{login} may not give more runs, and was answered before: nothing to do.")
             return 0
-        target = ""
+        target, ready = "", False
         for ref in view.get("closedByPullRequestsReferences") or []:
             n = ref.get("number")
             if not isinstance(n, int):
                 continue
-            info = json.loads(gh("pr", "view", str(n), "--repo", repo, "--json", "state,labels,author") or "{}")
+            info = json.loads(gh("pr", "view", str(n), "--repo", repo, "--json", "state,isDraft,labels,author") or "{}")
             if info.get("state") == "OPEN" and "autopilot" in [l.get("name") for l in info.get("labels") or []] \
                     and (info.get("author") or {}).get("login") in BOT_LOGINS:
                 target = str(n)
+                ready = info.get("isDraft") is False
                 break
         if not target:
             return reply("none")
         st, intact = board_state(repo, target, "pr")
         counted = run_numbers(st, intact)[1]
         at_cap = counted is not None and counted >= runs_cap(cap, st)
-        plan = more_plan(True, st, intact, cap, at_cap, said_before)
+        plan = more_plan(True, st, intact, cap, at_cap, said_before, ready)
         if not plan["go"]:
             return reply(plan["reply"], pr=target, cap=plan["cap"] or cap, runs=counted or 0)
-        entry = {"by": login, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "comment": os.environ.get("COMMENT_URL", "")}
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        entry = {"by": login, "at": now, "comment": os.environ.get("COMMENT_URL", "")}
+        extended = plan["reply"] == "extended"
+        given = {"extensions": extensions(st) + [entry]} if extended else {}
+        # #1104: the continue runs a ready pull request only as a fix round,
+        # which it starts from an answer to its stop on its board (#1009).
+        if ready:
+            given["answered_stop"] = now
+        undo = {k: (extensions(st) or None) if k == "extensions" else None for k in given}
         # The board first: a write that fails changes nothing else.
-        set_board(repo, target, "pr", extensions=extensions(st) + [entry])
+        set_board(repo, target, "pr", **given)
         # #928 C2: needs-human off the pull request, and off the issue when
         # it carries it too, with the REST call `reaccepted` uses, then read
         # back: the continue run stays out while it is on.
@@ -8027,7 +8040,7 @@ def main(argv):
         if stuck:
             # Nothing would continue: the extension is undone, so the same
             # `/autopilot more` again extends it, and the reply says why.
-            set_board(repo, target, "pr", extensions=extensions(st) or None)
+            set_board(repo, target, "pr", **undo)
             # The stop stays one a maintainer answers: back on the pull
             # request when it came off there and not on the issue.
             if stuck != target:
@@ -8045,12 +8058,14 @@ def main(argv):
             # Nothing would start the run: undo the extension and put the
             # stop back, so the same `/autopilot more` again extends it
             # instead of finding it below its cap.
-            set_board(repo, target, "pr", extensions=extensions(st) or None)
+            set_board(repo, target, "pr", **undo)
             try:
                 gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
             except RuntimeError as err:
                 print(f"::warning::needs-human could not go back on #{target}: {err}")
             raise
+        if not extended:
+            return reply("resumed", pr=target, cap=plan["cap"], runs=counted or 0)
         return reply("extended", pr=target, cap=plan["cap"], runs=counted, n=len(extensions(st)) + 1)
     if argv[:1] == ["workflows"]:
         # #1045: a `/autopilot workflows` on pull request PR (issue-claim.yml's
