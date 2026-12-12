@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.24.2](https://github.com/DiluxOne/.github/releases/tag/v7.24.2) · 2026-12-12
+
+### Fixes
+
+- a superseded "What waits" view cancels the required PR workflow ([#1005](https://github.com/DiluxOne/.github/pull/1005))
+
 ## [7.24.1](https://github.com/DiluxOne/.github/releases/tag/v7.24.1) · 2026-12-12
 
 ### Fixes
 
 - a Spec refused for missing threats stops the run, no retry ([#1051](https://github.com/DiluxOne/.github/pull/1051))
+
+### Maintenance
+
+- release v7.24.1 ([#1055](https://github.com/DiluxOne/.github/pull/1055))
 
 ## [7.24.0](https://github.com/DiluxOne/.github/releases/tag/v7.24.0) · 2026-12-12
 
