@@ -23,3 +23,18 @@ suppressions:
     file: workflow-templates/issues-fork.yml
     fingerprint: 7d978ceb62e7
     reason: "issue-claim.yml starts the autopilot (autopilot.yml, secrets: inherit) on a released claim, as issues.yml's claim job does; this run is workflow_run from the default branch and runs no code of the pull request."
+  # #1045: the workflow patch's push and the board's mention run the
+  # central scripts with an argv list and no shell; the branch name comes
+  # from GitHub's pull request and is one argument, never a command.
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/autopilot.py
+    fingerprint: 90630dfd8825
+    reason: "workflows_api_push runs api-commit.py (this repository's script) as an argv list with no shell; the branch is one argument read from GitHub's pull request, and the token is passed in env for this push alone."
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/autopilot.py
+    fingerprint: 775f6a5d1ab2
+    reason: "workflows_mention runs receipts.py waits (this repository's script) as a fixed argv list with no shell; what it writes goes in WAITS_JSON, as triage-act.sh does."
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/autopilot.py
+    fingerprint: be6058e66bd3
+    reason: "A self-test case: it runs the apply job's own guard, cut from autopilot.yml, under bash with a stand-in python3 and a fixed environment, as the #498 check it replaces did."

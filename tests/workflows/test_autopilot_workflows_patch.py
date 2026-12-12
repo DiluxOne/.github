@@ -485,8 +485,8 @@ def test_c4_the_planner_says_which_check_failed():
     forged = ap.workflows_comment(outside, "h")
     cases = {
         "no workflow patch waits": (None, good, at, True),
-        "not dilux-bot's newest": (entry, dict(good, id=6), at, True),
-        "not dilux-bot's": (entry, dict(good, login="mallory"), at, True),
+        "not the bot's own newest": (entry, dict(good, id=6), at, True),
+        "not the bot's own": (entry, dict(good, login="mallory"), at, True),
         "edited after the command": (entry, dict(good, updated_at="2026-12-01T11:30:00Z"), at, True),
         "made before the patch's comment": (entry, good, "2026-12-01T09:00:00Z", True),
         "no longer hashes": (entry, dict(good, body=body.replace("node-version: 26", "node-version: 99")), at, True),

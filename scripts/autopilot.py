@@ -1139,7 +1139,7 @@ def workflows_stale(board, comment, command_at):
     if not isinstance(board, dict) or not board:
         return "no workflow patch waits on this pull request's board"
     if not comment or comment.get("login") not in BOT_LOGINS or comment.get("id") != board.get("id"):
-        return "the board's patch is not dilux-bot's newest workflow patch comment"
+        return "the board's patch is not the bot's own newest workflow patch comment"
     at = str(command_at or "")
     if not at or str(comment.get("created_at") or "") > at:
         return "the command was made before the patch's comment"
