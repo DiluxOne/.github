@@ -3350,7 +3350,8 @@ def failed_log_text(title, why, logs):
         if error and error[0]:
             parts.append(head + f"The log could not be read: gh said `{scrub(error[0])[:300].replace('`', chr(39))}`.\n")
             continue
-        tail = "\n".join(scrub(text or "").splitlines()[-QUEUE_LINES:])[-max(budget, 0):]
+        tail = "\n".join(scrub(text or "").splitlines()[-QUEUE_LINES:])
+        tail = tail[-budget:] if budget > 0 else ""
         budget -= len(tail)
         capped = review_capped(text) if str(run.get("name") or "").startswith(REVIEW_JOB) else ""
         note = f"The review did not run: \"{scrub(capped)[:400]}\"\n\n" if capped else ""
@@ -4494,10 +4495,14 @@ A class on html.
           (failed_steps("2026-01-01T00:00:00Z a\nb"), failed_steps("")), ("a\nb", ""))
     rv_job, tf_job = {"name": "review / Claude review", "html_url": "https://x/9"}, {"name": "test-first / Test first", "html_url": "https://x/8"}
     capped = checks_stop([(tf_job, "boom", ""), (rv_job, steps, "")])
-    check("#1056 C3: a review that spent its automatic reviews stops quoting its line, for review:full, with no re-run",
+    check("#1056 C3: a review that spent its automatic reviews stops quoting its line, for review:full, with no re-run, naming the other failed checks",
           (capped.startswith(STOP), "5 automatic reviews already ran on this pull request" in capped, "`review:full`" in capped,
-           "re-run" in capped.lower(), "empty log" in capped, "5 automatic reviews" in checks_log_text(8, [(rv_job, steps)])),
-          (True, True, True, False, False, True))
+           "re-run" in capped.lower(), "empty log" in capped, "[test-first / Test first](https://x/8)" in capped,
+           "The review did not run" in checks_log_text(8, [(rv_job, steps)]), "The review did not run" in checks_log_text(8, [(tf_job, steps)]),
+           checks_stop([(tf_job, steps, "")])),
+          (True, True, True, False, False, True, True, False, ""))
+    check("#1056: the logs past the character budget are left out, not kept whole",
+          checks_log_text(8, [(tf_job, "a" * QUEUE_CHARS), (rv_job, "b" * 50)]).count("b" * 50), 0)
     err = "failed to get run: HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/workflows/1)"
     unread = checks_stop([(tf_job, "", err), (rv_job, "", "HTTP 502")])
     check("#1056 C3: logs none of which could be read stop quoting gh's errors, never an empty log; one read goes on to the agent",
@@ -6770,7 +6775,7 @@ def run_failed_logs(repo, run):
     jobs = [j for page in pages for j in page.get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")]
     if not jobs:
         return "", "no failed job in the run"
-    share = max(QUEUE_LINES // len(jobs) - 2, 20)
+    share = max(QUEUE_LINES // len(jobs) - 1, 1)
     texts, errors = [], []
     for j in jobs:
         text, error = job_log(repo, j["id"])
