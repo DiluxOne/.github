@@ -110,7 +110,7 @@ FIELDS = """__typename
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
           pageInfo { hasNextPage }
           nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } }
-        closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } labels(first: 30) { nodes { name } }
+        closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } labels(first: 30) { nodes { name } } parent { number }
           comments(first: 20) { totalCount nodes { author { login } body } } lastComments: comments(last: 20) { nodes { author { login } body } } } }
       }"""
 QUERY = """query($q: String!, $first: Int!, $after: String) {
@@ -253,7 +253,7 @@ def blocker(pr, rounds=None):
         return BOARD_EDITED, MAINTAINER
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER
-    if any("accepted" not in names(i.get("labels")) for i in issues):
+    if any("accepted" not in names(i.get("labels")) and i.get("laneAccepted") is not True for i in issues):
         return "an acceptance", MAINTAINER
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
@@ -282,6 +282,37 @@ def blocker(pr, rounds=None):
     if state in ("PENDING", "EXPECTED"):
         return "checks running", CHECKS
     return "a person's merge", MAINTAINER
+
+
+_LANE_ACCEPTED = {}
+
+
+def lane_accepted(item, read=None, judge=None):
+    """#1110 C2: each issue the pull request closes that lacks `accepted`
+    but has a parent (a decision's sub-issue) is read whole as G2 reads it
+    (autonomy.read_issue) and judged with the function the gates use
+    (autonomy.lane_accepts, the delegated lane included); the answer is
+    set on its node as `laneAccepted`, for blocker. Once per issue and
+    run; a read or judgement that fails leaves it unaccepted. read and
+    judge are for the self-test."""
+    if not is_pr(item):
+        return item
+    for node in ((item.get("closingIssuesReferences") or {}).get("nodes") or []):
+        if not node or "accepted" in names(node.get("labels")) or not node.get("parent"):
+            continue
+        repo = (node.get("repository") or {}).get("nameWithOwner") or ((item.get("repository") or {}).get("nameWithOwner") or "")
+        key = f"{repo}#{node.get('number')}"
+        if key not in _LANE_ACCEPTED:
+            try:
+                import autonomy  # noqa: E402  only for a closing sub-issue
+                issue = (read or autonomy.read_issue)(repo, node.get("number"))
+                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, None, r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:  # fails closed: today's board
+                print(f"::warning::{key}'s acceptance could not be read: {err}")
+                ok = False
+            _LANE_ACCEPTED[key] = ok is True
+        node["laneAccepted"] = _LANE_ACCEPTED[key]
+    return item
 
 
 def issue_blocker(issue):
@@ -588,6 +619,8 @@ def update(repo, number, maintainers, read=None, put=None):
         owner, name = repo.split("/", 1)
         read = lambda: json.loads(gh("api", "graphql", "-f", f"query={ONE}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))["data"]["repository"]["issueOrPullRequest"]
     item = read()
+    if item and item.get("state") == "OPEN":
+        lane_accepted(item)
     if item and item.get("state") == "OPEN" and is_pr(item) and blocker(item) == (NOT_RERUN, MAINTAINER):
         rerun_transient(repo, item)
     waits = waits_of(item, maintainers) if item and item.get("state") == "OPEN" else None
@@ -743,6 +776,30 @@ def self_test():
     check("C3 the person is mentioned once per waiting step, never again", (len(said), said[0].startswith("@boss: accept it")), (1, True))
     later = dict(w, step="an acceptance@2026-11-01T00:00:00Z")
     check("C3 a new waiting step mentions them again, once", [bool(rc.mention(st, later)[0]), bool(rc.mention(rc.mention(st, later)[1], later)[0])], [True, False])
+    # #1110 C2: a closing sub-issue the delegated lane accepts is accepted.
+    sub = lambda: {"__typename": "PullRequest", "isDraft": False, "labels": {"nodes": []}, "author": {"login": "someone"},
+                   "repository": {"nameWithOwner": "o/r"}, "commits": {"nodes": []},
+                   "closingIssuesReferences": {"nodes": [{"number": 7, "repository": {"nameWithOwner": "o/r"}, "labels": {"nodes": []}, "parent": {"number": 1}}]}}
+    reads = []
+    _LANE_ACCEPTED.clear()
+    yes = lane_accepted(sub(), read=lambda r, n: reads.append((r, n)) or {"number": n}, judge=lambda i, r: (True, "delegated"))
+    check("#1110 C2 a sub-issue the lane accepts: accepted on the board", (yes["closingIssuesReferences"]["nodes"][0]["laneAccepted"], blocker(yes)[0] != "an acceptance"), (True, True))
+    lane_accepted(sub(), read=lambda r, n: reads.append((r, n)) or {"number": n}, judge=lambda i, r: (True, "delegated"))
+    check("#1110 C2 each issue is read once per run", reads, [("o/r", 7)])
+    _LANE_ACCEPTED.clear()
+    no = lane_accepted(sub(), read=lambda r, n: {"number": n}, judge=lambda i, r: (False, "not a person"))
+    check("#1110 C2 one the lane refuses still waits on the acceptance", blocker(no)[0], "an acceptance")
+    _LANE_ACCEPTED.clear()
+
+    def broken(r, n):
+        raise RuntimeError("HTTP 502")
+    check("#1110 C2 a read that fails waits on the acceptance (fails closed)", blocker(lane_accepted(sub(), read=broken))[0], "an acceptance")
+    _LANE_ACCEPTED.clear()
+    orphan = sub()
+    orphan["closingIssuesReferences"]["nodes"][0].pop("parent")
+    check("#1110 C2 an issue with no parent is never read", blocker(lane_accepted(orphan, read=broken))[0], "an acceptance")
+    check("#1110 C2 the query asks each closing issue for its parent", "labels(first: 30) { nodes { name } } parent { number }" in FIELDS, True)
+    _LANE_ACCEPTED.clear()
     puts = []
     got = update("o/r", 5, boss, read=lambda: dict(acc, state="OPEN"), put=lambda *a: puts.append(a))
     check("C3 update hands the item's waits to its board", (got, puts[0][3]), (w, w))
@@ -850,10 +907,10 @@ def main(argv):
         update(os.environ["GITHUB_REPOSITORY"], int(os.environ["NUMBER"]), maintainers)
         return 0
     if argv == ["publish"]:
-        publish(render(fetch(os.environ.get("OWNER", "DiluxOne")), now_(), maintainers), os.environ.get("VIEW_REPO") or org.CENTRAL)
+        publish(render([lane_accepted(i) for i in fetch(os.environ.get("OWNER", "DiluxOne"))], now_(), maintainers), os.environ.get("VIEW_REPO") or org.CENTRAL)
         return 0
     if not argv:
-        sys.stdout.write(render(fetch(os.environ.get("OWNER", "DiluxOne")), now_(), maintainers))
+        sys.stdout.write(render([lane_accepted(i) for i in fetch(os.environ.get("OWNER", "DiluxOne"))], now_(), maintainers))
         return 0
     print(__doc__, file=sys.stderr)
     return 64
