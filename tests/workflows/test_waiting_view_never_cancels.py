@@ -18,7 +18,7 @@ def jobs():
 
 
 def test_c1_no_job_shares_a_group_between_items_nor_cancels_in_progress():
-    item = "${{ github.event.issue.number || github.event.pull_request.number }}"
+    item = "${{ inputs.pull-request || github.event.issue.number || github.event.pull_request.number }}"
     for name, job in jobs().items():
         conc = job.get("concurrency")
         if conc is None:
@@ -102,7 +102,7 @@ def test_c3_a_failing_check_of_its_own_still_fails_the_required_run():
     assert "continue-on-error" not in update
     assert not any("continue-on-error" in s for s in update["steps"]), "the board's update still fails the run"
     assert update["concurrency"] == {
-        "group": "waiting-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number }}",
+        "group": "waiting-${{ github.repository }}-${{ inputs.pull-request || github.event.issue.number || github.event.pull_request.number }}",
         "cancel-in-progress": False}
     # Only the view's steps, which ask for the rewrite, may continue on error.
     for jname, job in jobs().items():
