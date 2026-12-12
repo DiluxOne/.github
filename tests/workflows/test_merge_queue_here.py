@@ -174,5 +174,6 @@ def test_the_pull_requests_pipeline_is_unchanged():
         assert not runs(jobs[name], merge_group(), {n: "success" for n in jobs}), name
     names = [c[0] for c in checks(workflow("pull-request.yml"), pull_request())]
     for context in ("conventions / Conventions (branch, title, commits)", "conventions / Docs (links and names)",
-                    "actionlint", "Scripts (self-tests)", "test-first / Test first", "security-gate / Security gate"):
+                    "actionlint", "review / Claude review", "Scripts (self-tests)", "test-first / Test first",
+                    "security-gate / Security gate"):
         assert names.count(context) == 1, context

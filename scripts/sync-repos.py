@@ -2986,19 +2986,25 @@ def runs_on_merge_group(text):
 
 def queue_blockers(contexts, workflow_of, files):
     """#562: [(context, workflow or None, why)] of the checks a repository's
-    rules require that would never report in the merge queue: the workflow
-    that produces a context (`workflow_of`, from a recent pull request's
-    runs) does not run on `merge_group`, or no workflow could be found for
-    it. Empty: every required check runs in the queue. Pure."""
+    rules require that would never report in the merge queue: no workflow
+    that produces a context (`workflow_of`, a path or a list of them, from
+    a recent pull request's runs) runs on `merge_group`, or no workflow
+    could be found for it. One that does is enough (#1080: DiluxOne/.github
+    reports the conventions' checks from pull-request-edited.yml too, on an
+    edit). Empty: every required check runs in the queue. Pure."""
     out = []
     for context in sorted(set(contexts)):
-        path = workflow_of.get(context)
-        if not path:
+        paths = workflow_of.get(context) or []
+        paths = [paths] if isinstance(paths, str) else list(paths)
+        unread = [p for p in paths if p not in files]
+        if not paths:
             out.append((context, None, "no workflow of a recent pull request produces it"))
-        elif path not in files:
-            out.append((context, path, "its workflow could not be read"))
-        elif not runs_on_merge_group(files[path]):
-            out.append((context, path, "does not run on merge_group"))
+        elif any(p in files and runs_on_merge_group(files[p]) for p in paths):
+            continue
+        elif unread:
+            out.append((context, unread[0], "its workflow could not be read"))
+        else:
+            out.append((context, paths[0], "does not run on merge_group"))
     return out
 
 
@@ -3015,7 +3021,7 @@ def required_contexts(name, mine, org):
 
 
 def context_workflows(full, contexts=None, recent=5):
-    """{check name: workflow path} from the runs of the heads of the
+    """{check name: [workflow path]} from the runs of the heads of the
     repository's recent pull requests (up to `recent`, newest first, until
     every one of `contexts` is found): each check run's suite, its workflow
     run. One pull request alone may be a draft, closed before its checks
@@ -3029,8 +3035,8 @@ def context_workflows(full, contexts=None, recent=5):
         for page in pages:
             for c in page.get("check_runs", []):
                 path = suites.get((c.get("check_suite") or {}).get("id"))
-                if path:
-                    found.setdefault(c["name"], path)
+                if path and path not in found.setdefault(c["name"], []):
+                    found[c["name"]].append(path)
         if contexts and set(contexts) <= set(found):
             break
     return found
@@ -6004,6 +6010,13 @@ def self_test():
     got = queue_blockers({"pipeline / checks", "tests", "orphan"}, {"pipeline / checks": "a.yml", "tests": "b.yml", "gone": "z.yml"}, ready)
     check("#562 C3: a required check whose workflow lacks merge_group, or that no workflow produces, blocks the queue; one that runs there does not",
           got == [("orphan", None, "no workflow of a recent pull request produces it"), ("tests", "b.yml", "does not run on merge_group")], got)
+    # #1080: a check two workflows produce (DiluxOne/.github's conventions,
+    # from pull-request.yml and, on an edit, pull-request-edited.yml) runs
+    # in the queue when one of them runs on merge_group.
+    got = queue_blockers({"docs"}, {"docs": ["b.yml", "a.yml"]}, ready)
+    check("#1080: a required check is ready when one of the workflows that produce it runs on merge_group", got == [], got)
+    got = queue_blockers({"docs"}, {"docs": ["b.yml", "gone.yml"]}, ready)
+    check("#1080: none of them runs there and one is unread: could not tell", got == [("docs", "gone.yml", "its workflow could not be read")], got)
     said = []
     blocked = queue_run(False, False, required=True, out=said)
     check("#562 C3: the merge queue sync does not turn the queue on for it, and says why",
