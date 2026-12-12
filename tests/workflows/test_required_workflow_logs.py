@@ -92,3 +92,17 @@ def test_c2_the_queue_reads_each_failed_job_and_says_what_it_could_not(monkeypat
     assert ap.run_failed_logs("o/r", 5) == ("", "HTTP 404: run")
     said = ap.queue_log_text(9, [({"name": "Plugin tests"}, "", "HTTP 404: run")])
     assert "The log could not be read: gh said `HTTP 404: run`" in said and "```" not in said
+
+
+def test_c2_a_run_with_many_failed_jobs_keeps_every_job_within_the_lines(monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot_1056_many", ROOT / "scripts" / "autopilot.py")
+    ap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ap)
+    jobs = {"jobs": [{"id": i, "name": f"job {i}", "conclusion": "failure"} for i in range(20)]}
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps([jobs]))
+    monkeypatch.setattr(ap, "job_log", lambda repo, job: ("\n".join(f"line {n}" for n in range(100)), ""))
+    text, error = ap.run_failed_logs("o/r", 5)
+    assert error == "" and len(text.splitlines()) <= ap.QUEUE_LINES
+    said = ap.queue_log_text(9, [({"name": "Plugin tests"}, text, error)])
+    assert "=== job 0 ===" in said and "=== job 19 ===" in said

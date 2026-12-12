@@ -3350,8 +3350,10 @@ def failed_log_text(title, why, logs):
         if error and error[0]:
             parts.append(head + f"The log could not be read: gh said `{scrub(error[0])[:300].replace('`', chr(39))}`.\n")
             continue
-        tail = "\n".join(scrub(text or "").splitlines()[-QUEUE_LINES:])
-        tail = tail[-budget:] if budget > 0 else ""
+        if budget <= 0:
+            parts.append(head + "Left out: the logs above fill the size this file allows.\n")
+            continue
+        tail = "\n".join(scrub(text or "").splitlines()[-QUEUE_LINES:])[-budget:]
         budget -= len(tail)
         capped = review_capped(text) if str(run.get("name") or "").startswith(REVIEW_JOB) else ""
         note = f"The review did not run: \"{scrub(capped)[:400]}\"\n\n" if capped else ""
@@ -4502,7 +4504,8 @@ A class on html.
            checks_stop([(tf_job, steps, "")])),
           (True, True, True, False, False, True, True, False, ""))
     check("#1056: the logs past the character budget are left out, not kept whole",
-          checks_log_text(8, [(tf_job, "a" * QUEUE_CHARS), (rv_job, "b" * 50)]).count("b" * 50), 0)
+          ("b" * 50 in checks_log_text(8, [(tf_job, "a" * QUEUE_CHARS), (rv_job, "b" * 50)]), "Left out" in checks_log_text(8, [(tf_job, "a" * QUEUE_CHARS), (rv_job, "b")])),
+          (False, True))
     err = "failed to get run: HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/workflows/1)"
     unread = checks_stop([(tf_job, "", err), (rv_job, "", "HTTP 502")])
     check("#1056 C3: logs none of which could be read stop quoting gh's errors, never an empty log; one read goes on to the agent",
