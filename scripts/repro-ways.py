@@ -63,8 +63,10 @@ A way is one entry of `repro.ways`:
             runs only `run <cli|tests-cli> <command...>`, inside wp-env's
             containers, from a copy of `bin`'s package (and what it loads)
             made outside the checkout before the test is in place, which
-            the containers can write; `bin` is a link to that copy before
-            the teardown
+            the containers can write; `bin` is a link to that copy, and
+            the checkout's .npmrc, package.json and .wp-env*.json are
+            put back as they were, before the teardown; its run that
+            writes no report is `limit`, any other way's broken
   shots     for a browser way, the command that runs a pull request's
             affected specs ({tests}) through the screenshot configuration
             (scripts/screenshots.py, #564)

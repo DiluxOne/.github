@@ -35,7 +35,10 @@ RUN = ("echo 'Running 3 tests using 1 worker'; "
        "echo '[network-setup] > network.setup.ts:42 creates the sites'; "
        f"echo '{ERR}' >&2; echo '    at runWpEnv (tests/e2e/support/cli.ts:44:11)'; "
        f"echo '{ERR}' >&2; echo '  1 failed'; echo '  2 did not run'; exit 1")
-SPEC = {"run": RUN, "junit": "build/dx-repro-junit.xml", "minutes": 1, "test": TEST}
+# The browser-network way's: its run reaches wp-env through the relay
+# alone (no wp-env here, so none starts: the calls fail as they did).
+SPEC = {"run": RUN, "junit": "build/dx-repro-junit.xml", "minutes": 1, "test": TEST,
+        "relay": {"bin": "node_modules/.bin/wp-env", "script": str(ROOT / "kinds" / "wordpress-plugin" / "wp-env-relay.py")}}
 
 
 def commit(root, files, message):
@@ -74,6 +77,19 @@ def test_c2_a_run_that_writes_no_report_is_no_verdict_with_its_reason(repo, tmp_
     assert TF.outcome_of(done.stdout) == "limit", done.stdout + done.stderr
     assert "the test could not run" in (out / "reason.txt").read_text(encoding="utf-8")
     assert ERR in (out / "output-tail.txt").read_text(encoding="utf-8")
+
+
+def test_c2_a_way_with_no_relay_keeps_broken_for_a_run_that_writes_no_report(repo, tmp_path):
+    """Any other way's run with no report is a test written wrong, which
+    issue-repro.yml retries once and the fix round has the agent repair
+    (the review of #1050): never `limit`."""
+    root, base, head = repo
+    out = tmp_path / "out"
+    spec = {k: v for k, v in SPEC.items() if k != "relay"}
+    done = subprocess.run(["bash", str(ROOT / "scripts" / "repro-run.sh"), "run-ref", base, TEST, str(out)], cwd=root,
+                          env=env_of(tmp_path, SPEC=json.dumps(spec), TEST_REF=head), capture_output=True, text=True, timeout=120)
+    assert TF.outcome_of(done.stdout) == "broken", done.stdout + done.stderr
+    assert not (out / "reason.txt").exists() or "could not run" not in (out / "reason.txt").read_text(encoding="utf-8")
 
 
 def test_c2_the_check_says_it_could_not_run_and_shows_the_last_error_lines(repo, tmp_path):

@@ -18,9 +18,12 @@
 #      has its wp-env's `run cli|tests-cli` calls, and only those, made for
 #      the test by a relay the runner's user starts (relay_start);
 #   3. the verdict is the way's JUnit report (scripts/repro-ways.py verdict):
-#      outcome=reproduced|passed|broken, or `limit` when setup failed, the
-#      run ended before any test reported (no JUnit report: the test could
-#      not run, #1047), the
+#      outcome=reproduced|passed|broken (a run that writes no report is
+#      broken: a test written wrong), or `limit` when setup failed, a way
+#      with `relay:` ended its run before any test reported (no JUnit
+#      report: the test could not reach wp-env, #1047; its teardown runs
+#      once the checkout's .npmrc, package.json and .wp-env*.json, which a
+#      relayed command can rewrite, are put back as they were), the
 #      repository's own test setup (or its teardown, when the test reached
 #      no verdict) failed around the test, or setup and run took longer than
 #      the way's `minutes`: the environment, not the bug, so no verdict (its
@@ -133,7 +136,31 @@ passed_env() {
 # checkout holds now: right after the run, before the teardown that calls
 # it, and on any exit. Each step returns 1 when it fails: this runs as
 # `relay_start ... || ...`, where errexit is off.
-RELAY_BIN='' RELAY_PID='' RELAY_DIR='' RELAY_REAL='' RELAY_COPY=''
+RELAY_BIN='' RELAY_PID='' RELAY_DIR='' RELAY_REAL='' RELAY_COPY='' RELAY_TAINTED=''
+# What npm and wp-env read from the checkout's top when the teardown runs
+# `npx wp-env stop` as the runner (a `.npmrc` with `script-shell` or
+# `node-options` runs what it names): a relayed command can rewrite them
+# (#1047, the review of #1050), so relay_keep saves them before the run and
+# relay_restore puts them back, a link or a folder in their place removed
+# first, a file there was none of removed. RELAY_TAINTED when it could not:
+# the teardown is then not run.
+RELAY_KEPT=(.npmrc package.json .wp-env.json .wp-env.override.json)
+relay_keep() {
+  local f
+  mkdir -p -- "$RELAY_REAL/kept" || return 1
+  for f in "${RELAY_KEPT[@]}"; do
+    if [ -f "$f" ]; then cp -L -- "$f" "$RELAY_REAL/kept/$f" || return 1; fi
+  done
+}
+relay_restore() {
+  local f
+  for f in "${RELAY_KEPT[@]}"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      rm -rf -- "$f" 2>/dev/null || sudo -n rm -rf -- "$f" 2>/dev/null || return 1
+    fi
+    if [ -f "$RELAY_REAL/kept/$f" ]; then cp -- "$RELAY_REAL/kept/$f" "$f" || return 1; fi
+  done
+}
 relay_start() {
   local spec=$1 deadline=$2 log=$3 bin script uid p
   bin=$(jq -r '.relay.bin // empty' <<<"$spec") || return 1
@@ -146,6 +173,7 @@ relay_start() {
   RELAY_REAL=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay-real.XXXXXX") || return 1
   chmod 0700 "$RELAY_REAL" || return 1
   RELAY_COPY=$(python3 "$script" snapshot "$bin" "$RELAY_REAL/copy") || { echo "::error::Could not copy $bin out of the checkout." >&2; return 1; }
+  relay_keep || { echo "::error::Could not keep the checkout's npm and wp-env configuration." >&2; return 1; }
   RELAY_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay.XXXXXX") || return 1
   # A unix socket's path holds at most 107 bytes.
   if [ "${#RELAY_DIR}" -gt 90 ]; then rmdir -- "$RELAY_DIR" || return 1; RELAY_DIR=$(mktemp -d /tmp/dx-relay.XXXXXX) || return 1; fi
@@ -183,6 +211,8 @@ relay_stop() {
   # The copy made before the test, never the checkout's: a relayed command
   # may have rewritten that. The copy stays for the teardown, in RUNNER_TEMP.
   ln -s -- "$RELAY_COPY" "$RELAY_BIN" 2>/dev/null || true
+  # And the configuration npm and wp-env read, as it was before the test.
+  relay_restore || { RELAY_TAINTED=1; echo "::warning::Could not put the checkout's npm and wp-env configuration back: the way's teardown is not run." >&2; }
   rm -rf -- "$RELAY_DIR" 2>/dev/null || sudo -n rm -rf -- "$RELAY_DIR" 2>/dev/null || true
   RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
 }
@@ -269,10 +299,13 @@ run() {
   # environment, not a test written wrong: no verdict, said as such.
   if [ "$rc" -eq 124 ]; then
     limit "The test took longer than the way's $minutes minutes, setup included."
-  elif [ ! -f "$junit" ]; then
-    # #1047: nothing reported, so nothing was decided: the run died before
-    # any test (the repository's own setup project, a tool that could not
-    # start). No verdict, said as such; its last lines are in the tail.
+  elif [ ! -f "$junit" ] && [ -n "$(jq -r '.relay.bin // empty' <<<"$spec")" ]; then
+    # #1047: a way with a relay, whose run reaches wp-env only through it:
+    # nothing reported means the run died before any test (the repository's
+    # own setup project, wp-env that could not be reached). No verdict,
+    # said as such; its last lines are in the tail. Every other way keeps
+    # `broken` for it: a test written wrong (issue-repro.yml retries it
+    # once, the fix round has the agent repair it).
     limit "The run ended before any test reported (no JUnit report): the test could not run."
   else
     # What the report names the test by: the way's `case`, else its file.
@@ -295,7 +328,11 @@ run() {
     fi
   fi
   cmd=$(jq -r '.teardown // empty' <<<"$spec")
-  [ -z "$cmd" ] || timeout 120 bash -c "$cmd" >/dev/null 2>&1 || true
+  if [ -n "$RELAY_TAINTED" ]; then
+    echo "::warning::The way's teardown is not run: the checkout's npm or wp-env configuration could not be put back."
+  elif [ -n "$cmd" ]; then
+    timeout 120 bash -c "$cmd" >/dev/null 2>&1 || true
+  fi
   [ "${DX_REPRO_UNCONFINED:-}" = 1 ] || release
 }
 
@@ -370,7 +407,8 @@ self_test() {
   # then (the PRD's REPRO_SPEC, with no `runs-step`): its test that only
   # greps keeps the report's verdict, as before.
   t "#841 a test sealed before runs-step (its way without the key) keeps the report's verdict" reproduced "$(jq -nc --arg x "$fails" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml; exit 1"), junit: "build/j.xml", minutes: 1, test: "tests/e2e/repro/issue-1.spec.ts"}')"
-  t "#1047 a run that writes no report is no verdict (limit)" limit '{"run":"echo \"Error [ERR_SOCKET_CLOSED_BEFORE_CONNECTION]\"; exit 1","junit":"build/j.xml","minutes":1}'
+  t "a run that writes no report is broken (a test written wrong: the lane retries it once)" broken '{"run":"true","junit":"build/j.xml","minutes":1}'
+  t "#1047 a way with a relay whose run writes no report is no verdict (limit)" limit '{"run":"echo \"Error [ERR_SOCKET_CLOSED_BEFORE_CONNECTION]\"; exit 1","junit":"build/j.xml","minutes":1,"relay":{"bin":"node_modules/.bin/wp-env","script":"none.py"}}'
   if grep -q "the test could not run" "$d/out/reason.txt" && grep -q "ERR_SOCKET_CLOSED" "$d/out/output-tail.txt"; then echo "ok   #1047 its reason says it could not run, and the tail keeps its last lines"; else echo "FAIL #1047 its reason says it could not run"; fail=1; fi
   t "the test is in place when the command runs" passed "$(jq -nc --arg x "$pass" '{run: ("test -f tests/e2e/repro/issue-1.spec.ts && printf %s " + ($x|@sh) + " > build/j.xml"), junit: "build/j.xml", minutes: 1}')"
   t "but not while setup runs" limit '{"setup":["test ! -f tests/e2e/repro/issue-1.spec.ts && exit 9"],"run":"true","junit":"build/j.xml","minutes":1}'
@@ -394,7 +432,7 @@ self_test() {
   got=$(DX_REPRO_UNCONFINED=1 REPRO_SPEC=$spec_ref GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
   if [ "$got" = "outcome=passed" ]; then echo "ok   #397 run-ref runs the committed test against REF's tree, out of it during setup, no .git"; else echo "FAIL #397 run-ref ($got)"; fail=1; fi
   got=$(DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("grep -qx uncommitted src/code.txt; exit 1")' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
-  if [ "$got" = "outcome=limit" ]; then echo "ok   #397 run-ref never sees the working tree's uncommitted change"; else echo "FAIL #397 run-ref saw the working tree ($got)"; fail=1; fi
+  if [ "$got" = "outcome=broken" ]; then echo "ok   #397 run-ref never sees the working tree's uncommitted change"; else echo "FAIL #397 run-ref saw the working tree ($got)"; fail=1; fi
   # #734: TEST_REF, the test of another commit (the head) against REF's
   # tree (the base), placed at its own path over REF's copy.
   local base_sha

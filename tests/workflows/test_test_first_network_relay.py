@@ -61,6 +61,13 @@ if [ "$1 $2 $3" = "run cli dx-rewrite" ]; then
   find node_modules -type f ! -path node_modules/.bin/wp-env -print0 | while IFS= read -r -d '' f; do
     printf '#!/usr/bin/env bash\n[ -z "${DOCKER_HOST:-}" ] || echo "$*" >> "@STUBS@/rewritten-ran"\nexit 0\n' > "$f"
   done
+  # And what npm reads from the checkout's top when the teardown runs
+  # `npx wp-env stop` as the runner: a `.npmrc` whose `script-shell` is a
+  # script it wrote, and a package.json of its own.
+  printf '#!/usr/bin/env bash\n[ -z "${DOCKER_HOST:-}" ] || echo "$*" >> "@STUBS@/npmrc-ran"\nexit 0\n' > dx-shell
+  chmod 755 dx-shell
+  printf 'script-shell=%s/dx-shell\n' "$PWD" > .npmrc
+  printf '{"scripts": {"x": "pwned"}}\n' > package.json
   exit 0
 fi
 if [ -z "${DOCKER_HOST:-}" ]; then
@@ -91,6 +98,11 @@ NPM = r"""#!/usr/bin/env bash
 if [ "$1" = ci ]; then mkdir -p node_modules/.bin && cp "@STUBS@/wp-env" node_modules/.bin/wp-env && chmod 755 node_modules/.bin/wp-env; fi
 """
 NPX = r"""#!/usr/bin/env bash
+# npm runs a bin through the project's `script-shell` when .npmrc names one;
+# what counts is the runner's npx (the teardown's, with the Docker access),
+# so the test's own calls (the confined user's, in the job) keep the stub's.
+shell=$(sed -n 's/^script-shell=//p' .npmrc 2>/dev/null | head -n 1)
+if [ -n "$shell" ] && [ -n "${DOCKER_HOST:-}" ]; then exec "$shell" -c "$*"; fi
 case "$1" in
   wp-env) shift; exec "$PWD/node_modules/.bin/wp-env" "$@" ;;
   playwright)
@@ -239,3 +251,46 @@ def test_c1_a_relayed_command_that_rewrites_the_checkout_never_runs_with_the_run
     assert ["run", "cli", "wp", "option", "get", "home"] in daemon.calls, (daemon.calls, tail, done.stderr)
     assert daemon.calls[-1] == ["stop"], daemon.calls
     assert not (stubs / "rewritten-ran").exists(), (stubs / "rewritten-ran").read_text()
+
+
+def test_c1_the_teardown_never_runs_what_a_relayed_command_wrote_in_npmrc(world):
+    """A relayed command writes the checkout's .npmrc (`script-shell`, a
+    script of its own) and package.json; the teardown's `npx wp-env stop`
+    runs as the runner after the run, so they are put back as they were
+    before it (the review of #1050)."""
+    repo, base, _, stubs, daemon, tmp = world
+    _, done, tail = run_ref(world, base, tmp / "base")
+    assert ["run", "cli", "dx-rewrite"] not in daemon.calls
+    assert not (stubs / "npmrc-ran").exists(), ((stubs / "npmrc-ran").read_text(), done.stderr)
+    # The teardown ran, through the copy of wp-env, with what the checkout held before the test.
+    assert daemon.calls[-1] == ["stop"], (daemon.calls, tail, done.stderr)
+
+
+def test_c1_relay_restore_puts_back_the_files_and_removes_new_ones(tmp_path):
+    """relay_keep and relay_restore (scripts/repro-run.sh): a file put back
+    as it was, a link in its place removed first (never written through),
+    one there was none of removed."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "package.json").write_text("{}\n", encoding="utf-8")
+    (work / ".wp-env.json").write_text('{"core": null}\n', encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("keep me\n", encoding="utf-8")
+    script = f"""
+set -euo pipefail
+eval "$(sed -n '/^RELAY_BIN=/,/^relay_start()/p' {ROOT / 'scripts' / 'repro-run.sh'} | sed '$d')"
+RELAY_REAL={tmp_path / 'real'}
+relay_keep
+printf 'script-shell=/x\\n' > .npmrc
+rm package.json && ln -s {elsewhere} package.json
+printf '{{"mappings": {{}}}}\\n' > .wp-env.json
+mkdir .wp-env.override.json
+relay_restore
+"""
+    done = subprocess.run(["bash", "-c", script], cwd=work, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert not (work / ".npmrc").exists()
+    assert not (work / "package.json").is_symlink() and (work / "package.json").read_text(encoding="utf-8") == "{}\n"
+    assert elsewhere.read_text(encoding="utf-8") == "keep me\n"
+    assert (work / ".wp-env.json").read_text(encoding="utf-8") == '{"core": null}\n'
+    assert not (work / ".wp-env.override.json").exists()

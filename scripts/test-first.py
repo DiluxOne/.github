@@ -47,8 +47,8 @@ The verdict:
     (`reproduced`), the same as a `fix`; one that only breaks there (an
     ImportError, a missing file: `broken`) asserted nothing, so the test
     that fails before the change is missing (#845);
-  - a test that could not run (`limit`: setup, time, or a run that ended
-    before any test reported) fails the check as "could not run", never
+  - a test that could not run (`limit`: setup, time, or the run of a way
+    with `relay:` that ended before any test reported) fails the check as "could not run", never
     passes it; the check says why, side by side, and shows the run's last
     error lines (#1047), in the summary and in its log, where the
     autopilot reads them (scripts/autopilot.py test_first_unrunnable).
