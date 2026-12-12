@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1094,
+  "prd_sha256": "1d56f9c3ccf167dc704d54e47d5a9e7d7b94a854f70c4be280bb2286a08b87fb",
+  "prd": "### Problem\n\nThe lane's startup-failure exception keys by (repository, workflow) and reads the workflow's last run of any event, so a workflow blocked on one event and running on others rolls every release back.\n\n### Scope\n\n- `scripts/release-lane.py`: `run_key` and the earlier run's read (`runs_since`) by (repository, workflow, event).\n\n### Out of scope\n\n- Users+'s own callers sync (#272).\n\n### Acceptance criteria\n\n- C1: Given a `pull_request_target` `startup_failure` after the move, when the same workflow's last `pull_request_target` run before the move ended in `startup_failure` and its last run of any event was an `issues` failure, then it is not the release's.\n- C2: Given the earlier run's read, when the lane reads it, then it asks for the same event (`event=` in the query).\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T12:04:13Z",
+  "policy": "DiluxOne/.github@1eb16232584ed148f5c1d29d2222d133156db710",
+  "how": "own-bug"
+}
