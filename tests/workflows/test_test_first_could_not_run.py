@@ -193,7 +193,7 @@ case "$*" in
   "api repos/o/r/actions/runs/1/jobs"*) printf '[{"jobs":[{"id":5,"name":"test-first / Test first","conclusion":"failure","html_url":"u"}]}]' ;;
   "api repos/o/r/issues/8/comments"*) printf '[[]]' ;;
   "pr view 8"*) printf '{"headRefOid":"abc"}' ;;
-  "run view --job 5"*) cat "@LOG@" ;;
+  "api --allow-escape-sequences repos/o/r/actions/jobs/5/logs"*) cat "@LOG@" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 """
@@ -206,7 +206,7 @@ def test_c3_the_fix_round_stops_on_it_and_starts_the_agent_otherwise(tmp_path, u
     (tmp_path / "gh").write_text(GH.replace("@LOG@", str(log)), encoding="utf-8")
     (tmp_path / "gh").chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "PR": "8", "GITHUB_RUN_ID": "1"}
-    done = subprocess.run(["python3", str(ROOT / "scripts" / "autopilot.py"), "test-first-unrunnable"], env=env,
+    done = subprocess.run(["python3", str(ROOT / "scripts" / "autopilot.py"), "checks-stop"], env=env,
                           capture_output=True, text=True, timeout=60)
     if unrunnable:
         assert done.returncode == 0, done.stdout + done.stderr
@@ -215,7 +215,7 @@ def test_c3_the_fix_round_stops_on_it_and_starts_the_agent_otherwise(tmp_path, u
         assert done.returncode == 1, done.stdout + done.stderr
         assert AP.STOP not in done.stdout
     workflow = (ROOT / ".github" / "workflows" / "autopilot.yml").read_text(encoding="utf-8")
-    assert "autopilot.py test-first-unrunnable" in workflow
+    assert "autopilot.py checks-stop" in workflow
 
 
 def test_c3_the_fix_prompt_never_asks_for_a_re_run_of_a_test_that_could_not_run():
