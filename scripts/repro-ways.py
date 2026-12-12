@@ -92,6 +92,12 @@ LEVEL=pr): the pack's, then the repository's.
   repro-ways.py brief     the way's part of the writer's brief (markdown)
   repro-ways.py lint FILE exit 1, saying why, when FILE reads a stylesheet
                           as text: never a reproduction of how a page looks
+  repro-ways.py failures JUNIT
+                          what each failed or errored test case of a JUnit
+                          report says (#1098): its name, then its message and
+                          text, at most FAILURE_LINES lines each and
+                          FAILURE_CASES cases, for the log; nothing for a
+                          report with none or none that can be read
   repro-ways.py verdict JUNIT NAME [ASSERTION]
                           reproduced|passed|broken|environment from a JUnit
                           report, for the test file NAME (every case, when
@@ -831,6 +837,38 @@ def emit(pairs):
             fh.write(text + "\n")
 
 
+FAILURE_LINES = 40
+FAILURE_CASES = 5
+
+
+def failures(junit):
+    """Lines saying what each failed or errored case of JUNIT says (#1098):
+    `<classname> › <name>`, then its message and text, bounded. Empty when
+    the report cannot be read or no case failed. Pure but for the read."""
+    try:
+        root = ET.parse(junit).getroot()
+    except (ET.ParseError, OSError):
+        return []
+    out, shown = [], 0
+    for case in root.iter("testcase"):
+        bad = case.find("failure")
+        if bad is None:
+            bad = case.find("error")
+        if bad is None:
+            continue
+        if shown == FAILURE_CASES:
+            out.append("(more failed cases in the JUnit report)")
+            break
+        shown += 1
+        text = "\n".join(x for x in ((bad.get("message") or "").strip(), (bad.text or "").strip()) if x)
+        lines = text.splitlines() or ["(no message)"]
+        out.append(f"{case.get('classname') or ''} › {case.get('name') or ''}")
+        out.extend("  " + line for line in lines[:FAILURE_LINES])
+        if len(lines) > FAILURE_LINES:
+            out.append(f"  ({len(lines) - FAILURE_LINES} more lines)")
+    return out
+
+
 def self_test():
     failed = 0
 
@@ -1273,6 +1311,24 @@ def self_test():
             got.append((rc, verdict(os.path.join(d, spec["junit"]), os.path.basename(spec["test"]), spec.get("assertion"))))
         check("#707 the fixed test reproduces while the scenario's greeting says helo, and passes when it does not or there is none",
               got, [(1, "reproduced"), (0, "passed"), (0, "passed")])
+    with tempfile.TemporaryDirectory() as d:
+        rep = os.path.join(d, "j.xml")
+        long = "\n".join(f"line {i}" for i in range(FAILURE_LINES + 3))
+        cases = "".join(f'<testcase name="t{i}" classname="c.spec.ts"><failure message="m{i}"/></testcase>' for i in range(FAILURE_CASES))
+        open(rep, "w").write('<testsuites><testsuite><testcase name="ok" classname="a.spec.ts"/>'
+                             '<testcase name="off" classname="a.spec.ts"><failure message="Error: expect(received).toBe(expected)">'
+                             f'Expected: 1\nReceived: 2</failure></testcase><testcase name="long" classname="b.spec.ts"><error>{long}</error></testcase>'
+                             f'{cases}</testsuite></testsuites>')
+        got = failures(rep)
+        check("#1098 C1 a failed case: its name, then its message and text",
+              got[:4], ["a.spec.ts › off", "  Error: expect(received).toBe(expected)", "  Expected: 1", "  Received: 2"])
+        check("#1098 C1 an errored case too, cut at FAILURE_LINES lines",
+              (got[4], got[4 + FAILURE_LINES], got[5 + FAILURE_LINES]), ("b.spec.ts › long", f"  line {FAILURE_LINES - 1}", "  (3 more lines)"))
+        check("#1098 C1 at most FAILURE_CASES cases, then a line saying there are more",
+              (sum(1 for x in got if " › " in x), got[-1]), (FAILURE_CASES, "(more failed cases in the JUnit report)"))
+        open(rep, "w").write('<testsuites><testsuite><testcase name="ok" classname="a"/></testsuite></testsuites>')
+        check("#1098 C1 nothing for a report with no failure, nor one that cannot be read",
+              (failures(rep), failures(os.path.join(d, "none.xml"))), ([], []))
     print(f"{'all tests passed' if not failed else f'{failed} failed'}")
     return 1 if failed else 0
 
@@ -1299,6 +1355,10 @@ def main():
         if why:
             print(why)
             return 1
+        return 0
+    if len(args) == 2 and args[0] == "failures":
+        for line in failures(args[1]):
+            print(line)
         return 0
     if len(args) in (3, 4) and args[0] == "verdict":
         got, why = judged(args[1], args[2], args[3] if len(args) == 4 and args[3] else None, os.environ.get("SPEC") or "")
