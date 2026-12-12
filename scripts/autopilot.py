@@ -1046,7 +1046,11 @@ def workflows_split(base, new, cwd=None):
                     raise RuntimeError(f"{c[:12]}: the merge leaves .github/workflows/ in conflict")
                 source = merged.stdout.decode().split()[0]
             run("read-tree", c, env=env)
-            run("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", WF_DIR, env=env)
+            # Out of this index alone, never checked against the checkout,
+            # which may be at the base (#1100: git rm --cached refused).
+            inside = run("ls-files", "-z", "--", WF_DIR, env=env)
+            if inside:
+                run("update-index", "-z", "--force-remove", "--stdin", env=env, data=inside)
             listed = wf_entries(source)
             if listed:
                 run("update-index", "-z", "--index-info", env=env, data=listed)

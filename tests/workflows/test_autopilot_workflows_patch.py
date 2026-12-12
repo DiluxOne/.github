@@ -678,3 +678,20 @@ def test_c5_the_write_token_reaches_the_push_alone(tmp_path, monkeypatch):
     assert seen["token"] == "workflows-token"
     import os
     assert os.environ["GH_TOKEN"] == "comment-token"
+
+
+def test_1100_the_split_runs_with_the_checkout_at_the_base(tmp_path):
+    """#1100: in the apply job the checkout is at the base, where the
+    workflow is as before; the split's own index must not be checked
+    against it (git rm --cached refused there)."""
+    repo, base, new = repo_with_work(tmp_path)
+    git(repo, "checkout", "-q", base)
+    ap = autopilot()
+    try:
+        head, patch, err = *ap.workflows_split(base, new, cwd=str(repo)), None
+    except RuntimeError as e:
+        head, patch, err = None, b"", str(e)
+    assert err is None, err
+    assert git(repo, "show", f"{head}:.github/workflows/ci.yml") == git(repo, "show", f"{base}:.github/workflows/ci.yml")
+    assert git(repo, "show", f"{head}:package.json") == git(repo, "show", f"{new}:package.json")
+    assert b"node-version: 26" in patch and b"lint.yml" in patch
