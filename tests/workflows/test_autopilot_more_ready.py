@@ -3,6 +3,7 @@ for review (not a draft). The continue runs a ready pull request only as a
 fix round, which it starts from `answered_stop` on its board (#1009): `more`
 writes it, with the extension at the cap, and alone below it (a ready pull
 request does not continue by itself, unlike a draft)."""
+import inspect
 import json
 
 from test_autopilot_more import World, board
@@ -86,6 +87,7 @@ def test_below_its_cap_a_ready_pull_request_resumes_after_both_extensions_too():
     ap = autopilot()
     two = [{"by": "boss", "at": "t", "comment": "u"}] * 2
     st = {"runs": [{"n": n, "free": False} for n in range(1, 11)], "extensions": two}
+    assert "ready" in inspect.signature(ap.more_plan).parameters, "more_plan cannot tell a ready pull request"
     assert ap.more_plan(True, st, True, 5, False, False, True)["reply"] == "resumed"
     assert ap.more_plan(True, st, True, 5, True, False, True)["reply"] == "spent"
 
@@ -119,6 +121,7 @@ def test_the_fix_round_reads_the_hint_of_a_more_with_no_end_before_it():
         {"author": {"login": "dilux-bot[bot]"}, "createdAt": "2026-12-12T17:30:36Z", "body": "<!-- dx-autopilot-cap --> spent"},
         {"author": {"login": "boss"}, "createdAt": "2026-12-12T17:33:00Z", "body": "/autopilot more\nput the .pot back as main has it"},
     ]
+    assert "from_more" in inspect.signature(ap.answers).parameters, "answers cannot read from a /autopilot more"
     got = ap.answers(comments, {"boss"}, ended_only=True, from_more=True)
     assert "put the .pot back" in got and "an older note" not in got, got
     # The Spec's read (no FROM_MORE) still reads nothing with no end.
