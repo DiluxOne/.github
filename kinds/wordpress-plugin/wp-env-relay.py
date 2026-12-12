@@ -89,6 +89,9 @@ def log(text):
 def handle(conn, real_bin, uid, deadline):
     if peer_uid(conn) != uid:
         log("refused a caller of another user")
+        # Read its request (bounded, never run): closing with it unread resets the
+        # connection, and the caller would see "relay gone" (1) instead of the refusal (2).
+        read_request(conn)
         send(conn, {"e": "wp-env relay: refused: not the test's user\n"})
         send(conn, {"rc": 2})
         return
@@ -226,6 +229,23 @@ def self_test():
             _, err = srv.communicate()
         check("every relayed command is logged", "wp-env run tests-cli wp site list" in err, True)
         check("every refusal is logged", "refused stop" in err, True)
+        other = os.path.join(d, "other")
+        srv = subprocess.Popen([sys.executable, __file__, "serve", other, real, str(os.getuid() + 1), str(int(time.time()) + 4)],
+                               env=env, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(100):
+                if os.path.exists(other):
+                    break
+                time.sleep(0.05)
+            got = subprocess.run([sys.executable, __file__, "call", other, "run", "tests-cli", "wp", "site", "list"],
+                                 capture_output=True, text=True)
+            check("a caller of another user is refused, saying so, and nothing runs",
+                  (got.returncode, "not the test's user" in got.stderr, got.stdout), (2, True, ""))
+        finally:
+            srv.kill()
+            _, err = srv.communicate()
+        check("the other user's call is logged as refused, and no command with it",
+              ("refused a caller of another user" in err, "wp-env run" in err), (True, False))
         got = subprocess.run([sys.executable, __file__, "call", os.path.join(d, "none"), "run", "cli", "wp"], capture_output=True, text=True)
         check("no relay: the call fails", got.returncode, 1)
     print("all tests passed" if not failed else f"{failed} failed")
