@@ -50,7 +50,18 @@ print("There were 9 errors:\n\n1) Tests\\Unit\\TranslationsTest::test_spanish\nN
 sys.exit(2)
 """
 
-needs_gettext = pytest.mark.skipif(shutil.which("msgfmt") is None, reason="gettext (msgfmt) is not installed")
+# Where gettext is not installed (Test first's runner, which installs no
+# tools for this repository's own tests), a stand-in msgfmt writes the .mo
+# from the .po, so these tests run everywhere and never skip: a skipped test
+# is no verdict (#1069).
+FAKE_MSGFMT = r"""#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+out = args[args.index("-o") + 1]
+src = [a for a in args if a.endswith(".po")][-1]
+with open(src, "rb") as fh, open(out, "wb") as mo:
+    mo.write(b"\xde\x12\x04\x95" + fh.read())
+"""
 
 
 def git(root, *args):
@@ -90,6 +101,10 @@ def make_plugin(tmp_path, own_policy="kind: wordpress-plugin\n"):
     docker = fake / "docker"
     docker.write_text(FAKE_DOCKER, encoding="utf-8")
     docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+    if shutil.which("msgfmt") is None:
+        msgfmt = fake / "msgfmt"
+        msgfmt.write_text(FAKE_MSGFMT, encoding="utf-8")
+        msgfmt.chmod(msgfmt.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "docker.log"
     env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "RUNNER_ENVIRONMENT", "KIND", "TEST_REF")}
     env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", DOCKER_LOG=str(log), TMPDIR=str(tmp_path))
@@ -110,7 +125,6 @@ def outcome(stdout):
     return found[-1] if found else ""
 
 
-@needs_gettext
 def test_c1_test_first_compiles_the_translations_before_the_unit_suite(plugin):
     env = dict(plugin["env"], TEST_REF=plugin["head"])
     got = subprocess.run(["bash", str(SANDBOX), "run-ref", plugin["head"], TEST], cwd=plugin["root"], env=env,
@@ -126,7 +140,6 @@ def test_c1_test_first_compiles_the_translations_before_the_unit_suite(plugin):
 
 
 
-@needs_gettext
 def test_a_preparation_that_fails_is_no_verdict_and_reads_nothing_outside(tmp_path):
     """A pull request whose `.po` is a link to a runner file: the
     preparation refuses it, the test is not run, and the outcome is
@@ -166,7 +179,6 @@ def after_image(args):
     return rest[2:]
 
 
-@needs_gettext
 @pytest.mark.parametrize("own_policy", ["kind: wordpress-plugin\n", "high-risk: []\n"], ids=["kind-in-policy", "kind-in-repos-yml"])
 def test_c2_test_first_at_the_head_runs_what_the_unit_jobs_run(tmp_path, monkeypatch, own_policy):
     """The plan of a fix's pull request in a wordpress-plugin repository
@@ -209,7 +221,7 @@ def steps_text(workflow, job):
 
 
 def test_c3_the_pack_declares_the_unit_suite():
-    unit = yaml_of(ROOT / "kinds" / "wordpress-plugin" / "pack.yml")["unit"]
+    unit = yaml_of(ROOT / "kinds" / "wordpress-plugin" / "pack.yml").get("unit") or {}
     assert {"prepare", "command", "suite"} <= set(unit)
     assert unit["suite"] == "tests/Unit"
     assert any("plugin-i18n.sh" in " ".join(step["run"]) for step in unit["prepare"])
