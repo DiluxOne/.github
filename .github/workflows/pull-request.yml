@@ -25,6 +25,18 @@ name: Pull request
 # "own checks" (repos.yml `required-checks`, written by `sync-repos.py
 # own-checks`) requires them: a pull request whose tests are red cannot
 # merge, and one with nothing for them to check sees them report success.
+# The merge queue (#1080): every check main's rulesets require reports in
+# the queue's group too, under the same name. The cheap ones run here on the
+# group's head: "conventions / Docs (links and names)", "actionlint" and
+# "Scripts (self-tests)"; "conventions / Conventions (branch, title,
+# commits)" reports skipped there (its job runs on a pull request only,
+# whose branch, title and commits the group's are not), which a required
+# check counts as passed. The ones decided on each pull request ("review /
+# Claude review", "test-first / Test first", "security-gate / Security
+# gate") are skipped here and pass in the group from merge-queue.yml, which
+# runs on a group alone, so no pull request ever has a second check of
+# those names. Nothing else runs on a group: every job that reads a secret
+# runs on a pull request (or a push) only.
 
 on:
   # An edit of the title or description is handled by pull-request-edited.yml.
@@ -32,6 +44,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -264,6 +278,8 @@ jobs:
   # contributor's laptop.
   scripts-macos:
     name: Scripts on macOS (the contributor's tools)
+    # Not required: not run again in the merge queue's group (#1080).
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -286,6 +302,7 @@ jobs:
   # script is read from main, like the review's: a pull request's own
   # copy runs only once merged.
   assignee:
+    if: github.event_name != 'merge_group'
     permissions: {}
     uses: ./.github/workflows/pull-request-assignee.yml
     with:
@@ -300,7 +317,8 @@ jobs:
     needs: [conventions, actionlint, scripts, security-gate]
     # #820: not when an autopilot pull request is marked ready: the push
     # that follows, with the ready commit, starts the one review.
-    if: ${{ !(github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN) }}
+    # #1080: never in the merge queue's group (merge-queue.yml reports there).
+    if: ${{ github.event_name != 'merge_group' && !(github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN) }}
     permissions:
       contents: read
       pull-requests: write
@@ -319,7 +337,7 @@ jobs:
     needs: [review, test-first]
     # #888: not on a run whose commit is no longer the head (its review
     # was skipped); the head's run decides.
-    if: always() && needs.review.result != 'skipped' && needs.review.outputs.current != 'false'
+    if: always() && github.event_name != 'merge_group' && needs.review.result != 'skipped' && needs.review.outputs.current != 'false'
     # Its `repro` job reads the lane issue a reproduced bug's fix closes (#397).
     permissions:
       contents: read

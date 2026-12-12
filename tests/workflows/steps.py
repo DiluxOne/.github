@@ -28,7 +28,7 @@ TOKEN = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|,|'[^']*'|[A-Za-z_][A-Za-z0-9_.*-
 
 
 FUNCS = {"contains": lambda seq, x: x in seq, "startsWith": lambda s, p: s.startswith(p),
-         "toJSON": lambda v: json.dumps(v), "cancelled": lambda: False, "always": lambda: True}
+         "toJSON": lambda v: json.dumps(v), "fromJSON": json.loads, "cancelled": lambda: False, "always": lambda: True}
 
 
 def evaluate(expr, ctx):
