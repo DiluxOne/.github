@@ -125,6 +125,23 @@ def test_c1_test_first_compiles_the_translations_before_the_unit_suite(plugin):
     assert not list((plugin["root"] / "languages").glob("*.mo"))
 
 
+
+@needs_gettext
+def test_a_preparation_that_fails_is_no_verdict_and_reads_nothing_outside(tmp_path):
+    """A pull request whose `.po` is a link to a runner file: the
+    preparation refuses it, the test is not run, and the outcome is
+    `limit` (could not run), never `broken` blamed on the change."""
+    p = make_plugin(tmp_path)
+    secret = tmp_path / "secret.po"
+    secret.write_text(PO, encoding="utf-8")
+    (p["root"] / "languages" / "my-es_ES.po").unlink()
+    (p["root"] / "languages" / "my-es_ES.po").symlink_to(secret)
+    head = commit(p["root"], {}, "fix: a link")
+    got = subprocess.run(["bash", str(SANDBOX), "run-ref", head, TEST], cwd=p["root"], env=dict(p["env"], TEST_REF=head),
+                         capture_output=True, text=True)
+    assert outcome(got.stdout) == "limit", got.stdout + got.stderr
+    assert calls(p["log"]) == []
+
 def load(name):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / "scripts" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)

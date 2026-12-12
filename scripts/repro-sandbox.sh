@@ -50,8 +50,9 @@
 # then its `command` on the test alone and on its `suite`. A preparation
 # that fails is no verdict (outcome=limit), never the test's doing.
 #
-# Environment: PHP_VERSION (default 8.5); KIND (default: the `kind:` of the
-# tree's .github/review-policy.yml, which only selects a pack).
+# Environment: PHP_VERSION (default 8.5); KIND (default: repos.yml's kind
+# for GITHUB_REPOSITORY, else the `kind:` of the tree's
+# .github/review-policy.yml, which only selects a pack).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
