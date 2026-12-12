@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1100,
+  "prd_sha256": "1776c95c9a5f8bb6db891c390c2e81f2151b0f38633cf14f5cf87839866e55f0",
+  "prd": "### Problem\n\nThe workflows split takes paths out of its temporary index with `git rm --cached`, which checks them against the checkout and refuses when both differ.\n\n### Scope\n\n- `scripts/autopilot.py` `workflows_split`: remove the paths from its index with `git update-index --force-remove`, which never reads the checkout.\n\n### Out of scope\n\n- The patch's comment and `/autopilot workflows`.\n\n### Acceptance criteria\n\n- C1: Given a checkout at the base and an agent commit that changes a workflow, when `workflows_split` runs, then it returns the commits without that change and the patch with it.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T13:34:43Z",
+  "policy": "DiluxOne/.github@1e535b52d6e2"
+}
