@@ -16,6 +16,7 @@ Within `v7`, from the version that raises the PHP floor to 8.3 (#1108), every pl
 
 - Raise `Requires PHP` to 8.3 in `readme.txt` and in the main plugin file's header, and every doc and `AGENTS.md` line that names the old minimum. The checks accept it: 8.3 is not above the pack's minimum.
 - In a plugin that has released a version, the pull request is a breaking change for its sites: titled `feat!:` (its `type:*` label `breaking`, so its next version is a major), with a changelog fragment, `changelog.d/<issue>.md`, that opens with `Breaking changes:` and says the plugin now requires PHP 8.3 and that a site on an older PHP must upgrade PHP before updating the plugin.
+- Close every open Dependabot security alert: bump the dependency, or, when it comes in indirectly (Dependabot opens no pull request for those), pin a fixed version with `overrides` in `package.json` (Composer's equivalent for a PHP package), and check it against every tool that pulls it in. The same development packages recur across the plugins (isomorphic-git, minimatch, glob, ws, cross-spawn, terser, fast-xml-parser).
 
 ## Migrating a repository from `v5` to `v6`
 
