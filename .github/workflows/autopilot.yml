@@ -90,7 +90,11 @@ name: Autopilot
 #                   review says: GitHub runs no checks on it, and the fix
 #                   round merges main into its branch first. One that
 #                   is only behind main, the bot brings in step itself
-#                   (GitHub's update-branch) and no agent runs.
+#                   (GitHub's update-branch) and no agent runs. One a
+#                   decider's answer to its stop started (#1009:
+#                   review-reply.yml wrote `answered_stop` on the pull
+#                   request's board, read once and cleared here) runs one
+#                   fix round whose prompt carries that answer.
 #
 # Before `finish ready` (#482) the agent runs the local review's checks on
 # its own diff (scripts/local-review.sh --no-claude: the conventions, the
