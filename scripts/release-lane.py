@@ -57,7 +57,8 @@ in the test repository; a breaking change waits on a person.
         for `--minutes` after `vN` moved, every `--every` seconds: the runs
         of every adopted repository (org.yml `adopted-property`) since the
         move that ended in `startup_failure` (but for a workflow whose
-        last run before the move ended so too, #1043) or failed in one of the
+        last run before the move for the same event ended so too, #1043,
+        #1094) or failed in one of the
         engine's own steps of an engine job (ENGINE_STEPS, never the
         product's lint or tests inside it), read with GH_READ_TOKEN; on the
         first, `vN` back at P, a bug with the
@@ -709,8 +710,10 @@ ENGINE_STEPS = ("Set up job", "The organisation's configuration (#197)", "The or
 
 
 def run_key(run_):
-    """(repository, workflow id) of a run, the key of `before`. Pure."""
-    return ((run_.get("repository") or {}).get("full_name"), run_.get("workflow_id"))
+    """(repository, workflow id, event) of a run, the key of `before`: a
+    workflow GitHub blocks on one event still runs on its others (#1094).
+    Pure."""
+    return ((run_.get("repository") or {}).get("full_name"), run_.get("workflow_id"), run_.get("event"))
 
 
 def engine_failure(run_, central, before=None):
@@ -720,8 +723,9 @@ def engine_failure(run_, central, before=None):
     of the engine (one of its `referenced_workflows`, whose jobs are named
     `<caller> / <job>`) failed in one of ENGINE_STEPS. A run that never
     started is not the release's when its workflow's last run before the
-    move ended so too (`before`, {(repository, workflow id): conclusion},
-    #1043: GitHub's block of an event, not the engine); one whose earlier
+    move for the same event ended so too (`before`, {(repository,
+    workflow id, event): conclusion}, #1043, #1094: GitHub's block of an
+    event, not the engine); one whose earlier
     run is not in `before` (unread, or none) still is. Pure."""
     if run_.get("conclusion") == "startup_failure":
         return (before or {}).get(run_key(run_)) != "startup_failure"
@@ -768,7 +772,7 @@ def adopted(org_name, prop, run=sh):
 def runs_since(full, since, run=sh, before=None):
     """The runs of `full` since `since`, a failed one with its failed jobs.
     For each workflow with a `startup_failure` among them, its last run
-    before `since` goes into `before` (engine_failure, #1043); one that
+    for the same event before `since` goes into `before` (engine_failure, #1043); one that
     cannot be read is left out, so its failure still counts."""
     listed = pages(run("gh", "api", "--paginate", f"repos/{full}/actions/runs?created=>={since}&per_page=100", "--jq", ".workflow_runs"))
     out = []
@@ -776,7 +780,7 @@ def runs_since(full, since, run=sh, before=None):
         r = dict(r, repository=dict(r.get("repository") or {}, full_name=full))
         if r.get("conclusion") == "startup_failure" and before is not None and r.get("workflow_id") is not None and run_key(r) not in before:
             try:
-                last = json.loads(run("gh", "api", f"repos/{full}/actions/workflows/{r['workflow_id']}/runs?created=<{since}&per_page=1",
+                last = json.loads(run("gh", "api", f"repos/{full}/actions/workflows/{r['workflow_id']}/runs?created=<{since}&event={r.get('event') or ''}&per_page=1",
                                       "--jq", "[.workflow_runs[] | .conclusion]") or "[]")
             except (RuntimeError, ValueError) as err:
                 print(f"::warning::{full}: the last run before the move of workflow {r['workflow_id']} could not be read ({err}); its startup_failure counts", file=sys.stderr)
@@ -1232,9 +1236,9 @@ def self_test():
                 {"id": 3, "created_at": "2026-11-02T10:45:00Z", "conclusion": "startup_failure", "html_url": "late"}]
         check("C6: the first engine failure within 30 minutes", first_failure(runs, central, since)["id"], 2)
         check("C6: one after 30 minutes is not the release's", first_failure(runs[2:], central, since), None)
-        known = [dict(runs[1], workflow_id=7, repository={"full_name": "O/a"})]
+        known = [dict(runs[1], workflow_id=7, event="pull_request_target", repository={"full_name": "O/a"})]
         check("#1043: a startup_failure of a workflow whose last run before the move ended so too is not the release's",
-              (first_failure(known, central, since, before={("O/a", 7): "startup_failure"}), first_failure(known, central, since, before={("O/a", 7): "success"})["id"],
+              (first_failure(known, central, since, before={("O/a", 7, "pull_request_target"): "startup_failure"}), first_failure(known, central, since, before={("O/a", 7, "pull_request_target"): "success"})["id"],
                first_failure(known, central, since, before={})["id"]), (None, 2, 2))
         own = {"conclusion": "failure", "referenced_workflows": [{"path": "O/.github/.github/workflows/issue-triage.yml@v7"}],
                "failed_jobs": [{"name": "triage / classify", "steps": ["The organisation's configuration (#197)"]}]}
