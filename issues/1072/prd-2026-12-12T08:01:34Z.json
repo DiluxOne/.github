@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1072,
+  "prd_sha256": "ae5bd2d876695bb5512049328aba8ae5ba8904cadadb588aa8f59e6c811807cf",
+  "prd": "### Problem\n\nTest first runs the plugin under a directory name it never has anywhere else, so a test can fail there for the harness alone and block a pull request with a false \"reproduced\".\n\n### Scope\n\n- `run_ref` (and the sandbox's copy) in scripts/repro-run.sh and scripts/repro-sandbox.sh, with a test.\n\n### Out of scope\n\n- The verdicts themselves.\n\n### Acceptance criteria\n\n- C1: Given `repro-run.sh run-ref` in a checkout whose directory is `diluxone-users`, when the tree is extracted, then the way's commands run in a directory named `diluxone-users`.\n- C2: Given the same in `repro-sandbox.sh`, when it extracts a tree, then its directory carries the checkout's name too.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T08:01:34Z",
+  "policy": "DiluxOne/.github@7e04fce0715e"
+}
