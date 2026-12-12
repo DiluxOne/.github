@@ -95,8 +95,9 @@ LEVEL=pr): the pack's, then the repository's.
   repro-ways.py failures JUNIT
                           what each failed or errored test case of a JUnit
                           report says (#1098): its name, then its message and
-                          text, at most FAILURE_LINES lines each and
-                          FAILURE_CASES cases, for the log; nothing for a
+                          text, at most FAILURE_LINES lines of FAILURE_WIDTH
+                          characters each, FAILURE_CASES cases and
+                          FAILURE_CHARS in all, for the log; nothing for a
                           report with none or none that can be read
   repro-ways.py verdict JUNIT NAME [ASSERTION]
                           reproduced|passed|broken|environment from a JUnit
@@ -837,8 +838,12 @@ def emit(pairs):
             fh.write(text + "\n")
 
 
-FAILURE_LINES = 40
+FAILURE_LINES = 20
 FAILURE_CASES = 5
+FAILURE_WIDTH = 300
+# The whole block, under what test-first.py keeps of a run's output (its
+# last 4000 characters), with the outcome line after it (#1098).
+FAILURE_CHARS = 3000
 
 
 def failures(junit):
@@ -862,10 +867,19 @@ def failures(junit):
         shown += 1
         text = "\n".join(x for x in ((bad.get("message") or "").strip(), (bad.text or "").strip()) if x)
         lines = text.splitlines() or ["(no message)"]
-        out.append(f"{case.get('classname') or ''} › {case.get('name') or ''}")
-        out.extend("  " + line for line in lines[:FAILURE_LINES])
+        block = [f"{case.get('classname') or ''} › {case.get('name') or ''}"[:FAILURE_WIDTH]]
+        block += ["  " + line[:FAILURE_WIDTH] for line in lines[:FAILURE_LINES]]
         if len(lines) > FAILURE_LINES:
-            out.append(f"  ({len(lines) - FAILURE_LINES} more lines)")
+            block.append(f"  ({len(lines) - FAILURE_LINES} more lines)")
+        if out and sum(len(x) + 1 for x in out + block) > FAILURE_CHARS:
+            out.append("(more failed cases in the JUnit report)")
+            break
+        out.extend(block)
+    total = 0
+    for i, line in enumerate(out):
+        total += len(line) + 1
+        if total > FAILURE_CHARS:
+            return out[:i] + ["(cut: more in the JUnit report)"]
     return out
 
 
@@ -1326,6 +1340,12 @@ def self_test():
               (got[4], got[4 + FAILURE_LINES], got[5 + FAILURE_LINES]), ("b.spec.ts › long", f"  line {FAILURE_LINES - 1}", "  (3 more lines)"))
         check("#1098 C1 at most FAILURE_CASES cases, then a line saying there are more",
               (sum(1 for x in got if " › " in x), got[-1]), (FAILURE_CASES, "(more failed cases in the JUnit report)"))
+        open(rep, "w").write('<testsuites><testsuite><testcase name="ok" classname="a"/></testsuite></testsuites>')
+        wide = "".join(f'<testcase name="w{i}" classname="w.spec.ts"><failure message="{"x" * 900}">{(("y" * 900) + chr(10)) * 30}</failure></testcase>' for i in range(3))
+        open(rep, "w").write(f"<testsuites><testsuite>{wide}</testsuite></testsuites>")
+        got = failures(rep)
+        check("#1098 the block stays under FAILURE_CHARS, its lines under FAILURE_WIDTH, and says it was cut",
+              (sum(len(x) + 1 for x in got) <= FAILURE_CHARS + 40, max(len(x) for x in got) <= FAILURE_WIDTH + 2, got[-1].startswith("(")), (True, True, True))
         open(rep, "w").write('<testsuites><testsuite><testcase name="ok" classname="a"/></testsuite></testsuites>')
         check("#1098 C1 nothing for a report with no failure, nor one that cannot be read",
               (failures(rep), failures(os.path.join(d, "none.xml"))), ([], []))
