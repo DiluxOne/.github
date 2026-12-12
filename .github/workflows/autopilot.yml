@@ -1683,6 +1683,8 @@ jobs:
           WORK_LOG: ${{ steps.work.outputs.execution_file }}
           WORK_STARTED: ${{ steps.task.outputs.at }}
           DX_IO: ${{ github.workspace }}/.dx-io
+          # What claude-code-action restored the configuration from (#1065).
+          DEFAULT: ${{ needs.prep.outputs.default }}
           # The organisation's own repository, where a workflow change is the
           # engine's to make (#498); anywhere else the apply job refuses it.
           ENGINE: ${{ github.repository == format('{0}/.github', github.repository_owner) }}
@@ -1702,6 +1704,20 @@ jobs:
           # it"), never a criterion's work.
           ended=false
           if [ -f .dx-io/outbox.jsonl ] && jq -e -s 'any(.[]; .kind == "credits" or .kind == "ready" or .kind == "ask" or .kind == "stop")' .dx-io/outbox.jsonl > /dev/null 2>&1; then ended=true; fi
+          # #1065: before the agent runs, claude-code-action restores these
+          # paths from the default branch into the tree and the index ("PR
+          # head is untrusted"). That restore is never the agent's work: each
+          # one is set back as HEAD has it (removed when HEAD has none)
+          # before anything is staged, so the work-left commit leaves the
+          # pull request's own version of them as it was.
+          restored=(.claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
+          if [ -n "$START" ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+            for p in "${restored[@]}"; do
+              { git rm -r -q --cached --ignore-unmatch -- "$p" > /dev/null \
+                && { ! git cat-file -e "HEAD:$p" 2> /dev/null || git checkout -q HEAD -- "$p"; } \
+                && git clean -fdq -- "$p"; } || echo "::warning::$p could not be set back as the head has it."
+            done
+          fi
           if [ -n "$START" ] && [ "$ended" != true ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
             if [ "$ENGINE" = true ]; then git add -A -- . || true
             else git add -A -- . ':(exclude).github/workflows' || true; fi
@@ -1709,6 +1725,34 @@ jobs:
               git commit -q --no-verify -m "chore(autopilot): work left when the run ended" \
                 -m "The run ended before the agent committed this; the continue run picks it up." \
                 -m "Assisted-by: Claude Opus 5.5 (Anthropic)" || echo "::warning::The work left in the tree could not be committed."
+            fi
+          fi
+          # #1065 C2: the restore also writes the index, so an agent's
+          # `git commit -a` can carry it. A restored path that differs from
+          # START, whose version at HEAD is exactly the default branch's (what
+          # the action restored) and that no commit of the run names, is set
+          # back to START's version in one more commit; an agent's change to
+          # anything else, or one its commit message names, stays.
+          if [ -n "$START" ] && [ -n "$DEFAULT" ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+            said=$(git log --format=%B "$START..HEAD" 2> /dev/null || true)
+            back=()
+            for p in "${restored[@]}"; do
+              git diff --quiet "$START" HEAD -- "$p" 2> /dev/null && continue
+              [ "$(git rev-parse -q --verify "HEAD:$p" || true)" = "$(git rev-parse -q --verify "origin/$DEFAULT:$p" || true)" ] || continue
+              grep -qF -- "$p" <<< "$said" && continue
+              back+=("$p")
+            done
+            if [ "${#back[@]}" -gt 0 ]; then
+              for p in "${back[@]}"; do
+                { git rm -r -q --ignore-unmatch -- "$p" > /dev/null \
+                  && { ! git cat-file -e "$START:$p" 2> /dev/null || git checkout -q "$START" -- "$p"; }; } \
+                  || echo "::warning::$p could not be set back as the run started with it."
+              done
+              if ! git diff --cached --quiet; then
+                git commit -q --no-verify -m "chore(autopilot): keep the configuration the run started with" \
+                  -m "The action restored ${back[*]} from $DEFAULT before the agent ran, and a commit of the run carried it." \
+                  -m "Assisted-by: Claude Opus 5.5 (Anthropic)" || echo "::warning::The configuration the run started with could not be kept."
+              fi
             fi
           fi
           # Its new commits, as a bundle the next job pushes.
