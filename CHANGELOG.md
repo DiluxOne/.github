@@ -2,11 +2,25 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.26.0](https://github.com/DiluxOne/.github/releases/tag/v7.26.0) · 2026-12-12
+
+### Features
+
+- WordPress plugins require PHP 8.3 and close their security alerts ([#1109](https://github.com/DiluxOne/.github/pull/1109))
+
+### Fixes
+
+- decision sub-issues, PR board and unit-suite misread their input ([#1111](https://github.com/DiluxOne/.github/pull/1111))
+
 ## [7.25.3](https://github.com/DiluxOne/.github/releases/tag/v7.25.3) · 2026-12-12
 
 ### Fixes
 
 - /autopilot more on a ready pull request runs a fix round ([#1105](https://github.com/DiluxOne/.github/pull/1105))
+
+### Maintenance
+
+- release v7.25.3 ([#1107](https://github.com/DiluxOne/.github/pull/1107))
 
 ## [7.25.2](https://github.com/DiluxOne/.github/releases/tag/v7.25.2) · 2026-12-12
 
