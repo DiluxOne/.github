@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1062,
+  "prd_sha256": "0f59246da131b24b36cfca4815551be7d958f15e29c9249345aff4ae18ba8d8c",
+  "prd": "### Problem\n\nThe autopilot's stops send a person things the engine can see and resolve from the log, so the flow stalls for hours on mechanical steps and the maintainer is asked for decisions that are not theirs.\n\n### Scope\n\n- The review cap on autopilot pull requests (claude-review.yml, scripts/autopilot.py), with tests.\n- The automatic re-run of a job that failed for the infrastructure, in the autopilot's stop path, with tests.\n- The stop comment: the log line and the one action, with tests.\n\n### Out of scope\n\n- Reading the logs of the required workflow's jobs (#1056) and the Type check of the reproduction (#1058), which land on their own.\n- Gates G1 to G7 and what they check.\n\n### Acceptance criteria\n\n- C1: Given an autopilot pull request whose fifth review blocked and whose next fix round pushed a change for those findings, when that push lands, then a review runs without anyone adding `review:full`.\n- C2: Given a review whose findings repeat the previous review's (nothing new fixed), when the cap is reached, then the autopilot stops and says the review and the fix are going round in circles, with the repeated finding.\n- C3: Given the review cost of a pull request past the policy's ceiling, when another review would run, then it stops and asks a person, with the amount spent.\n- C4: Given a failed job with no verdict that the log shows as an infrastructure failure, when the autopilot reads it, then it re-runs the job, up to twice, and adds `needs-human` only after that.\n- C5: Given any stop that adds `needs-human`, when it is posted, then it quotes the log line that caused it and names one action.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T04:50:12Z",
+  "policy": "DiluxOne/.github@2cd73ddce8f8"
+}
