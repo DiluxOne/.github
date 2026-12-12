@@ -2,6 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.24.4](https://github.com/DiluxOne/.github/releases/tag/v7.24.4) · 2026-12-12
+
+### Fixes
+
+- an answer to a stopped ready PR starts no fix round ([#1077](https://github.com/DiluxOne/.github/pull/1077))
+- test first runs a plugin from its own directory name ([#1074](https://github.com/DiluxOne/.github/pull/1074))
+- a round's work-left commit keeps the PR's AGENTS.md ([#1079](https://github.com/DiluxOne/.github/pull/1079))
+- the agent can run autopilot.py describe ([#1075](https://github.com/DiluxOne/.github/pull/1075))
+- the autopilot reads the log of a required workflow's failed job ([#1076](https://github.com/DiluxOne/.github/pull/1076))
+
+### CI
+
+- turn the merge queue on for DiluxOne/.github ([#1086](https://github.com/DiluxOne/.github/pull/1086))
+- .github's required checks report in a merge queue ([#1081](https://github.com/DiluxOne/.github/pull/1081))
+
 ## [7.24.3](https://github.com/DiluxOne/.github/releases/tag/v7.24.3) · 2026-12-12
 
 ### Fixes
@@ -18,6 +33,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.24.3 ([#1063](https://github.com/DiluxOne/.github/pull/1063))
 - release v7.24.2 ([#1060](https://github.com/DiluxOne/.github/pull/1060))
 
 ## [7.24.2](https://github.com/DiluxOne/.github/releases/tag/v7.24.2) · 2026-12-12
