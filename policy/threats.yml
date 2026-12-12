@@ -49,6 +49,9 @@ threats:
 
   - id: permissions
     what: permissions
+    # `pull_request_target` stays in the pattern: no workflow of the
+    # organisation may declare it (caller-contract.py check, #1043), so a
+    # change that names it is one to read.
     pattern: '(?i)(?:^|[\s`{,"''])permissions\s*:|\bpermission_callback\b|\b(?:id-token|contents|pull-requests|issues|actions|packages|deployments|statuses|checks)\s*:\s*write\b|\bpull_request_target\b'
     fixtures:
       fail:

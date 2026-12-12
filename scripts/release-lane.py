@@ -56,7 +56,8 @@ in the test repository; a breaking change waits on a person.
                         [--minutes 30] [--every 120] [--org O] [--property P]
         for `--minutes` after `vN` moved, every `--every` seconds: the runs
         of every adopted repository (org.yml `adopted-property`) since the
-        move that ended in `startup_failure` or failed in one of the
+        move that ended in `startup_failure` (but for a workflow whose
+        last run before the move ended so too, #1043) or failed in one of the
         engine's own steps of an engine job (ENGINE_STEPS, never the
         product's lint or tests inside it), read with GH_READ_TOKEN; on the
         first, `vN` back at P, a bug with the
@@ -707,14 +708,23 @@ def release_issue(version, why, lane_run=""):
 ENGINE_STEPS = ("Set up job", "The organisation's configuration (#197)", "The organisation's scripts and policy", "The scripts")
 
 
-def engine_failure(run_, central):
+def run_key(run_):
+    """(repository, workflow id) of a run, the key of `before`. Pure."""
+    return ((run_.get("repository") or {}).get("full_name"), run_.get("workflow_id"))
+
+
+def engine_failure(run_, central, before=None):
     """Whether a run, as `gh api repos/R/actions/runs/ID` gives it with its
     failed jobs (`failed_jobs`: {name, steps}, the names of the steps that
     failed), failed on the engine: it never started, or a job of a workflow
     of the engine (one of its `referenced_workflows`, whose jobs are named
-    `<caller> / <job>`) failed in one of ENGINE_STEPS. Pure."""
+    `<caller> / <job>`) failed in one of ENGINE_STEPS. A run that never
+    started is not the release's when its workflow's last run before the
+    move ended so too (`before`, {(repository, workflow id): conclusion},
+    #1043: GitHub's block of an event, not the engine); one whose earlier
+    run is not in `before` (unread, or none) still is. Pure."""
     if run_.get("conclusion") == "startup_failure":
-        return True
+        return (before or {}).get(run_key(run_)) != "startup_failure"
     if run_.get("conclusion") != "failure":
         return False
     engine = any(str(w.get("path", "")).startswith(f"{central}/.github/workflows/") for w in run_.get("referenced_workflows") or [])
@@ -722,12 +732,12 @@ def engine_failure(run_, central):
                           for j in run_.get("failed_jobs") or [])
 
 
-def first_failure(runs, central, since, minutes=30):
+def first_failure(runs, central, since, minutes=30, before=None):
     """The first run, by its start, within `minutes` after `since` that
-    failed on the engine, or None. Pure."""
+    failed on the engine (engine_failure, with `before`), or None. Pure."""
     start = parse_time(since)
     end = start + datetime.timedelta(minutes=minutes)
-    inside = [r for r in runs if start <= parse_time(r.get("created_at")) <= end and engine_failure(r, central)]
+    inside = [r for r in runs if start <= parse_time(r.get("created_at")) <= end and engine_failure(r, central, before)]
     return min(inside, key=lambda r: parse_time(r.get("created_at"))) if inside else None
 
 
@@ -755,10 +765,24 @@ def adopted(org_name, prop, run=sh):
                   if any(p.get("property_name") == prop and str(p.get("value")).lower() == "true" for p in v.get("properties") or []))
 
 
-def runs_since(full, since, run=sh):
+def runs_since(full, since, run=sh, before=None):
+    """The runs of `full` since `since`, a failed one with its failed jobs.
+    For each workflow with a `startup_failure` among them, its last run
+    before `since` goes into `before` (engine_failure, #1043); one that
+    cannot be read is left out, so its failure still counts."""
     listed = pages(run("gh", "api", "--paginate", f"repos/{full}/actions/runs?created=>={since}&per_page=100", "--jq", ".workflow_runs"))
     out = []
     for r in listed:
+        r = dict(r, repository=dict(r.get("repository") or {}, full_name=full))
+        if r.get("conclusion") == "startup_failure" and before is not None and r.get("workflow_id") is not None and run_key(r) not in before:
+            try:
+                last = json.loads(run("gh", "api", f"repos/{full}/actions/workflows/{r['workflow_id']}/runs?created=<{since}&per_page=1",
+                                      "--jq", "[.workflow_runs[] | .conclusion]") or "[]")
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::{full}: the last run before the move of workflow {r['workflow_id']} could not be read ({err}); its startup_failure counts", file=sys.stderr)
+                last = None
+            if isinstance(last, list) and last and isinstance(last[0], str):
+                before[run_key(r)] = last[0]
         if r.get("conclusion") == "failure":
             jobs = pages(run("gh", "api", "--paginate", f"repos/{full}/actions/runs/{r['id']}/jobs?per_page=100", "--jq", "[.jobs[] | select(.conclusion == \"failure\") | {name, steps: [.steps[]? | select(.conclusion == \"failure\") | .name]}]"))
             r = dict(r, failed_jobs=jobs)
@@ -795,16 +819,20 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
     writes, in this repository alone (its tags, issues and Release)."""
     read = read or run
     waited = 0
+    # The last run before the move of each workflow that failed to start
+    # since: it does not change, so it is read once (one that failed to
+    # read is tried again at the next poll).
+    before = {}
     while True:
         # A read that fails is tried again at the next poll, never taken for
         # a quiet half hour: the last poll failing is an error.
         try:
-            runs = [r for full in adopted(org_name, prop, read) for r in runs_since(full, since, read)]
+            runs = [r for full in adopted(org_name, prop, read) for r in runs_since(full, since, read, before)]
             failed = ""
         except (RuntimeError, ValueError) as err:
             runs, failed = [], str(err)
             print(f"::warning::the watch could not read the runs: {failed}", file=sys.stderr)
-        bad = first_failure(runs, central, since, minutes)
+        bad = first_failure(runs, central, since, minutes, before)
         if bad:
             rollback(p, bad, repo, run, root)
             return bad
@@ -1204,6 +1232,10 @@ def self_test():
                 {"id": 3, "created_at": "2026-11-02T10:45:00Z", "conclusion": "startup_failure", "html_url": "late"}]
         check("C6: the first engine failure within 30 minutes", first_failure(runs, central, since)["id"], 2)
         check("C6: one after 30 minutes is not the release's", first_failure(runs[2:], central, since), None)
+        known = [dict(runs[1], workflow_id=7, repository={"full_name": "O/a"})]
+        check("#1043: a startup_failure of a workflow whose last run before the move ended so too is not the release's",
+              (first_failure(known, central, since, before={("O/a", 7): "startup_failure"}), first_failure(known, central, since, before={("O/a", 7): "success"})["id"],
+               first_failure(known, central, since, before={})["id"]), (None, 2, 2))
         own = {"conclusion": "failure", "referenced_workflows": [{"path": "O/.github/.github/workflows/issue-triage.yml@v7"}],
                "failed_jobs": [{"name": "triage / classify", "steps": ["The organisation's configuration (#197)"]}]}
         check("C6: an engine job failing in one of the engine's own steps is the engine's", engine_failure(own, central), True)

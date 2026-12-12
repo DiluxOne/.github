@@ -185,7 +185,7 @@ files:
 # migrated by hand first.
 callers:
   migrates-from: [5, 6]
-  every-repository: [issues.yml, pull-request-comments.yml]
+  every-repository: [issues.yml, issues-fork.yml, pull-request-comments.yml]
   repository-owned:
     issues.yml: [support-url]
     pull-request-comments.yml: [profile]

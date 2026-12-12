@@ -24,9 +24,9 @@ def test_issues_yml_runs_the_update_on_every_issue_and_pull_request_event():
                        (ROOT / "workflow-templates/issues.yml", "DiluxOne/.github/.github/workflows/waiting-update.yml@v7")):
         doc = load(path)
         on = events(doc)
-        assert {"issues", "issue_comment", "pull_request_target"} <= set(on), path
+        assert {"issues", "issue_comment", "pull_request"} <= set(on) and "pull_request_target" not in on, path
         job = doc["jobs"]["waiting"]
-        assert job["uses"] == uses and job["if"] == "github.event_name != 'schedule'"
+        assert job["uses"] == uses and job["if"] == "github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
         assert job["permissions"] == {"contents": "read"}
         assert job["secrets"] == {"DILUX_BOT_PRIVATE_KEY": "${{ secrets.DILUX_BOT_PRIVATE_KEY }}"}
 
@@ -45,8 +45,9 @@ def test_the_update_reads_the_item_then_rewrites_the_view_and_never_runs_a_pull_
     assert set(events(doc)) == {"workflow_call"}
     update, view = doc["jobs"]["update"], doc["jobs"]["view"]
     cond = " ".join(update["if"].split())
-    for event in ("issues", "issue_comment", "pull_request_target"):
+    for event in ("issues", "issue_comment", "pull_request"):
         assert f"github.event_name == '{event}'" in cond
+    assert "pull_request_target" not in cond
     assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
     assert "github.event.comment.user.type == 'Bot'" in cond, "the bot's own comments (the board, the mention) start nothing"
     assert "'run:'" in cond, "nor do the bot's run: issues, the view among them"

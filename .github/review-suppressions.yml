@@ -1,0 +1,25 @@
+# Findings of the security gate (scripts/security-gate.py) and the review
+# rules this repository accepts, each with its reason: {rule, file,
+# fingerprint, reason}. An entry with no reason suppresses nothing.
+suppressions:
+  # #1043: a fork's pull request reaches the claim and the board through
+  # GitHub's two-step pattern. issues-fork.yml runs on workflow_run from the
+  # default branch, checks out nothing of the pull request, and reads its
+  # metadata only after scripts/fork-pr.py checks it against the run
+  # (tests/workflows/test_fork_pull_request.py); pull_request_target, which
+  # it replaces, is refused by caller-contract.py check.
+  - rule: zizmor.dangerous-triggers
+    file: .github/workflows/issues-fork.yml
+    fingerprint: 09103dea8ecd
+    reason: "workflow_run is the two-step pattern #1043 asks for: nothing of the fork's pull request is checked out or interpolated, and its number and action are checked by fork-pr.py read against the run and the API."
+  # The claim starts the autopilot on a released issue, which needs the
+  # Claude tokens and dilux-bot's key: the same `secrets: inherit` as
+  # issues.yml's claim job, on a run of the default branch's file.
+  - rule: yaml.github-actions.security.secrets-inherit
+    file: .github/workflows/issues-fork.yml
+    fingerprint: 7d978ceb62e7
+    reason: "issue-claim.yml starts the autopilot (autopilot.yml, secrets: inherit) on a released claim, as issues.yml's claim job does; this run is workflow_run from the default branch and runs no code of the pull request."
+  - rule: yaml.github-actions.security.secrets-inherit
+    file: workflow-templates/issues-fork.yml
+    fingerprint: 7d978ceb62e7
+    reason: "issue-claim.yml starts the autopilot (autopilot.yml, secrets: inherit) on a released claim, as issues.yml's claim job does; this run is workflow_run from the default branch and runs no code of the pull request."

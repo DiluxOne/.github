@@ -11,7 +11,9 @@ decision is a pure function here; the CLI reads GitHub, asks them, and
 applies the plan they return (.github/workflows/issue-claim.yml runs it with
 dilux-bot's key and none of the repository's code).
 
-  claim.py event     one event (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH): a
+  claim.py event     one event (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, or
+                     DX_EVENT_NAME, DX_EVENT_PATH first: a fork's pull
+                     request rebuilt on workflow_run, fork-pr.py): a
                      command in a comment (`/claim`, `/unclaim [@login]`,
                      `/yield @login`, `/adopt` on a pull request, the
                      claimant's "still on it"), an issue opened, edited or
@@ -442,6 +444,60 @@ def pr_limit(author, others, cfg):
                   f"and you have {len(others)} ({links}). This one is closed for now: reopen it once one of those is merged or closed.")
 
 
+def limit_others(found, url, created, action):
+    """The person's other open pull requests that count against this one
+    (URL, opened at CREATED) under the limit, from FOUND, (url, created_at)
+    pairs. On opened or reopened, every other one (choice 3a). Otherwise
+    only the older ones (#1043): a fork's action is written by the fork's
+    own run, so a `synchronize` it says, or the daily sweep for a fork that
+    said nothing, still closes the newest beyond the limit, and never an
+    older one an honest push reaches. Pure."""
+    others = [(u, c) for u, c in found if u != url]
+    if action not in ("opened", "reopened"):
+        others = [(u, c) for u, c in others if c and created and (c, u) < (created, url)]
+    return [u for u, _ in others]
+
+
+def open_prs(repo, author):
+    """(url, created_at) of the person's open pull requests across the
+    organisation."""
+    out = gh("api", "-X", "GET", "search/issues", "-f", f"q=org:{org_of(repo)} is:pr is:open author:{author}", "-f", "per_page=100",
+             "--jq", '.items[] | "\\(.html_url) \\(.created_at)"')
+    return [tuple(line.split(" ", 1)) for line in out.splitlines() if " " in line]
+
+
+def close_beyond(repo, author, number, created, action, found, cfg):
+    """Closes pull request NUMBER (opened at CREATED) when it is beyond the
+    organisation's open-prs limit, FOUND the person's open ones; True when
+    it closed it."""
+    close, why = pr_limit(author, limit_others(found, f"https://github.com/{repo}/pull/{number}", created, action), cfg)
+    if close:
+        gh("pr", "close", str(number), "--repo", repo, "--comment", f"{why}\n\n{SIGN}")
+    return close
+
+
+def outside(repo, author):
+    """True when the person has no write access to the repository, False
+    when they have it, None when GitHub's answer cannot be read (#1043): a
+    limit that closes pull requests never takes "could not tell" for "no
+    write access", so a maintainer's failed read closes nothing."""
+    try:
+        perm = gh("api", f"repos/{repo}/collaborators/{author}/permission", "--jq", ".permission").strip()
+    except RuntimeError as err:
+        print(f"::warning::{author}'s permission on {repo} could not be read, the open-PR limit is left out: {err}")
+        return None
+    if not perm:
+        print(f"::warning::{author}'s permission on {repo} came back empty, the open-PR limit is left out")
+        return None
+    return perm not in WRITERS
+
+
+def enforce_limit(repo, author, number, created, action, cfg):
+    """The open-prs limit on a pull request's event, for a person without
+    write access; True when it closed it."""
+    return bool(outside(repo, author)) and close_beyond(repo, author, number, created, action, open_prs(repo, author), cfg)
+
+
 def daily_list(repo, claims, waiting, given_up):
     """This repository's part of the daily list (the `run:claims` issue)."""
     lines = [f"<!-- {LIST} {repo} -->", f"### {repo}", ""]
@@ -755,13 +811,13 @@ def on_pull_request(repo, event, cfg, when):
     if is_bot(author) or (pr.get("user") or {}).get("type") == "Bot":
         return []
     number = pr["number"]
-    if action in ("opened", "reopened") and permission(repo, author) not in WRITERS:
-        found = gh("api", "-X", "GET", "search/issues", "-f", f"q=org:{org_of(repo)} is:pr is:open author:{author}", "--jq", ".items[].html_url").split()
-        others = [u for u in found if not u.endswith(f"{repo}/pull/{number}")]
-        close, why = pr_limit(author, others, cfg)
-        if close:
-            gh("pr", "close", str(number), "--repo", repo, "--comment", f"{why}\n\n{SIGN}")
-            return []
+    # On a fork's, every action but closed (#1043): its action is its own
+    # run's to write, so the limit never waits for an `opened` it may not
+    # send. A branch of the repository's event is GitHub's own.
+    fork = ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repo
+    held = action in ("opened", "reopened") or (fork and action != "closed" and pr.get("state", "open") == "open")
+    if held and enforce_limit(repo, author, number, pr.get("created_at") or "", action, cfg):
+        return []
     data = gh_json("pr", "view", str(number), "--repo", repo, "--json", "closingIssuesReferences")
     for ref in (data or {}).get("closingIssuesReferences") or []:
         issue = read_issue(repo, ref["number"])
@@ -836,6 +892,7 @@ def daily(repo, cfg, when):
             print(f"::warning::#{n}: {str(err)[:300]}")
             failed.append(n)
     data = gh_json("api", "graphql", "-f", f"query={PRS_QUERY}", "-F", f"q=repo:{repo} is:pr is:open")
+    limited = {}
     for found in ((data or {}).get("data") or {}).get("search", {}).get("nodes") or []:
         if not (found or {}).get("number"):
             continue
@@ -847,6 +904,8 @@ def daily(repo, cfg, when):
                 # Left out, never counted in `failed`: one pull request
                 # GitHub will not show this token does not fail the run.
                 print(f"::warning::#{found['number']} could not be read, left out today: {err}")
+                continue
+            if daily_limit(repo, pr, cfg, limited):
                 continue
             start += daily_pull(repo, pr, cfg, when, waiting)
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as err:
@@ -880,6 +939,26 @@ def daily_issue(repo, n, cfg, when, claims):
         return apply_plan(repo, n, plan_end({**issue, "claim": state}, f"no pull request or push by {day(release)}"), state_id)
     claims.append((n, state["login"], {"pending": "its clock waits for acceptance", "waiting": "a pull request stopped its clock"}.get(what, f"released on {day(release)}" if release else "")))
     return start
+
+
+def daily_limit(repo, pr, cfg, found_by):
+    """The open-prs limit, from the sweep (#1043): a fork that sends no
+    artifact is never read on its event, so each open pull request by a
+    person without write access is held to it here, beyond the limit the
+    newest closed. FOUND_BY caches each author's open pull requests (None
+    for a writer); a permission that cannot be read closes nothing and is
+    not cached, so the next one asks again. True when it closed it."""
+    author = (pr.get("author") or {}).get("login") or ""
+    if (pr.get("author") or {}).get("__typename") != "User" or is_bot(author):
+        return False
+    if author not in found_by:
+        held = outside(repo, author)
+        if held is None:
+            return False
+        found_by[author] = open_prs(repo, author) if held else None
+    if found_by[author] is None:
+        return False
+    return close_beyond(repo, author, pr["number"], pr.get("createdAt") or "", "sweep", found_by[author], cfg)
 
 
 def daily_pull(repo, pr, cfg, when, waiting):
@@ -1002,14 +1081,16 @@ def main(argv):
         return repro(repo, cfg, when)
     start, failed = [], []
     if argv[:1] == ["event"]:
-        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
+        # A fork's pull request comes rebuilt from the API on workflow_run
+        # (scripts/fork-pr.py event, #1043): DX_EVENT_* before GITHUB_EVENT_*.
+        with open(os.environ.get("DX_EVENT_PATH") or os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
             event = json.load(fh)
-        name = os.environ.get("GITHUB_EVENT_NAME", "")
+        name = os.environ.get("DX_EVENT_NAME") or os.environ.get("GITHUB_EVENT_NAME", "")
         if name == "issue_comment" and event.get("action") == "created":
             start = on_comment(repo, event, cfg, when)
         elif name == "issues":
             start = on_issue(repo, event, cfg, when)
-        elif name == "pull_request_target":
+        elif name == "pull_request":
             start = on_pull_request(repo, event, cfg, when)
     elif argv[:1] == ["daily"]:
         # One that fails is said and the rest go on; what was released still
@@ -1202,6 +1283,45 @@ def self_test():
     close, why = pr_limit("ana", others, cfg)
     check("3a a third open pull request is closed, linking the other two", (close, all(u in why for u in others)), (True, True))
     check("3a a second is not", pr_limit("ana", others[:1], cfg), (False, ""))
+    # #1043: a fork's action is its own run's to write; the limit counts the
+    # older ones on any other action, and the sweep holds to it a fork that
+    # sent nothing.
+    found = [("u/1", "2026-12-01"), ("u/2", "2026-12-02"), ("u/3", "2026-12-03")]
+    check("#1043 opened counts every other one", limit_others(found, "u/1", "2026-12-01", "opened"), ["u/2", "u/3"])
+    check("#1043 synchronize or the sweep counts only the older ones",
+          [limit_others(found, u, c, a) for (u, c), a in ((found[2], "synchronize"), (found[0], "synchronize"), (found[2], "sweep"))],
+          [["u/1", "u/2"], [], ["u/1", "u/2"]])
+    check("#1043 the same minute is ordered by its link", limit_others([("u/1", "t"), ("u/2", "t")], "u/2", "t", "sweep"), ["u/1"])
+    real_gh, real_outside, real_open, made = gh, outside, open_prs, []
+    try:
+        globals().update(gh=lambda *a, **k: made.append(a) or "", outside=lambda repo, login: {"ana": True, "w": False, "lost": None}[login],
+                         open_prs=lambda repo, author: [("https://github.com/o/a/pull/1", "2026-12-01"), ("https://github.com/o/b/pull/2", "2026-12-02"),
+                                                        ("https://github.com/o/r/pull/9", "2026-12-03")])
+        cache = {}
+        third = {"number": 9, "createdAt": "2026-12-03", "author": {"__typename": "User", "login": "ana"}}
+        check("#1043 the sweep closes a third open pull request a fork never sent", (daily_limit("o/r", third, cfg, cache), made[0][:3]),
+              (True, ("pr", "close", "9")))
+        made.clear()
+        check("#1043 ... not an older one, nor a writer's, nor a bot's",
+              [daily_limit("o/r", dict(third, number=1, createdAt="2026-12-01"), cfg, {}),
+               daily_limit("o/r", dict(third, author={"__typename": "User", "login": "w"}), cfg, {}),
+               daily_limit("o/r", dict(third, author={"__typename": "Bot", "login": "x"}), cfg, {}), made],
+              [False, False, False, []])
+        cache = {}
+        check("#1043 ... nor anyone's whose permission cannot be read, and that is not cached",
+              (daily_limit("o/r", dict(third, author={"__typename": "User", "login": "lost"}), cfg, cache), made, cache), (False, [], {}))
+    finally:
+        globals().update(gh=real_gh, outside=real_outside, open_prs=real_open)
+    failing = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("gh api: HTTP 502"))
+    try:
+        globals().update(gh=failing)
+        check("#1043 a failed permission read is None, never 'no write access'", outside("o/r", "w"), None)
+        globals().update(gh=lambda *a, **k: "\n")
+        check("#1043 ... and so is an empty one", outside("o/r", "w"), None)
+        globals().update(gh=lambda *a, **k: "admin\n")
+        check("#1043 ... a writer is not outside", outside("o/r", "w"), False)
+    finally:
+        globals().update(gh=real_gh)
     # #989: one pull request GitHub refuses is Unreadable, naming the field.
     refused = json.dumps({"data": {"repository": {"pullRequest": None}},
                           "errors": [{"type": "FORBIDDEN", "path": ["repository", "pullRequest", "commits"], "message": "Resource not accessible by integration"}]})

@@ -12,7 +12,8 @@ transition of the autopilot's state machine (scripts/autopilot.py:
 `next_step`'s BOT_ACTIONS, its waits on PERSON_DECISIONS and BOT_WAITS, the
 MERGE_HOWS of `merge-main`, and what `sweep_step` returns), has a scenario
 that covers it, but a transition the file's `statically:` names with the
-test that holds it, which no scenario can cause there (#707). A scenario: `id`, `covers` (pairs `<workflow>:<event>`,
+test that holds it, which no scenario can cause there (#707), or a pair
+only a fork's pull request causes (#1043, FORK_PAIRS). A scenario: `id`, `covers` (pairs `<workflow>:<event>`,
 transitions `next_step:<action>`, `next_step:wait:<for>`,
 `next_step:merge-main:<how>`, `sweep_step:<what>`, and the steps of the
 flow no person moves, `flow:<name>`, one per name of the file's `flows:`
@@ -366,6 +367,17 @@ def transitions(root=ROOT):
 # What `statically:` may hold instead of a scenario: a transition, or a
 # step of the flow (#699, `flows`).
 STATIC = ("next_step:", "sweep_step:", "flow:")
+# And the pairs only a fork's pull request causes (#1043), which the test
+# repository cannot: the record of fork-pull-request.yml on the fork's run,
+# and every pair on issues-fork.yml's workflow_run.
+FORK_PAIRS = (re.compile(r"fork-pull-request\.yml:[a-z_]+"), re.compile(r"[^:]+\.yml:workflow_run"))
+
+
+def held_statically(w):
+    """Whether `statically:` may hold W: a transition, a step of the flow,
+    or a pair only a fork causes. Pure."""
+    w = str(w)
+    return w.startswith(STATIC) or any(p.fullmatch(w) for p in FORK_PAIRS)
 
 
 def flows(conf):
@@ -384,7 +396,7 @@ def coverage(scenarios, wanted, statically=None):
     covered, out, seen = set(), [], set()
     statically = statically or {}
     for w, why in sorted(statically.items()):
-        if not str(w).startswith(STATIC) or w not in wanted:
+        if not held_statically(w) or w not in wanted:
             out.append(f"statically: {w} is no transition of the state machine")
         elif not str(why or "").strip():
             out.append(f"statically: {w} says no test that holds it")
@@ -3248,6 +3260,11 @@ def self_test():
                "statically: next_step:spec says no test that holds it", "scenario s1: covers next_step:spec, which `statically:` says no scenario can cause",
                "scenario s1: covers next_step:draft, which `statically:` says no scenario can cause",
                "scenario s1: covers claim.yml:schedule, which `statically:` says no scenario can cause"])
+        fork = wanted | {"issue-claim.yml:workflow_run", "fork-pull-request.yml:pull_request"}
+        check("#1043: `statically:` holds the pairs only a fork causes, and no other pair",
+              coverage([{**some[0], "covers": [c for c in some[0]["covers"] if c not in ("next_step:draft", "claim.yml:schedule")]}], fork,
+                       {"next_step:draft": "x", "issue-claim.yml:workflow_run": "t", "fork-pull-request.yml:pull_request": "t", "claim.yml:schedule": "x"}),
+              ["statically: claim.yml:schedule is no transition of the state machine"])
     import importlib.util
     spec = importlib.util.spec_from_file_location("receipts_seal", os.path.join(HERE, "receipts.py"))
     receipts = importlib.util.module_from_spec(spec)

@@ -11,8 +11,11 @@ the flow, never the code.
 - **No secret in a scenario.** A scenario's text is data: a token, a key or
   a credential in a file it writes is a blocker.
 - **The fork scenario runs without secrets.** A change that gives a pull
-  request from a fork a secret, or `pull_request_target` with its code, is
-  a blocker.
+  request from a fork a secret is a blocker. Any `pull_request_target` is
+  refused (`scripts/caller-contract.py check`, #1043): a fork's pull request
+  reaches the claim and the board through `workflow_run`
+  (`issues-fork.yml`), and a `workflow_run` that checks out or interpolates
+  the pull request's code, branch name or title is a blocker.
 - **The fixed change matches its description by construction.** A pull
   request of the fixed change (one marker file per criterion under the
   pack's `fixed-change.file`, written with no model) is not judged as a real
