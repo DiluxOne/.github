@@ -14,6 +14,8 @@ What blocks a pull request, read from GitHub, the first that applies:
   its question         the autopilot asked (`asked` on the board of the
                        issue it closes, #802)                   the maintainer
   an acceptance        an issue it closes is not `accepted`   the maintainer
+                       and no lane accepts it (a decision's
+                       sub-issue, autonomy.lane_accepts, #1110)
   a failed check       a check of its head failed             its author
                        (a cancelled check run is not a failed one, #713:
                        its concurrency group superseded it, or a person
