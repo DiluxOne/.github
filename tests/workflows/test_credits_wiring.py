@@ -58,7 +58,7 @@ def test_the_hand_squash_passes_the_credits_body():
     text = (ROOT / "scripts/squash-merge.sh").read_text(encoding="utf-8")
     assert 'body=$(python3 "$here/credits.py" body "$repo" "$pr" "$merger")' in text
     assert "merger=$(gh api user --jq .login)" in text
-    assert 'gh pr merge "$pr" --repo "$repo" --squash --delete-branch --body "$body"' in text
+    assert 'gh pr merge "$pr" --repo "$repo" --squash --body "$body"' in text
     assert "co-authored-by" not in text.lower().replace("co-authors", "")
 
 
