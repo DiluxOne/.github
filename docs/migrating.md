@@ -15,6 +15,7 @@ A major whose migration is nothing but the callers is named in `repos.yml` (`cal
 Within `v7`, from the version that raises the PHP floor to 8.3 (#1108), every plugin supports only the PHP releases PHP itself still supports: the pack's `php.minimum` is `8.3`, so PHPStan, PHPCompatibility and Psalm analyse for 8.3 and the syntax and unit-test jobs run from 8.3 to the tools' PHP, none on 8.2 or older. It is a minor of the shared workflows, not `v8`: no caller changes its inputs or its `uses:` line. Nothing turns red on the day it ships: a plugin that still declares 7.4, 8.0 or 8.1 is checked from 8.3, with a notice. Each plugin then moves in a pull request of its own, the sub-issue of #1108 in its repository:
 
 - Raise `Requires PHP` to 8.3 in `readme.txt` and in the main plugin file's header, and every doc and `AGENTS.md` line that names the old minimum. The checks accept it: 8.3 is not above the pack's minimum.
+- In a plugin that has released a version, the pull request is a breaking change for its sites: titled `feat!:` (its `type:*` label `breaking`, so its next version is a major), with a changelog fragment, `changelog.d/<issue>.md`, that opens with `Breaking changes:` and says the plugin now requires PHP 8.3 and that a site on an older PHP must upgrade PHP before updating the plugin.
 
 ## Migrating a repository from `v5` to `v6`
 
