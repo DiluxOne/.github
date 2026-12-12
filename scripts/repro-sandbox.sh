@@ -44,8 +44,18 @@
 #                                         exit code and output
 #   repro-sandbox.sh --test               self-test (fixtures, no Docker)
 #
-# Environment: PHP_VERSION (default 8.5).
+# What runs is the kind's unit suite, as its pack declares it once (#1069,
+# scripts/unit-suite.py): its `prepare` (a plugin's compiled translations)
+# on the runner, in the tree the container mounts, before the container;
+# then its `command` on the test alone and on its `suite`. A preparation
+# that fails is no verdict (outcome=limit), never the test's doing.
+#
+# Environment: PHP_VERSION (default 8.5); KIND (default: repos.yml's kind
+# for GITHUB_REPOSITORY, else the `kind:` of the tree's
+# .github/review-policy.yml, which only selects a pack).
 set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Only PHPUnit's own verdicts count: exit 1 with a failure and no error is
 # the bug; exit 0 with "OK" is a pass. An error (a wrong class, a missing
@@ -119,26 +129,37 @@ run() {
   # kept its token (the autopilot's), the test never sees it.
   local hide=()
   if [ -d .git ]; then hide=(--tmpfs /app/.git:ro); fi
+  # The unit suite's declaration: its preparation here, on the runner, in
+  # the tree the container mounts; its command and suite in the container.
+  local unit suite_dir
+  if ! python3 "$here/unit-suite.py" prepare . >&2; then
+    echo "::warning::The unit suite's preparation failed: the test could not run."
+    if [ -n "$keep" ]; then mkdir -p "$keep" && echo "The unit suite's preparation (scripts/unit-suite.py prepare) failed." > "$keep/reason.txt"; fi
+    say limit; rm -rf "$scratch"; return 0
+  fi
+  mapfile -t unit < <(python3 "$here/unit-suite.py" command)
+  suite_dir=$(python3 "$here/unit-suite.py" suite)
+  [ "${#unit[@]}" -gt 0 ] && [ -n "$suite_dir" ] || { echo "::warning::No unit suite declared."; say limit; rm -rf "$scratch"; return 0; }
   docker pull --quiet "php:${php}-cli" >/dev/null
   set +e
   local box
   mapfile -t box < <(box_flags "$scratch" "${REPRO_AT:-}")
   docker run "${box[@]}" "${hide[@]}" "${tools[@]}" -w /app "php:${php}-cli" \
-    timeout 300 php vendor/bin/phpunit --no-coverage --do-not-cache-result "$target" > "$out" 2>&1
+    timeout 300 "${unit[@]}" "$target" > "$out" 2>&1
   rc=$?
   set -e
   if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then echo "::warning::The container did not run the test (exit $rc)."; fi
   local v suite="$scratch/suite.txt" src
   v=$(verdict "$rc" "$out")
-  if [ "$v" != broken ] && [ -d tests/Unit ]; then
+  if [ "$v" != broken ] && [ -d "$suite_dir" ]; then
     set +e
     docker run "${box[@]}" "${hide[@]}" "${tools[@]}" -w /app "php:${php}-cli" \
-      timeout 420 php vendor/bin/phpunit --no-coverage --do-not-cache-result tests/Unit > "$suite" 2>&1
+      timeout 420 "${unit[@]}" "$suite_dir" > "$suite" 2>&1
     src=$?
     set -e
     if [ "$(suite_verdict "$src" "$suite" "${name%.php}")" != "$v" ]; then
       echo "::warning::Alone the test says $v; with the rest of the unit suite it does not (exit $src): it breaks other tests, so it proves nothing."
-      { echo "Alone: $v. With the rest of tests/Unit:"; tail -22 "$suite"; } > "$out"
+      { echo "Alone: $v. With the rest of $suite_dir:"; tail -22 "$suite"; } > "$out"
       v=broken
     fi
   fi

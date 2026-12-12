@@ -51,10 +51,12 @@ def test_every_tree_that_ships_or_runs_the_plugin_compiles_its_mo():
 
 
 def test_the_unit_tests_run_with_the_compiled_mo():
-    # #473: a unit test that reads a .mo finds it, as the suites do.
+    # #473: a unit test that reads a .mo finds it, as the suites do; since
+    # #1069 through the kind's declared unit suite, whose preparation
+    # compiles them (tests/workflows/test_unit_suite_declaration.py runs it).
     unit = steps("plugin-checks-wp.yml", "unit")
     names = [s.get("name") or s.get("run") for s in unit]
-    assert names.index("The organisation's scripts, out of the tree") < names.index("The compiled translations") < names.index("composer test:unit")
-    step = next(s for s in unit if s.get("name") == "The compiled translations")
-    assert step["if"] == "hashFiles('languages/*.po') != ''"
-    assert 'bash "$RUNNER_TEMP/dx-central/scripts/plugin-i18n.sh" compile .' in step["run"]
+    assert names.index("The organisation's scripts, out of the tree") < names.index("The unit suite's tools") < names.index("The unit suite")
+    step = next(s for s in unit if s.get("name") == "The unit suite")
+    assert step["env"]["KIND"] == "wordpress-plugin"
+    assert 'scripts/unit-suite.py" run' in step["run"]

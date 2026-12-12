@@ -206,9 +206,18 @@ def tools_of(pack):
     return out
 
 
+def pack_tools(pack):
+    """tools_of() of a pack's `pre-pr-tools`, then of its `unit.tools`
+    (#1069): the unit suite's own, which `make pre-pr` runs through
+    scripts/unit-suite.py, in the same form. Pure."""
+    unit = (pack or {}).get("unit")
+    unit = unit if isinstance(unit, dict) else {}
+    return tools_of(pack) + tools_of({"pre-pr-tools": unit.get("tools")})
+
+
 def tools(directory, have=None):
     """The packages DIR's `make pre-pr` needs that the runner lacks (#682):
-    those of its kind's `pre-pr-tools` whose command is not on PATH (`have`,
+    those of its kind's `pre-pr-tools` and `unit.tools` whose command is not on PATH (`have`,
     shutil.which by default), each once, in the pack's order; [] for a
     repository of no kind, or of a kind with no pack."""
     import shutil
@@ -218,7 +227,7 @@ def tools(directory, have=None):
     if not kind or not os.path.isfile(policy.pack_path(str(kind))):
         return []
     out = []
-    for command, package in tools_of(policy.load_yaml(policy.pack_path(str(kind)))):
+    for command, package in pack_tools(policy.load_yaml(policy.pack_path(str(kind)))):
         if not have(command) and package not in out:
             out.append(package)
     return out
@@ -286,7 +295,7 @@ def self_test():
     import shutil
     frag = render_kind("wordpress-plugin")
     check("C1 the wordpress-plugin pack renders a dx.mk with a pre-pr target", has_target(frag), True)
-    for step in ("composer lint", "composer stan", "composer test:unit", "phpunit-integration.xml", "e2e-run.sh", "repro-ways.py\" affected", "review-rules.php"):
+    for step in ("composer lint", "composer stan", "scripts/unit-suite.py\" run", "phpunit-integration.xml", "e2e-run.sh", "repro-ways.py\" affected", "review-rules.php"):
         check(f"C1 its pre-pr runs {step}", step.replace("$", "$$") in (frag or ""), True)
     check("C1 a kind with no pack gets none", render_kind("no-such-kind"), None)
     check("#956 no kind, or a pack with no steps, gets the security gate alone",
@@ -387,6 +396,8 @@ def self_test():
             check(f"C1 a pre-pr-tools entry that is not one is refused: {bad!r}", "passed", "raised")
         except ValueError:
             check(f"C1 a pre-pr-tools entry that is not one is refused: {bad!r}", "raised", "raised")
+    check("#1069 the unit suite's tools are needed too", pack_tools({"unit": {"tools": [{"command": "msgfmt", "package": "gettext"}]}}),
+          [("msgfmt", "gettext")])
     with tempfile.TemporaryDirectory() as d:
         os.makedirs(os.path.join(d, ".github"))
         check("C1 a repository with no policy needs no tools", tools(d, have=lambda c: None), [])

@@ -550,6 +550,13 @@ files:
       read-by: [scripts/pre-pr.py]
       issue: "#682"
       says: The commands its `make pre-pr` runs that a bare runner may not have, which the autopilot installs.
+    - key: unit
+      org: any
+      repo: never
+      limit: "`prepare` ({when, run} entries, `run` one argument per item), `tools` ({command, package}), `command` (a list of arguments), `suite` (a path)"
+      read-by: [scripts/unit-suite.py]
+      issue: "#1069"
+      says: The unit suite, declared once, which the unit job, `make pre-pr`, the "Test first" check and the reproduction sandbox run.
     - key: security
       org: any
       repo: never
