@@ -109,7 +109,8 @@ triage ran, #803: `triage`, {"ran": true, "verdict", "at"} or
 SHA-256 of its content. The flow's counts and waits live there (#802, once
 labels; FLOW_KEYS): a pull request's `runs` and `rounds`, an issue's `asked`,
 `answered`, `catchup`, `core_wait` and `rate_limited` (#925: the reset of
-GitHub's API rate limit a run could not wait for, scripts/gh-wait.sh). It is read only from dilux-bot's own board comment;
+GitHub's API rate limit a run could not wait for, scripts/gh-wait.sh), and
+a pull request's `answered_stop` (#1009, never a label). It is read only from dilux-bot's own board comment;
 a block whose hash does not match was edited by hand and reads as the most
 restrictive state: nothing is set on it and nobody is mentioned from it.
 Its `repro` key (#801) is where a bug's reproduction stands, in place of
@@ -443,7 +444,10 @@ def graphql_board(item, bots, read_all=None):
 # asked, while it waits for the answer), `answered` (a maintainer answered
 # it: the run that starts is free), `catchup` (the sweep's continue only
 # catches up with another merge: free too) and `core_wait` (the pull
-# request on the engine's core it waits for).
+# request on the engine's core it waits for). A pull request's board also
+# holds `answered_stop` (#1009: a decider answered the autopilot's stop on
+# it while ready; the continue reads it once and clears it), which never
+# was a label, so it is not one of FLOW_KEYS, the keys `migrate` moves.
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
