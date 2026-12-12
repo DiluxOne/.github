@@ -1753,14 +1753,16 @@ jobs:
           # under the restored paths that differs from BEGUN is set back to
           # BEGUN's version in one more commit when its version at HEAD is
           # exactly the default branch's (what the action restored), the
-          # pull request had changed it and main had not (BEGUN differs from
-          # the merge base and the default branch does not, so main's own
-          # change, merged by the agent, stays), and no commit of the run
+          # pull request had changed it (BEGUN differs from the merge base),
+          # it is not main's own change merged by the agent (main changed it
+          # since the merge base and HEAD has main merged), and no commit of the run
           # names it or its top-level path. An agent's change to anything
           # else, or one its commit message names, stays.
           begun=${BEGUN:-$START}
           if [ -n "$begun" ] && [ -n "$base" ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null \
             && mb=$(git merge-base "$begun" "$base" 2> /dev/null); then
+            merged=false
+            if git merge-base --is-ancestor "$base" HEAD 2> /dev/null; then merged=true; fi
             said=$(git log --first-parent --format=%B "$begun..HEAD" 2> /dev/null || true)
             names() {
               local e
@@ -1773,7 +1775,7 @@ jobs:
             for f in "${files[@]}"; do
               [ "$(blob HEAD "$f")" = "$(blob "$base" "$f")" ] || continue
               [ "$(blob "$begun" "$f")" != "$(blob "$mb" "$f")" ] || continue
-              [ "$(blob "$base" "$f")" = "$(blob "$mb" "$f")" ] || continue
+              if [ "$merged" = true ] && [ "$(blob "$base" "$f")" != "$(blob "$mb" "$f")" ]; then continue; fi
               if names "$f" || names "${f%%/*}"; then continue; fi
               back+=("$f")
             done

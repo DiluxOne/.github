@@ -288,16 +288,18 @@ def test_mains_change_that_includes_the_pull_requests_stays(tmp_path):
 
 
 def test_mains_change_the_agent_merged_stays(tmp_path):
-    # main did not merge cleanly, so the agent merged it in the run; main's
-    # change to AGENTS.md comes in through the agent's merge.
-    repo, start = repo_at_start(tmp_path, "CLAUDE.md")
+    # Both changed AGENTS.md, so main did not merge cleanly: the agent merged
+    # it in the run and resolved the conflict with main's text.
+    repo, start = repo_at_start(tmp_path, "AGENTS.md")
     git(repo, "checkout", "-q", "main")
     (repo / "AGENTS.md").write_text("main's new rules\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "docs: new rules")
+    git(repo, "commit", "-q", "-am", "docs: new rules")
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     git(repo, "checkout", "-q", "fix/7-x")
-    git(repo, "merge", "-q", "--no-edit", "main")
+    subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo, capture_output=True)
+    git(repo, "checkout", "--theirs", "--", "AGENTS.md")
+    git(repo, "add", "AGENTS.md")
+    git(repo, "commit", "-q", "-m", "chore: merge main")
     run_left(tmp_path, repo, start, begun=start)
     subjects, tip = bundled(repo, start)
     assert KEEP_SUBJECT not in subjects
@@ -339,3 +341,21 @@ def test_the_set_back_commit_carries_only_the_restored_paths(tmp_path):
     subjects, tip = bundled(repo, start)
     assert subjects == [KEEP_SUBJECT, "fix: the app (C1)"]
     assert changed(repo, tip) == ["AGENTS.md"]
+
+
+def test_a_carried_restore_is_set_back_when_main_did_not_merge(tmp_path):
+    # Both the pull request and main changed AGENTS.md, main did not merge
+    # cleanly and the agent did not merge it: its commit carried the restore.
+    repo, start = repo_at_start(tmp_path, "AGENTS.md")
+    git(repo, "checkout", "-q", "main")
+    (repo / "AGENTS.md").write_text("main's new text\n")
+    git(repo, "commit", "-q", "-am", "docs: new rules")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "fix/7-x")
+    restore(repo, "AGENTS.md", staged=True)
+    (repo / "app.py").write_text("x = 2\n")
+    git(repo, "commit", "-q", "-am", "fix: the app (C1)")
+    run_left(tmp_path, repo, start, begun=start)
+    subjects, tip = bundled(repo, start)
+    assert subjects == [KEEP_SUBJECT, "fix: the app (C1)"]
+    assert git(repo, "show", f"{tip}:AGENTS.md") == "pull request text\n"
