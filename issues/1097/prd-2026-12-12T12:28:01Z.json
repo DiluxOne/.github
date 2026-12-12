@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1097,
+  "prd_sha256": "98a65fe68e01589b1b24a3f7abe2b976fabe44e12b121d901e03c2b22860e0fd",
+  "prd": "### Problem\n\nThe reproduction tree's folder takes the checkout's name, not the plugin's slug.\n\n### Scope\n\n- `scripts/repro-run.sh` `tree_name`: the repository's slug in Actions.\n- `scripts/repos-config.py slug NAME`: the slug as the callers get it (repos.yml `callers`).\n\n### Out of scope\n\n- `repro-sandbox.sh` (PHPUnit in a container, where the folder's name does not matter).\n\n### Acceptance criteria\n\n- C1: Given `GITHUB_REPOSITORY=DiluxOne/diluxone-users-wordpress`, when `tree_name` names the folder, then it is `diluxone-users`.\n- C2: Given no `GITHUB_REPOSITORY`, when `tree_name` names the folder, then it is the checkout's name, as before.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T12:28:01Z",
+  "policy": "DiluxOne/.github@1eb16232584e"
+}
