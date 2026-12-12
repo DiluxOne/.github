@@ -61,7 +61,10 @@ A way is one entry of `repro.ways`:
             puts a shim in the place of `bin` (a relative path, after
             setup: node_modules/.bin/wp-env) that hands it each call; it
             runs only `run <cli|tests-cli> <command...>`, inside wp-env's
-            containers, and the real `bin` is back before the teardown
+            containers, from a copy of `bin`'s package (and what it loads)
+            made outside the checkout before the test is in place, which
+            the containers can write; `bin` is a link to that copy before
+            the teardown
   shots     for a browser way, the command that runs a pull request's
             affected specs ({tests}) through the screenshot configuration
             (scripts/screenshots.py, #564)

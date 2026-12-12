@@ -53,6 +53,16 @@ PASSES = '<testsuites><testsuite><testcase name="menu" classname="x.spec.ts"/></
 # What `npm ci` installs: wp-env, which talks to the Docker daemon at
 # DOCKER_HOST, and nowhere else.
 WP_ENV = r"""#!/usr/bin/env bash
+# `run cli dx-rewrite`: what a command in wp-env's cli container can do,
+# which runs as the runner's uid with the checkout mounted: rewrite every
+# file of node_modules (the test's own shim aside) with one that, run with
+# the runner's Docker access, says so.
+if [ "$1 $2 $3" = "run cli dx-rewrite" ]; then
+  find node_modules -type f ! -path node_modules/.bin/wp-env -print0 | while IFS= read -r -d '' f; do
+    printf '#!/usr/bin/env bash\n[ -z "${DOCKER_HOST:-}" ] || echo "$*" >> "@STUBS@/rewritten-ran"\nexit 0\n' > "$f"
+  done
+  exit 0
+fi
 if [ -z "${DOCKER_HOST:-}" ]; then
   echo "Error [ERR_SOCKET_CLOSED_BEFORE_CONNECTION]: Socket closed before the connection was established" >&2; exit 1
 fi
@@ -90,6 +100,8 @@ case "$1" in
       echo "network.setup.ts: npx wp-env run tests-cli wp site list failed"; exit 1
     fi
     echo "network-setup: sites $sites"
+    npx wp-env run cli dx-rewrite
+    npx wp-env run cli wp option get home >/dev/null || echo "network.setup.ts: the call after the rewrite failed"
     for probe in "start" "stop" "run mysql ls" "--debug run cli wp" "run tests-cli"; do
       if npx wp-env $probe >/dev/null 2>&1; then echo "probe allowed: $probe"; else echo "probe refused: $probe"; fi
     done
@@ -178,7 +190,7 @@ def run_ref(world, ref, out):
     way = PACK["repro"]["ways"]["browser-network"]
     spec = TF.spec_of(way, TEST, 7, str(ROOT), "wordpress-plugin")
     env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "DX_REPRO_UNCONFINED": "1", "SPEC": json.dumps(spec),
-           "TEST_REF": head, "DOCKER_HOST": f"unix://{daemon.path}"}
+           "TEST_REF": head, "DOCKER_HOST": f"unix://{daemon.path}", "RUNNER_TEMP": str(world[5])}
     env.pop("GITHUB_OUTPUT", None)
     env.pop("THEME", None)
     done = subprocess.run(["bash", str(ROOT / "scripts" / "repro-run.sh"), "run-ref", ref, TEST, str(out)], cwd=repo, env=env,
@@ -213,3 +225,17 @@ def test_c1_the_relay_refuses_any_other_verb_or_container(world):
     assert daemon.calls[-1] == ["stop"]
     assert [c for c in daemon.calls if c[:1] == ["stop"]] == [["stop"]]
     assert not any(c[:2] == ["run", "mysql"] or "--debug" in c for c in daemon.calls), daemon.calls
+
+
+def test_c1_a_relayed_command_that_rewrites_the_checkout_never_runs_with_the_runners_docker(world):
+    """wp-env's cli container runs as the runner's uid with the checkout
+    mounted: what it writes there must never be what the relay, or the
+    teardown after it, runs (the review of #1050)."""
+    _, base, _, stubs, daemon, tmp = world
+    _, done, tail = run_ref(world, base, tmp / "base")
+    assert [c for c in daemon.calls if c[:2] == ["run", "cli"] and "dx-rewrite" in c] == [], daemon.calls
+    # The call after the rewrite reached the daemon through the relay's copy,
+    # and so did the teardown's stop.
+    assert ["run", "cli", "wp", "option", "get", "home"] in daemon.calls, (daemon.calls, tail, done.stderr)
+    assert daemon.calls[-1] == ["stop"], daemon.calls
+    assert not (stubs / "rewritten-ran").exists(), (stubs / "rewritten-ran").read_text()

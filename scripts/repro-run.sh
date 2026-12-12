@@ -122,45 +122,54 @@ passed_env() {
 # wordpress-plugin kind's wp-env-relay.py) is started as the runner's user,
 # on a unix socket in a fresh folder only the runner and dxrepro can open,
 # and a shim takes the place of `bin` (node_modules/.bin/wp-env) that hands
-# each call to it; the real `bin` waits beside it, as BIN.dx-real. The relay
-# runs only `run <cli|tests-cli> <command...>`, inside wp-env's containers,
-# for at most the way's remaining time, and logs each command. relay_stop
-# puts the real `bin` back and stops the relay: right after the run, before
-# the teardown that calls the real one, and on any exit.
-RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
+# each call to it. The relay runs only `run <cli|tests-cli> <command...>`,
+# inside wp-env's containers, for at most the way's remaining time, and logs
+# each command. Those containers can write the checkout as the runner, so
+# the relay never runs what is in it: before the test is in place, the
+# runner's copy of `bin`'s package and every package it loads goes to a
+# folder of the runner's alone outside the checkout (RELAY_REAL, 0700,
+# `wp-env-relay.py snapshot`), and the relay runs that copy. relay_stop
+# stops the relay and makes `bin` a link to that copy, never to what the
+# checkout holds now: right after the run, before the teardown that calls
+# it, and on any exit. Each step returns 1 when it fails: this runs as
+# `relay_start ... || ...`, where errexit is off.
+RELAY_BIN='' RELAY_PID='' RELAY_DIR='' RELAY_REAL='' RELAY_COPY=''
 relay_start() {
   local spec=$1 deadline=$2 log=$3 bin script uid p
-  bin=$(jq -r '.relay.bin // empty' <<<"$spec")
+  bin=$(jq -r '.relay.bin // empty' <<<"$spec") || return 1
   [ -n "$bin" ] || return 0
-  script=$(jq -r '.relay.script // empty' <<<"$spec")
+  script=$(jq -r '.relay.script // empty' <<<"$spec") || return 1
   case "$bin" in /* | *..* ) echo "::error::Not a relay path: $bin" >&2; return 1 ;; esac
   if [ ! -e "$bin" ] || [ ! -f "$script" ]; then
     echo "::warning::No $bin (or no relay script) after the way's setup: its calls are not relayed." >&2; return 0
   fi
-  RELAY_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay.XXXXXX")
+  RELAY_REAL=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay-real.XXXXXX") || return 1
+  chmod 0700 "$RELAY_REAL" || return 1
+  RELAY_COPY=$(python3 "$script" snapshot "$bin" "$RELAY_REAL/copy") || { echo "::error::Could not copy $bin out of the checkout." >&2; return 1; }
+  RELAY_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay.XXXXXX") || return 1
   # A unix socket's path holds at most 107 bytes.
-  if [ "${#RELAY_DIR}" -gt 90 ]; then rmdir -- "$RELAY_DIR"; RELAY_DIR=$(mktemp -d /tmp/dx-relay.XXXXXX); fi
-  cp -- "$script" "$RELAY_DIR/relay.py"
-  chmod 0644 "$RELAY_DIR/relay.py"
+  if [ "${#RELAY_DIR}" -gt 90 ]; then rmdir -- "$RELAY_DIR" || return 1; RELAY_DIR=$(mktemp -d /tmp/dx-relay.XXXXXX) || return 1; fi
+  cp -- "$script" "$RELAY_DIR/relay.py" || return 1
+  chmod 0644 "$RELAY_DIR/relay.py" || return 1
   if [ "${DX_REPRO_UNCONFINED:-}" = 1 ]; then
-    uid=$(id -u)
-    chmod 0700 "$RELAY_DIR"
+    uid=$(id -u) || return 1
+    chmod 0700 "$RELAY_DIR" || return 1
   else
-    id dxrepro >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash dxrepro
-    uid=$(id -u dxrepro)
+    id dxrepro >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash dxrepro || return 1
+    uid=$(id -u dxrepro) || return 1
     # Its group dxrepro, kept by the socket made in it (setgid): the runner
     # and dxrepro open it, nobody else.
-    sudo chgrp dxrepro "$RELAY_DIR"
-    sudo chmod 2750 "$RELAY_DIR"
+    sudo chgrp dxrepro "$RELAY_DIR" || return 1
+    sudo chmod 2750 "$RELAY_DIR" || return 1
     p=$(dirname "$RELAY_DIR")
-    while [ "$p" != / ]; do sudo chmod o+x "$p"; p=$(dirname "$p"); done
+    while [ "$p" != / ]; do sudo chmod o+x "$p" || return 1; p=$(dirname "$p"); done
   fi
   RELAY_BIN=$bin
   trap relay_stop EXIT
-  mv -- "$bin" "$bin.dx-real"
-  printf '#!/bin/sh\nexec python3 %s call %s "$@"\n' "$RELAY_DIR/relay.py" "$RELAY_DIR/s" > "$bin"
-  chmod 0755 "$bin"
-  python3 "$RELAY_DIR/relay.py" serve "$RELAY_DIR/s" "$PWD/$bin.dx-real" "$uid" "$deadline" 2>>"$log" &
+  rm -f -- "$bin" || return 1
+  printf '#!/bin/sh\nexec python3 %s call %s "$@"\n' "$RELAY_DIR/relay.py" "$RELAY_DIR/s" > "$bin" || return 1
+  chmod 0755 "$bin" || return 1
+  python3 "$RELAY_DIR/relay.py" serve "$RELAY_DIR/s" "$RELAY_COPY" "$uid" "$deadline" 2>>"$log" &
   RELAY_PID=$!
   for _ in $(seq 100); do [ -S "$RELAY_DIR/s" ] && break; sleep 0.1; done
   [ -S "$RELAY_DIR/s" ] || echo "::warning::The wp-env relay did not start: its calls fail." >&2
@@ -171,7 +180,9 @@ relay_stop() {
   [ -n "$RELAY_BIN" ] || return 0
   if [ -n "$RELAY_PID" ]; then kill "$RELAY_PID" 2>/dev/null || true; wait "$RELAY_PID" 2>/dev/null || true; fi
   rm -f -- "$RELAY_BIN"
-  mv -f -- "$RELAY_BIN.dx-real" "$RELAY_BIN" 2>/dev/null || true
+  # The copy made before the test, never the checkout's: a relayed command
+  # may have rewritten that. The copy stays for the teardown, in RUNNER_TEMP.
+  ln -s -- "$RELAY_COPY" "$RELAY_BIN" 2>/dev/null || true
   rm -rf -- "$RELAY_DIR" 2>/dev/null || sudo -n rm -rf -- "$RELAY_DIR" 2>/dev/null || true
   RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
 }
