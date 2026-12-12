@@ -25,7 +25,11 @@ name: Autopilot
 #                   may-start), or the issue says which way to declare.
 #                   First the agent writes the Spec, which this
 #                   workflow appends to the issue (G3, sealed on the
-#                   receipts branch). Then it opens the draft pull request,
+#                   receipts branch). The `spec` helper checks G3 as the
+#                   agent hands the Spec over (#1007): one refused for its
+#                   threats section alone is asked for it once in the same
+#                   run; a second refusal, or an agent that ends after the
+#                   first, stops with the trigger's entry and match. Then it opens the draft pull request,
 #                   labelled `autopilot`: the Spec as a checklist, one box per
 #                   criterion. Then the agent works the criteria in order,
 #                   one commit each, each box ticked only once a commit names
