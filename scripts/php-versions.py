@@ -40,10 +40,10 @@ Reads from the environment:
 Writes to $GITHUB_OUTPUT (and prints):
 
   tools     the tools' PHP, e.g. 8.5
-  minimum   the oldest PHP the checks run on, e.g. 7.4
+  minimum   the oldest PHP the checks run on, e.g. 8.3
   declared  the plugin's own `Requires PHP`, "major.minor"; empty when none
   versions  every release from minimum to tools, as a JSON list
-  phpstan   the minimum as PHPStan's `phpVersion` (70400)
+  phpstan   the minimum as PHPStan's `phpVersion` (80300)
   analysis-only
             the pack's `php.analysis-only`, as a JSON list: the dev
             packages only the analysis needs
@@ -395,8 +395,9 @@ def self_test():
 
     policy = importlib.import_module("policy")
     shipped = (policy.load_yaml(os.path.join(here, "..", "kinds", "wordpress-plugin", "pack.yml")).get("settings") or {})
-    out, notes = run(shipped, header.format("7.4"))
+    out, notes = run(shipped, header.format("8.3"))
     check("the wordpress-plugin pack names both, as strings", out is not None and all(isinstance(shipped["php"][k], str) for k in ("tools", "minimum")), (shipped.get("php"), notes))
+    check("the wordpress-plugin pack's minimum is PHP 8.3 (#1108)", out is not None and out["minimum"] == "8.3" and out["phpstan"] == "80300" and not notes, (out, notes))
     shipped_php_analysis = json.loads(out["analysis-only"]) if out else []
 
     # The static gates.
