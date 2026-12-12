@@ -184,7 +184,9 @@ name: Autopilot
 # and links, for the credits, #491), open the draft, push the agent's commits through
 # the API so GitHub signs them (onto the branch's head, never over it,
 # never touching .github/workflows except in the organisation's own
-# repository, #498, where a person merges them), and apply each intent through the same
+# repository, #498, where a person merges them; anywhere else a change to
+# one is left as a patch on the pull request, #1045, which a decider's
+# `/autopilot workflows` pushes, issue-claim.yml), and apply each intent through the same
 # checks a person's run uses. What the helpers check in the agent's job is
 # only feedback to the agent.
 #
@@ -565,12 +567,20 @@ jobs:
                   || echo "::warning::#$PR's board: the answer to its stop could not be cleared." ;;
               esac
             fi
+            # #1045: the workflow patch that waits on its board, if any.
+            wf=$(PR="$PR" python3 .dx-central/scripts/autopilot.py workflows-waiting 2>/dev/null) || wf=null
+            jq -e . >/dev/null 2>&1 <<<"$wf" || wf=null
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
-              --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
+              --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" --argjson wf "$wf" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
-                     labels: ($labels | split(",")), body: $body, answered: $answered}}' > "$RUNNER_TEMP/state.json"
+                     labels: ($labels | split(",")), body: $body, answered: $answered, workflows: $wf}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
+            # #1045: a workflow patch waits for a decider: no run starts
+            # until `/autopilot workflows` pushes it.
+            if [ "$(jq -r '"\(.action) \(.for // "")"' <<<"$step")" = "wait workflows" ]; then
+              echo "#$PR: $(jq -r .why <<<"$step")"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
                 as=fix; echo "#$PR: $(jq -r .why <<<"$step")"
@@ -1130,6 +1140,11 @@ jobs:
           # step: the output's tail, from dilux-bot's own comment, in
           # .dx-io/pre-pr.md, which the prompt asks the agent to fix first.
           python3 .dx-central/scripts/autopilot.py prepr-note || echo "::warning::The last run's make pre-pr output could not be read for the agent."
+          # #1045, review of #1078: a workflow patch `/autopilot workflows`
+          # found stale was dropped from the board, so this continue runs;
+          # the change it made, from dilux-bot's own comment, in
+          # .dx-io/workflows.md, which the prompt asks the agent to make again.
+          python3 .dx-central/scripts/autopilot.py workflows-note || echo "::warning::The dropped workflow patch could not be read for the agent."
           # An answer that drops or changes a criterion (`drop C3`,
           # `change C3: <new text>`) is applied to the checklist here, by the bot,
           # and logged in the Decisions (#561): the work and the finish
@@ -1745,9 +1760,6 @@ jobs:
           DX_IO: ${{ github.workspace }}/.dx-io
           # What claude-code-action restored the configuration from (#1065).
           DEFAULT: ${{ needs.prep.outputs.default }}
-          # The organisation's own repository, where a workflow change is the
-          # engine's to make (#498); anywhere else the apply job refuses it.
-          ENGINE: ${{ github.repository == format('{0}/.github', github.repository_owner) }}
         run: |
           mkdir -p .dx-out/transcript
           cp .dx-io/outbox.jsonl .dx-out/ 2>/dev/null || true
@@ -1757,8 +1769,8 @@ jobs:
           # #832 C3: what the agent changed and did not commit (its turn
           # limit came after a test passed and before its commit) is
           # committed here, ticking nothing, so it is on the branch for the
-          # continue run. Not in the middle of a merge, never a workflow
-          # outside the engine, which the apply job refuses, and not once the
+          # continue run, a workflow too (outside the engine the apply job
+          # leaves it as a patch, #1045). Not in the middle of a merge, and not once the
           # agent reached its end (credits, ready, a question, a stop): what
           # is left then is its own notes (the credits' file, "How I tested
           # it"), never a criterion's work.
@@ -1797,8 +1809,7 @@ jobs:
             rm -f "$idx"
           fi
           if [ -n "$START" ] && [ "$ended" != true ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
-            if [ "$ENGINE" = true ]; then git add -A -- . || true
-            else git add -A -- . ':(exclude).github/workflows' || true; fi
+            git add -A -- . || true
             if ! git diff --cached --quiet; then
               git commit -q --no-verify -m "chore(autopilot): work left when the run ended" \
                 -m "The run ended before the agent committed this; the continue run picks it up." \
@@ -2123,7 +2134,10 @@ jobs:
 
       # The agent's commits, onto the branch as GitHub has it (never over
       # it), and never a workflow outside the organisation's own repository
-      # (#498): pushed through the API, so GitHub signs them. Then each intent, through the checks a person's run uses.
+      # (#498): pushed through the API, so GitHub signs them. Its change to
+      # workflows there is left as a patch on the pull request (#1045,
+      # `workflows-split`, `workflows-patch`), and the round waits on a
+      # decider's `/autopilot workflows`. Then each intent, through the checks a person's run uses.
       - name: The agent's commits and intents
         id: applied
         if: needs.work.result != 'skipped'
@@ -2220,8 +2234,14 @@ jobs:
             # the conflicts it resolved (api-commit.py refuses any other
             # merge, #550, and a workflow resolved outside the engine, #556).
             changed=$(git log --first-parent --no-merges --no-renames --format= --name-only "origin/$BRANCH..$new")
+            # #1045: outside the engine, the commits are made again with
+            # .github/workflows as the branch has it, and their change to it
+            # is the patch a decider applies; a round that changed only
+            # workflows pushes nothing.
             if grep -q '^\.github/workflows/' <<<"$changed" && [ "$ENGINE" != true ]; then
-              echo "::error::The agent's commits change .github/workflows: nothing is pushed."; exit 1
+              wf_patch="$RUNNER_TEMP/workflows.patch"
+              new=$(python3 .dx-central/scripts/autopilot.py workflows-split "origin/$BRANCH" "$new" "$wf_patch")
+              echo "The agent's commits change .github/workflows: the rest is pushed, and that change waits as a patch on #$PR."
             fi
             git checkout -q -B "$BRANCH" "$new"
             if [ "$REWORD" = true ]; then
@@ -2241,11 +2261,15 @@ jobs:
               python3 .dx-central/scripts/api-commit.py push "$BRANCH" --force --onto "$(git merge-base "origin/$BRANCH" "origin/$DEFAULT")"
               git fetch -q origin "$BRANCH"
             fi
+            # #1045: the patch on the pull request (or the one already
+            # there), before the ready's push is decided: while one waits,
+            # the pull request stays a draft.
+            wf_state=$(PATCH="${wf_patch:-}" HEAD="$(git rev-parse "origin/$BRANCH")" python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
             # #820: a round that ends ready pushes once, after the pull
             # request is marked ready: `finish ready` (in `apply` below)
             # pushes these commits with the empty ready commit on top, so one
             # review run starts. Otherwise they are pushed here, once.
-            if python3 .dx-central/scripts/autopilot.py ready-goes .dx-out/outbox.jsonl; then
+            if [ "$wf_state" != waiting ] && python3 .dx-central/scripts/autopilot.py ready-goes .dx-out/outbox.jsonl; then
               echo "The agent's commits go in one push with the ready commit."
             else
               python3 .dx-central/scripts/autopilot.py push
@@ -2263,7 +2287,13 @@ jobs:
             fi
           fi
           [ "$described" = true ] || describe true
-          if grep -q '^def describe_body' .dx-central/scripts/autopilot.py; then
+          # #1045: a round with no commits still waits on a patch already
+          # on the board; while one waits, the agent's `ready` is not applied.
+          [ -n "${wf_state:-}" ] || wf_state=$(python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
+          if [ "$wf_state" = waiting ]; then
+            echo "#$PR's workflow patch waits for /autopilot workflows: it stays a draft."
+            python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe,ready
+          elif grep -q '^def describe_body' .dx-central/scripts/autopilot.py; then
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe
           else
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl
@@ -2320,6 +2350,9 @@ jobs:
           # #856 C1: `applied` refused the agent's commits, which do not
           # build on the branch as GitHub has it: the run is free.
           REFUSED: ${{ steps.applied.outputs.refused }}
+          # #1045: `waiting` while a workflow patch waits for a decider's
+          # `/autopilot workflows`: the run waits, never a stop.
+          WORKFLOWS: ${{ steps.applied.outputs.workflows }}
           PREPR_TAIL: .dx-verify/tail.txt
           # #928 C1: the head at which `make pre-pr` passed in full in this
           # run (the agent's own check, or `verify`'s), empty when it did

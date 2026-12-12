@@ -34,6 +34,26 @@ name: Issue claims
 #                   the rest of the comment the next run's hint. Anyone else gets one reply that a maintainer
 #                   decides; a third is refused, naming `/claim` and
 #                   closing it.
+#                   `/autopilot workflows` (#1045, the `workflows` job), on
+#                   an autopilot pull request, pushes the workflow patch the
+#                   autopilot left there (its token may not change
+#                   .github/workflows/), when `who-decides` allows who
+#                   commented and the patch still stands: dilux-bot's newest
+#                   marked comment, the one its board names, not edited after
+#                   the command, its sha256 the board's and its marker's, only
+#                   paths under .github/workflows/, and `git apply --check`
+#                   passing at the pull request's head; never a fork's pull
+#                   request. Only then is a token that may write workflows
+#                   minted, for this repository alone, and one commit pushed
+#                   onto the head it checked; the board keeps who applied
+#                   which comment, the reply says it, and the autopilot
+#                   continues. Anyone else gets one reply; a refusal says why.
+#                   A patch that can never be pushed as it stands (not the
+#                   newest marked comment, its hash or paths wrong, or no
+#                   longer applying) stops waiting: off the board, kept as
+#                   `workflows_redo` for the next round's agent to make
+#                   again, and the autopilot continues; one already on the
+#                   head is kept as applied (review of #1078).
 #   issues          the form's checkbox ("I want to work on this myself")
 #                   claims it when it opens, before acceptance: the claim's
 #                   clock starts when it is accepted.
@@ -116,7 +136,7 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_run' && inputs.pull-request != '') ||
       (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot' &&
-        !startsWith(github.event.comment.body, '/autopilot more'))
+        !startsWith(github.event.comment.body, '/autopilot more') && !startsWith(github.event.comment.body, '/autopilot workflows'))
     runs-on: ubuntu-latest # fresh: it holds the key
     timeout-minutes: 10
     permissions: {}
@@ -219,6 +239,93 @@ jobs:
           rc=0; python3 .dx-central/scripts/deciders.py may continue "$LOGIN" || rc=$?
           LOGIN="$LOGIN" COMMENT_URL="$COMMENT_URL" COMMENT="$RUNNER_TEMP/comment.md" ALLOWED="$rc" \
             REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autopilot.py more
+
+  # `/autopilot workflows` on an autopilot pull request (#1045): someone
+  # `who-decides` allows pushes the workflow patch the autopilot left in its
+  # marked comment (scripts/autopilot.py workflows, then workflows-push).
+  # Until every check passed the job holds only a token that reads and
+  # comments; the token that may write workflows is minted after them, for
+  # this repository alone, and used only for the push. It runs none of the
+  # repository's code: the head is fetched, the patch applied with git.
+  workflows:
+    name: Claims · /autopilot workflows
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' && startsWith(github.event.comment.body, '/autopilot workflows')
+    runs-on: ubuntu-latest # fresh: it holds the key
+    timeout-minutes: 10
+    permissions: {}
+    # One at a time per pull request, none cancelled.
+    concurrency:
+      group: autopilot-workflows-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # CODEOWNERS, for who decides, and the head
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: The organisation's scripts and policy
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+
+      # Who commented, the comment, its link and its time from the event's
+      # file. Who decides is read live (`deciders.py may continue`, as for
+      # `/autopilot more`); exit 2, "could not tell", is never a yes.
+      - name: The checks
+        id: check
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" --jq .content 2>/dev/null | base64 -d > "$RUNNER_TEMP/repo-autonomy.yml" || : > "$RUNNER_TEMP/repo-autonomy.yml"
+          LOGIN=$(jq -r '.comment.user.login' "$GITHUB_EVENT_PATH")
+          COMMENT_URL=$(jq -r '.comment.html_url' "$GITHUB_EVENT_PATH")
+          COMMAND_AT=$(jq -r '.comment.created_at' "$GITHUB_EVENT_PATH")
+          jq -r '.comment.body' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/comment.md"
+          rc=0; python3 .dx-central/scripts/deciders.py may continue "$LOGIN" || rc=$?
+          LOGIN="$LOGIN" COMMENT_URL="$COMMENT_URL" COMMAND_AT="$COMMAND_AT" COMMENT="$RUNNER_TEMP/comment.md" ALLOWED="$rc" \
+            WORKDIR="$RUNNER_TEMP/head" PATCH="$RUNNER_TEMP/workflows.patch" \
+            REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autopilot.py workflows
+
+      # Only after every check: contents and workflows, this repository
+      # alone, for the push and nothing else.
+      - name: App token that may write workflows
+        id: wf
+        if: steps.check.outputs.go == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: The push
+        id: push
+        if: steps.check.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          WF_TOKEN: ${{ steps.wf.outputs.token }}
+          PR: ${{ github.event.issue.number }}
+          HEAD: ${{ steps.check.outputs.head }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+        run: |
+          set -euo pipefail
+          LOGIN=$(jq -r '.comment.user.login' "$GITHUB_EVENT_PATH")
+          LOGIN="$LOGIN" WORKDIR="$RUNNER_TEMP/head" PATCH="$RUNNER_TEMP/workflows.patch" \
+            python3 .dx-central/scripts/autopilot.py workflows-push
 
   daily:
     name: Claims · the daily run
