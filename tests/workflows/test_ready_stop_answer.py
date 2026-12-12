@@ -51,7 +51,8 @@ REAL = f"import runpy\nsys.path.insert(0, {str(SCRIPTS)!r})\nsys.argv[0] = {str(
 def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
     """review-reply.yml's `answer` step as written, gh stood in: a decider
     comments on pull request #9 (closing #7, opened by dilux-bot) labelled
-    LABELS, a draft or not; with STOP, the bot's stop is its last comment
+    LABELS, a draft or not (DRAFT="fail": the isDraft read fails, any other
+    string: it reads that); with STOP, the bot's stop is its last comment
     and the bot added needs-human. Returns what it ran (steps.Ran)."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     comments = [{"user": {"login": BOT}, "body": "<!-- dx-autopilot-stop -->\nStopped.", "created_at": "2026-01-01T00:00:00Z"}] if stop else []
@@ -60,8 +61,9 @@ def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
     gh = ('case "$*" in\n'
           "  *closingIssuesReferences*) echo 7 ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
-          f"  'pr view 9 '*'--json isDraft'*) echo {'true' if draft else 'false'} ;;\n"
-          f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
+          + ("  'pr view 9 '*'--json isDraft'*) echo 'HTTP 502' >&2; exit 1 ;;\n" if draft == "fail"
+             else f"  'pr view 9 '*'--json isDraft'*) echo '{draft if isinstance(draft, str) else str(draft).lower()}' ;;\n")
+          + f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
           f"  'pr view 9 '*'--json author'*) echo '{BOT}' ;;\n"
           '  *"/events"*|*"/comments"*)\n'
           '    f=events; case "$*" in *"/comments"*) f=comments ;; esac\n'
@@ -212,6 +214,16 @@ def test_c1_a_board_that_cannot_be_written_moves_no_label(tmp_path):
     ran = answer(tmp_path, "autopilot,needs-human", draft=False, receipts=failing, ok=False)
     assert "could not be written" in ran.stdout + ran.stderr
     assert not continue_at(ran) and not [c for c in ran.calls if "repos/o/r/issues/9/labels/needs-human" in c], ran.calls
+
+
+def test_c1_a_draft_state_that_cannot_be_read_moves_no_label(tmp_path):
+    # gh pr view --json isDraft fails, or reads neither true nor false: the
+    # job fails, says so, writes no board and moves neither label.
+    for i, draft in enumerate(("fail", "")):
+        ran = answer(tmp_path / str(i), "autopilot,needs-human", draft=draft, ok=False)
+        assert "could not be read" in ran.stdout + ran.stderr
+        assert not answered_stop_writes(ran) and not continue_at(ran), ran.calls
+        assert not [c for c in ran.calls if "repos/o/r/issues/9/labels/needs-human" in c], ran.calls
 
 
 def test_c1_the_continue_reads_the_answer_clears_it_and_runs_a_fix_round(tmp_path):

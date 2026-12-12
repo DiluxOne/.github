@@ -273,9 +273,20 @@ jobs:
             # the run, which runs one fix round from it and clears it. Set
             # first: a board that cannot be written fails the job and says
             # so (#805), and no label moves. A draft's continue reads the
-            # answer itself, and is left as it is.
-            if [ "$hint" = stop ] && [ "$kind" = pr ] \
-              && [ "$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ]; then
+            # answer itself, and is left as it is. Whether it is a draft is
+            # read first, outside the condition: a read that fails, or says
+            # neither true nor false, fails the job before any label moves,
+            # instead of reading as a draft and losing the answer.
+            draft=
+            if [ "$hint" = stop ] && [ "$kind" = pr ]; then
+              draft=$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/draft.err") || draft=
+              case $draft in
+                true|false) ;;
+                *) echo "::error::Whether #$stopped is a draft could not be read, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/draft.err"). Answer again once GitHub answers."
+                   exit 1 ;;
+              esac
+            fi
+            if [ "$draft" = false ]; then
               if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set "answered_stop=\"${COMMENTED_AT:-$(date -u +%FT%TZ)}\"" 2> "$RUNNER_TEMP/board.err"; then
                 echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
                 exit 1
