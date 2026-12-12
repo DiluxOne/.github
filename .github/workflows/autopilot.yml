@@ -1600,7 +1600,8 @@ jobs:
                 || python3 .dx-central/scripts/autopilot.py conflict-note "$DEFAULT" >> .dx-io/prompt.md
             fi
           fi
-          { echo "base=$(git merge-base HEAD "origin/$DEFAULT")"; echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >> "$GITHUB_OUTPUT"
+          # `begun`: the head the agent starts from, main merged in (#1065).
+          { echo "base=$(git merge-base HEAD "origin/$DEFAULT")"; echo "begun=$(git rev-parse HEAD)"; echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >> "$GITHUB_OUTPUT"
           # The agent's step's deadline (#673): its start plus its limit
           # (timeout-minutes of "Claude works") less a margin of 10 minutes,
           # for the credits and the finish. `check` stops `make pre-pr` there.
@@ -1684,9 +1685,12 @@ jobs:
         if: always()
         env:
           START: ${{ steps.task.outputs.start }}
+          BEGUN: ${{ steps.task.outputs.begun }}
           WORK_LOG: ${{ steps.work.outputs.execution_file }}
           WORK_STARTED: ${{ steps.task.outputs.at }}
           DX_IO: ${{ github.workspace }}/.dx-io
+          # What claude-code-action restored the configuration from (#1065).
+          DEFAULT: ${{ needs.prep.outputs.default }}
           # The organisation's own repository, where a workflow change is the
           # engine's to make (#498); anywhere else the apply job refuses it.
           ENGINE: ${{ github.repository == format('{0}/.github', github.repository_owner) }}
@@ -1706,6 +1710,38 @@ jobs:
           # it"), never a criterion's work.
           ended=false
           if [ -f .dx-io/outbox.jsonl ] && jq -e -s 'any(.[]; .kind == "credits" or .kind == "ready" or .kind == "ask" or .kind == "stop")' .dx-io/outbox.jsonl > /dev/null 2>&1; then ended=true; fi
+          # #1065: on a pull request's event, before the agent runs,
+          # claude-code-action restores these paths from the base branch into
+          # the tree ("PR head is untrusted"; a path the base lacks stays
+          # deleted). That restore is never the agent's work: before anything
+          # is staged, each file under them that differs from HEAD and is
+          # exactly as the default branch has it (present or absent) is set
+          # back as HEAD has it. Any other change to them is the agent's and
+          # stays; without the default branch to compare with, every change
+          # to them is taken for the restore. `blob` is a path's object at a
+          # commit or tree, empty when it has none.
+          restored=(.claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
+          blob() { git rev-parse -q --verify "$1:$2" 2> /dev/null || true; }
+          base=""
+          if [ -n "$DEFAULT" ] && git rev-parse -q --verify "origin/$DEFAULT^{commit}" > /dev/null; then base="origin/$DEFAULT"; fi
+          if [ -n "$START" ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+            # The tree as it is, untracked files included, through a copy of
+            # the index, so the real one is untouched.
+            idx=$(mktemp)
+            cp "$(git rev-parse --git-path index)" "$idx"
+            if now=$(GIT_INDEX_FILE="$idx" git add -A -- . && GIT_INDEX_FILE="$idx" git write-tree); then
+              mapfile -d '' -t files < <(git diff -z --name-only --no-renames HEAD "$now" -- "${restored[@]}")
+              for f in "${files[@]}"; do
+                if [ -n "$base" ] && [ "$(blob "$now" "$f")" != "$(blob "$base" "$f")" ]; then continue; fi
+                if [ -n "$(blob HEAD "$f")" ]; then git checkout -q HEAD -- "$f"
+                else git rm -q --cached --ignore-unmatch -- "$f" > /dev/null && rm -f -- "$f"; fi \
+                  || echo "::warning::$f could not be set back as the head has it."
+              done
+            else
+              echo "::warning::The tree could not be read: the restored paths are left as they are."
+            fi
+            rm -f "$idx"
+          fi
           if [ -n "$START" ] && [ "$ended" != true ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
             if [ "$ENGINE" = true ]; then git add -A -- . || true
             else git add -A -- . ':(exclude).github/workflows' || true; fi
@@ -1713,6 +1749,50 @@ jobs:
               git commit -q --no-verify -m "chore(autopilot): work left when the run ended" \
                 -m "The run ended before the agent committed this; the continue run picks it up." \
                 -m "Assisted-by: Claude Opus 5.5 (Anthropic)" || echo "::warning::The work left in the tree could not be committed."
+            fi
+          fi
+          # #1065 C2: an agent's `git commit -a` or `git add -A` can carry the
+          # restore too. BEGUN is the head the agent started from, after the
+          # task step's merge of main (START when that is not known). A file
+          # under the restored paths that differs from BEGUN is set back to
+          # BEGUN's version in one more commit when its version at HEAD is
+          # exactly the default branch's (what the action restored), the
+          # pull request had changed it (BEGUN differs from the merge base),
+          # it is not main's own change merged by the agent (main changed it
+          # since the merge base and HEAD has main merged), and no commit of the run
+          # names it or its top-level path. An agent's change to anything
+          # else, or one its commit message names, stays.
+          begun=${BEGUN:-$START}
+          if [ -n "$begun" ] && [ -n "$base" ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null \
+            && mb=$(git merge-base "$begun" "$base" 2> /dev/null); then
+            merged=false
+            if git merge-base --is-ancestor "$base" HEAD 2> /dev/null; then merged=true; fi
+            said=$(git log --first-parent --format=%B "$begun..HEAD" 2> /dev/null || true)
+            names() {
+              local e
+              # Each character but a letter, a digit, _, / or - in a bracket of its own.
+              e=$(printf '%s' "$1" | sed 's/[^[:alnum:]_/-]/[&]/g; s/\[\^\]/\\^/g')
+              grep -qE "(^|[^[:alnum:]_./-])$e([^[:alnum:]_/.-]|[.]([^[:alnum:]_]|$)|$)" <<< "$said"
+            }
+            back=()
+            mapfile -d '' -t files < <(git diff -z --name-only --no-renames "$begun" HEAD -- "${restored[@]}")
+            for f in "${files[@]}"; do
+              [ "$(blob HEAD "$f")" = "$(blob "$base" "$f")" ] || continue
+              [ "$(blob "$begun" "$f")" != "$(blob "$mb" "$f")" ] || continue
+              if [ "$merged" = true ] && [ "$(blob "$base" "$f")" != "$(blob "$mb" "$f")" ]; then continue; fi
+              if names "$f" || names "${f%%/*}"; then continue; fi
+              back+=("$f")
+            done
+            for f in "${back[@]}"; do
+              if [ -n "$(blob "$begun" "$f")" ]; then git checkout -q "$begun" -- "$f"
+              else git rm -q --ignore-unmatch -- "$f" > /dev/null; fi \
+                || echo "::warning::$f could not be set back as the run started with it."
+            done
+            if [ "${#back[@]}" -gt 0 ]; then
+              git commit -q --no-verify -m "chore(autopilot): keep the configuration the run started with" \
+                -m "The action restored ${back[*]} from $DEFAULT before the agent ran, and a commit of the run carried it." \
+                -m "Assisted-by: Claude Opus 5.5 (Anthropic)" -- "${back[@]}" \
+                || echo "::warning::The configuration the run started with could not be kept."
             fi
           fi
           # Its new commits, as a bundle the next job pushes.
