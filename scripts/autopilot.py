@@ -214,6 +214,7 @@ say whether the agent ran out of turns or time), HEAD_BEFORE (mode fix: the
 branch's head before the round), MODE; for work-log: WORK_LOG (the action's
 output), WORK_STARTED (when the work step started), GITHUB_WORKSPACE.
 """
+import base64
 import collections
 import hashlib
 import importlib.util
@@ -1104,6 +1105,116 @@ def workflows_verdict(v, waiting):
     `workflows`, a wait that is not `needs-human` and starts no continue,
     unless the agent stopped or asked. Pure."""
     return "workflows" if waiting and v in ("continue", "silent", "ready") else v
+
+
+def workflows_command(body):
+    """Whether a comment is `/autopilot workflows`: its first line, alone
+    (GitHub's startsWith matches `/autopilot workflowsx` too). Pure."""
+    return str(body or "").lstrip().partition("\n")[0].strip() == WORKFLOWS
+
+
+def workflows_paths(patch):
+    """The paths a git patch names in its headers (`diff --git`, rename and
+    copy lines, which a hunk's line never starts with). Pure."""
+    out = []
+    for line in str(patch or "").split("\n"):
+        m = re.match(r"diff --git a/(\S+) b/(\S+)$", line)
+        if m:
+            out += [m.group(1), m.group(2)]
+        elif line.startswith("diff --git "):
+            out.append(line)
+        else:
+            m = re.match(r"(?:rename|copy) (?:from|to) (.*)$", line)
+            if m:
+                out.append(m.group(1))
+    return out
+
+
+def workflows_stale(board, comment, command_at):
+    """Why the patch a `/autopilot workflows` names no longer stands, "" when
+    it does (#1045). `board`, the pull request's board's `workflows` entry;
+    `comment`, dilux-bot's newest marked comment on it ({id, login, body,
+    created_at, updated_at}), or None; `command_at`, when the command was
+    made. Pure."""
+    if not isinstance(board, dict) or not board:
+        return "no workflow patch waits on this pull request's board"
+    if not comment or comment.get("login") not in BOT_LOGINS or comment.get("id") != board.get("id"):
+        return "the board's patch is not dilux-bot's newest workflow patch comment"
+    at = str(command_at or "")
+    if not at or str(comment.get("created_at") or "") > at:
+        return "the command was made before the patch's comment"
+    if str(comment.get("updated_at") or "") > at:
+        return "the patch's comment was edited after the command"
+    patch = workflows_patch_of(comment.get("body"))
+    m = WF_MARK_RE.match(str(comment.get("body") or ""))
+    sha = hashlib.sha256(patch.encode("utf-8")).hexdigest() if patch is not None else ""
+    if not m or sha != m.group(2) or sha != board.get("sha256"):
+        return "the patch's text no longer hashes to the sha256 its marker and the board carry"
+    paths = workflows_paths(patch)
+    if not paths or any(not p.startswith(WF_DIR) for p in paths):
+        return f"the patch touches a path outside `{WF_DIR}`"
+    return ""
+
+
+def workflows_plan(allowed, said_before, fork, board, comment, command_at, applies):
+    """What a `/autopilot workflows` does (#1045): {go, reply, why, patch}.
+    `go`, the patch is pushed; `reply`, the kind of dilux-bot's answer
+    (workflows_reply), "" for none; `why`, what refused it. `applies`,
+    whether `git apply --check` passes at the pull request's head (True
+    when not checked yet: the caller checks it only for a plan that goes,
+    and asks again). Pure."""
+    no = lambda reply, why="": {"go": False, "reply": reply, "why": why, "patch": None}
+    if not allowed:
+        return no("")
+    why = workflows_stale(board, comment, command_at)
+    if why:
+        return no("stale", why)
+    if not applies:
+        return no("stale", "the patch no longer applies at the pull request's head")
+    return {"go": True, "reply": "", "why": "", "patch": workflows_patch_of(comment.get("body"))}
+
+
+def workflows_reply(kind, why="", commit="", files=(), comment_url=""):
+    """dilux-bot's answer to a `/autopilot workflows` (#1045). Pure."""
+    shown = ", ".join(f"`{f}`" for f in files)
+    texts = {
+        "stale": (f"{WF_REPLY}\nNothing is pushed: {why}. The autopilot leaves a new patch when its work changes a workflow "
+                  f"again; `{WORKFLOWS}` then pushes that one."),
+        "applied": (f"{WF_REPLY}\nPushed the workflow patch of {comment_url} as {commit}: {shown}. The autopilot goes on."),
+    }
+    return f"{texts[kind]}\n\n{AI_LINE}"
+
+
+def workflows_checkout(repo, head, workdir):
+    """A clone of the pull request's head in `workdir`, its credentials
+    passed for each fetch alone and never kept (no code of it runs)."""
+    url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}"
+    token = os.environ.get("GH_TOKEN", "")
+    auth = ["-c", "http.extraheader=AUTHORIZATION: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()] if token else []
+    for args in (["init", "-q", workdir], ["-C", workdir, "remote", "add", "origin", url],
+                 auth + ["-C", workdir, "fetch", "-q", "--depth", "1", "origin", head], ["-C", workdir, "checkout", "-q", "--detach", "FETCH_HEAD"]):
+        r = subprocess.run(["git", *args], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"the head could not be read: git {args[-3] if len(args) > 2 else args[0]}: {r.stderr.strip()[:200]}")
+
+
+def workflows_applies(patch, workdir):
+    """Whether `git apply --check` takes the patch at the checkout. Runs no
+    code of the repository."""
+    r = subprocess.run(["git", "-C", workdir, "apply", "--check", "-"], input=patch.encode("utf-8"), capture_output=True)
+    return r.returncode == 0
+
+
+def workflows_api_push(branch, workdir):
+    """The commit at `workdir`'s HEAD pushed through the API (api-commit.py:
+    signed by GitHub, onto the branch's head on GitHub only when it is the
+    commit's parent, never over it), with WF_TOKEN, the token that may
+    write workflows, for this push alone. Returns the commit on GitHub."""
+    env = dict(os.environ, GH_TOKEN=os.environ.get("WF_TOKEN") or os.environ.get("GH_TOKEN", ""))
+    r = subprocess.run([sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch], cwd=workdir, env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"the push was refused: {(r.stderr or r.stdout).strip()[:300]}")
+    return subprocess.run(["git", "-C", workdir, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def workflows_mention(repo, pr, comment_url, sha):
@@ -7635,6 +7746,102 @@ def main(argv):
                 print(f"::warning::needs-human could not go back on #{target}: {err}")
             raise
         return reply("extended", pr=target, cap=plan["cap"], runs=counted, n=len(extensions(st)) + 1)
+    if argv[:1] == ["workflows"]:
+        # #1045: a `/autopilot workflows` on pull request PR (issue-claim.yml's
+        # `workflows` job). LOGIN, who commented; COMMENT, a file with its
+        # body; COMMENT_URL, its link; COMMAND_AT, when it was made;
+        # ALLOWED, `deciders.py may continue LOGIN`'s exit (0 may, 1 may
+        # not, any other could not tell); WORKDIR, where the head is
+        # checked out; PATCH, where the patch to push is written. With every
+        # check passed, `go=true`, `head` and `branch` in GITHUB_OUTPUT, and
+        # nothing pushed: the job mints the token that may write workflows
+        # after this, for `workflows-push`.
+        body = open(os.environ["COMMENT"], encoding="utf-8").read() if os.environ.get("COMMENT") and os.path.exists(os.environ["COMMENT"]) else ""
+        if not workflows_command(body):
+            print(f"Not a `{WORKFLOWS}` comment: nothing to do.")
+            return 0
+        login = os.environ.get("LOGIN", "")
+        allowed_rc = (os.environ.get("ALLOWED") or "2").strip()
+        view = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json",
+                             "url,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid") or "{}")
+
+        def reply(plan, **k):
+            gh("pr", "comment", str(pr), "--repo", repo, "--body", workflows_reply(plan["reply"], why=plan["why"], **k))
+            print(f"{plan['reply']}: {plan['why']}")
+            return 0
+        allowed = allowed_rc == "0"
+        st, intact = board_state(repo, pr, "pr")
+        entry = st.get("workflows") if intact and isinstance(st.get("workflows"), dict) else None
+        comments = issue_comments(repo, pr)
+        marked = [c for c in comments if _login(c) in BOT_LOGINS and str(c.get("body") or "").startswith(WF_MARK)]
+        newest = max(marked, key=lambda c: (str(c.get("created_at") or ""), int(c.get("id") or 0))) if marked else None
+        comment = {"id": newest.get("id"), "login": _login(newest), "body": newest.get("body") or "", "created_at": newest.get("created_at"),
+                   "updated_at": newest.get("updated_at"), "url": newest.get("html_url", "")} if newest else None
+        at = os.environ.get("COMMAND_AT", "")
+        plan = workflows_plan(allowed, False, False, entry, comment, at, True)
+        if plan["go"]:
+            head = view.get("headRefOid") or ""
+            workdir = os.environ.get("WORKDIR") or tempfile.mkdtemp(prefix="dx-workflows-")
+            try:
+                workflows_checkout(repo, head, workdir)
+                applies = workflows_applies(plan["patch"], workdir)
+            except RuntimeError as err:
+                print(f"::warning::{err}")
+                applies = False
+            plan = workflows_plan(allowed, False, False, entry, comment, at, applies)
+        if not plan["go"]:
+            return reply(plan) if plan["reply"] else 0
+        with open(os.environ["PATCH"], "w", encoding="utf-8", newline="") as fh:
+            fh.write(plan["patch"])
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(f"go=true\nhead={view.get('headRefOid')}\nbranch={view.get('headRefName')}\n")
+        print(f"{login} may push the workflow patch of {comment['url']} onto {view.get('headRefOid')}.")
+        return 0
+    if argv[:1] == ["workflows-push"]:
+        # #1045: after `workflows` said go. The patch (PATCH) applied at the
+        # head it checked (HEAD, in WORKDIR), one commit pushed onto BRANCH
+        # with WF_TOKEN, the token that may write workflows (never over a
+        # branch that moved meanwhile); then, with GH_TOKEN, the board's
+        # entry cleared and kept in `workflows_applied`, the reply, and the
+        # autopilot's continue. LOGIN, who commented.
+        workdir, head, branch = os.environ["WORKDIR"], os.environ["HEAD"], os.environ["BRANCH"]
+        patch = open(os.environ["PATCH"], encoding="utf-8", newline="").read()
+
+        def g(*args):
+            r = subprocess.run(["git", "-C", workdir, *args], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"git {args[0]}: {r.stderr.strip()[:200]}")
+            return r.stdout
+        if g("rev-parse", "HEAD").strip() != head:
+            raise RuntimeError(f"the checkout is not at {head}")
+        r = subprocess.run(["git", "-C", workdir, "apply", "--index", "-"], input=patch.encode("utf-8"), capture_output=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"the patch does not apply: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
+        files = g("diff", "--cached", "--name-only", "--no-renames").split()
+        if not files or any(not f.startswith(WF_DIR) for f in files):
+            raise RuntimeError(f"the patch changes a path outside {WF_DIR}: nothing is pushed")
+        name, bot_id = os.environ.get("DX_BOT_LOGIN") or org.BOT, os.environ.get("DX_BOT_ID", "")
+        g("-c", f"user.name={name}", "-c", f"user.email={bot_id}+{name}@users.noreply.github.com", "commit", "-q", "--no-verify",
+          "-m", "chore(autopilot): apply the workflow patch",
+          "-m", f"The workflow patch the autopilot left on #{pr}, pushed on the word of {os.environ.get('LOGIN', '')} ({WORKFLOWS}).",
+          "-m", ASSISTED)
+        commit = workflows_api_push(branch, workdir)
+        st, _ = board_state(repo, pr, "pr")
+        entry = st.get("workflows") if isinstance(st.get("workflows"), dict) else {}
+        done = {"by": os.environ.get("LOGIN", ""), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "comment": entry.get("comment", ""), "commit": commit}
+        applied = [e for e in (st.get("workflows_applied") or []) if isinstance(e, dict)] + [done]
+        set_board(repo, pr, "pr", workflows=None, workflows_applied=applied)
+        gh("pr", "comment", str(pr), "--repo", repo, "--body", workflows_reply("applied", commit=commit, files=files, comment_url=done["comment"]))
+        view = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "closingIssuesReferences") or "{}")
+        issues = [str(i.get("number")) for i in view.get("closingIssuesReferences") or [] if isinstance(i.get("number"), int)]
+        subprocess.run(["gh", "label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+                        "--description", "On an issue: the autopilot continues its draft pull request"], capture_output=True)
+        for n in issues[:1]:
+            gh("issue", "edit", n, "--repo", repo, "--add-label", "autopilot:continue")
+        print(f"Pushed {commit}: {', '.join(files)}.")
+        return 0
     if argv[:1] == ["workflows-split"] and len(argv) == 4:
         # #1045: BASE NEW PATCH. The agent's commits base..new made again
         # with .github/workflows/ as the branch has it: the new head on

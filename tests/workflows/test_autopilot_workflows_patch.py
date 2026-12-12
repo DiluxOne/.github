@@ -286,3 +286,133 @@ def test_c1_the_prompts_leave_a_workflow_change_as_a_patch():
     rule = ap.workflows_rule("o/r", "change")
     assert not rule.startswith("Never change .github/workflows")
     assert "left as a patch" in rule
+
+
+# --- C2: a decider's `/autopilot workflows` pushes exactly the patch ---------
+
+def comment_of(w, body, at="2026-12-01T10:00:00Z", login=BOT_REST, n=None):
+    n = n or 1000 + len(w.comments)
+    c = {"id": n, "html_url": f"{PR_URL}#issuecomment-{n}", "user": {"login": login}, "body": body, "created_at": at, "updated_at": at}
+    w.comments.append(c)
+    return c
+
+
+class Command:
+    """The patch of repo_with_work on #8's board and in dilux-bot's comment,
+    the pull request's head at the base: what the `workflows` job reads."""
+
+    def __init__(self, tmp_path, monkeypatch, pr=None):
+        self.repo, self.base, self.new = repo_with_work(tmp_path)
+        self.patch = subprocess.run(["git", "diff", "--binary", "--no-renames", f"{self.base}..{self.new}", "--", ".github/workflows/"],
+                                    cwd=self.repo, capture_output=True).stdout.decode("utf-8")
+        self.w = w = World(tmp_path, monkeypatch, pr=dict({"headRefOid": self.base}, **(pr or {})))
+        ap = w.ap
+        self.marked = comment_of(w, ap.workflows_comment(self.patch, self.base))
+        sha = hashlib.sha256(self.patch.encode("utf-8")).hexdigest()
+        ap.set_board("o/r", 8, "pr", workflows={"sha256": sha, "comment": self.marked["html_url"], "id": self.marked["id"], "head": self.base})
+        self.pushed = []
+
+        def checkout(repo, head, workdir):
+            git(tmp_path, "clone", "-q", str(self.repo), str(workdir))
+            git(workdir, "checkout", "-q", head)
+
+        def api_push(branch, workdir):
+            self.pushed.append((branch, git(workdir, "rev-parse", "HEAD").strip()))
+            return "c" * 40
+
+        monkeypatch.setattr(ap, "workflows_checkout", checkout)
+        monkeypatch.setattr(ap, "workflows_api_push", api_push)
+        self.out = tmp_path / "out.txt"
+        self.out.write_text("", encoding="utf-8")
+        monkeypatch.setenv("GITHUB_OUTPUT", str(self.out))
+        monkeypatch.setenv("WORKDIR", str(tmp_path / "head"))
+        monkeypatch.setenv("PATCH", str(tmp_path / "apply.patch"))
+        monkeypatch.setenv("DX_BOT_ID", "1")
+        self.tmp = tmp_path
+        self.monkeypatch = monkeypatch
+
+    def say(self, login, allowed, body="/autopilot workflows", at="2026-12-01T11:00:00Z"):
+        (self.tmp / "command.md").write_text(body, encoding="utf-8")
+        for k, v in (("LOGIN", login), ("ALLOWED", allowed), ("COMMENT", str(self.tmp / "command.md")),
+                     ("COMMENT_URL", f"{PR_URL}#issuecomment-2000"), ("COMMAND_AT", at)):
+            self.monkeypatch.setenv(k, v)
+        return self.w.ap.main(["workflows"])
+
+    def outputs(self):
+        return dict(line.split("=", 1) for line in self.out.read_text(encoding="utf-8").splitlines() if "=" in line)
+
+    def push(self):
+        o = self.outputs()
+        for k in ("head", "branch"):
+            self.monkeypatch.setenv(k.upper(), o[k])
+        return self.w.ap.main(["workflows-push"])
+
+
+def test_c2_the_planner_goes_only_with_a_decider_and_the_patch_it_read():
+    ap = autopilot()
+    body = ap.workflows_comment(PATCH, "h")
+    sha = hashlib.sha256(PATCH.encode("utf-8")).hexdigest()
+    entry = {"sha256": sha, "comment": PR_URL + "#issuecomment-5", "id": 5, "head": "h"}
+    comment = {"id": 5, "login": BOT_REST, "body": body, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+    plan = ap.workflows_plan(True, False, False, entry, comment, "2026-12-01T11:00:00Z", True)
+    assert plan["go"] is True and plan["patch"] == PATCH
+
+
+def test_c2_a_decider_pushes_exactly_the_patch_and_the_autopilot_goes_on(tmp_path, monkeypatch):
+    c = Command(tmp_path, monkeypatch)
+    assert c.say("boss", "0") == 0
+    o = c.outputs()
+    assert o["go"] == "true" and o["head"] == c.base and o["branch"] == "feat/7-node-26"
+    # Nothing is said and nothing pushed before the token that may write
+    # workflows is minted, in the job's next step.
+    assert c.pushed == [] and not any(b.startswith("<!-- dx-autopilot-workflows-") for b in c.w.posted)
+    assert (tmp_path / "apply.patch").read_text(encoding="utf-8") == c.patch
+    assert c.push() == 0
+    [(branch, commit)] = c.pushed
+    head = tmp_path / "head"
+    assert branch == "feat/7-node-26"
+    # One commit on the head it checked, which changes exactly the patch.
+    assert git(head, "rev-parse", f"{commit}^") .strip() == c.base
+    got = subprocess.run(["git", "diff", "--binary", "--no-renames", c.base, commit], cwd=head, capture_output=True).stdout.decode("utf-8")
+    assert got == c.patch
+    msg = git(head, "log", "-1", "--format=%B", commit)
+    assert msg.startswith("chore(autopilot): apply the workflow patch") and "Assisted-by: Claude Opus 5.5 (Anthropic)" in msg
+    # The board's entry is cleared, and who applied which comment is kept.
+    st = board(w_fx(c), 8)
+    assert "workflows" not in st
+    [applied] = st["workflows_applied"]
+    assert (applied["by"], applied["comment"], applied["commit"]) == ("boss", c.marked["html_url"], "c" * 40)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", applied["at"])
+    # The reply names the commit, the files and the comment it came from.
+    [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-reply -->")]
+    assert "c" * 40 in reply and ".github/workflows/ci.yml" in reply and ".github/workflows/lint.yml" in reply
+    assert c.marked["html_url"] in reply and reply.rstrip().endswith(AI)
+    # The autopilot goes on: its continue on the issue.
+    assert "autopilot:continue" in c.w.labels["7"]
+
+
+def w_fx(c):
+    return c.w.fx
+
+
+def test_c2_the_workflows_job_reads_it_on_a_pull_request():
+    jobs = wf("issue-claim.yml")["jobs"]
+    assert "workflows" in jobs, "issue-claim.yml has no `workflows` job"
+    job = jobs["workflows"]
+    cond = job["if"]
+    assert "github.event_name == 'issue_comment'" in cond and "github.event.issue.pull_request" in cond
+    assert "!github.event.issue.pull_request" not in cond
+    assert "startsWith(github.event.comment.body, '/autopilot workflows')" in cond
+    assert "github.event.comment.user.type != 'Bot'" in cond
+    # The claim job and the more job leave it alone.
+    assert "!startsWith(github.event.comment.body, '/autopilot workflows')" in jobs["claim"]["if"]
+    assert "'/autopilot workflows'" not in jobs["more"]["if"]
+    assert job["permissions"] == {} and job["runs-on"].startswith("ubuntu-latest")
+    assert job["concurrency"]["cancel-in-progress"] is False and "github.event.issue.number" in job["concurrency"]["group"]
+    steps = job["steps"]
+    check = next(i for i, s in enumerate(steps) if s.get("id") == "check")
+    run = steps[check]["run"]
+    assert 'deciders.py may continue "$LOGIN"' in run and "autopilot.py workflows" in run and "${{" not in run
+    push = next(i for i, s in enumerate(steps) if s.get("id") == "push")
+    assert "autopilot.py workflows-push" in steps[push]["run"] and "${{" not in steps[push]["run"]
+    assert steps[push]["if"].replace(" ", "") == "steps.check.outputs.go=='true'"
