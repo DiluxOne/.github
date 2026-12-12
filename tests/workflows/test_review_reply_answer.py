@@ -46,6 +46,7 @@ def answer(tmp_path, comments, pr=False):
         "  *closingIssuesReferences*) echo 7 ;;\n"
         "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
         "  *closedByPullRequestsReferences*) ;;\n"
+        "  'pr view 9 '*'--json isDraft'*) echo true ;;\n"  # a draft: the answer goes on as before #1009
         "  'pr view 9 '*'--json labels'*) echo autopilot,needs-human ;;\n"
         "  *'--json labels'*) echo needs-human,bug ;;\n"
         # #832: needs-human was last added by dilux-bot.
