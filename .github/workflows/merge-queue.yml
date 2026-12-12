@@ -1,0 +1,57 @@
+name: Merge queue
+
+# Not reusable: this repository's merge queue's group (#1080). The checks
+# main's rulesets require that are decided on each pull request ("review /
+# Claude review", "test-first / Test first", "security-gate / Security
+# gate") were decided on each pull request in the group by pull-request.yml,
+# which skips them on a group; here they pass under the same names, as
+# org-pull-request.yml's `queue` job passes the organisation's pipeline in
+# every other repository (#451). A called workflow's check is `<caller job>
+# / <its job's name>`, so each job here names it whole. This workflow runs
+# on a group alone: on a pull request no second check of those names
+# exists. Nothing is checked out, no secret is read, the token has no
+# permission. The cheap checks (conventions' Docs, actionlint, the scripts'
+# self-tests) run on the group's head in pull-request.yml.
+
+on:
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+jobs:
+  review:
+    name: review / Claude review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The review ran on each pull request in the group
+        env:
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          echo "Merge group $HEAD_REF: the Claude review ran on each pull request in it."
+
+  test-first:
+    name: test-first / Test first
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Test first ran on each pull request in the group
+        env:
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          echo "Merge group $HEAD_REF: Test first ran on each pull request in it."
+
+  security-gate:
+    name: security-gate / Security gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The security gate ran on each pull request in the group
+        env:
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          echo "Merge group $HEAD_REF: the security gate ran on each pull request in it."
