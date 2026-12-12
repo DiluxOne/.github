@@ -26,6 +26,8 @@ name: Issue claims
 #                   `/autopilot more [hint]` (#856, the `more` job, not
 #                   the claim's) gives the issue's autopilot pull request,
 #                   at its cap, `autopilot-runs` more runs, at most twice,
+#                   and one ready for review a fix round, below its cap
+#                   too, with no extension (#1104),
 #                   when `who-decides` allows who commented: the extension
 #                   on its board, `needs-human` off it and off the issue
 #                   (REST, read back before the continue, #928 C2; when it

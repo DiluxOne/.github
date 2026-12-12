@@ -79,3 +79,45 @@ def test_an_undone_extension_takes_its_answer_back(tmp_path, monkeypatch):
         pass
     st = board(w.fx, 8)
     assert not st.get("extensions") and not st.get("answered_stop"), st
+
+
+def test_below_its_cap_a_ready_pull_request_resumes_after_both_extensions_too():
+    from test_autopilot_more import autopilot
+    ap = autopilot()
+    two = [{"by": "boss", "at": "t", "comment": "u"}] * 2
+    st = {"runs": [{"n": n, "free": False} for n in range(1, 11)], "extensions": two}
+    assert ap.more_plan(True, st, True, 5, False, False, True)["reply"] == "resumed"
+    assert ap.more_plan(True, st, True, 5, True, False, True)["reply"] == "spent"
+
+
+def test_a_failed_resume_does_not_hand_a_pull_request_that_had_no_stop_to_a_person(tmp_path, monkeypatch):
+    w = ready_world(tmp_path, monkeypatch, runs=5)
+    w.ap.set_board("o/r", 8, "pr", extensions=[{"by": "boss", "at": "t", "comment": "u"}])
+    w.pr_labels.remove("needs-human")
+    inner = w.ap.gh
+
+    def gh(*args, input_text=None):
+        if args[:2] == ("issue", "edit") and "autopilot:continue" in args:
+            raise RuntimeError("HTTP 502")
+        return inner(*args, input_text=input_text)
+
+    monkeypatch.setattr(w.ap, "gh", gh)
+    w.calls.clear()
+    try:
+        w.more("boss", "0")
+    except RuntimeError:
+        pass
+    assert not any("--add-label needs-human" in c for c in w.calls), w.calls
+    assert not board(w.fx, 8).get("answered_stop")
+
+
+def test_the_fix_round_reads_the_hint_of_a_more_with_no_end_before_it():
+    from test_autopilot_more import autopilot
+    ap = autopilot()
+    comments = [
+        {"author": {"login": "boss"}, "createdAt": "2026-12-12T10:00:00Z", "body": "an older note"},
+        {"author": {"login": "dilux-bot[bot]"}, "createdAt": "2026-12-12T17:30:36Z", "body": "<!-- dx-autopilot-cap --> spent"},
+        {"author": {"login": "boss"}, "createdAt": "2026-12-12T17:33:00Z", "body": "/autopilot more\nput the .pot back as main has it"},
+    ]
+    got = ap.answers(comments, {"boss"}, ended_only=True)
+    assert "put the .pot back" in got and "an older note" not in got, got

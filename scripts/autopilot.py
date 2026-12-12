@@ -945,10 +945,13 @@ def more_plan(allowed, state, intact, policy_cap, at_cap, said_before, ready=Fal
     if not intact:
         return {"go": False, "reply": "hand", "cap": None}
     had = extensions(state)
+    # A resume gives no extension, so the limit on them does not refuse it.
+    if not at_cap and ready:
+        return {"go": True, "reply": "resumed", "cap": runs_cap(policy_cap, state)}
     if len(had) >= MAX_EXTENSIONS:
         return {"go": False, "reply": "spent", "cap": runs_cap(policy_cap, state)}
     if not at_cap:
-        return {"go": ready, "reply": "resumed" if ready else "below", "cap": runs_cap(policy_cap, state)}
+        return {"go": False, "reply": "below", "cap": runs_cap(policy_cap, state)}
     return {"go": True, "reply": "extended", "cap": runs_cap(policy_cap, {"extensions": had + [{}]})}
 
 
@@ -2285,13 +2288,20 @@ def answer_comments(comments, deciders, ended_only=False):
                 and (c.get("author") or {}).get("login") in BOT_LOGINS), default="")
     # #924 C1: on an issue with no pull request yet, only what follows an
     # end of the autopilot's answers it (`ended_only`); `settled` reads the rest.
+    # #1104: nor before the round a decider's `/autopilot more` starts on a
+    # ready pull request, whose hint it reads from that comment on.
+    since = lambda c: c.get("createdAt", "") > last
     if ended_only and not last:
-        return []
+        more_at = max((c.get("createdAt", "") for c in comments if more_hint(c.get("body", "")) is not None
+                       and (c.get("author") or {}).get("login") in deciders), default="")
+        if not more_at:
+            return []
+        since = lambda c: c.get("createdAt", "") >= more_at
 
     def text(c):
         hint = more_hint(c.get("body", ""))
         return c.get("body", "").strip() if hint is None else hint
-    picked = [c for c in comments if c.get("createdAt", "") > last and (c.get("author") or {}).get("login") in deciders and text(c)]
+    picked = [c for c in comments if since(c) and (c.get("author") or {}).get("login") in deciders and text(c)]
     return [((c.get("author") or {}).get("login"), c.get("createdAt", ""), text(c)) for c in sorted(picked, key=lambda c: c.get("createdAt", ""))]
 
 
@@ -7989,7 +7999,7 @@ def main(argv):
                 return reply(plan["reply"])
             print(f"{login} may not give more runs, and was answered before: nothing to do.")
             return 0
-        target, ready = "", False
+        target, ready, stopped = "", False, False
         for ref in view.get("closedByPullRequestsReferences") or []:
             n = ref.get("number")
             if not isinstance(n, int):
@@ -7999,6 +8009,7 @@ def main(argv):
                     and (info.get("author") or {}).get("login") in BOT_LOGINS:
                 target = str(n)
                 ready = info.get("isDraft") is False
+                stopped = "needs-human" in [l.get("name") for l in info.get("labels") or []]
                 break
         if not target:
             return reply("none")
@@ -8043,7 +8054,7 @@ def main(argv):
             set_board(repo, target, "pr", **undo)
             # The stop stays one a maintainer answers: back on the pull
             # request when it came off there and not on the issue.
-            if stuck != target:
+            if stuck != target and stopped:
                 try:
                     gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
                 except RuntimeError as err:
@@ -8059,10 +8070,11 @@ def main(argv):
             # stop back, so the same `/autopilot more` again extends it
             # instead of finding it below its cap.
             set_board(repo, target, "pr", **undo)
-            try:
-                gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
-            except RuntimeError as err:
-                print(f"::warning::needs-human could not go back on #{target}: {err}")
+            if stopped:
+                try:
+                    gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
+                except RuntimeError as err:
+                    print(f"::warning::needs-human could not go back on #{target}: {err}")
             raise
         if not extended:
             return reply("resumed", pr=target, cap=plan["cap"], runs=counted or 0)
