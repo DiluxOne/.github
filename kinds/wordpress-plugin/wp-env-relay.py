@@ -18,7 +18,8 @@ internet. The test never gets the Docker socket, nor any other verb.
         time, from a peer whose uid is UID (SO_PEERCRED) only: a JSON list,
         the argv of `wp-env`, on one line of at most MAX_REQUEST bytes. It
         runs REAL_BIN with that argv, no shell, from the folder it was
-        started in, with PATH, HOME, DOCKER_HOST and RUNNER_TEMP of its own
+        started in, with PATH, HOME, DOCKER_HOST, RUNNER_TEMP and wp-env's
+        own WP_ENV_* (its ports, as `wp-env start` saw them) of its own
         environment and nothing else (no token), for at most the seconds
         left until DEADLINE (epoch seconds), and streams back its output
         and its exit code, as JSON lines: {"o": text}, {"e": text},
@@ -104,7 +105,7 @@ def handle(conn, real_bin, uid, deadline):
         send(conn, {"rc": 124})
         return
     log(f"wp-env {shlex.join(argv)}")
-    env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+    env = {k: v for k, v in os.environ.items() if k in KEEP_ENV or k.startswith("WP_ENV_")}
     proc = subprocess.Popen([real_bin, *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     sel = selectors.DefaultSelector()
     sel.register(proc.stdout, selectors.EVENT_READ, "o")
@@ -198,11 +199,11 @@ def self_test():
     with tempfile.TemporaryDirectory(prefix="dx-relay.") as d:
         real = os.path.join(d, "wp-env")
         with open(real, "w") as fh:
-            fh.write('#!/usr/bin/env bash\necho "out:$*"\necho "err:${GH_TOKEN:-none}:${DOCKER_HOST:-}" >&2\n'
+            fh.write('#!/usr/bin/env bash\necho "out:$*"\necho "err:${GH_TOKEN:-none}:${DOCKER_HOST:-}:${WP_ENV_TESTS_PORT:-}" >&2\n'
                      '[ "$3" = slow ] && sleep 30\nexit 3\n')
         os.chmod(real, 0o755)
         sock = os.path.join(d, "s")
-        env = {**os.environ, "GH_TOKEN": "secret", "DOCKER_HOST": "unix:///docker"}
+        env = {**os.environ, "GH_TOKEN": "secret", "DOCKER_HOST": "unix:///docker", "WP_ENV_TESTS_PORT": "8893"}
         srv = subprocess.Popen([sys.executable, __file__, "serve", sock, real, str(os.getuid()), str(int(time.time()) + 4)],
                                env=env, stderr=subprocess.PIPE, text=True)
         try:
@@ -213,8 +214,8 @@ def self_test():
             check("the socket is open to its owner and group only", oct(os.stat(sock).st_mode & 0o777), "0o660")
             got = subprocess.run([sys.executable, __file__, "call", sock, "run", "tests-cli", "wp", "site", "list"],
                                  capture_output=True, text=True)
-            check("the command's output, its stderr and its code come back",
-                  (got.stdout, got.stderr, got.returncode), ("out:run tests-cli wp site list\n", "err:none:unix:///docker\n", 3))
+            check("the command's output, its stderr and its code come back, with wp-env's variables and no token",
+                  (got.stdout, got.stderr, got.returncode), ("out:run tests-cli wp site list\n", "err:none:unix:///docker:8893\n", 3))
             got = subprocess.run([sys.executable, __file__, "call", sock, "stop"], capture_output=True, text=True)
             check("another verb is refused, saying so", (got.returncode, "refused" in got.stderr, got.stdout), (2, True, ""))
             started = time.time()
