@@ -1102,7 +1102,7 @@ jobs:
                 | jq -s 'add | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/comments.json"; then
                 jq -r '.[].author.login' "$RUNNER_TEMP/comments.json" | sort -u \
                   | python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/deciders.txt" || : > "$RUNNER_TEMP/deciders.txt"
-                COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" ENDED_ONLY=true DOCUMENTS=true python3 .dx-central/scripts/autopilot.py answers > "$RUNNER_TEMP/fix-answers.md" \
+                COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" ENDED_ONLY=true DOCUMENTS=true FROM_MORE=true python3 .dx-central/scripts/autopilot.py answers > "$RUNNER_TEMP/fix-answers.md" \
                   || { : > "$RUNNER_TEMP/fix-answers.md"; echo "::warning::#$PR's answers could not be read: the fix round reads none."; }
               else
                 echo "::warning::#$PR's comments could not be read: the fix round reads no answer."

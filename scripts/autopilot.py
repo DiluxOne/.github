@@ -931,18 +931,23 @@ def more_hint(body):
     return (head[len(MORE):].strip() + "\n" + rest).strip()
 
 
-def more_plan(allowed, state, intact, policy_cap, at_cap, said_before):
-    """What a `/autopilot more` does (#856): {go, reply, cap}. `go`, the
-    extension is given; `reply`, the kind of dilux-bot's answer on the issue
-    (more_reply), "" for none. Someone `who-decides` does not allow gets no
-    run and one reply ever (`said_before`); a board edited by hand, a pull
-    request below its cap, or one already extended MAX_EXTENSIONS times, a
-    refusal that says why. Pure."""
+def more_plan(allowed, state, intact, policy_cap, at_cap, said_before, ready=False):
+    """What a `/autopilot more` does (#856): {go, reply, cap}. `go`, it
+    continues; `reply`, the kind of dilux-bot's answer on the issue
+    (more_reply), "" for none: "extended" gives an extension, "resumed"
+    none. Someone `who-decides` does not allow gets no run and one reply
+    ever (`said_before`); a board edited by hand, a draft below its cap, or
+    one already extended MAX_EXTENSIONS times, a refusal that says why. A
+    pull request `ready` for review below its cap does not continue by
+    itself, unlike a draft: it resumes (#1104). Pure."""
     if not allowed:
         return {"go": False, "reply": "" if said_before else "refused", "cap": None}
     if not intact:
         return {"go": False, "reply": "hand", "cap": None}
     had = extensions(state)
+    # A resume gives no extension, so the limit on them does not refuse it.
+    if not at_cap and ready:
+        return {"go": True, "reply": "resumed", "cap": runs_cap(policy_cap, state)}
     if len(had) >= MAX_EXTENSIONS:
         return {"go": False, "reply": "spent", "cap": runs_cap(policy_cap, state)}
     if not at_cap:
@@ -993,6 +998,8 @@ def more_reply(kind, issue_url, pr="", cap=0, runs=0, policy_cap=5, n=0, unread=
                   f"does not go on while it is there. Comment `{MORE}` again in a while."),
         "extended": (f"{MORE_MARK}\nThe autopilot gets {policy_cap} more runs on #{pr}: its cap is now {cap}, extension "
                      f"{n} of {MAX_EXTENSIONS}. It continues now, with the rest of the comment as its hint."),
+        "resumed": (f"{MORE_MARK}\nThe autopilot resumes #{pr}, ready for review, below its cap (it ran {runs} of {cap} "
+                    f"times), with no new extension: one fix round now, with the rest of the comment as its hint."),
     }
     return f"{texts[kind]}\n\n{AI_LINE}"
 
@@ -2264,7 +2271,7 @@ def asked_since(comments, started):
                and c.get("createdAt", "") >= started for c in comments)
 
 
-def answer_comments(comments, deciders, ended_only=False):
+def answer_comments(comments, deciders, ended_only=False, from_more=False):
     """[(login, at, text)]: what maintainers wrote after the autopilot's
     last comment that ended a run and waits on a person (a question, a stop, a silent or an
     unfinished end), or since the start when there is none (#540): their
@@ -2281,21 +2288,29 @@ def answer_comments(comments, deciders, ended_only=False):
                 and (c.get("author") or {}).get("login") in BOT_LOGINS), default="")
     # #924 C1: on an issue with no pull request yet, only what follows an
     # end of the autopilot's answers it (`ended_only`); `settled` reads the rest.
+    # #1104: nor before the round a decider's `/autopilot more` starts on a
+    # ready pull request (`from_more`, its fix round only, never the Spec),
+    # whose hint it reads from that comment on.
+    since = lambda c: c.get("createdAt", "") > last
     if ended_only and not last:
-        return []
+        more_at = max((c.get("createdAt", "") for c in comments if more_hint(c.get("body", "")) is not None
+                       and (c.get("author") or {}).get("login") in deciders), default="") if from_more else ""
+        if not more_at:
+            return []
+        since = lambda c: c.get("createdAt", "") >= more_at
 
     def text(c):
         hint = more_hint(c.get("body", ""))
         return c.get("body", "").strip() if hint is None else hint
-    picked = [c for c in comments if c.get("createdAt", "") > last and (c.get("author") or {}).get("login") in deciders and text(c)]
+    picked = [c for c in comments if since(c) and (c.get("author") or {}).get("login") in deciders and text(c)]
     return [((c.get("author") or {}).get("login"), c.get("createdAt", ""), text(c)) for c in sorted(picked, key=lambda c: c.get("createdAt", ""))]
 
 
-def answers(comments, deciders, ended_only=False):
+def answers(comments, deciders, ended_only=False, from_more=False):
     """`answer_comments` as `login: text`, one paragraph each, with the
     summaries of the others' opinions the answer adopts (#287); criteria-edit
     reads its lines. Pure."""
-    said = "\n\n".join(f"{login}: {text}" for login, _, text in answer_comments(comments, deciders, ended_only))
+    said = "\n\n".join(f"{login}: {text}" for login, _, text in answer_comments(comments, deciders, ended_only, from_more))
     # An opinion the maintainer took (#287): its summary, as data, never the
     # other person's own words.
     took = adopted(comments, said)
@@ -2320,14 +2335,14 @@ def doc_attr(value):
     return str(value or "").replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def answer_documents(comments, deciders, ended_only=False, bound=ANSWERS_BOUND):
+def answer_documents(comments, deciders, ended_only=False, bound=ANSWERS_BOUND, from_more=False):
     """The deciders' comments since the autopilot's last end (#924 C2,
     `answer_comments`), as `<answers>` documents, one `<document author=…
     at=…>` per comment, within `bound` bytes in all: the newest are kept,
     and a line says how many older ones were left out; a newest comment
     longer than the bound alone is cut, and says so. The others' opinions an
     answer adopts (#287) follow, inside the bound too. "" with none. Pure."""
-    picked = answer_comments(comments, deciders, ended_only)
+    picked = answer_comments(comments, deciders, ended_only, from_more)
     if not picked:
         return ""
     size = lambda t: len(t.encode("utf-8"))
@@ -7985,27 +8000,37 @@ def main(argv):
                 return reply(plan["reply"])
             print(f"{login} may not give more runs, and was answered before: nothing to do.")
             return 0
-        target = ""
+        target, ready, stopped = "", False, False
         for ref in view.get("closedByPullRequestsReferences") or []:
             n = ref.get("number")
             if not isinstance(n, int):
                 continue
-            info = json.loads(gh("pr", "view", str(n), "--repo", repo, "--json", "state,labels,author") or "{}")
+            info = json.loads(gh("pr", "view", str(n), "--repo", repo, "--json", "state,isDraft,labels,author") or "{}")
             if info.get("state") == "OPEN" and "autopilot" in [l.get("name") for l in info.get("labels") or []] \
                     and (info.get("author") or {}).get("login") in BOT_LOGINS:
                 target = str(n)
+                ready = info.get("isDraft") is False
+                stopped = "needs-human" in [l.get("name") for l in info.get("labels") or []]
                 break
         if not target:
             return reply("none")
         st, intact = board_state(repo, target, "pr")
         counted = run_numbers(st, intact)[1]
         at_cap = counted is not None and counted >= runs_cap(cap, st)
-        plan = more_plan(True, st, intact, cap, at_cap, said_before)
+        plan = more_plan(True, st, intact, cap, at_cap, said_before, ready)
         if not plan["go"]:
             return reply(plan["reply"], pr=target, cap=plan["cap"] or cap, runs=counted or 0)
-        entry = {"by": login, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "comment": os.environ.get("COMMENT_URL", "")}
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        entry = {"by": login, "at": now, "comment": os.environ.get("COMMENT_URL", "")}
+        extended = plan["reply"] == "extended"
+        given = {"extensions": extensions(st) + [entry]} if extended else {}
+        # #1104: the continue runs a ready pull request only as a fix round,
+        # which it starts from an answer to its stop on its board (#1009).
+        if ready:
+            given["answered_stop"] = now
+        undo = {k: (extensions(st) or None) if k == "extensions" else None for k in given}
         # The board first: a write that fails changes nothing else.
-        set_board(repo, target, "pr", extensions=extensions(st) + [entry])
+        set_board(repo, target, "pr", **given)
         # #928 C2: needs-human off the pull request, and off the issue when
         # it carries it too, with the REST call `reaccepted` uses, then read
         # back: the continue run stays out while it is on.
@@ -8027,10 +8052,10 @@ def main(argv):
         if stuck:
             # Nothing would continue: the extension is undone, so the same
             # `/autopilot more` again extends it, and the reply says why.
-            set_board(repo, target, "pr", extensions=extensions(st) or None)
+            set_board(repo, target, "pr", **undo)
             # The stop stays one a maintainer answers: back on the pull
             # request when it came off there and not on the issue.
-            if stuck != target:
+            if stuck != target and stopped:
                 try:
                     gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
                 except RuntimeError as err:
@@ -8045,12 +8070,15 @@ def main(argv):
             # Nothing would start the run: undo the extension and put the
             # stop back, so the same `/autopilot more` again extends it
             # instead of finding it below its cap.
-            set_board(repo, target, "pr", extensions=extensions(st) or None)
-            try:
-                gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
-            except RuntimeError as err:
-                print(f"::warning::needs-human could not go back on #{target}: {err}")
+            set_board(repo, target, "pr", **undo)
+            if stopped:
+                try:
+                    gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
+                except RuntimeError as err:
+                    print(f"::warning::needs-human could not go back on #{target}: {err}")
             raise
+        if not extended:
+            return reply("resumed", pr=target, cap=plan["cap"], runs=counted or 0)
         return reply("extended", pr=target, cap=plan["cap"], runs=counted, n=len(extensions(st)) + 1)
     if argv[:1] == ["workflows"]:
         # #1045: a `/autopilot workflows` on pull request PR (issue-claim.yml's
@@ -8488,8 +8516,10 @@ def main(argv):
         # ENDED_ONLY=true (#924 C1, the Spec): nothing when no end of the
         # autopilot's is among the comments.
         # DOCUMENTS=true (#924 C2): as the prompt carries them, bounded.
+        # FROM_MORE=true (#1104, a ready pull request's fix round): with no
+        # end, from the newest `/autopilot more` on.
         how = answer_documents if os.environ.get("DOCUMENTS") == "true" else answers
-        print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true"))
+        print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true", from_more=os.environ.get("FROM_MORE") == "true"))
         return 0
     if argv[:1] in (["others"], ["others-comment"]):
         # COMMENTS (the pull request's and the issue's), DECIDERS: the
