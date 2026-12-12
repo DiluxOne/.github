@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1091,
+  "prd_sha256": "fecf86aaf424276246458499a54a0d45a3d7e63c9e6a4c1784398dd231b94988",
+  "prd": "### Problem\n\nThe release candidate v7.24.4 fails the release scenario `conventions-fix` in what the engine did: its `until` or `expect` did not hold, or could no longer hold, so the lane releases nothing and `v7` stays where it is.\nReproduced by: https://github.com/DiluxOne/.github/actions/runs/48959119240 scenario `conventions-fix`.\n\n### Scope\n\n- The cause of the failure above, in the engine, fixed with a test that would have caught it.\n\n### Out of scope\n\n- Changing the gates or what they check.\n\n### Acceptance criteria\n\n- C1: Given v7.24.4's candidate with the fix, when the release lane plays `conventions-fix` in the test repository, then it passes and the lane releases it.\n\n### Criticality\n\nCritical",
+  "accepted_by": "policy (lane bugfix-reproduced)",
+  "at": "2026-12-12T10:26:01Z",
+  "policy": "DiluxOne/.github@edd79586a2e6"
+}
