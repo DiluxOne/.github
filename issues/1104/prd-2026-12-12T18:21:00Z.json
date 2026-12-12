@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1104,
+  "prd_sha256": "71c48543f526c8e183f147bbeccab064d600792c2a0a546d9b8b0d7bda52495d",
+  "prd": "### Problem\n\n`/autopilot more` on a ready autopilot pull request counts an extension and starts no round, and then nothing can start one.\n\n### Scope\n\n- `scripts/autopilot.py` `more`: on a ready pull request, write `answered_stop` on its board with the extension, as review-reply.yml does for an answer to a stop (#1009), so the continue runs one fix round, which reads the hint through `answers()`; every undo path clears it too.\n- `more_plan`: a ready pull request below its cap does not continue by itself, unlike a draft, so `/autopilot more` on it resumes it with one fix round and no new extension (reply \"resumed\"); a draft below its cap is still answered \"below\".\n\n### Out of scope\n\n- How the hint reaches the round (`answers()`, #856).\n- The runs and rounds caps.\n\n### Acceptance criteria\n\n- C1: Given a ready autopilot pull request at its cap, when a decider comments `/autopilot more`, then its board gets the extension and `answered_stop`, and the continue's `next-step` gives one fix round.\n- C2: Given a ready autopilot pull request below its cap, when a decider comments `/autopilot more`, then no extension is counted, its board gets `answered_stop`, `autopilot:continue` goes on the issue and the reply says it resumes.\n- C3: Given a draft below its cap, when a decider comments `/autopilot more`, then it is answered \"below\" as before.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T18:21:00Z",
+  "policy": "DiluxOne/.github@3730f30b8694d72fb13ab077e838ac4ea8224270",
+  "how": "own-bug"
+}
