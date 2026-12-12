@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1080,
+  "prd_sha256": "6658ef3ad20b2ba6ba47eab160c7734a7458dac96eba12a05434b267c960eb12",
+  "prd": "### Problem\n\n.github's pull requests merge one at a time, each re-running its pipeline after every merge, because the repository has no merge queue and its required checks cannot report inside one.\n\n### Scope\n\n- The `merge_group` trigger and its jobs in the workflows that report .github's required checks, with tests.\n- main's ruleset: the merge queue rule, sent whole and checked after (its `conditions` unchanged).\n- The docs that describe how .github merges.\n\n### Out of scope\n\n- The adopted repositories' queue.\n\n### Acceptance criteria\n\n- C1: Given a `merge_group` event in DiluxOne/.github, when the workflows run, then every check main's rulesets require reports a result on the group's head.\n- C2: Given that event, when the review and Test first checks report, then no step reads a secret or checks out code to run it.\n- C3: Given main's ruleset after the change, when it is read, then it has the merge queue rule, its `conditions` are the same as before, and strict status checks are off.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T08:47:26Z",
+  "policy": "DiluxOne/.github@c0d9eba68472"
+}
