@@ -98,7 +98,10 @@ name: Autopilot
 #                   decider's answer to its stop started (#1009:
 #                   review-reply.yml wrote `answered_stop` on the pull
 #                   request's board, read once and cleared here) runs one
-#                   fix round whose prompt carries that answer.
+#                   fix round whose prompt carries that answer, also when
+#                   it conflicts with main (the round that resolves the
+#                   conflict reads it) or is only behind (a fix round, not
+#                   the bot's update-branch, which would lose the answer).
 #
 # Before `finish ready` (#482) the agent runs the local review's checks on
 # its own diff (scripts/local-review.sh --no-claude: the conventions, the

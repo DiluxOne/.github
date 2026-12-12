@@ -95,11 +95,12 @@ def continue_at(ran):
     return [i for i, c in enumerate(ran.calls) if c == ["gh", "issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"]]
 
 
-def what(tmp_path, draft=False, answered_stop=AT, board_rc=0):
+def what(tmp_path, draft=False, answered_stop=AT, board_rc=0, merge="CLEAN"):
     """autopilot.yml's `what` step, in continue mode, gh stood in: issue #7
-    is closed by the autopilot's pull request #9, a draft or not, whose
-    board's `answered_stop` is ANSWERED_STOP (None: not there), read with
-    exit code BOARD_RC. Returns what it ran (steps.Ran)."""
+    is closed by the autopilot's pull request #9, a draft or not, in
+    mergeStateStatus MERGE, whose board's `answered_stop` is ANSWERED_STOP
+    (None: not there), read with exit code BOARD_RC. Returns what it ran
+    (steps.Ran)."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     body = "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n"
     gh = ('case "$*" in\n'
@@ -108,11 +109,12 @@ def what(tmp_path, draft=False, answered_stop=AT, board_rc=0):
           f"  'pr view 9 '*'--json author'*) echo '{BOT}' ;;\n"
           "  'pr view 9 '*'--json headRefName'*) echo fix/7-x ;;\n"
           "  'pr view 9 '*'--json labels'*) echo autopilot ;;\n"
-          f"  'pr view 9 '*'--json isDraft,headRefOid,mergeStateStatus'*) echo '{'true' if draft else 'false'} abc CLEAN' ;;\n"
+          f"  'pr view 9 '*'--json isDraft,headRefOid,mergeStateStatus'*) echo '{'true' if draft else 'false'} abc {merge}' ;;\n"
           f"  'pr view 9 '*'--json body'*) printf '%s' {json.dumps(body)} ;;\n"
           "  'api repos/o/r/issues/9/comments'*) echo '[]' ;;\n"
           "  'issue view 7 '*'--json body'*) echo 'the issue' ;;\n"
           "  'api repos/o/r/contents/'*) exit 1 ;;\n"
+          "  'api -X PUT repos/o/r/pulls/9/update-branch'*) echo '{}' ;;\n"
           "esac\n")
     got = json.dumps(answered_stop)
     files = {
@@ -233,6 +235,37 @@ def test_c1_the_continue_reads_the_answer_clears_it_and_runs_a_fix_round(tmp_pat
     st = json.loads((ran.temp / "state.json").read_text())
     assert st["pr"]["answered"] is True, st
     assert ran.output.get("mode") == "fix" and ran.output.get("answered") == "true", ran.output
+
+
+def test_c1_an_answered_stop_that_also_conflicts_reads_the_answer():
+    # The continue clears the key before next-step: the round that
+    # resolves the conflict must carry the answer, or it is lost.
+    got = autopilot.next_step(state(answered=True, merge="dirty"))
+    assert got["action"] == "merge-main" and got["as"] == "fix" and got.get("answered") is True, got
+    assert "answer" in got["why"]
+    # With no answer, the conflict round is as before.
+    assert "answered" not in autopilot.next_step(state(merge="dirty"))
+
+
+def test_c1_an_answered_stop_only_behind_main_is_a_fix_round_not_an_update():
+    # update-branch runs no agent: the answer would be read, cleared and lost.
+    got = autopilot.next_step(state(answered=True, merge="behind"))
+    assert got["as"] == "fix" and got.get("answered") is True, got
+    # With no answer, the bot still only merges main into it.
+    assert autopilot.next_step(state(merge="behind"))["as"] == "update"
+
+
+def test_c1_the_continue_keeps_the_answer_when_dirty_or_behind(tmp_path):
+    for merge in ("DIRTY", "BEHIND"):
+        ran = what(tmp_path / merge, merge=merge)
+        assert ["receipts.py", "pr", "9", "state", "set", "answered_stop="] in ran.calls, ran.calls
+        assert ran.output.get("mode") == "fix" and ran.output.get("answered") == "true", (merge, ran.output)
+        assert not [c for c in ran.calls if "update-branch" in " ".join(c)], ran.calls
+        assert ran.output.get("conflicts") == ("true" if merge == "DIRTY" else "false"), ran.output
+    # Only behind and not answered: the bot's update-branch, as before.
+    ran = what(tmp_path / "plain", merge="BEHIND", answered_stop=None)
+    assert [c for c in ran.calls if "update-branch" in " ".join(c)], ran.calls
+    assert ran.output.get("go") == "false", ran.output
 
 
 def test_c1_an_edited_board_reads_as_not_answered(tmp_path):

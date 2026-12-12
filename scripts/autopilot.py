@@ -1695,16 +1695,23 @@ def next_step(state):
     if merge == "dirty":
         if runs >= cap:
             return wait("claim", "anyone", f"main conflicts with it and the autopilot already ran {runs} times (the cap is {cap})")
-        return {"action": "merge-main", "how": "conflicted", "as": "fix", "why": "ready, and main conflicts with it: a fix round merges main and resolves the conflict"}
-    if merge == "behind":
-        return {"action": "merge-main", "how": "clean", "as": "update", "why": "ready, and behind main: the bot merges main into it"}
+        step = {"action": "merge-main", "how": "conflicted", "as": "fix", "why": "ready, and main conflicts with it: a fix round merges main and resolves the conflict"}
+        if pr.get("answered"):
+            # #1009: the continue already cleared the answer, so the round
+            # that resolves the conflict also reads it, or it is lost.
+            step.update(answered=True, why=step["why"] + ", and reads a maintainer's answer to its stop")
+        return step
     if pr.get("answered"):
         # #1009: a decider answered the autopilot's stop on this ready pull
         # request (review-reply.yml set `answered_stop` on its board, which
         # the continue read and cleared): one fix round from the answer.
+        # Before `behind`: the bot's update-branch runs no agent, and the
+        # answer would be lost; the round merges main first anyway (#549).
         if rnd > rounds:
             return wait("claim", "anyone", f"a maintainer answered its stop, and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "answered": True, "why": "a maintainer answered its stop: one fix round from the answer"}
+    if merge == "behind":
+        return {"action": "merge-main", "how": "clean", "as": "update", "why": "ready, and behind main: the bot merges main into it"}
     if pr.get("dequeued"):
         if not pr.get("queue_failed"):
             return none("the merge queue dropped it with no failed check (a conflict, or a person took it out)")
