@@ -539,3 +539,72 @@ def test_c4_a_branch_that_moved_before_the_push_changes_nothing(tmp_path, monkey
     assert "autopilot:continue" not in c.w.labels["7"]
     [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
     assert "Nothing is pushed" in reply and "moved" in reply
+
+
+# --- C5: the agent's token never may write workflows ------------------------
+
+AGENT_JOBS = ("spec", "work", "verify")
+
+
+def test_c5_the_agents_jobs_hold_only_the_jobs_own_token_that_reads():
+    jobs = wf("autopilot.yml")["jobs"]
+    for name in AGENT_JOBS:
+        job = jobs[name]
+        assert job["permissions"] == {"contents": "read"}, name
+        steps = job["steps"]
+        # No App token is minted beside the agent, and no step reads one.
+        assert not any("create-github-app-token" in str(s.get("uses", "")) for s in steps), name
+        text = json.dumps(steps)
+        assert "steps.bot" not in text and "steps.wf" not in text and "permission-workflows" not in text, name
+        for s in steps:
+            for k, v in list((s.get("with") or {}).items()) + list((s.get("env") or {}).items()):
+                if "token" in k.lower() and "secrets." not in str(v):
+                    assert str(v).strip() == "${{ github.token }}", (name, s.get("name"), k, v)
+
+
+def test_c5_only_the_engine_and_the_deciders_command_may_write_workflows():
+    here = "github.repository == format('{0}/.github', github.repository_owner)"
+    for name in ("autopilot.yml", "issue-claim.yml"):
+        for jname, job in wf(name)["jobs"].items():
+            for s in job.get("steps") or []:
+                asks = (s.get("with") or {}).get("permission-workflows")
+                if asks is None:
+                    continue
+                if name == "autopilot.yml":
+                    # The apply job, which runs no agent, in the engine alone (#498).
+                    assert jname == "apply" and here in str(asks), (name, jname)
+                else:
+                    assert (jname, s.get("id")) == ("workflows", "wf"), (name, jname)
+    # In the `workflows` job the token is minted after the checks, on their
+    # go, and only the push reads it.
+    steps = wf("issue-claim.yml")["jobs"]["workflows"]["steps"]
+    ids = [s.get("id") for s in steps]
+    assert ids.index("check") < ids.index("wf") < ids.index("push")
+    readers = [s.get("id") for s in steps if "steps.wf.outputs.token" in json.dumps(s)]
+    assert readers == ["push"]
+    first = next(s for s in steps if s.get("id") == "bot")["with"]
+    assert "permission-workflows" not in first and first["permission-contents"] == "read"
+    wf_token = next(s for s in steps if s.get("id") == "wf")["with"]
+    assert {k: v for k, v in wf_token.items() if k.startswith("permission-")} == {"permission-contents": "write", "permission-workflows": "write"}
+    assert wf_token["repositories"] == "${{ github.event.repository.name }}"
+    # No checkout of the repository's code, and no credentials kept: the
+    # head is fetched and patched by the central scripts alone.
+    assert not any("actions/checkout" in str(s.get("uses", "")) for s in steps)
+
+
+def test_c5_the_write_token_reaches_the_push_alone(tmp_path, monkeypatch):
+    ap = autopilot()
+    seen = {}
+
+    def run(args, cwd=None, env=None, capture_output=None, text=None, **k):
+        if "api-commit.py" in " ".join(map(str, args)):
+            seen["token"] = env.get("GH_TOKEN")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, "c" * 40 + "\n", "")
+    monkeypatch.setenv("GH_TOKEN", "comment-token")
+    monkeypatch.setenv("WF_TOKEN", "workflows-token")
+    monkeypatch.setattr(ap.subprocess, "run", run)
+    assert ap.workflows_api_push("b", str(tmp_path)) == "c" * 40
+    assert seen["token"] == "workflows-token"
+    import os
+    assert os.environ["GH_TOKEN"] == "comment-token"
