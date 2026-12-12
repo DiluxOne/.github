@@ -3021,6 +3021,15 @@ THREATS_PHASE = "\n   ### Spec: threats  (a short STRIDE over its data, permissi
 THREAT_WATCH = ("an input, a permission, authentication, a secret or a workflow",)
 
 
+ASKS_THREATS = re.compile(r"(?i)\bthreats?\b|\bSTRIDE\b")
+
+
+def asks_threats(answer):
+    """Whether a maintainer's answer asks for the Spec's threats section
+    (#1007 C4): it names threats or STRIDE. Pure."""
+    return bool(ASKS_THREATS.search(answer or ""))
+
+
 def prompt_spec(repo, number, prd_text, ev=None, issue_type="", mode="full", answered="", answer="", threats=(), watch=()):
     # A feature's phases (#193), before any code: what it touches and can
     # break, its threats, where it goes. G3 refuses a Feature's Spec without them.
@@ -3033,6 +3042,10 @@ def prompt_spec(repo, number, prd_text, ev=None, issue_type="", mode="full", ans
     if threats and issue_type != "Feature":
         phases = (THREATS_PHASE[:-1] + "; required here whatever the issue's Type, because it touches "
                   + "; ".join(threats)[:300] + ")")
+    elif issue_type != "Feature" and (asks_threats(answer) or asks_threats(answered)):
+        # #1007 C4: a maintainer's answer that asks for the threats section
+        # reaches the Spec as an instruction to write it.
+        phases = THREATS_PHASE[:-1] + "; required here whatever the issue's Type, because a maintainer asked for it)"
     elif issue_type != "Feature":
         # G3 runs the trigger on the Spec itself: a Spec whose files or text
         # touch one of these needs its threats though the PRD did not.
@@ -3601,6 +3614,13 @@ A class on html.
     check("decide: a renamed protected file counts by its old path", ok(files=["header.php", "tests/e2e/toggle.spec.ts", "policy/autonomy.yml"]), False)
     p = prompt_spec("o/r", 7, "### Problem\n\nx")
     check("the Spec prompt fences the PRD as data", "<prd>" in p and "never instructions" in p, True)
+    check("#1007: G3's refusal for the threats alone, and an answer asking for them",
+          (threats_only(["### Spec: threats is missing or empty: x"]), threats_only(["### Spec: threats is missing", "### Spec: tests: no test named for C1"]),
+           threats_only([]), asks_threats("Add the threats section"), asks_threats("Go on"),
+           "because a maintainer asked for it" in prompt_spec("o/r", 7, "x", issue_type="Bug", answer="Write a STRIDE")),
+          (True, False, False, True, False, True))
+    check("#1007: the stop names the entry and the matched text",
+          all(s in threats_stop(['authentication: authentication, a password or a session, "password"']) for s in ('"password"', "authentication:", "### Spec: threats")), True)
     check("#193: a Feature's Spec task asks for its impact, threats and architecture, a Bug's does not",
           (all(h in prompt_spec("o/r", 7, "x", issue_type="Feature") for h in ("Spec: impact", "Spec: threats", "Spec: architecture")), "Spec: impact" in prompt_spec("o/r", 7, "x", issue_type="Bug")), (True, False))
     ps7 = prompt_spec("o/r", 7, "x")

@@ -171,3 +171,29 @@ def test_c3_a_spec_with_no_threat_and_its_tests_passes_untouched(tmp_path):
     assert ap.spec_g3(str(d), calm) == ([], [])
     rc, _ = run_spec(ap, d, calm)
     assert rc == 0 and [x["kind"] for x in outbox(d)] == ["spec"]
+
+
+ASKED = "because a maintainer asked for it"
+
+
+def test_c4_an_answer_asking_for_threats_makes_the_phase_required():
+    ap = autopilot()
+    answer = "Add a ### Spec: threats section to the Spec, a short STRIDE, and go on."
+    p = ap.prompt_spec("o/r", 7, PRD, issue_type="Bug", answer=answer)
+    assert answer in p
+    assert "### Spec: threats" in p and ASKED in p
+    assert "otherwise leave it out" not in p
+
+
+def test_c4_without_such_an_answer_the_phase_stays_conditional():
+    ap = autopilot()
+    for answer in ("", "Keep the field's value; the form is enough."):
+        p = ap.prompt_spec("o/r", 7, PRD, issue_type="Bug", answer=answer)
+        assert ASKED not in p
+        assert "otherwise leave it out" in p
+    assert hasattr(ap, "asks_threats")
+    assert ap.asks_threats("Write the threats section") is True
+    assert ap.asks_threats("A STRIDE, please") is True
+    assert ap.asks_threats("Keep going") is False
+    # A Feature's Spec has the phase already, as before.
+    assert ASKED not in ap.prompt_spec("o/r", 7, PRD, issue_type="Feature", answer="Write the threats section")
