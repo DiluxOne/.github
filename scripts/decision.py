@@ -92,6 +92,18 @@ def own_criteria(text, repo):
     return "\n".join(out)
 
 
+def child_title(title):
+    """The sub-issue's title (#1110): the parent's without its Conventional
+    Commit prefix (type, scope, `!`; autopilot.py's CC_PREFIX, removed
+    until none is left), its first letter capitalised. The pull request's
+    type is each repository's own, never the decision's."""
+    cc = module("autopilot_cc", "autopilot.py").CC_PREFIX
+    title = (title or "").strip()
+    while (m := cc.match(title)):
+        title = title[m.end():].strip()
+    return title[:1].upper() + title[1:]
+
+
 def child_body(body, parent_ref, repo=""):
     """The sub-issue's text: the parent's PRD as it was accepted, but its
     Repositories section (a sub-issue decides for its repository alone),
@@ -106,7 +118,9 @@ def child_body(body, parent_ref, repo=""):
         # What it carries out, as the Scope's first line: inside the PRD,
         # so the sub-issue passes G1 as its parent did.
         if h == "Scope":
-            t = f"- Carries out {parent_ref} in this repository, accepted with it (the delegated lane).\n{t}"
+            t = (f"- Carries out {parent_ref} in this repository, accepted with it (the delegated lane).\n"
+                 "- The pull request's type is this repository's own, chosen in its Spec from its release state (whether it releases at all) "
+                 "and what it changes (code or not), never taken from the parent's title.\n" + t)
         if h == "Acceptance criteria" and repo:
             t = own_criteria(t, repo)
         parts.append(f"### {h}\n\n{t}")
@@ -201,14 +215,15 @@ def open_child(full, number, parent, repo):
     opened twice."""
     org = full.split("/", 1)[0]
     body = child_body(parent["body"], f"{full}#{number}", repo)
-    found = [i for i in json.loads(gh("issue", "list", "--repo", f"{org}/{repo}", "--state", "open", "--search", f"in:title {parent['title']}",
-                                      "--json", "number,title,body")) if i["title"] == parent["title"] and i["body"].strip() == body.strip()]
+    title = child_title(parent["title"])
+    found = [i for i in json.loads(gh("issue", "list", "--repo", f"{org}/{repo}", "--state", "open", "--search", f"in:title {title}",
+                                      "--json", "number,title,body")) if i["title"] == title and i["body"].strip() == body.strip()]
     if found:
         n = str(found[0]["number"])
     else:
         # #694: checked as a person's issue is, before it is posted.
         module("engine_post", "engine-post.py").refuse("issue", body)
-        url = gh("issue", "create", "--repo", f"{org}/{repo}", "--title", parent["title"], "--body-file", "-", input_text=body).strip()
+        url = gh("issue", "create", "--repo", f"{org}/{repo}", "--title", title, "--body-file", "-", input_text=body).strip()
         n = url.rsplit("/", 1)[-1]
     if parent.get("type"):
         gh("api", "-X", "PATCH", f"repos/{org}/{repo}/issues/{n}", "-f", f"type={parent['type']}")
@@ -312,6 +327,10 @@ def self_test():
     check("child: without the Repositories section", "### Repositories" in body, False)
     check("child: says what it carries out", "Carries out DiluxOne/.github#300 in this repository" in body, True)
     check("child: its PRD passes G1", schema.check(body)["ok"], True)
+    check("#1110 child: says the pull request's type is the repository's own", "pull request's type is this repository's own" in body, True)
+    check("#1110 child title: the parent's Conventional Commit prefix removed",
+          [child_title(t) for t in ("feat!: something", "fix(ci): a b", "Feat(x)!: chore: deep", "Raise PHP", "  docs:  lower ", "")],
+          ["Something", "A b", "Deep", "Raise PHP", "Lower", ""])
     tagged = prd.replace("- C1: Given a plugin", "- C1: Given every repository, when read, then x.\n- C2: [offload] Given offload, when read, then y.\n"
                          "- C3: [mail] Given mail, when read, then z.\n- C4: Given a plugin")
     mine = child_body(tagged, "DiluxOne/.github#300", "offload")
