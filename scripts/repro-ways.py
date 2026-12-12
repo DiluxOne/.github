@@ -65,8 +65,10 @@ A way is one entry of `repro.ways`:
             made outside the checkout before the test is in place, which
             the containers can write; `bin` is a link to that copy, and
             the checkout's .npmrc, package.json and .wp-env*.json are
-            put back as they were, before the teardown; its run that
-            writes no report is `limit`, any other way's broken
+            put back as they were, before the teardown, which runs as
+            that copy's `stop` with a PATH that holds nothing of the
+            checkout; its run that writes no report is `limit`, any
+            other way's broken
   shots     for a browser way, the command that runs a pull request's
             affected specs ({tests}) through the screenshot configuration
             (scripts/screenshots.py, #564)

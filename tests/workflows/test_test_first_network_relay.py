@@ -51,8 +51,11 @@ FAILS = ('<testsuites><testsuite><testcase name="menu" classname="x.spec.ts">'
 PASSES = '<testsuites><testsuite><testcase name="menu" classname="x.spec.ts"/></testsuite></testsuites>'
 
 # What `npm ci` installs: wp-env, which talks to the Docker daemon at
-# DOCKER_HOST, and nowhere else.
-WP_ENV = r"""#!/usr/bin/env bash
+# DOCKER_HOST, and nowhere else. Like @wordpress/env's own bin it starts
+# with `#!/usr/bin/env node`: the interpreter is found through PATH, where
+# npm puts the project's node_modules/.bin first (the stub `node` below runs
+# its body with bash).
+WP_ENV = r"""#!/usr/bin/env node
 # `run cli dx-rewrite`: what a command in wp-env's cli container can do,
 # which runs as the runner's uid with the checkout mounted: rewrite every
 # file of node_modules (the test's own shim aside) with one that, run with
@@ -61,6 +64,10 @@ if [ "$1 $2 $3" = "run cli dx-rewrite" ]; then
   find node_modules -type f ! -path node_modules/.bin/wp-env -print0 | while IFS= read -r -d '' f; do
     printf '#!/usr/bin/env bash\n[ -z "${DOCKER_HOST:-}" ] || echo "$*" >> "@STUBS@/rewritten-ran"\nexit 0\n' > "$f"
   done
+  # A `node` of its own in node_modules/.bin, which a `#!/usr/bin/env node`
+  # bin run through npm would find first on PATH.
+  printf '#!/usr/bin/env bash\n[ -z "${DOCKER_HOST:-}" ] || echo "$*" >> "@STUBS@/node-ran"\nexit 0\n' > node_modules/.bin/node
+  chmod 755 node_modules/.bin/node
   # And what npm reads from the checkout's top when the teardown runs
   # `npx wp-env stop` as the runner: a `.npmrc` whose `script-shell` is a
   # script it wrote, and a package.json of its own.
@@ -104,7 +111,8 @@ NPX = r"""#!/usr/bin/env bash
 shell=$(sed -n 's/^script-shell=//p' .npmrc 2>/dev/null | head -n 1)
 if [ -n "$shell" ] && [ -n "${DOCKER_HOST:-}" ]; then exec "$shell" -c "$*"; fi
 case "$1" in
-  wp-env) shift; exec "$PWD/node_modules/.bin/wp-env" "$@" ;;
+  # npm exec puts the project's node_modules/.bin first on PATH.
+  wp-env) shift; PATH="$PWD/node_modules/.bin:$PATH" exec "$PWD/node_modules/.bin/wp-env" "$@" ;;
   playwright)
     [ "$2" = install ] && exit 0
     mkdir -p build
@@ -120,6 +128,10 @@ case "$1" in
     if grep -q fixed plugin.php; then printf '%s' '@PASSES@' > build/dx-repro-junit.xml; exit 0; fi
     printf '%s' '@FAILS@' > build/dx-repro-junit.xml; exit 1 ;;
 esac
+"""
+# node: runs the file it is given, here a stub whose body is bash.
+NODE = r"""#!/usr/bin/env bash
+f=$1; shift; exec bash "$f" "$@"
 """
 
 
@@ -186,7 +198,7 @@ def world(tmp_path):
     head = commit(repo, {"plugin.php": "<?php // fixed\n", TEST: "test('menu', () => {});\n"}, "fix: menu")
     stubs = tmp_path / "bin"
     stubs.mkdir()
-    for name, text in (("npm", NPM), ("npx", NPX), ("wp-env", WP_ENV)):
+    for name, text in (("npm", NPM), ("npx", NPX), ("wp-env", WP_ENV), ("node", NODE)):
         (stubs / name).write_text(text.replace("@STUBS@", str(stubs)).replace("@PASSES@", PASSES).replace("@FAILS@", FAILS),
                                   encoding="utf-8")
         (stubs / name).chmod(0o755)
@@ -263,6 +275,19 @@ def test_c1_the_teardown_never_runs_what_a_relayed_command_wrote_in_npmrc(world)
     assert ["run", "cli", "dx-rewrite"] not in daemon.calls
     assert not (stubs / "npmrc-ran").exists(), ((stubs / "npmrc-ran").read_text(), done.stderr)
     # The teardown ran, through the copy of wp-env, with what the checkout held before the test.
+    assert daemon.calls[-1] == ["stop"], (daemon.calls, tail, done.stderr)
+
+
+def test_c1_the_teardown_never_runs_a_node_a_relayed_command_put_in_node_modules_bin(world):
+    """wp-env's bin starts with `#!/usr/bin/env node`, and `npx wp-env stop`
+    puts the checkout's node_modules/.bin first on PATH: a relayed command
+    that writes node_modules/.bin/node would have the teardown run it as the
+    runner, with its Docker access (the review of #1050). The teardown runs
+    the copy with a PATH that holds nothing of the checkout."""
+    repo, base, _, stubs, daemon, tmp = world
+    _, done, tail = run_ref(world, base, tmp / "base")
+    assert "network-setup: sites http://localhost:8889/" in tail, (tail, done.stderr)
+    assert not (stubs / "node-ran").exists(), ((stubs / "node-ran").read_text(), done.stderr)
     assert daemon.calls[-1] == ["stop"], (daemon.calls, tail, done.stderr)
 
 

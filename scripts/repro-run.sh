@@ -23,7 +23,8 @@
 #      with `relay:` ended its run before any test reported (no JUnit
 #      report: the test could not reach wp-env, #1047; its teardown runs
 #      once the checkout's .npmrc, package.json and .wp-env*.json, which a
-#      relayed command can rewrite, are put back as they were), the
+#      relayed command can rewrite, are put back as they were, as the
+#      copy's `stop` with a PATH that holds nothing of the checkout), the
 #      repository's own test setup (or its teardown, when the test reached
 #      no verdict) failed around the test, or setup and run took longer than
 #      the way's `minutes`: the environment, not the bug, so no verdict (its
@@ -133,8 +134,9 @@ passed_env() {
 # folder of the runner's alone outside the checkout (RELAY_REAL, 0700,
 # `wp-env-relay.py snapshot`), and the relay runs that copy. relay_stop
 # stops the relay and makes `bin` a link to that copy, never to what the
-# checkout holds now: right after the run, before the teardown that calls
-# it, and on any exit. Each step returns 1 when it fails: this runs as
+# checkout holds now: right after the run, and on any exit. The way's
+# teardown then runs as that copy's `stop`, with relay_path's PATH, never
+# through npx from the checkout. Each step returns 1 when it fails: this runs as
 # `relay_start ... || ...`, where errexit is off.
 RELAY_BIN='' RELAY_PID='' RELAY_DIR='' RELAY_REAL='' RELAY_COPY='' RELAY_TAINTED=''
 # What npm and wp-env read from the checkout's top when the teardown runs
@@ -161,8 +163,23 @@ relay_restore() {
     if [ -f "$RELAY_REAL/kept/$f" ]; then cp -- "$RELAY_REAL/kept/$f" "$f" || return 1; fi
   done
 }
+# The runner's PATH without an entry that is relative or in the checkout
+# (the working directory), which a relayed command can write.
+relay_path() {
+  local top d real out='' parts
+  top=$(pwd -P)
+  IFS=: read -ra parts <<<"$PATH"
+  for d in "${parts[@]}"; do
+    case "$d" in /*) ;; *) continue ;; esac
+    real=$(cd -- "$d" 2>/dev/null && pwd -P) || real=$d
+    case "$real/" in "$top"/*) continue ;; esac
+    out=${out:+$out:}$d
+  done
+  printf '%s' "$out"
+}
 relay_start() {
   local spec=$1 deadline=$2 log=$3 bin script uid p
+  RELAY_COPY='' RELAY_TAINTED=''
   bin=$(jq -r '.relay.bin // empty' <<<"$spec") || return 1
   [ -n "$bin" ] || return 0
   script=$(jq -r '.relay.script // empty' <<<"$spec") || return 1
@@ -330,6 +347,14 @@ run() {
   cmd=$(jq -r '.teardown // empty' <<<"$spec")
   if [ -n "$RELAY_TAINTED" ]; then
     echo "::warning::The way's teardown is not run: the checkout's npm or wp-env configuration could not be put back."
+  elif [ -n "$cmd" ] && [ -n "$RELAY_COPY" ]; then
+    # A way whose relay ran: its teardown (`npx wp-env stop`) would run as
+    # the runner what the checkout holds, which a relayed command can
+    # write: npm puts node_modules/.bin first on PATH, where a `node` it
+    # wrote is what wp-env's `#!/usr/bin/env node` finds (the review of
+    # #1050). wp-env is stopped by the copy instead, with a PATH that holds
+    # nothing of the checkout.
+    timeout 120 env PATH="$(relay_path)" "$RELAY_COPY" stop >/dev/null 2>&1 || true
   elif [ -n "$cmd" ]; then
     timeout 120 bash -c "$cmd" >/dev/null 2>&1 || true
   fi
