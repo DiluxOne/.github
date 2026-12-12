@@ -84,6 +84,7 @@ def run_back(tmp_path, labels, waits, stop=False):
     gh = ('case "$*" in\n'
           "  *closingIssuesReferences*) echo 7 ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
+          "  'pr view 9 '*'--json isDraft'*) echo true ;;\n"  # a draft: the answer goes on as before #1009
           f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
           f"  'pr view 9 '*'--json author'*) echo '{bot}' ;;\n"
           '  *"/events"*|*"/comments"*)\n'

@@ -142,7 +142,8 @@ def test_c2_a_continue_with_an_open_pull_request_resumes_it(tmp_path, body):
     assert out["runs"] == "2"
     assert "spec" not in out
     # The answer's label stays for the Count step, which frees the run (#479).
-    assert "answered" not in calls
+    # (#1009: the pull request's own `answered_stop` is another key.)
+    assert "answered=" not in calls and "autopilot:answered" not in calls
     assert "review-policy.yml" not in calls
 
 

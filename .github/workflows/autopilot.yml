@@ -94,7 +94,14 @@ name: Autopilot
 #                   review says: GitHub runs no checks on it, and the fix
 #                   round merges main into its branch first. One that
 #                   is only behind main, the bot brings in step itself
-#                   (GitHub's update-branch) and no agent runs.
+#                   (GitHub's update-branch) and no agent runs. One a
+#                   decider's answer to its stop started (#1009:
+#                   review-reply.yml wrote `answered_stop` on the pull
+#                   request's board, read once and cleared here) runs one
+#                   fix round whose prompt carries that answer, also when
+#                   it conflicts with main (the round that resolves the
+#                   conflict reads it) or is only behind (a fix round, not
+#                   the bot's update-branch, which would lose the answer).
 #
 # Before `finish ready` (#482) the agent runs the local review's checks on
 # its own diff (scripts/local-review.sh --no-claude: the conventions, the
@@ -513,6 +520,9 @@ jobs:
           # summary comment only. So does one on a ready pull request that
           # conflicts with main (#556): GitHub runs no checks on it, so it
           # has no record at its head, and the fix round merges main first.
+          # So does one a decider's answer to the autopilot's stop on a
+          # ready pull request started (#1009, `answered_stop` on its
+          # board): the round's prompt carries the answer.
           as=$MODE; conflicts=false
           if [ "$MODE" = continue ]; then
             # GitHub works out the merge state after a push or a move of
@@ -539,14 +549,32 @@ jobs:
             # step's own checks; the run cap, may-continue's below.
             jq -e . "$RUNNER_TEMP/record.json" >/dev/null 2>&1 || echo null > "$RUNNER_TEMP/record.json"
             gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$RUNNER_TEMP/pr-body.md"
+            # A decider answered the autopilot's stop on this pull request
+            # (#1009): review-reply.yml wrote `answered_stop` on its board
+            # before the continue. Read once, and cleared whatever the next
+            # step says, so a stale answer never starts a later round. A
+            # board edited by hand (3), or unread, is no answer.
+            answered=false
+            rc=0; got=$(ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state get answered_stop 2> "$RUNNER_TEMP/answered.err") || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::#$PR's board could not be read for an answer to its stop (exit $rc): it reads as none. $(head -c 200 "$RUNNER_TEMP/answered.err")"
+            else
+              case $got in null|false|'""'|'') ;; *)
+                answered=true
+                ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set answered_stop= >/dev/null \
+                  || echo "::warning::#$PR's board: the answer to its stop could not be cleared." ;;
+              esac
+            fi
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
-              --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" \
+              --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
-                     labels: ($labels | split(",")), body: $body}}' > "$RUNNER_TEMP/state.json"
+                     labels: ($labels | split(",")), body: $body, answered: $answered}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             case $(jq -r '.as // ""' <<<"$step") in
-              fix) as=fix; echo "#$PR: $(jq -r .why <<<"$step")" ;;
+              fix)
+                as=fix; echo "#$PR: $(jq -r .why <<<"$step")"
+                [ "$(jq -r '.answered // false' <<<"$step")" != true ] || echo "answered=true" >> "$GITHUB_OUTPUT" ;;
               update)
                 echo "#$PR: $(jq -r .why <<<"$step")"
                 gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" -f expected_head_sha="$head" >/dev/null
@@ -953,6 +981,8 @@ jobs:
           QUEUE: ${{ github.event_name == 'pull_request' && github.event.action == 'dequeued' }}
           # #924 C3: a review that said the description does not match.
           DESCRIPTION_OK: ${{ inputs.description-ok }}
+          # #1009: a continue's fix round a decider's answer to a stop started.
+          ANSWERED: ${{ steps.what.outputs.answered }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         run: |
           set -euo pipefail
@@ -1046,7 +1076,31 @@ jobs:
                   || echo "::warning::#$NUMBER's title could not be read: the fixed change answers no title."
               fi
             fi
-            CONFLICTS="${CONFLICTS:-false}" python3 .dx-central/scripts/autopilot.py prompt fix > "$DX_IO/prompt.md"
+            # #1009: a round a decider's answer to the stop started reads
+            # that answer, as the work does: the comments of the pull
+            # request (its review threads too, where review-reply.yml's
+            # answer job also takes an answer) and the issue since the
+            # autopilot's last end, by those `who-decides` allows, as
+            # `<answers>` documents within a bound (#924). Any of the three
+            # reads failing (chained with &&: a group's status is its last
+            # command's), or none found, the round reads no answer, with a
+            # warning that says which.
+            : > "$RUNNER_TEMP/fix-answers.md"
+            if [ "${ANSWERED:-}" = true ]; then
+              if { gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments' && gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments' &&
+                   gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate --jq 'map({body, createdAt: .created_at, author: {login: .user.login}})'; } \
+                | jq -s 'add | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/comments.json"; then
+                jq -r '.[].author.login' "$RUNNER_TEMP/comments.json" | sort -u \
+                  | python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/deciders.txt" || : > "$RUNNER_TEMP/deciders.txt"
+                COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" ENDED_ONLY=true DOCUMENTS=true python3 .dx-central/scripts/autopilot.py answers > "$RUNNER_TEMP/fix-answers.md" \
+                  || { : > "$RUNNER_TEMP/fix-answers.md"; echo "::warning::#$PR's answers could not be read: the fix round reads none."; }
+              else
+                echo "::warning::#$PR's comments could not be read: the fix round reads no answer."
+              fi
+              grep -q '[^[:space:]]' "$RUNNER_TEMP/fix-answers.md" \
+                || echo "::warning::#$PR's answer to the stop was not found: the fix round reads no answer."
+            fi
+            ANSWERS="$RUNNER_TEMP/fix-answers.md" CONFLICTS="${CONFLICTS:-false}" python3 .dx-central/scripts/autopilot.py prompt fix > "$DX_IO/prompt.md"
             exit 0
           fi
           AUTOPILOT_RUN="$RUN_URL" python3 .dx-central/scripts/autopilot.py board

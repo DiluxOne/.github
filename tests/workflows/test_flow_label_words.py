@@ -123,6 +123,7 @@ def answer_after_stop(tmp_path, comments, labels="autopilot,needs-human", labell
     gh = ('case "$*" in\n'
           "  *closingIssuesReferences*) echo 7 ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
+          "  'pr view 9 '*'--json isDraft'*) echo true ;;\n"  # a draft: the answer goes on as before #1009
           f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
           '  *"/events"*|*"/comments"*)\n'
           '    f=events; case "$*" in *"/comments"*) f=comments ;; esac\n'
