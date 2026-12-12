@@ -115,13 +115,15 @@ def test_work_left_uncommitted_goes_on_the_branch(tmp_path):
     assert git(repo, "status", "--porcelain") == ""
 
 
-def test_a_workflow_change_outside_the_engine_stays_out(tmp_path):
+def test_a_workflow_change_outside_the_engine_is_kept_for_its_patch(tmp_path):
+    # #1045: the apply job leaves it as a patch for a decider, so the work
+    # left in the tree keeps it too.
     def change(r):
         (r / "app.py").write_text("x = 3\n")
         (r / ".github/workflows/ci.yml").write_text("on: pull_request\n")
     repo, start = run_left(tmp_path, change=change)
     _, tip = bundled(repo, start)
-    assert git(repo, "show", "--name-only", "--format=", tip).splitlines() == ["app.py"]
+    assert git(repo, "show", "--name-only", "--format=", tip).splitlines() == [".github/workflows/ci.yml", "app.py"]
 
 
 def test_the_engine_keeps_its_workflow_change(tmp_path):
@@ -138,8 +140,9 @@ def test_nothing_left_is_no_commit(tmp_path):
     assert subjects == ["fix: one (C1)"]
 
 
-def test_the_step_knows_the_engine():
-    assert "github.repository" in str(left()["env"].get("ENGINE", ""))
+def test_the_step_commits_workflows_in_every_repository():
+    # #1045: no exclusion outside the engine any more.
+    assert "':(exclude).github/workflows'" not in left()["run"] and "ENGINE" not in left()["run"]
 
 
 def test_notes_left_after_the_agent_reached_its_end_stay_out(tmp_path):

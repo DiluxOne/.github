@@ -392,6 +392,9 @@ statically:
   flow:hint-no-needs-human: "scripts/autopilot.py --test: '#699 C4: a decider's comment on an autopilot pull request that waits on the autopilot is a hint, stopped or not'; tests/workflows/test_hint_without_needs_human.py"
   flow:release-bug-reproduced: "scripts/release-lane.py --test and scripts/autonomy.py --test (#699 C6); tests/workflows/test_release_bug_reproduced.py"
   next_step:fix: "scripts/autopilot.py --test: next_step's case 'ready, the review blocks at its head' (fix), and '#563: a review round on the fixed change stops for a person'"
+  # #1045: the test repository's fixed change writes no workflow, and the
+  # write token is minted only on a decider's command.
+  next_step:wait:workflows: "scripts/autopilot.py --test: next_step's case 'a workflow patch waits for a decider (#1045)'; tests/workflows/test_autopilot_workflows_patch.py"
 
 scenarios:
   # Issues, before acceptance.
