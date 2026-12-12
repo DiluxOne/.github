@@ -13,7 +13,7 @@ REPORT = ('<testsuites><testsuite><testcase name="ok" classname="a.spec.ts"/>'
 
 def failures(path):
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "repro-ways.py"), "failures", str(path)],
-                          capture_output=True, text=True, check=True).stdout.splitlines()
+                          capture_output=True, text=True).stdout.splitlines()
 
 
 def test_c1_the_failed_case_and_its_message(tmp_path):
@@ -24,7 +24,9 @@ def test_c1_the_failed_case_and_its_message(tmp_path):
 
 
 def test_c1_nothing_for_a_report_that_cannot_be_read(tmp_path):
-    assert failures(tmp_path / "none.xml") == []
+    got = subprocess.run([sys.executable, str(ROOT / "scripts" / "repro-ways.py"), "failures", str(tmp_path / "none.xml")],
+                         capture_output=True, text=True)
+    assert (got.returncode, got.stdout) == (0, "")
 
 
 def test_c2_the_run_prints_it_only_when_not_passed():
