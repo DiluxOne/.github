@@ -1596,7 +1596,8 @@ jobs:
                 || python3 .dx-central/scripts/autopilot.py conflict-note "$DEFAULT" >> .dx-io/prompt.md
             fi
           fi
-          { echo "base=$(git merge-base HEAD "origin/$DEFAULT")"; echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >> "$GITHUB_OUTPUT"
+          # `begun`: the head the agent starts from, main merged in (#1065).
+          { echo "base=$(git merge-base HEAD "origin/$DEFAULT")"; echo "begun=$(git rev-parse HEAD)"; echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >> "$GITHUB_OUTPUT"
           # The agent's step's deadline (#673): its start plus its limit
           # (timeout-minutes of "Claude works") less a margin of 10 minutes,
           # for the credits and the finish. `check` stops `make pre-pr` there.
@@ -1680,6 +1681,7 @@ jobs:
         if: always()
         env:
           START: ${{ steps.task.outputs.start }}
+          BEGUN: ${{ steps.task.outputs.begun }}
           WORK_LOG: ${{ steps.work.outputs.execution_file }}
           WORK_STARTED: ${{ steps.task.outputs.at }}
           DX_IO: ${{ github.workspace }}/.dx-io
@@ -1746,17 +1748,20 @@ jobs:
             fi
           fi
           # #1065 C2: an agent's `git commit -a` or `git add -A` can carry the
-          # restore too. A file under the restored paths that differs from
-          # START is set back to START's version in one more commit when its
-          # version at HEAD is exactly the default branch's (what the action
-          # restored), the pull request itself had changed it (START differs
-          # from the merge base, so it is not main's own change come in
-          # through a merge), and no commit of the run names it or its
-          # top-level path. An agent's change to anything else, or one its
-          # commit message names, stays.
-          if [ -n "$START" ] && [ -n "$base" ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null \
-            && mb=$(git merge-base "$START" "$base" 2> /dev/null); then
-            said=$(git log --first-parent --format=%B "$START..HEAD" 2> /dev/null || true)
+          # restore too. BEGUN is the head the agent started from, after the
+          # task step's merge of main (START when that is not known). A file
+          # under the restored paths that differs from BEGUN is set back to
+          # BEGUN's version in one more commit when its version at HEAD is
+          # exactly the default branch's (what the action restored), the
+          # pull request had changed it and main had not (BEGUN differs from
+          # the merge base and the default branch does not, so main's own
+          # change, merged by the agent, stays), and no commit of the run
+          # names it or its top-level path. An agent's change to anything
+          # else, or one its commit message names, stays.
+          begun=${BEGUN:-$START}
+          if [ -n "$begun" ] && [ -n "$base" ] && ! git rev-parse -q --verify MERGE_HEAD > /dev/null \
+            && mb=$(git merge-base "$begun" "$base" 2> /dev/null); then
+            said=$(git log --first-parent --format=%B "$begun..HEAD" 2> /dev/null || true)
             names() {
               local e
               # Each character but a letter, a digit, _, / or - in a bracket of its own.
@@ -1764,15 +1769,16 @@ jobs:
               grep -qE "(^|[^[:alnum:]_./-])$e([^[:alnum:]_/.-]|[.]([^[:alnum:]_]|$)|$)" <<< "$said"
             }
             back=()
-            mapfile -d '' -t files < <(git diff -z --name-only --no-renames "$START" HEAD -- "${restored[@]}")
+            mapfile -d '' -t files < <(git diff -z --name-only --no-renames "$begun" HEAD -- "${restored[@]}")
             for f in "${files[@]}"; do
               [ "$(blob HEAD "$f")" = "$(blob "$base" "$f")" ] || continue
-              [ "$(blob "$START" "$f")" != "$(blob "$mb" "$f")" ] || continue
+              [ "$(blob "$begun" "$f")" != "$(blob "$mb" "$f")" ] || continue
+              [ "$(blob "$base" "$f")" = "$(blob "$mb" "$f")" ] || continue
               if names "$f" || names "${f%%/*}"; then continue; fi
               back+=("$f")
             done
             for f in "${back[@]}"; do
-              if [ -n "$(blob "$START" "$f")" ]; then git checkout -q "$START" -- "$f"
+              if [ -n "$(blob "$begun" "$f")" ]; then git checkout -q "$begun" -- "$f"
               else git rm -q --ignore-unmatch -- "$f" > /dev/null; fi \
                 || echo "::warning::$f could not be set back as the run started with it."
             done

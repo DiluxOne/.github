@@ -90,7 +90,7 @@ def restore(repo, path, at_main=True, staged=False):
         git(repo, "reset", "-q", "--", path)
 
 
-def run_left(tmp_path, repo, start, outbox=""):
+def run_left(tmp_path, repo, start, outbox="", begun=""):
     (repo / ".dx-central/scripts").mkdir(parents=True, exist_ok=True)
     (repo / ".dx-central/scripts/autopilot.py").write_text(
         "import sys\nprint('false' if sys.argv[1:] == ['verify', 'need'] else '')\nsys.exit(1 if sys.argv[1:] == ['work-log'] else 0)\n"
@@ -100,7 +100,7 @@ def run_left(tmp_path, repo, start, outbox=""):
     out = tmp_path / "out"
     out.write_text("")
     env = dict(os.environ, START=start, WORK_LOG="", WORK_STARTED="", DX_IO=str(repo / ".dx-io"),
-               GITHUB_OUTPUT=str(out), ENGINE="false", DEFAULT="main")
+               GITHUB_OUTPUT=str(out), ENGINE="false", DEFAULT="main", BEGUN=begun)
     done = subprocess.run(["bash", "-eo", "pipefail", "-c", left()["run"]], cwd=repo, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     return done
@@ -244,14 +244,64 @@ def test_mains_change_merged_into_the_branch_stays(tmp_path):
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     git(repo, "checkout", "-q", "fix/7-x")
     git(repo, "merge", "-q", "--no-edit", "main")
+    begun = git(repo, "rev-parse", "HEAD").strip()
     restore(repo, "AGENTS.md")
-    restore(repo, "CLAUDE.md")
+    restore(repo, "CLAUDE.md", staged=True)
     (repo / "app.py").write_text("x = 2\n")
-    run_left(tmp_path, repo, start)
+    git(repo, "commit", "-q", "-am", "fix: the app (C1)")
+    run_left(tmp_path, repo, start, begun=begun)
+    subjects, tip = bundled(repo, start)
+    assert subjects[0] == KEEP_SUBJECT
+    assert changed(repo, tip) == ["CLAUDE.md"]
+    assert git(repo, "show", f"{tip}:AGENTS.md") == "main's new rules\n"
+    assert git(repo, "show", f"{tip}:CLAUDE.md") == "pull request text\n"
+
+
+def test_mains_change_that_includes_the_pull_requests_stays(tmp_path):
+    # The pull request changed one line of AGENTS.md; main took the same
+    # change and one more line; the task step's clean merge gives main's
+    # version, which the action's restore then matches.
+    repo, start = repo_at_start(tmp_path, "CLAUDE.md")
+    git(repo, "checkout", "-q", "main")
+    (repo / "AGENTS.md").write_text("a\nb\nc\nd\ne\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "docs: rules")
+    git(repo, "checkout", "-q", "fix/7-x")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    (repo / "AGENTS.md").write_text("A\nb\nc\nd\ne\n")
+    git(repo, "commit", "-q", "-am", "docs: the pull request's line")
+    start = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "checkout", "-q", "main")
+    (repo / "AGENTS.md").write_text("A\nb\nc\nd\nE\n")
+    git(repo, "commit", "-q", "-am", "docs: the same line and one more")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "fix/7-x")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    begun = git(repo, "rev-parse", "HEAD").strip()
+    restore(repo, "AGENTS.md", staged=True)
+    (repo / "app.py").write_text("x = 2\n")
+    git(repo, "commit", "-q", "-am", "fix: the app (C1)")
+    run_left(tmp_path, repo, start, begun=begun)
+    subjects, tip = bundled(repo, start)
+    assert KEEP_SUBJECT not in subjects
+    assert git(repo, "show", f"{tip}:AGENTS.md") == "A\nb\nc\nd\nE\n"
+
+
+def test_mains_change_the_agent_merged_stays(tmp_path):
+    # main did not merge cleanly, so the agent merged it in the run; main's
+    # change to AGENTS.md comes in through the agent's merge.
+    repo, start = repo_at_start(tmp_path, "CLAUDE.md")
+    git(repo, "checkout", "-q", "main")
+    (repo / "AGENTS.md").write_text("main's new rules\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "docs: new rules")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "fix/7-x")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    run_left(tmp_path, repo, start, begun=start)
     subjects, tip = bundled(repo, start)
     assert KEEP_SUBJECT not in subjects
     assert git(repo, "show", f"{tip}:AGENTS.md") == "main's new rules\n"
-    assert git(repo, "show", f"{tip}:CLAUDE.md") == "pull request text\n"
 
 
 def test_a_carried_restore_in_a_directory_is_set_back_file_by_file(tmp_path):
