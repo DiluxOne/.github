@@ -168,6 +168,7 @@ def test_c3_a_spec_with_no_threat_and_its_tests_passes_untouched(tmp_path):
     ap = autopilot()
     calm = SPEC.replace("Keep the value the browser's password bubble shows.", "Keep the value the field shows.")
     d = io_dir(tmp_path)
+    assert hasattr(ap, "spec_g3")
     assert ap.spec_g3(str(d), calm) == ([], [])
     rc, _ = run_spec(ap, d, calm)
     assert rc == 0 and [x["kind"] for x in outbox(d)] == ["spec"]
