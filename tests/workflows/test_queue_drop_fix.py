@@ -133,13 +133,21 @@ def test_the_agent_gets_the_failed_jobs_log(tmp_path, monkeypatch):
              "head_branch": "gh-readonly-queue/main/pr-9-abc", "created_at": "2026-10-30T10:00:00Z"},
             {"id": 6, "name": "Plugin checks", "conclusion": "success", "head_branch": "gh-readonly-queue/main/pr-9-abc", "created_at": "2026-10-30T10:00:00Z"}]
     calls = []
+    jobs = [{"id": 51, "name": "E2E (single)", "conclusion": "failure"}, {"id": 52, "name": "Lint", "conclusion": "success"}]
 
     def fake_gh(*args, **kw):
         calls.append(args)
+        if args[0] == "api" and "/actions/runs/5/jobs" in args[1]:
+            return json.dumps([{"jobs": jobs}])
         return json.dumps({"workflow_runs": runs}) if args[0] == "api" else json.dumps({"body": "", "comments": [], "author": {"login": "a"}, "url": "u"})
 
     class Done:
-        stdout = "E2E (single)\tRun the suite\tError: expect(received).toBe(expected) at tests/e2e/login.spec.ts:14\n"
+        # #1056: the job's log from the API, as GitHub gives it.
+        returncode = 0
+        stdout = "2026-10-30T10:00:01.0Z ##[group]Run the suite\n2026-10-30T10:00:02.0Z ##[endgroup]\n" \
+                 "2026-10-30T10:00:03.0Z Error: expect(received).toBe(expected) at tests/e2e/login.spec.ts:14\n" \
+                 "2026-10-30T10:00:04.0Z ##[error]Process completed with exit code 1.\n"
+        stderr = ""
 
     monkeypatch.setattr(ap, "gh", fake_gh)
     monkeypatch.setattr(ap, "pr_json", lambda *a, **k: {"body": ""})
@@ -153,6 +161,9 @@ def test_the_agent_gets_the_failed_jobs_log(tmp_path, monkeypatch):
     assert ap.main(["inputs", "fix"]) == 0
     log = (tmp_path / ap.QUEUE_LOG).read_text()
     assert "## Plugin tests (https://github.com/o/r/actions/runs/5)" in log and "login.spec.ts:14" in log
-    assert ("gh", "run", "view", "5", "--repo", "o/r", "--log-failed") in calls
-    assert not any(c[:4] == ("gh", "run", "view", "6") for c in calls)
+    # #1056 C2: each failed job of the failed run, read from the API (a
+    # required workflow's run 404s on `gh run view --log-failed`).
+    assert ("gh", "api", "--allow-escape-sequences", "repos/o/r/actions/jobs/51/logs") in calls
+    assert not any("jobs/52/logs" in " ".join(c) or "runs/6/jobs" in " ".join(c) for c in calls)
+    assert not any(c[:3] == ("gh", "run", "view") for c in calls)
     assert not (tmp_path / "review.md").exists()
