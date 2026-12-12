@@ -7,6 +7,7 @@ while everything else the agent left is still committed. The step runs as
 written, in a throwaway repository, with the engine's helpers stood in."""
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -72,12 +73,21 @@ def repo_at_start(tmp_path, path, at_main=True):
     return repo, git(repo, "rev-parse", "HEAD").strip()
 
 
-def restore(repo, path, at_main=True):
-    """The action's restore from main, in the tree and the index."""
+def restore(repo, path, at_main=True, staged=False):
+    """The action's restore from main, as v1.0.296 does it: the path is
+    deleted, checked out from main when main has it, and unstaged; `staged`
+    leaves it in the index too, as an agent's `git add -A` would."""
+    target = repo / path
+    if target.is_dir():
+        shutil.rmtree(target)
+    else:
+        target.unlink(missing_ok=True)
     if at_main:
         git(repo, "checkout", "main", "--", path)
+    if staged:
+        git(repo, "add", "-A", "--", path)
     else:
-        git(repo, "rm", "-r", "-q", "--", path)
+        git(repo, "reset", "-q", "--", path)
 
 
 def run_left(tmp_path, repo, start, outbox=""):
@@ -127,9 +137,10 @@ def test_c1_the_work_left_commit_does_not_change_agents_md(tmp_path):
 
 @pytest.mark.parametrize("path", RESTORED)
 @pytest.mark.parametrize("at_main", [True, False], ids=["main-has-it", "main-lacks-it"])
-def test_c2_no_restored_path_differs_from_start_in_the_bundle(tmp_path, path, at_main):
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_c2_no_restored_path_differs_from_start_in_the_bundle(tmp_path, path, at_main, staged):
     repo, start = repo_at_start(tmp_path, path, at_main)
-    restore(repo, path, at_main)
+    restore(repo, path, at_main, staged)
     (repo / "app.py").write_text("x = 2\n")
     run_left(tmp_path, repo, start)
     _, tip = bundled(repo, start)
@@ -158,7 +169,8 @@ def test_c2_an_agents_commit_that_carried_the_restore_is_set_back(tmp_path):
     repo, start = repo_at_start(tmp_path, "AGENTS.md")
     restore(repo, "AGENTS.md")
     (repo / "app.py").write_text("x = 2\n")
-    git(repo, "commit", "-q", "-am", "fix: the app (C1)")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "fix: the app (C1)")
     run_left(tmp_path, repo, start)
     subjects, tip = bundled(repo, start)
     assert subjects == [KEEP_SUBJECT, "fix: the app (C1)"]
@@ -181,8 +193,8 @@ def test_c2_an_agents_change_on_purpose_stays(tmp_path):
 
 def test_c2_main_text_named_in_the_agents_commit_stays(tmp_path):
     repo, start = repo_at_start(tmp_path, "AGENTS.md")
-    restore(repo, "AGENTS.md")
-    git(repo, "commit", "-q", "-am", "fix: put AGENTS.md back as main has it (C1)")
+    restore(repo, "AGENTS.md", staged=True)
+    git(repo, "commit", "-q", "-m", "fix: put AGENTS.md back as main has it (C1)")
     run_left(tmp_path, repo, start)
     subjects, tip = bundled(repo, start)
     assert subjects == ["fix: put AGENTS.md back as main has it (C1)"]
@@ -207,3 +219,73 @@ def test_after_the_agents_end_the_restore_is_still_not_committed(tmp_path):
     assert not (repo / ".dx-out/work.bundle").exists()
     assert (repo / "AGENTS.md").read_text() == "pull request text\n"
     assert git(repo, "status", "--porcelain") == ""
+
+
+def test_an_agents_uncommitted_edit_to_a_restored_path_is_work_left(tmp_path):
+    # No restore (an issue's event): the agent's own edit to AGENTS.md is work.
+    repo, start = repo_at_start(tmp_path, "AGENTS.md")
+    (repo / "AGENTS.md").write_text("the agent's text\n")
+    (repo / ".claude/agents").mkdir(parents=True)
+    (repo / ".claude/agents/new.md").write_text("an agent\n")
+    run_left(tmp_path, repo, start)
+    subjects, tip = bundled(repo, start)
+    assert subjects == [LEFT_SUBJECT]
+    assert sorted(changed(repo, tip)) == [".claude/agents/new.md", "AGENTS.md"]
+
+
+def test_mains_change_merged_into_the_branch_stays(tmp_path):
+    # START predates the task step's clean merge of main, which brings
+    # main's new AGENTS.md; the pull request changed CLAUDE.md, never AGENTS.md.
+    repo, start = repo_at_start(tmp_path, "CLAUDE.md")
+    git(repo, "checkout", "-q", "main")
+    (repo / "AGENTS.md").write_text("main's new rules\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "docs: new rules")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "fix/7-x")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    restore(repo, "AGENTS.md")
+    restore(repo, "CLAUDE.md")
+    (repo / "app.py").write_text("x = 2\n")
+    run_left(tmp_path, repo, start)
+    subjects, tip = bundled(repo, start)
+    assert KEEP_SUBJECT not in subjects
+    assert git(repo, "show", f"{tip}:AGENTS.md") == "main's new rules\n"
+    assert git(repo, "show", f"{tip}:CLAUDE.md") == "pull request text\n"
+
+
+def test_a_carried_restore_in_a_directory_is_set_back_file_by_file(tmp_path):
+    repo, start = repo_at_start(tmp_path, ".husky")
+    restore(repo, ".husky")
+    # The agent's commit carries the restore and adds a hook of its own.
+    (repo / ".husky/pre-push").write_text("the agent's hook\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "fix: a hook (C1)")
+    run_left(tmp_path, repo, start)
+    subjects, tip = bundled(repo, start)
+    assert subjects == [KEEP_SUBJECT, "fix: a hook (C1)"]
+    assert git(repo, "show", f"{tip}:.husky/pre-commit") == "pull request text\n"
+    assert git(repo, "show", f"{tip}:.husky/pre-push") == "the agent's hook\n"
+
+
+def test_naming_a_longer_path_is_not_naming_the_restored_one(tmp_path):
+    repo, start = repo_at_start(tmp_path, ".claude")
+    restore(repo, ".claude", staged=True)
+    git(repo, "commit", "-q", "-m", "fix: read .claude.json (C1)")
+    run_left(tmp_path, repo, start)
+    subjects, tip = bundled(repo, start)
+    assert subjects[0] == KEEP_SUBJECT
+    assert git(repo, "show", f"{tip}:.claude/settings.json") == "pull request text\n"
+
+
+def test_the_set_back_commit_carries_only_the_restored_paths(tmp_path):
+    repo, start = repo_at_start(tmp_path, "AGENTS.md")
+    restore(repo, "AGENTS.md", staged=True)
+    git(repo, "commit", "-q", "-m", "fix: the app (C1)")
+    # The agent reached its end with its notes staged: never committed.
+    (repo / "notes.md").write_text("how I tested it\n")
+    git(repo, "add", "notes.md")
+    run_left(tmp_path, repo, start, outbox='{"kind": "ready"}\n')
+    subjects, tip = bundled(repo, start)
+    assert subjects == [KEEP_SUBJECT, "fix: the app (C1)"]
+    assert changed(repo, tip) == ["AGENTS.md"]
