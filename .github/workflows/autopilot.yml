@@ -25,7 +25,11 @@ name: Autopilot
 #                   may-start), or the issue says which way to declare.
 #                   First the agent writes the Spec, which this
 #                   workflow appends to the issue (G3, sealed on the
-#                   receipts branch). Then it opens the draft pull request,
+#                   receipts branch). The `spec` helper checks G3 as the
+#                   agent hands the Spec over (#1007): one refused for its
+#                   threats section alone is asked for it once in the same
+#                   run; a second refusal, or an agent that ends after the
+#                   first, stops with the trigger's entry and match. Then it opens the draft pull request,
 #                   labelled `autopilot`: the Spec as a checklist, one box per
 #                   criterion. Then the agent works the criteria in order,
 #                   one commit each, each box ticked only once a commit names
@@ -1018,6 +1022,12 @@ jobs:
             ISSUE_TYPE=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.type.name // ""' || true)  # G3 checks it again, failing closed
             export ISSUE_TYPE
             python3 .dx-central/scripts/autopilot.py prompt spec > "$DX_IO/prompt.md"
+            # #1007: the `spec` helper's G3 (the Type, the kind, the PRD
+            # alone), so a Spec refused for its threats alone is asked for
+            # them once in the same run. None when it cannot be written:
+            # the draft job's G3 decides, as before.
+            KIND=$(python3 .dx-central/scripts/impact.py kind 2>/dev/null || true) \
+              python3 .dx-central/scripts/autopilot.py g3-input > "$DX_IO/g3.json" || rm -f "$DX_IO/g3.json"
             exit 0
           fi
           python3 .dx-central/scripts/autopilot.py inputs "$MODE"
@@ -1232,6 +1242,9 @@ jobs:
           LOG: ${{ steps.spec.outputs.execution_file }}
         run: |
           mkdir -p .dx-out/transcript
+          # #1007: an agent that ended after G3 refused its Spec for its
+          # threats, with no Spec and no stop queued, leaves that stop.
+          python3 .dx-central/scripts/autopilot.py threats-left .dx-io || true
           cp .dx-io/outbox.jsonl .dx-out/ 2>/dev/null || true
           if [ -f "$LOG" ]; then cp "$LOG" .dx-out/transcript/1-spec.json; fi
           # The artifact of a public repository is public: the transcript
