@@ -54,6 +54,7 @@ def answer(tmp_path, comments, labelled_by=BOT, event="pull_request_review_comme
         'case "$*" in\n'
         "  *closingIssuesReferences*) echo 7 ;;\n"
         "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
+        "  'pr view 9 '*'--json isDraft'*) echo true ;;\n"  # a draft: the answer goes on as before #1009
         "  'pr view 9 '*'--json labels'*) echo autopilot,needs-human ;;\n"
         "  *'--json labels'*) echo bug ;;\n"
         "  *'/events'*)\n"
