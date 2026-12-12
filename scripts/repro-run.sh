@@ -129,7 +129,7 @@ passed_env() {
 # the teardown that calls the real one, and on any exit.
 RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
 relay_start() {
-  local spec=$1 deadline=$2 log=$3 bin script uid p i
+  local spec=$1 deadline=$2 log=$3 bin script uid p
   bin=$(jq -r '.relay.bin // empty' <<<"$spec")
   [ -n "$bin" ] || return 0
   script=$(jq -r '.relay.script // empty' <<<"$spec")
@@ -162,7 +162,7 @@ relay_start() {
   chmod 0755 "$bin"
   python3 "$RELAY_DIR/relay.py" serve "$RELAY_DIR/s" "$PWD/$bin.dx-real" "$uid" "$deadline" 2>>"$log" &
   RELAY_PID=$!
-  for i in $(seq 100); do [ -S "$RELAY_DIR/s" ] && break; sleep 0.1; done
+  for _ in $(seq 100); do [ -S "$RELAY_DIR/s" ] && break; sleep 0.1; done
   [ -S "$RELAY_DIR/s" ] || echo "::warning::The wp-env relay did not start: its calls fail." >&2
   echo "wp-env relay: $bin's \`run cli|tests-cli\` relayed for the test"
 }
