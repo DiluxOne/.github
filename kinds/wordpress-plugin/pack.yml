@@ -78,6 +78,28 @@ pre-pr-tools:
   - command: msgfmt
     package: gettext
 
+# The unit suite, declared once (#1069, scripts/unit-suite.py, its one
+# reader): the shared unit job (plugin-checks-wp.yml), `make pre-pr`
+# (`pre-pr-make`), the "Test first" check and the reproduction sandbox
+# (scripts/repro-sandbox.sh) all run it, so a test passes or fails the same
+# in all four. `prepare`, on the runner, in the tree the tests read, before
+# any of them: each entry's `run` (one argument per item, {central} the
+# checkout of DiluxOne/.github) when a file matches its `when` glob; here the
+# compiled translations, which are never committed (#452) and which a unit
+# test may read. `tools`: the commands `prepare` needs that a bare runner
+# may not have, and the apt package of each (the `pre-pr-tools` form).
+# `command` (one argument per item) runs `suite`, or the tests it is given.
+# Read from this pack only: a repository's policy cannot add to it.
+unit:
+  prepare:
+    - when: "languages/*.po"
+      run: [bash, "{central}/scripts/plugin-i18n.sh", compile, .]
+  tools:
+    - command: msgfmt
+      package: gettext
+  command: [php, vendor/bin/phpunit, --no-coverage, --do-not-cache-result]
+  suite: tests/Unit
+
 # The security gate (#956, scripts/security-gate.py), which every
 # repository's `make pre-pr` and pull request run first, whatever its kind:
 # `rules`, Semgrep rule files or directories of the repository's own,

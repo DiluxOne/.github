@@ -73,10 +73,18 @@ check() {
 }
 
 compile() {
-  local po n=0
+  local po mo n=0
   shopt -s nullglob
+  # The tree may be a pull request's (#1069: the unit suite's preparation
+  # runs it on the runner): a symlinked languages/, .po or .mo would read a
+  # runner file into a .mo a test prints, or write outside the tree.
+  if [ -L "$1/languages" ]; then echo "::error file=languages::languages/ is a symbolic link: not compiled." >&2; return 1; fi
   for po in "$1"/languages/*.po; do
-    msgfmt --check -o "${po%.po}.mo" "$po"
+    mo="${po%.po}.mo"
+    if [ -L "$po" ] || [ ! -f "$po" ] || [ -L "$mo" ] || { [ -e "$mo" ] && [ ! -f "$mo" ]; }; then
+      echo "::error file=${po#"$1"/}::A catalogue or its .mo is a symbolic link or not a regular file: not compiled." >&2; return 1
+    fi
+    msgfmt --check -o "$mo" "$po"
     n=$((n + 1))
   done
   echo "Compiled $n catalogue(s)."
@@ -124,6 +132,16 @@ if [ "${1:-}" = "--test" ]; then
   ok    "and the merge is still in form"              check "$t/p"
   ok    "compile writes the .mo"                      compile "$t/p"
   ok    "the .mo is there"                            test -s "$t/p/languages/my-es_ES.mo"
+  # #1069: a pull request's tree is compiled on the runner; no link in it
+  # reads or writes outside it.
+  mkdir -p "$t/s/languages" "$t/out"; printf 'secret\n' > "$t/out/secret"
+  ln -s "$t/out/secret" "$t/s/languages/x.po"
+  fails "compile refuses a symlinked .po"             compile "$t/s"
+  rm "$t/s/languages/x.po"; po "$t/s/languages/x.po" "A" "B" "C" "D"; ln -s "$t/out/target" "$t/s/languages/x.mo"
+  fails "compile refuses a symlinked .mo"             compile "$t/s"
+  ok    "and writes nothing through it"               test ! -e "$t/out/target"
+  mkdir -p "$t/l"; ln -s "$t/s/languages" "$t/l/languages"
+  fails "compile refuses a symlinked languages/"      compile "$t/l"
   (cd "$t/p" && g add -f languages/my-es_ES.mo && g commit -qm mo) >/dev/null 2>&1
   fails "a committed .mo is refused"                  check "$t/p"
   [ "$fail" -eq 0 ] && echo "all tests passed"

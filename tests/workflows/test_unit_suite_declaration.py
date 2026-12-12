@@ -1,0 +1,119 @@
+"""The unit suite is declared once, in the kind's pack (`unit:`), and every
+place that runs it runs that declaration (#1069).
+
+On diluxone-offload-wordpress#153 the "Test first" check said a pull
+request's unit test was broken at the head while the unit jobs passed on
+every PHP: the sandbox (scripts/repro-sandbox.sh) ran PHPUnit on a tree with
+no compiled `languages/*.mo`, which the unit jobs build first, so
+`TranslationsTest` threw nine errors there and nowhere else.
+
+Here a fake `docker` on PATH stands for the container: it answers PHPUnit's
+"OK" only when the tree it mounts as /app holds the compiled `.mo`, as
+`TranslationsTest` needs, and the errors otherwise."""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SANDBOX = ROOT / "scripts" / "repro-sandbox.sh"
+TEST = "tests/Unit/Fields/FieldsTest.php"
+
+PO = """msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\\n"
+
+msgid "Apple"
+msgstr "Manzana"
+"""
+
+FAKE_DOCKER = r"""#!/usr/bin/env python3
+import glob, json, os, sys
+args = sys.argv[1:]
+if args[:1] == ["pull"]:
+    sys.exit(0)
+app = next(a[: -len(":/app:ro")] for i, a in enumerate(args) if i and args[i - 1] == "-v" and a.endswith(":/app:ro"))
+mo = sorted(os.path.basename(m) for m in glob.glob(os.path.join(app, "languages", "*.mo")))
+with open(os.environ["DOCKER_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"args": args, "mo": mo}) + "\n")
+if mo:
+    print("..\n\nOK (2 tests, 2 assertions)")
+    sys.exit(0)
+print("There were 9 errors:\n\n1) Tests\\Unit\\TranslationsTest::test_spanish\nNo languages/my-es_ES.mo\n\nERRORS!\nTests: 10, Assertions: 1, Errors: 9.")
+sys.exit(2)
+"""
+
+needs_gettext = pytest.mark.skipif(shutil.which("msgfmt") is None, reason="gettext (msgfmt) is not installed")
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                           "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(root, files, message):
+    for name, text in files.items():
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", message)
+    return git(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def plugin(tmp_path):
+    """A wordpress-plugin repository whose committed tree has
+    `languages/*.po` and no `.mo`, with its dev tools installed (vendor/,
+    ignored), a base and a head that adds a unit test, and a fake docker."""
+    root = tmp_path / "plugin"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    base = commit(root, {
+        ".github/review-policy.yml": "kind: wordpress-plugin\n",
+        ".gitignore": "vendor/\nlanguages/*.mo\n",
+        "languages/my-es_ES.po": PO,
+        "tests/Unit/TranslationsTest.php": "<?php // reads languages/my-es_ES.mo\n",
+    }, "chore: base")
+    head = commit(root, {TEST: "<?php // the pull request's test\n"}, "fix: the fields")
+    phpunit = root / "vendor" / "bin" / "phpunit"
+    phpunit.parent.mkdir(parents=True)
+    phpunit.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    docker = fake / "docker"
+    docker.write_text(FAKE_DOCKER, encoding="utf-8")
+    docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "docker.log"
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "RUNNER_ENVIRONMENT", "KIND", "TEST_REF")}
+    env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", DOCKER_LOG=str(log), TMPDIR=str(tmp_path))
+    return {"root": root, "base": base, "head": head, "env": env, "log": log}
+
+
+def calls(log):
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def outcome(stdout):
+    found = re.findall(r"^outcome=([a-z]+)$", stdout, re.M)
+    return found[-1] if found else ""
+
+
+@needs_gettext
+def test_c1_test_first_compiles_the_translations_before_the_unit_suite(plugin):
+    env = dict(plugin["env"], TEST_REF=plugin["head"])
+    got = subprocess.run(["bash", str(SANDBOX), "run-ref", plugin["head"], TEST], cwd=plugin["root"], env=env,
+                         capture_output=True, text=True)
+    runs = calls(plugin["log"])
+    assert outcome(got.stdout) == "passed", got.stdout + got.stderr
+    # The test alone, then with the rest of tests/Unit: both on a tree that
+    # held the compiled catalogue before the container started.
+    assert len(runs) == 2, runs
+    assert all(r["mo"] == ["my-es_ES.mo"] for r in runs), runs
+    # Compiled in the clean copy the sandbox mounts, never in the checkout.
+    assert not list((plugin["root"] / "languages").glob("*.mo"))
