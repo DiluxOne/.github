@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1056,
+  "prd_sha256": "abf25d30a41ed8b79118076fa61c49238b4a47981e497891c2e7530891e2b750",
+  "prd": "### Problem\n\nThe autopilot stops a pull request of an adopted repository for \"an empty log\" when the failed job's log exists, because it cannot read the log of a job of the organisation's required workflow: every such stop asks a person for a re-run that does not help.\n\n### Scope\n\n- How the autopilot's rounds read a failed job's log (scripts/autopilot.py), with a test.\n- What the round says when a log cannot be read.\n\n### Out of scope\n\n- The causes of the failures themselves (wp-env's socket is #1047).\n\n### Acceptance criteria\n\n- C1: Given a failed job of the required workflow in an adopted repository, when the autopilot's fix round reads its log, then it gets the job's log text (the failed steps' lines), not an empty string.\n- C2: Given the same in the merge queue's round, when it reads the failed runs' logs, then it gets their text.\n- C3: Given a log that cannot be read, when the round stops, then its comment says the log could not be read and quotes gh's error, instead of \"an empty log\".\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T04:02:34Z",
+  "policy": "DiluxOne/.github@070b7e5c8d9f"
+}
