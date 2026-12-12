@@ -17,7 +17,7 @@ _spec.loader.exec_module(lane)
 
 CENTRAL = "O/.github"
 SINCE = "2026-12-01T10:00:00Z"
-FAILED = {"id": 2, "workflow_id": 77, "created_at": "2026-12-01T10:12:00Z", "conclusion": "startup_failure",
+FAILED = {"id": 2, "workflow_id": 77, "created_at": "2026-12-01T10:12:00Z", "conclusion": "startup_failure", "event": "pull_request_target",
           "html_url": "https://github.com/O/a/actions/runs/2", "repository": {"full_name": "O/a"}}
 PROPS = json.dumps([{"repository_full_name": "O/a", "properties": [{"property_name": "dx-adopted", "value": "true"}]}])
 
@@ -27,17 +27,19 @@ def first(before):
 
 
 def test_first_failure_excuses_a_workflow_that_already_failed_to_start():
-    assert first({("O/a", 77): "startup_failure"}) is None
+    assert first({("O/a", 77, "pull_request_target"): "startup_failure"}) is None
 
 
 def test_first_failure_still_counts_a_new_startup_failure():
-    assert first({("O/a", 77): "success"})["id"] == 2
+    assert first({("O/a", 77, "pull_request_target"): "success"})["id"] == 2
     # Its earlier run could not be read: counted, never hidden.
     assert first({})["id"] == 2
     assert first(None)["id"] == 2
     # Another workflow's earlier startup_failure excuses nothing here.
-    assert first({("O/a", 78): "startup_failure"})["id"] == 2
-    assert first({("O/b", 77): "startup_failure"})["id"] == 2
+    assert first({("O/a", 78, "pull_request_target"): "startup_failure"})["id"] == 2
+    assert first({("O/b", 77, "pull_request_target"): "startup_failure"})["id"] == 2
+    # Nor the same workflow's on another event (#1094).
+    assert first({("O/a", 77, "issues"): "startup_failure"})["id"] == 2
 
 
 def reader(earlier):
@@ -49,7 +51,7 @@ def reader(earlier):
         return json.dumps(earlier)
     listed = dict(FAILED)
     listed.pop("repository")
-    return lane.Fake({"properties/values": PROPS, "actions/workflows/77/runs?created=<" + SINCE: answer,
+    return lane.Fake({"properties/values": PROPS, "actions/workflows/77/runs?created=<" + SINCE + "&event=pull_request_target": answer,
                       "repos/O/a/actions/runs?": json.dumps([listed])})
 
 
@@ -67,7 +69,7 @@ def test_the_watch_keeps_v7_when_the_workflow_already_failed_to_start(tmp_path):
     assert bad is None and not moved_back
     # It read the workflow's last run before the move, once.
     asked = [c for c in read.calls if "actions/workflows/77/runs" in " ".join(c)]
-    assert len(asked) == 1 and any(f"repos/O/a/actions/workflows/77/runs?created=<{SINCE}&per_page=1" in a for a in asked[0])
+    assert len(asked) == 1 and any(f"repos/O/a/actions/workflows/77/runs?created=<{SINCE}&event=pull_request_target&per_page=1" in a for a in asked[0])
 
 
 def test_the_watch_moves_v7_back_on_a_new_startup_failure(tmp_path):

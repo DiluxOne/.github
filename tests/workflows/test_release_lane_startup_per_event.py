@@ -3,6 +3,7 @@ the same workflow's last run before the move for the same event."""
 import importlib.util
 import json
 import pathlib
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("release_lane", ROOT / "scripts" / "release-lane.py")
@@ -23,7 +24,7 @@ def fake(last_by_event):
         calls.append(argv)
         url = argv[-3] if argv[-2] == "--jq" else argv[-1]
         if "/workflows/" in url:
-            event = url.split("event=")[1].split("&")[0] if "event=" in url else None
+            event = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("event", [None])[0]
             return json.dumps([last_by_event[event]] if event in last_by_event else [])
         return json.dumps([RUN])
     return run, calls
