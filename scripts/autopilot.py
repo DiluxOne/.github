@@ -5719,6 +5719,32 @@ def threats_ask(hits):
             "to the file and run spec again. This is the one second chance: a Spec still without it stops the run.")
 
 
+def threats_stop(hits):
+    """The stop a person acts on when the Spec is refused for its threats
+    again (#1007): what fired (the entry's id and `what`), where (the matched
+    text or path, in the Spec) and that the Spec needs a threats section."""
+    fired = "; ".join(h for h in hits if h)[:600] or "an entry of the threat trigger (policy/threats.yml)"
+    return (f"G3 refuses the Spec the agent wrote because it has no `{THREATS_HEAD}` section, after one second chance in the same run. "
+            f"The threat trigger (policy/threats.yml, #958) fired on the Spec: {fired}. "
+            f"The Spec needs a `{THREATS_HEAD}` section (a short STRIDE over its data, permissions and inputs); "
+            "a maintainer's answer asking for it brings the autopilot back to write it.")
+
+
+def threats_left(io):
+    """The spec job's end (#1007): when the helper refused a Spec for its
+    threats alone and the agent then ended with neither a Spec nor a stop
+    queued, queue the stop it would have. Whether it queued one."""
+    note = os.path.join(io, THREATS_NOTE)
+    if not os.path.exists(note):
+        return False
+    if any(i.get("kind") in ("spec", "stop") for i in read_outbox(os.path.join(io, OUTBOX))[0]):
+        return False
+    with open(note, encoding="utf-8") as fh:
+        hits = [l.strip() for l in fh if l.strip()]
+    queue(io, {"kind": "stop", "text": threats_stop(hits)})
+    return True
+
+
 def local_subjects(base):
     """The subjects of the commits on the local branch since base."""
     out = subprocess.run(["git", "log", "--format=%s", f"{base}..HEAD"] if base else ["git", "log", "--format=%s", "-n", "300", "HEAD"],
@@ -6155,6 +6181,11 @@ def agent_helper(argv, io):
         # once, here, in the same run; anything else goes on as before.
         g3 = spec_g3(io, text)
         if g3 is not None and threats_only(g3[0]):
+            if os.path.exists(os.path.join(io, THREATS_NOTE)):
+                queue(io, {"kind": "stop", "text": threats_stop(g3[1])})
+                print(f"No: G3 still refuses this Spec for its missing `{THREATS_HEAD}` section, after its one second chance. "
+                      "Stopped: a person takes it from here, the stop names what fired. End now.")
+                return 1
             with open(os.path.join(io, THREATS_NOTE), "w", encoding="utf-8") as fh:
                 fh.write("".join(h + "\n" for h in g3[1]))
             print(threats_ask(g3[1]))
@@ -6659,6 +6690,11 @@ def main(argv):
             print("## The autopilot's run\n\nThe agent left no execution log.")
             return 0
         print(account(events, argv[2]) if len(argv) > 2 else account(events))
+        return 0
+    if argv[:1] == ["threats-left"]:
+        # #1007: the spec job's end, on the agent's IO directory.
+        if threats_left(argv[1] if len(argv) > 1 else os.environ.get(IO_ENV) or IO_DIR):
+            print("The agent ended after G3 refused its Spec for its threats: the stop is queued.")
         return 0
     if argv[:1] == ["scrub"]:
         with open(argv[1], encoding="utf-8", errors="replace") as fh:

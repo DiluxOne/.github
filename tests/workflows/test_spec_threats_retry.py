@@ -92,3 +92,54 @@ def test_c1_no_g3_input_queues_as_before(tmp_path):
     rc, _ = run_spec(ap, d, SPEC)
     assert rc == 0
     assert [i["kind"] for i in outbox(d)] == ["spec"]
+
+
+def test_c2_a_second_spec_still_without_threats_stops(tmp_path):
+    ap = autopilot()
+    d = io_dir(tmp_path)
+    run_spec(ap, d, SPEC)
+    rc, said = run_spec(ap, d, SPEC)
+    got = outbox(d)
+    assert [i["kind"] for i in got] == ["stop"]
+    text = got[0]["text"]
+    assert "authentication" in text and "a password or a session" in text and '"password"' in text
+    assert "### Spec: threats" in text
+    assert "End now" in said
+    comment = ap.stop_comment(text)
+    assert "needs-human" in comment and '"password"' in comment
+
+
+def test_c2_threats_left_after_a_first_refusal_queues_the_same_stop(tmp_path):
+    ap = autopilot()
+    d = io_dir(tmp_path)
+    run_spec(ap, d, SPEC)
+    assert outbox(d) == []
+    assert hasattr(ap, "threats_left")
+    assert ap.threats_left(str(d)) is True
+    got = outbox(d)
+    assert [i["kind"] for i in got] == ["stop"]
+    assert "authentication" in got[0]["text"] and '"password"' in got[0]["text"]
+    # Once is enough, and nothing when the agent queued its Spec or stopped.
+    assert ap.threats_left(str(d)) is False
+    assert len(outbox(d)) == 1
+
+
+def test_c2_threats_left_does_nothing_without_a_refusal_or_with_a_spec(tmp_path):
+    ap = autopilot()
+    assert hasattr(ap, "threats_left")
+    d = io_dir(tmp_path)
+    assert ap.threats_left(str(d)) is False
+    assert outbox(d) == []
+    run_spec(ap, d, SPEC)
+    run_spec(ap, d, SPEC + THREATS)
+    assert ap.threats_left(str(d)) is False
+    assert [i["kind"] for i in outbox(d)] == ["spec"]
+
+
+def test_c2_the_spec_job_runs_threats_left_before_it_keeps_the_outbox():
+    wf = (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+    import yaml
+    steps = yaml.safe_load(wf)["jobs"]["spec"]["steps"]
+    run = next(s for s in steps if s.get("name") == "What the agent left")["run"]
+    assert "autopilot.py threats-left" in run
+    assert run.index("threats-left") < run.index("cp .dx-io/outbox.jsonl")

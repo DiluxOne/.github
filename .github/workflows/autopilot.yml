@@ -1189,6 +1189,9 @@ jobs:
           LOG: ${{ steps.spec.outputs.execution_file }}
         run: |
           mkdir -p .dx-out/transcript
+          # #1007: an agent that ended after G3 refused its Spec for its
+          # threats, with no Spec and no stop queued, leaves that stop.
+          python3 .dx-central/scripts/autopilot.py threats-left .dx-io || true
           cp .dx-io/outbox.jsonl .dx-out/ 2>/dev/null || true
           if [ -f "$LOG" ]; then cp "$LOG" .dx-out/transcript/1-spec.json; fi
           # The artifact of a public repository is public: the transcript
