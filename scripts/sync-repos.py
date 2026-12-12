@@ -6017,6 +6017,24 @@ def self_test():
     check("#1080: a required check is ready when one of the workflows that produce it runs on merge_group", got == [], got)
     got = queue_blockers({"docs"}, {"docs": ["b.yml", "gone.yml"]}, ready)
     check("#1080: none of them runs there and one is unread: could not tell", got == [("docs", "gone.yml", "its workflow could not be read")], got)
+
+    def two_producers(*args, check=True, input_text=None):
+        joined = " ".join(args)
+        if args[:2] == ("pr", "list"):
+            return Out(json.dumps([{"headRefOid": "abc"}]))
+        if "actions/runs?head_sha=abc" in joined:
+            return Out(json.dumps([{"workflow_runs": [{"check_suite_id": 5, "path": "edited.yml"}, {"check_suite_id": 6, "path": "pr.yml"}]}]))
+        if "commits/abc/check-runs" in joined:
+            return Out(json.dumps([{"check_runs": [{"name": "docs", "check_suite": {"id": 5}}, {"name": "docs", "check_suite": {"id": 6}},
+                                                   {"name": "docs", "check_suite": {"id": 6}}]}]))
+        return Out("[]")
+    saved_gh = globals()["gh"]
+    try:
+        globals()["gh"] = two_producers
+        got = context_workflows("o/r", {"docs"})
+    finally:
+        globals()["gh"] = saved_gh
+    check("#1080: every workflow that produces a check is read, each once", got == {"docs": ["edited.yml", "pr.yml"]}, got)
     said = []
     blocked = queue_run(False, False, required=True, out=said)
     check("#562 C3: the merge queue sync does not turn the queue on for it, and says why",
