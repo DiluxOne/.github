@@ -129,19 +129,22 @@ def what(tmp_path, draft=False, answered_stop=AT, board_rc=0):
 ANSWER = [{"body": "use the other name", "createdAt": AT, "author": {"login": "maintainer"}}]
 
 
-def task(tmp_path, answered, conversation=ANSWER, thread=(), real=False):
+def task(tmp_path, answered, conversation=ANSWER, thread=(), real=False, thread_fails=False, conversation_fails=False):
     """autopilot.yml's `task` step, MODE=fix, ANSWERED as given, gh stood in:
     the pull request's CONVERSATION comments (gh pr view's shape) and its
-    review THREAD comments (the REST API's shape). With REAL, the `answers`
-    the step runs is scripts/autopilot.py's own. Returns what it ran and the
+    review THREAD comments (the REST API's shape); THREAD_FAILS and
+    CONVERSATION_FAILS make that read fail. With REAL, the `answers` the step runs is
+    scripts/autopilot.py's own. Returns what it ran and the
     prompt it wrote."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "thread.json").write_text(json.dumps(list(thread)))
     gh = ('case "$*" in\n'
           "  'api repos/o/r/issues/7/events'*) echo 2026-01-01T00:00:00Z ;;\n"
-          f"  'pr view 9 '*'--json comments'*) echo {json.dumps(json.dumps(list(conversation)))} ;;\n"
+          + ("  'pr view 9 '*'--json comments'*) echo 'HTTP 502' >&2; exit 1 ;;\n" if conversation_fails else "")
+          + f"  'pr view 9 '*'--json comments'*) echo {json.dumps(json.dumps(list(conversation)))} ;;\n"
           "  'issue view 7 '*'--json comments'*) echo '[]' ;;\n"
-          "  'api repos/o/r/pulls/9/comments'*)\n"
+          + ("  'api repos/o/r/pulls/9/comments'*) echo 'HTTP 502' >&2; exit 1 ;;\n" if thread_fails else "")
+          + "  'api repos/o/r/pulls/9/comments'*)\n"
           '    while [ $# -gt 0 ]; do [ "$1" = --jq ] && { shift; q=$1; }; shift; done\n'
           f'    jq -c "$q" "{tmp_path}/thread.json" ;;\n'
           "esac\n")
@@ -253,6 +256,18 @@ def test_c1_an_answered_round_that_finds_no_answer_warns(tmp_path):
     ran, prompt = task(tmp_path, answered=True, conversation=[STOPPED], real=True)
     assert "<answers>" not in prompt
     assert "answer to the stop was not found" in ran.stdout + ran.stderr
+
+
+def test_c1_comments_that_cannot_be_read_say_so(tmp_path):
+    # One of the reads fails (the review threads, or the conversation
+    # while the others read): the warning says the comments could not be read, not that no answer was
+    # found, and the round reads none of a partial read.
+    thread = [{"body": "rename it in the thread", "created_at": AT, "user": {"login": "maintainer"}}]
+    for name, fails in (("thread", {"thread_fails": True}), ("conversation", {"conversation_fails": True})):
+        ran, prompt = task(tmp_path / name, answered=True, conversation=[STOPPED] + ANSWER, thread=thread, real=True, **fails)
+        out = ran.stdout + ran.stderr
+        assert "comments could not be read" in out, (name, out)
+        assert "<answers>" not in prompt, (name, prompt)
 
 
 # C2
