@@ -1170,6 +1170,8 @@ def workflows_plan(allowed, said_before, fork, board, comment, command_at, appli
         return no("unread", "who decides could not be read")
     if not allowed:
         return no("" if said_before else "refused")
+    if fork:
+        return no("fork", "this pull request comes from a fork, and a fork's pull request never gets a workflow push")
     why = workflows_stale(board, comment, command_at)
     if why:
         return no("stale", why)
@@ -1185,6 +1187,8 @@ def workflows_reply(kind, why="", commit="", files=(), comment_url="", pr_url=""
         "refused": (f"{WF_REFUSED}\nThanks. A maintainer decides whether the workflow patch is pushed (`who-decides`), "
                     f"and will read this: {pr_url}"),
         "unread": (f"{WF_REPLY}\nNothing is pushed for now: {why}. Comment `{WORKFLOWS}` again in a while."),
+        "fork": f"{WF_REPLY}\nNothing is pushed: {why}.",
+        "moved": (f"{WF_REPLY}\nNothing is pushed: {why}. Comment `{WORKFLOWS}` again: the patch is checked anew at the new head."),
         "stale": (f"{WF_REPLY}\nNothing is pushed: {why}. The autopilot leaves a new patch when its work changes a workflow "
                   f"again; `{WORKFLOWS}` then pushes that one."),
         "applied": (f"{WF_REPLY}\nPushed the workflow patch of {comment_url} as {commit}: {shown}. The autopilot goes on."),
@@ -4684,6 +4688,21 @@ A class on html.
           (workflows_patch_of(wf_body), "`````diff" in wf_body, wf_body.startswith(WF_MARK), workflows_comment(wf_patch + "+" + "x" * WF_MAX, "h"),
            workflows_patch_of(wf_body.replace(WF_MARK, "<!-- x "))),
           (wf_patch, True, True, None, None))
+    wf_entry = {"sha256": hashlib.sha256(wf_patch.encode("utf-8")).hexdigest(), "id": 5}
+    wf_c = {"id": 5, "login": BOT_LOGINS[0], "body": wf_body, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+    wf_at = "2026-12-01T11:00:00Z"
+    wplan = lambda *a: (lambda p: (p["go"], p["reply"]))(workflows_plan(*a))
+    check("#1045 C2-C4: /autopilot workflows goes only for a decider, on a branch of the repository, with the patch it read applying at the head",
+          [wplan(True, False, False, wf_entry, wf_c, wf_at, True), wplan(False, False, False, wf_entry, wf_c, wf_at, True),
+           wplan(False, True, False, wf_entry, wf_c, wf_at, True), wplan(None, False, False, wf_entry, wf_c, wf_at, True),
+           wplan(True, False, True, wf_entry, wf_c, wf_at, True), wplan(True, False, False, None, wf_c, wf_at, True),
+           wplan(True, False, False, wf_entry, dict(wf_c, updated_at="2026-12-01T12:00:00Z"), wf_at, True),
+           wplan(True, False, False, wf_entry, wf_c, wf_at, False)],
+          [(True, ""), (False, "refused"), (False, ""), (False, "unread"), (False, "fork"), (False, "stale"), (False, "stale"), (False, "stale")])
+    check("#1045: the command is the first line alone; a patch's paths are its headers'",
+          ([workflows_command(b) for b in ("/autopilot workflows", " /autopilot workflows\nthanks", "/autopilot workflowsx", "/autopilot more")],
+           workflows_paths(wf_patch + "diff --git a/x b/y\nrename from z\n")),
+          ([True, True, False, False], [".github/workflows/a.yml", ".github/workflows/a.yml", "x", "y", "z"]))
     check("#1045 C1: while a patch waits the end waits too, unless the agent stopped or asked",
           [workflows_verdict(v, True) for v in ("continue", "silent", "ready", "stopped", "asked")] + [workflows_verdict("continue", False)],
           ["workflows", "workflows", "workflows", "stopped", "asked", "continue"])
@@ -7795,7 +7814,11 @@ def main(argv):
         comment = {"id": newest.get("id"), "login": _login(newest), "body": newest.get("body") or "", "created_at": newest.get("created_at"),
                    "updated_at": newest.get("updated_at"), "url": newest.get("html_url", "")} if newest else None
         at = os.environ.get("COMMAND_AT", "")
-        plan = workflows_plan(allowed, said_before, False, entry, comment, at, True)
+        # A fork's pull request, or one whose head is not this repository's.
+        owner = (view.get("headRepositoryOwner") or {}).get("login") or ""
+        name = (view.get("headRepository") or {}).get("name") or ""
+        fork = bool(view.get("isCrossRepository")) or f"{owner}/{name}".lower() != repo.lower()
+        plan = workflows_plan(allowed, said_before, fork, entry, comment, at, True)
         if plan["go"]:
             head = view.get("headRefOid") or ""
             workdir = os.environ.get("WORKDIR") or tempfile.mkdtemp(prefix="dx-workflows-")
@@ -7805,7 +7828,7 @@ def main(argv):
             except RuntimeError as err:
                 print(f"::warning::{err}")
                 applies = False
-            plan = workflows_plan(allowed, said_before, False, entry, comment, at, applies)
+            plan = workflows_plan(allowed, said_before, fork, entry, comment, at, applies)
         if not plan["go"]:
             return reply(plan) if plan["reply"] else 0
         with open(os.environ["PATCH"], "w", encoding="utf-8", newline="") as fh:
@@ -7843,7 +7866,15 @@ def main(argv):
           "-m", "chore(autopilot): apply the workflow patch",
           "-m", f"The workflow patch the autopilot left on #{pr}, pushed on the word of {os.environ.get('LOGIN', '')} ({WORKFLOWS}).",
           "-m", ASSISTED)
-        commit = workflows_api_push(branch, workdir)
+        try:
+            commit = workflows_api_push(branch, workdir)
+        except RuntimeError as err:
+            # The branch moved on GitHub between the check and the push:
+            # nothing is written over, and the board stays as it was.
+            gh("pr", "comment", str(pr), "--repo", repo, "--body",
+               workflows_reply("moved", why=f"{branch} moved on GitHub after the patch was checked at {head[:12]} ({str(err)[:200]})"))
+            print(f"::error::{err}")
+            return 1
         st, _ = board_state(repo, pr, "pr")
         entry = st.get("workflows") if isinstance(st.get("workflows"), dict) else {}
         done = {"by": os.environ.get("LOGIN", ""), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

@@ -460,3 +460,82 @@ def test_c3_the_push_is_gated_on_the_checks_in_the_job():
     steps = wf("issue-claim.yml")["jobs"]["workflows"]["steps"]
     token = next(s for s in steps if s.get("id") == "wf")
     assert token["if"].replace(" ", "") == "steps.check.outputs.go=='true'"
+
+
+# --- C4: a patch that no longer stands, or a fork's pull request -------------
+
+def test_c4_the_planner_refuses_a_fork_and_says_why():
+    ap = autopilot()
+    body = ap.workflows_comment(PATCH, "h")
+    entry = {"sha256": hashlib.sha256(PATCH.encode("utf-8")).hexdigest(), "id": 5}
+    comment = {"id": 5, "login": BOT_REST, "body": body, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+    plan = ap.workflows_plan(True, False, True, entry, comment, "2026-12-01T11:00:00Z", True)
+    assert (plan["go"], plan["reply"]) == (False, "fork") and "fork" in plan["why"]
+    assert "fork" in ap.workflows_reply("fork", why=plan["why"])
+
+
+def test_c4_the_planner_says_which_check_failed():
+    ap = autopilot()
+    body = ap.workflows_comment(PATCH, "h")
+    sha = hashlib.sha256(PATCH.encode("utf-8")).hexdigest()
+    entry = {"sha256": sha, "id": 5}
+    good = {"id": 5, "login": BOT_REST, "body": body, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+    at = "2026-12-01T11:00:00Z"
+    outside = PATCH.replace(".github/workflows/lint.yml", "src/lint.yml")
+    forged = ap.workflows_comment(outside, "h")
+    cases = {
+        "no workflow patch waits": (None, good, at, True),
+        "not dilux-bot's newest": (entry, dict(good, id=6), at, True),
+        "not dilux-bot's": (entry, dict(good, login="mallory"), at, True),
+        "edited after the command": (entry, dict(good, updated_at="2026-12-01T11:30:00Z"), at, True),
+        "made before the patch's comment": (entry, good, "2026-12-01T09:00:00Z", True),
+        "no longer hashes": (entry, dict(good, body=body.replace("node-version: 26", "node-version: 99")), at, True),
+        "outside `.github/workflows/`": ({"sha256": hashlib.sha256(outside.encode("utf-8")).hexdigest(), "id": 5}, dict(good, body=forged), at, True),
+        "no longer applies at the pull request's head": (entry, good, at, False),
+    }
+    for words, (b, c, when, applies) in cases.items():
+        plan = ap.workflows_plan(True, False, False, b, c, when, applies)
+        assert (plan["go"], plan["reply"]) == (False, "stale"), words
+        assert words in plan["why"], (words, plan["why"])
+        assert words in ap.workflows_reply("stale", why=plan["why"])
+
+
+def test_c4_a_patch_that_no_longer_applies_at_the_head_pushes_nothing(tmp_path, monkeypatch):
+    c = Command(tmp_path, monkeypatch)
+    # The head moved on: ci.yml changed there, so the patch does not apply.
+    git(c.repo, "checkout", "-q", "-b", "moved", c.base)
+    (c.repo / ".github/workflows/ci.yml").write_text("on: workflow_dispatch\n", encoding="utf-8")
+    git(c.repo, "commit", "-q", "-am", "ci: moved")
+    c.w.pr["headRefOid"] = git(c.repo, "rev-parse", "HEAD").strip()
+    assert c.say("boss", "0") == 0
+    assert "go" not in c.outputs() and c.pushed == []
+    [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
+    assert "Nothing is pushed" in reply and "no longer applies at the pull request's head" in reply
+    assert "workflows" in board(c.w.fx, 8) and "autopilot:continue" not in c.w.labels["7"]
+
+
+def test_c4_a_forks_pull_request_never_gets_a_workflow_push(tmp_path, monkeypatch):
+    for i, fork in enumerate(({"isCrossRepository": True}, {"headRepositoryOwner": {"login": "someone"}})):
+        (tmp_path / str(i)).mkdir()
+        c = Command(tmp_path / str(i), monkeypatch, pr=fork)
+        checked = []
+        monkeypatch.setattr(c.w.ap, "workflows_checkout", lambda *a: checked.append(a))
+        assert c.say("boss", "0") == 0
+        # Refused before its head is even fetched.
+        assert "go" not in c.outputs() and c.pushed == [] and checked == []
+        [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
+        assert "Nothing is pushed" in reply and "fork" in reply
+
+
+def test_c4_a_branch_that_moved_before_the_push_changes_nothing(tmp_path, monkeypatch):
+    c = Command(tmp_path, monkeypatch)
+    assert c.say("boss", "0") == 0
+
+    def refused(branch, workdir):
+        raise RuntimeError("the push was refused: feat/7-node-26 on GitHub (d00d) is not under HEAD")
+    monkeypatch.setattr(c.w.ap, "workflows_api_push", refused)
+    assert c.push() == 1
+    assert "workflows" in board(c.w.fx, 8) and "workflows_applied" not in board(c.w.fx, 8)
+    assert "autopilot:continue" not in c.w.labels["7"]
+    [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
+    assert "Nothing is pushed" in reply and "moved" in reply
