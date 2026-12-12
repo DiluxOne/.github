@@ -747,6 +747,15 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+      # The tools the kind's unit suite prepares with (#1069, the pack's
+      # `unit:`, scripts/unit-suite.py: msgfmt for a plugin's translations),
+      # which the sandbox runs on the checkout before the test.
+      - name: The unit suite's tools
+        if: needs.write.outputs.sandbox == 'php-unit'
+        run: |
+          set -euo pipefail
+          need=$(python3 .dx-central/scripts/unit-suite.py tools .)
+          if [ -n "$need" ]; then sudo apt-get update -qq && xargs sudo apt-get install -y -qq <<<"$need"; fi
       - name: Run
         id: run
         if: needs.write.outputs.sandbox == 'php-unit'

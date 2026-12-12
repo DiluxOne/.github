@@ -286,7 +286,7 @@ def self_test():
     import shutil
     frag = render_kind("wordpress-plugin")
     check("C1 the wordpress-plugin pack renders a dx.mk with a pre-pr target", has_target(frag), True)
-    for step in ("composer lint", "composer stan", "composer test:unit", "phpunit-integration.xml", "e2e-run.sh", "repro-ways.py\" affected", "review-rules.php"):
+    for step in ("composer lint", "composer stan", "scripts/unit-suite.py\" run", "phpunit-integration.xml", "e2e-run.sh", "repro-ways.py\" affected", "review-rules.php"):
         check(f"C1 its pre-pr runs {step}", step.replace("$", "$$") in (frag or ""), True)
     check("C1 a kind with no pack gets none", render_kind("no-such-kind"), None)
     check("#956 no kind, or a pack with no steps, gets the security gate alone",

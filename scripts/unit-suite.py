@@ -8,8 +8,8 @@ translations, which are never committed), the `tools` that needs, the
 "Test first" check and the reproduction sandbox (scripts/repro-sandbox.sh)
 all read it here, so a test passes or fails the same in all four.
 
-The kind is KIND, else the `kind:` of DIR's .github/review-policy.yml (DIR
-defaults to .). A kind with no `unit:` (or no kind) prepares nothing and
+The kind is KIND, else the first kind repos.yml gives GITHUB_REPOSITORY,
+else the `kind:` of DIR's .github/review-policy.yml (DIR defaults to .). A kind with no `unit:` (or no kind) prepares nothing and
 runs PHPUnit on tests/Unit, as the sandbox always did. `unit:` is read from
 the organisation's pack only, never from a repository's policy, which a
 pull request controls: the kind a repository names only selects a pack.
@@ -17,8 +17,8 @@ pull request controls: the kind a repository names only selects a pack.
   unit-suite.py prepare [DIR]   run the kind's `prepare` in DIR; exit 1
                                 when a step fails
   unit-suite.py tools [DIR]     the apt packages of `tools` whose command is
-                                not on PATH, one per line, when a `prepare`
-                                step applies to DIR
+                                not on PATH, one per line; with DIR, only
+                                when a `prepare` step applies to it
   unit-suite.py command         the command, one argument per line
   unit-suite.py suite           the suite
   unit-suite.py run [ARGS...]   prepare ., then the command on the suite,
@@ -46,9 +46,14 @@ COMMAND_RE = re.compile(r"[A-Za-z0-9_.+-]+")
 
 
 def kind_of(directory):
-    """KIND, else the kind DIR's policy names; '' for none."""
-    kind = os.environ.get("KIND")
-    if kind is None or kind == "":
+    """KIND, else the first kind repos.yml gives GITHUB_REPOSITORY (the
+    organisation's word, as scripts/repro-ways.py reads it), else the kind
+    DIR's policy names; '' for none."""
+    kind = os.environ.get("KIND") or ""
+    if not kind:
+        listed = [k for k in policy.repo_kinds(os.environ.get("GITHUB_REPOSITORY") or "") if os.path.isfile(policy.pack_path(k))]
+        kind = listed[0] if listed else ""
+    if not kind:
         own = policy.load_yaml(os.path.join(directory, ".github", "review-policy.yml"))
         kind = (own if isinstance(own, dict) else {}).get("kind") or ""
     return str(kind).strip()
@@ -118,10 +123,10 @@ def prepare(decl, directory):
 
 
 def tools(decl, directory, have=None):
-    """The packages of DECL's `tools` whose command is missing, each once,
-    when a `prepare` step applies to DIRECTORY."""
+    """The packages of DECL's `tools` whose command is missing, each once;
+    with DIRECTORY, only when a `prepare` step applies to it."""
     have = have or shutil.which
-    if not any(applies(step, directory) for step in decl["prepare"]):
+    if directory is not None and not any(applies(step, directory) for step in decl["prepare"]):
         return []
     out = []
     for command, package in decl["tools"]:
@@ -160,22 +165,29 @@ def self_test():
         open(os.path.join(d, "languages", "x.po"), "w").close()
         check("a .po and no msgfmt: gettext", tools(wp, d, have=lambda c: None), ["gettext"])
         check("a .po and msgfmt there: nothing", tools(wp, d, have=lambda c: "/usr/bin/" + c), [])
+        check("no DIR: every missing tool, whatever the tree", tools(wp, None, have=lambda c: None), ["gettext"])
         # The repository's policy names the kind and nothing else: its own
         # `unit:` (or `kind-settings`) is never read.
         os.makedirs(os.path.join(d, ".github"))
         with open(os.path.join(d, ".github", "review-policy.yml"), "w", encoding="utf-8") as fh:
             fh.write("kind: wordpress-plugin\nunit:\n  prepare:\n    - run: [sh, -c, 'touch pwned']\n  command: [sh]\n"
                      "kind-settings:\n  unit:\n    command: [sh]\n")
-        old = os.environ.pop("KIND", None)
+        saved = {k: os.environ.pop(k, None) for k in ("KIND", "GITHUB_REPOSITORY", "DX_REPOS_YML")}
         try:
             check("the kind comes from the repository's policy", kind_of(d), "wordpress-plugin")
             check("its own unit: is never read", declaration(kind_of(d)), wp)
-            os.environ["KIND"] = "engine-test"
-            check("KIND wins over the policy", kind_of(d), "engine-test")
+            conf = os.path.join(d, "repos.yml")
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write("repos:\n  p: {kinds: [{kind: engine-test, paths: ['**']}]}\n")
+            os.environ.update(DX_REPOS_YML=conf, GITHUB_REPOSITORY="o/p")
+            check("repos.yml's kind wins over the policy's", kind_of(d), "engine-test")
+            os.environ["KIND"] = "wordpress-plugin"
+            check("KIND wins over both", kind_of(d), "wordpress-plugin")
         finally:
-            os.environ.pop("KIND", None)
-            if old is not None:
-                os.environ["KIND"] = old
+            for k, v in saved.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
         fail = {"prepare": [{"when": "", "run": ["sh", "-c", "exit 3"]}], "tools": [], "command": ["true"], "suite": "x"}
         check("a step that fails stops the preparation with its code", prepare(fail, d), 3)
         check("a step that does not apply does not run", prepare({"prepare": [{"when": "nope/*", "run": ["false"]}]}, d), 0)
@@ -188,6 +200,7 @@ def main(argv_):
         return self_test()
     cmd, rest = (argv_[0] if argv_ else ""), argv_[1:]
     directory = rest[0] if cmd in ("prepare", "tools") and rest else "."
+    only_for = directory if cmd == "tools" and rest else None
     if cmd in ("prepare", "tools") and len(rest) > 1 or cmd in ("command", "suite") and rest:
         cmd = ""
     try:
@@ -198,7 +211,7 @@ def main(argv_):
     if cmd == "prepare":
         return 1 if prepare(decl, directory) else 0
     if cmd == "tools":
-        for package in tools(decl, directory):
+        for package in tools(decl, only_for):
             print(package)
         return 0
     if cmd == "command":

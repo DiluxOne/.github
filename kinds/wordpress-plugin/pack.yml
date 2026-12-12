@@ -40,7 +40,8 @@ pre-pr:
 # scripts/pre-pr.py render). `run` is bash, one command a line, from the
 # checkout, stopping at the first failure; `finally` runs after it either
 # way (the sites it started). The composer scripts are the ones
-# plugin-checks-wp.yml calls. The E2E specs are those repro.affected maps for
+# plugin-checks-wp.yml calls; the unit tests are the kind's declared unit
+# suite (`unit:` below, scripts/unit-suite.py), as its unit job runs them. The E2E specs are those repro.affected maps for
 # the branch's changes against origin/main (scripts/e2e-run.sh), every suite
 # when it touches a path nothing maps; DX_CENTRAL is the organisation's
 # checkout (`dx check` sets it; the autopilot's is .dx-central, the
@@ -55,7 +56,7 @@ pre-pr-make:
     - composer lint
     - composer stan
     - composer psalm:taint
-    - composer test:unit
+    - KIND=wordpress-plugin python3 "$central/scripts/unit-suite.py" run
     - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check languages; fi
     - npm ci --no-audit --no-fund
     - npx wp-env start

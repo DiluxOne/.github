@@ -148,6 +148,19 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+      # The tools the kind's unit suite prepares with (#1069, the pack's
+      # `unit:`, scripts/unit-suite.py: msgfmt for a plugin's translations),
+      # from the runner's apt, when a test runs in the unit sandbox: every
+      # one the kind declares, as the base's tree may lack what the head's
+      # needs.
+      - name: The unit suite's tools
+        env:
+          TESTS: ${{ needs.plan.outputs.tests }}
+        run: |
+          set -euo pipefail
+          jq -e 'any(.[]; .sandbox == "php-unit")' <<<"$TESTS" >/dev/null || exit 0
+          need=$(KIND=$(jq -r '[.[] | .kind // empty][0] // ""' <<<"$TESTS") python3 .dx-central/scripts/unit-suite.py tools)
+          if [ -n "$need" ]; then sudo apt-get update -qq && xargs sudo apt-get install -y -qq <<<"$need"; fi
       - name: Each test at the base and at the head
         env:
           TESTS: ${{ needs.plan.outputs.tests }}

@@ -171,3 +171,50 @@ def test_c2_test_first_at_the_head_runs_what_the_unit_jobs_run(tmp_path, monkeyp
     command, suite = declared_command(p["env"])
     runs = calls(p["log"])
     assert [after_image(r["args"]) for r in runs] == [command + [TEST], command + [suite]]
+
+
+def yaml_of(path):
+    return load("policy").load_yaml(str(path))
+
+
+OWN_UNIT_COMMANDS = ("composer test:unit", "phpunit tests/Unit", "phpunit --no-coverage", "plugin-i18n.sh\" compile", "plugin-i18n.sh compile")
+
+
+def runs_the_declaration(text):
+    """Whether TEXT (a job's or a script's commands) runs unit-suite.py and
+    none of the unit commands of its own."""
+    return "unit-suite.py" in text and not [c for c in OWN_UNIT_COMMANDS if c in text]
+
+
+def steps_text(workflow, job):
+    steps = yaml_of(ROOT / ".github" / "workflows" / workflow)["jobs"][job]["steps"]
+    return "\n".join(str(s.get("run") or "") for s in steps)
+
+
+def test_c3_the_pack_declares_the_unit_suite():
+    unit = yaml_of(ROOT / "kinds" / "wordpress-plugin" / "pack.yml")["unit"]
+    assert {"prepare", "command", "suite"} <= set(unit)
+    assert unit["suite"] == "tests/Unit"
+    assert any("plugin-i18n.sh" in " ".join(step["run"]) for step in unit["prepare"])
+
+
+def test_c3_the_shared_unit_job_runs_the_declaration():
+    assert runs_the_declaration(steps_text("plugin-checks-wp.yml", "unit"))
+
+
+def test_c3_make_pre_pr_runs_the_declaration():
+    pre_pr = load("pre-pr")
+    text = pre_pr.render_kind("wordpress-plugin")
+    assert runs_the_declaration(text)
+
+
+def test_c3_the_sandbox_runs_the_declaration():
+    text = SANDBOX.read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert "unit-suite.py\" prepare" in code and "unit-suite.py\" command" in code and "unit-suite.py\" suite" in code
+    assert "vendor/bin/phpunit --no-coverage" not in code and "tests/Unit > " not in code
+
+
+@pytest.mark.parametrize("workflow", ["test-first.yml", "issue-repro.yml"])
+def test_c3_test_first_and_the_reproduction_install_the_declared_tools(workflow):
+    assert "unit-suite.py\" tools" in steps_text(workflow, "run") or "unit-suite.py tools" in steps_text(workflow, "run")
