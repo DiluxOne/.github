@@ -296,8 +296,10 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         return out
     for path, way_name in tests:
         way = repro["ways"][way_name]
+        # The kind goes with the test: the sandbox runs that kind's unit
+        # suite (#1069, scripts/unit-suite.py), wherever the kind is declared.
         out["tests"].append({"test": path, "way": way_name, "sandbox": str(way.get("sandbox") or ""),
-                             "spec": spec_of(way, path, number, central, kind)})
+                             "spec": spec_of(way, path, number, central, kind), "kind": kind})
     out["setup"] = decl["setup"]
     out["result"] = "run"
     out["message"] = "Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head."
@@ -383,6 +385,9 @@ def run_one(root, central, test, ref, test_ref, out_dir):
     against REF's tree, through the way's sandbox or command."""
     env = {k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"}
     env["TEST_REF"] = test_ref
+    env.pop("KIND", None)
+    if test.get("kind"):
+        env["KIND"] = test["kind"]
     if test["sandbox"]:
         cmd = ["bash", os.path.join(central, "scripts", "repro-sandbox.sh"), "run-ref", ref, test["test"]]
     else:

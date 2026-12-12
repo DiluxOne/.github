@@ -18,6 +18,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import importlib.util
+
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,8 +68,7 @@ def commit(root, files, message):
     return git(root, "rev-parse", "HEAD")
 
 
-@pytest.fixture
-def plugin(tmp_path):
+def make_plugin(tmp_path, own_policy="kind: wordpress-plugin\n"):
     """A wordpress-plugin repository whose committed tree has
     `languages/*.po` and no `.mo`, with its dev tools installed (vendor/,
     ignored), a base and a head that adds a unit test, and a fake docker."""
@@ -75,7 +76,7 @@ def plugin(tmp_path):
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     base = commit(root, {
-        ".github/review-policy.yml": "kind: wordpress-plugin\n",
+        ".github/review-policy.yml": own_policy,
         ".gitignore": "vendor/\nlanguages/*.mo\n",
         "languages/my-es_ES.po": PO,
         "tests/Unit/TranslationsTest.php": "<?php // reads languages/my-es_ES.mo\n",
@@ -93,6 +94,11 @@ def plugin(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "RUNNER_ENVIRONMENT", "KIND", "TEST_REF")}
     env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", DOCKER_LOG=str(log), TMPDIR=str(tmp_path))
     return {"root": root, "base": base, "head": head, "env": env, "log": log}
+
+
+@pytest.fixture
+def plugin(tmp_path):
+    return make_plugin(tmp_path)
 
 
 def calls(log):
@@ -117,3 +123,51 @@ def test_c1_test_first_compiles_the_translations_before_the_unit_suite(plugin):
     assert all(r["mo"] == ["my-es_ES.mo"] for r in runs), runs
     # Compiled in the clean copy the sandbox mounts, never in the checkout.
     assert not list((plugin["root"] / "languages").glob("*.mo"))
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def declared_command(env):
+    out = subprocess.run(["python3", str(ROOT / "scripts" / "unit-suite.py"), "command"], env=dict(env, KIND="wordpress-plugin"),
+                         check=True, capture_output=True, text=True).stdout
+    suite = subprocess.run(["python3", str(ROOT / "scripts" / "unit-suite.py"), "suite"], env=dict(env, KIND="wordpress-plugin"),
+                           check=True, capture_output=True, text=True).stdout.strip()
+    return out.splitlines(), suite
+
+
+def after_image(args):
+    """What the container runs: the arguments after the php image, past
+    the `timeout N` that bounds it."""
+    image = next(i for i, a in enumerate(args) if a.startswith("php:") and a.endswith("-cli"))
+    rest = args[image + 1:]
+    assert rest[0] == "timeout", rest
+    return rest[2:]
+
+
+@needs_gettext
+@pytest.mark.parametrize("own_policy", ["kind: wordpress-plugin\n", "high-risk: []\n"], ids=["kind-in-policy", "kind-in-repos-yml"])
+def test_c2_test_first_at_the_head_runs_what_the_unit_jobs_run(tmp_path, monkeypatch, own_policy):
+    """The plan of a fix's pull request in a wordpress-plugin repository
+    (its kind in its own policy, or only in repos.yml, as most are), then
+    its test at the head through `run_one`: passed, never broken or limit,
+    and the container ran the declared command on the test and the suite."""
+    p = make_plugin(tmp_path, own_policy)
+    tf = load("test-first")
+    plan = tf.plan(str(p["root"]), str(ROOT), "fix: the fields", p["base"], p["head"], "diluxone-offload-wordpress", 1069)
+    assert plan["result"] == "run", plan["message"]
+    [test] = plan["tests"]
+    assert test["test"] == TEST and test["sandbox"] == "php-unit"
+    for key, value in p["env"].items():
+        monkeypatch.setenv(key, value)
+    for key in ("GITHUB_OUTPUT", "RUNNER_ENVIRONMENT", "KIND", "TEST_REF"):
+        monkeypatch.delenv(key, raising=False)
+    got = tf.run_one(str(p["root"]), str(ROOT), test, p["head"], p["head"], str(tmp_path / "out"))
+    assert got == "passed"
+    command, suite = declared_command(p["env"])
+    runs = calls(p["log"])
+    assert [after_image(r["args"]) for r in runs] == [command + [TEST], command + [suite]]
