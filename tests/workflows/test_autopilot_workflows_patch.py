@@ -416,3 +416,47 @@ def test_c2_the_workflows_job_reads_it_on_a_pull_request():
     push = next(i for i, s in enumerate(steps) if s.get("id") == "push")
     assert "autopilot.py workflows-push" in steps[push]["run"] and "${{" not in steps[push]["run"]
     assert steps[push]["if"].replace(" ", "") == "steps.check.outputs.go=='true'"
+
+
+# --- C3: someone `who-decides` does not allow -------------------------------
+
+def test_c3_the_planner_pushes_nothing_and_answers_once():
+    ap = autopilot()
+    body = ap.workflows_comment(PATCH, "h")
+    entry = {"sha256": hashlib.sha256(PATCH.encode("utf-8")).hexdigest(), "id": 5}
+    comment = {"id": 5, "login": BOT_REST, "body": body, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+    first = ap.workflows_plan(False, False, False, entry, comment, "2026-12-01T11:00:00Z", True)
+    again = ap.workflows_plan(False, True, False, entry, comment, "2026-12-01T11:00:00Z", True)
+    assert (first["go"], first["reply"]) == (False, "refused")
+    assert (again["go"], again["reply"]) == (False, "")
+
+
+def test_c3_a_contributor_gets_one_reply_and_nothing_is_pushed(tmp_path, monkeypatch):
+    c = Command(tmp_path, monkeypatch)
+    before = board(c.w.fx, 8)
+    assert c.say("fork-dev", "1") == 0
+    # No go: the job never mints the token that may write workflows.
+    assert "go" not in c.outputs() and c.pushed == []
+    assert board(c.w.fx, 8) == before
+    assert not any("--add-label" in x for x in c.w.calls)
+    [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
+    assert reply.startswith("<!-- dx-autopilot-workflows-refused -->")
+    assert "A maintainer decides" in reply and reply.rstrip().endswith(AI)
+    # The same command again: nothing more is said.
+    comment_of(c.w, reply, at="2026-12-01T11:00:01Z")
+    assert c.say("fork-dev", "1", at="2026-12-01T12:00:00Z") == 0
+    assert len([b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]) == 1
+
+
+def test_c3_who_decides_unread_is_never_a_yes(tmp_path, monkeypatch):
+    c = Command(tmp_path, monkeypatch)
+    assert c.say("boss", "2") == 0
+    assert "go" not in c.outputs() and c.pushed == []
+    [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
+    assert "could not be read" in reply
+
+
+def test_c3_the_push_is_gated_on_the_checks_in_the_job():
+    steps = wf("issue-claim.yml")["jobs"]["workflows"]["steps"]
+    token = next(s for s in steps if s.get("id") == "wf")
+    assert token["if"].replace(" ", "") == "steps.check.outputs.go=='true'"

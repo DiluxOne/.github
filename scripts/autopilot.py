@@ -1162,10 +1162,14 @@ def workflows_plan(allowed, said_before, fork, board, comment, command_at, appli
     (workflows_reply), "" for none; `why`, what refused it. `applies`,
     whether `git apply --check` passes at the pull request's head (True
     when not checked yet: the caller checks it only for a plan that goes,
-    and asks again). Pure."""
+    and asks again). `allowed`: True, False, or None when who decides
+    could not be read, which is never a yes. Someone `who-decides` does not
+    allow gets nothing pushed and one reply ever (`said_before`). Pure."""
     no = lambda reply, why="": {"go": False, "reply": reply, "why": why, "patch": None}
+    if allowed is None:
+        return no("unread", "who decides could not be read")
     if not allowed:
-        return no("")
+        return no("" if said_before else "refused")
     why = workflows_stale(board, comment, command_at)
     if why:
         return no("stale", why)
@@ -1174,10 +1178,13 @@ def workflows_plan(allowed, said_before, fork, board, comment, command_at, appli
     return {"go": True, "reply": "", "why": "", "patch": workflows_patch_of(comment.get("body"))}
 
 
-def workflows_reply(kind, why="", commit="", files=(), comment_url=""):
+def workflows_reply(kind, why="", commit="", files=(), comment_url="", pr_url=""):
     """dilux-bot's answer to a `/autopilot workflows` (#1045). Pure."""
     shown = ", ".join(f"`{f}`" for f in files)
     texts = {
+        "refused": (f"{WF_REFUSED}\nThanks. A maintainer decides whether the workflow patch is pushed (`who-decides`), "
+                    f"and will read this: {pr_url}"),
+        "unread": (f"{WF_REPLY}\nNothing is pushed for now: {why}. Comment `{WORKFLOWS}` again in a while."),
         "stale": (f"{WF_REPLY}\nNothing is pushed: {why}. The autopilot leaves a new patch when its work changes a workflow "
                   f"again; `{WORKFLOWS}` then pushes that one."),
         "applied": (f"{WF_REPLY}\nPushed the workflow patch of {comment_url} as {commit}: {shown}. The autopilot goes on."),
@@ -7766,19 +7773,29 @@ def main(argv):
                              "url,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid") or "{}")
 
         def reply(plan, **k):
-            gh("pr", "comment", str(pr), "--repo", repo, "--body", workflows_reply(plan["reply"], why=plan["why"], **k))
+            gh("pr", "comment", str(pr), "--repo", repo, "--body",
+               workflows_reply(plan["reply"], why=plan["why"], pr_url=view.get("url") or f"https://github.com/{repo}/pull/{pr}", **k))
             print(f"{plan['reply']}: {plan['why']}")
             return 0
-        allowed = allowed_rc == "0"
+        # Only 0 and 1 are deciders.py's answers; any other exit (a crash, a
+        # signal) is "could not tell", never a no and never a yes.
+        allowed = {"0": True, "1": False}.get(allowed_rc)
         st, intact = board_state(repo, pr, "pr")
         entry = st.get("workflows") if intact and isinstance(st.get("workflows"), dict) else None
         comments = issue_comments(repo, pr)
+        said_before = any(_login(c) in BOT_LOGINS and str(c.get("body") or "").startswith(WF_REFUSED) for c in comments)
+        if allowed is not True:
+            plan = workflows_plan(allowed, said_before, False, None, None, "", False)
+            if plan["reply"]:
+                return reply(plan)
+            print(f"{login} may not push the workflow patch, and was answered before: nothing to do.")
+            return 0
         marked = [c for c in comments if _login(c) in BOT_LOGINS and str(c.get("body") or "").startswith(WF_MARK)]
         newest = max(marked, key=lambda c: (str(c.get("created_at") or ""), int(c.get("id") or 0))) if marked else None
         comment = {"id": newest.get("id"), "login": _login(newest), "body": newest.get("body") or "", "created_at": newest.get("created_at"),
                    "updated_at": newest.get("updated_at"), "url": newest.get("html_url", "")} if newest else None
         at = os.environ.get("COMMAND_AT", "")
-        plan = workflows_plan(allowed, False, False, entry, comment, at, True)
+        plan = workflows_plan(allowed, said_before, False, entry, comment, at, True)
         if plan["go"]:
             head = view.get("headRefOid") or ""
             workdir = os.environ.get("WORKDIR") or tempfile.mkdtemp(prefix="dx-workflows-")
@@ -7788,7 +7805,7 @@ def main(argv):
             except RuntimeError as err:
                 print(f"::warning::{err}")
                 applies = False
-            plan = workflows_plan(allowed, False, False, entry, comment, at, applies)
+            plan = workflows_plan(allowed, said_before, False, entry, comment, at, applies)
         if not plan["go"]:
             return reply(plan) if plan["reply"] else 0
         with open(os.environ["PATCH"], "w", encoding="utf-8", newline="") as fh:
