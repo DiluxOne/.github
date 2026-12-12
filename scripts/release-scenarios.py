@@ -1006,12 +1006,16 @@ def open_issue(repo, spec, bodies, default, run=gh, sid=None, types=None):
 def fresh_branch(target, branch, run=gh):
     """`branch` in `target` made anew from its head (#694): a leftover of an
     earlier run deleted first (none is a 404, which is fine), so creating it
-    never fails with 422 "Reference already exists"."""
+    never fails with 422 "Reference already exists". Returns the head it
+    was made at, for the first commit on it (#1112: GitHub may not show a
+    ref it has just created)."""
     try:
         run("api", "-X", "DELETE", f"repos/{target}/git/refs/heads/{branch}")
     except RuntimeError:
         pass
-    run("api", f"repos/{target}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={run('api', f'repos/{target}/commits/HEAD', '--jq', '.sha').strip()}")
+    head = run("api", f"repos/{target}/commits/HEAD", "--jq", ".sha").strip()
+    run("api", f"repos/{target}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={head}")
+    return head
 
 
 def branch_of(s):
@@ -1265,16 +1269,19 @@ COMMIT = ("mutation($input: CreateCommitOnBranchInput!) "
           "{ createCommitOnBranch(input: $input) { commit { oid } } }")
 
 
-def commit_files(target, branch, files, headline, run=gh):
+def commit_files(target, branch, files, headline, run=gh, head=None):
     """`files` ({path: text}) written on `branch` of `target` in one commit,
     through the GraphQL mutation `createCommitOnBranch` (#709): GitHub signs
     it, so the signed-commits ruleset takes it, and no file's sha is needed.
-    The branch's head is read first, its `expectedHeadOid`; a branch that
-    moved in between (the autopilot pushed on it) is read again and the
-    commit made on its new head, up to `MOVED` times."""
+    The branch's head is its `expectedHeadOid`: `head` when the caller knows
+    it (#1112: a branch it has just created, whose ref GitHub may not show
+    yet), otherwise read first; a branch that moved in between (the
+    autopilot pushed on it) is read again and the commit made on its new
+    head, up to `MOVED` times."""
     import base64
     for left in range(MOVED, 0, -1):
-        head = run("api", f"repos/{target}/git/ref/heads/{branch}", "--jq", ".object.sha").strip()
+        if head is None:
+            head = run("api", f"repos/{target}/git/ref/heads/{branch}", "--jq", ".object.sha").strip()
         query = {"query": COMMIT, "variables": {"input": {
             "branch": {"repositoryNameWithOwner": target, "branchName": branch}, "expectedHeadOid": head, "message": {"headline": headline},
             "fileChanges": {"additions": [{"path": path, "contents": base64.b64encode(text.encode()).decode()} for path, text in files.items()]}}}}
@@ -1284,16 +1291,17 @@ def commit_files(target, branch, files, headline, run=gh):
         except RuntimeError as e:
             if left == 1 or not re.search(r"expected branch to point to", str(e), re.I):
                 raise
+            head = None
 
 
 # How many times `commit_files` reads a branch that moved under it again.
 MOVED = 3
 
 
-def write_file(target, branch, path, content, run=gh):
+def write_file(target, branch, path, content, run=gh, head=None):
     """`path` written on `branch` of `target` with `content`, in a commit of
-    its own (`commit_files`)."""
-    commit_files(target, branch, {path: content}, f"test: {path}", run)
+    its own (`commit_files`, from `head` when the caller knows it)."""
+    commit_files(target, branch, {path: content}, f"test: {path}", run, head=head)
 
 
 # A `gh` that failed for a while, not for good (#698): a rate limit (the
@@ -1587,8 +1595,8 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
         n = open_issue(repo, land_issue(sid, arg), bodies, sid, run, sid, types)
         made.append(("issue", n))
         branch = landing(sid, arg)
-        fresh_branch(repo, branch, run)
-        write_file(repo, branch, path, scenario_text(sid, arg, "main", run_id) if content is None else content, run)
+        created_at = fresh_branch(repo, branch, run)
+        write_file(repo, branch, path, scenario_text(sid, arg, "main", run_id) if content is None else content, run, head=created_at)
         body = pull_text(body_of("pull", bodies) if "{issue}" in body_of("pull", bodies) else "{files}\n\nCloses #{issue}", n, [path])
         got = run("pr", "create", "--repo", repo, "--head", branch, "--title", f"docs: the scenario {sid} lands {arg} on main",
                   "--body-file", "-", input=marked(body, sid)).strip()
@@ -1636,8 +1644,8 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
                     raise RuntimeError(FORK_NEEDS)
                 writes("repo", "fork", repo, "--clone=false", "--default-branch-only")
                 target = f"{writes('api', 'user', '--jq', '.login').strip()}/{repo.split('/', 1)[1]}"
-            fresh_branch(target, branch, writes)
-            write_file(target, branch, f"scenarios/{sid}/pull.md", scenario_text(sid, "pull", "the pull request", run_id), writes)
+            created_at = fresh_branch(target, branch, writes)
+            write_file(target, branch, f"scenarios/{sid}/pull.md", scenario_text(sid, "pull", "the pull request", run_id), writes, head=created_at)
             head = f"{target.split('/', 1)[0]}:{branch}" if target != repo else branch
             url = run("pr", "create", "--repo", repo, "--head", head, "--title", spec.get("title", f"test: {sid}"),
                       "--body-file", "-", input=marked(text, sid)).strip()
@@ -2135,7 +2143,8 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
         waited += POLL
         total += POLL
     title = lane_title(ref, back is not None)
-    commit_files(repo, branch, {f".github/workflows/{name}": new for name, _, new in changes}, title, run)
+    # The head it created the branch at (#1112): never that branch read back.
+    commit_files(repo, branch, {f".github/workflows/{name}": new for name, _, new in changes}, title, run, head=head)
     url = run("pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body-file", "-",
               input=f"The release lane's scenarios (scripts/release-scenarios.py): {title[4:]}.\n").strip()
     number = url.rstrip("/").rsplit("/", 1)[-1]
