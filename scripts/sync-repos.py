@@ -1661,7 +1661,7 @@ def sync_callers(repo, conf, dry):
         # A file that is the caller of two templates takes both rewrites.
         new, missing = rewrite_caller(wanted.get(path, moved[path]), text, set(owned.get(name) or []))
         # And the template's triggers (#324), unless the file has its own.
-        triggered = (new if path in shared else with_triggers(new, text, branch)) if new is not None else None
+        triggered = (new if path in shared else with_triggers(new, text, branch, RETIRED_TRIGGERS.get(name, ()))) if new is not None else None
         if new is not None and triggered is None:
             notes.append(f"{path}: has triggers of its own that workflow-templates/{name} lacks; bring them in step by hand")
             stuck.add(path)
@@ -1888,13 +1888,21 @@ def kinds_only(conf, root=None):
     return out
 
 
+# Templates whose caller is the file of their own name alone, as a kind's
+# own (#748): issues-fork.yml calls the same shared workflows as issues.yml
+# (#1043), so the file calling most of them would be issues.yml, which the
+# sync would then rewrite with the fork's jobs.
+OWN_FILE = {"issues-fork.yml"}
+
+
 def templates_for(kind, conf, major=None):
     """templates(major), less those of other kinds alone (kinds_only()). One
     of this kind alone is marked `_own`: its caller is the file of its name,
     never another that calls some of the same workflows, and no other
     template's caller is that file (`_skip`, caller_for())."""
     only = kinds_only(conf)
-    return {n: (t, dict(d, _own=True) if n in only else dict(d, _skip=set(only))) for n, (t, d) in templates(major).items()
+    own = set(only) | OWN_FILE
+    return {n: (t, dict(d, _own=True) if n in own else dict(d, _skip=own)) for n, (t, d) in templates(major).items()
             if n not in only or kind in only[n]}
 
 
@@ -2030,7 +2038,7 @@ def callers_drift(files, conf, central=False, major=None, default="main", kind=N
         # Its triggers too (#324), unless the file is the caller of two
         # templates: then they are the union of both.
         if path not in shared and not central:
-            missing, extra, _own = trigger_gaps(triggers(parsed[path][1]), triggers(data), default)
+            missing, extra, _own = trigger_gaps(triggers(parsed[path][1]), triggers(data), default, RETIRED_TRIGGERS.get(name, ()))
             found += missing + [f"{e}, which the template does not (bring it in step by hand)" for e in extra]
             # And the permissions the template grants (#329).
             found += [f"lacks the permission `{k}`" for k in permission_gaps(parsed[path][1], data)]
@@ -2307,6 +2315,13 @@ INPUT_RE = re.compile(r"^      ([A-Za-z0-9_-]+):")
 COMPARED = ("uses", "needs", "if", "permissions", "with", "secrets")
 
 
+# Triggers a template no longer declares that a caller's copy must not keep
+# (#1043): the sync drops them, and the drift check reports a caller that
+# still declares one, instead of taking it for a trigger of the
+# repository's own.
+RETIRED_TRIGGERS = {"issues.yml": ["pull_request_target"]}
+
+
 def triggers(data):
     """A workflow's `on:` as {event: settings} (#324): a string or a list of
     events reads as events with no settings. YAML 1.1 reads `on` as true."""
@@ -2322,12 +2337,14 @@ def _as_list(v):
     return [v] if isinstance(v, str) else list(v or [])
 
 
-def trigger_gaps(have, want, default):
+def trigger_gaps(have, want, default, retired=()):
     """([what the caller lacks], [what it has that the template does not],
     [events it sets its own way]) between two triggers(), the template's
     `$default-branch` read as the repository's default branch. An event set
     its own way (a schedule's crons) is the repository's: never drift, but
-    a rewrite would lose it. Pure."""
+    a rewrite would lose it. A `retired` event the caller still has
+    (RETIRED_TRIGGERS, #1043) counts with what it lacks: the rewrite drops
+    it. Pure."""
     missing, extra, own = [], [], []
     sub = lambda x: default if x == "$default-branch" else x
     for event in want:
@@ -2350,7 +2367,8 @@ def trigger_gaps(have, want, default):
             wl, hl = [sub(x) for x in _as_list(w.get(key))], [sub(x) for x in _as_list(h.get(key))]
             missing += [f"`{event}.{key}` lacks `{x}`" for x in wl if x not in hl]
             extra += [f"`{event}.{key}` has `{x}`" for x in hl if x not in wl]
-    extra += [f"has the trigger `{e}`" for e in have if e not in want]
+    missing += [f"has the retired trigger `{e}`, which the sync drops" for e in have if e not in want and e in retired]
+    extra += [f"has the trigger `{e}`" for e in have if e not in want and e not in retired]
     return missing, extra, own
 
 
@@ -2369,12 +2387,13 @@ def on_block(lines):
     return start, end
 
 
-def with_triggers(text, template_text, default):
+def with_triggers(text, template_text, default, retired=()):
     """The caller's text with its template's triggers (#324), the default
-    branch for `$default-branch`; the text itself when they are in step;
-    None when the caller has a trigger of its own the template lacks (a
-    person brings those in step)."""
-    missing, extra, own = trigger_gaps(triggers(parse_yaml(text)), triggers(parse_yaml(template_text)), default)
+    branch for `$default-branch`, and without its `retired` ones (#1043);
+    the text itself when they are in step; None when the caller has a
+    trigger of its own the template lacks (a person brings those in
+    step)."""
+    missing, extra, own = trigger_gaps(triggers(parse_yaml(text)), triggers(parse_yaml(template_text)), default, retired)
     if not missing:
         return text
     if extra or own:
@@ -3710,6 +3729,17 @@ def triggers_test(check):
     both = rel.rstrip("\n") + "\n\n  auth:\n    uses: DiluxOne/.github/.github/workflows/svn-auth-check.yml@v7\n"
     got2 = [f for n, p, f in callers_drift({".github/workflows/all.yml": both}, conf) if any("trigger" in x or "lacks `" in x for x in f)]
     check("#324 drift: a file that is the caller of two templates is held to neither's triggers", got2 == [], got2)
+    # #1043: a retired trigger is dropped by the rewrite and reported as drift, never left to a person.
+    issues_tpl = open(os.path.join(TEMPLATES, "issues.yml"), encoding="utf-8").read()
+    old = issues_tpl.replace("\n  pull_request:\n", "\n  pull_request_target:\n")
+    new = with_triggers(old, issues_tpl, "main", RETIRED_TRIGGERS["issues.yml"])
+    check("#1043 triggers: an adopted issues.yml loses pull_request_target and gets pull_request",
+          new is not None and "pull_request_target" not in triggers(parse_yaml(new)) and "pull_request" in triggers(parse_yaml(new)), new)
+    check("#1043 triggers: without the retired list, the same caller is a person's", with_triggers(old, issues_tpl, "main") is None, "rewritten")
+    conf3 = {"callers": {"every-repository": ["issues.yml"], "repository-owned": {"issues.yml": ["support-url"]}}}
+    got3 = [x for n, p, f in callers_drift({".github/workflows/issues.yml": old}, conf3) if n == "issues.yml" for x in f]
+    check("#1043 drift: a caller that still declares pull_request_target is reported, for the sync",
+          any("retired trigger `pull_request_target`" in x for x in got3) and not any("by hand" in x for x in got3), got3)
 
 
 def callers_test(check, conf):
@@ -3739,7 +3769,9 @@ def callers_test(check, conf):
     accepted = old.index("    uses: DiluxOne/.github/.github/workflows/issue-accepted.yml@v7\n") + len("    uses: DiluxOne/.github/.github/workflows/issue-accepted.yml@v7\n")
     old = old[:accepted] + "    with:\n      workflow: Pull request\n" + old[accepted:]
     old += "\n  mine:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo mine\n"
-    files = {".github/workflows/issues.yml": old, ".github/workflows/pull-request-comments.yml": comments}
+    # Every repository's fork caller (#1043), in step: these fixtures are about the others.
+    fork = {".github/workflows/issues-fork.yml": tpl["issues-fork.yml"]}
+    files = {".github/workflows/issues.yml": old, ".github/workflows/pull-request-comments.yml": comments, **fork}
     got = callers_drift(files, conf)
     check("C1 (#150): a caller without the template's repro-triaged is out of step, with the job",
           got == [("issues.yml", ".github/workflows/issues.yml", ["lacks the job `repro-triaged`"])], got)
@@ -3752,7 +3784,7 @@ def callers_test(check, conf):
     checks = tpl["plugin-checks-wp.yml"].replace("slug: my-plugin", "slug: mine\n      main-file: mine.php\n      php-versions: '[\"8.3\"]'")
     checks = checks.replace("needs: [checks, tests]", "needs: [checks, tests, coverage]")
     c2 = {".github/workflows/issues.yml": same, ".github/workflows/pull-request-comments.yml": comments.replace("profile: general", "profile: plugin-wp"),
-          ".github/workflows/plugin-checks.yml": checks}
+          ".github/workflows/plugin-checks.yml": checks, **fork}
     check("C2 (#150): a caller that differs only in what is the repository's own is in step", callers_drift(c2, conf) == [], callers_drift(c2, conf))
     # C2 (#170): comments are not compared. A caller copied before the
     # templates' comments changed, or with comments of its own, is in step.
@@ -3767,9 +3799,9 @@ def callers_test(check, conf):
            new_callers({}, conf, "engine-test").get(".github/workflows/test-pull-request.yml"),
            sorted(new_callers({".github/workflows/test-pull-request.yml": tpr}, conf, "engine-test")))
     check("#748 C3: new_callers writes test-pull-request.yml, whole, to the engine-test repository only, and not twice",
-          got == ({"engine-test": [".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml", ".github/workflows/test-pull-request.yml"],
-                   "wordpress-plugin": sorted(new_callers({}, conf, "wordpress-plugin")), None: [".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml"]},
-                  tpr, [".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml"])
+          got == ({"engine-test": [".github/workflows/issues-fork.yml", ".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml", ".github/workflows/test-pull-request.yml"],
+                   "wordpress-plugin": sorted(new_callers({}, conf, "wordpress-plugin")), None: [".github/workflows/issues-fork.yml", ".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml"]},
+                  tpr, [".github/workflows/issues-fork.yml", ".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml"])
           and ".github/workflows/test-pull-request.yml" not in new_callers({}, conf, "wordpress-plugin"), got)
     got = (kinds_only(conf), [n for n, _, _ in callers_drift(c2, conf)], [n for n, _, _ in callers_drift({**c2, ".github/workflows/test-pull-request.yml": tpr}, conf, kind="wordpress-plugin")])
     check("#748: test-pull-request.yml, a template of the test repository's kind alone, is compared nowhere else, not even with a caller that calls its workflows",
@@ -3817,7 +3849,8 @@ def callers_test(check, conf):
     check("callers: a template whose workflows the repository does not call does not apply",
           not any(n == "release-wp.yml" for n, _, _ in callers_drift(files, conf)), callers_drift(files, conf))
     check("callers: a repository with no caller of an every-repository template is told so",
-          callers_drift({".github/workflows/issues.yml": same}, conf) == [("pull-request-comments.yml", None, ["has no caller of `workflow-templates/pull-request-comments.yml`"])],
+          callers_drift({".github/workflows/issues.yml": same}, conf) == [("issues-fork.yml", None, ["has no caller of `workflow-templates/issues-fork.yml`"]),
+                                                                          ("pull-request-comments.yml", None, ["has no caller of `workflow-templates/pull-request-comments.yml`"])],
           callers_drift({".github/workflows/issues.yml": same}, conf))
     named = same.replace(f"    with:\n      support-url: https://diluxone.com/support/{note}    secrets: inherit",
                          f"    with:\n      support-url: https://diluxone.com/support/{note}    secrets:\n      DILUX_BOT_PRIVATE_KEY: ${{{{ secrets.DILUX_BOT_PRIVATE_KEY }}}}")
@@ -3946,7 +3979,7 @@ def callers_test(check, conf):
         globals()["gh"], ORG = saved_gh, saved_org
     both = written.get(".github/workflows/all.yml", ("", ""))[1]
     check("callers: a file that is the caller of two templates takes both rewrites",
-          "  repro-triaged:" in both and "  reply:" in both and callers_drift({".github/workflows/all.yml": both}, conf) == [], both)
+          "  repro-triaged:" in both and "  reply:" in both and [d for d in callers_drift({".github/workflows/all.yml": both}, conf) if d[0] != "issues-fork.yml"] == [], both)
     # #552, C3: a repository of the ai-agent-plugin kind being adopted, with
     # no caller at all, gets those every repository has (issues.yml starts
     # the triage, and the autopilot once an issue is accepted;
@@ -4056,7 +4089,7 @@ def callers_test(check, conf):
     got = (sorted(moved), any("@v6" in t for t in moved.values()), "svn-auth-check.yml@v7" in moved.get(".github/workflows/issues.yml", ""),
            "  repro-triaged:" in moved.get(".github/workflows/issues.yml", ""), "@v7" in title)
     check("#320 migrates-from: one pull request moves every call to the current major, the repository's own jobs too, and brings the callers in step",
-          got == ([".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml"], False, True, True, True), (got, said))
+          got == ([".github/workflows/issues-fork.yml", ".github/workflows/issues.yml", ".github/workflows/pull-request-comments.yml"], False, True, True, True), (got, said))
     saved_rewrite = globals()["rewrite_caller"]
     globals()["rewrite_caller"] = lambda *a: (None, ["support-url"])
     try:
@@ -5250,7 +5283,7 @@ def placeholder_guard_test(check, conf):
                                        f"o/{name}: {release} not written: repos.yml gives no `version-constant` (it would hold `MY_PLUGIN_VERSION`)",
                                        f"o/{name}: {issues} not written: repos.yml gives no `support-url` (it would hold `https://example.com/support`)")), said)
     real = globals()["new_callers"]
-    globals()["new_callers"] = lambda *a, **k: {p: ("# Fill in the profile.\n" + t if p.endswith("pull-request-comments.yml") else t) for p, t in real(*a, **k).items()}
+    globals()["new_callers"] = lambda *a, **k: {p: ("# Fill in the profile.\n" + t if p.endswith(("pull-request-comments.yml", "issues-fork.yml")) else t) for p, t in real(*a, **k).items()}
     try:
         written, prs, said = callers_run(bare, name, {}, "wordpress-plugin", {"version": "1.2.0"})
     finally:

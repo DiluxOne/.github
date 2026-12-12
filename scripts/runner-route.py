@@ -81,8 +81,12 @@ GITHUB_ONLY = ("plugin-release-wp.yml", "plugin-publish-wp.yml", "svn-auth-check
                # What it finds can be a vulnerability (#234): a fresh runner.
                "nightly-review.yml",
                # It holds dilux-bot's key on a fork's pull request
-               # (pull_request_target, #488): a fresh runner.
+               # (through workflow_run, issues-fork.yml, #488, #1043): a
+               # fresh runner.
                "issue-claim.yml",
+               # It records a fork's pull request on its own run, and reads
+               # it on workflow_run (#1043): a fresh runner.
+               "fork-pull-request.yml",
                # It runs a pull request's tests (#734), a fork's included:
                # a fresh runner.
                "test-first.yml",
@@ -413,6 +417,8 @@ def self_test():
           (problems("autopilot.yml", fresh), rewrite(fresh) == fresh, len(problems("autopilot.yml", fresh.replace(" # fresh: it holds the key beside an agent's work (#287)", "")))), ([], True, 1))
     check("check: a GitHub-only workflow may name DX_RUNNER_HEAVY outside runs-on", problems("runner-wake.yml", "# DX_RUNNER_HEAVY\non:\n  workflow_call:\njobs:\n  a:\n    if: vars.DX_RUNNER_HEAVY == 'self-hosted'\n    runs-on: ubuntu-latest\n"), [])
     check("check: the VM's wake-up stays on GitHub's runners", problems("runner-wake.yml", "on:\n  workflow_call:\njobs:\n  a:\n    runs-on: ubuntu-latest\n"), [])
+    check("#1043: a fork's pull request is recorded and read on GitHub's runners",
+          problems("fork-pull-request.yml", "on:\n  workflow_call:\njobs:\n  record:\n    runs-on: ubuntu-latest\n  read:\n    runs-on: ubuntu-latest\n"), [])
 
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:

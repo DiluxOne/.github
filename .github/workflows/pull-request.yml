@@ -203,6 +203,7 @@ jobs:
       - run: bash scripts/run-issue.sh --test
       - run: python3 scripts/needed-a-person.py --test
       - run: python3 scripts/claim.py --test
+      - run: python3 scripts/fork-pr.py --test
       - run: python3 scripts/issue-schema.py --test
       - run: bash scripts/review-type.sh --test
       - run: python3 scripts/issue-schema.py form --check
@@ -374,8 +375,8 @@ jobs:
   # What waits on whom (#564, waiting-update.yml), after the review: whom
   # the pull request waits on now (a failed check, a thread, a person's
   # merge), on its board with one mention, and the organisation's view. A
-  # fork's pull request has no secrets here: issues.yml's
-  # pull_request_target covers it, by its metadata only.
+  # fork's pull request has no secrets here: issues-fork.yml covers it on
+  # workflow_run, by its metadata only (#1043).
   waiting:
     # order: after the review, whose verdict and labels the board shows.
     needs: review

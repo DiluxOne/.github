@@ -28,6 +28,12 @@ org-pull-request.yml aside, which runs in the other repositories): every
 call of its own engine uses one ref (#563 C10), so the caller and the
 engine are never read from two commits (#589).
 
+And no workflow or template here declares `pull_request_target` (#1043):
+GitHub blocks it in public repositories unless a policy allows it, and the
+engine does without it (a fork's pull request goes through `workflow_run`,
+issues-fork.yml), so nothing depends on a workflow never checking out or
+interpolating a pull request's code or names with the secrets.
+
   caller-contract.py check [ROOT]   each problem, one per line, naming the
                                     workflow, the job and what is missing
                                     or wider
@@ -41,6 +47,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 LEVEL = {"none": 0, "read": 1, "write": 2}
+# #1043: an event no workflow or template of the organisation declares.
+REFUSED = ("pull_request_target",)
 SHIPPED = ("workflow-templates/*.yml", ".github/workflows/org-pull-request.yml")
 ALL = ("actions", "attestations", "checks", "contents", "deployments", "discussions", "id-token", "issues", "models",
        "packages", "pages", "pull-requests", "repository-projects", "security-events", "statuses")
@@ -65,6 +73,28 @@ def load(path):
 
 def on_of(doc):
     return doc.get(True, doc.get("on")) or {}
+
+
+def events(doc):
+    """The events a workflow's `on:` declares, in its string, list or
+    mapping form."""
+    on = on_of(doc)
+    if isinstance(on, str):
+        return [on]
+    return [str(e) for e in on] if isinstance(on, (list, dict)) else []
+
+
+def refused(root):
+    """#1043: each workflow of .github/workflows and template of
+    workflow-templates that declares an event of REFUSED."""
+    out = []
+    for pattern in (".github/workflows/*.yml", "workflow-templates/*.yml"):
+        for path in sorted(glob.glob(os.path.join(root, pattern))):
+            for event in events(load(path)):
+                if event in REFUSED:
+                    out.append(f"{os.path.relpath(path, root)}: declares `{event}`, which no workflow of the organisation may (#1043): "
+                               "a same-repository pull request runs on `pull_request`, a fork's through `workflow_run` (issues-fork.yml)")
+    return out
 
 
 def reusable(doc):
@@ -172,6 +202,7 @@ def check(root=ROOT, central=None):
                 out += contract(name, reusables[name], job, reusables, granted, central, (f"{rel} job `{jname}`",))
     out += tokens(workflows)
     out += one_ref(workflows, central)
+    out += refused(root)
     return sorted(set(out))
 
 
@@ -275,6 +306,15 @@ def self_test():
         open(os.path.join(wf, "triage.yml"), "w").write("on: {workflow_call: {}}\njobs:\n  a:\n    environment: e\n    runs-on: x\n    steps:\n      - run: echo \"${{ secrets.SVN }}\"\n")
         open(os.path.join(root, "workflow-templates", "issues.yml"), "w").write("on: issues\njobs:\n  t:\n    uses: O/.github/.github/workflows/triage.yml@v7\n")
         ok("C3: an environment's secrets need no passing", check(root, "O/.github"), [])
+        # #1043: `pull_request_target`, in each form, is refused.
+        for form, on in (("string", "pull_request_target"), ("list", "[issues, pull_request_target]"),
+                         ("mapping", "\n  pull_request_target:\n    types: [opened]")):
+            open(os.path.join(wf, "prt.yml"), "w").write(f"on: {on}\njobs:\n  a:\n    runs-on: x\n    steps: []\n")
+            got = check(root, "O/.github")
+            ok(f"#1043: a workflow that declares pull_request_target ({form}) is refused",
+               [l.split(":")[0] for l in got], [".github/workflows/prt.yml"])
+        open(os.path.join(wf, "prt.yml"), "w").write("on:\n  pull_request:\n    types: [opened]\njobs:\n  a:\n    runs-on: x\n    steps: []\n")
+        ok("#1043: pull_request passes", check(root, "O/.github"), [])
     # #619: the App tokens of TOKENS, for their scope alone.
     want = {"w.yml": {"u": {"repositories": "${{ github.event.repository.name }}", "permissions": {"issues": "write", "metadata": "read"}}}}
 
@@ -312,7 +352,7 @@ def main(argv):
         for line in out:
             print(line)
         if not out:
-            print("every caller gives what the workflows it calls ask, every App token of TOKENS is for its scope alone, and this repository calls its engine at one ref")
+            print("every caller gives what the workflows it calls ask, every App token of TOKENS is for its scope alone, this repository calls its engine at one ref, and nothing declares pull_request_target")
         return 1 if out else 0
     print(__doc__, file=sys.stderr)
     return 64

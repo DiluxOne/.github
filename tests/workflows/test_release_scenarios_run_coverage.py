@@ -29,6 +29,10 @@ RUNS = [
     # The autopilot's pull request it observed, by its branch.
     {"path": ".github/workflows/test-pull-request.yml", "event": "pull_request", "display_title": "feat: the autopilot's",
      "head_branch": "feat/12-a-complete-issue"},
+    # The same pull request's issues.yml run on `pull_request` (#1043: the
+    # claims, the board and the sweep, no longer on pull_request_target).
+    {"path": ".github/workflows/issues.yml", "event": "pull_request", "display_title": "feat: the autopilot's",
+     "head_branch": "feat/12-a-complete-issue"},
     # Another scenario's run: not this one's.
     {"path": ".github/workflows/pull-request-comments.yml", "event": "issue_comment", "display_title": "fix: x [other]",
      "head_branch": "main"},

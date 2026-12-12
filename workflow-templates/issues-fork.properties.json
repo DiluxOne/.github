@@ -1,0 +1,8 @@
+{
+  "name": "Issues from forks (DiluxOne)",
+  "description": "A fork's pull request, step two: from its Issues run's record, checked against GitHub, its claim, its board and the sweep run with the secrets, without checking out its code.",
+  "iconName": "octicon check",
+  "categories": [
+    "Automation"
+  ]
+}

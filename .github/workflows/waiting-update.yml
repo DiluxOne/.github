@@ -1,8 +1,9 @@
 name: What waits (update)
 
 # Reusable (#564). On every event of an issue or a pull request, from the
-# repository's issues.yml (issues, comments, and pull_request_target, so a
-# fork's pull request too, by its metadata only) and from the pull request
+# repository's issues.yml (issues, comments, and a pull request from a
+# branch of the same repository; a fork's through issues-fork.yml on
+# workflow_run, by its metadata only, #1043) and from the pull request
 # pipelines (pull-request.yml here, org-pull-request.yml everywhere else,
 # after the review): whom the item waits on now (scripts/waiting.py update:
 # needs-human, an acceptance, the autopilot's question, a failed check, an
@@ -40,6 +41,10 @@ on:
         description: The ref of DiluxOne/.github whose scripts run. Empty (the default) means the very commit this workflow runs from, job.workflow_sha (#287).
         type: string
         default: ''
+      pull-request:
+        description: A fork's pull request's number, from issues-fork.yml on workflow_run (#1043), checked by fork-pr.py read. Empty for every other event.
+        type: string
+        default: ''
     secrets:
       DILUX_BOT_PRIVATE_KEY:
         required: false
@@ -55,14 +60,15 @@ jobs:
   update:
     name: What waits on whom
     if: >-
-      (github.event_name == 'issues' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_target' ||
-       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      (github.event_name == 'issues' || github.event_name == 'issue_comment' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_run' && inputs.pull-request != '')) &&
       !(github.event_name == 'issue_comment' && github.event.comment.user.type == 'Bot') &&
       !contains(join(github.event.issue.labels.*.name, ','), 'run:')
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 10
     concurrency:
-      group: waiting-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number }}
+      group: waiting-${{ github.repository }}-${{ inputs.pull-request || github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: false
     permissions: {}
     steps:
@@ -94,7 +100,7 @@ jobs:
       - name: Whom it waits on, on its board
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          NUMBER: ${{ inputs.pull-request || github.event.issue.number || github.event.pull_request.number }}
         run: python3 .dx-central/scripts/waiting.py update
 
   view:

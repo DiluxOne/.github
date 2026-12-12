@@ -49,8 +49,10 @@ name: Autopilot in step with main
 #   a merge         from the `autopilot-sweep` job of each repository's
 #                   issues.yml (workflow-templates/issues.yml, and its
 #                   mirror here, #669): a pull request merged into the
-#                   default branch (pull_request_target `closed`, metadata
-#                   only, no code checked out) sweeps that one repository
+#                   default branch (pull_request `closed` from a branch of
+#                   the repository, or a fork's through issues-fork.yml on
+#                   workflow_run, #1043; metadata only, no code checked
+#                   out) sweeps that one repository
 #                   within minutes, with an App token for it alone.
 #   schedule        every hour, for every repository of the organisation:
 #                   the one a caller not yet in step misses is seen within
