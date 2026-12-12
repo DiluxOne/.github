@@ -19,9 +19,15 @@ author's, and it never blocks.
   review-count.py mode     the scope's facts (a JSON object) on stdin: the
                            review's mode, full, incremental, reuse or
                            capped (#1062)
+  review-count.py circles PREVIOUS CURRENT
+                           two review records (JSON files): the repeated
+                           finding when the current review's blocking
+                           findings are the previous one's, none fixed and
+                           none new (#1062 C2); nothing otherwise
   review-count.py --test   self-test
 """
 import json
+import re
 import sys
 
 ORDER = ("blocker", "major", "minor")
@@ -65,6 +71,35 @@ def mode(s):
         if not (s.get("own") is True and s.get("blocking") is True):
             return "capped"
     return "incremental" if last and s.get("incremental") is True else "full"
+
+
+def _norm(text):
+    return " ".join(re.sub(r"[^\w/.-]+", " ", str(text or "").lower()).split()).strip(" .")
+
+
+def _blockers(record):
+    findings = record.get("findings") if isinstance(record, dict) else None
+    keys = {}
+    for f in mine(findings if isinstance(findings, list) else []):
+        if f.get("severity") in ("blocker", "major"):
+            keys.setdefault((_norm(f.get("file")), _norm(f.get("rule") or f.get("title"))), f)
+    return keys
+
+
+def circles(previous, current):
+    """The repeated finding, as one line, when the current review's blocking
+    findings are exactly the previous review's (#1062 C2): the same file and
+    the same rule, or title when there is none, compared normalised; none of
+    them fixed and none new. None otherwise: progress, a new finding, or
+    nothing blocking. Pure."""
+    before, now = _blockers(previous), _blockers(current)
+    if not now or before.keys() != now.keys():
+        return None
+    f = now[sorted(now)[0]]
+    where = f.get("file") or "?"
+    if f.get("line"):
+        where = f"{where}:{f['line']}"
+    return f"`{where}`: {' '.join(str(f.get('title') or f.get('rule') or '').split())[:300]}"
 
 
 def line(findings):
@@ -117,6 +152,12 @@ def self_test():
     check("#1062 C1 mode: the autopilot's passed pull request is capped", mode({**st, "own": True, "blocking": False}), "capped")
     check("mode: no range is a full review", mode({**st, "count": 1, "incremental": False}), "full")
     check("mode: no previous review is a full review", mode({"last": "", "count": 0}), "full")
+    fd = lambda t, file="a.py", sev="major", **m: {"severity": sev, "file": file, "title": t, **m}
+    check("#1062 C2 circles: the same findings again", circles({"findings": [fd("The X.")]}, {"findings": [fd("the  x"), fd("m", sev="minor")]}), "`a.py`: the x")
+    check("#1062 C2 circles: one fixed is progress", circles({"findings": [fd("X"), fd("Y")]}, {"findings": [fd("X")]}), None)
+    check("#1062 C2 circles: one new is not circles", circles({"findings": [fd("X")]}, {"findings": [fd("X"), fd("Z")]}), None)
+    check("#1062 C2 circles: the rule names it", circles({"findings": [fd("A", rule="r")]}, {"findings": [fd("B", rule="r")]}), "`a.py`: B")
+    check("#1062 C2 circles: nothing blocking, or no record", (circles({"findings": []}, {"findings": []}), circles(None, {"findings": [fd("X")]})), (None, None))
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 
@@ -155,6 +196,18 @@ def main(argv):
             print("review-count.py: the scope is not a JSON object", file=sys.stderr)
             return 1
         print(mode(state))
+        return 0
+    if argv[:1] == ["circles"] and len(argv) == 3:
+        records = []
+        for path in argv[1:]:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    records.append(json.load(fh))
+            except (OSError, ValueError):
+                records.append(None)
+        found = circles(*records)
+        if found:
+            print(found)
         return 0
     print(__doc__, file=sys.stderr)
     return 64

@@ -2626,6 +2626,40 @@ def scrub(text):
     return SECRET.sub("[redacted]", text)
 
 
+LOG_MARK = re.compile(r"^(?:\S+Z\s+)?(?:##\[error\]|::error(?:\s[^:]*)?::)")
+
+
+def quoted_line(text):
+    """A log line as a stop quotes it (#1062 C5): the first non-empty line,
+    its secrets scrubbed, its backticks made plain, its timestamp and
+    `##[error]` or `::error::` mark kept as the log has it, cut to 300
+    characters. Pure."""
+    first = next((l.strip() for l in str(text or "").splitlines() if l.strip()), "")
+    first = scrub(first).replace("`", "'")
+    return first[:297] + "..." if len(first) > 300 else first
+
+
+def first_error(log):
+    """The first `##[error]` or `::error::` line of a job's log (#1062 C5),
+    or "" when it has none. Pure."""
+    for l in str(log or "").splitlines():
+        if LOG_MARK.search(l.strip()):
+            return l.strip()
+    return ""
+
+
+def stop_body(why, log_line, action, run_url="", mark=None, lead="**The autopilot stopped here.**"):
+    """Every stop that adds `needs-human` (#1062 C5): its marker (STOP, or
+    SILENT), why, the quoted log line that caused it, and one action, the
+    next one, chosen by the cause. Without a line from the job's log, the
+    line the engine printed for the stop, its reason as `::error::`. Pure."""
+    why = " ".join(str(why or "").split()) or "It could not go on."
+    line = quoted_line(log_line) or quoted_line(f"::error::{why}")
+    run = f"\n\n<sub>[The run]({run_url}): its log and its summary.</sub>" if run_url else ""
+    return (f"{mark or STOP}\n{lead} {why}\n\n> Log: `{line}`\n\n"
+            f"**Next:** {' '.join(str(action or '').split())}{run}\n\n{AI_LINE}")
+
+
 def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, failed=""):
     """Why a run ended without a result, in one sentence, from what the
     workflow knows; a job that failed is named (#561), never left to read
@@ -6087,6 +6121,13 @@ Clamp the value in Sum::add.
           fixed_cmd(asking, "")[1], ["stop"])
     check("#696 C1 fixed spec: with a decider's answer, it writes its Spec",
           fixed_cmd(asking, "boss: in scenarios/.")[1], ["spec"])
+    sb = stop_body("It broke.", "2026-01-01T00:00:00Z ##[error]Process `x` failed ghp_" + "a" * 30, "Re-run it.", "https://r/1")
+    check("#1062 C5 stop_body: the marker, the quoted line scrubbed, one action",
+          (sb.startswith(STOP), "> Log: `2026-01-01T00:00:00Z ##[error]Process 'x' failed [redacted]`" in sb, sb.count("**Next:**"), "**Next:** Re-run it." in sb), (True, True, 1, True))
+    check("#1062 C5 stop_body: with no log line, the engine's own ::error:: line", "> Log: `::error::It broke.`" in stop_body("It broke.", "", "Take it over."), True)
+    check("#1062 C5 quoted_line: one line, cut to 300", (quoted_line("\n a\nb"), len(quoted_line("x" * 900))), ("a", 300))
+    check("#1062 C5 first_error: the first error line, or none",
+          (first_error("ok\n2026Z ##[error]one\n::error::two"), first_error("::error file=a::x"), first_error("fine\n")), ("2026Z ##[error]one", "::error file=a::x", ""))
     if not failed:
         print("all tests passed")
     return failed
@@ -7396,6 +7437,10 @@ def main(argv):
         # #1007: the spec job's end, on the agent's IO directory.
         if threats_left(argv[1] if len(argv) > 1 else os.environ.get(IO_ENV) or IO_DIR):
             print("The agent ended after G3 refused its Spec for its threats: the stop is queued.")
+        return 0
+    if argv[:1] == ["stop-body"]:
+        # #1062 C5: the stop's comment, from WHY, LOG_LINE, ACTION, RUN_URL.
+        print(stop_body(os.environ.get("WHY", ""), os.environ.get("LOG_LINE", ""), os.environ.get("ACTION", ""), os.environ.get("RUN_URL", "")))
         return 0
     if argv[:1] == ["scrub"]:
         with open(argv[1], encoding="utf-8", errors="replace") as fh:

@@ -479,7 +479,7 @@ jobs:
           model=$MODEL; effort=$EFFORT
           if [ -z "$model" ]; then echo "::warning::The policy at central-ref gave no model; using the default."; model=claude-sonnet-5-5; fi
           if [ -z "$effort" ]; then effort=medium; fi
-          { echo "mode=$mode"; echo "range=$range"; echo "last=$last"; echo "count=$count"; echo "model=$model"; echo "effort=$effort"; } >> "$GITHUB_OUTPUT"
+          { echo "mode=$mode"; echo "range=$range"; echo "last=$last"; echo "count=$count"; echo "model=$model"; echo "effort=$effort"; echo "own=$OWN"; } >> "$GITHUB_OUTPUT"
           echo "Mode: $mode. Model: $model, effort $effort. Previous review: ${last:-none} ($count so far)."
 
       - name: The bot's threads from earlier reviews
@@ -1069,6 +1069,7 @@ jobs:
           MODE: ${{ steps.scope.outputs.mode }}
           LAST: ${{ steps.scope.outputs.last }}
           COUNT: ${{ steps.scope.outputs.count }}
+          OWN: ${{ steps.scope.outputs.own }}
           MODEL: ${{ steps.scope.outputs.model }}
           MAX_AUTO: ${{ inputs.max-auto-reviews }}
           KIND: ${{ steps.policy.outputs.kind }}
@@ -1337,6 +1338,27 @@ jobs:
                 || echo "::warning::A confirmed finding on $path could not be posted inline; it is in the summary."
             fi
           done
+          # #1062 C2: on the autopilot's own pull request, from the cap on,
+          # a review whose blocking findings are the previous review's (none
+          # fixed, none new) stops the loop: `needs-human`, and a stop that
+          # quotes the repeated finding. The next fix round does not start
+          # (may_continue reads the label).
+          if [ "$fresh" = true ] && [ "$OWN" = true ] && [ "$blocking" = true ] && [ "${count:-0}" -ge "${MAX_AUTO:-5}" ]; then
+            printf '%s' "$record" > "$RUNNER_TEMP/current-record.json"
+            repeated=$(python3 .dx-central/scripts/review-count.py circles "$previous" "$RUNNER_TEMP/current-record.json") || repeated=""
+            if [ -n "$repeated" ]; then
+              line="The review and the fix are going round in circles: review $count found again what review $COUNT found, and nothing was fixed."
+              echo "::error::$line The repeated finding: $repeated"
+              stop=$(WHY="$line The repeated finding: $repeated" LOG_LINE="::error::$line The repeated finding: $repeated" \
+                     ACTION="Take the pull request over, or answer here how to settle that finding; the autopilot goes on with your answer." \
+                     RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" python3 .dx-central/scripts/autopilot.py stop-body)
+              gh label create needs-human --repo "$GITHUB_REPOSITORY" --color D93F0B --description "The autopilot handed this over to a person" >/dev/null 2>&1 || true
+              gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null
+              gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$stop" >/dev/null
+              echo "### The review and the fix are going round in circles" >> "$GITHUB_STEP_SUMMARY"
+              echo "Review $count repeats review $COUNT: $repeated. needs-human added." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
           if [ "$blocking" = true ]; then
             echo "::error::The review found a blocking problem; see the summary comment."
             exit 1
