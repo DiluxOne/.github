@@ -330,6 +330,14 @@ run() {
     case=$(jq -r '.case // empty' <<<"$spec"); [ -n "$case" ] || case=$(basename "$test")
     v=$(python3 "$HERE/repro-ways.py" verdict "$junit" "$case" "$(jq -r '.assertion // empty' <<<"$spec")" 2>"$dir/verdict.err")
     cp -- "$junit" "$dir/junit.xml" 2>/dev/null || true
+    # What failed, from the report the verdict came from (#1098): the way's
+    # own output is cut and nothing is uploaded, so the log is where a
+    # person, or the autopilot's next round, reads the failed assertion.
+    if [ "$v" != passed ]; then
+      echo "::group::What failed, from the JUnit report"
+      python3 "$HERE/repro-ways.py" failures "$junit" || true
+      echo "::endgroup::"
+    fi
     # Why the way's gate decided it (#841, "the test runs no step"): in
     # reason.txt, and first in the tail, which the retry comment quotes.
     # Only the verdict's own reason line, never another line on its stderr.
@@ -425,6 +433,11 @@ self_test() {
   gofail='<testsuites><testsuite><testcase name="TestIssue1" classname="example.com/m/repro"><failure message="Failed">issue1_test.go:9: got 1, want 2</failure></testcase></testsuite></testsuites>'
   t "#377 a report that names the test by the way's case (Go's TestIssue1) reproduces" reproduced "$(jq -nc --arg x "$gofail" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml; exit 1"), junit: "build/j.xml", case: "TestIssue1", assertion: "_test\\.go:[0-9]+: ", minutes: 1}')"
   t "#377 without the case, the failure is no test of its own: no verdict (limit)" limit "$(jq -nc --arg x "$gofail" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml; exit 1"), junit: "build/j.xml", minutes: 1}')"
+  # #1098 C2: a run that is not passed says what failed; one that passed, nothing.
+  got=$(SPEC=$(jq -nc --arg x "$fails" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml; exit 1"), junit: "build/j.xml", minutes: 1}') TEST=tests/e2e/repro/issue-1.spec.ts GITHUB_OUTPUT='' DX_REPRO_UNCONFINED=1 run "$d/src.ts" "$d/out" 2>/dev/null)
+  if grep -q '^::group::What failed' <<<"$got" && grep -q ' › ' <<<"$got"; then echo "ok   #1098 C2 a test that is not passed: the log says what failed"; else echo "FAIL #1098 C2 what failed is not in the log"; fail=1; fi
+  got=$(SPEC=$(jq -nc --arg x "$pass" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml"), junit: "build/j.xml", minutes: 1}') TEST=tests/e2e/repro/issue-1.spec.ts GITHUB_OUTPUT='' DX_REPRO_UNCONFINED=1 run "$d/src.ts" "$d/out" 2>/dev/null)
+  if ! grep -q 'What failed' <<<"$got"; then echo "ok   #1098 C2 a passing test: nothing said"; else echo "FAIL #1098 C2 a passing test printed what failed"; fail=1; fi
   t "a passing test passes" passed "$(jq -nc --arg x "$pass" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml"), junit: "build/j.xml", minutes: 1}')"
   if grep -q 'classname="issue-1.spec.ts"' "$d/out/junit.xml" 2>/dev/null; then echo "ok   #397 the JUnit report is kept in DIR, for G7 to read again"; else echo "FAIL #397 the JUnit report is kept in DIR"; fail=1; fi
   t "C8 a setup that fails is no verdict (limit)" limit '{"setup":["exit 3"],"run":"true","junit":"build/j.xml","minutes":1}'
