@@ -48,6 +48,12 @@ name: Issue claims
 #                   onto the head it checked; the board keeps who applied
 #                   which comment, the reply says it, and the autopilot
 #                   continues. Anyone else gets one reply; a refusal says why.
+#                   A patch that can never be pushed as it stands (not the
+#                   newest marked comment, its hash or paths wrong, or no
+#                   longer applying) stops waiting: off the board, kept as
+#                   `workflows_redo` for the next round's agent to make
+#                   again, and the autopilot continues; one already on the
+#                   head is kept as applied (review of #1078).
 #   issues          the form's checkbox ("I want to work on this myself")
 #                   claims it when it opens, before acceptance: the claim's
 #                   clock starts when it is accepted.

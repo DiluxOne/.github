@@ -498,6 +498,10 @@ def test_c4_the_planner_says_which_check_failed():
         assert (plan["go"], plan["reply"]) == (False, "stale"), words
         assert words in plan["why"], (words, plan["why"])
         assert words in ap.workflows_reply("stale", why=plan["why"])
+        # Only a patch that can never be pushed as it stands is dropped: a
+        # command made too early, or nothing on the board, leaves it be.
+        lasting = words not in ("no workflow patch waits", "edited after the command", "made before the patch's comment")
+        assert plan["drop"] is lasting, words
 
 
 def test_c4_a_patch_that_no_longer_applies_at_the_head_pushes_nothing(tmp_path, monkeypatch):
@@ -511,7 +515,12 @@ def test_c4_a_patch_that_no_longer_applies_at_the_head_pushes_nothing(tmp_path, 
     assert "go" not in c.outputs() and c.pushed == []
     [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
     assert "Nothing is pushed" in reply and "no longer applies at the pull request's head" in reply
-    assert "workflows" in board(c.w.fx, 8) and "autopilot:continue" not in c.w.labels["7"]
+    # A patch that can never be pushed no longer waits (review of #1078):
+    # its entry comes off, the autopilot continues and makes it again.
+    st = board(c.w.fx, 8)
+    assert "workflows" not in st and st["workflows_redo"]["id"] == c.marked["id"]
+    assert "no longer applies" in st["workflows_redo"]["why"]
+    assert "autopilot:continue" in c.w.labels["7"] and "no longer waits" in reply
 
 
 def test_c4_a_forks_pull_request_never_gets_a_workflow_push(tmp_path, monkeypatch):
@@ -539,6 +548,67 @@ def test_c4_a_branch_that_moved_before_the_push_changes_nothing(tmp_path, monkey
     assert "autopilot:continue" not in c.w.labels["7"]
     [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
     assert "Nothing is pushed" in reply and "moved" in reply
+
+
+def test_c4_a_stale_patch_is_made_again_by_the_next_round(tmp_path, monkeypatch):
+    """Review of #1078: a stale patch's entry blocked every continue, so the
+    autopilot could never leave the new patch its reply promised."""
+    c = Command(tmp_path, monkeypatch)
+    git(c.repo, "checkout", "-q", "-b", "moved", c.base)
+    (c.repo / ".github/workflows/ci.yml").write_text("on: workflow_dispatch\n", encoding="utf-8")
+    git(c.repo, "commit", "-q", "-am", "ci: moved")
+    c.w.pr["headRefOid"] = git(c.repo, "rev-parse", "HEAD").strip()
+    assert c.say("boss", "0") == 0
+    ap = c.w.ap
+    # The continue is no longer blocked: next-step reads the board's
+    # (cleared) entry as the prep does, and the work runs.
+    assert ap.main(["workflows-waiting"]) == 0
+    left = "<!-- dx-checklist -->\n- [x] **C1** a\n- [ ] **C2** b\n<!-- /dx-checklist -->\n"
+    pr = {"number": 8, "author_is_bot": True, "draft": True, "body": left, "labels": ["autopilot"], "merge": "clean", "head": "h",
+          "workflows": board(c.w.fx, 8).get("workflows")}
+    state = {"issue": {"state": "OPEN", "labels": ["accepted"]}, "prs": [], "lane": "human-issue", "may_start": [True, ""],
+             "seal": "match", "pr": pr, "runs": 1, "cap": 5}
+    assert ap.next_step(state)["action"] == "work"
+    # The next round's agent reads the dropped patch and why, and is asked
+    # to make that change again at the head.
+    io = tmp_path / "io"
+    io.mkdir()
+    monkeypatch.setenv("DX_IO", str(io))
+    assert ap.main(["workflows-note"]) == 0
+    note = (io / ap.WF_NOTE).read_text(encoding="utf-8")
+    assert c.patch in note and "no longer applies" in note
+    pw = ap.prompt_work("o/r", "7", "8", "feat/7-node-26", "x", [], True, workflows_redo=True)
+    assert f"{ap.IO_DIR}/{ap.WF_NOTE}" in pw and "again" in pw
+    assert ap.WF_NOTE not in ap.prompt_work("o/r", "7", "8", "feat/7-node-26", "x", [], True)
+    # Its new patch is a new marked comment that waits, and the redo is spent.
+    assert c.w.patch(PATCH.replace("node-version: 26", "node-version: 24")) == 0
+    st = board(c.w.fx, 8)
+    assert st["workflows"]["id"] == c.w.marked()[-1]["id"] != c.marked["id"]
+    assert not st.get("workflows_redo")
+
+
+def test_c4_a_patch_already_on_the_head_stops_waiting(tmp_path, monkeypatch):
+    """Review of #1078: a push whose board could not be written left the
+    entry, and every later command was refused as the patch did not apply."""
+    c = Command(tmp_path, monkeypatch)
+    git(c.repo, "checkout", "-q", "-b", "applied", c.base)
+    subprocess.run(["git", "apply", "--index", "-"], cwd=c.repo, input=c.patch.encode("utf-8"), check=True)
+    git(c.repo, "commit", "-q", "-m", "chore(autopilot): apply the workflow patch")
+    c.w.pr["headRefOid"] = git(c.repo, "rev-parse", "HEAD").strip()
+    assert c.say("boss", "0") == 0
+    assert "go" not in c.outputs() and c.pushed == []
+    st = board(c.w.fx, 8)
+    assert "workflows" not in st and not st.get("workflows_redo")
+    assert st["workflows_applied"][-1]["comment"] == c.marked["html_url"]
+    assert "autopilot:continue" in c.w.labels["7"]
+    [reply] = [b for b in c.w.posted if b.startswith("<!-- dx-autopilot-workflows-")]
+    assert "already" in reply
+
+
+def test_c4_the_prep_hands_the_dropped_patch_to_the_agent():
+    prep = "\n".join(str(s.get("run", "")) for s in wf("autopilot.yml")["jobs"]["prep"]["steps"])
+    assert "autopilot.py workflows-note" in prep
+    assert prep.index("autopilot.py workflows-note") < prep.index("autopilot.py prompt work")
 
 
 # --- C5: the agent's token never may write workflows ------------------------

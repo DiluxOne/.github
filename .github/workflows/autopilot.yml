@@ -1140,6 +1140,11 @@ jobs:
           # step: the output's tail, from dilux-bot's own comment, in
           # .dx-io/pre-pr.md, which the prompt asks the agent to fix first.
           python3 .dx-central/scripts/autopilot.py prepr-note || echo "::warning::The last run's make pre-pr output could not be read for the agent."
+          # #1045, review of #1078: a workflow patch `/autopilot workflows`
+          # found stale was dropped from the board, so this continue runs;
+          # the change it made, from dilux-bot's own comment, in
+          # .dx-io/workflows.md, which the prompt asks the agent to make again.
+          python3 .dx-central/scripts/autopilot.py workflows-note || echo "::warning::The dropped workflow patch could not be read for the agent."
           # An answer that drops or changes a criterion (`drop C3`,
           # `change C3: <new text>`) is applied to the checklist here, by the bot,
           # and logged in the Decisions (#561): the work and the finish
