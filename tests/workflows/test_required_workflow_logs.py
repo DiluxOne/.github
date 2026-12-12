@@ -69,3 +69,26 @@ def test_c3_a_review_that_spent_its_reviews_stops_quoting_its_line(tmp_path):
 @pytest.mark.parametrize("call", ['"run", "view", "--job"', '"run", "view", str(r["id"])', '"--log-failed"'])
 def test_no_round_reads_a_log_with_gh_run_view(call):
     assert call not in (ROOT / "scripts" / "autopilot.py").read_text(encoding="utf-8")
+
+
+def test_c2_the_queue_reads_each_failed_job_and_says_what_it_could_not(monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot_1056", ROOT / "scripts" / "autopilot.py")
+    ap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ap)
+    jobs = {"jobs": [{"id": 1, "name": "E2E", "conclusion": "failure"}, {"id": 2, "name": "Lint", "conclusion": "failure"},
+                     {"id": 3, "name": "Build", "conclusion": "success"}]}
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps([jobs]))
+    logs = {1: ("\n".join(f"line {i}" for i in range(1000)) + "\nAssertionError: e2e", ""), 2: ("", NOT_FOUND)}
+    monkeypatch.setattr(ap, "job_log", lambda repo, job: logs[job])
+    text, error = ap.run_failed_logs("o/r", 5)
+    assert error == "" and "AssertionError: e2e" in text and "line 0\n" not in text
+    # The note on what could not be read comes last: cutting the run's log to its end keeps it.
+    assert text.splitlines()[-1] == f"The log could not be read: gh said: {NOT_FOUND}"
+    assert "the log could not be read" in ap.queue_log_text(9, [({"name": "Plugin tests"}, text, error)])[-2000:].lower()
+    logs[1] = ("", "HTTP 410: Gone")
+    assert ap.run_failed_logs("o/r", 5) == ("", f"E2E: HTTP 410: Gone; Lint: {NOT_FOUND}")
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("HTTP 404: run")))
+    assert ap.run_failed_logs("o/r", 5) == ("", "HTTP 404: run")
+    said = ap.queue_log_text(9, [({"name": "Plugin tests"}, "", "HTTP 404: run")])
+    assert "The log could not be read: gh said `HTTP 404: run`" in said and "```" not in said

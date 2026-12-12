@@ -3302,7 +3302,8 @@ LOG_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[0-9:.]+Z ?")
 STEP_START = "##[group]Run "
 STEP_ENDS = ("Post job cleanup.", "Cleaning up orphan processes")
 # The review's job when the pull request spent its automatic reviews
-# (review.yml): not a failure a re-run changes, a person adds review:full.
+# (claude-review.yml): not a failure a re-run changes, a person adds
+# review:full.
 REVIEW_CAPPED = re.compile(r"\d+ automatic reviews already ran on this pull request[^\n]*")
 
 
@@ -3351,7 +3352,7 @@ def failed_log_text(title, why, logs):
             continue
         tail = "\n".join(scrub(text or "").splitlines()[-QUEUE_LINES:])[-max(budget, 0):]
         budget -= len(tail)
-        capped = review_capped(text)
+        capped = review_capped(text) if str(run.get("name") or "").startswith(REVIEW_JOB) else ""
         note = f"The review did not run: \"{scrub(capped)[:400]}\"\n\n" if capped else ""
         parts.append(head + note + f"```\n{tail.replace('```', '` ` `')}\n```\n")
     return "\n".join(parts)
@@ -3594,10 +3595,13 @@ def checks_stop(logs):
     for job, text, error in logs:
         line = review_capped(text) if str(job.get("name") or "").startswith(REVIEW_JOB) and not error else ""
         if line:
+            others = [o for o, _, _ in logs if o is not job]
+            also = (" The other failed checks at this head: " + ", ".join(f"[{o.get('name')}]({o.get('html_url')})" if o.get("html_url") else str(o.get("name"))
+                                                                         for o in others) + ".") if others else ""
             return stop_comment("The review did not run at this head: the pull request spent its automatic reviews, and the review job "
                                 f"says so ({job.get('html_url') or job.get('name')}):\n\n{fenced([line])}\n\n"
                                 "Running the review again gives the same. A maintainer adds the `review:full` label for another review, "
-                                "or answers here with what to change.")
+                                "or answers here with what to change." + also)
     found = test_first_unrunnable("\n".join(text for job, text, error in logs if str(job.get("name") or "").startswith(TEST_FIRST_JOB)))
     if found:
         return unrunnable_comment(found)
@@ -6756,20 +6760,27 @@ def job_log(repo, job):
 
 def run_failed_logs(repo, run):
     """A failed run's log (#479, #1056): each failed job's, from the API,
-    after its name (one that could not be read says so, with gh's error);
-    and "", or the errors when none could be read: (text, error)."""
+    after its name and cut to its share of QUEUE_LINES, then what could not
+    be read, with gh's error, last (so cutting the run's log to its end
+    keeps it); and "", or the errors when none could be read: (text, error)."""
     try:
         pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
     except (RuntimeError, ValueError) as err:
         return "", str(err)[:300] or "the run's jobs could not be read"
-    texts, errors = [], []
-    for j in [j for page in pages for j in page.get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")]:
-        text, error = job_log(repo, j["id"])
-        errors += [f"{j.get('name')}: {error}"] if error else []
-        texts.append(f"=== {j.get('name')} ===\n" + (f"The log could not be read: gh said: {error}" if error else text))
-    if not texts:
+    jobs = [j for page in pages for j in page.get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")]
+    if not jobs:
         return "", "no failed job in the run"
-    return ("", "; ".join(errors)[:300]) if len(errors) == len(texts) else ("\n".join(texts), "")
+    share = max(QUEUE_LINES // len(jobs) - 2, 20)
+    texts, errors = [], []
+    for j in jobs:
+        text, error = job_log(repo, j["id"])
+        if error:
+            errors.append((j.get("name"), error))
+        else:
+            texts.append(f"=== {j.get('name')} ===\n" + "\n".join(text.splitlines()[-share:]))
+    if not texts:
+        return "", "; ".join(f"{name}: {error}" for name, error in errors)[:300]
+    return "\n".join(texts + [f"=== {name} ===\nThe log could not be read: gh said: {error}" for name, error in errors]), ""
 
 
 def superseded_of(repo, pr):
