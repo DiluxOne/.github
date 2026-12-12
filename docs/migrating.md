@@ -12,6 +12,10 @@ A major whose migration is nothing but the callers is named in `repos.yml` (`cal
 2. Then `python3 scripts/sync-repos.py callers` moves each repository on its own (`repos.yml`, `callers: migrates-from`): every call at `@v7`, its own jobs' too.
 3. A pull request still open that edits `readme.txt`'s changelog moves its lines to `changelog.d/<issue>.md` once its repository is at `v7`.
 
+Within `v7`, from the version that raises the PHP floor to 8.3 (#1108), every plugin supports only the PHP releases PHP itself still supports: the pack's `php.minimum` is `8.3`, so PHPStan, PHPCompatibility and Psalm analyse for 8.3 and the syntax and unit-test jobs run from 8.3 to the tools' PHP, none on 8.2 or older. It is a minor of the shared workflows, not `v8`: no caller changes its inputs or its `uses:` line. Nothing turns red on the day it ships: a plugin that still declares 7.4, 8.0 or 8.1 is checked from 8.3, with a notice. Each plugin then moves in a pull request of its own, the sub-issue of #1108 in its repository:
+
+- Raise `Requires PHP` to 8.3 in `readme.txt` and in the main plugin file's header, and every doc and `AGENTS.md` line that names the old minimum. The checks accept it: 8.3 is not above the pack's minimum.
+
 ## Migrating a repository from `v5` to `v6`
 
 `v6` ends a plugin's release at its GitHub release (the tag, the notes and the zip), and sends that release to wordpress.org in a job of its own, `publish` (`plugin-publish-wp.yml`), which runs when the release is published and only for one `dilux-release` made (#287). It asks a repository for nothing but its callers, so `python3 scripts/sync-repos.py callers` moves each one on its own (`repos.yml`, `callers: migrates-from`, #320): every call of the shared workflows at the current major (a repository still at `v5` goes straight to `@v7`), its own jobs' too, and `release.yml` with the `publish` job of `workflow-templates/release-wp.yml`. The private security repository's callers (`nightly-review.yml`, `security-fix.yml`, `security-patch.yml`) pass `DILUX_SECURITY_PRIVATE_KEY`, and `security-fix.yml` also runs on a maintainer's comment (#313).
