@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1058,
+  "prd_sha256": "71d53529d534dbf800a3ce4948543c4fc64976b54ff7ca5da003100b8fc9e32e",
+  "prd": "### Problem\n\nThe reproduction ignores the issue's Type, so a Task or Feature can stop in `needs-human` for a reproduction it never needed, and on an issue no answer in words brings it back: the only way out would be moving a flow label by hand, which the rules forbid.\n\n### Scope\n\n- The reproduction's trigger reads the issue's Type (scripts/repro-trigger.sh and its caller in the issues workflow), with a test.\n- A maintainer's answer on an issue in `needs-human` from the reproduction brings it back, with a test.\n\n### Out of scope\n\n- The triage model's classification itself.\n\n### Acceptance criteria\n\n- C1: Given an issue whose Type is Task, Feature or Docs, when the triage classes it `bug_unconfirmed`, then no reproduction runs and no `needs-human` is added.\n- C2: Given an issue whose Type is Bug, or with no Type, when the triage classes it `bug_unconfirmed`, then the reproduction runs as today.\n- C3: Given an accepted issue in `needs-human` because no way reproduces it, when a decider answers in words that it needs no reproduction, then `needs-human` comes off and the autopilot takes the issue.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T04:06:25Z",
+  "policy": "DiluxOne/.github@070b7e5c8d9f"
+}
