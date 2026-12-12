@@ -1042,12 +1042,15 @@ jobs:
             fi
             # #1009: a round a decider's answer to the stop started reads
             # that answer, as the work does: the comments of the pull
-            # request and the issue since the autopilot's last end, by those
-            # `who-decides` allows, as `<answers>` documents within a bound
-            # (#924). Unread, the round reads no answer, with a warning.
+            # request (its review threads too, where review-reply.yml's
+            # answer job also takes an answer) and the issue since the
+            # autopilot's last end, by those `who-decides` allows, as
+            # `<answers>` documents within a bound (#924). Unread, or none
+            # found, the round reads no answer, with a warning.
             : > "$RUNNER_TEMP/fix-answers.md"
             if [ "${ANSWERED:-}" = true ]; then
-              if { gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments'; gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments'; } \
+              if { gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments'; gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments';
+                   gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate --jq 'map({body, createdAt: .created_at, author: {login: .user.login}})'; } \
                 | jq -s 'add | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/comments.json"; then
                 jq -r '.[].author.login' "$RUNNER_TEMP/comments.json" | sort -u \
                   | python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/deciders.txt" || : > "$RUNNER_TEMP/deciders.txt"
@@ -1056,6 +1059,8 @@ jobs:
               else
                 echo "::warning::#$PR's comments could not be read: the fix round reads no answer."
               fi
+              grep -q '[^[:space:]]' "$RUNNER_TEMP/fix-answers.md" \
+                || echo "::warning::#$PR's answer to the stop was not found: the fix round reads no answer."
             fi
             ANSWERS="$RUNNER_TEMP/fix-answers.md" CONFLICTS="${CONFLICTS:-false}" python3 .dx-central/scripts/autopilot.py prompt fix > "$DX_IO/prompt.md"
             exit 0

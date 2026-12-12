@@ -126,25 +126,36 @@ def what(tmp_path, draft=False, answered_stop=AT, board_rc=0):
     return ran
 
 
-def task(tmp_path, answered):
-    """autopilot.yml's `task` step, MODE=fix, ANSWERED as given, gh stood in.
-    Returns what it ran and the prompt it wrote."""
+ANSWER = [{"body": "use the other name", "createdAt": AT, "author": {"login": "maintainer"}}]
+
+
+def task(tmp_path, answered, conversation=ANSWER, thread=(), real=False):
+    """autopilot.yml's `task` step, MODE=fix, ANSWERED as given, gh stood in:
+    the pull request's CONVERSATION comments (gh pr view's shape) and its
+    review THREAD comments (the REST API's shape). With REAL, the `answers`
+    the step runs is scripts/autopilot.py's own. Returns what it ran and the
+    prompt it wrote."""
     tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "thread.json").write_text(json.dumps(list(thread)))
     gh = ('case "$*" in\n'
           "  'api repos/o/r/issues/7/events'*) echo 2026-01-01T00:00:00Z ;;\n"
-          "  'pr view 9 '*'--json comments'*) echo '[{\"body\": \"use the other name\", \"createdAt\": \"" + AT + "\", \"author\": {\"login\": \"maintainer\"}}]' ;;\n"
+          f"  'pr view 9 '*'--json comments'*) echo {json.dumps(json.dumps(list(conversation)))} ;;\n"
           "  'issue view 7 '*'--json comments'*) echo '[]' ;;\n"
+          "  'api repos/o/r/pulls/9/comments'*)\n"
+          '    while [ $# -gt 0 ]; do [ "$1" = --jq ] && { shift; q=$1; }; shift; done\n'
+          f'    jq -c "$q" "{tmp_path}/thread.json" ;;\n'
           "esac\n")
+    stub = ("if sys.argv[1:2] == ['answers']:\n"
+            "    print('<answers>\\n<document author=\"maintainer\">use the other name</document>\\n</answers>' if os.environ.get('DOCUMENTS') == 'true' else '')\n")
     files = {
         ".dx-central/scripts/receipts.py": HELPER.format(name="receipts.py", body=""),
         ".dx-central/scripts/deciders.py": HELPER.format(name="deciders.py", body="print('maintainer')"),
         ".dx-central/scripts/next-version.py": HELPER.format(name="next-version.py", body=""),
         ".dx-central/scripts/autopilot.py": HELPER.format(name="autopilot.py", body=(
-            "if sys.argv[1:2] == ['answers']:\n"
-            "    print('<answers>\\n<document author=\"maintainer\">use the other name</document>\\n</answers>' if os.environ.get('DOCUMENTS') == 'true' else '')\n"
-            "elif sys.argv[1:3] == ['prompt', 'fix']:\n"
+            ("" if real else stub + "el") + "if sys.argv[1:3] == ['prompt', 'fix']:\n"
             "    a = os.environ.get('ANSWERS')\n"
-            "    print('FIX PROMPT\\n' + (open(a).read() if a and os.path.exists(a) else ''))\n")),
+            "    print('FIX PROMPT\\n' + (open(a).read() if a and os.path.exists(a) else ''))\n"
+            + ("elif sys.argv[1:2] == ['answers']:\n" + "\n".join("    " + line for line in REAL.splitlines()) + "\n" if real else ""))),
     }
     env = {"MODE": "fix", "NUMBER": "7", "PR": "9", "BRANCH": "fix/7-x", "ROUND": "2", "LANE": "", "CONFLICTS": "false"}
     if answered:
@@ -223,6 +234,25 @@ def test_c1_the_fix_rounds_task_carries_the_answer(tmp_path):
     ran2, prompt2 = task(tmp_path / "b", answered=False)
     assert "use the other name" not in prompt2
     assert not any(c[:2] == ["autopilot.py", "answers"] for c in ran2.calls), ran2.calls
+
+
+STOPPED = {"body": "<!-- dx-autopilot-stop -->\nStopped.", "createdAt": "2026-01-01T00:00:00Z", "author": {"login": BOT}}
+
+
+def test_c1_an_answer_in_a_review_thread_reaches_the_fix_prompt(tmp_path):
+    # The stop is in the conversation, the answer in a review thread
+    # (review-reply.yml's answer job takes both): the round reads it.
+    thread = [{"body": "rename it in the thread", "created_at": AT, "user": {"login": "maintainer"}}]
+    ran, prompt = task(tmp_path, answered=True, conversation=[STOPPED], thread=thread, real=True)
+    assert "rename it in the thread" in prompt, prompt + ran.stdout + ran.stderr
+    assert "<answers>" in prompt
+    assert "was not found" not in ran.stdout + ran.stderr
+
+
+def test_c1_an_answered_round_that_finds_no_answer_warns(tmp_path):
+    ran, prompt = task(tmp_path, answered=True, conversation=[STOPPED], real=True)
+    assert "<answers>" not in prompt
+    assert "answer to the stop was not found" in ran.stdout + ran.stderr
 
 
 # C2
