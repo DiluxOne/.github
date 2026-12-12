@@ -31,7 +31,10 @@ name: Test first
 #         free to forge it (GITHUB_ENV, GITHUB_PATH, the files later steps
 #         read). The tests read the base and the head from git, never from
 #         the working tree. Its verdict and each test's outcome at the base
-#         and at the head go to the job summary.
+#         and at the head go to the job summary and its log; a test that
+#         could not run (#1047) says why, with its last error lines, which
+#         the autopilot quotes when it stops on it. A way's `relay:` runs the
+#         calls its run cannot make itself (scripts/repro-run.sh).
 #
 #   verdict  the one "Test first" check (#842), after both, on every pull
 #         request: green when the plan passed and the tests ran and passed,

@@ -53,6 +53,22 @@ A way is one entry of `repro.ways`:
             `check_call`, `check_output`, `Popen`, `os.system`, under any
             name) is broken, "the test runs no step", whatever its report
             says; one too deep to check is broken, saying so
+  relay     {bin, script} (#1047): a command way whose run calls a tool
+            that needs the runner's Docker daemon (wp-env), which the
+            confined run cannot reach. scripts/repro-run.sh starts
+            `script` (`{kind}` its pack's folder; the wordpress-plugin
+            kind's wp-env-relay.py) as the runner's user before the run and
+            puts a shim in the place of `bin` (a relative path, after
+            setup: node_modules/.bin/wp-env) that hands it each call; it
+            runs only `run <cli|tests-cli> <command...>`, inside wp-env's
+            containers, from a copy of `bin`'s package (and what it loads)
+            made outside the checkout before the test is in place, which
+            the containers can write; `bin` is a link to that copy, and
+            the checkout's .npmrc, package.json and .wp-env*.json are
+            put back as they were, before the teardown, which runs as
+            that copy's `stop` with a PATH that holds nothing of the
+            checkout; its run that writes no report is `limit`, any
+            other way's broken
   shots     for a browser way, the command that runs a pull request's
             affected specs ({tests}) through the screenshot configuration
             (scripts/screenshots.py, #564)
@@ -119,7 +135,7 @@ sys.path.insert(0, HERE)
 import repos_conf  # noqa: E402  repos.yml's one entry per repository (#562)
 LAYERS = ("logic", "browser", "cli", "api", "workflow")
 KEYS = {"layer", "noun", "test", "needs", "sandbox", "setup", "theme", "run", "junit", "case", "assertion", "teardown",
-        "minutes", "context", "list", "example", "guide", "shots", "fixed", "runs-step"}
+        "minutes", "context", "list", "example", "guide", "shots", "fixed", "runs-step", "relay"}
 SANDBOXES = ("php-unit",)
 # How the comments say each layer is reproduced.
 WHERE = {"logic": "with a test of the code's logic", "browser": "in a browser", "cli": "through a command's output",
@@ -209,6 +225,13 @@ def problems(conf):
                 out.append(f"repro.ways.{name}.fixed: a relative path, or {{kind}}/<file>")
             if way.get("sandbox") is not None:
                 out.append(f"repro.ways.{name}.fixed: a command way's, never a sandbox's")
+        if way.get("relay") is not None:
+            relay = way["relay"]
+            if (not isinstance(relay, dict) or set(relay) != {"bin", "script"}
+                    or not all(isinstance(v, str) and v and not v.startswith("/") and ".." not in v.split("/") for v in relay.values())):
+                out.append(f"repro.ways.{name}.relay: {{bin, script}}, two relative paths (`script` may start with {{kind}}/)")
+            elif way.get("sandbox") is not None:
+                out.append(f"repro.ways.{name}.relay: a command way's, never a sandbox's")
     return out
 
 
@@ -348,6 +371,18 @@ def fill(text, number, central, kind, test=""):
     return text.replace("{test}", test) if test else text
 
 
+def filled(value, number, central, kind, test=""):
+    """VALUE, a way's key, with `fill` applied to every string in it (a
+    list's items, a mapping's values: `relay`)."""
+    if isinstance(value, str):
+        return fill(value, number, central, kind, test)
+    if isinstance(value, list):
+        return [filled(x, number, central, kind, test) for x in value]
+    if isinstance(value, dict):
+        return {k: filled(v, number, central, kind, test) for k, v in value.items()}
+    return value
+
+
 def resolve(root, central, layer, number):
     layer = layer if layer in LAYERS else "logic"
     kind, conf = config(root, central)
@@ -384,8 +419,8 @@ def resolve(root, central, layer, number):
                                     "which this repository does not have yet; add them, or switch the way off "
                                     f"(`repro: {{ways: {{{name}: false}}}}`) and declare another"),
         # The command way whole, as JSON, for scripts/repro-run.sh.
-        "spec": json.dumps({k: (fill(v, number, central, kind, test) if isinstance(v, str) else [fill(x, number, central, kind, test) for x in v] if isinstance(v, list) else v)
-                            for k, v in way.items() if k in ("setup", "theme", "run", "junit", "case", "assertion", "teardown", "minutes", "test", "runs-step")}, separators=(",", ":")),
+        "spec": json.dumps({k: filled(v, number, central, kind, test)
+                            for k, v in way.items() if k in ("setup", "theme", "run", "junit", "case", "assertion", "teardown", "minutes", "test", "runs-step", "relay")}, separators=(",", ":")),
     })
     return out
 
@@ -1072,6 +1107,15 @@ def self_test():
         check("#841 problems: runs-step is true or false",
               problems({"ways": {"w": {"layer": "workflow", "test": "t/{n}", "run": "x", "junit": "j", "runs-step": "yes"}}}),
               ["repro.ways.w.runs-step: true or false"])
+        relayed = {"layer": "browser", "test": "t/{n}", "run": "x", "junit": "j"}
+        check("#1047 problems: a relay is {bin, script}, two relative paths, of a command way",
+              [problems({"ways": {"w": {**relayed, "relay": r}}}) for r in
+               ({"bin": "node_modules/.bin/wp-env", "script": "{kind}/wp-env-relay.py"}, {"bin": "/usr/bin/docker", "script": "x"},
+                {"bin": "a"}, "wp-env")],
+              [[]] + [["repro.ways.w.relay: {bin, script}, two relative paths (`script` may start with {kind}/)"]] * 3)
+        check("#1047 a relay's paths are filled like the way's other keys",
+              filled({"bin": "node_modules/.bin/wp-env", "script": "{kind}/r.py"}, 7, "/c", "k"),
+              {"bin": "node_modules/.bin/wp-env", "script": "/c/kinds/k/r.py"})
         check("#376 an AssertionError with a message reproduces", pytest_report('<failure message="AssertionError: the bot has a cap">assert</failure>'), "reproduced")
         check("#376 a pytest.raises that saw nothing raised reproduces",
               pytest_report('<failure message="Failed: DID NOT RAISE &lt;class \'ValueError\'&gt;">E   Failed: DID NOT RAISE</failure>'), "reproduced")

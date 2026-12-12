@@ -14,9 +14,17 @@
 #      containers reach nothing outside either (DOCKER-USER). The runner's
 #      own user could sudo its way around all of that, so it never runs the
 #      test. Once the test and its teardown are done, those rules come out
-#      again for what the job runs next (#409);
+#      again for what the job runs next (#409). A way with `relay:` (#1047)
+#      has its wp-env's `run cli|tests-cli` calls, and only those, made for
+#      the test by a relay the runner's user starts (relay_start);
 #   3. the verdict is the way's JUnit report (scripts/repro-ways.py verdict):
-#      outcome=reproduced|passed|broken, or `limit` when setup failed, the
+#      outcome=reproduced|passed|broken (a run that writes no report is
+#      broken: a test written wrong), or `limit` when setup failed, a way
+#      with `relay:` ended its run before any test reported (no JUnit
+#      report: the test could not reach wp-env, #1047; its teardown runs
+#      once the checkout's .npmrc, package.json and .wp-env*.json, which a
+#      relayed command can rewrite, are put back as they were, as the
+#      copy's `stop` with a PATH that holds nothing of the checkout), the
 #      repository's own test setup (or its teardown, when the test reached
 #      no verdict) failed around the test, or setup and run took longer than
 #      the way's `minutes`: the environment, not the bug, so no verdict (its
@@ -114,6 +122,118 @@ passed_env() {
   done
 }
 
+# The way's `relay:` (#1047): {bin, script}. Its `script` (the
+# wordpress-plugin kind's wp-env-relay.py) is started as the runner's user,
+# on a unix socket in a fresh folder only the runner and dxrepro can open,
+# and a shim takes the place of `bin` (node_modules/.bin/wp-env) that hands
+# each call to it. The relay runs only `run <cli|tests-cli> <command...>`,
+# inside wp-env's containers, for at most the way's remaining time, and logs
+# each command. Those containers can write the checkout as the runner, so
+# the relay never runs what is in it: before the test is in place, the
+# runner's copy of `bin`'s package and every package it loads goes to a
+# folder of the runner's alone outside the checkout (RELAY_REAL, 0700,
+# `wp-env-relay.py snapshot`), and the relay runs that copy. relay_stop
+# stops the relay and makes `bin` a link to that copy, never to what the
+# checkout holds now: right after the run, and on any exit. The way's
+# teardown then runs as that copy's `stop`, with relay_path's PATH, never
+# through npx from the checkout. Each step returns 1 when it fails: this runs as
+# `relay_start ... || ...`, where errexit is off.
+RELAY_BIN='' RELAY_PID='' RELAY_DIR='' RELAY_REAL='' RELAY_COPY='' RELAY_TAINTED=''
+# What npm and wp-env read from the checkout's top when the teardown runs
+# `npx wp-env stop` as the runner (a `.npmrc` with `script-shell` or
+# `node-options` runs what it names): a relayed command can rewrite them
+# (#1047, the review of #1050), so relay_keep saves them before the run and
+# relay_restore puts them back, a link or a folder in their place removed
+# first, a file there was none of removed. RELAY_TAINTED when it could not:
+# the teardown is then not run.
+RELAY_KEPT=(.npmrc package.json .wp-env.json .wp-env.override.json)
+relay_keep() {
+  local f
+  mkdir -p -- "$RELAY_REAL/kept" || return 1
+  for f in "${RELAY_KEPT[@]}"; do
+    if [ -f "$f" ]; then cp -L -- "$f" "$RELAY_REAL/kept/$f" || return 1; fi
+  done
+}
+relay_restore() {
+  local f
+  for f in "${RELAY_KEPT[@]}"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      rm -rf -- "$f" 2>/dev/null || sudo -n rm -rf -- "$f" 2>/dev/null || return 1
+    fi
+    if [ -f "$RELAY_REAL/kept/$f" ]; then cp -- "$RELAY_REAL/kept/$f" "$f" || return 1; fi
+  done
+}
+# The runner's PATH without an entry that is relative or in the checkout
+# (the working directory), which a relayed command can write.
+relay_path() {
+  local top d real out='' parts
+  top=$(pwd -P)
+  IFS=: read -ra parts <<<"$PATH"
+  for d in "${parts[@]}"; do
+    case "$d" in /*) ;; *) continue ;; esac
+    real=$(cd -- "$d" 2>/dev/null && pwd -P) || real=$d
+    case "$real/" in "$top"/*) continue ;; esac
+    out=${out:+$out:}$d
+  done
+  printf '%s' "$out"
+}
+relay_start() {
+  local spec=$1 deadline=$2 log=$3 bin script uid p
+  RELAY_COPY='' RELAY_TAINTED=''
+  bin=$(jq -r '.relay.bin // empty' <<<"$spec") || return 1
+  [ -n "$bin" ] || return 0
+  script=$(jq -r '.relay.script // empty' <<<"$spec") || return 1
+  case "$bin" in /* | *..* ) echo "::error::Not a relay path: $bin" >&2; return 1 ;; esac
+  if [ ! -e "$bin" ] || [ ! -f "$script" ]; then
+    echo "::warning::No $bin (or no relay script) after the way's setup: its calls are not relayed." >&2; return 0
+  fi
+  RELAY_REAL=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay-real.XXXXXX") || return 1
+  chmod 0700 "$RELAY_REAL" || return 1
+  RELAY_COPY=$(python3 "$script" snapshot "$bin" "$RELAY_REAL/copy") || { echo "::error::Could not copy $bin out of the checkout." >&2; return 1; }
+  relay_keep || { echo "::error::Could not keep the checkout's npm and wp-env configuration." >&2; return 1; }
+  RELAY_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay.XXXXXX") || return 1
+  # A unix socket's path holds at most 107 bytes.
+  if [ "${#RELAY_DIR}" -gt 90 ]; then rmdir -- "$RELAY_DIR" || return 1; RELAY_DIR=$(mktemp -d /tmp/dx-relay.XXXXXX) || return 1; fi
+  cp -- "$script" "$RELAY_DIR/relay.py" || return 1
+  chmod 0644 "$RELAY_DIR/relay.py" || return 1
+  if [ "${DX_REPRO_UNCONFINED:-}" = 1 ]; then
+    uid=$(id -u) || return 1
+    chmod 0700 "$RELAY_DIR" || return 1
+  else
+    id dxrepro >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash dxrepro || return 1
+    uid=$(id -u dxrepro) || return 1
+    # Its group dxrepro, kept by the socket made in it (setgid): the runner
+    # and dxrepro open it, nobody else.
+    sudo chgrp dxrepro "$RELAY_DIR" || return 1
+    sudo chmod 2750 "$RELAY_DIR" || return 1
+    p=$(dirname "$RELAY_DIR")
+    while [ "$p" != / ]; do sudo chmod o+x "$p" || return 1; p=$(dirname "$p"); done
+  fi
+  RELAY_BIN=$bin
+  trap relay_stop EXIT
+  rm -f -- "$bin" || return 1
+  printf '#!/bin/sh\nexec python3 %s call %s "$@"\n' "$RELAY_DIR/relay.py" "$RELAY_DIR/s" > "$bin" || return 1
+  chmod 0755 "$bin" || return 1
+  python3 "$RELAY_DIR/relay.py" serve "$RELAY_DIR/s" "$RELAY_COPY" "$uid" "$deadline" 2>>"$log" &
+  RELAY_PID=$!
+  for _ in $(seq 100); do [ -S "$RELAY_DIR/s" ] && break; sleep 0.1; done
+  [ -S "$RELAY_DIR/s" ] || echo "::warning::The wp-env relay did not start: its calls fail." >&2
+  echo "wp-env relay: $bin's \`run cli|tests-cli\` relayed for the test"
+}
+
+relay_stop() {
+  [ -n "$RELAY_BIN" ] || return 0
+  if [ -n "$RELAY_PID" ]; then kill "$RELAY_PID" 2>/dev/null || true; wait "$RELAY_PID" 2>/dev/null || true; fi
+  rm -f -- "$RELAY_BIN"
+  # The copy made before the test, never the checkout's: a relayed command
+  # may have rewritten that. The copy stays for the teardown, in RUNNER_TEMP.
+  ln -s -- "$RELAY_COPY" "$RELAY_BIN" 2>/dev/null || true
+  # And the configuration npm and wp-env read, as it was before the test.
+  relay_restore || { RELAY_TAINTED=1; echo "::warning::Could not put the checkout's npm and wp-env configuration back: the way's teardown is not run." >&2; }
+  rm -rf -- "$RELAY_DIR" 2>/dev/null || sudo -n rm -rf -- "$RELAY_DIR" 2>/dev/null || true
+  RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
+}
+
 # Run CMD as dxrepro with no environment but what a test needs.
 confined() {
   local cmd=$1 secs=$2 extra=()
@@ -177,6 +297,8 @@ run() {
   rm -f "$junit"
   mkdir -p build "$(dirname "$junit")"
   chmod -R a+rwX build "$(dirname "$junit")"
+  : > "$dir/relay.log"
+  relay_start "$spec" "$deadline" "$dir/relay.log" || { limit "The way's relay could not be set up."; return 0; }
   [ "${DX_REPRO_UNCONFINED:-}" = 1 ] || isolate
   remaining
   cmd=$(jq -r '.run' <<<"$spec")
@@ -184,14 +306,24 @@ run() {
   confined "$cmd" "$left" > "$dir/run.log" 2>&1
   rc=$?
   set -e
+  relay_stop
   tail -c 6000 "$dir/run.log" >> "$dir/output-tail.txt"
   tail -n 60 "$dir/run.log"
+  if [ -s "$dir/relay.log" ]; then echo "::group::wp-env relay"; tail -n 100 "$dir/relay.log"; echo "::endgroup::"; fi
 
   # 3. The verdict.
   # The repository's own setup or teardown failing around the test is the
   # environment, not a test written wrong: no verdict, said as such.
   if [ "$rc" -eq 124 ]; then
     limit "The test took longer than the way's $minutes minutes, setup included."
+  elif [ ! -f "$junit" ] && [ -n "$(jq -r '.relay.bin // empty' <<<"$spec")" ]; then
+    # #1047: a way with a relay, whose run reaches wp-env only through it:
+    # nothing reported means the run died before any test (the repository's
+    # own setup project, wp-env that could not be reached). No verdict,
+    # said as such; its last lines are in the tail. Every other way keeps
+    # `broken` for it: a test written wrong (issue-repro.yml retries it
+    # once, the fix round has the agent repair it).
+    limit "The run ended before any test reported (no JUnit report): the test could not run."
   else
     # What the report names the test by: the way's `case`, else its file.
     case=$(jq -r '.case // empty' <<<"$spec"); [ -n "$case" ] || case=$(basename "$test")
@@ -213,7 +345,19 @@ run() {
     fi
   fi
   cmd=$(jq -r '.teardown // empty' <<<"$spec")
-  [ -z "$cmd" ] || timeout 120 bash -c "$cmd" >/dev/null 2>&1 || true
+  if [ -n "$RELAY_TAINTED" ]; then
+    echo "::warning::The way's teardown is not run: the checkout's npm or wp-env configuration could not be put back."
+  elif [ -n "$cmd" ] && [ -n "$RELAY_COPY" ]; then
+    # A way whose relay ran: its teardown (`npx wp-env stop`) would run as
+    # the runner what the checkout holds, which a relayed command can
+    # write: npm puts node_modules/.bin first on PATH, where a `node` it
+    # wrote is what wp-env's `#!/usr/bin/env node` finds (the review of
+    # #1050). wp-env is stopped by the copy instead, with a PATH that holds
+    # nothing of the checkout.
+    timeout 120 env PATH="$(relay_path)" "$RELAY_COPY" stop >/dev/null 2>&1 || true
+  elif [ -n "$cmd" ]; then
+    timeout 120 bash -c "$cmd" >/dev/null 2>&1 || true
+  fi
   [ "${DX_REPRO_UNCONFINED:-}" = 1 ] || release
 }
 
@@ -288,7 +432,9 @@ self_test() {
   # then (the PRD's REPRO_SPEC, with no `runs-step`): its test that only
   # greps keeps the report's verdict, as before.
   t "#841 a test sealed before runs-step (its way without the key) keeps the report's verdict" reproduced "$(jq -nc --arg x "$fails" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml; exit 1"), junit: "build/j.xml", minutes: 1, test: "tests/e2e/repro/issue-1.spec.ts"}')"
-  t "a run that writes no report is broken" broken '{"run":"true","junit":"build/j.xml","minutes":1}'
+  t "a run that writes no report is broken (a test written wrong: the lane retries it once)" broken '{"run":"true","junit":"build/j.xml","minutes":1}'
+  t "#1047 a way with a relay whose run writes no report is no verdict (limit)" limit '{"run":"echo \"Error [ERR_SOCKET_CLOSED_BEFORE_CONNECTION]\"; exit 1","junit":"build/j.xml","minutes":1,"relay":{"bin":"node_modules/.bin/wp-env","script":"none.py"}}'
+  if grep -q "the test could not run" "$d/out/reason.txt" && grep -q "ERR_SOCKET_CLOSED" "$d/out/output-tail.txt"; then echo "ok   #1047 its reason says it could not run, and the tail keeps its last lines"; else echo "FAIL #1047 its reason says it could not run"; fail=1; fi
   t "the test is in place when the command runs" passed "$(jq -nc --arg x "$pass" '{run: ("test -f tests/e2e/repro/issue-1.spec.ts && printf %s " + ($x|@sh) + " > build/j.xml"), junit: "build/j.xml", minutes: 1}')"
   t "but not while setup runs" limit '{"setup":["test ! -f tests/e2e/repro/issue-1.spec.ts && exit 9"],"run":"true","junit":"build/j.xml","minutes":1}'
   rm -rf tests build
