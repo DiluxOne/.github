@@ -152,7 +152,11 @@ name: Autopilot
 #                   check round, within the same cap, from the failed jobs'
 #                   log of the calling run (`autopilot.py checks-failed`,
 #                   .dx-io/checks.md); a review that blocks with its verdict
-#                   is a review round, from its threads.
+#                   is a review round, from its threads. A "Test first"
+#                   whose test could not run (#1047, `autopilot.py
+#                   test-first-unrunnable`) runs no round: the pull
+#                   request gets `needs-human` and a stop comment quoting
+#                   the check's reason and last error lines.
 #                   A run a newer one superseded (the pull request's head
 #                   moved past what it checked, or its review was cancelled
 #                   by a newer run, #820, `autopilot.py superseded`) runs no
@@ -868,6 +872,21 @@ jobs:
               if [ "$rc" != 0 ]; then echo "No queue fix: $why"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; fi
               echo "The merge queue dropped #$PR: $why"
             fi
+            # #1047: a "Test first" whose test could not run (no verdict at
+            # the base or the head) has nothing in the change to fix: no
+            # round, no agent; the pull request goes to a person, with the
+            # check's reason and last error lines quoted. A read that fails
+            # (exit 2) goes on as before.
+            if [ "${QUEUE:-}" != true ]; then
+              rc=0; python3 .dx-central/scripts/autopilot.py test-first-unrunnable > "$RUNNER_TEMP/unrunnable.md" || rc=$?
+              # Its stop comment, marked, or no stop.
+              if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$RUNNER_TEMP/unrunnable.md")" = "<!-- dx-autopilot-stop -->" ]; then
+                gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
+                gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/unrunnable.md" >/dev/null
+                echo "#$PR: its test could not run in the \"Test first\" check; a person takes it."
+                echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+            fi
           fi
           echo "go=true" >> "$GITHUB_OUTPUT"
       - name: When it starts
@@ -1205,7 +1224,7 @@ jobs:
         id: spec
         if: needs.prep.outputs.fixed != 'true'
         timeout-minutes: 20
-        uses: anthropics/claude-code-action@acfe7992852970efb4fee683d63d628e3e52df67 # v1.0.286
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           DX_IO: ${{ github.workspace }}/.dx-io
           NUMBER: ${{ needs.prep.outputs.issue }}
@@ -1654,7 +1673,7 @@ jobs:
         if: needs.prep.outputs.fixed != 'true'
         # Under the job's timeout: what it committed still goes on.
         timeout-minutes: 75
-        uses: anthropics/claude-code-action@acfe7992852970efb4fee683d63d628e3e52df67 # v1.0.286
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           DX_IO: ${{ github.workspace }}/.dx-io
           DX_BASE: ${{ steps.task.outputs.base }}

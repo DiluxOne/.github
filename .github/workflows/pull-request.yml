@@ -166,6 +166,7 @@ jobs:
       - run: python3 scripts/repro-ways.py --test
       - run: bash scripts/repro-run.sh --test
       - run: bash kinds/wordpress-plugin/network-setup.sh --test
+      - run: python3 kinds/wordpress-plugin/wp-env-relay.py --test
       - run: python3 scripts/test-first.py --test
       # A test cuts a workflow's text between two literals (#845): it tests
       # the wording, not the step. No test may: KNOWN in the script is
@@ -238,7 +239,7 @@ jobs:
       # stylelint, as scripts/stylelint/package-lock.json pins it: every CSS
       # fixture of a design system through the configuration generated
       # from its rules.yml, and the plugins' check on a scratch repository.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: npm ci --prefix scripts/stylelint --ignore-scripts --no-audit --no-fund

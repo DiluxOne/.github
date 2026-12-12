@@ -268,6 +268,16 @@ repro:
         - npx wp-env start
         - bash {kind}/network-setup.sh "${PWD##*/}"
       run: npx playwright test -c playwright.dx-repro-network.config.ts --project=chromium {test}
+      # The repository's network setup and teardown projects call
+      # `npx wp-env run tests-cli wp ...` while the test runs, which the
+      # confined run cannot (no Docker daemon, no network): the relay runs
+      # those calls, and only `run cli|tests-cli`, as the runner's user,
+      # inside wp-env's containers (#1047, wp-env-relay.py). With a relay,
+      # the teardown runs as the relay's copy of wp-env (`<copy> stop`),
+      # never through npx from the checkout, which those containers write.
+      relay:
+        bin: node_modules/.bin/wp-env
+        script: "{kind}/wp-env-relay.py"
       junit: build/dx-repro-junit.xml
       teardown: npx wp-env stop
       minutes: 20
