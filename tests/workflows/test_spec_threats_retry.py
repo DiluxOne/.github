@@ -27,7 +27,7 @@ def autopilot():
 
 def io_dir(tmp_path, issue_type="Bug"):
     d = tmp_path / ".dx-io"
-    d.mkdir()
+    d.mkdir(parents=True)
     (d / "g3.json").write_text(json.dumps({"type": issue_type, "kind": "", "prd": PRD}), encoding="utf-8")
     return d
 
@@ -143,3 +143,31 @@ def test_c2_the_spec_job_runs_threats_left_before_it_keeps_the_outbox():
     run = next(s for s in steps if s.get("name") == "What the agent left")["run"]
     assert "autopilot.py threats-left" in run
     assert run.index("threats-left") < run.index("cp .dx-io/outbox.jsonl")
+
+
+NO_TEST_SPEC = SPEC.replace("- C1 → tests/form.test.js\n", "- tests/form.test.js\n")
+
+
+def test_c3_a_spec_refused_for_anything_else_is_queued_as_today(tmp_path):
+    ap = autopilot()
+    assert hasattr(ap, "spec_g3")
+    for i, text in enumerate((NO_TEST_SPEC + THREATS, NO_TEST_SPEC)):
+        d = io_dir(tmp_path / str(i))
+        errors, _ = ap.spec_g3(str(d), text)
+        # G3 in the helper sees the refusal, and leaves it to the draft job's.
+        assert any("no test named for C1" in e for e in errors)
+        assert ap.threats_only(errors) is False
+        rc, said = run_spec(ap, d, text)
+        assert rc == 0 and "Kept" in said
+        assert [x["kind"] for x in outbox(d)] == ["spec"]
+        assert not (d / "threats-refused.txt").exists()
+        assert ap.threats_left(str(d)) is False
+
+
+def test_c3_a_spec_with_no_threat_and_its_tests_passes_untouched(tmp_path):
+    ap = autopilot()
+    calm = SPEC.replace("Keep the value the browser's password bubble shows.", "Keep the value the field shows.")
+    d = io_dir(tmp_path)
+    assert ap.spec_g3(str(d), calm) == ([], [])
+    rc, _ = run_spec(ap, d, calm)
+    assert rc == 0 and [x["kind"] for x in outbox(d)] == ["spec"]
