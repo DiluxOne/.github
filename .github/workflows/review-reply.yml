@@ -113,7 +113,10 @@ jobs:
   # (#699 C4): on an autopilot pull request dilux-bot opened whose board
   # says it waits on the autopilot (its `waits`, scripts/waiting.py), a
   # comment of someone who decides brings it back too, with no
-  # `needs-human` to take off (autopilot.py hint).
+  # `needs-human` to take off (autopilot.py hint). A stop's answer on a
+  # pull request already ready for review (#1009) is written on its board
+  # first (`answered_stop`): the continue reads it and runs one fix round
+  # whose prompt carries the answer.
   answer:
     name: The autopilot's answer
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
@@ -166,6 +169,9 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           IS_PR: ${{ github.event.issue.pull_request != null || github.event.pull_request != null }}
           LOGIN: ${{ github.event.sender.login }}
+          # When the answer was given (#1009): a stop's answer on a ready
+          # pull request is kept on its board with it.
+          COMMENTED_AT: ${{ github.event.comment.created_at }}
         run: |
           set -euo pipefail
           issue=$NUMBER
@@ -261,6 +267,20 @@ jobs:
             # needs-human first, after a stop: the continue's run stays out
             # of a pull request that still carries it. A hint on one that
             # waits on the autopilot (#699 C4) has none to take off.
+            # A stop's answer on a ready pull request (#1009): its continue
+            # reads nothing of a person's from the pull request alone, so
+            # `answered_stop` on its board (ITEM=pr) carries the answer to
+            # the run, which runs one fix round from it and clears it. Set
+            # first: a board that cannot be written fails the job and says
+            # so (#805), and no label moves. A draft's continue reads the
+            # answer itself, and is left as it is.
+            if [ "$hint" = stop ] && [ "$kind" = pr ] \
+              && [ "$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ]; then
+              if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set "answered_stop=\"${COMMENTED_AT:-$(date -u +%FT%TZ)}\"" 2> "$RUNNER_TEMP/board.err"; then
+                echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
+                exit 1
+              fi
+            fi
             if [ "$hint" = stop ]; then
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$stopped/labels/needs-human" >/dev/null
             fi
