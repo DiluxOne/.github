@@ -6,6 +6,7 @@ it takes `needs-human` off and adds `autopilot:continue`; autopilot.yml's
 whose prompt carries the deciders' answer as `<answers>` data. A ready pull
 request that is not stopped, and a stopped draft, behave as before."""
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 
@@ -169,6 +170,8 @@ def test_c1_an_answered_stop_on_a_ready_pull_request_is_a_fix_round():
 
 def test_c1_the_fix_prompt_carries_the_answer_as_data():
     docs = '<answers>\n<document author="maintainer" at="t">\nuse the other name\n</document>\n</answers>'
+    # Looked up, so that its absence fails an assertion, not the call (#845).
+    assert "answered" in inspect.signature(autopilot.prompt_fix).parameters, "prompt_fix takes no answer"
     p = autopilot.prompt_fix("o/r", "9", 2, 3, answered=docs)
     assert "use the other name" in p and "<answers>" in p
     assert "stopped" in p and "answered" in p
