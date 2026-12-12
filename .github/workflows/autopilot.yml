@@ -157,9 +157,12 @@ name: Autopilot
 #                   .dx-io/checks.md); a review that blocks with its verdict
 #                   is a review round, from its threads. A "Test first"
 #                   whose test could not run (#1047, `autopilot.py
-#                   test-first-unrunnable`) runs no round: the pull
+#                   checks-stop`) runs no round: the pull
 #                   request gets `needs-human` and a stop comment quoting
-#                   the check's reason and last error lines.
+#                   the check's reason and last error lines; so does a
+#                   review that spent its automatic reviews (its line
+#                   quoted, for `review:full`) and failed checks none of
+#                   whose logs could be read (gh's errors quoted, #1056).
 #                   A run a newer one superseded (the pull request's head
 #                   moved past what it checked, or its review was cancelled
 #                   by a newer run, #820, `autopilot.py superseded`) runs no
@@ -875,18 +878,19 @@ jobs:
               if [ "$rc" != 0 ]; then echo "No queue fix: $why"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; fi
               echo "The merge queue dropped #$PR: $why"
             fi
-            # #1047: a "Test first" whose test could not run (no verdict at
-            # the base or the head) has nothing in the change to fix: no
-            # round, no agent; the pull request goes to a person, with the
-            # check's reason and last error lines quoted. A read that fails
-            # (exit 2) goes on as before.
+            # #1047, #1056: failed checks that leave nothing in the change
+            # to fix (a "Test first" whose test could not run, a review that
+            # spent its automatic reviews, logs none of which could be
+            # read): no round, no agent; the pull request goes to a person,
+            # with what the log says, or gh's error, quoted. A read of the
+            # run's jobs that fails (exit 2) goes on as before.
             if [ "${QUEUE:-}" != true ]; then
-              rc=0; python3 .dx-central/scripts/autopilot.py test-first-unrunnable > "$RUNNER_TEMP/unrunnable.md" || rc=$?
+              rc=0; python3 .dx-central/scripts/autopilot.py checks-stop > "$RUNNER_TEMP/checks-stop.md" || rc=$?
               # Its stop comment, marked, or no stop.
-              if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$RUNNER_TEMP/unrunnable.md")" = "<!-- dx-autopilot-stop -->" ]; then
+              if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$RUNNER_TEMP/checks-stop.md")" = "<!-- dx-autopilot-stop -->" ]; then
                 gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
-                gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/unrunnable.md" >/dev/null
-                echo "#$PR: its test could not run in the \"Test first\" check; a person takes it."
+                gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/checks-stop.md" >/dev/null
+                echo "#$PR: its failed checks leave nothing in the change to fix; a person takes it."
                 echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
               fi
             fi
