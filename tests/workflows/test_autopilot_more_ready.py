@@ -130,3 +130,25 @@ def test_the_fix_round_asks_for_the_more_hint():
     wf = (Path(__file__).resolve().parents[2] / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
     line = next(l for l in wf.splitlines() if "fix-answers.md" in l and "autopilot.py answers" in l)
     assert "FROM_MORE=true" in line, line
+
+
+def test_the_answers_command_reads_from_more(tmp_path, monkeypatch, capsys):
+    from test_autopilot_more import autopilot
+    ap = autopilot()
+    comments = [
+        {"author": {"login": "boss"}, "createdAt": "2026-12-12T10:00:00Z", "body": "an older note"},
+        {"author": {"login": "boss"}, "createdAt": "2026-12-12T17:33:00Z", "body": "/autopilot more\nput the .pot back"},
+    ]
+    (tmp_path / "c.json").write_text(json.dumps(comments), encoding="utf-8")
+    (tmp_path / "d.txt").write_text("boss\n", encoding="utf-8")
+    monkeypatch.setenv("COMMENTS", str(tmp_path / "c.json"))
+    monkeypatch.setenv("DECIDERS", str(tmp_path / "d.txt"))
+    monkeypatch.setenv("ENDED_ONLY", "true")
+    monkeypatch.setenv("DOCUMENTS", "true")
+    monkeypatch.setenv("FROM_MORE", "true")
+    assert ap.main(["answers"]) == 0
+    out = capsys.readouterr().out
+    assert "put the .pot back" in out and "an older note" not in out, out
+    monkeypatch.delenv("FROM_MORE")
+    assert ap.main(["answers"]) == 0
+    assert "put the .pot back" not in capsys.readouterr().out
