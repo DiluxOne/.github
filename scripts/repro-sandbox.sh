@@ -159,9 +159,11 @@ tree_at() {
 
 # The test at PATH as committed at REF, run against REF's own tree (a clean
 # copy, never the working tree), with the working tree's vendor/ (installed
-# by the caller from the repository's own Composer files).
+# by the caller from the repository's own Composer files). The tree is in a
+# folder named as the checkout's own, inside a temporary one, so the code
+# runs under the same folder name as in the pull request's checks (#1072).
 run_ref() {
-  local ref=$1 path=$2 tmp tree rc=0 work=$PWD at=
+  local ref=$1 path=$2 tmp base tree name rc=0 work=$PWD at=
   if [ -n "${TEST_REF:-}" ]; then
     # #734: any test of the repository, at its own path.
     if ! at_path_ok "$path"; then echo "::error::Not a test path: $path" >&2; return 2; fi
@@ -170,12 +172,15 @@ run_ref() {
     case "$path" in tests/Unit/Repro/*Test.php) ;; *) echo "::error::Not a reproduction test: $path" >&2; return 2 ;; esac
   fi
   tmp=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-test.XXXXXX")
-  tree=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-tree.XXXXXX")
+  base=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-tree.XXXXXX")
+  name=$(basename -- "$work")
+  case "$name" in "" | / | . | ..) name=tree ;; esac
+  tree="$base/$name"
   git show "${TEST_REF:-$ref}:$path" > "$tmp"
   tree_at "$ref" "$tree"
-  chmod -R a+rX "$tree"
+  chmod -R a+rX "$base"
   (cd "$tree" && REPRO_AT=$at REPRO_VENDOR="$work/vendor" run "$tmp" "$(basename "$path")") || rc=$?
-  rm -rf "$tmp" "$tree"
+  rm -rf "$tmp" "$base"
   return "$rc"
 }
 
@@ -266,6 +271,12 @@ self_test() {
   got="$(cat "$copy/src/fix.php" 2>/dev/null || true)|$([ ! -e "$copy/src/stray.php" ] || echo stray)|$([ ! -e "$copy/.git" ] || echo git)"
   if [ "$got" = "committed||" ]; then echo "ok   run-ref runs against REF's tree: no uncommitted change, no stray file, no .git"; else echo "FAIL run-ref's tree: got $got"; fail=1; fi
   if [ "$( (cd "$copy" && REPRO_VENDOR="$dir/none" run "$dir/out" Issue1Test.php) 2>/dev/null | tail -1)" = "outcome=broken" ]; then echo "ok   run-ref without the working tree's dev tools is no verdict"; else echo "FAIL run-ref without dev tools"; fail=1; fi
+  # #1072: run-ref's tree is in a folder named as the checkout's own, and
+  # its temporary parent goes once the run is done.
+  mkdir -p "$repo/tests/Unit/Repro" "$dir/rt" && printf '<?php\n' > "$repo/tests/Unit/Repro/Issue1Test.php"
+  (cd "$repo" && git add -A && git -c commit.gpgsign=false -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t commit -qm "test: repro") >/dev/null 2>&1 || true
+  got=$(cd "$repo" && run() { basename "$PWD"; } && RUNNER_TEMP="$dir/rt" run_ref HEAD tests/Unit/Repro/Issue1Test.php 2>/dev/null)
+  if [ "$got" = repo ] && ! ls -A "$dir/rt" | grep -q '^repro-tree'; then echo "ok   #1072 run-ref's tree is in a folder named as the checkout, and its parent goes"; else echo "FAIL #1072 run-ref's folder: got $got, left $(ls -A "$dir/rt")"; fail=1; fi
   rm -rf "$dir"
   [ "$fail" -eq 0 ] && echo "all tests passed"
   return "$fail"
