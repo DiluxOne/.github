@@ -220,3 +220,28 @@ def test_c1_the_fix_rounds_task_carries_the_answer(tmp_path):
     ran2, prompt2 = task(tmp_path / "b", answered=False)
     assert "use the other name" not in prompt2
     assert not any(c[:2] == ["autopilot.py", "answers"] for c in ran2.calls), ran2.calls
+
+
+# C2
+
+
+def test_c2_a_ready_pull_request_with_no_answer_stays_ready_for_review():
+    assert autopilot.next_step(state()) == {"action": "none", "why": "ready for review: the review runs at its head"}
+    assert autopilot.next_step(state(answered=False))["action"] == "none"
+    # Stopped and not yet answered: it waits on a person, answered key or not.
+    assert autopilot.next_step(state(answered=True, labels=("autopilot", "needs-human")))["action"] == "wait"
+
+
+def test_c2_a_comment_with_no_stop_writes_no_answer(tmp_path):
+    ran = answer(tmp_path, "autopilot,type:fix", draft=False, stop=False)
+    assert not answered_stop_writes(ran) and not continue_at(ran), ran.calls
+    # needs-human there, but no stop of the autopilot's: a person's, kept.
+    ran = answer(tmp_path / "b", "autopilot,needs-human", draft=False, stop=False)
+    assert not answered_stop_writes(ran) and not continue_at(ran), ran.calls
+
+
+def test_c2_a_continue_with_no_answer_on_its_board_runs_no_fix_round(tmp_path):
+    ran = what(tmp_path, answered_stop=None)
+    assert ran.output.get("mode") == "continue" and "answered" not in ran.output, ran.output
+    assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
+    assert json.loads((ran.temp / "state.json").read_text())["pr"].get("answered") is False
