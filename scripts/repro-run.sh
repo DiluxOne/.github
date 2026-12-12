@@ -14,7 +14,9 @@
 #      containers reach nothing outside either (DOCKER-USER). The runner's
 #      own user could sudo its way around all of that, so it never runs the
 #      test. Once the test and its teardown are done, those rules come out
-#      again for what the job runs next (#409);
+#      again for what the job runs next (#409). A way with `relay:` (#1047)
+#      has its wp-env's `run cli|tests-cli` calls, and only those, made for
+#      the test by a relay the runner's user starts (relay_start);
 #   3. the verdict is the way's JUnit report (scripts/repro-ways.py verdict):
 #      outcome=reproduced|passed|broken, or `limit` when setup failed, the
 #      repository's own test setup (or its teardown, when the test reached
@@ -114,6 +116,64 @@ passed_env() {
   done
 }
 
+# The way's `relay:` (#1047): {bin, script}. Its `script` (the
+# wordpress-plugin kind's wp-env-relay.py) is started as the runner's user,
+# on a unix socket in a fresh folder only the runner and dxrepro can open,
+# and a shim takes the place of `bin` (node_modules/.bin/wp-env) that hands
+# each call to it; the real `bin` waits beside it, as BIN.dx-real. The relay
+# runs only `run <cli|tests-cli> <command...>`, inside wp-env's containers,
+# for at most the way's remaining time, and logs each command. relay_stop
+# puts the real `bin` back and stops the relay: right after the run, before
+# the teardown that calls the real one, and on any exit.
+RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
+relay_start() {
+  local spec=$1 deadline=$2 log=$3 bin script uid p i
+  bin=$(jq -r '.relay.bin // empty' <<<"$spec")
+  [ -n "$bin" ] || return 0
+  script=$(jq -r '.relay.script // empty' <<<"$spec")
+  case "$bin" in /* | *..* ) echo "::error::Not a relay path: $bin" >&2; return 1 ;; esac
+  if [ ! -e "$bin" ] || [ ! -f "$script" ]; then
+    echo "::warning::No $bin (or no relay script) after the way's setup: its calls are not relayed." >&2; return 0
+  fi
+  RELAY_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-relay.XXXXXX")
+  # A unix socket's path holds at most 107 bytes.
+  if [ "${#RELAY_DIR}" -gt 90 ]; then rmdir -- "$RELAY_DIR"; RELAY_DIR=$(mktemp -d /tmp/dx-relay.XXXXXX); fi
+  cp -- "$script" "$RELAY_DIR/relay.py"
+  chmod 0644 "$RELAY_DIR/relay.py"
+  if [ "${DX_REPRO_UNCONFINED:-}" = 1 ]; then
+    uid=$(id -u)
+    chmod 0700 "$RELAY_DIR"
+  else
+    id dxrepro >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash dxrepro
+    uid=$(id -u dxrepro)
+    # Its group dxrepro, kept by the socket made in it (setgid): the runner
+    # and dxrepro open it, nobody else.
+    sudo chgrp dxrepro "$RELAY_DIR"
+    sudo chmod 2750 "$RELAY_DIR"
+    p=$(dirname "$RELAY_DIR")
+    while [ "$p" != / ]; do sudo chmod o+x "$p"; p=$(dirname "$p"); done
+  fi
+  RELAY_BIN=$bin
+  trap relay_stop EXIT
+  mv -- "$bin" "$bin.dx-real"
+  printf '#!/bin/sh\nexec python3 %s call %s "$@"\n' "$RELAY_DIR/relay.py" "$RELAY_DIR/s" > "$bin"
+  chmod 0755 "$bin"
+  python3 "$RELAY_DIR/relay.py" serve "$RELAY_DIR/s" "$PWD/$bin.dx-real" "$uid" "$deadline" 2>>"$log" &
+  RELAY_PID=$!
+  for i in $(seq 100); do [ -S "$RELAY_DIR/s" ] && break; sleep 0.1; done
+  [ -S "$RELAY_DIR/s" ] || echo "::warning::The wp-env relay did not start: its calls fail." >&2
+  echo "wp-env relay: $bin's \`run cli|tests-cli\` relayed for the test"
+}
+
+relay_stop() {
+  [ -n "$RELAY_BIN" ] || return 0
+  if [ -n "$RELAY_PID" ]; then kill "$RELAY_PID" 2>/dev/null || true; wait "$RELAY_PID" 2>/dev/null || true; fi
+  rm -f -- "$RELAY_BIN"
+  mv -f -- "$RELAY_BIN.dx-real" "$RELAY_BIN" 2>/dev/null || true
+  rm -rf -- "$RELAY_DIR" 2>/dev/null || sudo -n rm -rf -- "$RELAY_DIR" 2>/dev/null || true
+  RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
+}
+
 # Run CMD as dxrepro with no environment but what a test needs.
 confined() {
   local cmd=$1 secs=$2 extra=()
@@ -177,6 +237,8 @@ run() {
   rm -f "$junit"
   mkdir -p build "$(dirname "$junit")"
   chmod -R a+rwX build "$(dirname "$junit")"
+  : > "$dir/relay.log"
+  relay_start "$spec" "$deadline" "$dir/relay.log" || { limit "The way's relay could not be set up."; return 0; }
   [ "${DX_REPRO_UNCONFINED:-}" = 1 ] || isolate
   remaining
   cmd=$(jq -r '.run' <<<"$spec")
@@ -184,8 +246,10 @@ run() {
   confined "$cmd" "$left" > "$dir/run.log" 2>&1
   rc=$?
   set -e
+  relay_stop
   tail -c 6000 "$dir/run.log" >> "$dir/output-tail.txt"
   tail -n 60 "$dir/run.log"
+  if [ -s "$dir/relay.log" ]; then echo "::group::wp-env relay"; tail -n 100 "$dir/relay.log"; echo "::endgroup::"; fi
 
   # 3. The verdict.
   # The repository's own setup or teardown failing around the test is the

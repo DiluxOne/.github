@@ -23,8 +23,8 @@ request cannot exempt itself:
   tests      [{paths: [globs], way: <name>}]: a file under one of `paths`
              is a test, run by the reproduction way `way` of the same
              declaration's `repro:` (scripts/repro-ways.py): its sandbox,
-             or its `setup`, `run`, `junit`, `assertion`, `teardown` and
-             `minutes`, through scripts/repro-sandbox.sh or
+             or its `setup`, `run`, `junit`, `assertion`, `teardown`,
+             `minutes` and `relay` (#1047), through scripts/repro-sandbox.sh or
              scripts/repro-run.sh, no network, no secret; `check:` (#842,
              optional) names the required check that runs them too, which
              gate G7 reads (scripts/autopilot.py criteria_evidence): none,
@@ -237,13 +237,8 @@ def spec_of(way, path, number, central, kind):
     """The way, filled for the test at PATH, as scripts/repro-run.sh takes
     it: its `test` is PATH; `{n}` the pull request's number. No `case` (it
     names a reproduction's test, not this one), no `theme`, no `fixed`."""
-    def fill(v):
-        if isinstance(v, str):
-            return ways_mod.fill(v, number, central, kind, path)
-        if isinstance(v, list):
-            return [fill(x) for x in v]
-        return v
-    spec = {k: fill(v) for k, v in way.items() if k in ("setup", "run", "junit", "assertion", "teardown", "minutes")}
+    spec = {k: ways_mod.filled(v, number, central, kind, path)
+            for k, v in way.items() if k in ("setup", "run", "junit", "assertion", "teardown", "minutes", "relay")}
     spec["test"] = path
     return spec
 
