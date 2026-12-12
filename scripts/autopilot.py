@@ -2271,7 +2271,7 @@ def asked_since(comments, started):
                and c.get("createdAt", "") >= started for c in comments)
 
 
-def answer_comments(comments, deciders, ended_only=False):
+def answer_comments(comments, deciders, ended_only=False, from_more=False):
     """[(login, at, text)]: what maintainers wrote after the autopilot's
     last comment that ended a run and waits on a person (a question, a stop, a silent or an
     unfinished end), or since the start when there is none (#540): their
@@ -2289,11 +2289,12 @@ def answer_comments(comments, deciders, ended_only=False):
     # #924 C1: on an issue with no pull request yet, only what follows an
     # end of the autopilot's answers it (`ended_only`); `settled` reads the rest.
     # #1104: nor before the round a decider's `/autopilot more` starts on a
-    # ready pull request, whose hint it reads from that comment on.
+    # ready pull request (`from_more`, its fix round only, never the Spec),
+    # whose hint it reads from that comment on.
     since = lambda c: c.get("createdAt", "") > last
     if ended_only and not last:
         more_at = max((c.get("createdAt", "") for c in comments if more_hint(c.get("body", "")) is not None
-                       and (c.get("author") or {}).get("login") in deciders), default="")
+                       and (c.get("author") or {}).get("login") in deciders), default="") if from_more else ""
         if not more_at:
             return []
         since = lambda c: c.get("createdAt", "") >= more_at
@@ -2305,11 +2306,11 @@ def answer_comments(comments, deciders, ended_only=False):
     return [((c.get("author") or {}).get("login"), c.get("createdAt", ""), text(c)) for c in sorted(picked, key=lambda c: c.get("createdAt", ""))]
 
 
-def answers(comments, deciders, ended_only=False):
+def answers(comments, deciders, ended_only=False, from_more=False):
     """`answer_comments` as `login: text`, one paragraph each, with the
     summaries of the others' opinions the answer adopts (#287); criteria-edit
     reads its lines. Pure."""
-    said = "\n\n".join(f"{login}: {text}" for login, _, text in answer_comments(comments, deciders, ended_only))
+    said = "\n\n".join(f"{login}: {text}" for login, _, text in answer_comments(comments, deciders, ended_only, from_more))
     # An opinion the maintainer took (#287): its summary, as data, never the
     # other person's own words.
     took = adopted(comments, said)
@@ -2334,14 +2335,14 @@ def doc_attr(value):
     return str(value or "").replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def answer_documents(comments, deciders, ended_only=False, bound=ANSWERS_BOUND):
+def answer_documents(comments, deciders, ended_only=False, bound=ANSWERS_BOUND, from_more=False):
     """The deciders' comments since the autopilot's last end (#924 C2,
     `answer_comments`), as `<answers>` documents, one `<document author=…
     at=…>` per comment, within `bound` bytes in all: the newest are kept,
     and a line says how many older ones were left out; a newest comment
     longer than the bound alone is cut, and says so. The others' opinions an
     answer adopts (#287) follow, inside the bound too. "" with none. Pure."""
-    picked = answer_comments(comments, deciders, ended_only)
+    picked = answer_comments(comments, deciders, ended_only, from_more)
     if not picked:
         return ""
     size = lambda t: len(t.encode("utf-8"))
@@ -8515,8 +8516,10 @@ def main(argv):
         # ENDED_ONLY=true (#924 C1, the Spec): nothing when no end of the
         # autopilot's is among the comments.
         # DOCUMENTS=true (#924 C2): as the prompt carries them, bounded.
+        # FROM_MORE=true (#1104, a ready pull request's fix round): with no
+        # end, from the newest `/autopilot more` on.
         how = answer_documents if os.environ.get("DOCUMENTS") == "true" else answers
-        print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true"))
+        print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true", from_more=os.environ.get("FROM_MORE") == "true"))
         return 0
     if argv[:1] in (["others"], ["others-comment"]):
         # COMMENTS (the pull request's and the issue's), DECIDERS: the

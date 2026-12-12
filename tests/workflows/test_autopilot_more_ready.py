@@ -119,5 +119,14 @@ def test_the_fix_round_reads_the_hint_of_a_more_with_no_end_before_it():
         {"author": {"login": "dilux-bot[bot]"}, "createdAt": "2026-12-12T17:30:36Z", "body": "<!-- dx-autopilot-cap --> spent"},
         {"author": {"login": "boss"}, "createdAt": "2026-12-12T17:33:00Z", "body": "/autopilot more\nput the .pot back as main has it"},
     ]
-    got = ap.answers(comments, {"boss"}, ended_only=True)
+    got = ap.answers(comments, {"boss"}, ended_only=True, from_more=True)
     assert "put the .pot back" in got and "an older note" not in got, got
+    # The Spec's read (no FROM_MORE) still reads nothing with no end.
+    assert ap.answers(comments, {"boss"}, ended_only=True) == ""
+
+
+def test_the_fix_round_asks_for_the_more_hint():
+    from pathlib import Path
+    wf = (Path(__file__).resolve().parents[2] / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+    line = next(l for l in wf.splitlines() if "fix-answers.md" in l and "autopilot.py answers" in l)
+    assert "FROM_MORE=true" in line, line
