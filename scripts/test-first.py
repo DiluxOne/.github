@@ -47,8 +47,11 @@ The verdict:
     (`reproduced`), the same as a `fix`; one that only breaks there (an
     ImportError, a missing file: `broken`) asserted nothing, so the test
     that fails before the change is missing (#845);
-  - a test that could not run (`limit`: setup or time) fails the check as
-    "could not run", never passes it.
+  - a test that could not run (`limit`: setup, time, or a run that ended
+    before any test reported) fails the check as "could not run", never
+    passes it; the check says why, side by side, and shows the run's last
+    error lines (#1047), in the summary and in its log, where the
+    autopilot reads them (scripts/autopilot.py test_first_unrunnable).
 
   test-first.py plan     TITLE, BASE, HEAD, DIR (the checkout with both
                          commits), CENTRAL (the organisation's checkout),
@@ -87,6 +90,14 @@ MAX_TESTS = 20
 # What a test's path may hold: it reaches a shell through the scripts.
 SAFE_PATH = re.compile(r"[A-Za-z0-9_@+.-]+(?:/[A-Za-z0-9_@+.-]+)*")
 OUTCOMES = ("reproduced", "passed", "broken", "limit")
+# A run that could not run (#1047): its reason, and its last error lines
+# (those that say an error, else its last lines), cut and scrubbed.
+ERROR_LINE = re.compile(r"error|Error|ERR_|failed")
+LAST_LINES = 15
+LINE_CHARS = 300
+SIDES = (("base", "at the base"), ("head", "at the head"))
+# The secrets scripts/autopilot.py scrub() redacts, the same.
+SECRET = re.compile(r"(gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)")
 HOW = (f"declare `{KEY}:` in the repository's .github/review-policy.yml (or in its kind's pack, kinds/<kind>/pack.yml in "
        "DiluxOne/.github, or under its name in repos.yml): `tests`, a list of `{paths: [globs], way: <a way of its `repro:`>}`, "
        "`not-tests`, the globs that are never a test (fixtures, expected outputs), and `setup`, the commands that install its "
@@ -302,8 +313,16 @@ def verdict(kind_of_pr, results):
         return False, "A test that fails before the change is missing: no test ran."
     limited = [r for r in results if "limit" in (r["base"], r["head"]) or r["base"] not in OUTCOMES or r["head"] not in OUTCOMES]
     if limited:
-        return False, (f"Test first: {names(limited)} could not run (its setup failed or it took longer than its way's minutes): "
-                       "the check has no verdict, and no verdict never passes it. Run it again once the environment is fixed.")
+        said = []
+        for r in limited:
+            why = r.get("why") or {}
+            sides = [(side, words) for side, words in SIDES if r[side] not in OUTCOMES[:3]]
+            if why and all(why.get(side, {}).get("reason") for side, _ in sides):
+                said += [f"Test first: `{r['test']}` could not run {words}: {why[side]['reason']}" for side, words in sides]
+            else:
+                said.append(f"Test first: `{r['test']}` could not run (its setup failed or it took longer than its way's minutes).")
+        return False, (" ".join(said) + " The check has no verdict, and no verdict never passes it: what keeps the test from "
+                       "running (its last error lines, below, say what) is to fix, in the environment or in the test.")
     failing = [r for r in results if r["head"] != "passed"]
     if failing:
         return False, f"Test first: {names(failing)} does not pass at the head ({', '.join(r['head'] for r in failing)}): the change must make every test it carries pass."
@@ -326,6 +345,37 @@ def verdict(kind_of_pr, results):
 def outcome_of(text):
     found = re.findall(r"^outcome=([a-z]+)$", text or "", re.M)
     return found[-1] if found else ""
+
+
+def scrubbed(text):
+    return SECRET.sub("[redacted]", text)
+
+
+def unrunnable(out_dir):
+    """Why a run in OUT_DIR (scripts/repro-run.sh's) could not run:
+    {reason, lines}, the reason it wrote and its last error lines (up to
+    LAST_LINES matching ERROR_LINE, else its last LAST_LINES), scrubbed and
+    each cut to LINE_CHARS; {} when it left neither."""
+    def text(name):
+        try:
+            with open(os.path.join(out_dir, name), encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+    reason = " ".join(text("reason.txt").split())
+    tail = [line.rstrip() for line in scrubbed(text("output-tail.txt")).splitlines() if line.strip()]
+    errors = [line for line in tail if ERROR_LINE.search(line)]
+    lines = [line[:LINE_CHARS] for line in (errors or tail)[-LAST_LINES:]]
+    if not reason and not lines:
+        return {}
+    return {"reason": scrubbed(reason)[:LINE_CHARS], "lines": lines}
+
+
+def fence(lines):
+    """LINES in a code fence longer than any run of backticks in them."""
+    longest = max([len(m) for line in lines for m in re.findall(r"`+", line)] + [0])
+    mark = "`" * max(3, longest + 1)
+    return "\n".join([mark, *lines, mark])
 
 
 def run_one(root, central, test, ref, test_ref, out_dir):
@@ -353,7 +403,13 @@ def run(root, central, tests, kind_of_pr, base, head):
                 raise ValueError(f"not a test path: {test['test']!r}")
             at_base = run_one(root, central, test, base, head, os.path.join(tmp, f"{i}-base"))
             at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
-            results.append({"test": test["test"], "base": at_base, "head": at_head})
+            result = {"test": test["test"], "base": at_base, "head": at_head}
+            # #1047: why a side could not run, read before its folder goes.
+            why = {side: unrunnable(os.path.join(tmp, f"{i}-{side}")) for side, _ in SIDES if result[side] == "limit"}
+            why = {side: w for side, w in why.items() if w}
+            if why:
+                result["why"] = why
+            results.append(result)
     ok, message = verdict(kind_of_pr, results)
     return ok, message, results
 
@@ -364,6 +420,11 @@ def summary(message, results=()):
         lines += ["| Test | At the base | At the head |", "| --- | --- | --- |"]
         lines += [f"| `{r['test']}` | {r['base']} | {r['head']} |" for r in results]
         lines.append("")
+        for r in results:
+            for side, words in SIDES:
+                why = (r.get("why") or {}).get(side) or {}
+                if why.get("lines"):
+                    lines += [f"Last error lines of `{r['test']}` {words}:", "", fence(why["lines"]), ""]
     text = "\n".join(lines)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
@@ -417,6 +478,11 @@ def self_test():
     check("a test that fails at the head fails, named", (ok, "`t.py` does not pass at the head" in msg), (False, True))
     ok, msg = verdict("fix", [{"test": "t.py", "base": "limit", "head": "passed"}])
     check("a test that could not run never passes", (ok, "could not run" in msg), (False, True))
+    why = {"reason": "The run ended before any test reported (no JUnit report): the test could not run.", "lines": ["Error [ERR_X]"]}
+    ok, msg = verdict("fix", [{"test": "t.py", "base": "limit", "head": "passed", "why": {"base": why}}])
+    check("#1047 one that could not run says why, side by side, and never asks for a re-run",
+          (ok, "`t.py` could not run at the base: The run ended before any test reported" in msg, "again" in msg), (False, True, False))
+    check("#1047 its last error lines are fenced longer than any backticks in them", fence(["a ``` b"]), "````\na ``` b\n````")
 
     with tempfile.TemporaryDirectory() as d:
         def sh(*args, cwd=d):

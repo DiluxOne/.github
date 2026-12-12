@@ -19,6 +19,8 @@
 #      the test by a relay the runner's user starts (relay_start);
 #   3. the verdict is the way's JUnit report (scripts/repro-ways.py verdict):
 #      outcome=reproduced|passed|broken, or `limit` when setup failed, the
+#      run ended before any test reported (no JUnit report: the test could
+#      not run, #1047), the
 #      repository's own test setup (or its teardown, when the test reached
 #      no verdict) failed around the test, or setup and run took longer than
 #      the way's `minutes`: the environment, not the bug, so no verdict (its
@@ -256,6 +258,11 @@ run() {
   # environment, not a test written wrong: no verdict, said as such.
   if [ "$rc" -eq 124 ]; then
     limit "The test took longer than the way's $minutes minutes, setup included."
+  elif [ ! -f "$junit" ]; then
+    # #1047: nothing reported, so nothing was decided: the run died before
+    # any test (the repository's own setup project, a tool that could not
+    # start). No verdict, said as such; its last lines are in the tail.
+    limit "The run ended before any test reported (no JUnit report): the test could not run."
   else
     # What the report names the test by: the way's `case`, else its file.
     case=$(jq -r '.case // empty' <<<"$spec"); [ -n "$case" ] || case=$(basename "$test")
@@ -352,7 +359,8 @@ self_test() {
   # then (the PRD's REPRO_SPEC, with no `runs-step`): its test that only
   # greps keeps the report's verdict, as before.
   t "#841 a test sealed before runs-step (its way without the key) keeps the report's verdict" reproduced "$(jq -nc --arg x "$fails" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml; exit 1"), junit: "build/j.xml", minutes: 1, test: "tests/e2e/repro/issue-1.spec.ts"}')"
-  t "a run that writes no report is broken" broken '{"run":"true","junit":"build/j.xml","minutes":1}'
+  t "#1047 a run that writes no report is no verdict (limit)" limit '{"run":"echo \"Error [ERR_SOCKET_CLOSED_BEFORE_CONNECTION]\"; exit 1","junit":"build/j.xml","minutes":1}'
+  if grep -q "the test could not run" "$d/out/reason.txt" && grep -q "ERR_SOCKET_CLOSED" "$d/out/output-tail.txt"; then echo "ok   #1047 its reason says it could not run, and the tail keeps its last lines"; else echo "FAIL #1047 its reason says it could not run"; fail=1; fi
   t "the test is in place when the command runs" passed "$(jq -nc --arg x "$pass" '{run: ("test -f tests/e2e/repro/issue-1.spec.ts && printf %s " + ($x|@sh) + " > build/j.xml"), junit: "build/j.xml", minutes: 1}')"
   t "but not while setup runs" limit '{"setup":["test ! -f tests/e2e/repro/issue-1.spec.ts && exit 9"],"run":"true","junit":"build/j.xml","minutes":1}'
   rm -rf tests build
@@ -375,7 +383,7 @@ self_test() {
   got=$(DX_REPRO_UNCONFINED=1 REPRO_SPEC=$spec_ref GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
   if [ "$got" = "outcome=passed" ]; then echo "ok   #397 run-ref runs the committed test against REF's tree, out of it during setup, no .git"; else echo "FAIL #397 run-ref ($got)"; fail=1; fi
   got=$(DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("grep -qx uncommitted src/code.txt; exit 1")' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
-  if [ "$got" = "outcome=broken" ]; then echo "ok   #397 run-ref never sees the working tree's uncommitted change"; else echo "FAIL #397 run-ref saw the working tree ($got)"; fail=1; fi
+  if [ "$got" = "outcome=limit" ]; then echo "ok   #397 run-ref never sees the working tree's uncommitted change"; else echo "FAIL #397 run-ref saw the working tree ($got)"; fail=1; fi
   # #734: TEST_REF, the test of another commit (the head) against REF's
   # tree (the base), placed at its own path over REF's copy.
   local base_sha
