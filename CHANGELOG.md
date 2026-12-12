@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.25.0](https://github.com/DiluxOne/.github/releases/tag/v7.25.0) · 2026-12-12
+
+### Features
+
+- a change to workflows waits for a decider's /autopilot workflows ([#1078](https://github.com/DiluxOne/.github/pull/1078))
+
 ## [7.24.4](https://github.com/DiluxOne/.github/releases/tag/v7.24.4) · 2026-12-12
 
 ### Fixes
@@ -16,6 +22,10 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 - turn the merge queue on for DiluxOne/.github ([#1086](https://github.com/DiluxOne/.github/pull/1086))
 - .github's required checks report in a merge queue ([#1081](https://github.com/DiluxOne/.github/pull/1081))
+
+### Maintenance
+
+- release v7.24.4 ([#1092](https://github.com/DiluxOne/.github/pull/1092))
 
 ## [7.24.3](https://github.com/DiluxOne/.github/releases/tag/v7.24.3) · 2026-12-12
 
