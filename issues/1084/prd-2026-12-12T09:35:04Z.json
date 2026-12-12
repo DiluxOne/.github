@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1084,
+  "prd_sha256": "f007f9421c153b471d2233d0f9ac91eb2d886990997a0ae11c4cc81c867b5878",
+  "prd": "### Problem\n\nThe queue that #1081 prepared for is still off in .github, and the by-hand merge script would fail once it is on.\n\n### Scope\n\n- repos.yml `.github` `merge-queue`, then `sync-repos.py merge-queue --repo .github`.\n- `scripts/squash-merge.sh`.\n\n### Out of scope\n\n- The queue's settings themselves (org.yml).\n\n### Acceptance criteria\n\n- C1: Given repos.yml after the change, when `sync-repos.py merge-queue --repo .github --dry-run` runs, then it would turn the queue on for main.\n- C2: Given `scripts/squash-merge.sh`, when it merges, then it does not pass `--delete-branch`.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T09:35:04Z",
+  "policy": "DiluxOne/.github@edd79586a2e6"
+}
