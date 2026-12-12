@@ -991,6 +991,12 @@ jobs:
             ISSUE_TYPE=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.type.name // ""' || true)  # G3 checks it again, failing closed
             export ISSUE_TYPE
             python3 .dx-central/scripts/autopilot.py prompt spec > "$DX_IO/prompt.md"
+            # #1007: the `spec` helper's G3 (the Type, the kind, the PRD
+            # alone), so a Spec refused for its threats alone is asked for
+            # them once in the same run. None when it cannot be written:
+            # the draft job's G3 decides, as before.
+            KIND=$(python3 .dx-central/scripts/impact.py kind 2>/dev/null || true) \
+              python3 .dx-central/scripts/autopilot.py g3-input > "$DX_IO/g3.json" || rm -f "$DX_IO/g3.json"
             exit 0
           fi
           python3 .dx-central/scripts/autopilot.py inputs "$MODE"

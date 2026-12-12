@@ -5677,6 +5677,48 @@ def spec_problem(text):
     return ""
 
 
+# #1007: what prep leaves for the `spec` helper's G3 (the issue's Type, the
+# repository's kind and the PRD alone), and the note the helper keeps once
+# it has refused a Spec for its threats alone (the trigger's hits).
+G3_INPUT = "g3.json"
+THREATS_NOTE = "threats-refused.txt"
+THREATS_HEAD = "### Spec: threats"
+
+
+def threats_only(errors):
+    """Whether G3 refuses a Spec only because its threats section is
+    missing or empty (#1007): every error is a `### Spec: threats` one. Pure."""
+    errors = [e for e in errors or [] if e]
+    return bool(errors) and all(e.startswith(THREATS_HEAD) for e in errors)
+
+
+def spec_g3(io, text):
+    """G3 on the PRD prep left in IO's g3.json and the agent's Spec TEXT,
+    with the threat trigger on the Spec (#958), as the draft job checks it:
+    (errors, hits); None when g3.json or the trigger cannot be read (the
+    Spec is queued as before and the draft job's G3 decides, failing closed)."""
+    try:
+        with open(os.path.join(io, G3_INPUT), encoding="utf-8") as fh:
+            got = json.load(fh)
+        prd = str(got.get("prd") or "").strip()
+        if not prd:
+            return None
+        body = prd + "\n\n" + (text or "")
+        hits = schema.spec_threats(body, str(got.get("kind") or ""))
+        result = schema.check(body, "spec", issue_type=str(got.get("type") or "") or None, threats=hits)
+    except Exception:  # noqa: BLE001  not known here: the draft job's G3 decides
+        return None
+    return result["errors"], hits
+
+
+def threats_ask(hits):
+    """What the helper answers when G3 refuses the Spec for its threats
+    alone, the first time (#1007): what fired, and what to add."""
+    return (f"No: G3 refuses this Spec only because it has no `{THREATS_HEAD}` section: it touches {'; '.join(hits)[:400]}. "
+            f"Add `{THREATS_HEAD}` (a short STRIDE over its data, permissions and inputs: each threat and what stops it) "
+            "to the file and run spec again. This is the one second chance: a Spec still without it stops the run.")
+
+
 def local_subjects(base):
     """The subjects of the commits on the local branch since base."""
     out = subprocess.run(["git", "log", "--format=%s", f"{base}..HEAD"] if base else ["git", "log", "--format=%s", "-n", "300", "HEAD"],
@@ -6108,6 +6150,14 @@ def agent_helper(argv, io):
         why = spec_problem(text)
         if why:
             print(f"No: the Spec is not appended: {why}. Fix the file and run it again.")
+            return 1
+        # #1007: a Spec G3 refuses for its threats alone is asked for them
+        # once, here, in the same run; anything else goes on as before.
+        g3 = spec_g3(io, text)
+        if g3 is not None and threats_only(g3[0]):
+            with open(os.path.join(io, THREATS_NOTE), "w", encoding="utf-8") as fh:
+                fh.write("".join(h + "\n" for h in g3[1]))
+            print(threats_ask(g3[1]))
             return 1
         queue(io, {"kind": "spec", "text": text})
         print("Kept: the workflow appends your Spec to the issue when you end. End now.")
@@ -7560,6 +7610,12 @@ def main(argv):
         prd, kind = schema.part_text(body, "prd"), kind_notes()[0]
         print(prompt_spec(repo, number, prd, ev, os.environ.get("ISSUE_TYPE", ""), mode_of(pol), read_file_env("SETTLED"),
                           read_file_env("ANSWERS"), prd_threats(prd, kind), threat_watch(kind)))
+        return 0
+    if argv[:1] == ["g3-input"]:
+        # #1007: what the `spec` helper checks G3 with, beside the Spec's
+        # prompt: the issue's Type, the kind (KIND) and the PRD alone.
+        print(json.dumps({"type": os.environ.get("ISSUE_TYPE", ""), "kind": os.environ.get("KIND", ""),
+                          "prd": schema.part_text(body, "prd")}))
         return 0
     if argv[:2] == ["prompt", "work"]:
         info = pr_json(repo, pr, "body")
