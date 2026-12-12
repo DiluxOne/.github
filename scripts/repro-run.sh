@@ -44,7 +44,8 @@
 #                              the test at PATH as committed at REF, run the
 #                              same way against a clean copy of REF's tree
 #                              (git archive: no uncommitted change, no .git,
-#                              the test taken out until setup is done), with
+#                              the test taken out until setup is done), in a
+#                              folder named as the checkout's own (#1072), with
 #                              the working tree's vendor/ when REF has none
 #                              (installed by the caller, as the run job of
 #                              issue-repro.yml does) and its .dx-central/
@@ -369,17 +370,31 @@ discard() {
     || echo "::warning::Could not remove all of $* after the run." >&2
 }
 
+# The name of the folder REF's tree goes in: the checkout's own, or `tree`
+# when it has none a folder can take (#1072).
+tree_name() {
+  local name
+  name=$(basename -- "$1")
+  case "$name" in "" | / | . | ..) name=tree ;; esac
+  printf '%s\n' "$name"
+}
+
 # The test at PATH as committed at REF, run against REF's own tree, never
-# the working tree (#397).
+# the working tree (#397). The tree is in a folder named as the checkout's
+# own (the repository's name in Actions), inside a temporary one: wp-env
+# mounts a plugin from the folder it runs in, and a plugin under another
+# name (repro-tree.XXXXXX) is another plugin to WordPress (#1072).
 run_ref() {
-  local ref=$1 path=$2 dir=${3:-} tmp tree rc=0 work=$PWD keep=yes
+  local ref=$1 path=$2 dir=${3:-} tmp base tree rc=0 work=$PWD keep=yes
   case "$path" in /* | *..* | "") echo "::error::Not a test path: $path" >&2; return 2 ;; esac
   export SPEC=${SPEC:-${REPRO_SPEC:-}} THEME=${THEME:-${REPRO_THEME:-}}
   [ -n "$SPEC" ] || { echo "::error::No way to run it: SPEC (or REPRO_SPEC) is empty." >&2; return 2; }
   if [ "$(jq -r '.test // empty' <<<"$SPEC")" != "$path" ]; then echo "::error::$path is not the way's test." >&2; return 2; fi
   tmp=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-test.XXXXXX")
-  tree=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-tree.XXXXXX")
-  [ -n "$dir" ] || { dir="$tree.out"; keep=no; }
+  base=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-tree.XXXXXX")
+  tree="$base/$(tree_name "$work")"
+  mkdir "$tree"
+  [ -n "$dir" ] || { dir="$base.out"; keep=no; }
   git show "${TEST_REF:-$ref}:$path" > "$tmp"
   git archive --format=tar "$ref" | tar -x -C "$tree"
   # Out of the tree until the way's setup is done, as in the reproduction.
@@ -389,7 +404,7 @@ run_ref() {
   # Playwright configuration from them): left out by git archive (#409).
   if [ -d "$work/.dx-central" ] && [ ! -e "$tree/.dx-central" ]; then cp -a "$work/.dx-central" "$tree/.dx-central"; fi
   (cd "$tree" && TEST=$path run "$tmp" "$dir") || rc=$?
-  discard "$tmp" "$tree"
+  discard "$tmp" "$base"
   [ "$keep" = yes ] || discard "$dir"
   return "$rc"
 }
@@ -458,6 +473,13 @@ self_test() {
   if [ "$got" = "outcome=passed" ]; then echo "ok   #397 run-ref runs the committed test against REF's tree, out of it during setup, no .git"; else echo "FAIL #397 run-ref ($got)"; fail=1; fi
   got=$(DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("grep -qx uncommitted src/code.txt; exit 1")' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
   if [ "$got" = "outcome=broken" ]; then echo "ok   #397 run-ref never sees the working tree's uncommitted change"; else echo "FAIL #397 run-ref saw the working tree ($got)"; fail=1; fi
+  # #1072: the way runs in a folder named as the checkout's own (wp-env
+  # mounts the plugin under that name), and its temporary parent goes.
+  local rt="$d/rt"
+  mkdir -p "$rt"
+  got=$(RUNNER_TEMP=$rt DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("[ \"$(basename \"$PWD\")\" = repo ] && " + .run)' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
+  if [ "$got" = "outcome=passed" ] && ! ls -A "$rt" | grep -q '^repro-'; then echo "ok   #1072 run-ref runs the way in a folder named as the checkout, and removes its parent"; else echo "FAIL #1072 run-ref's folder ($got, left: $(ls -A "$rt"))"; fail=1; fi
+  if [ "$(tree_name /x/diluxone-users)|$(tree_name /)" = "diluxone-users|tree" ]; then echo "ok   #1072 the tree's folder takes the checkout's name, or tree"; else echo "FAIL #1072 tree_name"; fail=1; fi
   # #734: TEST_REF, the test of another commit (the head) against REF's
   # tree (the base), placed at its own path over REF's copy.
   local base_sha
@@ -472,7 +494,7 @@ self_test() {
   # run still ends with its verdict and exit 0.
   got=$(DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = "mkdir -p build/locked && : > build/locked/f && chmod 500 build/locked && " + .run' <<<"$spec_ref") GITHUB_OUTPUT='' bash "$HERE/repro-run.sh" run-ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null; echo "rc=$?")
   if grep -qx 'outcome=passed' <<<"$got" && grep -qx 'rc=0' <<<"$got"; then echo "ok   #421 a file left that cannot be removed changes neither the verdict nor the exit"; else echo "FAIL #421 the cleanup changed the outcome ($(tr '\n' ' ' <<<"$got"))"; fail=1; fi
-  find "${TMPDIR:-/tmp}" -maxdepth 3 -path '*repro-tree.*/build/locked' -exec chmod 700 {} + 2>/dev/null || true
+  find "${TMPDIR:-/tmp}" -maxdepth 4 -path '*repro-tree.*/build/locked' -exec chmod 700 {} + 2>/dev/null || true
   mkdir -p .dx-central && printf 'org\n' > .dx-central/conf && printf '/.dx-central/\n' >> .git/info/exclude
   got=$(DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.setup += ["test -f .dx-central/conf"]' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
   if [ "$got" = "outcome=passed" ]; then echo "ok   #409 run-ref's tree has the working tree's .dx-central/, which git archive leaves out"; else echo "FAIL #409 run-ref's tree lacks .dx-central/ ($got)"; fail=1; fi

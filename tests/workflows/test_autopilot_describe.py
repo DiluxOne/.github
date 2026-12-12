@@ -264,3 +264,19 @@ def test_a_reused_verdict_on_the_same_description_keeps_its_mismatch(tmp_path):
     assert (out["description_ok"], out["description_mismatch"]) == ("false", "true")
     out = reuse(tmp_path / "b", "The body", True)
     assert (out["description_ok"], out["description_mismatch"]) == ("true", "false")
+
+
+def test_the_agent_runs_describe_and_its_intent_is_queued(tmp_path):
+    """#1071 C1: with DX_IO set (the agent's job), `describe FILE` reaches the
+    agent's helper instead of "Not available to the agent" (exit 64)."""
+    (tmp_path / "pr.md").write_text("## 📝 What changes\n\nOld.\n\n## 💡 Why\n\nCloses #7.\n", encoding="utf-8")
+    (tmp_path / "describe.md").write_text("## What changes\n\nNew.\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+    env.update({"GITHUB_REPOSITORY": "o/r", "PR": "8", "DX_IO": str(tmp_path)})
+    out = subprocess.run(["python3", str(ROOT / "scripts" / "autopilot.py"), "describe", str(tmp_path / "describe.md")],
+                         capture_output=True, text=True, env=env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    queued = [json.loads(line) for line in (tmp_path / "outbox.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [q["kind"] for q in queued] == ["describe"]
+    assert "\nNew.\n" in (tmp_path / "pr.md").read_text(encoding="utf-8")
+    assert "Closes #7." in (tmp_path / "pr.md").read_text(encoding="utf-8")
