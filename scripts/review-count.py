@@ -16,6 +16,9 @@ author's, and it never blocks.
                            the pull request introduced a blocker or major,
                            whatever the model said; the model's `blocking`
                            only when the findings cannot be counted
+  review-count.py mode     the scope's facts (a JSON object) on stdin: the
+                           review's mode, full, incremental, reuse or
+                           capped (#1062)
   review-count.py --test   self-test
 """
 import json
@@ -42,6 +45,26 @@ def blocking(verdict):
     if isinstance(findings, list):
         return serious(findings) > 0
     return verdict.get("blocking") is not False
+
+
+def mode(s):
+    """The review's mode from the scope's facts (#1062), pure: `full` (the
+    review:full label), `reuse` (the head already has a verdict and nothing
+    was settled since), `capped` (the automatic reviews are spent), else
+    `incremental` when the range since the last review can be read, or
+    `full`. The cap holds for every pull request but the autopilot's own
+    (`own`, autopilot.py's autopilots_own) whose last review blocked: its fix
+    round's push is what that review asked for, so it is reviewed (C1)."""
+    last = s.get("last") or ""
+    verdict = s.get("has_verdict") is True
+    if s.get("full") is True:
+        return "full"
+    if last and last == s.get("head") and verdict and not s.get("settled"):
+        return "reuse"
+    if last and verdict and int(s.get("count") or 0) >= int(s.get("max") or 5):
+        if not (s.get("own") is True and s.get("blocking") is True):
+            return "capped"
+    return "incremental" if last and s.get("incremental") is True else "full"
 
 
 def line(findings):
@@ -85,6 +108,15 @@ def self_test():
     bcli = lambda text: _sp.run([sys.executable, _os.path.abspath(__file__), "blocking"], input=text, capture_output=True, text=True)
     check("cli blocking: not an object is an error", (bcli("[]").returncode, bcli("").returncode, bcli('{"blocking":fal').returncode), (1, 1, 1))
     check("cli blocking: prints true or false", (bcli('{"blocking":false,"findings":[{"severity":"major"}]}').stdout.strip(), bcli('{"blocking":true,"findings":[]}').stdout.strip()), ("true", "false"))
+    st = {"full": False, "last": "a", "head": "b", "has_verdict": True, "settled": 0, "count": 5, "max": 5, "incremental": True}
+    check("mode: the label asks for a full review", mode({**st, "full": True}), "full")
+    check("mode: a verdict of the head is reused", mode({**st, "head": "a"}), "reuse")
+    check("mode: a settled finding is read again", mode({**st, "head": "a", "settled": 1, "count": 1}), "incremental")
+    check("mode: a person's pull request past the cap is capped", mode({**st, "own": False, "blocking": True}), "capped")
+    check("#1062 C1 mode: the autopilot's blocked pull request is reviewed past the cap", mode({**st, "own": True, "blocking": True}), "incremental")
+    check("#1062 C1 mode: the autopilot's passed pull request is capped", mode({**st, "own": True, "blocking": False}), "capped")
+    check("mode: no range is a full review", mode({**st, "count": 1, "incremental": False}), "full")
+    check("mode: no previous review is a full review", mode({"last": "", "count": 0}), "full")
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 
@@ -113,6 +145,16 @@ def main(argv):
             print("review-count.py: the verdict is not a JSON object", file=sys.stderr)
             return 1
         print("true" if blocking(verdict) else "false")
+        return 0
+    if argv == ["mode"]:
+        try:
+            state = json.loads(sys.stdin.read())
+        except ValueError:
+            state = None
+        if not isinstance(state, dict):
+            print("review-count.py: the scope is not a JSON object", file=sys.stderr)
+            return 1
+        print(mode(state))
         return 0
     print(__doc__, file=sys.stderr)
     return 64

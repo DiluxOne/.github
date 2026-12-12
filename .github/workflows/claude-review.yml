@@ -406,6 +406,26 @@ jobs:
 
           # Labels are read live, not from the event, so `review:full` works on a re-run too.
           FULL_LABEL=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("review:full") != null')
+          # #1062 C1: the autopilot's own pull request (the App opened it and
+          # it carries `autopilot`, autopilot.py's autopilots_own; never its
+          # text) is reviewed past the cap when its last review blocked.
+          # shellcheck disable=SC2016 # jq, not shell.
+          OWN=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json author,labels \
+                --jq '((.author.login // "") as $a | ($a == env.BOT or $a == ("app/" + (env.BOT | rtrimstr("[bot]"))))) and ([.labels[].name] | index("autopilot") != null)' 2>/dev/null) || OWN=false
+          [ "$OWN" = true ] || OWN=false
+          # The mode is review-count.py's (#1062), a pure function of these facts.
+          pick_mode() {
+            local inc=false
+            if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null \
+               && git merge-base --is-ancestor "$last" "$HEAD" \
+               && [ -z "$(git rev-list --merges "$last..$HEAD")" ]; then inc=true; fi
+            jq -n --argjson full "$FULL_LABEL" --arg last "$last" --arg head "$HEAD" --arg verdict "$has_verdict" \
+                  --argjson settled "${settled_since:-0}" --argjson count "${count:-0}" --argjson max "${MAX_AUTO:-5}" \
+                  --argjson own "$OWN" --argjson inc "$inc" --slurpfile prev "$RUNNER_TEMP/previous.json" \
+                  '{full:$full, last:$last, head:$head, has_verdict:($verdict == "yes"), settled:$settled, count:$count, max:$max,
+                    own:$own, blocking:(($prev[0] // {}).blocking == true), incremental:$inc}' \
+              | python3 .dx-central/scripts/review-count.py mode
+          }
 
           # An edit on a commit the review has no verdict of (#832 C4): it
           # waits only while an older run's review of that commit is queued
@@ -418,7 +438,7 @@ jobs:
           # a push's run would, within a push's 30 minutes.
           if [ "$ACTION" = edited ] && [ "$FULL_LABEL" != true ] \
              && ! { [ "$last" = "$HEAD" ] && [ "$has_verdict" = yes ]; } \
-             && ! { [ -n "$last" ] && [ "$count" -ge "$MAX_AUTO" ] && [ "$has_verdict" = yes ]; }; then
+             && [ "$(pick_mode)" != capped ]; then
             # Up to 30 minutes, as long as a push's review job can run,
             # polled every 15 seconds (#694); the edit's job has 60.
             polls=0
@@ -451,17 +471,10 @@ jobs:
               sleep 15
             done
           fi
-          mode=full; range=""
-          if [ "$FULL_LABEL" = true ]; then
-            mode=full
-          elif [ "$last" = "$HEAD" ] && [ "$has_verdict" = yes ] && [ "$settled_since" = 0 ]; then
-            mode=reuse
-          elif [ -n "$last" ] && [ "$count" -ge "$MAX_AUTO" ] && [ "$has_verdict" = yes ]; then
-            mode=capped
-          elif [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null \
-               && git merge-base --is-ancestor "$last" "$HEAD" \
-               && [ -z "$(git rev-list --merges "$last..$HEAD")" ]; then
-            mode=incremental; range="$last..$HEAD"
+          mode=$(pick_mode)
+          range=""; if [ "$mode" = incremental ]; then range="$last..$HEAD"; fi
+          if [ "$mode" != capped ] && [ "$OWN" = true ] && [ -n "$last" ] && [ "$count" -ge "$MAX_AUTO" ] && [ "$FULL_LABEL" != true ]; then
+            echo "The autopilot's pull request: its last review blocked, so the fix round's push is reviewed past the cap of $MAX_AUTO (#1062)."
           fi
           model=$MODEL; effort=$EFFORT
           if [ -z "$model" ]; then echo "::warning::The policy at central-ref gave no model; using the default."; model=claude-sonnet-5-5; fi
