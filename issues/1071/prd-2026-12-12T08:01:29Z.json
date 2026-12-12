@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1071,
+  "prd_sha256": "985da4538558c05aa48204a48facffb3890224cb0f65c8f2d79ecde2d7a68c9e",
+  "prd": "### Problem\n\nA review that blocks on a description that does not match the code can never be answered by the autopilot, so the pull request stops for a person.\n\n### Scope\n\n- AGENT_COMMANDS in scripts/autopilot.py, with a test.\n\n### Out of scope\n\n- What `describe` accepts.\n\n### Acceptance criteria\n\n- C1: Given an autopilot round, when the agent runs `autopilot.py describe FILE` with a valid file, then the command is accepted and the description is queued.\n- C2: Given the agent dispatcher, when the self-test runs, then every command it implements for the agent is in AGENT_COMMANDS.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T08:01:29Z",
+  "policy": "DiluxOne/.github@7e04fce0715e"
+}
