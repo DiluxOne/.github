@@ -55,3 +55,8 @@ def test_phpunit_13_passes_with_no_deprecation(tmp_path, kind):
     assert "deprecat" not in (res.stdout + res.stderr).lower()
     assert calls and FLAG not in calls
 
+
+@pytest.mark.parametrize("version", ["12.5.0", "9.6.0", "v12.0.1"])
+def test_phpunit_12_or_older_keeps_the_flag(tmp_path, version):
+    res, calls = run(tmp_path, version)
+    assert FLAG in calls, calls
