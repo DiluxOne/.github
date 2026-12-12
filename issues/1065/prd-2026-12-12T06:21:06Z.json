@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1065,
+  "prd_sha256": "dc7451b1c6edbd6f78b242e53d874a13574079e94c9d0c395d6336d89e4d61de",
+  "prd": "### Problem\n\nThe autopilot's own safety restore is committed as work, so a round can silently revert a pull request's change to AGENTS.md, CLAUDE.md or the other configuration paths, and the pull request fails a test it had passed.\n\n### Scope\n\n- The work job's end in .github/workflows/autopilot.yml (the work-left commit and the bundle), with a test.\n\n### Out of scope\n\n- Which paths the action restores and when.\n\n### Acceptance criteria\n\n- C1: Given a round whose START has an AGENTS.md that differs from main, when the round ends before the agent's end, then the work-left commit does not change AGENTS.md.\n- C2: Given the same for each path the action restores (.claude, .mcp.json, .claude.json, .gitmodules, .ripgreprc, CLAUDE.md, CLAUDE.local.md, AGENTS.md, .husky), when the round ends, then none of them differs from START in the pushed bundle unless the agent changed it on purpose in its own commit.\n- C3: Given a round where the agent changed other files and did not commit them, when it ends, then those files are still committed as work left.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-12T06:21:06Z",
+  "policy": "DiluxOne/.github@7e04fce0715e"
+}
