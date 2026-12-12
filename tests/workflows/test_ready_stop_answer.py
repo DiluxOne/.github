@@ -245,3 +245,31 @@ def test_c2_a_continue_with_no_answer_on_its_board_runs_no_fix_round(tmp_path):
     assert ran.output.get("mode") == "continue" and "answered" not in ran.output, ran.output
     assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
     assert json.loads((ran.temp / "state.json").read_text())["pr"].get("answered") is False
+
+
+# C3
+
+
+def test_c3_a_draft_ignores_the_answer_key_and_continues_as_before():
+    open_ = "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n"
+    done = "<!-- dx-checklist -->\n- [x] **C1** x\n<!-- /dx-checklist -->\n"
+    for body, action in ((open_, "work"), (done, "finish")):
+        got = autopilot.next_step(state(draft=True, answered=True, body=body))
+        assert got == autopilot.next_step(state(draft=True, body=body)), got
+        assert got["action"] == action and got["as"] == "continue" and "answered" not in got, got
+
+
+def test_c3_the_answer_to_a_stopped_draft_writes_no_key_and_continues(tmp_path):
+    ran = answer(tmp_path, "autopilot,needs-human", draft=True)
+    assert not answered_stop_writes(ran), ran.calls
+    assert continue_at(ran), ran.calls
+    assert ["gh", "api", "-X", "DELETE", "repos/o/r/issues/9/labels/needs-human"] in ran.calls, ran.calls
+
+
+def test_c3_a_drafts_continue_stays_a_continue(tmp_path):
+    ran = what(tmp_path, draft=True, answered_stop=None)
+    assert ran.output.get("mode") == "continue" and "answered" not in ran.output, ran.output
+    # A key left on a draft's board (it became a draft again) is cleared and starts no fix round.
+    ran = what(tmp_path / "b", draft=True)
+    assert ran.output.get("mode") == "continue" and "answered" not in ran.output, ran.output
+    assert ["receipts.py", "pr", "9", "state", "set", "answered_stop="] in ran.calls, ran.calls
