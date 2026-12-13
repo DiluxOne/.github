@@ -68,6 +68,19 @@ pre-pr-make:
   finally:
     - npx wp-env stop
 
+# What a GitHub-hosted runner carries that this kind's checks never use
+# (#1138, scripts/runner-room.sh): the autopilot removes it before `make
+# pre-pr`, whose wp-env stacks need the disk.
+runner-room:
+  - /usr/share/dotnet
+  - /usr/local/lib/android
+  - /opt/ghc
+  - /usr/local/.ghcup
+  - /opt/hostedtoolcache/CodeQL
+  - /usr/share/swift
+  - /usr/local/share/powershell
+  - /usr/local/julia*
+
 # The commands `pre-pr-make` runs that a bare runner may not have, and the
 # apt package of each (#682, scripts/pre-pr.py tools): the autopilot's
 # `work` and `verify` jobs install the packages of those missing before

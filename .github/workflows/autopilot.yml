@@ -1634,6 +1634,12 @@ jobs:
       - name: The security gate's tools
         run: test ! -f .dx-central/scripts/security-gate.py || python3 .dx-central/scripts/security-gate.py install
 
+      # #1138: room on a GitHub-hosted runner's disk for `make pre-pr`'s
+      # wp-env stacks: what the repository's kind lists as never used
+      # (its pack's `runner-room`) removed first.
+      - name: Room on the runner's disk
+        run: bash .dx-central/scripts/runner-room.sh
+
       # #682: the tools the kind's `make pre-pr` needs that the runner
       # lacks (its pack's `pre-pr-tools`, scripts/pre-pr.py tools), so the
       # agent's own `check` runs on what `verify` runs on. From the
@@ -1994,6 +2000,12 @@ jobs:
       # code runs; `make pre-pr`'s own install then finds them in the cache.
       - name: The security gate's tools
         run: test ! -f .dx-central/scripts/security-gate.py || python3 .dx-central/scripts/security-gate.py install
+
+      # #1138: room on a GitHub-hosted runner's disk for `make pre-pr`'s
+      # wp-env stacks: what the repository's kind lists as never used
+      # (its pack's `runner-room`) removed first.
+      - name: Room on the runner's disk
+        run: bash .dx-central/scripts/runner-room.sh
 
       # #682: the tools the kind's `make pre-pr` needs that the runner
       # lacks (its pack's `pre-pr-tools`, scripts/pre-pr.py tools), before
