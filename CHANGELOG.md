@@ -2,6 +2,19 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.26.2](https://github.com/DiluxOne/.github/releases/tag/v7.26.2) · 2026-12-13
+
+### Fixes
+
+- the sandbox judges PHPUnit's output without its colours ([#1126](https://github.com/DiluxOne/.github/pull/1126))
+- the browser way relays wp-env as the network way ([#1124](https://github.com/DiluxOne/.github/pull/1124))
+- Test first gives the base the PR's test helpers ([#1122](https://github.com/DiluxOne/.github/pull/1122))
+- the sync drops own checks below the PHP floor ([#1119](https://github.com/DiluxOne/.github/pull/1119))
+
+### Maintenance
+
+- release v7.26.1 ([#1120](https://github.com/DiluxOne/.github/pull/1120))
+
 ## [7.26.1](https://github.com/DiluxOne/.github/releases/tag/v7.26.1) · 2026-12-13
 
 ### Fixes
