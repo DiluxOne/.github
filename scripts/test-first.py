@@ -32,6 +32,9 @@ request cannot exempt itself:
              gate G7 reads (scripts/autopilot.py criteria_evidence): none,
              and it is this check, "test-first / Test first", for a `fix`
              or `feat` pull request only
+  folder     {glob, pattern} (#1136): the root file whose name, without its
+             extension, names the folder each tree runs in (a plugin's
+             slug); left out, the checkout's own name
   not-tests  [globs]: never a test, whatever `tests` says (release
              scenarios, fixtures, expected outputs)
 
@@ -72,6 +75,7 @@ The verdict:
 The message goes to the job summary ($GITHUB_STEP_SUMMARY) too.
 """
 import importlib.util
+import fnmatch
 import json
 import os
 import re
@@ -86,7 +90,7 @@ import repos_conf  # noqa: E402
 # The types whose pull request alters behaviour the check tests.
 TESTED = ("fix", "feat")
 KEY = "test-first"
-KEYS = {"setup", "tests", "not-tests"}
+KEYS = {"setup", "tests", "not-tests", "folder"}
 # A pull request with more tests than this is asked to split (Spec: threats).
 MAX_TESTS = 20
 # What a test's path may hold: it reaches a shell through the scripts.
@@ -137,6 +141,8 @@ def merged(*layers):
             out["setup"] = [setup] if isinstance(setup, str) else list(setup or [])
         out["tests"] += list(layer.get("tests") or [])
         out["not-tests"] += list(layer.get("not-tests") or [])
+        if "folder" in layer:
+            out["folder"] = layer["folder"]
         out["unknown"] = sorted(set(out.get("unknown", [])) | (set(layer) - KEYS))
     return out
 
@@ -164,6 +170,10 @@ def problems(decl, ways):
             out.append(f"{KEY}.tests[{i}].way: '{entry.get('way')}' is no way of its `repro:` ({', '.join(ways) or 'none'})")
     if not all(isinstance(g, str) and g for g in decl["not-tests"]):
         out.append(f"{KEY}.not-tests: a list of globs")
+    folder = decl.get("folder")
+    if folder is not None and not (isinstance(folder, dict) and set(folder) == {"glob", "pattern"}
+                                   and all(isinstance(folder[k], str) and folder[k] for k in folder)):
+        out.append(f"{KEY}.folder: `{{glob, pattern}}`, the root file whose name the tree's folder takes")
     return out
 
 
@@ -217,6 +227,31 @@ def declared(conf, name, policy, kinds_dir):
     when it does not (scripts/sync-repos.py)."""
     _, pack = ways_mod.pack_of(kinds_dir, conf, name, policy or {})
     return merged(pack.get(KEY), repos_conf.value(conf, name, KEY), (policy or {}).get(KEY)) is not None
+
+
+FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def folder_of(root, ref, rule):
+    """The folder the tree runs in (#1136): RULE, the declaration's
+    `folder: {glob, pattern}`, names the root file at REF whose first 8 KB
+    match PATTERN, and the folder is that file's name without its extension
+    (a WordPress plugin's main file, named as its slug: the folder
+    wordpress.org installs it in). "" when there is no rule, no such file,
+    more than one, or a name that is not a plain folder name."""
+    if not isinstance(rule, dict) or not rule.get("glob") or not rule.get("pattern"):
+        return ""
+    listed = git(root, "ls-tree", "--name-only", ref)
+    if listed.returncode != 0:
+        return ""
+    found = []
+    for name in listed.stdout.splitlines():
+        if "/" in name or not fnmatch.fnmatch(name, rule["glob"]):
+            continue
+        shown = git(root, "show", f"{ref}:{name}")
+        if shown.returncode == 0 and re.search(rule["pattern"], shown.stdout[:8192]):
+            found.append(os.path.splitext(name)[0])
+    return found[0] if len(found) == 1 and FOLDER.fullmatch(found[0]) else ""
 
 
 def changed(root, base, head):
@@ -301,7 +336,8 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         # The kind goes with the test: the sandbox runs that kind's unit
         # suite (#1069, scripts/unit-suite.py), wherever the kind is declared.
         out["tests"].append({"test": path, "way": way_name, "sandbox": str(way.get("sandbox") or ""),
-                             "spec": spec_of(way, path, number, central, kind), "kind": kind})
+                             "spec": spec_of(way, path, number, central, kind), "kind": kind,
+                             "folder": folder_of(root, head, decl.get("folder"))})
     out["setup"] = decl["setup"]
     out["result"] = "run"
     out["message"] = "Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head."
@@ -401,6 +437,9 @@ def run_one(root, central, test, ref, test_ref, out_dir, support=()):
     if support:
         env["TEST_SUPPORT"] = "\n".join(support)
     env.pop("KIND", None)
+    env.pop("TREE_NAME", None)
+    if FOLDER.fullmatch(str(test.get("folder") or "")):
+        env["TREE_NAME"] = test["folder"]
     if test.get("kind"):
         env["KIND"] = test["kind"]
     if test["sandbox"]:

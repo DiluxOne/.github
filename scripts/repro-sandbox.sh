@@ -222,7 +222,8 @@ run_ref() {
   fi
   tmp=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-test.XXXXXX")
   base=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/repro-tree.XXXXXX")
-  name=$(basename -- "$work")
+  # #1136: the folder the kind names (TREE_NAME), else the checkout's own.
+  if [[ "${TREE_NAME:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]]; then name=$TREE_NAME; else name=$(basename -- "$work"); fi
   case "$name" in "" | / | . | ..) name=tree ;; esac
   tree="$base/$name"
   git show "${TEST_REF:-$ref}:$path" > "$tmp"
