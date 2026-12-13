@@ -13,13 +13,15 @@ PRD = "### Problem\n\nThe audio goes silent.\n\n### Acceptance criteria\n\n- C1:
 SPEC = "\n### Spec: tests\n\n- C1 → tests/a.php\n"
 
 GH = r'''
+if [ "$1 $2" = "pr list" ]; then printf '%s' "${DX_OPEN_PR:-}"; exit 0; fi
+if [ "$1 $2" = "issue view" ]; then cat "$DX_NOW"; exit 0; fi
 if [ "$1 $2" = "issue edit" ]; then
   for a in "$@"; do if [ "$prev" = --body-file ]; then cp "$a" "$DX_CALLS.body"; fi; prev=$a; done
 fi
 '''
 
 
-def unseal(tmp_path, body, verdict):
+def unseal(tmp_path, body, verdict, now=None, open_pr=""):
     central = tmp_path / "work" / ".dx-central" / "scripts"
     central.mkdir(parents=True)
     (central / "receipts.py").write_text(
@@ -32,9 +34,11 @@ def unseal(tmp_path, body, verdict):
         "elif sys.argv[1] == 'g1': print('{}')\n"
         "elif sys.argv[1] == 'g1-labels': print('awaiting-acceptance'); print('accepted')\n"
         "else: print('C5 added')\n")
+    (tmp_path / "now.md").write_text(body if now is None else now)
     step = workflow("issue-accepted.yml")["jobs"]["unseal"]["steps"][-1]
     ran = run(step, tmp_path, central=False, stubs={"gh": GH},
-              env={"BODY_TEXT": body, "NUMBER": "435", "LABEL": "accepted", "SENDER": "someone", "GH_TOKEN": "x"})
+              env={"BODY_TEXT": body, "NUMBER": "435", "LABEL": "accepted", "SENDER": "someone", "GH_TOKEN": "x",
+                   "DX_NOW": str(tmp_path / "now.md"), "DX_OPEN_PR": open_pr})
     assert ran.code == 0, ran.stderr
     written = Path(str(tmp_path / "calls.jsonl") + ".body")
     return ran, (written.read_text() if written.exists() else None)
@@ -56,5 +60,17 @@ def test_c2_a_prd_as_sealed_keeps_its_spec(tmp_path):
 
 def test_c1_an_edited_prd_with_no_spec_is_not_rewritten(tmp_path):
     ran, written = unseal(tmp_path, PRD, "changed")
+    assert written is None
+    assert "writes a new one" not in (ran.temp / "unseal.md").read_text()
+
+
+def test_c1_the_body_as_it_is_now_keeps_an_edit_since_the_event(tmp_path):
+    later = PRD + "\n### Criticality\n\nNormal\n" + SPEC
+    ran, written = unseal(tmp_path, PRD + SPEC, "changed", now=later)
+    assert written == PRD + "\n### Criticality\n\nNormal\n", written
+
+
+def test_an_open_autopilot_pull_request_keeps_its_spec(tmp_path):
+    ran, written = unseal(tmp_path, PRD + SPEC, "changed", open_pr="fix/435-the-audio")
     assert written is None
     assert "writes a new one" not in (ran.temp / "unseal.md").read_text()

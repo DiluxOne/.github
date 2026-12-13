@@ -424,7 +424,8 @@ jobs:
   # comment says what changed since the seal, section by section, and who
   # may accept it again. The autopilot stops as before, as the seal no
   # longer matches, and a Spec on the body, written for the PRD as it was,
-  # is taken off, so the next run writes one for this PRD (#1157). An edit that leaves the PRD as sealed (the Spec the
+  # is taken off when no pull request of the autopilot's is open for it, so
+  # its next start writes one for this PRD (#1157). An edit that leaves the PRD as sealed (the Spec the
   # autopilot appends, a report above it) changes nothing.
   unseal:
     name: Edited after its acceptance
@@ -481,12 +482,20 @@ jobs:
           done
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
           # #1157: a Spec on the body was written for the PRD as it was
-          # sealed: it goes, so the next run writes one for this PRD.
+          # sealed: it goes, from the body as it is now (an edit since the
+          # event stays), so the autopilot's next start writes one for this
+          # PRD. Not while a pull request of the autopilot's is open for the
+          # issue: only a start writes a Spec, and that pull request keeps
+          # the one it was opened from.
           spec_gone=false
-          python3 .dx-central/scripts/issue-schema.py without-spec < "$BODY" > "$RUNNER_TEMP/no-spec.md"
-          if ! cmp -s "$BODY" "$RUNNER_TEMP/no-spec.md"; then
-            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/no-spec.md" >/dev/null
-            spec_gone=true
+          open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json headRefName --jq '.[].headRefName' | grep -E "^[a-z]+!?/${NUMBER}-" || true)
+          if [ -z "$open_pr" ]; then
+            gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/now.md"
+            python3 .dx-central/scripts/issue-schema.py without-spec < "$RUNNER_TEMP/now.md" > "$RUNNER_TEMP/no-spec.md"
+            if ! cmp -s "$RUNNER_TEMP/now.md" "$RUNNER_TEMP/no-spec.md"; then
+              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/no-spec.md" >/dev/null
+              spec_gone=true
+            fi
           fi
           python3 .dx-central/scripts/receipts.py sealed-prd > "$RUNNER_TEMP/sealed.md" || : > "$RUNNER_TEMP/sealed.md"
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/sealed.md" < "$BODY")
