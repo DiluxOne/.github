@@ -77,7 +77,7 @@ def test_c1_a_network_spec_plans_the_network_way(fresh):
     # The single site's setup, offline (#1147), then the network on it.
     assert spec["setup"][:5] == ["npm ci --no-audit --no-fund", "npx playwright install --with-deps chromium",
                                  f"cp {kind}/playwright.dx-repro-network.config.ts playwright.dx-repro-network.config.ts",
-                                 f"bash {kind}/offline-setup.sh apply", "npx wp-env start"]
+                                 f"bash {kind}/offline-setup.sh apply", f"core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start"]
     assert spec["setup"][5] == f'bash {kind}/network-setup.sh "${{PWD##*/}}"'
     assert spec["run"] == "npx playwright test -c playwright.dx-repro-network.config.ts --project=chromium tests/e2e/network/x.spec.ts"
     browser = PACK["repro"]["ways"]["browser"]
@@ -197,11 +197,11 @@ def test_c3_a_single_site_spec_runs_on_a_single_site_exactly_as_before(fresh, pa
     assert (test["test"], test["way"], test["sandbox"]) == (path, "browser", "")
     kind = str(KIND)
     # The way as it was before #1032, word for word: no network setup; the
-    # wp-env relay since #1123, as the network way has it; offline since #1147.
+    # wp-env relay since #1123, as the network way has it; offline since #1147; the fixed WordPress since #1148.
     assert test["spec"] == {
         "setup": ["npm ci --no-audit --no-fund", "npx playwright install --with-deps chromium",
                   f"cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts",
-                  f"bash {kind}/offline-setup.sh apply", "npx wp-env start"],
+                  f"bash {kind}/offline-setup.sh apply", f"core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start"],
         "run": f"npx playwright test -c playwright.dx-repro.config.ts --project=chromium {path}",
         "relay": {"bin": "node_modules/.bin/wp-env", "script": f"{kind}/wp-env-relay.py"},
         "junit": "build/dx-repro-junit.xml", "teardown": "npx wp-env stop", "minutes": 20, "test": path}
