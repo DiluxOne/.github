@@ -38,6 +38,7 @@ def test_c1_c2_hosted_loses_its_kinds_list_self_hosted_nothing(tmp_path):
 
 
 def test_a_kind_that_lists_nothing_keeps_its_toolchains(tmp_path):
+    assert SCRIPT.is_file(), "nothing makes room on the runner"
     fs, repo = tmp_path / "fs", tmp_path / "repo"
     (fs / "usr/share/dotnet/x").mkdir(parents=True)
     (repo / ".github").mkdir(parents=True)
