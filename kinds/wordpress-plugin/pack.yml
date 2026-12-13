@@ -314,6 +314,30 @@ repro:
       junit: build/dx-repro-junit.xml
       teardown: npx wp-env stop
       minutes: 20
+    # A spec of tests/e2e/single/ (#1132): the browser way on a single
+    # site even when the repository's .wp-env.json says `"multisite": true`
+    # (a plugin that runs only on a network keeps its single-site specs
+    # there): wp-env's `multisite` set to false in .wp-env.override.json,
+    # keeping the repository's own keys (single-site-setup.sh). Declared
+    # after `browser-network`, so a reproduction still takes `browser`.
+    browser-single:
+      layer: browser
+      noun: browser test on a single site
+      test: tests/e2e/single/repro/issue-{n}.spec.ts
+      needs: [.wp-env.json, package.json, playwright.config.ts]
+      setup:
+        - npm ci --no-audit --no-fund
+        - npx playwright install --with-deps chromium
+        - cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts
+        - bash {kind}/single-site-setup.sh
+        - npx wp-env start
+      run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
+      relay:
+        bin: node_modules/.bin/wp-env
+        script: "{kind}/wp-env-relay.py"
+      junit: build/dx-repro-junit.xml
+      teardown: npx wp-env stop
+      minutes: 20
   # A repository maps its paths to the tests that cover them, and a pull
   # request then runs only those, when every path it touches is mapped:
   #   affected:
@@ -335,7 +359,9 @@ repro:
 # sandbox, with the dev tools `setup` installs; a Playwright spec under
 # tests/e2e through the browser way, on wp-env, and one under
 # tests/e2e/network through the browser-network way, on a subdirectory
-# network with the plugin network-activated (#1032). A fixture or a
+# network with the plugin network-activated (#1032), and one under
+# tests/e2e/single through the browser-single way, on a single site
+# whatever the repository's wp-env says (#1132). A fixture or a
 # screenshot is never a test.
 test-first:
   setup:
@@ -346,6 +372,8 @@ test-first:
     # Before the line below: the first entry that matches gives the way.
     - paths: ["tests/e2e/network/**/*.spec.ts"]
       way: browser-network
+    - paths: ["tests/e2e/single/**/*.spec.ts"]
+      way: browser-single
     - paths: ["tests/e2e/**/*.spec.ts"]
       way: browser
   not-tests: ["tests/**/fixtures/**", "tests/**/*-snapshots/**"]
