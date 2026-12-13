@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1138,
+  "prd_sha256": "9e8b64caad5fdba476970d495d3a38fafc9be44aa38265f49cb08425828df065",
+  "prd": "### Problem\n\nThe work and verify jobs run `make pre-pr` on a GitHub-hosted runner as it comes, with tens of gigabytes of toolchains no repository of the organisation uses.\n\n### Scope\n\n- scripts/runner-room.sh: on a GitHub-hosted runner, removes the preinstalled toolchains the organisation's checks never use and the cached Docker images, and says how much room it made; elsewhere it does nothing.\n- autopilot.yml: the work and verify jobs run it before `make pre-pr`'s tools.\n\n### Out of scope\n\n- A repository's own Makefile stages, which stop their own stacks.\n\n### Acceptance criteria\n\n- C1: Given a GitHub-hosted runner, when the work or verify job starts, then the toolchains no check uses are gone before `make pre-pr`.\n- C2: Given a self-hosted runner, when the step runs, then it removes nothing.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T05:24:10Z",
+  "policy": "DiluxOne/.github@394d5929d25832c2d6c6e92146e8351899acf8f4",
+  "how": "own-bug"
+}
