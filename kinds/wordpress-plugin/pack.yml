@@ -318,7 +318,9 @@ repro:
     # site even when the repository's .wp-env.json says `"multisite": true`
     # (a plugin that runs only on a network keeps its single-site specs
     # there): wp-env's `multisite` set to false in .wp-env.override.json,
-    # keeping the repository's own keys (single-site-setup.sh). Declared
+    # keeping the repository's own keys (single-site-setup.sh), and run
+    # without the repository's setup and teardown projects, which prepare
+    # a network (playwright.dx-repro-single.config.ts). Declared
     # after `browser-network`, so a reproduction still takes `browser`.
     browser-single:
       layer: browser
@@ -328,10 +330,10 @@ repro:
       setup:
         - npm ci --no-audit --no-fund
         - npx playwright install --with-deps chromium
-        - cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts
+        - cp {kind}/playwright.dx-repro-single.config.ts playwright.dx-repro-single.config.ts
         - bash {kind}/single-site-setup.sh
         - npx wp-env start
-      run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
+      run: npx playwright test -c playwright.dx-repro-single.config.ts --project=chromium {test}
       relay:
         bin: node_modules/.bin/wp-env
         script: "{kind}/wp-env-relay.py"
