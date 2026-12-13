@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1118,
+  "prd_sha256": "1fa705fcfbae7689abf68cd3a9a31e68407e7c30978141acf3c95f6b183ab5b6",
+  "prd": "### Problem\n\nThe sync writes \"own checks\" once and never drops a matrix check the pack's PHP floor has left behind.\n\n### Scope\n\n- `scripts/sync-repos.py own-checks`: on a repository with \"own checks\", drop the required `<job> / PHP X.Y syntax` and `<job> / PHP X.Y unit tests` below the pack's `settings.php.minimum`, with a PUT of the whole ruleset, its conditions complete, every other rule and parameter as it was.\n- Run it on the plugins once merged.\n\n### Out of scope\n\n- Adding the checks of a new release above the floor: the matrix runs them, and requiring them is the next sync's pick.\n\n### Acceptance criteria\n\n- C1: Given \"own checks\" requiring PHP 7.4 to 8.5 checks and the floor at 8.3, when the sync runs, then it requires the 8.3 to 8.5 checks and the rest as before, its conditions and strictness unchanged.\n- C2: Given no required check below the floor, when the sync runs, then nothing is written.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T00:58:26Z",
+  "policy": "DiluxOne/.github@e8f906b968b27f3642eb7f0abfef6adf37fb2ba7",
+  "how": "own-bug"
+}
