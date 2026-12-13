@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1136,
+  "prd_sha256": "851eb0cf02c0c579c67c0d192a8dbbe0d9c1657602cfa3152c0044e2a49e8cdd",
+  "prd": "### Problem\n\nThe tree's folder is the repository's name (#1072), not the plugin's slug.\n\n### Scope\n\n- test-first.py: a `test-first.folder: {glob, pattern}` names the root file whose name, without its extension, is the tree's folder; each planned test carries it, and the run passes it as TREE_NAME.\n- repro-run.sh and repro-sandbox.sh: run-ref's tree goes in TREE_NAME's folder when it is a plain name, else the checkout's.\n- The wordpress-plugin pack: `folder` is the main plugin file (the PHP file at the root with a `Plugin Name:` header).\n\n### Out of scope\n\n- The integration and E2E suites of plugin-tests-wp.yml, which mount the checkout as the repository's name.\n\n### Acceptance criteria\n\n- C1: Given a plugin whose main file is wpm-user-sync.php in a repository named otherwise, when Test first plans a test, then the test's folder is wpm-user-sync and its tree runs there.\n- C2: Given no main file, two of them, or a name that is not a plain folder name, when Test first plans, then the folder is the checkout's own.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T05:19:44Z",
+  "policy": "DiluxOne/.github@394d5929d25832c2d6c6e92146e8351899acf8f4",
+  "how": "own-bug"
+}
