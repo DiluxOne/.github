@@ -25,10 +25,13 @@ pull request controls: the kind a repository names only selects a pack.
                                 with ARGS after it
   unit-suite.py --test          self-test
 
-`command` and `run` read the installed PHPUnit's major in . (#1110):
-on PHPUnit 13 or later `--do-not-cache-result`, which it deprecates
-(ending "OK, but there were issues!" with exit 1), is dropped from the
-declared command; 12 or older, or unknown, keep it as declared.
+`command` and `run` read the installed PHPUnit's major in . (#1110), or
+in REPRO_VENDOR when set (Test first's run-ref mounts that vendor over a
+clean copy, #1116): on PHPUnit 13 or later `--do-not-cache-result`, which
+it deprecates (ending "OK, but there were issues!" with exit 1), is
+dropped from the declared command; on 10 or later the command carries
+`--cache-directory build/.phpunit.cache`, since the sandbox leaves only
+build/ writable (#1116); 9 or older, or unknown, keep it as declared.
 """
 import glob
 import json
@@ -125,13 +128,13 @@ def _phpunit_in(packages):
     return None
 
 
-def phpunit_major(directory):
+def phpunit_major(directory, vendor=None):
     """The installed PHPUnit's major in DIRECTORY (#1110): from
     vendor/composer/installed.json (Composer 1's list or 2's {packages}),
     else composer.lock (packages and packages-dev), phpunit/phpunit, a
-    leading `v` dropped; None when neither says. Parsed as JSON only. Pure
+    leading `v` dropped; None when neither says. VENDOR, when given, is the vendor folder read in place of DIRECTORY's (#1116). Parsed as JSON only. Pure
     but for the reads."""
-    installed = _load_json(os.path.join(directory, "vendor", "composer", "installed.json"))
+    installed = _load_json(os.path.join(vendor or os.path.join(directory, "vendor"), "composer", "installed.json"))
     if isinstance(installed, dict):
         installed = installed.get("packages")
     major = _phpunit_in(installed)
@@ -152,6 +155,21 @@ def with_history_flag(command, major):
     Pure."""
     if isinstance(major, int) and major >= 13:
         return [a for a in command if a != HISTORY_FLAG]
+    return list(command)
+
+
+# #1116: PHPUnit 10 or later creates its cache before any test, where the
+# repository's configuration says; Test first's sandbox leaves only build/
+# (and /tmp) writable, so the cache goes there, in CI too.
+CACHE_FLAGS = ["--cache-directory", "build/.phpunit.cache"]
+
+
+def with_cache_directory(command, major):
+    """COMMAND with PHPUnit's cache under build/ on PHPUnit 10 or later,
+    which reads `--cache-directory`; as it is on 9 or older, or an unknown
+    version. Pure."""
+    if isinstance(major, int) and major >= 10 and "--cache-directory" not in command:
+        return list(command) + CACHE_FLAGS
     return list(command)
 
 
@@ -269,6 +287,8 @@ def self_test():
     check("#1110 PHPUnit 13 or later: the history flag dropped", (with_history_flag(cmd, 13), with_history_flag(cmd, 14)),
           ([a for a in cmd if a != HISTORY_FLAG],) * 2)
     check("#1110 12 or older, or unknown: the command as declared", [with_history_flag(cmd, m) for m in (12, 9, None)], [cmd] * 3)
+    check("#1116 PHPUnit 10 or later: the cache under build/", [with_cache_directory(cmd, m)[-2:] for m in (10, 13)], [CACHE_FLAGS] * 2)
+    check("#1116 9 or older, or unknown: no cache directory", [with_cache_directory(cmd, m) for m in (9, None)], [cmd] * 2)
     print("all tests passed" if not failed else f"{failed} failed")
     return 1 if failed else 0
 
@@ -293,7 +313,8 @@ def main(argv_):
             print(package)
         return 0
     if cmd in ("command", "run"):
-        decl["command"] = with_history_flag(decl["command"], phpunit_major("."))
+        major = phpunit_major(".", os.environ.get("REPRO_VENDOR") or None)
+        decl["command"] = with_cache_directory(with_history_flag(decl["command"], major), major)
     if cmd == "command":
         print("\n".join(decl["command"]))
         return 0
