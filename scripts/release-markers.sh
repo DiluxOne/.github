@@ -104,7 +104,7 @@ first_version() {
 }
 
 prepare() {
-  local dir=$1 version=$2 main=$3 constant=${4:-} rc=0 first=""
+  local dir=$1 version=$2 main=$3 constant=${4:-} rc=0 what="the fragments written in"
   [ -f "$dir/readme.txt" ] || { echo "::error::$dir/readme.txt does not exist." >&2; return 1; }
   sed -i 's/\r$//' "$dir/readme.txt"
   bash "$here/release-ready.sh" "$dir/readme.txt" >/dev/null || rc=$?
@@ -113,7 +113,7 @@ prepare() {
     # #1150: before the first version the readme's own entry, written by
     # hand, is the changelog; the fragments go without being written in.
     find "$dir/changelog.d" -maxdepth 1 -type f -name '*.md' -delete
-    first=" (no release yet: the changelog written by hand, the fragments removed)"
+    what="no release yet: the changelog written by hand kept, the fragments removed"
   elif bash "$here/changelog-fragments.sh" any "$dir"; then
     bash "$here/changelog-fragments.sh" check "$dir" >/dev/null || return 1
     grep -qx '== Changelog ==' "$dir/readme.txt" || { echo "::error file=readme.txt::No '== Changelog ==' section to write the changelog fragments into; they are kept." >&2; return 1; }
@@ -145,7 +145,7 @@ prepare() {
   bash "$here/stamp-version.sh" "$dir" "$version" "$main" "$constant"
   rc=0; bash "$here/release-ready.sh" "$dir/readme.txt" >/dev/null || rc=$?
   [ "$rc" -eq 0 ] || { echo "::error file=readme.txt::The readme is still not ready after removing the hold." >&2; return 1; }
-  echo "Prepared $version: the fragments written in, the hold removed, the markers stamped$first."
+  echo "Prepared $version: $what, the hold removed, the markers stamped."
 }
 
 if [ "${1:-}" = "--test" ]; then
