@@ -160,6 +160,7 @@ def test_a_plan_that_hangs_is_bounded_without_a_deadline(tmp_path, monkeypatch):
     repo, central, seen, base, head = two_commits(tmp_path)
     (central / "scripts" / "test-first.py").write_text("import time\ntime.sleep(30)\n")
     monkeypatch.chdir(repo)
+    assert hasattr(ap, "PLAN_SECONDS"), "a plan has no time limit"
     monkeypatch.setattr(ap, "PLAN_SECONDS", 1)
     verdict, text = ap.run_test_first(base, head, "feat: x", "8", None, central=str(central), env={**os.environ, "RUNNER_ENVIRONMENT": "github-hosted"})
     assert verdict == "skip" and "more than 1 seconds" in text
