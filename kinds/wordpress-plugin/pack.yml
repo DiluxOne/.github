@@ -375,10 +375,28 @@ repro:
   #     - paths: ["assets/**/*.css", "templates/**"]
   #       tests: [tests/e2e/specs/front-layout.spec.ts]
   affected:
-    - paths: [readme.txt, "*.md", "docs/**", "languages/**", ".wordpress-org/**", "changelog.d/**",
-              ".github/**", "tests/Unit/**", "tests/unit/**", "tests/Integration/**", "tests/integration/**",
-              "tests/phpunit/**", "phpunit*.xml*", "phpcs.xml*", ".phpcs.xml*", "phpstan*.neon*", "psalm.xml*",
-              ".editorconfig", ".gitignore", ".gitattributes", ".distignore"]
+    - paths:
+        - "readme.txt"
+        - "*.md"
+        - "docs/**"
+        - "languages/**"
+        - ".wordpress-org/**"
+        - "changelog.d/**"
+        - ".github/**"
+        - "tests/Unit/**"
+        - "tests/unit/**"
+        - "tests/Integration/**"
+        - "tests/integration/**"
+        - "tests/phpunit/**"
+        - "phpunit*.xml*"
+        - "phpcs.xml*"
+        - ".phpcs.xml*"
+        - "phpstan*.neon*"
+        - "psalm.xml*"
+        - ".editorconfig"
+        - ".gitignore"
+        - ".gitattributes"
+        - ".distignore"
       tests: []
     - paths: ["tests/e2e/**/*.spec.ts", "tests/E2E/**/*.spec.ts"]
       tests: ["{path}"]
