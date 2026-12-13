@@ -2,6 +2,14 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.26.3](https://github.com/DiluxOne/.github/releases/tag/v7.26.3) · 2026-12-13
+
+### Fixes
+
+- Test first runs a single-site spec on a single site ([#1134](https://github.com/DiluxOne/.github/pull/1134))
+- a decider's comment on a ready autopilot PR is a fix round ([#1133](https://github.com/DiluxOne/.github/pull/1133))
+- a plugin is checked on the PHP it declares ([#1131](https://github.com/DiluxOne/.github/pull/1131))
+
 ## [7.26.2](https://github.com/DiluxOne/.github/releases/tag/v7.26.2) · 2026-12-13
 
 ### Fixes
@@ -13,6 +21,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.26.2 ([#1129](https://github.com/DiluxOne/.github/pull/1129))
 - release v7.26.1 ([#1120](https://github.com/DiluxOne/.github/pull/1120))
 
 ## [7.26.1](https://github.com/DiluxOne/.github/releases/tag/v7.26.1) · 2026-12-13
