@@ -73,3 +73,35 @@ def test_nothing_is_written_when_no_check_is_below_the_floor(monkeypatch):
     monkeypatch.setattr(sr, "org_rulesets", lambda: [])
     sr.sync_own_checks({"name": "x", "defaultBranchRef": {"name": "main"}}, False)
     assert puts == []
+
+
+def test_a_new_own_checks_requires_nothing_below_the_floor(monkeypatch):
+    sr = load()
+    posts = []
+
+    def gh(*args, input_text=None):
+        if "POST" in args:
+            posts.append(json.loads(input_text))
+        return type("R", (), {"stdout": "[]", "returncode": 0})()
+
+    monkeypatch.setattr(sr, "gh", gh)
+    monkeypatch.setattr(sr, "required_checks_of", lambda name: None)
+    monkeypatch.setattr(sr, "own_checks_spec", lambda *a: {"jobs": ["checks"]})
+    monkeypatch.setattr(sr, "workflow_texts", lambda full: [])
+    monkeypatch.setattr(sr, "rulesets", lambda full: [])
+    monkeypatch.setattr(sr, "pipeline_jobs", lambda: set())
+    monkeypatch.setattr(sr, "repo_kind", lambda full, default: "wordpress-plugin")
+    monkeypatch.setattr(sr, "recent_check_names", lambda full: {"checks / PHP 8.2 syntax", "checks / PHP 8.3 syntax", "checks / PHPStan"})
+    monkeypatch.setattr(sr, "superseded", lambda *a: [])
+    monkeypatch.setattr(sr, "org_rulesets", lambda: [])
+    sr.sync_own_checks({"name": "x", "defaultBranchRef": {"name": "main"}}, False)
+    assert len(posts) == 1, posts
+    got = [c["context"] for c in posts[0]["rules"][0]["parameters"]["required_status_checks"]]
+    assert got == ["checks / PHP 8.3 syntax", "checks / PHPStan"], got
+
+
+def test_another_jobs_php_check_stays(monkeypatch):
+    sr = load()
+    assert hasattr(sr, "below_php_floor"), "no below_php_floor"
+    assert len(__import__("inspect").signature(sr.below_php_floor).parameters) == 3, "below_php_floor takes no jobs"
+    assert sr.below_php_floor(["checks / PHP 7.4 syntax", "legacy / PHP 7.4 unit tests"], "8.3", {"checks"}) == ["checks / PHP 7.4 syntax"]

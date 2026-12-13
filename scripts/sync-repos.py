@@ -2711,16 +2711,18 @@ def own_checks_spec(full, default, texts):
 PHP_RUN_RE = re.compile(r"^[^/]+ / PHP (\d+)\.(\d+) (?:syntax|unit tests)$")
 
 
-def below_php_floor(contexts, minimum):
+def below_php_floor(contexts, minimum, jobs=None):
     """The checks of CONTEXTS that run on a PHP release below MINIMUM (the
     pack's `settings.php.minimum`): "<job> / PHP X.Y syntax" and "... unit
     tests", jobs of the matrix that no longer runs them once the floor
-    rises, so a ruleset requiring them waits forever. Pure."""
+    rises, so a ruleset requiring them waits forever; with JOBS, only the
+    checks of those jobs (the pack's own-checks `jobs`). Pure."""
     m = re.fullmatch(r"(\d+)\.(\d+)", str(minimum or ""))
     if not m:
         return []
     floor = (int(m.group(1)), int(m.group(2)))
-    return [c for c in contexts if (v := PHP_RUN_RE.match(c)) and (int(v.group(1)), int(v.group(2))) < floor]
+    return [c for c in contexts if (v := PHP_RUN_RE.match(c)) and (int(v.group(1)), int(v.group(2))) < floor
+            and (jobs is None or c.split(" / ", 1)[0] in jobs)]
 
 
 def without_contexts(ruleset, drop):
@@ -2952,7 +2954,7 @@ def sync_own_checks(repo, dry):
     own = next((r for r in mine if r.get("name") == OWN), None)
     if spec and own is not None:
         # The PHP floor rose (#1108): the matrix no longer runs below it.
-        stale = below_php_floor(required_checks(own), pack_php_minimum(full, default))
+        stale = below_php_floor(required_checks(own), pack_php_minimum(full, default), set(spec.get("jobs") or []))
         if stale:
             if dry:
                 print(f"  would drop from \"{OWN}\" the checks below the PHP floor: {', '.join(stale)}")
@@ -2967,6 +2969,9 @@ def sync_own_checks(repo, dry):
                and set(((r.get("conditions") or {}).get("ref_name") or {}).get("include") or ["none"]) <= MAIN_REFS
                for c in required_checks(r) if c.split(" / ", 1)[0] not in pipeline}
         contexts = sorted(set(own_contexts(recent_check_names(full), spec)) | old)
+        # Checks the last pull requests ran before the PHP floor rose.
+        stale = set(below_php_floor(contexts, pack_php_minimum(full, default), set(spec.get("jobs") or [])))
+        contexts = [c for c in contexts if c not in stale]
         if not contexts:
             print(f"  no checks of its jobs ({', '.join(spec.get('jobs') or [])}) on its last merged pull requests: \"{OWN}\" waits, and nothing is deleted")
             return
