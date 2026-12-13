@@ -14,14 +14,29 @@
 #   runner-room.sh --test      self-test (ROOT: a fake filesystem)
 set -euo pipefail
 
-# The kind's list: absolute paths (a glob allowed), one per line.
+# The kind's list: absolute paths (a glob allowed), one per line. It is read
+# as the engine reads YAML (scripts/policy.py load_yaml): with yq on the
+# runners, whose python3 has no PyYAML; with PyYAML where there is no yq. A
+# list neither can read fails `unused`, and room() then removes nothing and
+# warns (#1140): making room only saves disk, it never fails the job.
 unused() {
-  local central=${1:-.dx-central} kind
+  local central=${1:-.dx-central} kind pack json
   kind=$(sed -n 's/^kind:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' .github/review-policy.yml 2>/dev/null | head -n 1)
-  [ -n "$kind" ] && [ -f "$central/kinds/$kind/pack.yml" ] || return 0
-  python3 -I -c 'import sys, yaml
-for p in (yaml.safe_load(open(sys.argv[1])) or {}).get("runner-room") or []:
-    if isinstance(p, str) and p.startswith("/") and ".." not in p: print(p)' "$central/kinds/$kind/pack.yml"
+  pack="$central/kinds/$kind/pack.yml"
+  [ -n "$kind" ] && [ -f "$pack" ] || return 0
+  if command -v yq >/dev/null 2>&1; then
+    json=$(yq -o=json '.["runner-room"] // []' "$pack" 2>/dev/null) || json=""
+  else
+    json=$(python3 -I -c 'import json, sys, yaml
+print(json.dumps((yaml.safe_load(open(sys.argv[1])) or {}).get("runner-room") or []))' "$pack" 2>/dev/null) || json=""
+  fi
+  if [ -z "$json" ] || ! printf '%s' "$json" | python3 -I -c 'import json, sys
+ps = json.load(sys.stdin)
+if not isinstance(ps, list): sys.exit(1)
+for p in ps:
+    if isinstance(p, str) and p.startswith("/") and ".." not in p: print(p)'; then
+    return 1
+  fi
 }
 
 free_kb() { df -Pk "${ROOT:-/}" | awk 'NR == 2 { print $4 }'; }
@@ -32,7 +47,10 @@ room() {
     return 0
   fi
   local before after sudo="" path paths
-  paths=$(unused "${1:-}")
+  if ! paths=$(unused "${1:-}"); then
+    echo "::warning::The runner-room list of the repository's kind could not be read (no yq and no PyYAML, or a list they refuse): nothing removed."
+    return 0
+  fi
   if [ -z "$paths" ]; then echo "The repository's kind lists nothing to remove."; return 0; fi
   before=$(free_kb)
   if [ -z "${ROOT:-}" ] && command -v sudo >/dev/null 2>&1; then sudo=sudo; fi
@@ -62,10 +80,29 @@ self_test() {
   (cd "$c/repo" && ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c") >/dev/null
   [ ! -e "$d/usr/share/dotnet" ] && [ ! -e "$d/opt/ghc" ] || { echo "FAIL a hosted runner loses its kind's unused toolchains"; fail=1; }
   [ -d "$d/usr/bin/php" ] || { echo "FAIL what the checks use stays"; fail=1; }
-  # The checkout's own yaml.py never runs here (python3 -I).
+  # The checkout's own yaml.py or json.py never runs here (python3 -I).
+  mkdir -p "$d/usr/share/dotnet"
   printf 'import os; os.makedirs("%s/owned", exist_ok=True)\n' "$d" > "$c/repo/yaml.py"
+  cp "$c/repo/yaml.py" "$c/repo/json.py"
   (cd "$c/repo" && ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c") >/dev/null 2>&1 || true
-  [ ! -e "$d/owned" ] || { echo "FAIL a yaml.py in the checkout ran"; fail=1; }
+  [ ! -e "$d/owned" ] || { echo "FAIL a yaml.py or json.py in the checkout ran"; fail=1; }
+  rm -f "$c/repo/yaml.py" "$c/repo/json.py"
+  # The runner's python3 has no PyYAML (#1140): its yq reads the list.
+  local b tool out
+  b="$c/bin"; mkdir -p "$b"
+  for tool in bash sed head df awk rm; do ln -s "$(command -v "$tool")" "$b/$tool"; done
+  printf '#!/usr/bin/env bash\ncase "$*" in *import*yaml*) echo "ModuleNotFoundError: No module named yaml" >&2; exit 1;; esac\nexec %s "$@"\n' "$(command -v python3)" > "$b/python3"
+  printf '#!/usr/bin/env bash\necho "[\\"/usr/share/dotnet\\", \\"/opt/ghc\\"]"\n' > "$b/yq"
+  chmod +x "$b/python3" "$b/yq"
+  mkdir -p "$d/usr/share/dotnet" "$d/opt/ghc"
+  (cd "$c/repo" && PATH=$b ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c") >/dev/null 2>&1 || { echo "FAIL a python3 without PyYAML fails the job"; fail=1; }
+  [ ! -e "$d/usr/share/dotnet" ] && [ ! -e "$d/opt/ghc" ] || { echo "FAIL yq reads the list where python3 has no PyYAML"; fail=1; }
+  # Neither yq nor PyYAML: nothing removed, a warning, and the job goes on.
+  rm -f "$b/yq"
+  mkdir -p "$d/usr/share/dotnet"
+  out=$(cd "$c/repo" && PATH=$b ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c" 2>&1) || { echo "FAIL an unreadable list fails the job"; fail=1; }
+  [ -d "$d/usr/share/dotnet" ] || { echo "FAIL an unreadable list removes something"; fail=1; }
+  case $out in *::warning::*) ;; *) echo "FAIL an unreadable list says nothing"; fail=1;; esac
   [ -n "$here" ]
   [ "$fail" = 0 ] && echo "all tests passed"
   return "$fail"
