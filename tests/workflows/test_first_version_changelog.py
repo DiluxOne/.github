@@ -112,3 +112,22 @@ def test_c1_the_release_pull_request_is_prepared_from_the_readme(tmp_path):
         (tmp_path / "next.json").write_text(json.dumps({"last": last}))
         done = run(line + '; echo "$FIRST_VERSION"', tmp_path, {"RUNNER_TEMP": str(tmp_path)})
         assert done.stdout.strip() == want, done.stderr
+
+
+def test_c1_the_version_job_holds_nothing_on_a_fragment_before_the_first_version(tmp_path):
+    """The version job reads the hold after it says whether a version was
+    released: the line that says it, run, and its place before the hold."""
+    jobs = yaml.safe_load((WF / "plugin-release-wp.yml").read_text(encoding="utf-8"))["jobs"]
+    runs = [s["run"] for s in jobs["version"]["steps"] if "release-ready.sh readme.txt" in s.get("run", "") and "held=true" in s.get("run", "")]
+    assert len(runs) == 1, "no step of the version job reads the hold"
+    lines = runs[0].splitlines()
+    says = [i for i, l in enumerate(lines) if "export FIRST_VERSION" in l]
+    hold = [i for i, l in enumerate(lines) if "held=true" in l]
+    assert says and hold and says[0] < hold[0], "the hold is read before the job says whether a version was released"
+    (tmp_path / "readme.txt").write_text(README.replace("Unreleased.\n\n", ""))
+    (tmp_path / "changelog.d").mkdir()
+    (tmp_path / "changelog.d/7.md").write_text("* From a fragment.\n")
+    for last, held in (("0.0.0", "false"), ("1.0.0", "true")):
+        snippet = f'last={last}; {lines[says[0]].strip()}\nheld=false\nrc=0; bash {ROOT}/scripts/release-ready.sh readme.txt >/dev/null || rc=$?\n[ "$rc" != 1 ] || held=true\necho "$held"'
+        done = run(snippet, tmp_path, {})
+        assert done.stdout.strip() == held, done.stderr

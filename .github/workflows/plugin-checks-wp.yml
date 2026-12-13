@@ -10,7 +10,8 @@ name: WordPress plugin checks (fast)
 # design system repos.yml gives the repository (stylelint, from the system's
 # rules.yml: scripts/design-lint.py), readme/version alignment, the
 # changelog fragments (changelog.d/<issue>.md, never readme.txt's changelog
-# by hand: scripts/changelog-fragments.sh, #452), and the version markers
+# by hand: scripts/changelog-fragments.sh, #452; by hand before the first
+# version, #1150), and the version markers
 # against what was released (scripts/release-markers.sh). Opt-in:
 # the shipped translations complete, CodeQL, and a required plugin that
 # wordpress.org does not have yet, from the organisation (Plugin Check

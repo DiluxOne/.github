@@ -665,7 +665,6 @@ jobs:
         run: |
           set -euo pipefail
           last=$(git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -vxF "$VERSION" | head -1 || true)
-          FIRST_VERSION=$(git tag -l | { grep -vxF "$VERSION" || true; } | bash .dx-central/scripts/changelog-fragments.sh first-version); export FIRST_VERSION
           bash .dx-central/scripts/release-markers.sh check . "$MAIN" "$CONSTANT" "${last:-0.0.0}" "$VERSION" true
           bash .dx-central/scripts/stamp-version.sh . "$VERSION" "$MAIN" "$CONSTANT"
           git --no-pager diff --stat

@@ -45,7 +45,8 @@ name: Issue accepted
 # the labels of what merged give that version (scripts/next-version.py),
 # runs the command the repository's kind names for it (kinds/<kind>/pack.yml,
 # `release.prepare`; for a plugin, scripts/release-markers.sh prepare, which
-# removes the `Unreleased.` hold and sets the version markers) on a branch,
+# removes the `Unreleased.` hold and sets the version markers, and writes
+# the changelog fragments in, or before the first version drops them, #1150) on a branch,
 # and opens the pull request that closes the issue, as dilux-bot. It says on
 # the issue, in one comment kept up to date, what it opened or why it did
 # not. Only an acceptance by a person with the admin or maintain role on
