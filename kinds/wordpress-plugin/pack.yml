@@ -51,7 +51,7 @@ pre-pr:
 pre-pr-make:
   run:
     - central=${DX_CENTRAL:-.dx-central}
-    - test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }
+    - 'test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
     - composer install --no-interaction --prefer-dist --no-progress
     - composer lint
     - composer stan
