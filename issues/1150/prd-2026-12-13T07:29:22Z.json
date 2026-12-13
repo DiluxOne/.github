@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1150,
+  "prd_sha256": "2c3c92a1f92a023427e9d910af116d46c429a5eb10acb1b40d636fbb8ab5f681",
+  "prd": "### Problem\n\nBefore a plugin's first version there is no changelog to assemble, but the release and the readme check work as if there were.\n\n### Scope\n\n- With no X.Y.Z tag in the repository: the release takes the readme's own changelog entry and ignores changelog.d/; the \"readme.txt and versions\" check accepts a changelog written by hand.\n- From the first tag on, both work as today.\n- docs/ say so.\n\n### Out of scope\n\n- Repositories with a release already tagged.\n\n### Acceptance criteria\n\n- C1: Given a repository with no X.Y.Z tag and fragments in changelog.d/, when the release is prepared, then the readme's changelog is the one written by hand.\n- C2: Given that repository, when the readme check runs on a changelog written by hand, then it passes.\n- C3: Given a repository with a tag 1.0.0, when the readme check runs on a changelog written by hand, then it fails as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T07:29:22Z",
+  "policy": "DiluxOne/.github@2aab9fc1241f"
+}
