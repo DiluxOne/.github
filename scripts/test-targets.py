@@ -262,12 +262,14 @@ def self_test():
             # request (#352), when the checkout is there for that too.
             ours = [s for s in steps if ("required-plugins" in s or ".dx-central" in s) and not s.startswith(("name: Run the suite", "name: The flaky tests"))]
             # #479: every E2E run reads the engine (scripts/e2e-run.sh, the
-            # retry and the flaky tests), so there its checkout and its
-            # configuration run with the suite; the rest stays guarded.
-            engine = [s for s in ours if name == "e2e" and ("repository: DiluxOne/.github" in s or "config-overlay.sh" in s)]
+            # retry and the flaky tests), and since #1147 every suite keeps
+            # its site offline with the engine's offline-setup.sh: there the
+            # engine's checkout, its configuration and that step run with the
+            # suite; the required plugins' steps stay guarded.
+            engine = [s for s in ours if "repository: DiluxOne/.github" in s or "config-overlay.sh" in s or "offline-setup.sh" in s]
             ifs = [[line for line in s.split("\n") if line.strip().startswith("if:")] for s in ours if s not in engine]
-            ok = ok and len(ours) == 5 and all(i and guard in i[0] for i in ifs)
-            ok = ok and all("if: env.GO == 'true'" in s for s in engine) and len(engine) == (2 if name == "e2e" else 0)
+            ok = ok and len(ifs) == 3 and all(i and guard in i[0] for i in ifs)
+            ok = ok and all("if: env.GO == 'true'" in s for s in engine) and len(engine) == 3
     except (ValueError, IndexError):
         ok = False
     print(("ok   " if ok else "FAIL ") + "C2 (#148): every required-plugins step of the suites, and its job, runs only with requires-plugins-from")
