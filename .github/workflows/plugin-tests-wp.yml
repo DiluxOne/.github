@@ -391,6 +391,11 @@ jobs:
           set -euo pipefail
           command -v msgfmt >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext; }
           for po in languages/*.po; do msgfmt --check -o "${po%.po}.mo" "$po"; done
+      # #1147: the site never reaches the internet; the repository's
+      # .github/review-policy.yml `test-hosts` are the only hosts it may.
+      - name: Offline
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
       - name: The required plugins, active (single site)
@@ -542,6 +547,11 @@ jobs:
           set -euo pipefail
           command -v msgfmt >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext; }
           for po in languages/*.po; do msgfmt --check -o "${po%.po}.mo" "$po"; done
+      # #1147: the site never reaches the internet; the repository's
+      # .github/review-policy.yml `test-hosts` are the only hosts it may.
+      - name: Offline
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
       - name: Activate the plugin (single site)

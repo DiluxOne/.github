@@ -59,6 +59,7 @@ pre-pr-make:
     - KIND=wordpress-plugin python3 "$central/scripts/unit-suite.py" run
     - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check languages; fi
     - npm ci --no-audit --no-fund
+    - bash "$central/kinds/wordpress-plugin/offline-setup.sh" apply
     - npx wp-env start
     - npx wp-env run tests-cli sh -c "cd wp-content/plugins/${PWD##*/} && php vendor/bin/phpunit -c phpunit-integration.xml"
     - plan=$(git diff --name-only origin/main...HEAD | DIR=. REPO_POLICY=.github/review-policy.yml python3 "$central/scripts/repro-ways.py" affected 2>/dev/null) || plan='{"targeted":false}'
@@ -67,6 +68,7 @@ pre-pr-make:
     - php "$central/scripts/review-rules.php" --kind wordpress-plugin --repo . --tree "$tree"
   finally:
     - npx wp-env stop
+    - bash "${DX_CENTRAL:-.dx-central}/kinds/wordpress-plugin/offline-setup.sh" restore
 
 # What a GitHub-hosted runner carries that this kind's checks never use
 # (#1138, scripts/runner-room.sh): the autopilot removes it before `make
@@ -260,8 +262,11 @@ repro:
         - npm ci --no-audit --no-fund
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts
+        - bash {kind}/offline-setup.sh apply
         - npx wp-env start
-      theme: npx wp-env run cli wp theme install {theme} --activate
+      # The site never reaches wordpress.org (#1147): the runner fetches the
+      # theme the report names, and WP-CLI installs it from the file.
+      theme: mkdir -p build && curl -fsSL --max-time 120 -o build/dx-theme.zip "https://downloads.wordpress.org/theme/{theme}.latest-stable.zip" && npx wp-env run cli wp theme install "wp-content/plugins/${PWD##*/}/build/dx-theme.zip" --activate
       run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
       # A repository's global setup and teardown call `npx wp-env run cli
       # wp ...` while the test runs, which the confined run cannot: the
@@ -313,6 +318,7 @@ repro:
         - npm ci --no-audit --no-fund
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro-network.config.ts playwright.dx-repro-network.config.ts
+        - bash {kind}/offline-setup.sh apply
         - npx wp-env start
         - bash {kind}/network-setup.sh "${PWD##*/}"
       run: npx playwright test -c playwright.dx-repro-network.config.ts --project=chromium {test}
@@ -347,6 +353,7 @@ repro:
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro-single.config.ts playwright.dx-repro-single.config.ts
         - bash {kind}/single-site-setup.sh
+        - bash {kind}/offline-setup.sh apply
         - npx wp-env start
       run: npx playwright test -c playwright.dx-repro-single.config.ts --project=chromium {test}
       relay:
