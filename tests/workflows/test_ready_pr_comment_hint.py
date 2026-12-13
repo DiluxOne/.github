@@ -39,3 +39,14 @@ def test_the_workflow_takes_the_ready_hint_into_a_fix_round():
     assert 'READY_TOP="$ready_top"' in WORKFLOW, "review-reply.yml never says the pull request is ready"
     assert "case $hint in waits|ready) ;; *) nothing ;; esac" in WORKFLOW, "a ready hint is still dropped"
     assert 'if [ "$hint" = ready ]; then\n              draft=false' in WORKFLOW, "a ready hint does not reach the fix round's board"
+
+
+def test_the_fix_round_reads_the_comment_that_started_it():
+    """C1: with no stop and no `/autopilot more`, the round reads the
+    decider's comments from its answered_stop on, and nothing before."""
+    assert "since_at" in inspect.signature(autopilot.answer_comments).parameters, "the fix round cannot read from the comment's time"
+    comments = [{"body": "old note", "createdAt": "2026-12-13T01:00:00Z", "author": {"login": "pablo"}},
+                {"body": "Change the title and the changelog.", "createdAt": "2026-12-13T02:25:58Z", "author": {"login": "pablo"}}]
+    got = autopilot.answer_comments(comments, {"pablo"}, ended_only=True, from_more=True, since_at="2026-12-13T02:25:58Z")
+    assert [text for _, _, text in got] == ["Change the title and the changelog."], got
+    assert 'SINCE="${ANSWERED_AT:-}"' in (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
