@@ -57,6 +57,13 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+# PHPUnit's output without its colours (#1125): a configuration with
+# colors="true" prints "\e[30;42mOK (" and "\e[37;41mFAILURES!", which the
+# verdict's anchored patterns never match. In place.
+plain() {
+  sed -i 's/\x1b\[[0-9;]*[A-Za-z]//g' "$1"
+}
+
 # Only PHPUnit's own verdicts count: exit 1 with a failure and no error is
 # the bug; exit 0 with "OK" is a pass. An error (a wrong class, a missing
 # stub), a timeout (124), a kill (137, memory), a PHP fatal (255), Docker
@@ -147,6 +154,7 @@ run() {
   docker run "${box[@]}" "${hide[@]}" "${tools[@]}" -w /app "php:${php}-cli" \
     timeout 300 "${unit[@]}" "$target" > "$out" 2>&1
   rc=$?
+  plain "$out"
   set -e
   if [ "$rc" -ge 125 ] && [ "$rc" -le 127 ]; then echo "::warning::The container did not run the test (exit $rc)."; fi
   local v suite="$scratch/suite.txt" src
@@ -156,6 +164,7 @@ run() {
     docker run "${box[@]}" "${hide[@]}" "${tools[@]}" -w /app "php:${php}-cli" \
       timeout 420 "${unit[@]}" "$suite_dir" > "$suite" 2>&1
     src=$?
+    plain "$suite"
     set -e
     if [ "$(suite_verdict "$src" "$suite" "${name%.php}")" != "$v" ]; then
       echo "::warning::Alone the test says $v; with the rest of the unit suite it does not (exit $src): it breaks other tests, so it proves nothing."
@@ -176,6 +185,25 @@ tree_at() {
   local ref=$1 dir=$2
   mkdir -p "$dir"
   git archive --format=tar "$ref" | tar -x -C "$dir"
+}
+
+# The pull request's other files under tests/ (helpers, fixtures), as
+# committed at TEST_REF, written over REF's tree (#1121): the test then runs
+# at the base with the support it was written against, and fails there on
+# what the change fixes, not on a helper the base lacks. TEST_SUPPORT holds
+# them, one path per line (scripts/test-first.py); each is a plain path
+# under tests/, any other is refused.
+overlay_support() {
+  local tree=$1 p paths=()
+  [ -n "${TEST_REF:-}" ] && [ -n "${TEST_SUPPORT:-}" ] || return 0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in tests/*) ;; *) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
+    case "$p" in *..* | *//* | *[!A-Za-z0-9_@+./-]*) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
+    paths+=("$p")
+  done <<<"$TEST_SUPPORT"
+  # git archive keeps each file's mode and a symlink as a symlink.
+  [ "${#paths[@]}" -eq 0 ] || git archive --format=tar "$TEST_REF" -- "${paths[@]}" | tar -x -C "$tree"
 }
 
 # The test at PATH as committed at REF, run against REF's own tree (a clean
@@ -199,6 +227,7 @@ run_ref() {
   tree="$base/$name"
   git show "${TEST_REF:-$ref}:$path" > "$tmp"
   tree_at "$ref" "$tree"
+  overlay_support "$tree" || { rm -rf "$tmp" "$base"; return 2; }
   chmod -R a+rX "$base"
   (cd "$tree" && REPRO_AT=$at REPRO_VENDOR="$work/vendor" run "$tmp" "$(basename "$path")") || rc=$?
   rm -rf "$tmp" "$base"

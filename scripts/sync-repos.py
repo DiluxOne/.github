@@ -2708,6 +2708,47 @@ def own_checks_spec(full, default, texts):
     return spec if spec and calls_any(texts, spec.get("callers-of") or []) else None
 
 
+PHP_RUN_RE = re.compile(r"^[^/]+ / PHP (\d+)\.(\d+) (?:syntax|unit tests)$")
+
+
+def below_php_floor(contexts, minimum, jobs=None):
+    """The checks of CONTEXTS that run on a PHP release below MINIMUM (the
+    pack's `settings.php.minimum`): "<job> / PHP X.Y syntax" and "... unit
+    tests", jobs of the matrix that no longer runs them once the floor
+    rises, so a ruleset requiring them waits forever; with JOBS, only the
+    checks of those jobs (the pack's own-checks `jobs`). Pure."""
+    m = re.fullmatch(r"(\d+)\.(\d+)", str(minimum or ""))
+    if not m:
+        return []
+    floor = (int(m.group(1)), int(m.group(2)))
+    return [c for c in contexts if (v := PHP_RUN_RE.match(c)) and (int(v.group(1)), int(v.group(2))) < floor
+            and (jobs is None or c.split(" / ", 1)[0] in jobs)]
+
+
+def without_contexts(ruleset, drop):
+    """The existing ruleset as the PUT takes it, its conditions whole, its
+    required checks without DROP, every other parameter as it was. Pure."""
+    body = writable(ruleset)
+    rules = []
+    for r in ruleset.get("rules") or []:
+        if r.get("type") == "required_status_checks":
+            params = dict(r.get("parameters") or {})
+            params["required_status_checks"] = [c for c in params.get("required_status_checks") or [] if c.get("context") not in drop]
+            r = {**r, "parameters": params}
+        rules.append(r)
+    body["rules"] = rules
+    return complete(body, keys=("ref_name",))
+
+
+def pack_php_minimum(full, default):
+    """The pack's `settings.php.minimum` for the repository's kind; None
+    when its kind has none."""
+    kind = repo_kind(full, default)
+    pack = os.path.join(CENTRAL, "kinds", kind, "pack.yml") if kind else ""
+    settings = (load_yaml(pack).get("settings") or {}) if pack and os.path.isfile(pack) else {}
+    return ((settings.get("php") or {}).get("minimum")) if isinstance(settings, dict) else None
+
+
 def calls_any(texts, workflows):
     """Whether these workflow files call one of these shared workflows."""
     return any(re.search(r"DiluxOne/\.github/\.github/workflows/" + re.escape(w) + r"@", t) for t in texts for w in workflows)
@@ -2768,13 +2809,14 @@ def same_rules(a, b):
 MAIN_REFS = {"~DEFAULT_BRANCH", "refs/heads/main"}
 
 
-def superseded(name, mine, org, pipeline):
+def superseded(name, mine, org, pipeline, gone=()):
     """The repository's own rulesets the organisation's cover, each as
     (id, name): on tags, one that does exactly what an organisation tag
     ruleset that applies does; on the default branch, one whose every rule
     an organisation branch ruleset on the default branch has too, but its
     required checks, and whose every required check is either the
-    organisation pipeline's or already in "own checks". Anything else stays."""
+    organisation pipeline's or already in "own checks", or in GONE: checks
+    that no longer run (below the PHP floor, #1118). Anything else stays."""
     org = [r for r in org if covers(r, name)]
     org_branch = [r for r in org if r.get("target") == "branch"
                   and set(((r.get("conditions") or {}).get("ref_name") or {}).get("include") or []) & MAIN_REFS]
@@ -2791,7 +2833,7 @@ def superseded(name, mine, org, pipeline):
             rules = {json.dumps(x, sort_keys=True) for x in r.get("rules") or [] if x.get("type") != "required_status_checks"}
             checks = required_checks(r)
             bypass = {json.dumps(x, sort_keys=True) for x in r.get("bypass_actors") or []}
-            if rules <= org_rules and bypass <= org_bypass and all(c in own or c.split(" / ", 1)[0] in pipeline for c in checks):
+            if rules <= org_rules and bypass <= org_bypass and all(c in own or c in gone or c.split(" / ", 1)[0] in pipeline for c in checks):
                 found.append((r["id"], r["name"]))
     return found
 
@@ -2910,6 +2952,17 @@ def sync_own_checks(repo, dry):
     spec = own_checks_spec(full, default, workflow_texts(full))
     mine = rulesets(full)
     pipeline = pipeline_jobs()
+    own = next((r for r in mine if r.get("name") == OWN), None)
+    if spec and own is not None:
+        # The PHP floor rose (#1108): the matrix no longer runs below it.
+        stale = below_php_floor(required_checks(own), pack_php_minimum(full, default), set(spec.get("jobs") or []))
+        if stale:
+            if dry:
+                print(f"  would drop from \"{OWN}\" the checks below the PHP floor: {', '.join(stale)}")
+            else:
+                gh("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-",
+                   input_text=json.dumps(without_contexts(own, set(stale))))
+                print(f"  \"{OWN}\": dropped the checks below the PHP floor: {', '.join(stale)}")
     if spec and not any(r.get("name") == OWN for r in mine):
         # Only what an active ruleset required on the default branch: a
         # release branch's checks, or a disabled ruleset's, may never run there.
@@ -2917,6 +2970,9 @@ def sync_own_checks(repo, dry):
                and set(((r.get("conditions") or {}).get("ref_name") or {}).get("include") or ["none"]) <= MAIN_REFS
                for c in required_checks(r) if c.split(" / ", 1)[0] not in pipeline}
         contexts = sorted(set(own_contexts(recent_check_names(full), spec)) | old)
+        # Checks the last pull requests ran before the PHP floor rose.
+        stale = set(below_php_floor(contexts, pack_php_minimum(full, default), set(spec.get("jobs") or [])))
+        contexts = [c for c in contexts if c not in stale]
         if not contexts:
             print(f"  no checks of its jobs ({', '.join(spec.get('jobs') or [])}) on its last merged pull requests: \"{OWN}\" waits, and nothing is deleted")
             return
@@ -2931,7 +2987,9 @@ def sync_own_checks(repo, dry):
             gh("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-", input_text=json.dumps(body))
             print(f"  \"{OWN}\" created with {len(contexts)} checks")
         mine = mine + [{"id": None, **body}]
-    for rid, rname in superseded(repo["name"], mine, org_rulesets(), pipeline):
+    gone = set(below_php_floor([c for r in mine for c in required_checks(r)], pack_php_minimum(full, default),
+                               set(spec.get("jobs") or []))) if spec else set()
+    for rid, rname in superseded(repo["name"], mine, org_rulesets(), pipeline, gone):
         if dry:
             print(f"  would delete the ruleset \"{rname}\" (the organisation's and \"{OWN}\" cover it)")
         else:

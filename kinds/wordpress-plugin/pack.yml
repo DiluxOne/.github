@@ -162,10 +162,14 @@ settings:
     # Every plugin supports it: the tools analyse for it (PHPStan's
     # phpVersion, PHPCompatibility's testVersion, Psalm's --php-version) and
     # the syntax and unit-test jobs run on every release from it to `tools`.
-    # Only the maintainer changes it. A plugin whose Requires PHP is still
-    # higher is checked from its own until it lowers it; a pull request
-    # that raises it above both the base's and this fails.
-    minimum: '7.4'
+    # Only the maintainer changes it: the oldest PHP that PHP itself still
+    # supports with security fixes (#1108). A plugin whose Requires PHP is
+    # still higher is checked from its own until it lowers it; one that
+    # declares a lower one is checked from this, with a notice; a pull
+    # request that raises it above both the base's and this fails. Each
+    # plugin pins composer.json's config.platform.php to it, so Composer,
+    # and Dependabot through it, resolve no dev tool that cannot run on it.
+    minimum: '8.3'
     # The dev packages only the analysis needs, which run on the tools' PHP
     # alone (Psalm 6 needs 8.1, say): the unit-test jobs take them out of
     # require-dev and resolve the rest for their own PHP, so a plugin can
@@ -244,6 +248,12 @@ repro:
         - npx wp-env start
       theme: npx wp-env run cli wp theme install {theme} --activate
       run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
+      # A repository's global setup and teardown call `npx wp-env run cli
+      # wp ...` while the test runs, which the confined run cannot: the
+      # same relay as the network way (#1047, #1123).
+      relay:
+        bin: node_modules/.bin/wp-env
+        script: "{kind}/wp-env-relay.py"
       junit: build/dx-repro-junit.xml
       teardown: npx wp-env stop
       # The before and after screenshots of an autopilot pull request

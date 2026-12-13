@@ -24,8 +24,17 @@ pull request controls: the kind a repository names only selects a pack.
   unit-suite.py run [ARGS...]   prepare ., then the command on the suite,
                                 with ARGS after it
   unit-suite.py --test          self-test
+
+`command` and `run` read the installed PHPUnit's major in . (#1110), or
+in REPRO_VENDOR when set (Test first's run-ref mounts that vendor over a
+clean copy, #1116): on PHPUnit 13 or later `--do-not-cache-result`, which
+it deprecates (ending "OK, but there were issues!" with exit 1), is
+dropped from the declared command; on 10 or later the command carries
+`--cache-directory build/.phpunit.cache`, since the sandbox leaves only
+build/ writable (#1116); 9 or older, or unknown, keep it as declared.
 """
 import glob
+import json
 import os
 import re
 import shutil
@@ -97,6 +106,71 @@ def declaration(kind):
     if not kind or not KIND_RE.fullmatch(kind) or not os.path.isfile(policy.pack_path(kind)):
         return dict(DEFAULT)
     return declared(policy.load_yaml(policy.pack_path(kind)))
+
+
+HISTORY_FLAG = "--do-not-cache-result"
+VERSION_RE = re.compile(r"v?(\d+)(?:\.|$)")
+
+
+def _load_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _phpunit_in(packages):
+    for p in packages if isinstance(packages, list) else []:
+        if isinstance(p, dict) and p.get("name") == "phpunit/phpunit":
+            m = VERSION_RE.match(str(p.get("version") or "").strip())
+            return int(m.group(1)) if m else None
+    return None
+
+
+def phpunit_major(directory, vendor=None):
+    """The installed PHPUnit's major in DIRECTORY (#1110): from
+    vendor/composer/installed.json (Composer 1's list or 2's {packages}),
+    else composer.lock (packages and packages-dev), phpunit/phpunit, a
+    leading `v` dropped; None when neither says. VENDOR, when given, is the vendor folder read in place of DIRECTORY's (#1116). Parsed as JSON only. Pure
+    but for the reads."""
+    installed = _load_json(os.path.join(vendor or os.path.join(directory, "vendor"), "composer", "installed.json"))
+    if isinstance(installed, dict):
+        installed = installed.get("packages")
+    major = _phpunit_in(installed)
+    if major is not None:
+        return major
+    lock = _load_json(os.path.join(directory, "composer.lock"))
+    if isinstance(lock, dict):
+        for key in ("packages-dev", "packages"):
+            major = _phpunit_in(lock.get(key))
+            if major is not None:
+                return major
+    return None
+
+
+def with_history_flag(command, major):
+    """COMMAND without `--do-not-cache-result` on PHPUnit 13 or later,
+    which deprecates it; as it is otherwise (12 or older, or unknown).
+    Pure."""
+    if isinstance(major, int) and major >= 13:
+        return [a for a in command if a != HISTORY_FLAG]
+    return list(command)
+
+
+# #1116: PHPUnit 10 or later creates its cache before any test, where the
+# repository's configuration says; Test first's sandbox leaves only build/
+# (and /tmp) writable, so the cache goes there, in CI too.
+CACHE_FLAGS = ["--cache-directory", "build/.phpunit.cache"]
+
+
+def with_cache_directory(command, major):
+    """COMMAND with PHPUnit's cache under build/ on PHPUnit 10 or later,
+    which reads `--cache-directory`; as it is on 9 or older, or an unknown
+    version. Pure."""
+    if isinstance(major, int) and major >= 10 and "--cache-directory" not in command:
+        return list(command) + CACHE_FLAGS
+    return list(command)
 
 
 def applies(step, directory):
@@ -191,6 +265,30 @@ def self_test():
         fail = {"prepare": [{"when": "", "run": ["sh", "-c", "exit 3"]}], "tools": [], "command": ["true"], "suite": "x"}
         check("a step that fails stops the preparation with its code", prepare(fail, d), 3)
         check("a step that does not apply does not run", prepare({"prepare": [{"when": "nope/*", "run": ["false"]}]}, d), 0)
+    with tempfile.TemporaryDirectory() as d:
+        check("#1110 no lock, no vendor: PHPUnit's major is unknown", phpunit_major(d), None)
+        with open(os.path.join(d, "composer.lock"), "w", encoding="utf-8") as fh:
+            json.dump({"packages": [], "packages-dev": [{"name": "phpunit/phpunit", "version": "v13.0.2"}]}, fh)
+        check("#1110 the lock's packages-dev, its v dropped", phpunit_major(d), 13)
+        os.makedirs(os.path.join(d, "vendor", "composer"))
+        with open(os.path.join(d, "vendor", "composer", "installed.json"), "w", encoding="utf-8") as fh:
+            json.dump({"packages": [{"name": "phpunit/phpunit", "version": "12.5.0"}]}, fh)
+        check("#1110 what is installed wins over the lock (Composer 2)", phpunit_major(d), 12)
+        with open(os.path.join(d, "vendor", "composer", "installed.json"), "w", encoding="utf-8") as fh:
+            json.dump([{"name": "phpunit/phpunit", "version": "9.6.0"}], fh)
+        check("#1110 Composer 1's list", phpunit_major(d), 9)
+        with open(os.path.join(d, "vendor", "composer", "installed.json"), "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        check("#1110 a malformed one falls back to the lock", phpunit_major(d), 13)
+        with open(os.path.join(d, "composer.lock"), "w", encoding="utf-8") as fh:
+            json.dump({"packages": [{"name": "phpunit/phpunit", "version": "dev-main"}]}, fh)
+        check("#1110 a version with no major is unknown", phpunit_major(d), None)
+    cmd = DEFAULT["command"]
+    check("#1110 PHPUnit 13 or later: the history flag dropped", (with_history_flag(cmd, 13), with_history_flag(cmd, 14)),
+          ([a for a in cmd if a != HISTORY_FLAG],) * 2)
+    check("#1110 12 or older, or unknown: the command as declared", [with_history_flag(cmd, m) for m in (12, 9, None)], [cmd] * 3)
+    check("#1116 PHPUnit 10 or later: the cache under build/", [with_cache_directory(cmd, m)[-2:] for m in (10, 13)], [CACHE_FLAGS] * 2)
+    check("#1116 9 or older, or unknown: no cache directory", [with_cache_directory(cmd, m) for m in (9, None)], [cmd] * 2)
     print("all tests passed" if not failed else f"{failed} failed")
     return 1 if failed else 0
 
@@ -214,6 +312,9 @@ def main(argv_):
         for package in tools(decl, only_for):
             print(package)
         return 0
+    if cmd in ("command", "run"):
+        major = phpunit_major(".", os.environ.get("REPRO_VENDOR") or None)
+        decl["command"] = with_cache_directory(with_history_flag(decl["command"], major), major)
     if cmd == "command":
         print("\n".join(decl["command"]))
         return 0

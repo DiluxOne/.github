@@ -74,7 +74,7 @@ name: Issue reproduction
 #                      stops before it finishes (turns, budget, service)
 #                      is no verdict: one more attempt, then a person (#265).
 #   no verdict for the environment (`limit`, #352) -> a way's setup failed,
-#                      a way with `relay:` (browser-network) wrote no report
+#                      a way with `relay:` (browser, browser-network) wrote no report
 #                      (its run could not reach wp-env, #1047; any other
 #                      way's is broken), the repository's own test setup
 #                      failed around the

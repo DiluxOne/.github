@@ -2,6 +2,50 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.26.2](https://github.com/DiluxOne/.github/releases/tag/v7.26.2) · 2026-12-13
+
+### Fixes
+
+- the sandbox judges PHPUnit's output without its colours ([#1126](https://github.com/DiluxOne/.github/pull/1126))
+- the browser way relays wp-env as the network way ([#1124](https://github.com/DiluxOne/.github/pull/1124))
+- Test first gives the base the PR's test helpers ([#1122](https://github.com/DiluxOne/.github/pull/1122))
+- the sync drops own checks below the PHP floor ([#1119](https://github.com/DiluxOne/.github/pull/1119))
+
+### Maintenance
+
+- release v7.26.1 ([#1120](https://github.com/DiluxOne/.github/pull/1120))
+
+## [7.26.1](https://github.com/DiluxOne/.github/releases/tag/v7.26.1) · 2026-12-13
+
+### Fixes
+
+- PHPUnit keeps its cache under build/ in the unit suite ([#1117](https://github.com/DiluxOne/.github/pull/1117))
+- the lane commits on a branch from the head it created it at ([#1114](https://github.com/DiluxOne/.github/pull/1114))
+
+### Maintenance
+
+- release v7.26.0 ([#1115](https://github.com/DiluxOne/.github/pull/1115))
+
+## [7.26.0](https://github.com/DiluxOne/.github/releases/tag/v7.26.0) · 2026-12-12
+
+### Features
+
+- WordPress plugins require PHP 8.3 and close their security alerts ([#1109](https://github.com/DiluxOne/.github/pull/1109))
+
+### Fixes
+
+- decision sub-issues, PR board and unit-suite misread their input ([#1111](https://github.com/DiluxOne/.github/pull/1111))
+
+## [7.25.3](https://github.com/DiluxOne/.github/releases/tag/v7.25.3) · 2026-12-12
+
+### Fixes
+
+- /autopilot more on a ready pull request runs a fix round ([#1105](https://github.com/DiluxOne/.github/pull/1105))
+
+### Maintenance
+
+- release v7.25.3 ([#1107](https://github.com/DiluxOne/.github/pull/1107))
+
 ## [7.25.2](https://github.com/DiluxOne/.github/releases/tag/v7.25.2) · 2026-12-12
 
 ### Fixes
@@ -10,6 +54,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.25.2 ([#1103](https://github.com/DiluxOne/.github/pull/1103))
 - release v7.25.1 ([#1102](https://github.com/DiluxOne/.github/pull/1102))
 
 ## [7.25.1](https://github.com/DiluxOne/.github/releases/tag/v7.25.1) · 2026-12-12
