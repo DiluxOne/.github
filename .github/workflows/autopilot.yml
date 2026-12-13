@@ -1563,7 +1563,7 @@ jobs:
     needs: [where, prep, draft]
     if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && (needs.prep.outputs.mode != 'start' || needs.draft.outputs.pr != '') }}
     runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    timeout-minutes: 135
     # It reads the repository and writes nothing; the pull requests
     # next-version.py lists in `make pre-pr` come from prep or draft, in
     # .dx-io/pulls.json (#585), so no caller grants more than it reads.
@@ -1620,7 +1620,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 90
+          TIMEOUT: 135
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1686,7 +1686,7 @@ jobs:
           # (timeout-minutes of "Claude works") less a margin of 10 minutes,
           # for the credits and the finish. `check` stops `make pre-pr` there.
           # #924 C2: with it, a short pointer to .dx-io/prompt.md, never its text.
-          { echo "deadline=$(( $(date +%s) + (75 - 10) * 60 ))"
+          { echo "deadline=$(( $(date +%s) + (120 - 10) * 60 ))"
             echo "prompt=Your task is in the file $GITHUB_WORKSPACE/.dx-io/prompt.md: read it whole, every line, before anything else, and follow it."; } >> "$GITHUB_OUTPUT"
 
       # The test repository's fixed change (#563): each unticked criterion's
@@ -1706,7 +1706,7 @@ jobs:
         id: work
         if: needs.prep.outputs.fixed != 'true'
         # Under the job's timeout: what it committed still goes on.
-        timeout-minutes: 75
+        timeout-minutes: 120
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           DX_IO: ${{ github.workspace }}/.dx-io
@@ -1734,7 +1734,7 @@ jobs:
           # may run as long as the step does; `make pre-pr`, up to the
           # deadline above, then whole in `verify` (#673).
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
-          BASH_MAX_TIMEOUT_MS: "4500000"
+          BASH_MAX_TIMEOUT_MS: "7200000"
           BASH_DEFAULT_TIMEOUT_MS: "600000"
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
