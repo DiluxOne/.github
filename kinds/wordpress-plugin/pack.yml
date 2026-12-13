@@ -165,7 +165,9 @@ settings:
     # Only the maintainer changes it: the oldest PHP that PHP itself still
     # supports with security fixes (#1108). A plugin whose Requires PHP is
     # still higher is checked from its own until it lowers it; one that
-    # declares a lower one is checked from this, with a notice; a pull
+    # declares a lower one is checked from its own too, with a notice: this
+    # binds a plugin at its next major, and a pull request that takes it to
+    # a new major still below this fails (#1130); a pull
     # request that raises it above both the base's and this fails. Each
     # plugin pins composer.json's config.platform.php to it, so Composer,
     # and Dependabot through it, resolve no dev tool that cannot run on it.

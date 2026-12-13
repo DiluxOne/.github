@@ -3,7 +3,9 @@
 The shipped pack's `php.minimum` is what scripts/php-versions.py reads for
 every check: PHPStan's phpVersion, PHPCompatibility's testVersion, Psalm's
 --php-version and the syntax and unit-test matrices. Whatever a plugin still
-declares, the checks analyse for 8.3 and run from 8.3 to the tools' PHP."""
+declares, the checks analyse for 8.3 and run from 8.3 to the tools' PHP; since
+#1130 a plugin that declares less is checked from what it declares
+(tests/workflows/test_php_declared_floor.py)."""
 import importlib.util
 import json
 import re
@@ -32,7 +34,7 @@ def header(version):
     return f"<?php\n/**\n * Plugin Name: P\n * Requires PHP: {version}\n */\n"
 
 
-@pytest.mark.parametrize("declared", ["7.4", "8.0", "8.1", "8.3", None])
+@pytest.mark.parametrize("declared", ["8.3", None])
 def test_c1_checks_run_from_php_83(declared):
     php_versions = load_php_versions()
     pack = settings()
