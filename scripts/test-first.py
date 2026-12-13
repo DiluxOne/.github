@@ -7,7 +7,9 @@ pull request of every repository (.github/workflows/test-first.yml): it
 reads what the pull request's title says it is, which files it adds or
 changes, and where the repository's tests are and how they run, and runs
 each test it adds or changes twice, at the base (the base's tree with the
-head's test file in its own place) and at the head.
+head's test file in its own place, and the pull request's other files under
+tests/, its helpers and fixtures, as the head has them, #1121) and at the
+head.
 
 Where the tests are is data, never written here: the repository's
 `test-first:` declaration, from its kind's pack (kinds/<kind>/pack.yml),
@@ -380,11 +382,24 @@ def fence(lines):
     return "\n".join([mark, *lines, mark])
 
 
-def run_one(root, central, test, ref, test_ref, out_dir):
+def support_files(files, test, tests=()):
+    """The pull request's files under tests/ but its tests (TEST and TESTS,
+    #1121): its helpers and fixtures, which the base's tree gets from the
+    head so the test fails there on what the change fixes, not on a helper
+    the base lacks. Another test stays out: a suite run at the base would
+    fail on it. Plain paths only. Pure."""
+    return [f for f in files if f.startswith("tests/") and f != test and f not in tests
+            and SAFE_PATH.fullmatch(f) and ".." not in f and "//" not in f]
+
+
+def run_one(root, central, test, ref, test_ref, out_dir, support=()):
     """The outcome of TEST (plan's entry) as committed at TEST_REF, run
-    against REF's tree, through the way's sandbox or command."""
-    env = {k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"}
+    against REF's tree, with SUPPORT (paths) from TEST_REF over it, through
+    the way's sandbox or command."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "TEST_SUPPORT")}
     env["TEST_REF"] = test_ref
+    if support:
+        env["TEST_SUPPORT"] = "\n".join(support)
     env.pop("KIND", None)
     if test.get("kind"):
         env["KIND"] = test["kind"]
@@ -402,11 +417,13 @@ def run_one(root, central, test, ref, test_ref, out_dir):
 
 def run(root, central, tests, kind_of_pr, base, head):
     results = []
+    files = changed(root, base, head)
     with tempfile.TemporaryDirectory() as tmp:
         for i, test in enumerate(tests):
             if not SAFE_PATH.fullmatch(test["test"]) or ".." in test["test"].split("/"):
                 raise ValueError(f"not a test path: {test['test']!r}")
-            at_base = run_one(root, central, test, base, head, os.path.join(tmp, f"{i}-base"))
+            at_base = run_one(root, central, test, base, head, os.path.join(tmp, f"{i}-base"),
+                              support_files(files, test["test"], {t["test"] for t in tests}))
             at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
             result = {"test": test["test"], "base": at_base, "head": at_head}
             # #1047: why a side could not run, read before its folder goes.

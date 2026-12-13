@@ -178,6 +178,25 @@ tree_at() {
   git archive --format=tar "$ref" | tar -x -C "$dir"
 }
 
+# The pull request's other files under tests/ (helpers, fixtures), as
+# committed at TEST_REF, written over REF's tree (#1121): the test then runs
+# at the base with the support it was written against, and fails there on
+# what the change fixes, not on a helper the base lacks. TEST_SUPPORT holds
+# them, one path per line (scripts/test-first.py); each is a plain path
+# under tests/, any other is refused.
+overlay_support() {
+  local tree=$1 p paths=()
+  [ -n "${TEST_REF:-}" ] && [ -n "${TEST_SUPPORT:-}" ] || return 0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in tests/*) ;; *) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
+    case "$p" in *..* | *//* | *[!A-Za-z0-9_@+./-]*) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
+    paths+=("$p")
+  done <<<"$TEST_SUPPORT"
+  # git archive keeps each file's mode and a symlink as a symlink.
+  [ "${#paths[@]}" -eq 0 ] || git archive --format=tar "$TEST_REF" -- "${paths[@]}" | tar -x -C "$tree"
+}
+
 # The test at PATH as committed at REF, run against REF's own tree (a clean
 # copy, never the working tree), with the working tree's vendor/ (installed
 # by the caller from the repository's own Composer files). The tree is in a
@@ -199,6 +218,7 @@ run_ref() {
   tree="$base/$name"
   git show "${TEST_REF:-$ref}:$path" > "$tmp"
   tree_at "$ref" "$tree"
+  overlay_support "$tree" || { rm -rf "$tmp" "$base"; return 2; }
   chmod -R a+rX "$base"
   (cd "$tree" && REPRO_AT=$at REPRO_VENDOR="$work/vendor" run "$tmp" "$(basename "$path")") || rc=$?
   rm -rf "$tmp" "$base"

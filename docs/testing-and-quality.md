@@ -19,7 +19,7 @@ How a change proves what it does, in every DiluxOne repository. The rule is [tes
 
 The check a ruleset requires is the `verdict` job, "Test first" (#842): it reports on every pull request, green when the tests passed or there was nothing to run, red when the plan ("Test first (plan)") or the tests failed, were cancelled, or did not run while the plan said they would.
 
-Each test it finds runs twice, at the base's tree with the head's test file in its own place, and at the head, through the reproduction's sandboxes ([`scripts/repro-sandbox.sh`](../scripts/repro-sandbox.sh) and [`scripts/repro-run.sh`](../scripts/repro-run.sh) `run-ref`, with `TEST_REF`): on GitHub's fresh runner, with no secret, no network for the test and a read-only token, so a fork's tests run as safely as a report's reproduction. The verdict, and each test's outcome at the base and at the head, go to the job summary. A pull request with more than 20 tests is asked to split.
+Each test it finds runs twice, at the base's tree with the head's test file in its own place and the pull request's other files under `tests/` (its helpers and fixtures) as the head has them (#1121), and at the head, through the reproduction's sandboxes ([`scripts/repro-sandbox.sh`](../scripts/repro-sandbox.sh) and [`scripts/repro-run.sh`](../scripts/repro-run.sh) `run-ref`, with `TEST_REF`): on GitHub's fresh runner, with no secret, no network for the test and a read-only token, so a fork's tests run as safely as a report's reproduction. The verdict, and each test's outcome at the base and at the head, go to the job summary. A pull request with more than 20 tests is asked to split.
 
 ## How a repository declares its tests
 
