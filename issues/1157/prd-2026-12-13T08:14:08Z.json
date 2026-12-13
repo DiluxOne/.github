@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1157,
+  "prd_sha256": "3b0d017386d2f668efbec6b1ce9ce1a852aae6473dbe234182cb02ff517c44ed",
+  "prd": "### Problem\n\nThe `unseal` job of issue-accepted.yml withdraws the acceptance of a PRD edited after its seal but leaves the Spec written for it on the body.\n\n### Scope\n\n- issue-schema.py: a `without-spec` command prints a body without its Spec sections (from the first `### Spec: ` heading to the end, as autopilot.py's spec_of reads them).\n- issue-accepted.yml's `unseal`: when the PRD changed and the body has a Spec, the bot removes the Spec from the body, and its comment says the Spec was written for the PRD as it was and the autopilot writes a new one.\n\n### Out of scope\n\n- An edit that leaves the PRD as sealed, which changes nothing, as today.\n\n### Acceptance criteria\n\n- C1: Given an accepted issue with a Spec, when its PRD is edited, then the body loses its Spec sections and keeps the PRD as edited.\n- C2: Given an edit that leaves the PRD as sealed, when the job runs, then the body and its Spec stay.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T08:14:08Z",
+  "policy": "DiluxOne/.github@63425f2f030a0e6926f4ca707a3bdffd3e98dce0",
+  "how": "own-bug"
+}
