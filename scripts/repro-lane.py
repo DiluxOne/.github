@@ -69,7 +69,8 @@ COMMAND_EVIDENCE = re.compile(r"^Reproduction test: `([A-Za-z0-9._-]+(?:/[A-Za-z
                               r"SHA-256 `([0-9a-f]{64})`, on the branch `(test/repro-issue-([1-9][0-9]{0,6}))`\.$")
 # `runs-step` (#841): the verdict's gate, sealed with the way so the lane, the
 # autopilot and G7 judge the test the same way.
-SPEC_KEYS = {"setup", "theme", "run", "junit", "teardown", "minutes", "test", "case", "assertion", "runs-step"}
+# `relay` (#1047, #1123): the wp-env relay of a browser way, {bin, script}.
+SPEC_KEYS = {"setup", "theme", "run", "junit", "teardown", "minutes", "test", "case", "assertion", "runs-step", "relay"}
 
 
 def way_spec(spec, report):
@@ -91,6 +92,10 @@ def way_spec(spec, report):
             raise ValueError(f"the way has no `{key}`")
     if "runs-step" in spec and not isinstance(spec["runs-step"], bool):
         raise ValueError("the way's `runs-step` is not true or false")
+    relay = spec.get("relay")
+    if relay is not None and not (isinstance(relay, dict) and set(relay) == {"bin", "script"}
+                                  and all(isinstance(v, str) and v.strip() for v in relay.values())):
+        raise ValueError("the way's `relay` is not {bin, script}")
     test = spec["test"]
     if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", test) or ".." in test.split("/") or test.startswith(".github/"):
         raise ValueError(f"not a reproduction test's path: {test!r}")
