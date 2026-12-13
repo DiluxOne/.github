@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1144,
+  "prd_sha256": "354a5f87dee7d572021f29094a875c2bf144f772aea7559b001312a0c0972d74",
+  "prd": "### Problem\n\nplaywright.dx-repro-single.config.ts takes the repository's baseURL, which may be its development site.\n\n### Scope\n\n- kinds/wordpress-plugin/playwright.dx-repro-single.config.ts: baseURL is the tests site: http://localhost:<port>, the port from WP_ENV_TESTS_PORT, else `testsPort` of .wp-env.override.json, else of .wp-env.json, else 8889 (wp-env's default).\n- A test of that order.\n\n### Out of scope\n\n- The browser and browser-network ways, which keep the repository's configuration.\n\n### Acceptance criteria\n\n- C1: Given a .wp-env.json with `testsPort: 8899` and a repository baseURL on another port, when browser-single runs, then the browser's baseURL is http://localhost:8899.\n- C2: Given WP_ENV_TESTS_PORT set, when browser-single runs, then its port wins; given none anywhere, then 8889.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T07:12:24Z",
+  "policy": "DiluxOne/.github@2aab9fc1241fabd8a967845eb33c6ca615d425a3",
+  "how": "own-bug"
+}
