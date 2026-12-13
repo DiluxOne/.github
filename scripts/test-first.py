@@ -382,12 +382,13 @@ def fence(lines):
     return "\n".join([mark, *lines, mark])
 
 
-def support_files(files, test):
-    """The pull request's files under tests/ but TEST itself (#1121): its
-    helpers and fixtures, which the base's tree gets from the head so the
-    test fails there on what the change fixes, not on a helper the base
-    lacks. Plain paths only. Pure."""
-    return [f for f in files if f.startswith("tests/") and f != test
+def support_files(files, test, tests=()):
+    """The pull request's files under tests/ but its tests (TEST and TESTS,
+    #1121): its helpers and fixtures, which the base's tree gets from the
+    head so the test fails there on what the change fixes, not on a helper
+    the base lacks. Another test stays out: a suite run at the base would
+    fail on it. Plain paths only. Pure."""
+    return [f for f in files if f.startswith("tests/") and f != test and f not in tests
             and SAFE_PATH.fullmatch(f) and ".." not in f.split("/")]
 
 
@@ -422,7 +423,7 @@ def run(root, central, tests, kind_of_pr, base, head):
             if not SAFE_PATH.fullmatch(test["test"]) or ".." in test["test"].split("/"):
                 raise ValueError(f"not a test path: {test['test']!r}")
             at_base = run_one(root, central, test, base, head, os.path.join(tmp, f"{i}-base"),
-                              support_files(files, test["test"]))
+                              support_files(files, test["test"], {t["test"] for t in tests}))
             at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
             result = {"test": test["test"], "base": at_base, "head": at_head}
             # #1047: why a side could not run, read before its folder goes.

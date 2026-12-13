@@ -68,3 +68,12 @@ def test_test_first_hands_the_support_files_to_the_base():
     assert hasattr(tf, "support_files"), "no support_files"
     assert tf.support_files(["tests/e2e/support/cli.ts", "tests/e2e/network/a.spec.ts", "src/x.php", "tests/../x"],
                             "tests/e2e/network/a.spec.ts") == ["tests/e2e/support/cli.ts"]
+
+
+def test_another_test_of_the_pull_request_stays_out_of_the_base():
+    spec = importlib.util.spec_from_file_location("test_first", ROOT / "scripts/test-first.py")
+    tf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tf)
+    assert len(__import__("inspect").signature(tf.support_files).parameters) == 3, "support_files takes no tests"
+    assert tf.support_files(["tests/Unit/HelperTrait.php", "tests/Unit/OtherTest.php", "tests/Unit/ATest.php"],
+                            "tests/Unit/ATest.php", {"tests/Unit/ATest.php", "tests/Unit/OtherTest.php"}) == ["tests/Unit/HelperTrait.php"]

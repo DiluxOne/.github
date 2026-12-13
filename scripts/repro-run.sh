@@ -399,15 +399,16 @@ tree_name() {
 # them, one path per line (scripts/test-first.py); each is a plain path
 # under tests/, any other is refused.
 overlay_support() {
-  local tree=$1 p
+  local tree=$1 p paths=()
   [ -n "${TEST_REF:-}" ] && [ -n "${TEST_SUPPORT:-}" ] || return 0
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     case "$p" in tests/*) ;; *) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
     case "$p" in *..* | *//* | *[!A-Za-z0-9_@+./-]*) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
-    mkdir -p "$tree/$(dirname "$p")"
-    git show "$TEST_REF:$p" > "$tree/$p" || return 2
+    paths+=("$p")
   done <<<"$TEST_SUPPORT"
+  # git archive keeps each file's mode and a symlink as a symlink.
+  [ "${#paths[@]}" -eq 0 ] || git archive --format=tar "$TEST_REF" -- "${paths[@]}" | tar -x -C "$tree"
 }
 
 run_ref() {
