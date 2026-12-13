@@ -840,7 +840,8 @@ jobs:
               # hides an older stop from review-reply.yml's answer; scripts
               # older than it (`central-ref`) write the same words unmarked.
               if [[ "$why" == *"cap is"* ]]; then
-                cap=$(python3 .dx-central/scripts/autopilot.py cap-comment "$why" 2>/dev/null) && [[ "$cap" == "<!-- dx-autopilot-cap -->"* ]] \
+                # #1062 C5: its stderr is the `::error::` line the comment quotes, in the log.
+                cap=$(python3 .dx-central/scripts/autopilot.py cap-comment "$why") && [[ "$cap" == "<!-- dx-autopilot-cap -->"* ]] \
                   || cap="The autopilot does not continue: $why. A person takes it from here.
 
           🤖 AI-generated · Claude Opus 5.5 (Anthropic)"

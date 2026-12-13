@@ -1316,7 +1316,7 @@ INFRA = re.compile(r"The runner has received a shutdown signal|lost communicatio
 _TRANSIENT = []
 # The jobs of autopilot.yml whose failure with no verdict is read (#1062
 # C4), by the end of their name as the run lists them.
-LOST_JOBS = {"spec": " · the Spec", "work": " · the work", "verify": " · make pre-pr in full"}
+LOST_JOBS = {"spec": " · the Spec", "draft": " · the draft", "work": " · the work", "verify": " · make pre-pr in full"}
 
 
 def infra_failure(log):
@@ -1359,11 +1359,12 @@ def lost_jobs(env):
     return out
 
 
-def infra_of_run(repo, run_id, attempt, names):
-    """infra_failure's line for the first of the jobs NAMES (lost_jobs) that
-    failed in this attempt of the run, its log read with the App token
-    (#1062 C4); "" when none shows it, or a log cannot be read (the end's
-    way as before)."""
+def infra_of_run(repo, run_id, attempt, names, pick=None):
+    """infra_failure's line (or PICK's) for the first of the jobs NAMES
+    (lost_jobs, or the job FAILED names) that failed in this attempt of the
+    run, its log read with the App token (#1062 C4, C5); "" when none shows
+    one, or a log cannot be read (the end's way as before)."""
+    pick = pick or infra_failure
     if not names or not run_id:
         return ""
     try:
@@ -1376,7 +1377,7 @@ def infra_of_run(repo, run_id, attempt, names):
         if j.get("conclusion") != "failure" or not any(name.endswith(LOST_JOBS[n]) for n in names if n in LOST_JOBS):
             continue
         try:
-            line = infra_failure(gh("api", f"repos/{repo}/actions/jobs/{j.get('id')}/logs"))
+            line = pick(gh("api", f"repos/{repo}/actions/jobs/{j.get('id')}/logs"))
         except RuntimeError as err:
             print(f"::warning::The log of `{name}` could not be read ({str(err)[:200]}).")
             continue
@@ -2489,7 +2490,7 @@ def cap_way(runs=5, more=True):
 def cap_comment(why, runs=5, more=True):
     """The runs cap's comment on the pull request (#696), with the way past
     it (#856, cap_way). Pure."""
-    return f"{CAP}\nThe autopilot does not continue: {why.strip()}. A person takes it from here. {cap_way(runs, more)}\n\n{AI_LINE}"
+    return stop_body(f"The autopilot does not continue: {why.strip()}.", "", f"A person takes it from here: {cap_way(runs, more)}", mark=CAP, lead="")
 
 
 def open_to_claim(runs=5, more=True):
@@ -2744,15 +2745,26 @@ def first_error(log):
     return ""
 
 
+# #1062 C5: the one action of a stop a person answers.
+STOP_NEXT = ("Answer here: a maintainer's answer here, a hint in words, brings it back and takes `needs-human` off; "
+             "or take the pull request over.")
+
+
 def stop_body(why, log_line, action, run_url="", mark=None, lead="**The autopilot stopped here.**"):
-    """Every stop that adds `needs-human` (#1062 C5): its marker (STOP, or
-    SILENT), why, the quoted log line that caused it, and one action, the
-    next one, chosen by the cause. Without a line from the job's log, the
-    line the engine printed for the stop, its reason as `::error::`. Pure."""
-    why = " ".join(str(why or "").split()) or "It could not go on."
-    line = quoted_line(log_line) or quoted_line(f"::error::{why}")
+    """Every stop that adds `needs-human` (#1062 C5): its marker (STOP,
+    SILENT or CAP, and what follows it), why, the quoted log line that
+    caused it, and one action, the next one, chosen by the cause. Without a
+    line from the job's log, the line the engine prints for the stop, its
+    reason as `::error::`, printed here to the log as it is built. Pure but
+    for that line."""
+    why = str(why or "").strip() or "It could not go on."
+    line = quoted_line(log_line)
+    if not line:
+        line = quoted_line(f"::error::{why}")
+        print(line, file=sys.stderr)
     run = f"\n\n<sub>[The run]({run_url}): its log and its summary.</sub>" if run_url else ""
-    return (f"{mark or STOP}\n{lead} {why}\n\n> Log: `{line}`\n\n"
+    head = f"{lead} {why}".strip()
+    return (f"{mark or STOP}\n{head}\n\n> Log: `{line}`\n\n"
             f"**Next:** {' '.join(str(action or '').split())}{run}\n\n{AI_LINE}")
 
 
@@ -2775,11 +2787,12 @@ def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, f
     return "The agent finished without marking the pull request ready or saying why it stopped."
 
 
-def silent_comment(verdict_why, run_url):
-    return f"""{SILENT}
-**The autopilot ended without a result.** {verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over. What it did is in [the run]({run_url}): its summary, and the full transcript as an artifact.
-
-{AI_LINE}"""
+def silent_comment(verdict_why, run_url, log_line=""):
+    """A run that ended without a result (#1062 C5: through stop_body, with
+    the failed job's first error line, or the engine's own). Pure."""
+    return stop_body(f"{verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here. "
+                     "The run's summary says what it did, and its transcript is an artifact.", log_line, STOP_NEXT, run_url,
+                     mark=SILENT, lead="**The autopilot ended without a result.**")
 
 
 def nudged_before(comments):
@@ -2795,11 +2808,14 @@ def unfinished_comment(run_url):
 {AI_LINE}"""
 
 
-def last_resort_comment(run_url):
-    return f"""{SILENT}
-**The autopilot's run ended, and its end rule could not say how.** Nothing was marked ready, and the step that writes the verdict failed before it could (the run's log says why), so a person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over. What the agent did is in [the run]({run_url}): its summary, and the transcript as an artifact when there is one.
+LAST_RESORT_LINE = "::error::The end rule failed before it said the run's verdict."
 
-{AI_LINE}"""
+
+def last_resort_comment(run_url):
+    """#1062 C5: through stop_body, quoting the line `last-resort` prints."""
+    return stop_body("Nothing was marked ready, and the step that writes the verdict failed before it could (the run's log says why), "
+                     "so a person takes it from here.", LAST_RESORT_LINE, STOP_NEXT, run_url, mark=SILENT,
+                     lead="**The autopilot's run ended, and its end rule could not say how.**")
 
 
 # #673: `make pre-pr`, run in full after the agent's step, did not pass:
@@ -2989,6 +3005,22 @@ def shown_tail(tail):
     return scrub(tail or "").strip("\n")[-VERIFY_CHARS:] or "(no output was kept: the run's log says why)"
 
 
+def tail_error(tail):
+    """The line of `make pre-pr`'s output a stop quotes (#1062 C5): its
+    first `##[error]` or `::error::` line, else the first that says what
+    failed (a command not found, make's `***` line, an error), else its
+    last line, as the `verify` job's log has them; "" with none. Pure."""
+    found = first_error(tail)
+    if found:
+        return found
+    lines = [l.strip() for l in str(tail or "").splitlines() if l.strip()]
+    for pattern in (r"command not found|: not found\b", r"\*\*\*|\berror\b|\bFAILED\b"):
+        for l in lines:
+            if re.search(pattern, l, re.I):
+                return l
+    return lines[-1] if lines else ""
+
+
 def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=None):
     """The comment of a `make pre-pr` that did not pass after the agent's
     step (#673): what happened, what comes next, and the output's excerpt
@@ -3014,6 +3046,16 @@ def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=No
                "A person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over.")
     mark = f"{STOP}\n{PREPR_MARK}" if verdict == ENGINE or repeated else PREPR_MARK
     mark += attempts_marker(attempts)
+    if verdict == ENGINE or repeated:
+        # #1062 C5: a stop, through stop_body: the output's first error
+        # line quoted, and one action.
+        what = missing_command(tail) if verdict == ENGINE else ""
+        action = (f"Add `{what or 'the missing command'}` to the kind's `pre-pr-tools` (kinds/<kind>/pack.yml) or to the runner's image, "
+                  "then answer here to bring it back." if verdict == ENGINE else STOP_NEXT)
+        nxt = re.sub(r" A person takes it from here \(`needs-human`\):.*$", " A person takes it from here (`needs-human`).", nxt)
+        return stop_body(f"run in full after the agent's step, so the pull request stays a draft. {nxt}\n\nWhat failed, and the last lines "
+                         f"of its output:\n\n{fence}text\n{tail}\n{fence}", tail_error(tail), action, run_url,
+                         mark=f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->", lead=f"**`make pre-pr` {how}**,")
     return (f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->\n**`make pre-pr` {how}**, run in full after the agent's step, so the pull request stays a draft. "
             f"{nxt} What it did is in [the run]({run_url}).\n\nWhat failed, and the last lines of its output:\n\n{fence}text\n{tail}\n{fence}\n\n{AI_LINE}")
 
@@ -3933,10 +3975,10 @@ def rounds_spent(max_rounds, checks=False):
     the pull request to a person: its checks still fail, or its review still
     blocks. A cap end (#696: CAP, first). Pure."""
     if checks:
-        return (f"{CAP}\nThe autopilot spent its {max_rounds} rounds and its checks still fail: a person takes it from here. "
-                f"The failed checks at its head say what is left.\n\n{AI_LINE}")
-    return (f"{CAP}\nThe autopilot spent its {max_rounds} rounds and the review still blocks: a person takes it from here. "
-            f"The review's open threads say what is left.\n\n{AI_LINE}")
+        return stop_body(f"The autopilot spent its {max_rounds} rounds and its checks still fail: a person takes it from here.", "",
+                         "Fix what the failed checks at its head say and push, or take the pull request over.", mark=CAP, lead="")
+    return stop_body(f"The autopilot spent its {max_rounds} rounds and the review still blocks: a person takes it from here.", "",
+                     "Settle the review's open threads (a fix pushed, or an answer on each), or take the pull request over.", mark=CAP, lead="")
 
 
 def conflict_note(conflicts, default, work=False):
@@ -4091,7 +4133,7 @@ def checks_stop(logs):
             return stop_comment("The review did not run at this head: the pull request spent its automatic reviews, and the review job "
                                 f"says so ({job.get('html_url') or job.get('name')}):\n\n{fenced([line])}\n\n"
                                 "Running the review again gives the same. A maintainer adds the `review:full` label for another review, "
-                                "or answers here with what to change." + also)
+                                "or answers here with what to change." + also, line)
     found = test_first_unrunnable("\n".join(text for job, text, error in logs if str(job.get("name") or "").startswith(TEST_FIRST_JOB)))
     if found:
         return unrunnable_comment(found)
@@ -7520,8 +7562,10 @@ def not_ready_comment(why, run_url):
             f"What it did is in [the run]({run_url}).\n\n{AI_LINE}")
 
 
-def stop_comment(why):
-    return f"{STOP}\n**The autopilot stopped here.** {why.strip()}\n\nA person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over.\n\n{AI_LINE}"
+def stop_comment(why, log_line="", run_url=""):
+    """A stop a person answers (#1062 C5: through stop_body, with the log
+    line that caused it, or the engine's own). Pure."""
+    return stop_body(why.strip(), log_line, STOP_NEXT, run_url)
 
 
 def infra_end(repo, number, target, plan, attempt, line, run_url):
@@ -8276,6 +8320,7 @@ def main(argv):
             # request when it came off there and not on the issue.
             if stuck != target and stopped:
                 try:
+                    # #1062 C5: the stop already posted, its label put back.
                     gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
                 except RuntimeError as err:
                     print(f"::warning::needs-human could not go back on #{target}: {err}")
@@ -8292,6 +8337,7 @@ def main(argv):
             set_board(repo, target, "pr", **undo)
             if stopped:
                 try:
+                    # #1062 C5: the stop already posted, its label put back.
                     gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
                 except RuntimeError as err:
                     print(f"::warning::needs-human could not go back on #{target}: {err}")
@@ -8679,7 +8725,10 @@ def main(argv):
                              os.environ.get("FAILED", ""))
             if mode == "fix" and not os.environ.get("WHY") and not os.environ.get("FAILED"):
                 why = "The fix round pushed nothing and the agent did not say why."
-            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url))
+            # #1062 C5: the failed job's first error line, when one failed.
+            failed_job = os.environ.get("FAILED", "")
+            line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, [failed_job], first_error) if failed_job else ""
+            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line))
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #832 C1: stopped, it no longer holds the core's queue (the
@@ -8776,6 +8825,7 @@ def main(argv):
         return 0
     if argv[:1] == ["last-resort"]:
         run_url = os.environ.get("RUN_URL", "")
+        print(LAST_RESORT_LINE)
         text = last_resort_comment(run_url)
         # One comment, on the pull request or, failing that, on the issue;
         # the label is tried wherever the comment landed. Nothing here fails.

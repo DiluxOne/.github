@@ -156,7 +156,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    or a gate of the pipeline fails or the review ends without a verdict
    (#741: a round from the failed jobs' log), the autopilot fixes and
    pushes, up to five rounds, then hands it to a
-   person (`needs-human`). A review that says the description does not
+   person (`needs-human`). Every comment that hands it over quotes the log
+   line that caused it (`> Log:`, the failed job's first error line, or
+   the one the engine printed for the stop) and names one action
+   (`**Next:**`), #1062. A job of the autopilot's run that the
+   infrastructure failed is re-run first, twice at most, by the hourly
+   sweep. A review that says the description does not
    match starts a round too (#924): the autopilot rewrites its own
    description's What changes, How I tested it and `Test:` lines
    (`autopilot.py describe`), never `Closes`, the criteria, their ticks or
