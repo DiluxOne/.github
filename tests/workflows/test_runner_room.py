@@ -23,12 +23,24 @@ def test_c1_both_jobs_make_room_before_the_tools():
     assert seen == 2, seen
 
 
-def test_c1_c2_hosted_loses_the_toolchains_self_hosted_nothing(tmp_path):
+def test_c1_c2_hosted_loses_its_kinds_list_self_hosted_nothing(tmp_path):
     assert SCRIPT.is_file(), "nothing makes room on the runner"
-    (tmp_path / "usr/share/dotnet/x").mkdir(parents=True)
-    run = lambda where: subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "ROOT": str(tmp_path), "RUNNER_ENVIRONMENT": where},
+    fs, repo = tmp_path / "fs", tmp_path / "repo"
+    (fs / "usr/share/dotnet/x").mkdir(parents=True)
+    (repo / ".github").mkdir(parents=True)
+    (repo / ".github/review-policy.yml").write_text("kind: wordpress-plugin\n")
+    run = lambda where: subprocess.run(["bash", str(SCRIPT), str(ROOT)], cwd=repo, env={**os.environ, "ROOT": str(fs), "RUNNER_ENVIRONMENT": where},
                                        check=True, capture_output=True, text=True)
     run("self-hosted")
-    assert (tmp_path / "usr/share/dotnet").is_dir()
+    assert (fs / "usr/share/dotnet").is_dir()
     run("github-hosted")
-    assert not (tmp_path / "usr/share/dotnet").exists()
+    assert not (fs / "usr/share/dotnet").exists()
+
+
+def test_a_kind_that_lists_nothing_keeps_its_toolchains(tmp_path):
+    fs, repo = tmp_path / "fs", tmp_path / "repo"
+    (fs / "usr/share/dotnet/x").mkdir(parents=True)
+    (repo / ".github").mkdir(parents=True)
+    (repo / ".github/review-policy.yml").write_text("kind: none-such\n")
+    subprocess.run(["bash", str(SCRIPT), str(ROOT)], cwd=repo, env={**os.environ, "ROOT": str(fs), "RUNNER_ENVIRONMENT": "github-hosted"}, check=True)
+    assert (fs / "usr/share/dotnet").is_dir()

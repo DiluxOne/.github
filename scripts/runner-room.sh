@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
 # Room on a GitHub-hosted runner's disk before `make pre-pr` (#1138): the
-# autopilot's work and verify jobs run it first, so a plugin whose check
-# starts several wp-env stacks does not run out of disk. It removes the
-# toolchains the image carries that no check of the organisation uses, and
-# the Docker images it caches, and says how much room it made. On any other
-# runner (RUNNER_ENVIRONMENT is not github-hosted) it removes nothing.
+# autopilot's work and verify jobs run it first, from the repository's
+# checkout, so a plugin whose check starts several wp-env stacks does not run
+# out of disk. What it removes is its kind's (kinds/<kind>/pack.yml
+# `runner-room`, the toolchains that kind's checks never use; `kind:` in the
+# repository's .github/review-policy.yml), with the Docker images the runner
+# caches; a repository of no kind, or a kind that lists none, loses nothing.
+# It says how much room it made. On any other runner (RUNNER_ENVIRONMENT is
+# not github-hosted) it removes nothing.
 #
-#   runner-room.sh          on the runner
-#   runner-room.sh --test   self-test (ROOT: a fake filesystem)
+#   runner-room.sh [CENTRAL]   on the runner (CENTRAL: DiluxOne/.github's
+#                              checkout, default .dx-central)
+#   runner-room.sh --test      self-test (ROOT: a fake filesystem)
 set -euo pipefail
 
-UNUSED=(/usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell /usr/local/julia*)
+# The kind's list: absolute paths (a glob allowed), one per line.
+unused() {
+  local central=${1:-.dx-central} kind
+  kind=$(sed -n 's/^kind:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' .github/review-policy.yml 2>/dev/null | head -n 1)
+  [ -n "$kind" ] && [ -f "$central/kinds/$kind/pack.yml" ] || return 0
+  python3 -c 'import sys, yaml
+for p in (yaml.safe_load(open(sys.argv[1])) or {}).get("runner-room") or []:
+    if isinstance(p, str) and p.startswith("/") and ".." not in p: print(p)' "$central/kinds/$kind/pack.yml"
+}
 
 free_kb() { df -Pk "${ROOT:-/}" | awk 'NR == 2 { print $4 }'; }
 
@@ -19,10 +31,12 @@ room() {
     echo "Not a GitHub-hosted runner: nothing removed."
     return 0
   fi
-  local before after sudo="" path
+  local before after sudo="" path paths
+  paths=$(unused "${1:-}")
+  if [ -z "$paths" ]; then echo "The repository's kind lists nothing to remove."; return 0; fi
   before=$(free_kb)
   if [ -z "${ROOT:-}" ] && command -v sudo >/dev/null 2>&1; then sudo=sudo; fi
-  for path in "${UNUSED[@]}"; do
+  for path in $paths; do
     for each in ${ROOT:-}$path; do
       [ -e "$each" ] && $sudo rm -rf -- "$each"
     done
@@ -33,16 +47,24 @@ room() {
 }
 
 self_test() {
-  local d fail=0
-  d=$(mktemp -d); trap 'rm -rf "$d"' RETURN
-  mkdir -p "$d/usr/share/dotnet/x" "$d/opt/ghc" "$d/usr/bin/php"
-  ROOT=$d RUNNER_ENVIRONMENT=self-hosted room >/dev/null
+  local d c fail=0 here
+  here=$(cd "$(dirname "$0")/.." && pwd)
+  d=$(mktemp -d); c=$(mktemp -d); trap 'rm -rf "$d" "$c"' RETURN
+  mkdir -p "$d/usr/share/dotnet/x" "$d/opt/ghc" "$d/usr/bin/php" "$c/kinds/k" "$c/repo/.github"
+  printf 'runner-room: [/usr/share/dotnet, /opt/ghc]\n' > "$c/kinds/k/pack.yml"
+  printf 'kind: k\n' > "$c/repo/.github/review-policy.yml"
+  (cd "$c/repo" && ROOT=$d RUNNER_ENVIRONMENT=self-hosted room "$c") >/dev/null
   [ -d "$d/usr/share/dotnet" ] || { echo "FAIL a self-hosted runner loses nothing"; fail=1; }
-  ROOT=$d RUNNER_ENVIRONMENT=github-hosted room >/dev/null
-  [ ! -e "$d/usr/share/dotnet" ] && [ ! -e "$d/opt/ghc" ] || { echo "FAIL a hosted runner loses the unused toolchains"; fail=1; }
+  printf 'kind: other\n' > "$c/repo/.github/review-policy.yml"
+  (cd "$c/repo" && ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c") >/dev/null
+  [ -d "$d/usr/share/dotnet" ] || { echo "FAIL a kind that lists nothing loses nothing"; fail=1; }
+  printf 'kind: k\n' > "$c/repo/.github/review-policy.yml"
+  (cd "$c/repo" && ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c") >/dev/null
+  [ ! -e "$d/usr/share/dotnet" ] && [ ! -e "$d/opt/ghc" ] || { echo "FAIL a hosted runner loses its kind's unused toolchains"; fail=1; }
   [ -d "$d/usr/bin/php" ] || { echo "FAIL what the checks use stays"; fail=1; }
+  [ -n "$here" ]
   [ "$fail" = 0 ] && echo "all tests passed"
   return "$fail"
 }
 
-if [ "${1:-}" = --test ]; then self_test; else room; fi
+if [ "${1:-}" = --test ]; then self_test; else room "${1:-.dx-central}"; fi

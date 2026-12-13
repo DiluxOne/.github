@@ -1635,7 +1635,8 @@ jobs:
         run: test ! -f .dx-central/scripts/security-gate.py || python3 .dx-central/scripts/security-gate.py install
 
       # #1138: room on a GitHub-hosted runner's disk for `make pre-pr`'s
-      # wp-env stacks, the toolchains no check uses removed first.
+      # wp-env stacks: what the repository's kind lists as never used
+      # (its pack's `runner-room`) removed first.
       - name: Room on the runner's disk
         run: bash .dx-central/scripts/runner-room.sh
 
@@ -2001,7 +2002,8 @@ jobs:
         run: test ! -f .dx-central/scripts/security-gate.py || python3 .dx-central/scripts/security-gate.py install
 
       # #1138: room on a GitHub-hosted runner's disk for `make pre-pr`'s
-      # wp-env stacks, the toolchains no check uses removed first.
+      # wp-env stacks: what the repository's kind lists as never used
+      # (its pack's `runner-room`) removed first.
       - name: Room on the runner's disk
         run: bash .dx-central/scripts/runner-room.sh
 
