@@ -1,0 +1,75 @@
+"""#1108 raised the pack's PHP floor to 8.3: the plugins' matrix no longer
+runs "checks / PHP 7.4 syntax" .. "8.2 unit tests", but their "own checks"
+ruleset, written once by sync-repos.py, still required them, so every pull
+request stayed BLOCKED waiting for checks that never come
+(DiluxOne/diluxone-slider-wordpress#65). The sync drops from an existing
+"own checks" the matrix's checks below the floor, keeping the rest of the
+ruleset as it was."""
+import importlib.util
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("sync_repos", ROOT / "scripts/sync-repos.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+REQUIRED = ["checks / PHP 7.4 syntax", "checks / PHP 8.2 unit tests", "checks / PHP 8.3 syntax",
+            "checks / PHP 8.5 unit tests", "checks / PHPStan", "tests / E2E (Playwright)"]
+OWN = {"id": 7, "name": "own checks", "target": "branch", "enforcement": "active", "bypass_actors": [],
+       "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+       "rules": [{"type": "required_status_checks", "parameters": {
+           "strict_required_status_checks_policy": True, "do_not_enforce_on_create": False,
+           "required_status_checks": [{"context": c} for c in REQUIRED]}}]}
+
+
+def test_the_sync_drops_the_checks_below_the_php_floor(monkeypatch):
+    sr = load()
+    puts = []
+
+    def gh(*args, input_text=None):
+        if "PUT" in args:
+            puts.append((args, json.loads(input_text)))
+        return type("R", (), {"stdout": "[]", "returncode": 0})()
+
+    monkeypatch.setattr(sr, "gh", gh)
+    monkeypatch.setattr(sr, "required_checks_of", lambda name: None)
+    monkeypatch.setattr(sr, "own_checks_spec", lambda *a: {"jobs": ["checks", "tests"]})
+    monkeypatch.setattr(sr, "workflow_texts", lambda full: [])
+    monkeypatch.setattr(sr, "rulesets", lambda full: [OWN])
+    monkeypatch.setattr(sr, "pipeline_jobs", lambda: set())
+    monkeypatch.setattr(sr, "repo_kind", lambda full, default: "wordpress-plugin")
+    monkeypatch.setattr(sr, "superseded", lambda *a: [])
+    monkeypatch.setattr(sr, "org_rulesets", lambda: [])
+    sr.sync_own_checks({"name": "diluxone-slider-wordpress", "defaultBranchRef": {"name": "main"}}, False)
+    assert len(puts) == 1, puts
+    args, body = puts[0]
+    assert "repos/DiluxOne/diluxone-slider-wordpress/rulesets/7" in args
+    rule = [r for r in body["rules"] if r["type"] == "required_status_checks"][0]["parameters"]
+    assert [c["context"] for c in rule["required_status_checks"]] == [
+        "checks / PHP 8.3 syntax", "checks / PHP 8.5 unit tests", "checks / PHPStan", "tests / E2E (Playwright)"]
+    assert rule["strict_required_status_checks_policy"] is True
+    assert body["conditions"]["ref_name"]["include"] == ["~DEFAULT_BRANCH"]
+
+
+def test_nothing_is_written_when_no_check_is_below_the_floor(monkeypatch):
+    sr = load()
+    puts = []
+    monkeypatch.setattr(sr, "gh", lambda *a, input_text=None: puts.append(a) if "PUT" in a else type("R", (), {"stdout": "[]"})())
+    monkeypatch.setattr(sr, "required_checks_of", lambda name: None)
+    monkeypatch.setattr(sr, "own_checks_spec", lambda *a: {"jobs": ["checks"]})
+    monkeypatch.setattr(sr, "workflow_texts", lambda full: [])
+    current = json.loads(json.dumps(OWN))
+    current["rules"][0]["parameters"]["required_status_checks"] = [{"context": "checks / PHP 8.3 syntax"}]
+    monkeypatch.setattr(sr, "rulesets", lambda full: [current])
+    monkeypatch.setattr(sr, "pipeline_jobs", lambda: set())
+    monkeypatch.setattr(sr, "repo_kind", lambda full, default: "wordpress-plugin")
+    monkeypatch.setattr(sr, "superseded", lambda *a: [])
+    monkeypatch.setattr(sr, "org_rulesets", lambda: [])
+    sr.sync_own_checks({"name": "x", "defaultBranchRef": {"name": "main"}}, False)
+    assert puts == []

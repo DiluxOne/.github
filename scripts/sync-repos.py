@@ -2708,6 +2708,45 @@ def own_checks_spec(full, default, texts):
     return spec if spec and calls_any(texts, spec.get("callers-of") or []) else None
 
 
+PHP_RUN_RE = re.compile(r"^[^/]+ / PHP (\d+)\.(\d+) (?:syntax|unit tests)$")
+
+
+def below_php_floor(contexts, minimum):
+    """The checks of CONTEXTS that run on a PHP release below MINIMUM (the
+    pack's `settings.php.minimum`): "<job> / PHP X.Y syntax" and "... unit
+    tests", jobs of the matrix that no longer runs them once the floor
+    rises, so a ruleset requiring them waits forever. Pure."""
+    m = re.fullmatch(r"(\d+)\.(\d+)", str(minimum or ""))
+    if not m:
+        return []
+    floor = (int(m.group(1)), int(m.group(2)))
+    return [c for c in contexts if (v := PHP_RUN_RE.match(c)) and (int(v.group(1)), int(v.group(2))) < floor]
+
+
+def without_contexts(ruleset, drop):
+    """The existing ruleset as the PUT takes it, its conditions whole, its
+    required checks without DROP, every other parameter as it was. Pure."""
+    body = writable(ruleset)
+    rules = []
+    for r in ruleset.get("rules") or []:
+        if r.get("type") == "required_status_checks":
+            params = dict(r.get("parameters") or {})
+            params["required_status_checks"] = [c for c in params.get("required_status_checks") or [] if c.get("context") not in drop]
+            r = {**r, "parameters": params}
+        rules.append(r)
+    body["rules"] = rules
+    return complete(body, keys=("ref_name",))
+
+
+def pack_php_minimum(full, default):
+    """The pack's `settings.php.minimum` for the repository's kind; None
+    when its kind has none."""
+    kind = repo_kind(full, default)
+    pack = os.path.join(CENTRAL, "kinds", kind, "pack.yml") if kind else ""
+    settings = (load_yaml(pack).get("settings") or {}) if pack and os.path.isfile(pack) else {}
+    return ((settings.get("php") or {}).get("minimum")) if isinstance(settings, dict) else None
+
+
 def calls_any(texts, workflows):
     """Whether these workflow files call one of these shared workflows."""
     return any(re.search(r"DiluxOne/\.github/\.github/workflows/" + re.escape(w) + r"@", t) for t in texts for w in workflows)
@@ -2910,6 +2949,17 @@ def sync_own_checks(repo, dry):
     spec = own_checks_spec(full, default, workflow_texts(full))
     mine = rulesets(full)
     pipeline = pipeline_jobs()
+    own = next((r for r in mine if r.get("name") == OWN), None)
+    if spec and own is not None:
+        # The PHP floor rose (#1108): the matrix no longer runs below it.
+        stale = below_php_floor(required_checks(own), pack_php_minimum(full, default))
+        if stale:
+            if dry:
+                print(f"  would drop from \"{OWN}\" the checks below the PHP floor: {', '.join(stale)}")
+            else:
+                gh("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-",
+                   input_text=json.dumps(without_contexts(own, set(stale))))
+                print(f"  \"{OWN}\": dropped the checks below the PHP floor: {', '.join(stale)}")
     if spec and not any(r.get("name") == OWN for r in mine):
         # Only what an active ruleset required on the default branch: a
         # release branch's checks, or a disabled ruleset's, may never run there.
