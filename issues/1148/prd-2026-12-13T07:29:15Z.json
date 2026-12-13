@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1148,
+  "prd_sha256": "f718b9b987dc92ce303e290725175bdb297fda398d9716377a8f59e401a53d33",
+  "prd": "### Problem\n\nThe WordPress version the tests run on is not fixed, so a pull request's result changes with WordPress's releases.\n\n### Scope\n\n- The wordpress-plugin kind fixes the WordPress core the engine's wp-env runs (a version in the pack's settings, the organisation's, which a repository may override), merged as an override where `core` is null; a repository that already pins one keeps it.\n- A weekly workflow runs each plugin's suites on the newest WordPress and opens one issue in that repository when they fail, never blocking a pull request.\n- Raising the fixed version is a change of the setting, on purpose.\n- docs/ and the kind's README say so.\n\n### Out of scope\n\n- The plugins' own .wp-env.json files, which the repositories keep.\n\n### Acceptance criteria\n\n- C1: Given a plugin whose .wp-env.json says `\"core\": null`, when a pull request's suites start wp-env, then they run the WordPress the setting fixes.\n- C2: Given the weekly run fails on the newest WordPress, when it ends, then one issue in that repository says what failed, and no pull request is blocked.\n- C3: Given a repository whose .wp-env.json pins a core, when the engine starts wp-env, then that core stays.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T07:29:15Z",
+  "policy": "DiluxOne/.github@2aab9fc1241f"
+}
