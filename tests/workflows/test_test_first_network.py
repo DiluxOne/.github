@@ -196,11 +196,13 @@ def test_c3_a_single_site_spec_runs_on_a_single_site_exactly_as_before(fresh, pa
     [test] = plan["tests"]
     assert (test["test"], test["way"], test["sandbox"]) == (path, "browser", "")
     kind = str(KIND)
-    # The way as it was before #1032, word for word: no network setup.
+    # The way as it was before #1032, word for word: no network setup; the
+    # wp-env relay since #1123, as the network way has it.
     assert test["spec"] == {
         "setup": ["npm ci --no-audit --no-fund", "npx playwright install --with-deps chromium",
                   f"cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts", "npx wp-env start"],
         "run": f"npx playwright test -c playwright.dx-repro.config.ts --project=chromium {path}",
+        "relay": {"bin": "node_modules/.bin/wp-env", "script": f"{kind}/wp-env-relay.py"},
         "junit": "build/dx-repro-junit.xml", "teardown": "npx wp-env stop", "minutes": 20, "test": path}
     assert "network" not in " ".join(test["spec"]["setup"])
 
