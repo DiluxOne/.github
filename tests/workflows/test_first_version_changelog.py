@@ -1,0 +1,114 @@
+"""Before a plugin's first version its changelog is hand-written (#1150):
+with no X.Y.Z tag, the readme check accepts readme.txt's changelog written by
+hand, and the release takes it and ignores changelog.d/. From the first tag
+on, both work as before (#452). The workflow steps are run here, not read."""
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WF = ROOT / ".github/workflows"
+README = "=== P ===\nStable tag: 0.0.0\n\n== Changelog ==\n\n= 1.0.0 =\nUnreleased.\n\n* First.\n"
+
+
+def step(workflow, job, name):
+    steps = yaml.safe_load((WF / workflow).read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    found = [s for s in steps if s.get("name") == name]
+    assert found, f"no step {name!r} in {workflow} {job}"
+    return found[0]["run"]
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+
+
+def plugin(tmp_path, tags=()):
+    """A plugin's checkout: a base commit, then a pull request that writes
+    the changelog by hand; .dx-central is this repository."""
+    repo = tmp_path / "plugin"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    (repo / "readme.txt").write_text(README)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    for tag in tags:
+        git(repo, "tag", tag)
+    (repo / "readme.txt").write_text(README.replace("* First.\n", "* First.\n* Written by hand.\n"))
+    git(repo, "commit", "-qam", "head")
+    (repo / ".dx-central").symlink_to(ROOT)
+    return repo
+
+
+def run(script, cwd, env):
+    return subprocess.run(["bash", "-c", script], cwd=cwd, env={**os.environ, **env}, capture_output=True, text=True)
+
+
+def fake_gh(tmp_path, names):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "tags").write_text("".join(n + "\n" for n in names))
+    (bin_dir / "gh").write_text(f"#!/usr/bin/env bash\ncat {tmp_path / 'tags'}\n")
+    (bin_dir / "gh").chmod(0o755)
+    return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+def checks(tmp_path, tags):
+    """The readme job's two steps, on a pull request that writes the
+    changelog by hand, in a repository whose tags are `tags`."""
+    repo = plugin(tmp_path)
+    env_file = tmp_path / "github_env"
+    env_file.write_text("")
+    env = {**fake_gh(tmp_path, tags), "GITHUB_ENV": str(env_file), "GITHUB_REPOSITORY": "DiluxOne/p",
+           "RUNNER_TEMP": str(tmp_path), "EVENT": "pull_request", "GH_TOKEN": "x"}
+    first = run(step("plugin-checks-wp.yml", "readme", "Whether a version was released (#1150)"), repo, env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    env.update(line.split("=", 1) for line in env_file.read_text().splitlines() if "=" in line)
+    return run(step("plugin-checks-wp.yml", "readme", "Changelog fragments"), repo, env)
+
+
+def test_c2_a_hand_written_changelog_passes_before_the_first_version(tmp_path):
+    done = checks(tmp_path, ["dev", "1.0.0-dev.2"])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "written by hand until the first one" in done.stdout
+
+
+def test_c3_after_the_first_version_a_hand_written_changelog_fails(tmp_path):
+    done = checks(tmp_path, ["dev", "1.0.0"])
+    assert done.returncode != 0
+    assert "changed by hand" in done.stderr
+
+
+def test_c1_the_release_takes_the_readme_and_ignores_the_fragments(tmp_path):
+    repo = plugin(tmp_path, tags=["dev"])
+    (repo / "readme.txt").write_text(README.replace("Unreleased.\n\n", ""))
+    (repo / "changelog.d").mkdir()
+    (repo / "changelog.d/7.md").write_text("* From a fragment.\n")
+    env = {"VERSION": "1.0.0", "RUNNER_TEMP": str(tmp_path)}
+    done = run(step("plugin-release-wp.yml", "release", "This version's changelog"), repo, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "notes.md").read_text().strip() == "* First."
+
+
+def test_c3_after_the_first_version_a_fragment_still_holds_the_release(tmp_path):
+    repo = plugin(tmp_path, tags=["1.0.0"])
+    (repo / "readme.txt").write_text(README.replace("= 1.0.0 =\nUnreleased.\n\n", "= 1.1.0 =\n"))
+    (repo / "changelog.d").mkdir()
+    (repo / "changelog.d/7.md").write_text("* From a fragment.\n")
+    done = run(step("plugin-release-wp.yml", "release", "This version's changelog"), repo, {"VERSION": "1.1.0", "RUNNER_TEMP": str(tmp_path)})
+    assert done.returncode != 0
+
+
+def test_c1_the_release_pull_request_is_prepared_from_the_readme(tmp_path):
+    accepted = (WF / "issue-accepted.yml").read_text(encoding="utf-8")
+    lines = [l.strip() for l in accepted.splitlines() if l.strip().startswith("FIRST_VERSION=$(jq")]
+    assert len(lines) == 1, "the release pull request is not told whether a version was released"
+    line = lines[0]
+    for last, want in (("0.0.0", "true"), ("1.0.0", "false")):
+        (tmp_path / "next.json").write_text(json.dumps({"last": last}))
+        done = run(line + '; echo "$FIRST_VERSION"', tmp_path, {"RUNNER_TEMP": str(tmp_path)})
+        assert done.stdout.strip() == want, done.stderr

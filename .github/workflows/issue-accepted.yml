@@ -905,6 +905,9 @@ jobs:
           git config user.email "$DX_BOT_ID+$DX_BOT_LOGIN@users.noreply.github.com"
           git checkout -q -b "$branch"
           mapfile -t argv < <(jq -r '.argv[]' "$RUNNER_TEMP/plan.json")
+          # #1150: before the first version the readme's changelog, written by
+          # hand, is the one; the fragments are removed, not written in.
+          FIRST_VERSION=$(jq -r 'if .last == "0.0.0" then "true" else "false" end' "$RUNNER_TEMP/next.json"); export FIRST_VERSION
           if ! "${argv[@]}" > "$RUNNER_TEMP/prepare.log" 2>&1; then
             cat "$RUNNER_TEMP/prepare.log"
             say "**No release pull request:** preparing $version failed. If \`main\` already says $version (its pull request merged the old way), nothing needs preparing: re-run the last release run on \`main\`, which now finds this issue accepted. Otherwise the run says why: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

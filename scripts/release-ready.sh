@@ -12,7 +12,9 @@
 # waiting for the release pull request to write it in. Exits 2 when the
 # readme has no changelog entry at all and no fragment waits, which the
 # release job treats as ready (its own changelog step then refuses the
-# missing entry).
+# missing entry). Before a plugin's first version (FIRST_VERSION=true, no
+# X.Y.Z tag, #1150) a fragment holds nothing: the changelog is the readme's,
+# written by hand, and the release ignores changelog.d/.
 #
 #   release-ready.sh --test
 #
@@ -34,6 +36,7 @@ first_entry() {
 
 # Whether a changelog fragment waits beside the readme (#452).
 fragments() {
+  [ "${FIRST_VERSION:-}" != true ] || return 1
   find "$(dirname "$1")/changelog.d" -maxdepth 1 -type f -name '*.md' 2>/dev/null | grep -q .
 }
 
@@ -77,6 +80,8 @@ if [ "${1:-}" = "--test" ]; then
   test_case "#452 held: a fragment waits, the readme is written" 1 $'== Changelog ==\n\n= 2.0.0 =\n* Done.' '* Fixed.' || fail=1
   test_case "#452 held: a fragment waits, no entry yet" 1 $'== Description ==\nNothing here.' '* Fixed.' || fail=1
   test_case "#452 ready: no fragment, the readme written" 0 $'== Changelog ==\n\n= 2.0.0 =\n* Fixed.' || fail=1
+  FIRST_VERSION=true test_case "#1150 ready: a fragment holds nothing before the first version" 0 $'== Changelog ==\n\n= 1.0.0 =\n* First.' '* Fixed.' || fail=1
+  FIRST_VERSION=true test_case "#1150 held: the hold still holds before the first version" 1 $'== Changelog ==\n\n= 1.0.0 =\nUnreleased.\n* First.' '* Fixed.' || fail=1
   [ "$fail" -eq 0 ] && echo "all tests passed"
   exit "$fail"
 fi
