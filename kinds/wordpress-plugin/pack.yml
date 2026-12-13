@@ -265,8 +265,9 @@ repro:
         - bash {kind}/offline-setup.sh apply
         - npx wp-env start
       # The site never reaches wordpress.org (#1147): the runner fetches the
-      # theme the report names, and WP-CLI installs it from the file.
-      theme: mkdir -p build && curl -fsSL --max-time 120 -o build/dx-theme.zip "https://downloads.wordpress.org/theme/{theme}.latest-stable.zip" && npx wp-env run cli wp theme install "wp-content/plugins/${PWD##*/}/build/dx-theme.zip" --activate
+      # theme the report names, and WP-CLI installs it from the file
+      # (`--force`: a theme the site bundles is replaced and activated).
+      theme: mkdir -p build && curl -fsSL --max-time 120 -o build/dx-theme.zip "https://downloads.wordpress.org/theme/{theme}.latest-stable.zip" && npx wp-env run cli wp theme install "wp-content/plugins/${PWD##*/}/build/dx-theme.zip" --force --activate
       run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
       # A repository's global setup and teardown call `npx wp-env run cli
       # wp ...` while the test runs, which the confined run cannot: the

@@ -48,6 +48,9 @@ def test_c1_every_wp_env_the_engine_starts_is_offline():
     assert len(jobs) >= 2
     for job in jobs:
         assert offline_before_start([s.get("run", "") for s in job["steps"]]), job.get("name")
+        # The organisation's checkout that holds the script, whenever the suite runs.
+        central = [s for s in job["steps"] if (s.get("with") or {}).get("path") == ".dx-central"]
+        assert central and central[0].get("if") == "env.GO == 'true'", job.get("name")
     for name in ("browser", "browser-network", "browser-single"):
         assert offline_before_start(PACK["repro"]["ways"][name]["setup"]), name
     assert offline_before_start(PACK["pre-pr-make"]["run"])
@@ -57,6 +60,8 @@ def test_c1_every_wp_env_the_engine_starts_is_offline():
 def test_c1_a_reproductions_theme_is_installed_from_a_file_the_runner_fetched():
     theme = PACK["repro"]["ways"]["browser"]["theme"]
     assert "wp theme install {theme}" not in theme and ".zip" in theme, theme
+    # A theme the site bundles is already installed: replaced, then active.
+    assert "--force" in theme and "--activate" in theme, theme
 
 
 def test_c2_the_repositorys_hosts_and_only_plain_names(tmp_path):
