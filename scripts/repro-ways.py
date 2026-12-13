@@ -922,9 +922,10 @@ def self_test():
         check("C6 a plugin with no reproduction settings gets the pack's unit and browser",
               sorted({x for w in config(d, central)[1]["ways"].values() for x in layers(w)}), ["api", "browser", "cli", "logic"])
         check("a WP-CLI or REST bug in a plugin is a unit test there", (resolve(d, central, "cli", 3)["way"], resolve(d, central, "api", 3)["way"]), ("unit", "unit"))
-        # #1032: the pack's second browser way, the network's, comes after
-        # `browser`; a repository that switches both off has none.
-        repo(wp + "repro:\n  ways:\n    browser: false\n    browser-network: false\n", ["tests/bootstrap.php", "tests/Unit/"])
+        # #1032, #1132: the pack's other browser ways, the network's and the
+        # single site's, come after `browser`; a repository that switches
+        # all three off has none.
+        repo(wp + "repro:\n  ways:\n    browser: false\n    browser-network: false\n    browser-single: false\n", ["tests/bootstrap.php", "tests/Unit/"])
         r = resolve(d, central, "browser", 69)
         check("C3 a repository with no browser way declares nothing for that layer", (r["way"], r["ready"]), ("", "no"))
         repo("kind: library\n")
