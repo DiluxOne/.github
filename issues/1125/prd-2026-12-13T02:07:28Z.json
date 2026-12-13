@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1125,
+  "prd_sha256": "42c799fc1130f2dcd8990fb61b7b8a779f615a187e8beb30e1509bf1ca810e87",
+  "prd": "### Problem\n\nThe sandbox's verdict reads PHPUnit's output with its colours.\n\n### Scope\n\n- `scripts/repro-sandbox.sh`: PHPUnit's output, of the test and of the suite, without its ANSI colours before the verdict.\n\n### Out of scope\n\n- Changing the plugins' phpunit.xml.dist.\n\n### Acceptance criteria\n\n- C1: Given a coloured \"OK (\" and exit 0, when the sandbox gives its verdict, then it is passed.\n- C2: Given a coloured \"FAILURES!\" and exit 1, when the sandbox gives its verdict, then it is reproduced.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T02:07:28Z",
+  "policy": "DiluxOne/.github@3d7671d106c25937314bd1526ff5a75f299821c4",
+  "how": "own-bug"
+}
