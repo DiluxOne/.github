@@ -806,21 +806,69 @@ def repro_tests(conf):
             for w in conf["ways"].values() if w.get("sandbox") is None and w.get("test")]
 
 
+# #1146: a test of an `affected` entry may name the changed file itself
+# (`{path}`) or, through a glob, the tests named after it (`{stem}`: its
+# name without folder or extension, `class-`, `trait-`, `interface-` or
+# `abstract-` taken off and CamelCase written as kebab-case, so
+# `includes/class-account-closing.php` and `src/AccountClosing.php` both
+# give `account-closing`). Such a test is the files of the repository it
+# names now; a path for which it names none is not covered by that entry.
+# A name too short or too common to say which tests it is gives none.
+PLAIN_STEMS = {"index", "main"}
+
+
+def stem_of(path):
+    name = os.path.splitext(os.path.basename(path))[0]
+    name = re.sub(r"^(class|trait|interface|abstract)[-_.]", "", name)
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower().replace("_", "-")
+    return "" if len(name) < 3 or name in PLAIN_STEMS or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name) else name
+
+
+def convention(test, path, files):
+    """The tests `test` names for the changed `path` (#1146), or None when it
+    has no placeholder: then it is a test as it is written."""
+    if "{path}" not in test and "{stem}" not in test:
+        return None
+    stem = stem_of(path)
+    if "{stem}" in test and not stem:
+        return []
+    want = test.replace("{path}", path).replace("{stem}", stem)
+    if not any(c in want for c in "*?["):
+        return [want] if want in files else []
+    return [f for f in files if glob_match(f, want)]
+
+
 def affected(conf, paths, root="."):
     """The tests a pull request runs: the reproduction tests it carries (the
     files there now, named as a way names its test), and the tests mapped to
     the paths it touches. Targeted only when every path it touches is one of
     those, or matches an entry of `affected` (one with no tests: what no test
-    covers, such as a readme), and there is something to run; otherwise the
-    whole suite runs, as before: a path no entry names may break any test."""
+    covers, such as a readme; one whose tests follow a convention, #1146,
+    only when the convention names a test for it), and there is something to
+    run; otherwise the whole suite runs, as before: a path no entry names may
+    break any test."""
     named = repro_tests(conf)
     repro = sorted(p for p in paths if any(rx.fullmatch(p) for rx in named) and os.path.isfile(os.path.join(root, p)))
-    tests, covered = [], set(repro)
+    tests, covered, files = [], set(repro), None
     for entry in conf["affected"]:
         hit = [p for p in paths if any(glob_match(p, g) for g in entry.get("paths") or [])]
-        covered.update(hit)
-        if hit:
-            tests += [t for t in entry.get("tests") or [] if t not in tests]
+        for p in hit:
+            # A reproduction test runs as one (above), never through a suite.
+            if p in repro:
+                continue
+            mine, plain = [], True
+            for test in entry.get("tests") or []:
+                if files is None and ("{path}" in test or "{stem}" in test):
+                    files = tree_of(root)
+                found = convention(test, p, files or [])
+                if found is None:
+                    mine.append(test)
+                else:
+                    plain = False
+                    mine += found
+            if plain or mine:
+                covered.add(p)
+            tests += [t for t in mine if t not in tests]
     covered.update(p for p in paths if p in tests)
     every = bool(paths) and covered >= set(paths)
     return {"targeted": bool(conf["affected"]) and every and bool(repro or tests), "tests": tests, "repro": repro}
@@ -1195,6 +1243,30 @@ def self_test():
         check("C5 a change to a mapped test itself keeps it targeted",
               affected(docs, ["assets/css/front.css", "tests/e2e/specs/layout.spec.ts"], d)["targeted"], True)
         check("C5 a repository that maps nothing runs the whole suite", affected(merged({}, {}), ["assets/a.css"], d)["targeted"], False)
+        # #1146: the tests a convention names, from the repository's files.
+        repo(wp, ["tests/e2e/specs/account-closing.spec.ts", "tests/e2e/network/account-closing-network.spec.ts",
+                  "tests/e2e/specs/layout.spec.ts", "tests/e2e/support/ui.ts", "node_modules/x/account-closing.spec.ts"])
+        conv = merged({"repro": {"ways": way, "affected": [
+            {"paths": ["tests/e2e/**/*.spec.ts"], "tests": ["{path}"]},
+            {"paths": ["includes/**", "src/**", "assets/**"], "tests": ["tests/e2e/**/*{stem}*.spec.ts"]},
+            {"paths": ["readme.txt"], "tests": []}]}}, {})
+        check("#1146 C1 a source file runs the specs named after it, nothing outside the repository's own",
+              affected(conv, ["includes/class-account-closing.php", "readme.txt"], d),
+              {"targeted": True, "tests": ["tests/e2e/network/account-closing-network.spec.ts", "tests/e2e/specs/account-closing.spec.ts"], "repro": []})
+        check("#1146 C1 CamelCase is the same name", affected(conv, ["src/AccountClosing.php"], d)["tests"],
+              ["tests/e2e/network/account-closing-network.spec.ts", "tests/e2e/specs/account-closing.spec.ts"])
+        check("#1146 C1 a spec the pull request changes runs itself", affected(conv, ["tests/e2e/specs/layout.spec.ts"], d),
+              {"targeted": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
+        check("#1146 C2 a source file no spec is named after runs the whole suite",
+              affected(conv, ["includes/class-account-closing.php", "includes/billing.php"], d)["targeted"], False)
+        check("#1146 C2 a name too common says nothing", affected(conv, ["includes/index.php"], d)["targeted"], False)
+        check("#1146 C2 a test helper nothing maps runs the whole suite", affected(conv, ["tests/e2e/support/ui.ts"], d)["targeted"], False)
+        check("#1146 C2 a deleted spec runs nothing of itself, so the whole suite", affected(conv, ["tests/e2e/specs/gone.spec.ts"], d)["targeted"], False)
+        repo(wp, ["tests/e2e/repro/issue-69.spec.ts", "tests/e2e/specs/layout.spec.ts"])
+        check("#1146 a reproduction test runs as one, not as its own spec too",
+              affected(conv, ["tests/e2e/repro/issue-69.spec.ts"], d), {"targeted": True, "tests": [], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
+        check("#1146 the names", [stem_of(p) for p in ["a/class-foo-bar.php", "src/FooBar.php", "x/foo_bar.js", "x/ab.css", "x/main.js"]],
+              ["foo-bar", "foo-bar", "foo-bar", "", ""])
         check("#479 C3 the smoke set is the pack's, then the repository's, each once, never a non-string",
               merged({"repro": {"smoke": ["tests/e2e/specs/smoke.spec.ts"]}}, {"repro": {"smoke": ["tests/e2e/specs/smoke.spec.ts", "tests/e2e/specs/login.spec.ts", 3]}})["smoke"],
               ["tests/e2e/specs/smoke.spec.ts", "tests/e2e/specs/login.spec.ts"])

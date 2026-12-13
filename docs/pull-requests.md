@@ -250,7 +250,13 @@ verdict, and on one its push's run is still reviewing it waits for that
 verdict and reuses it, or fails when none comes. A run of a commit that
 is no longer the head (a push seconds after the pull request opened)
 reads the head first and reviews nothing, so it never cancels the head's
-review, and its merge decision and fix round skip (#888). Once a week everything
-runs against today's WordPress and tools, and a failure opens one
-`ci:weekly` issue; *Run workflow* runs everything by hand, and its failure
+review, and its merge decision and fix round skip (#888). A pull request
+and the merge queue's group run what the change can break (the specs its
+paths map to, by the kind's convention or the repository's own map, its
+reproduction tests and the smoke set; every suite when a path is mapped to
+none; the syntax and unit tests on the oldest PHP checked and the newest);
+the release's pull request and the nightly run run the whole regression, and
+a nightly failure opens one `ci:weekly` issue and blocks nothing (#1146,
+[`scripts/test-level.py`](../scripts/test-level.py)). The review, CodeQL,
+the security gate, Plugin Check and "Test first" always run whole; *Run workflow* runs everything by hand, and its failure
 is in the run alone.

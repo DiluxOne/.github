@@ -166,6 +166,13 @@ adapters:
 # own policy (`kind-settings:`), never replace a value: it adds an
 # exception, it does not turn a gate off (scripts/policy.py).
 settings:
+  # The line only the release's pull request changes (#1146,
+  # scripts/test-level.py, scripts/release-markers.sh): that pull request
+  # and its merge queue group run the whole regression; every other one runs
+  # what its change can break.
+  release-marker:
+    file: readme.txt
+    line: '^Stable tag:'
   # The PHP of the checks (scripts/php-versions.py, DiluxOne/.github#85).
   # Strings, so 8.10 never reads as 8.1. A repository cannot change either.
   php:
@@ -355,19 +362,31 @@ repro:
       junit: build/dx-repro-junit.xml
       teardown: npx wp-env stop
       minutes: 20
-  # A repository maps its paths to the tests that cover them, and a pull
-  # request then runs only those, when every path it touches is mapped:
+  # Which end-to-end specs a change can break, so a pull request and the
+  # merge queue run those and not every suite (#352, #1146,
+  # scripts/test-level.py): when every path a change touches is mapped,
+  # only its tests run; a path nothing maps runs every suite at the merge.
+  # The convention below maps a plugin without a word from it: what no
+  # end-to-end test covers, to none; a spec, to itself; a source file, to
+  # the specs named after it (`{stem}`: includes/class-account-closing.php
+  # and src/AccountClosing.php run tests/e2e/**/*account-closing*.spec.ts),
+  # and when none is, to every suite. A repository adds its own entries:
   #   affected:
   #     - paths: ["assets/**/*.css", "templates/**"]
   #       tests: [tests/e2e/specs/front-layout.spec.ts]
-  # What no end-to-end test covers, mapped to none.
   affected:
-    - paths: [readme.txt, "*.md", "docs/**", "languages/**", ".wordpress-org/**"]
+    - paths: [readme.txt, "*.md", "docs/**", "languages/**", ".wordpress-org/**", "changelog.d/**",
+              ".github/**", "tests/Unit/**", "tests/unit/**", "tests/Integration/**", "tests/integration/**",
+              "tests/phpunit/**", "phpunit*.xml*", "phpcs.xml*", ".phpcs.xml*", "phpstan*.neon*", "psalm.xml*",
+              ".editorconfig", ".gitignore", ".gitattributes", ".distignore"]
       tests: []
-  # Where the repository has a merge queue, whose group runs every suite
-  # whole, a pull request runs the mapped tests and these (#479,
-  # scripts/e2e-run.sh LEVEL=pr): a few specs that prove the plugin still
-  # loads, the repository's own (`smoke: [tests/e2e/specs/smoke.spec.ts]`).
+    - paths: ["tests/e2e/**/*.spec.ts", "tests/E2E/**/*.spec.ts"]
+      tests: ["{path}"]
+    - paths: ["includes/**", "src/**", "inc/**", "admin/**", "public/**", "templates/**", "assets/**", "blocks/**"]
+      tests: ["tests/e2e/**/*{stem}*.spec.ts", "tests/E2E/**/*{stem}*.spec.ts"]
+  # Beside the mapped specs, a pull request runs these (#479,
+  # scripts/e2e-run.sh): a few specs that prove the plugin still loads, the
+  # repository's own (`smoke: [tests/e2e/specs/smoke.spec.ts]`).
   smoke: []
 
 # The "Test first" check (#734, scripts/test-first.py, kinds/README.md): a

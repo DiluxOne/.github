@@ -4,7 +4,9 @@ name: Plugin checks
 # DiluxOne/.github: the fast quality gates and the slow wp-env suites, on
 # every pull request (where the repository has a merge queue, the slow
 # suites run in the queue's group instead, #451), on a push to the default
-# branch, once a week and by hand. The conventions, the accepted-issue gate, the Claude review and the
+# branch, every night and by hand. A pull request and the queue's group run
+# what the change can break; the release's pull request and the nightly run
+# run the whole regression (#1146, scripts/test-level.py). The conventions, the accepted-issue gate, the Claude review and the
 # auto-merge decision are the organisation's (org-pull-request.yml, required
 # by its ruleset): nothing of them here. slug and version-constant are the
 # plugin's own: `sync-repos.py callers` writes them from repos.yml; set them
@@ -23,10 +25,11 @@ on:
     types: [checks_requested]
   push:
     branches: [$default-branch]
-  # Once a week, and by hand, everything runs whatever changed: the suites
-  # against today's WordPress and tools. A failure opens (or updates) one issue.
+  # Every night, and by hand, everything runs whatever changed: the whole
+  # regression against today's WordPress and tools (#1146). A failure opens
+  # (or updates) one issue and blocks no pull request.
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '17 6 * * *'
   workflow_dispatch:
 
 permissions:

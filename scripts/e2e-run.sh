@@ -4,7 +4,8 @@
 #
 #   e2e-run.sh run     RUN (the suite's command), TARGETED (the plan JSON, or
 #                      empty), SITE (single or network), CENTRAL (the
-#                      organisation's checkout), LEVEL (empty, or `pr`),
+#                      organisation's checkout), LEVEL (empty, `pr`, `queue`
+#                      or `whole`, scripts/test-level.py),
 #                      FLAKY_REPORT (where Playwright's JSON report goes, or
 #                      empty)
 #   e2e-run.sh --test  self-test, with a stand-in for npx
@@ -16,8 +17,15 @@
 # commands) runs whole, as the filters could land on the wrong part. The reproduction tests run on the single site, in
 # chromium, through the kind's playwright.dx-repro.config.ts.
 #
+# LEVEL=whole (#1146): every suite whole, whatever the plan says: the
+# release, the nightly run, a push, a run by hand.
+#
+# LEVEL=queue (#1146): the merge's gate, the queue's group (or the pull
+# request where there is no queue). Targeted, the mapped tests, the smoke set
+# and the reproduction tests; otherwise (a path nothing maps) every suite.
+#
 # LEVEL=pr (#479): a pull request in a repository with a merge queue, whose
-# group runs every suite whole. It runs the mapped tests and the smoke set
+# group is the merge's gate. It runs the mapped tests and the smoke set
 # (the plan's `smoke`, repro.smoke) and the reproduction tests, whether the
 # plan is targeted or not (a path nothing maps is the queue's to cover), and
 # nothing when there are none; a suite whose command is not Playwright's
@@ -53,7 +61,14 @@ run() {
   if [ "$level" = pr ]; then
     mapfile -t tests < <(jq -r '((.tests // []) + (.smoke // [])) | unique[]' <<<"${plan:-{\}}" 2>/dev/null || true)
     mapfile -t repro < <(jq -r '(.repro // [])[]' <<<"${plan:-{\}}" 2>/dev/null || true)
-    echo "Pull request level (#479): ${tests[*]:-no mapped or smoke tests}; ${repro[*]:-no reproduction tests}. The merge queue runs every suite."
+    echo "Pull request level (#479): ${tests[*]:-no mapped or smoke tests}; ${repro[*]:-no reproduction tests}. The merge queue is the merge's gate."
+  elif [ "$level" = whole ]; then
+    echo "Whole (#1146): every test of the suite."
+    suite "$run"; return
+  elif [ "$level" = queue ] && [ "$(jq -r '.targeted // false' <<<"${plan:-{\}}" 2>/dev/null)" = true ]; then
+    mapfile -t tests < <(jq -r '((.tests // []) + (.smoke // [])) | unique[]' <<<"$plan")
+    mapfile -t repro < <(jq -r '(.repro // [])[]' <<<"$plan")
+    echo "The merge's gate (#1146): ${tests[*]:-no mapped or smoke tests}; ${repro[*]:-no reproduction tests}."
   elif [ -z "$plan" ] || [ "$(jq -r '.targeted // false' <<<"$plan" 2>/dev/null)" != true ]; then
     suite "$run"; return
   else
@@ -115,6 +130,14 @@ self_test() {
     "pass-with-no-tests tests/e2e/specs/layout.spec.ts +--retries=1 --reporter=list,json json=build/dx-e2e.json"
   RUN="npm run test:e2e" TARGETED='' FLAKY_REPORT=build/dx-e2e.json t "C4 another command keeps its own retries and reporters" "^npm run test:e2e$" "retries"
   RUN="npx playwright test" TARGETED='' t "C4 without FLAKY_REPORT, nothing is added" "^npx playwright test json=$" "retries"
+  # #1146: the merge's gate and the whole level.
+  printf '#!/bin/sh\necho "npx $*" >> %s\n' "$log" > "$d/bin/npx"
+  local q_plan='{"targeted":true,"tests":["tests/e2e/specs/layout.spec.ts"],"repro":[],"smoke":["tests/e2e/specs/smoke.spec.ts"]}'
+  RUN="npx playwright test" TARGETED=$q_plan LEVEL=queue t "#1146 C3 the queue's group, targeted, runs the mapped specs and the smoke set" \
+    "playwright test --pass-with-no-tests tests/e2e/specs/layout.spec.ts tests/e2e/specs/smoke.spec.ts" "^npx playwright test$"
+  RUN="npx playwright test" TARGETED='{"targeted":false,"tests":[],"repro":[],"smoke":["tests/e2e/specs/smoke.spec.ts"]}' LEVEL=queue t "#1146 C2 the queue's group, with a path nothing maps, runs the whole suite" \
+    "^npx playwright test$" "pass-with-no-tests"
+  RUN="npx playwright test" TARGETED=$q_plan LEVEL=whole t "#1146 C4 the whole level runs the whole suite, whatever the plan" "^npx playwright test$" "pass-with-no-tests"
   rm -rf "$d"
   if [ "$fail" -eq 0 ]; then echo "all tests passed"; else return 1; fi
 }
