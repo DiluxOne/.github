@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.26.6](https://github.com/DiluxOne/.github/releases/tag/v7.26.6) · 2026-12-13
+
+### Fixes
+
+- a PRD edited after acceptance drops its old Spec ([#1160](https://github.com/DiluxOne/.github/pull/1160))
+
 ## [7.26.5](https://github.com/DiluxOne/.github/releases/tag/v7.26.5) · 2026-12-13
 
 ### Fixes
 
 - browser-single opens the tests site its WP-CLI changes ([#1145](https://github.com/DiluxOne/.github/pull/1145))
+
+### Maintenance
+
+- release v7.26.5 ([#1156](https://github.com/DiluxOne/.github/pull/1156))
 
 ## [7.26.4](https://github.com/DiluxOne/.github/releases/tag/v7.26.4) · 2026-12-13
 
