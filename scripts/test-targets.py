@@ -262,11 +262,12 @@ def self_test():
             # request (#352), when the checkout is there for that too.
             ours = [s for s in steps if ("required-plugins" in s or ".dx-central" in s) and not s.startswith(("name: Run the suite", "name: The flaky tests"))]
             # #479: every E2E run reads the engine (scripts/e2e-run.sh, the
-            # retry and the flaky tests), and since #1147 every suite keeps
-            # its site offline with the engine's offline-setup.sh: there the
-            # engine's checkout, its configuration and that step run with the
-            # suite; the required plugins' steps stay guarded.
-            engine = [s for s in ours if "repository: DiluxOne/.github" in s or "config-overlay.sh" in s or "offline-setup.sh" in s]
+            # retry and the flaky tests), and every suite keeps its site
+            # offline with the engine's offline-setup.sh (#1147) and runs the
+            # organisation's fixed WordPress with its wp-core.sh (#1148):
+            # there the engine's checkout, its configuration and those steps
+            # run with the suite; the required plugins' steps stay guarded.
+            engine = [s for s in ours if "repository: DiluxOne/.github" in s or "config-overlay.sh" in s or "offline-setup.sh" in s or "wp-core.sh" in s]
             ifs = [[line for line in s.split("\n") if line.strip().startswith("if:")] for s in ours if s not in engine]
             ok = ok and len(ifs) == 3 and all(i and guard in i[0] for i in ifs)
             ok = ok and all("if: env.GO == 'true'" in s for s in engine) and len(engine) == 3
