@@ -32,6 +32,10 @@
 # `= Unreleased =` heading to <version> (scripts/stamp-version.sh). Refuses a
 # readme that is not held (nothing to release: no hold and no fragment), a
 # fragment that is not bullets, and fails when the result is not ready.
+# Before the first version (<dir> is a git repository with no X.Y.Z tag,
+# #1150) the readme's own newest entry, written by hand, is the changelog:
+# the fragments are removed without being written in. The release runs it
+# in a checkout with every tag (issue-accepted.yml, fetch-depth: 0).
 #
 #   release-markers.sh --test
 #
@@ -91,13 +95,26 @@ check() {
   echo "Markers OK: $expected ($why)."
 }
 
+# Whether <dir> is a git repository with no X.Y.Z tag: no version was
+# released yet (#1150). A tree that is not a git repository is not one.
+first_version() {
+  git -C "$1" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  local tags; tags=$(git -C "$1" tag --list) || return 1
+  ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags"
+}
+
 prepare() {
-  local dir=$1 version=$2 main=$3 constant=${4:-} rc=0
+  local dir=$1 version=$2 main=$3 constant=${4:-} rc=0 first=""
   [ -f "$dir/readme.txt" ] || { echo "::error::$dir/readme.txt does not exist." >&2; return 1; }
   sed -i 's/\r$//' "$dir/readme.txt"
   bash "$here/release-ready.sh" "$dir/readme.txt" >/dev/null || rc=$?
   [ "$rc" -eq 1 ] || { echo "::error file=readme.txt::The newest changelog entry does not start with 'Unreleased.' and no changelog fragment waits: there is no held version to release." >&2; return 1; }
-  if bash "$here/changelog-fragments.sh" any "$dir"; then
+  if bash "$here/changelog-fragments.sh" any "$dir" && first_version "$dir"; then
+    # #1150: before the first version the readme's own entry, written by
+    # hand, is the changelog; the fragments go without being written in.
+    find "$dir/changelog.d" -maxdepth 1 -type f -name '*.md' -delete
+    first=" (no release yet: the changelog written by hand, the fragments removed)"
+  elif bash "$here/changelog-fragments.sh" any "$dir"; then
     bash "$here/changelog-fragments.sh" check "$dir" >/dev/null || return 1
     grep -qx '== Changelog ==' "$dir/readme.txt" || { echo "::error file=readme.txt::No '== Changelog ==' section to write the changelog fragments into; they are kept." >&2; return 1; }
     bash "$here/changelog-fragments.sh" collect "$dir" > "$dir/.dx-fragments"
@@ -128,7 +145,7 @@ prepare() {
   bash "$here/stamp-version.sh" "$dir" "$version" "$main" "$constant"
   rc=0; bash "$here/release-ready.sh" "$dir/readme.txt" >/dev/null || rc=$?
   [ "$rc" -eq 0 ] || { echo "::error file=readme.txt::The readme is still not ready after removing the hold." >&2; return 1; }
-  echo "Prepared $version: the fragments written in, the hold removed, the markers stamped."
+  echo "Prepared $version: the fragments written in, the hold removed, the markers stamped$first."
 }
 
 if [ "${1:-}" = "--test" ]; then
@@ -200,6 +217,20 @@ if [ "${1:-}" = "--test" ]; then
   tree 2.0.0 2.1.0 "Unreleased."; mkdir -p "$t/p/changelog.d"; rm -f "$t/p/changelog.d/"*.md; printf '* Kept.\n' > "$t/p/changelog.d/42.md"; sed -i 's/^== Changelog ==$/== Notes ==/' "$t/p/readme.txt"
   fails "#452 prepare: no changelog section to write them into" prepare "$t/p" 2.1.0 my-plugin.php MY_VERSION
   ok    "#452 prepare: and the fragment is kept"         test -f "$t/p/changelog.d/42.md"
+
+  # #1150: before the first version, the entry written by hand.
+  tree 0.1.0 Unreleased "Unreleased."; mkdir -p "$t/p/changelog.d"; rm -f "$t/p/changelog.d/"*.md; printf '* Fragment.\n' > "$t/p/changelog.d/50.md"
+  git -C "$t/p" init -q
+  ok    "#1150 prepare: no tag, a held entry and a fragment" prepare "$t/p" 1.0.0 my-plugin.php MY_VERSION
+  ok    "#1150 prepare: the fragment is not written in"   bash -c "! grep -q Fragment '$t/p/readme.txt'"
+  ok    "#1150 prepare: and it is gone"                   bash -c "! find '$t/p/changelog.d' -type f -name '*.md' | grep -q ."
+  ok    "#1150 prepare: the hand-written bullet stays"    grep -qx '\* A bullet.' "$t/p/readme.txt"
+  tree 0.1.0 2.1.0 "* Ready."; git -C "$t/p" init -q
+  fails "#1150 prepare: no tag still refuses a readme that is not held" prepare "$t/p" 1.0.0 my-plugin.php MY_VERSION
+  tree 0.1.0 Unreleased "Unreleased."; mkdir -p "$t/p/changelog.d"; printf '* Fragment.\n' > "$t/p/changelog.d/51.md"
+  git -C "$t/p" init -q; git -C "$t/p" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m t; git -C "$t/p" tag 1.0.0
+  ok    "#1150 prepare: a tag, the fragments written in"  prepare "$t/p" 1.1.0 my-plugin.php MY_VERSION
+  ok    "#1150 prepare: as before"                        grep -qx '\* Fragment.' "$t/p/readme.txt"
 
   [ "$fail" -eq 0 ] && echo "all tests passed"
   exit "$fail"

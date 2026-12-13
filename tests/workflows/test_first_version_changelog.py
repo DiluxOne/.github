@@ -1,0 +1,75 @@
+"""Before a plugin's first version (#1150) its changelog is written by hand:
+with no X.Y.Z tag the release keeps the readme's own entry and drops the
+fragments of changelog.d/, and the readme check accepts a changelog edited
+by hand. From the first tag on, both work as before."""
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MARKERS = ROOT / "scripts/release-markers.sh"
+FRAGMENTS = ROOT / "scripts/changelog-fragments.sh"
+
+MAIN = "<?php\n/**\n * Plugin Name: My Plugin\n * Version: 0.1.0\n */\n\ndefine( 'MY_VERSION', '0.1.0' );\n"
+README = (
+    "=== My Plugin ===\nStable tag: 0.1.0\n\n== Changelog ==\n\n"
+    "= Unreleased =\nUnreleased.\n\n* Written by hand.\n* And its second line.\n"
+)
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+
+
+def plugin(tmp_path, tag=None):
+    p = tmp_path / "p"
+    (p / "changelog.d").mkdir(parents=True)
+    (p / "my-plugin.php").write_text(MAIN, encoding="utf-8")
+    (p / "readme.txt").write_text(README, encoding="utf-8")
+    (p / "changelog.d/7.md").write_text("* From a fragment.\n", encoding="utf-8")
+    (p / "changelog.d/9.md").write_text("* From another fragment.\n", encoding="utf-8")
+    git(p, "init", "-q")
+    git(p, "-c", "user.name=t", "-c", "user.email=t@example.com", "add", ".")
+    git(p, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init")
+    if tag:
+        git(p, "tag", tag)
+    return p
+
+
+def entry(readme, heading):
+    lines, inside = [], False
+    for line in readme.splitlines():
+        if line == heading:
+            inside = True
+            continue
+        if inside and line.startswith("= "):
+            break
+        if inside and line.strip():
+            lines.append(line)
+    return lines
+
+
+def prepare(p, version="1.0.0"):
+    return subprocess.run(
+        ["bash", str(MARKERS), "prepare", str(p), version, "my-plugin.php", "MY_VERSION"],
+        capture_output=True, text=True,
+    )
+
+
+def test_c1_no_tag_the_release_keeps_the_hand_written_entry(tmp_path):
+    p = plugin(tmp_path)
+    r = prepare(p)
+    assert r.returncode == 0, r.stdout + r.stderr
+    readme = (p / "readme.txt").read_text(encoding="utf-8")
+    assert entry(readme, "= 1.0.0 =") == ["* Written by hand.", "* And its second line."]
+    assert "fragment" not in readme
+    assert not list((p / "changelog.d").glob("*.md"))
+
+
+def test_c1_with_a_tag_the_fragments_are_still_written_in(tmp_path):
+    p = plugin(tmp_path, tag="1.0.0")
+    r = prepare(p, "1.1.0")
+    assert r.returncode == 0, r.stdout + r.stderr
+    readme = (p / "readme.txt").read_text(encoding="utf-8")
+    assert entry(readme, "= 1.1.0 =") == [
+        "* From a fragment.", "* From another fragment.", "* Written by hand.", "* And its second line.",
+    ]
