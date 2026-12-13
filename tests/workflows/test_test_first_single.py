@@ -38,6 +38,8 @@ def test_c1_a_reproduction_still_takes_the_browser_way():
 
 
 def test_c2_the_setup_keeps_the_repositorys_override(tmp_path):
+    script = KIND / "single-site-setup.sh"
+    assert script.is_file(), "no setup turns a network's wp-env into a single site"
     (tmp_path / ".wp-env.override.json").write_text('{"port": 8890, "multisite": true}')
-    subprocess.run(["bash", str(KIND / "single-site-setup.sh")], cwd=tmp_path, check=True)
+    subprocess.run(["bash", str(script)], cwd=tmp_path, check=True)
     assert json.loads((tmp_path / ".wp-env.override.json").read_text()) == {"port": 8890, "multisite": False}
