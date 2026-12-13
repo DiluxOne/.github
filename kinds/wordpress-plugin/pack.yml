@@ -381,6 +381,14 @@ test-first:
     - paths: ["tests/e2e/**/*.spec.ts"]
       way: browser
   not-tests: ["tests/**/fixtures/**", "tests/**/*-snapshots/**"]
+  # The folder each test's tree runs in (#1136): the plugin's slug, its
+  # main file's name, the folder wordpress.org installs it in, which wp-env
+  # mounts it under. A repository named otherwise (Multisite User Sync's
+  # slug is wpm-user-sync) runs as it ships.
+  folder:
+    glob: "*.php"
+    pattern: '(?m)^[ \t/*#@]*Plugin Name:'
+
 
 release:
   publishes-to: wordpress.org
