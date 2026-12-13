@@ -2,6 +2,17 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.26.1](https://github.com/DiluxOne/.github/releases/tag/v7.26.1) · 2026-12-13
+
+### Fixes
+
+- PHPUnit keeps its cache under build/ in the unit suite ([#1117](https://github.com/DiluxOne/.github/pull/1117))
+- the lane commits on a branch from the head it created it at ([#1114](https://github.com/DiluxOne/.github/pull/1114))
+
+### Maintenance
+
+- release v7.26.0 ([#1115](https://github.com/DiluxOne/.github/pull/1115))
+
 ## [7.26.0](https://github.com/DiluxOne/.github/releases/tag/v7.26.0) · 2026-12-12
 
 ### Features
