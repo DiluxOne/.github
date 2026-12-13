@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1132,
+  "prd_sha256": "0b4dd4af616153e0fbc81f574904e2fecb601f813381eb40f4fe044181ada195",
+  "prd": "### Problem\n\nNo way of the wordpress-plugin pack gives a single site to a plugin whose wp-env is a network, and a repository cannot map tests/e2e/single/ to one: the kind's mapping matches first.\n\n### Scope\n\n- The wordpress-plugin pack: a `browser-single` way, the browser way's setup with wp-env's `multisite` set to false through `.wp-env.override.json` (kinds/wordpress-plugin/single-site-setup.sh, merged with any override the repository has), mapped to `tests/e2e/single/**/*.spec.ts` before `tests/e2e/**`.\n- kinds/README.md and docs/testing-and-quality.md say so.\n\n### Out of scope\n\n- The repository's own `make test-e2e-single` environment.\n\n### Acceptance criteria\n\n- C1: Given a plugin whose `.wp-env.json` says `\"multisite\": true`, when Test first runs a spec of tests/e2e/single/, then wp-env starts with `multisite` false and the spec runs on a single site.\n- C2: Given a repository with its own `.wp-env.override.json`, when the way's setup runs, then its keys are kept and only `multisite` is set to false.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T03:31:11Z",
+  "policy": "DiluxOne/.github@cb934c0bf943c0d7954202d0bf5a43051302a391",
+  "how": "own-bug"
+}
