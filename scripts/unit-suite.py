@@ -155,6 +155,21 @@ def with_history_flag(command, major):
     return list(command)
 
 
+# #1116: PHPUnit 10 or later creates its cache before any test, where the
+# repository's configuration says; Test first's sandbox leaves only build/
+# (and /tmp) writable, so the cache goes there, in CI too.
+CACHE_FLAGS = ["--cache-directory", "build/.phpunit.cache"]
+
+
+def with_cache_directory(command, major):
+    """COMMAND with PHPUnit's cache under build/ on PHPUnit 10 or later,
+    which reads `--cache-directory`; as it is on 9 or older, or an unknown
+    version. Pure."""
+    if isinstance(major, int) and major >= 10 and "--cache-directory" not in command:
+        return list(command) + CACHE_FLAGS
+    return list(command)
+
+
 def applies(step, directory):
     return not step["when"] or bool(glob.glob(step["when"], root_dir=directory))
 
@@ -269,6 +284,8 @@ def self_test():
     check("#1110 PHPUnit 13 or later: the history flag dropped", (with_history_flag(cmd, 13), with_history_flag(cmd, 14)),
           ([a for a in cmd if a != HISTORY_FLAG],) * 2)
     check("#1110 12 or older, or unknown: the command as declared", [with_history_flag(cmd, m) for m in (12, 9, None)], [cmd] * 3)
+    check("#1116 PHPUnit 10 or later: the cache under build/", [with_cache_directory(cmd, m)[-2:] for m in (10, 13)], [CACHE_FLAGS] * 2)
+    check("#1116 9 or older, or unknown: no cache directory", [with_cache_directory(cmd, m) for m in (9, None)], [cmd] * 2)
     print("all tests passed" if not failed else f"{failed} failed")
     return 1 if failed else 0
 
@@ -293,7 +310,8 @@ def main(argv_):
             print(package)
         return 0
     if cmd in ("command", "run"):
-        decl["command"] = with_history_flag(decl["command"], phpunit_major("."))
+        major = phpunit_major(".")
+        decl["command"] = with_cache_directory(with_history_flag(decl["command"], major), major)
     if cmd == "command":
         print("\n".join(decl["command"]))
         return 0
