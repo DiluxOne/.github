@@ -2749,6 +2749,25 @@ def pack_php_minimum(full, default):
     return ((settings.get("php") or {}).get("minimum")) if isinstance(settings, dict) else None
 
 
+def php_floor_of(full, default):
+    """The PHP a plugin's checks start at (#1130): the pack's minimum, or
+    the `Requires PHP` its readme.txt declares when that is lower (a plugin
+    is checked on the PHP it declares). None when readme.txt cannot be
+    read: then nothing is dropped."""
+    floor = pack_php_minimum(full, default)
+    if floor is None:
+        return None
+    try:
+        text = gh("api", f"repos/{full}/contents/readme.txt?ref={default}", "-H", "Accept: application/vnd.github.raw").stdout
+    except Exception:
+        return None
+    m = re.search(r"^[ \t]*Requires PHP:[ \t]*(\d+)\.(\d+)", text or "", re.IGNORECASE | re.MULTILINE)
+    f = re.fullmatch(r"(\d+)\.(\d+)", str(floor))
+    if m and f and (int(m.group(1)), int(m.group(2))) < (int(f.group(1)), int(f.group(2))):
+        return f"{m.group(1)}.{m.group(2)}"
+    return floor
+
+
 def calls_any(texts, workflows):
     """Whether these workflow files call one of these shared workflows."""
     return any(re.search(r"DiluxOne/\.github/\.github/workflows/" + re.escape(w) + r"@", t) for t in texts for w in workflows)
@@ -2955,7 +2974,7 @@ def sync_own_checks(repo, dry):
     own = next((r for r in mine if r.get("name") == OWN), None)
     if spec and own is not None:
         # The PHP floor rose (#1108): the matrix no longer runs below it.
-        stale = below_php_floor(required_checks(own), pack_php_minimum(full, default), set(spec.get("jobs") or []))
+        stale = below_php_floor(required_checks(own), php_floor_of(full, default), set(spec.get("jobs") or []))
         if stale:
             if dry:
                 print(f"  would drop from \"{OWN}\" the checks below the PHP floor: {', '.join(stale)}")
@@ -2971,7 +2990,7 @@ def sync_own_checks(repo, dry):
                for c in required_checks(r) if c.split(" / ", 1)[0] not in pipeline}
         contexts = sorted(set(own_contexts(recent_check_names(full), spec)) | old)
         # Checks the last pull requests ran before the PHP floor rose.
-        stale = set(below_php_floor(contexts, pack_php_minimum(full, default), set(spec.get("jobs") or [])))
+        stale = set(below_php_floor(contexts, php_floor_of(full, default), set(spec.get("jobs") or [])))
         contexts = [c for c in contexts if c not in stale]
         if not contexts:
             print(f"  no checks of its jobs ({', '.join(spec.get('jobs') or [])}) on its last merged pull requests: \"{OWN}\" waits, and nothing is deleted")
@@ -2987,7 +3006,7 @@ def sync_own_checks(repo, dry):
             gh("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-", input_text=json.dumps(body))
             print(f"  \"{OWN}\" created with {len(contexts)} checks")
         mine = mine + [{"id": None, **body}]
-    gone = set(below_php_floor([c for r in mine for c in required_checks(r)], pack_php_minimum(full, default),
+    gone = set(below_php_floor([c for r in mine for c in required_checks(r)], php_floor_of(full, default),
                                set(spec.get("jobs") or []))) if spec else set()
     for rid, rname in superseded(repo["name"], mine, org_rulesets(), pipeline, gone):
         if dry:

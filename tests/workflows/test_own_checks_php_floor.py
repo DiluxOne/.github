@@ -120,3 +120,29 @@ def test_an_old_ruleset_of_only_below_floor_checks_is_superseded():
     assert "gone" in __import__("inspect").signature(sr.superseded).parameters, "superseded takes no gone"
     assert sr.superseded("r", [old, own], org, set(), {"checks / PHP 7.4 syntax"}) == [(3, "main")]
     assert sr.superseded("r", [old, own], org, set()) == []
+
+
+def test_1130_a_plugin_that_declares_less_keeps_its_php_checks(monkeypatch):
+    """A plugin is checked on the PHP it declares (#1130): Offload 2.x,
+    declaring 7.4 in its readme.txt, keeps its 7.4 to 8.2 checks."""
+    sr = load()
+    assert hasattr(sr, "php_floor_of"), "the sync reads no declared PHP"
+    puts = []
+
+    def gh(*args, input_text=None):
+        if "PUT" in args:
+            puts.append(args)
+        out = "=== P ===\nRequires PHP: 7.4\n" if any("readme.txt" in a for a in args) else "[]"
+        return type("R", (), {"stdout": out, "returncode": 0})()
+
+    monkeypatch.setattr(sr, "gh", gh)
+    monkeypatch.setattr(sr, "required_checks_of", lambda name: None)
+    monkeypatch.setattr(sr, "own_checks_spec", lambda *a: {"jobs": ["checks", "tests"]})
+    monkeypatch.setattr(sr, "workflow_texts", lambda full: [])
+    monkeypatch.setattr(sr, "rulesets", lambda full: [OWN])
+    monkeypatch.setattr(sr, "pipeline_jobs", lambda: set())
+    monkeypatch.setattr(sr, "repo_kind", lambda full, default: "wordpress-plugin")
+    monkeypatch.setattr(sr, "superseded", lambda *a: [])
+    monkeypatch.setattr(sr, "org_rulesets", lambda: [])
+    sr.sync_own_checks({"name": "diluxone-offload-wordpress", "defaultBranchRef": {"name": "main"}}, False)
+    assert puts == [], puts

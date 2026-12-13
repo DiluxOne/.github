@@ -29,7 +29,10 @@ name: WordPress plugin checks (fast)
 # Psalm as --php-version. The syntax and unit-test jobs run on every release
 # from the minimum to the tools' PHP. A plugin whose Requires PHP is still
 # higher than the pack's minimum is checked from its own, with a warning,
-# until it lowers it in its own pull request; a pull request that raises
+# until it lowers it in its own pull request; one whose Requires PHP is
+# lower is checked from its own too, with a notice: the minimum binds a
+# plugin at its next major, and a pull request that takes it to a new
+# major still below the minimum fails (#1130). A pull request that raises
 # it above both the base's and the minimum fails. Psalm 5 cannot run on a PHP
 # newer than 8.3: a repository that still installs it gets 8.3 for Psalm,
 # with a warning, until it requires vimeo/psalm ^6.14.2.

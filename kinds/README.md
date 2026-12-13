@@ -95,8 +95,10 @@ A kind's **battery** is the set of reusable workflows in `.github/workflows/` th
   the tools' PHP, the minimum they analyse for, and every release between
   the two for the syntax and unit-test jobs. A plugin that still declares a
   higher `Requires PHP` than the pack's minimum is checked from its own,
-  with a warning, until it lowers it; a pull request that raises it above
-  both the base's and the minimum fails.
+  with a warning, until it lowers it; one that declares a lower one is
+  checked from its own too, with a notice, until its next major, which
+  must declare at least the minimum (#1130); a pull request that raises it
+  above both the base's and the minimum fails.
 - What a screen looks like is not the kind's: it is the design system's
   ([`design-systems/`](../design-systems/)), which a repository names in
   `repos.yml` whatever its kind. Its pattern rules for CSS run in the
