@@ -46,19 +46,27 @@ def run_ref(repo, base, run, support):
            "TEST_SUPPORT": support}
     got = subprocess.run(["bash", str(ROOT / "scripts/repro-run.sh"), "run-ref", base, "tests/repro/issue-1.spec.ts"],
                          cwd=repo, env=env, capture_output=True, text=True)
-    return [line for line in got.stdout.splitlines() if line.startswith("outcome=")][-1:]
+    return [line for line in got.stdout.splitlines() if line.startswith("outcome=")][-1:], got
 
 
 def test_c1_the_base_gets_the_pull_requests_helper(tmp_path):
     repo, base = repo_with_helper(tmp_path)
-    got = run_ref(repo, base, "grep -qx helper tests/support/helper.ts && grep -qx base src/code.txt", "tests/support/helper.ts")
+    got, _ = run_ref(repo, base, "grep -qx helper tests/support/helper.ts && grep -qx base src/code.txt", "tests/support/helper.ts")
     assert got == ["outcome=passed"], got
 
 
-def test_c2_a_support_path_outside_tests_is_refused(tmp_path):
+import pytest
+
+
+@pytest.mark.parametrize("path", ["src/code.txt", "tests/../src/code.txt"])
+def test_c2_a_support_path_outside_tests_is_refused(tmp_path, path):
+    """Refused: no outcome at all, the refusal said, run-ref's exit 2;
+    never a run on a tree the path was written over."""
     repo, base = repo_with_helper(tmp_path)
-    got = run_ref(repo, base, "grep -qx base src/code.txt", "src/code.txt")
-    assert got != ["outcome=passed"], got
+    got, done = run_ref(repo, base, "grep -qx base src/code.txt", path)
+    assert got == [], (got, done.stdout[-400:])
+    assert "Not a test support path" in done.stderr, done.stderr[-400:]
+    assert done.returncode == 2, done.returncode
 
 
 def test_test_first_hands_the_support_files_to_the_base():

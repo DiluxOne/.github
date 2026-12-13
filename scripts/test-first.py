@@ -389,7 +389,7 @@ def support_files(files, test, tests=()):
     the base lacks. Another test stays out: a suite run at the base would
     fail on it. Plain paths only. Pure."""
     return [f for f in files if f.startswith("tests/") and f != test and f not in tests
-            and SAFE_PATH.fullmatch(f) and ".." not in f.split("/")]
+            and SAFE_PATH.fullmatch(f) and ".." not in f and "//" not in f]
 
 
 def run_one(root, central, test, ref, test_ref, out_dir, support=()):
