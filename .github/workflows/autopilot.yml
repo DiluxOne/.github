@@ -110,13 +110,21 @@ name: Autopilot
 # security and documentation are the gate's, `make pre-pr`'s result, not
 # the model's to read again), fixing every blocker and major,
 # and runs `autopilot.py check`, which runs `make pre-pr` at HEAD (every
-# check the pull request and the merge queue run, #479): `finish ready`
-# refuses a head where it did not pass in this run, where the Makefile has
-# the target. A check longer than the agent's step (#673) is stopped at the
+# check the pull request and the merge queue run, #479), then, once it
+# passed, the "Test first" check as the pull request runs it (#1149,
+# scripts/test-first.py: the plan, the declaration's setup on a checkout of
+# the base, each test at the base and at the head in its way's sandbox,
+# with the job's environment less every token, key and file a later step
+# reads; on a self-hosted runner, where the sandboxes refuse to run, it is
+# left to the pull request): `finish ready` refuses a head where either did
+# not pass in this run, where the Makefile has the target; a test that
+# could not run there, or a declaration missing or not valid, stops
+# nothing: the pull request's check says them. A check longer than the agent's step (#673) is stopped at the
 # step's deadline (DX_DEADLINE: its start plus its limit, less 10 minutes),
 # and `finish ready` is deferred: the `verify` job, with no key, runs `make
-# pre-pr` once, whole, at the head the agent left (up to 350 minutes), and
-# `apply` marks the pull request ready only on its pass. When the agent's own
+# pre-pr` once, whole, at the head the agent left (up to 350 minutes),
+# then Test first as `check` does (#1149), and `apply` marks the pull
+# request ready only on their pass. When the agent's own
 # check passed at that head, `verify` is skipped. On a failure or a time-out
 # the pull request stays a draft: dilux-bot comments what failed (make's
 # failure lines and those before them, wherever they are in the log, #679)
