@@ -60,6 +60,10 @@ autopilot-runs: 5
 # The most one agent's run may cost, in US dollars (#287): Claude stops
 # there (--max-budget-usd), and the run is handed to a person, never
 # continued. A repository may lower each one, never raise it.
+# review-per-pr (#1062 C3) is the most all of a pull request's reviews may
+# cost together, the autopilot's or a person's: past it the review runs no
+# model, adds `needs-human` and says what was spent; `review:full` does not
+# bypass it.
 # A person's claim on an issue (#488, scripts/claim.py, issue-claim.yml):
 # days without a pull request or a push before a reminder and a release, the
 # most a claim lasts without one, the days a person's stalled pull request
@@ -81,6 +85,7 @@ budgets-usd:
   autopilot-work: 20
   autopilot-fix: 10
   security-fix: 10
+  review-per-pr: 20
 
 constitution:
   - "policy/**"

@@ -55,6 +55,12 @@ name: Claude review
 #   5. After `max-auto-reviews` automatic reviews on one PR (default 5), the
 #      next push keeps the last verdict, with auto-merge off, until someone
 #      adds the `review:full` label (read live, so a re-run honours it).
+#      The autopilot's own pull request whose last review blocked is reviewed
+#      past the cap; a review that repeats the previous one's blocking
+#      findings stops it with `needs-human` (#1062 C1, C2). Once the pull
+#      request's reviews cost policy/autonomy.yml budgets-usd.review-per-pr
+#      (the record's `spent`), no review runs, `review:full` or not: it adds
+#      `needs-human` with a stop that gives the amount (#1062 C3).
 #
 # Runs only on pull requests from branches of the repository itself: a fork's
 # code never runs with the organisation's keys. Comments are posted by the
@@ -123,7 +129,7 @@ on:
         description: false when the run's commit is no longer the pull request's head (#888); its review was skipped, and the callers act on no verdict of it.
         value: ${{ jobs.head.outputs.current }}
       fresh:
-        description: true when this run reviewed the pull request (its mode neither reuse nor capped, #928); a verdict reused from an earlier run leaves it false, so an edit's caller never starts a second fix round on it.
+        description: true when this run reviewed the pull request (its mode neither reuse, capped nor over-budget, #928, #1062); a verdict reused from an earlier run leaves it false, so an edit's caller never starts a second fix round on it.
         value: ${{ jobs.review.outputs.fresh }}
     secrets:
       # The maintainer's Claude subscription (`claude setup-token`); the API
@@ -413,6 +419,16 @@ jobs:
           OWN=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json author,labels \
                 --jq '((.author.login // "") as $a | ($a == env.BOT or $a == ("app/" + (env.BOT | rtrimstr("[bot]"))))) and ([.labels[].name] | index("autopilot") != null)' 2>/dev/null) || OWN=false
           [ "$OWN" = true ] || OWN=false
+          # #1062 C3: what this pull request's reviews cost so far (the
+          # record's `spent`; one written before has none and reads 0), and
+          # the most they may cost together, policy/autonomy.yml
+          # budgets-usd.review-per-pr, which the repository's own file, read
+          # from the base, only lowers.
+          SPENT=$(python3 .dx-central/scripts/review-count.py spent 0 < "$RUNNER_TEMP/previous.json") || SPENT=0
+          git show "$BASE:.github/autonomy.yml" > "$RUNNER_TEMP/repo-autonomy.yml" 2>/dev/null || : > "$RUNNER_TEMP/repo-autonomy.yml"
+          CEILING=$(REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autonomy.py policy 2>/dev/null \
+                    | jq -r '."budgets-usd"."review-per-pr" // 20') || CEILING=20
+          [ -n "$CEILING" ] || CEILING=20
           # The mode is review-count.py's (#1062), a pure function of these facts.
           pick_mode() {
             local inc=false
@@ -422,8 +438,9 @@ jobs:
             jq -n --argjson full "$FULL_LABEL" --arg last "$last" --arg head "$HEAD" --arg verdict "$has_verdict" \
                   --argjson settled "${settled_since:-0}" --argjson count "${count:-0}" --argjson max "${MAX_AUTO:-5}" \
                   --argjson own "$OWN" --argjson inc "$inc" --slurpfile prev "$RUNNER_TEMP/previous.json" \
+                  --argjson spent "$SPENT" --argjson ceiling "$CEILING" \
                   '{full:$full, last:$last, head:$head, has_verdict:($verdict == "yes"), settled:$settled, count:$count, max:$max,
-                    own:$own, blocking:(($prev[0] // {}).blocking == true), incremental:$inc}' \
+                    own:$own, blocking:(($prev[0] // {}).blocking == true), incremental:$inc, spent:$spent, ceiling:$ceiling}' \
               | python3 .dx-central/scripts/review-count.py mode
           }
 
@@ -438,7 +455,7 @@ jobs:
           # a push's run would, within a push's 30 minutes.
           if [ "$ACTION" = edited ] && [ "$FULL_LABEL" != true ] \
              && ! { [ "$last" = "$HEAD" ] && [ "$has_verdict" = yes ]; } \
-             && [ "$(pick_mode)" != capped ]; then
+             && [ "$(pick_mode)" != capped ] && [ "$(pick_mode)" != over-budget ]; then
             # Up to 30 minutes, as long as a push's review job can run,
             # polled every 15 seconds (#694); the edit's job has 60.
             polls=0
@@ -473,13 +490,16 @@ jobs:
           fi
           mode=$(pick_mode)
           range=""; if [ "$mode" = incremental ]; then range="$last..$HEAD"; fi
-          if [ "$mode" != capped ] && [ "$OWN" = true ] && [ -n "$last" ] && [ "$count" -ge "$MAX_AUTO" ] && [ "$FULL_LABEL" != true ]; then
+          if [ "$mode" != capped ] && [ "$mode" != over-budget ] && [ "$OWN" = true ] && [ -n "$last" ] && [ "$count" -ge "$MAX_AUTO" ] && [ "$FULL_LABEL" != true ]; then
             echo "The autopilot's pull request: its last review blocked, so the fix round's push is reviewed past the cap of $MAX_AUTO (#1062)."
+          fi
+          if [ "$mode" = over-budget ]; then
+            echo "::warning::This pull request's reviews cost \$$SPENT, at or past the ceiling of \$$CEILING (budgets-usd.review-per-pr): no review runs (#1062)."
           fi
           model=$MODEL; effort=$EFFORT
           if [ -z "$model" ]; then echo "::warning::The policy at central-ref gave no model; using the default."; model=claude-sonnet-5-5; fi
           if [ -z "$effort" ]; then effort=medium; fi
-          { echo "mode=$mode"; echo "range=$range"; echo "last=$last"; echo "count=$count"; echo "model=$model"; echo "effort=$effort"; echo "own=$OWN"; } >> "$GITHUB_OUTPUT"
+          { echo "mode=$mode"; echo "range=$range"; echo "last=$last"; echo "count=$count"; echo "model=$model"; echo "effort=$effort"; echo "own=$OWN"; echo "spent=$SPENT"; echo "ceiling=$CEILING"; } >> "$GITHUB_OUTPUT"
           echo "Mode: $mode. Model: $model, effort $effort. Previous review: ${last:-none} ($count so far)."
 
       - name: The bot's threads from earlier reviews
@@ -1070,6 +1090,8 @@ jobs:
           LAST: ${{ steps.scope.outputs.last }}
           COUNT: ${{ steps.scope.outputs.count }}
           OWN: ${{ steps.scope.outputs.own }}
+          SPENT: ${{ steps.scope.outputs.spent }}
+          CEILING: ${{ steps.scope.outputs.ceiling }}
           MODEL: ${{ steps.scope.outputs.model }}
           MAX_AUTO: ${{ inputs.max-auto-reviews }}
           KIND: ${{ steps.policy.outputs.kind }}
@@ -1123,10 +1145,12 @@ jobs:
 
           rank() { case "$1" in low) echo 0;; medium) echo 1;; *) echo 2;; esac; }
           # #928 C5: whether this run reviewed it, or reused an earlier verdict.
-          fresh=true; if [ "$MODE" = reuse ] || [ "$MODE" = capped ]; then fresh=false; fi
+          # #1062 C3: past the review ceiling no model ran; the last verdict
+          # stands as when capped, and a person is asked.
+          fresh=true; if [ "$MODE" = reuse ] || [ "$MODE" = capped ] || [ "$MODE" = over-budget ]; then fresh=false; fi
           echo "fresh=$fresh" >> "$GITHUB_OUTPUT"
-          if [ "$MODE" = reuse ] || [ "$MODE" = capped ]; then
-            risk=$(jq -r .risk "$previous"); complexity=$(jq -r .complexity "$previous"); blocking=$(jq -r .blocking "$previous")
+          if [ "$MODE" = reuse ] || [ "$MODE" = capped ] || [ "$MODE" = over-budget ]; then
+            risk=$(jq -r '.risk // "high"' "$previous"); complexity=$(jq -r '.complexity // "high"' "$previous"); blocking=$(jq -r 'if .blocking == false then false else true end' "$previous")
             # #928 C4: an older record read as the findings decide (#506),
             # so one written wrong before (false, with a major) reads right.
             if decided=$(jq -c '{blocking, findings}' "$previous" | python3 .dx-central/scripts/review-count.py blocking); then
@@ -1144,7 +1168,7 @@ jobs:
             edited=false; if [ "$(jq -r '.text // ""' "$previous")" != "$text" ] && [ "$MODE" = reuse ]; then edited=true; dmatch=false; fi
             { echo "type=$(jq -r '.type // "chore"' "$previous")"; echo "description_ok=$dmatch"; echo "description_mismatch=$mismatch"; } >> "$GITHUB_OUTPUT"
             if [ "$(rank "$FLOOR")" -gt "$(rank "$risk")" ]; then risk=$FLOOR; fi
-            if [ "$MODE" = capped ] && [ "$risk" = low ]; then
+            if [ "$MODE" != reuse ] && [ "$risk" = low ]; then
               # Nobody reviewed these commits: they never merge on their own.
               risk=medium
             fi
@@ -1163,6 +1187,24 @@ jobs:
                 # Back to the text the review read: the note goes.
                 post "$(grep -v "description changed since" <<<"$body")"
               fi
+            elif [ "$MODE" = over-budget ]; then
+              # #1062 C3: no review runs past the ceiling, `review:full` or
+              # not; the stop says what was spent, and a person decides.
+              line="This pull request's reviews cost \$$SPENT, at or past the ceiling of \$$CEILING (policy/autonomy.yml budgets-usd.review-per-pr): ${SHA:0:7} was not reviewed."
+              echo "::error::$line"
+              echo "### The review's ceiling is reached" >> "$GITHUB_STEP_SUMMARY"
+              echo "$line" >> "$GITHUB_STEP_SUMMARY"
+              have=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("needs-human") != null' 2>/dev/null || echo false)
+              if [ "$have" != true ]; then
+                stop=$(WHY="$line The verdict from ${LAST:0:7} stands and a person merges." LOG_LINE="::error::$line" \
+                       ACTION="Review it yourself and merge or close it, or raise budgets-usd.review-per-pr in the policy (above \$$SPENT) and add the review:full label for another review." \
+                       RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" python3 .dx-central/scripts/autopilot.py stop-body)
+                gh label create needs-human --repo "$GITHUB_REPOSITORY" --color D93F0B --description "The autopilot handed this over to a person" >/dev/null 2>&1 || true
+                gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null
+                gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$stop" >/dev/null
+              else
+                echo "needs-human is already on: the stop was posted before."
+              fi
             else
               echo "::warning::$COUNT automatic reviews already ran on this pull request; the verdict from ${LAST:0:7} stands and auto-merge is off. Add the review:full label for another review."
               # shellcheck disable=SC2016 # jq variable, not a shell one.
@@ -1180,7 +1222,7 @@ jobs:
             echo "::error::The reviewer returned no structured verdict."
             { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
             labels high high || echo "::warning::The risk:high and complexity:high labels could not be set."
-            keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])}' "$previous")
+            keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])} + (if (.spent | type) == "number" then {spent} else {} end)' "$previous")
             post "$(printf '<!-- dx-review -->\n### Claude review · did not finish\n\nThe reviewer stopped without a verdict at %s (budget, turn limit or API error), so this pull request is treated as high risk and blocked. Re-run the job; the log is in [the run](%s).\n<!-- dx-review-record %s -->' "${SHA:0:7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
             exit 1
           fi
@@ -1202,7 +1244,7 @@ jobs:
               echo "::error::The reviewer did not examine $n of the changed files: the review did not finish."
               { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
               labels high high || echo "::warning::The risk:high and complexity:high labels could not be set."
-              keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])}' "$previous")
+              keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])} + (if (.spent | type) == "number" then {spent} else {} end)' "$previous")
               # shellcheck disable=SC2016 # sed's end of line, not a shell expression.
               names=$(head -20 <<<"$left" | sed 's/^/- `/; s/$/`/')
               if [ "$n" -gt 20 ]; then names=$(printf '%s\n- and %s more' "$names" "$((n - 20))"); fi
@@ -1284,6 +1326,8 @@ jobs:
           fi
           spent=""; if [ -n "$cost" ]; then spent=$(printf ' · $%.2f, %s turns' "$cost" "${turns:-?}"); fi
           count=$((COUNT + 1))
+          # #1062 C3: the pull request's review cost so far, this run's added.
+          total_spent=$(python3 .dx-central/scripts/review-count.py spent "${cost:-0}" < "$previous") || total_spent=${SPENT:-0}
           scope="whole pull request"; if [ "$MODE" = incremental ]; then scope="since ${LAST:0:7}"; fi
 
           blk=""; if [ "$blocking" = true ]; then blk=" · **blocking**"; fi
@@ -1298,8 +1342,8 @@ jobs:
           # will come) from one still to run on a new commit.
           # #928 C4: the record's `blocking` is the one decided above, the
           # heading's and the step's, never the model's own boolean.
-          record=$(jq -c --arg risk "$risk" --arg floor "$FLOOR" --arg sha "$SHA" --arg model "$MODEL" --arg mode "$MODE" --argjson count "$count" --argjson max "${MAX_AUTO:-5}" --arg cost "${cost:-}" --argjson files "$files" --arg type "$type" --arg text "$text" --argjson blocking "$blocking" --argjson examined "${examined:-null}" --argjson k "$k" \
-            '{risk:$risk, model_risk:.risk, floor:$floor, complexity, blocking:$blocking, type:$type, description_matches:.description_matches, text:$text, lessons, findings:[.findings[] | del(.detail)], verification:(.verification // null), criteria:(.criteria // []), sha:$sha, model:$model, mode:$mode, count:$count, max:$max, cost:$cost, files:$files} + (if $examined == null then {} else {examined:$examined} end) + (if $k > 0 then {continuations:$k} else {} end)' <<<"$OUT")
+          record=$(jq -c --arg risk "$risk" --arg floor "$FLOOR" --arg sha "$SHA" --arg model "$MODEL" --arg mode "$MODE" --argjson count "$count" --argjson max "${MAX_AUTO:-5}" --arg cost "${cost:-}" --argjson files "$files" --arg type "$type" --arg text "$text" --argjson blocking "$blocking" --argjson examined "${examined:-null}" --argjson k "$k" --argjson total "$total_spent" \
+            '{risk:$risk, model_risk:.risk, floor:$floor, complexity, blocking:$blocking, type:$type, description_matches:.description_matches, text:$text, lessons, findings:[.findings[] | del(.detail)], verification:(.verification // null), criteria:(.criteria // []), sha:$sha, model:$model, mode:$mode, count:$count, max:$max, cost:$cost, spent:$total, files:$files} + (if $examined == null then {} else {examined:$examined} end) + (if $k > 0 then {continuations:$k} else {} end)' <<<"$OUT")
           # #953: how many of the changed files the review examined (all of
           # them, or it did not finish above); the list stays out.
           seen=""; if [ -n "$examined" ]; then seen=$'\n\n'"<sub>Examined $examined of $examined changed files$rounds.</sub>"

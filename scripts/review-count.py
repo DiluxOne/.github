@@ -17,8 +17,12 @@ author's, and it never blocks.
                            whatever the model said; the model's `blocking`
                            only when the findings cannot be counted
   review-count.py mode     the scope's facts (a JSON object) on stdin: the
-                           review's mode, full, incremental, reuse or
-                           capped (#1062)
+                           review's mode, full, incremental, reuse,
+                           capped or over-budget (#1062)
+  review-count.py spent COST
+                           the previous review record (JSON) on stdin: the
+                           pull request's review cost so far, its `spent`
+                           plus COST (#1062 C3)
   review-count.py circles PREVIOUS CURRENT
                            two review records (JSON files): the repeated
                            finding when the current review's blocking
@@ -60,17 +64,42 @@ def mode(s):
     `incremental` when the range since the last review can be read, or
     `full`. The cap holds for every pull request but the autopilot's own
     (`own`, autopilot.py's autopilots_own) whose last review blocked: its fix
-    round's push is what that review asked for, so it is reviewed (C1)."""
+    round's push is what that review asked for, so it is reviewed (C1).
+    A review that would run a model once the pull request's reviews cost
+    `ceiling` (`spent`, policy/autonomy.yml budgets-usd.review-per-pr) is
+    `over-budget`, whatever the label says: a person decides (C3)."""
     last = s.get("last") or ""
     verdict = s.get("has_verdict") is True
+    if s.get("full") is not True:
+        if last and last == s.get("head") and verdict and not s.get("settled"):
+            return "reuse"
+        if last and verdict and int(s.get("count") or 0) >= int(s.get("max") or 5):
+            if not (s.get("own") is True and s.get("blocking") is True):
+                return "capped"
+    ceiling, spent_so_far = _amount(s.get("ceiling")), _amount(s.get("spent"))
+    if ceiling > 0 and spent_so_far >= ceiling:
+        return "over-budget"
     if s.get("full") is True:
         return "full"
-    if last and last == s.get("head") and verdict and not s.get("settled"):
-        return "reuse"
-    if last and verdict and int(s.get("count") or 0) >= int(s.get("max") or 5):
-        if not (s.get("own") is True and s.get("blocking") is True):
-            return "capped"
     return "incremental" if last and s.get("incremental") is True else "full"
+
+
+def _amount(value):
+    """A number of dollars, never negative: what cannot be read is 0."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return n if n > 0 and n == n and n != float("inf") else 0.0
+
+
+def spent(previous, cost):
+    """The pull request's review cost so far (#1062 C3): the previous
+    record's `spent` plus this run's cost. A record without it (written
+    before #1062), missing or broken reads as 0; nothing negative counts.
+    Pure."""
+    before = _amount(previous.get("spent")) if isinstance(previous, dict) else 0.0
+    return round(before + _amount(cost), 6)
 
 
 def _norm(text):
@@ -152,6 +181,13 @@ def self_test():
     check("#1062 C1 mode: the autopilot's passed pull request is capped", mode({**st, "own": True, "blocking": False}), "capped")
     check("mode: no range is a full review", mode({**st, "count": 1, "incremental": False}), "full")
     check("mode: no previous review is a full review", mode({"last": "", "count": 0}), "full")
+    check("#1062 C3 mode: past the ceiling no model runs, review:full too",
+          (mode({**st, "count": 1, "spent": 20, "ceiling": 20}), mode({**st, "full": True, "spent": 21, "ceiling": 20}), mode({**st, "count": 1, "spent": 19, "ceiling": 20})),
+          ("over-budget", "over-budget", "incremental"))
+    check("#1062 C3 mode: reuse and the cap spend nothing", (mode({**st, "head": "a", "spent": 50, "ceiling": 20}), mode({**st, "spent": 50, "ceiling": 20})), ("reuse", "capped"))
+    check("#1062 C3 mode: no ceiling, no stop", mode({**st, "count": 1, "spent": 50}), "incremental")
+    check("#1062 C3 spent: the running total, never negative",
+          (spent({"spent": 1.5}, "2"), spent({"cost": "4"}, 3), spent(None, "x"), spent({"spent": -9}, "-1")), (3.5, 3.0, 0.0, 0.0))
     fd = lambda t, file="a.py", sev="major", **m: {"severity": sev, "file": file, "title": t, **m}
     check("#1062 C2 circles: the same findings again", circles({"findings": [fd("The X.")]}, {"findings": [fd("the  x"), fd("m", sev="minor")]}), "`a.py`: the x")
     check("#1062 C2 circles: one fixed is progress", circles({"findings": [fd("X"), fd("Y")]}, {"findings": [fd("X")]}), None)
@@ -196,6 +232,14 @@ def main(argv):
             print("review-count.py: the scope is not a JSON object", file=sys.stderr)
             return 1
         print(mode(state))
+        return 0
+    if argv[:1] == ["spent"] and len(argv) == 2:
+        try:
+            previous = json.loads(sys.stdin.read() or "null")
+        except ValueError:
+            print("review-count.py: the previous record could not be read; its total counts as 0", file=sys.stderr)
+            previous = None
+        print(spent(previous, argv[1]))
         return 0
     if argv[:1] == ["circles"] and len(argv) == 3:
         records = []
