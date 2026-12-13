@@ -6584,9 +6584,10 @@ def run_pre_pr(io):
             # runs both after the agent's step.
             mark["rc"] = TIMEOUT
             print(said)
+            later = ("the pull request's own check runs it once your commits are pushed" if os.environ.get("MODE") == "fix"
+                     else "the workflow runs it after your step, and the pull request's own check runs it too")
             print(f"Test first did not finish at {head[:7]} before this step's time runs out: it did not fail. Go on without new commits "
-                  "(`finish ready`, or in a fix round your replies): the workflow runs it after your step, and the pull request's own "
-                  "check runs it too.")
+                  f"(`finish ready`, or in a fix round your replies): {later}.")
         elif said:
             print(said)
     with open(os.path.join(io, PRE_PR_MARK), "w", encoding="utf-8") as fh:

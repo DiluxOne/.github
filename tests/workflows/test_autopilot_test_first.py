@@ -236,6 +236,10 @@ def test_a_test_first_past_the_deadline_is_deferred_to_verify(tmp_path, monkeypa
     with quiet() as said:
         assert ap.run_pre_pr(str(io_dir)) == 0
     assert "it did not fail" in said.getvalue() and "after your step" in said.getvalue()
+    monkeypatch.setenv("MODE", "fix")
+    with quiet() as said:
+        ap.run_pre_pr(str(io_dir))
+    assert "once your commits are pushed" in said.getvalue() and "after your step" not in said.getvalue()
     head = git(repo, "rev-parse", "HEAD")
     mark = ap.read_mark(str(io_dir))
     assert mark["rc"] == ap.TIMEOUT
