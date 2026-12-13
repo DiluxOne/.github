@@ -248,6 +248,12 @@ repro:
         - npx wp-env start
       theme: npx wp-env run cli wp theme install {theme} --activate
       run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
+      # A repository's global setup and teardown call `npx wp-env run cli
+      # wp ...` while the test runs, which the confined run cannot: the
+      # same relay as the network way (#1047, #1123).
+      relay:
+        bin: node_modules/.bin/wp-env
+        script: "{kind}/wp-env-relay.py"
       junit: build/dx-repro-junit.xml
       teardown: npx wp-env stop
       # The before and after screenshots of an autopilot pull request
