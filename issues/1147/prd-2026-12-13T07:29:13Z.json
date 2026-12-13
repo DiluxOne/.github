@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1147,
+  "prd_sha256": "c0cababe3f8f5c498418912b0466d8e8760b494689f6aa7207657f5275c9a64d",
+  "prd": "### Problem\n\nThe wp-env sites the tests use let WordPress make outgoing HTTP requests, so a test's result depends on services outside the run.\n\n### Scope\n\n- The wordpress-plugin kind blocks WordPress's outgoing HTTP on the tests' sites (WP_HTTP_BLOCK_EXTERNAL true, WP_ACCESSIBLE_HOSTS empty but localhost), wherever the engine starts wp-env: the integration and E2E suites, Test first's ways, the autopilot's `make pre-pr`.\n- Set from the pack, merged over the repository's .wp-env.json as an override, not written into the repository.\n- A repository that must reach a host in a test names it in its review policy (a list of hosts), never a wildcard.\n- docs/ and the kind's README say so.\n\n### Out of scope\n\n- Real-service suites a repository runs on purpose with secrets (Offload's real-s3), which keep their access.\n\n### Acceptance criteria\n\n- C1: Given a test that calls wp_remote_get('https://api.wordpress.org/'), when it runs in any suite the engine starts, then the request is blocked.\n- C2: Given a repository that names a host in its policy, when a test calls it, then the request goes through, and only to that host.\n- C3: Given a repository's own .wp-env.override.json, when the engine merges the block, then the repository's keys stay.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T07:29:13Z",
+  "policy": "DiluxOne/.github@2aab9fc1241f"
+}
