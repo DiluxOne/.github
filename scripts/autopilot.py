@@ -6584,6 +6584,8 @@ def run_pre_pr(io):
             # runs both after the agent's step.
             mark["rc"] = TIMEOUT
             print(said)
+        elif said:
+            print(said)
     with open(os.path.join(io, PRE_PR_MARK), "w", encoding="utf-8") as fh:
         json.dump(mark, fh)
     if mark.get("test-first") == "fail":
@@ -7673,7 +7675,7 @@ def main(argv):
         # #1149: a Test first failure is the tests', never the runner's,
         # whatever a test's output says of a command.
         tf = (result or {}).get("test-first", "") if isinstance(result, dict) else ""
-        missing = missing_command(tail) if verdict != "pass" and tf != "fail" else ""
+        missing = missing_command(tail) if verdict != "pass" and tf not in ("fail", TIMEOUT) else ""
         if missing:
             # #682: a command the runner lacks, which the agent cannot fix.
             verdict = ENGINE

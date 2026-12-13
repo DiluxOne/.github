@@ -190,6 +190,19 @@ def test_a_failed_setup_is_shown_and_stops_nothing(tmp_path, monkeypatch):
     assert verdict == "skip" and "composer broke" in text and "exit 4" in text
 
 
+def test_check_prints_why_test_first_could_not_run(tmp_path, monkeypatch):
+    ap = loaded()
+    repo, base = a_repo(tmp_path, "@true")
+    io_dir = tmp_path / "io"
+    io_dir.mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("DX_BASE", base)
+    monkeypatch.setattr(ap, "run_test_first", lambda *a, **k: ("skip", "its setup `composer install` failed"))
+    with quiet() as said:
+        assert ap.run_pre_pr(str(io_dir)) == 0
+    assert "composer install` failed" in said.getvalue()
+
+
 def test_a_test_first_past_the_deadline_is_deferred_to_verify(tmp_path, monkeypatch):
     ap = loaded()
     repo, base = a_repo(tmp_path, "@true")
