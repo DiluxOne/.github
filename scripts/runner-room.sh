@@ -19,7 +19,7 @@ unused() {
   local central=${1:-.dx-central} kind
   kind=$(sed -n 's/^kind:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' .github/review-policy.yml 2>/dev/null | head -n 1)
   [ -n "$kind" ] && [ -f "$central/kinds/$kind/pack.yml" ] || return 0
-  python3 -c 'import sys, yaml
+  python3 -I -c 'import sys, yaml
 for p in (yaml.safe_load(open(sys.argv[1])) or {}).get("runner-room") or []:
     if isinstance(p, str) and p.startswith("/") and ".." not in p: print(p)' "$central/kinds/$kind/pack.yml"
 }
@@ -62,6 +62,10 @@ self_test() {
   (cd "$c/repo" && ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c") >/dev/null
   [ ! -e "$d/usr/share/dotnet" ] && [ ! -e "$d/opt/ghc" ] || { echo "FAIL a hosted runner loses its kind's unused toolchains"; fail=1; }
   [ -d "$d/usr/bin/php" ] || { echo "FAIL what the checks use stays"; fail=1; }
+  # The checkout's own yaml.py never runs here (python3 -I).
+  printf 'import os; os.makedirs("%s/owned", exist_ok=True)\n' "$d" > "$c/repo/yaml.py"
+  (cd "$c/repo" && ROOT=$d RUNNER_ENVIRONMENT=github-hosted room "$c") >/dev/null 2>&1 || true
+  [ ! -e "$d/owned" ] || { echo "FAIL a yaml.py in the checkout ran"; fail=1; }
   [ -n "$here" ]
   [ "$fail" = 0 ] && echo "all tests passed"
   return "$fail"
