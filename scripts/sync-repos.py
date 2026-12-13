@@ -2725,6 +2725,37 @@ def below_php_floor(contexts, minimum, jobs=None):
             and (jobs is None or c.split(" / ", 1)[0] in jobs)]
 
 
+PHP_LAST_MINOR = {5: 6, 7: 4}
+
+
+def below_floor_restored(contexts, declared, minimum, jobs=None):
+    """The PHP checks a plugin that declares a lower PHP than the pack's
+    minimum runs again (#1130): for each "<job> / PHP X.Y syntax|unit
+    tests" of CONTEXTS at the minimum, the same check on every release from
+    DECLARED up to the minimum, not yet in CONTEXTS. Pure."""
+    d = re.fullmatch(r"(\d+)\.(\d+)", str(declared or ""))
+    m = re.fullmatch(r"(\d+)\.(\d+)", str(minimum or ""))
+    if not d or not m:
+        return []
+    low, floor = (int(d.group(1)), int(d.group(2))), (int(m.group(1)), int(m.group(2)))
+    versions, (major, minor) = [], low
+    while (major, minor) < floor:
+        versions.append(f"{major}.{minor}")
+        if major < floor[0] and minor >= PHP_LAST_MINOR.get(major, 99):
+            major, minor = major + 1, 0
+        else:
+            minor += 1
+    have, out = set(contexts), []
+    for c in contexts:
+        v = PHP_RUN_RE.match(c)
+        if v and (int(v.group(1)), int(v.group(2))) == floor and (jobs is None or c.split(" / ", 1)[0] in jobs):
+            for ver in versions:
+                n = c.replace(f" / PHP {floor[0]}.{floor[1]} ", f" / PHP {ver} ", 1)
+                if n not in have and n not in out:
+                    out.append(n)
+    return sorted(out)
+
+
 def without_contexts(ruleset, drop):
     """The existing ruleset as the PUT takes it, its conditions whole, its
     required checks without DROP, every other parameter as it was. Pure."""
@@ -2982,6 +3013,16 @@ def sync_own_checks(repo, dry):
                 gh("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-",
                    input_text=json.dumps(without_contexts(own, set(stale))))
                 print(f"  \"{OWN}\": dropped the checks below the PHP floor: {', '.join(stale)}")
+        # #1130: a plugin that declares less runs its own releases again.
+        back = below_floor_restored(required_checks(own), php_floor_of(full, default), pack_php_minimum(full, default),
+                                    set(spec.get("jobs") or []))
+        if back:
+            if dry:
+                print(f"  would require again in \"{OWN}\" the checks of the PHP it declares: {', '.join(back)}")
+            else:
+                gh("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-",
+                   input_text=json.dumps(with_required_checks(own, sorted(set(required_checks(own)) | set(back)))))
+                print(f"  \"{OWN}\": requires again the checks of the PHP it declares: {', '.join(back)}")
     if spec and not any(r.get("name") == OWN for r in mine):
         # Only what an active ruleset required on the default branch: a
         # release branch's checks, or a disabled ruleset's, may never run there.

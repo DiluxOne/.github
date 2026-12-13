@@ -146,3 +146,14 @@ def test_1130_a_plugin_that_declares_less_keeps_its_php_checks(monkeypatch):
     monkeypatch.setattr(sr, "org_rulesets", lambda: [])
     sr.sync_own_checks({"name": "diluxone-offload-wordpress", "defaultBranchRef": {"name": "main"}}, False)
     assert puts == [], puts
+
+
+def test_1130_dropped_checks_of_the_declared_php_come_back():
+    """Offload declares 7.4: the 7.4 to 8.2 checks the floor dropped are
+    required again, next to the 8.3 ones."""
+    sr = load()
+    assert hasattr(sr, "below_floor_restored"), "nothing restores the declared PHP's checks"
+    got = sr.below_floor_restored(["checks / PHP 8.3 syntax", "checks / PHP 8.3 unit tests", "checks / PHP 8.4 syntax", "other / PHP 8.3 syntax"],
+                                  "7.4", "8.3", {"checks"})
+    assert got == sorted(f"checks / PHP {v} {k}" for v in ("7.4", "8.0", "8.1", "8.2") for k in ("syntax", "unit tests")), got
+    assert sr.below_floor_restored(["checks / PHP 8.3 syntax"], "8.3", "8.3") == []
