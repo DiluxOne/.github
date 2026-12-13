@@ -74,6 +74,7 @@ def test_another_test_of_the_pull_request_stays_out_of_the_base():
     spec = importlib.util.spec_from_file_location("test_first", ROOT / "scripts/test-first.py")
     tf = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tf)
+    assert hasattr(tf, "support_files"), "no support_files"
     assert len(__import__("inspect").signature(tf.support_files).parameters) == 3, "support_files takes no tests"
     assert tf.support_files(["tests/Unit/HelperTrait.php", "tests/Unit/OtherTest.php", "tests/Unit/ATest.php"],
                             "tests/Unit/ATest.php", {"tests/Unit/ATest.php", "tests/Unit/OtherTest.php"}) == ["tests/Unit/HelperTrait.php"]
