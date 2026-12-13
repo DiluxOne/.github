@@ -13,7 +13,7 @@ PRD = "### Problem\n\nThe audio goes silent.\n\n### Acceptance criteria\n\n- C1:
 SPEC = "\n### Spec: tests\n\n- C1 → tests/a.php\n"
 
 GH = r'''
-if [ "$1 $2" = "pr list" ]; then printf '%s' "${DX_OPEN_PR:-}"; exit 0; fi
+if [ "$1 $2" = "pr list" ]; then [ "${DX_OPEN_PR:-}" != FAIL ] || exit 1; printf '%s' "${DX_OPEN_PR:-}"; exit 0; fi
 if [ "$1 $2" = "issue view" ]; then cat "$DX_NOW"; exit 0; fi
 if [ "$1 $2" = "issue edit" ]; then
   for a in "$@"; do if [ "$prev" = --body-file ]; then cp "$a" "$DX_CALLS.body"; fi; prev=$a; done
@@ -74,3 +74,8 @@ def test_an_open_autopilot_pull_request_keeps_its_spec(tmp_path):
     ran, written = unseal(tmp_path, PRD + SPEC, "changed", open_pr="fix/435-the-audio")
     assert written is None
     assert "writes a new one" not in (ran.temp / "unseal.md").read_text()
+
+
+def test_open_pull_requests_that_cannot_be_read_keep_the_spec(tmp_path):
+    ran, written = unseal(tmp_path, PRD + SPEC, "changed", open_pr="FAIL")
+    assert written is None

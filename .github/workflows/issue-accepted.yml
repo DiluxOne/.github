@@ -488,7 +488,12 @@ jobs:
           # issue: only a start writes a Spec, and that pull request keeps
           # the one it was opened from.
           spec_gone=false
-          open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json headRefName --jq '.[].headRefName' | grep -E "^[a-z]+!?/${NUMBER}-" || true)
+          # A list that cannot be read keeps the Spec: never taken for none.
+          if heads=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 500 --json headRefName --jq '.[].headRefName'); then
+            open_pr=$(grep -E "^[a-z]+!?/${NUMBER}-" <<<"$heads" || true)
+          else
+            echo "::warning::The open pull requests could not be read: the Spec stays."; open_pr=unknown
+          fi
           if [ -z "$open_pr" ]; then
             gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/now.md"
             python3 .dx-central/scripts/issue-schema.py without-spec < "$RUNNER_TEMP/now.md" > "$RUNNER_TEMP/no-spec.md"
