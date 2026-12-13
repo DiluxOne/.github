@@ -821,8 +821,8 @@ def repro_tests(conf):
 # give `account-closing`; a block's own file, edit.js or render.php, its
 # folder's name). `{stem}` matches whole parts of a spec's name, between
 # `-`, `_`, `.` or `/`, never part of a word: `log` is not `login`. The specs
-# it names are the base branch's, so a pull request cannot narrow its own
-# run by adding one. A path for which it names none is not covered by that
+# it names are the base branch's that the head still has, so a pull request
+# cannot narrow its own run by adding one, nor by deleting one. A path for which it names none is not covered by that
 # entry; a name too short or too common to say which specs it is gives none.
 PLAIN_STEMS = {"index", "main", "block", "edit", "save", "view", "style", "styles", "editor", "script",
                "render", "frontend", "functions", "init", "plugin", "app"}
@@ -854,7 +854,9 @@ def convention(test, path, files, root="."):
         return []
     rx = re.compile(glob_rx(test.replace("{path}", path).replace("{stem}", STEM_MARK)).replace(
         STEM_MARK, r"(?<![a-zA-Z0-9])(?i:" + re.escape(stem) + r")(?![a-zA-Z0-9])"))
-    return [f for f in files if rx.fullmatch(f)]
+    # The base's specs that the head still has: one the pull request deletes
+    # runs nothing, so it covers nothing.
+    return [f for f in files if rx.fullmatch(f) and os.path.isfile(os.path.join(root, f))]
 
 
 def affected(conf, paths, root=".", base_files=None):
@@ -1295,6 +1297,8 @@ def self_test():
               affected(conv, ["assets/calendar/edit.js"], d)["tests"], ["tests/e2e/specs/calendar-view.spec.ts"])
         check("#1146 C2 the specs come from the base: one the pull request adds does not narrow its own run",
               affected(conv, ["includes/login.php", "tests/e2e/specs/login.spec.ts"], d, base_files=[])["targeted"], False)
+        check("#1146 C2 nor by deleting one the base has",
+              affected(conv, ["includes/billing.php"], d, base_files=["tests/e2e/specs/billing.spec.ts"])["targeted"], False)
         check("#1146 C1 and one the base has does",
               affected(conv, ["includes/login.php"], d, base_files=["tests/e2e/specs/login.spec.ts"])["tests"], ["tests/e2e/specs/login.spec.ts"])
         check("#479 C3 the smoke set is the pack's, then the repository's, each once, never a non-string",
