@@ -392,6 +392,24 @@ tree_name() {
 # own (the repository's name in Actions), inside a temporary one: wp-env
 # mounts a plugin from the folder it runs in, and a plugin under another
 # name (repro-tree.XXXXXX) is another plugin to WordPress (#1072).
+# The pull request's other files under tests/ (helpers, fixtures), as
+# committed at TEST_REF, written over REF's tree (#1121): the test then runs
+# at the base with the support it was written against, and fails there on
+# what the change fixes, not on a helper the base lacks. TEST_SUPPORT holds
+# them, one path per line (scripts/test-first.py); each is a plain path
+# under tests/, any other is refused.
+overlay_support() {
+  local tree=$1 p
+  [ -n "${TEST_REF:-}" ] && [ -n "${TEST_SUPPORT:-}" ] || return 0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in tests/*) ;; *) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
+    case "$p" in *..* | *//* | *[!A-Za-z0-9_@+./-]*) echo "::error::Not a test support path: $p" >&2; return 2 ;; esac
+    mkdir -p "$tree/$(dirname "$p")"
+    git show "$TEST_REF:$p" > "$tree/$p" || return 2
+  done <<<"$TEST_SUPPORT"
+}
+
 run_ref() {
   local ref=$1 path=$2 dir=${3:-} tmp base tree rc=0 work=$PWD keep=yes
   case "$path" in /* | *..* | "") echo "::error::Not a test path: $path" >&2; return 2 ;; esac
@@ -405,6 +423,7 @@ run_ref() {
   [ -n "$dir" ] || { dir="$base.out"; keep=no; }
   git show "${TEST_REF:-$ref}:$path" > "$tmp"
   git archive --format=tar "$ref" | tar -x -C "$tree"
+  overlay_support "$tree" || { discard "$tmp" "$base"; return 2; }
   # Out of the tree until the way's setup is done, as in the reproduction.
   rm -f "$tree/$path"
   if [ -d "$work/vendor" ] && [ ! -e "$tree/vendor" ]; then cp -a "$work/vendor" "$tree/vendor"; fi
