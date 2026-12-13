@@ -152,11 +152,58 @@ def test_a_self_hosted_runner_leaves_it_to_the_pull_request(tmp_path, monkeypatc
     assert not list(seen.iterdir())
 
 
-def test_the_title_is_the_first_conventional_subject_else_the_branch_type():
+def test_the_title_is_the_branch_type_never_the_autopilots_start_commit():
     ap = loaded()
-    assert ap.test_first_title(["fix: the bug (C1)", "x"], "fix/3-a") == "fix: the bug (C1)"
-    assert ap.test_first_title(["Merge branch main"], "feat/12-the-thing") == "feat: 12-the-thing"
+    # Every draft starts with the autopilot's own commit (`chore(autopilot):
+    # start on #n`): the type is the branch's, the draft's own.
+    assert ap.test_first_title(["chore(autopilot): start on #12", "feat: the thing (C1)"], "feat/12-the-thing") == "feat: 12-the-thing"
+    assert ap.test_first_title(["chore(autopilot): start on #3", "fix: the bug (C1)"], "main") == "fix: the bug (C1)"
     assert ap.test_first_title([], "main") == ""
+
+
+def test_a_draft_starting_with_the_autopilots_commit_runs_its_tests(tmp_path, monkeypatch):
+    ap = loaded()
+    repo, base = a_repo(tmp_path, "@true")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "chore(autopilot): start on #12")
+    git(repo, "checkout", "-qb", "feat/12-the-thing")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("DX_BASE", base)
+    monkeypatch.delenv("BRANCH", raising=False)
+    seen = []
+    monkeypatch.setattr(ap, "run_test_first", lambda b, h, title, *a, **k: seen.append(title) or ("pass", ""))
+    ap.test_first_here("", git(repo, "rev-parse", "HEAD"))
+    assert seen == ["feat: 12-the-thing"]
+
+
+def test_one_test_that_could_not_run_does_not_hide_one_that_fails():
+    ap = loaded()
+    plan = {"result": "run"}
+    assert ap.test_first_blocks(plan, False, [{"base": "limit", "head": "passed"}, {"base": "reproduced", "head": "reproduced"}])
+    assert not ap.test_first_blocks(plan, False, [{"base": "limit", "head": "passed"}, {"base": "passed", "head": "passed"}])
+    assert ap.test_first_blocks(plan, False, [{"base": "passed", "head": "passed"}])
+
+
+def test_a_failed_setup_is_shown_and_stops_nothing(tmp_path, monkeypatch):
+    ap = loaded()
+    plan = {**RUN_PLAN, "setup": ["echo composer broke >&2; exit 4"]}
+    verdict, text, *_ = run_it(ap, tmp_path, monkeypatch, plan, {})
+    assert verdict == "skip" and "composer broke" in text and "exit 4" in text
+
+
+def test_a_test_first_past_the_deadline_is_deferred_to_verify(tmp_path, monkeypatch):
+    ap = loaded()
+    repo, base = a_repo(tmp_path, "@true")
+    io_dir = tmp_path / "io"
+    io_dir.mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("DX_BASE", base)
+    monkeypatch.setattr(ap, "run_test_first", lambda *a, **k: (ap.TIMEOUT, "ran out of time"))
+    with quiet():
+        assert ap.run_pre_pr(str(io_dir)) == 0
+    head = git(repo, "rev-parse", "HEAD")
+    mark = ap.read_mark(str(io_dir))
+    assert mark["rc"] == ap.TIMEOUT
+    assert ap.verify_needed([{"kind": "ready"}], True, mark, head)
 
 
 def a_repo(tmp_path, recipe):
@@ -221,6 +268,22 @@ def test_verify_fails_on_a_failing_verdict_and_keeps_what_it_said(tmp_path, monk
         ap.main(["verify", "result", str(out_dir)])
     assert "verdict=fail" in gh_out.read_text()
     assert "the test errors at the base" in (out_dir / ap.VERIFY_TAIL).read_text()
+
+
+
+def test_verify_never_reads_a_test_first_failure_as_a_missing_command(tmp_path, monkeypatch):
+    ap = loaded()
+    repo, base = a_repo(tmp_path, "@echo checked")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("DX_BASE", base)
+    out_dir, gh_out = tmp_path / "verify", tmp_path / "gh-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    monkeypatch.setattr(ap, "run_test_first", lambda *a, **k: ("fail", "sh: 1: wp: not found\nthe test errors at the base"))
+    with quiet() as said:
+        ap.main(["verify", "run", str(out_dir)])
+        ap.main(["verify", "result", str(out_dir)])
+    assert "verdict=fail" in gh_out.read_text()
+    assert "Test first" in said.getvalue()
 
 
 def test_the_prompt_says_check_runs_test_first():

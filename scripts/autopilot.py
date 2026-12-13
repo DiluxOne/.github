@@ -6580,6 +6580,9 @@ def run_pre_pr(io):
             print(f"Test first failed at {head[:7]}: the pull request's check would fail the same way. Fix the test or the change "
                   f"(what it said is in {IO_DIR}/{TEST_FIRST_NOTE}), commit, and run check again.")
         elif verdict == TIMEOUT:
+            # Deferred, as a `make pre-pr` past the deadline is: `verify`
+            # runs both after the agent's step.
+            mark["rc"] = TIMEOUT
             print(said)
     with open(os.path.join(io, PRE_PR_MARK), "w", encoding="utf-8") as fh:
         json.dump(mark, fh)
@@ -6613,13 +6616,15 @@ def sandbox_env(env):
 
 
 def test_first_title(subjects, branch):
-    """The title Test first reads the change's type from (#1149): the first
-    commit's subject since the base when it is a Conventional Commit header,
-    else the branch's type (`<type>/<n>-<words>`); "" when neither says. Pure."""
-    if subjects and title_ok(subjects[0]):
-        return subjects[0]
+    """The title Test first reads the change's type from (#1149): the
+    branch's type (`<type>/<n>-<words>`, which `draft` takes from the pull
+    request's own type), else the first commit since the base that is a
+    Conventional Commit header and not the autopilot's own (`chore(autopilot):
+    start on #n` opens every draft); "" when neither says. Pure."""
     kind = branch.split("/", 1)[0] if "/" in branch else ""
-    return f"{kind}: {branch.split('/', 1)[1]}" if re.fullmatch(r"[a-z]+", kind) else ""
+    if re.fullmatch(r"[a-z]+", kind):
+        return f"{kind}: {branch.split('/', 1)[1]}"
+    return next((s for s in subjects if title_ok(s) and not s.startswith("chore(autopilot)")), "")
 
 
 def test_first_blocks(plan, ok, results):
@@ -6635,9 +6640,14 @@ def test_first_blocks(plan, ok, results):
         return plan.get("reason") != "declaration"
     if plan.get("result") != "run":
         return False
-    if any("limit" in (r.get("base"), r.get("head")) for r in results or []):
-        return False
-    return not ok
+    results = results or []
+    ran = [r for r in results if "limit" not in (r.get("base"), r.get("head"))]
+    if len(ran) == len(results):
+        return not ok
+    # Some could not run: the ones that did are judged alone. One that fails
+    # at the head stops the commits; none reproduced among them says
+    # nothing, as a test that could not run may be the one that does.
+    return any(r.get("head") != "passed" for r in ran)
 
 
 def run_test_first(base, head, title, number, left, central=None, env=None):
@@ -6675,9 +6685,15 @@ def run_test_first(base, head, title, number, left, central=None, env=None):
             return ("fail" if test_first_blocks(plan, False, []) else "pass"), (plan or {}).get("message") or said
         for cmd in plan.get("setup") or []:
             try:
-                subprocess.run(["bash", "-c", cmd], cwd=tree, env=common, stdin=subprocess.DEVNULL, capture_output=True, timeout=rest())
+                done = subprocess.run(["bash", "-c", cmd], cwd=tree, env=common, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                      timeout=rest())
             except subprocess.TimeoutExpired:
                 return TIMEOUT, "Test first's setup ran out of the step's time."
+            if done.returncode:
+                # The base's own setup, not the change: the pull request's
+                # check runs it on a fresh runner.
+                return "skip", scrub(f"Test first could not run here: its setup `{cmd}` failed (exit {done.returncode}); the pull request's "
+                                     f"check runs it.\n{(done.stdout + done.stderr)[-3000:]}")
         out = open(os.path.join(tmp, "run.log"), "w", encoding="utf-8")
         proc = subprocess.Popen([sys.executable, script, "run"], cwd=tree, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
                                 env={**common, "TESTS": json.dumps(plan.get("tests") or []), "TYPE": plan.get("type") or "",
@@ -6710,7 +6726,7 @@ def test_first_here(io, head):
     branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
     verdict, text = run_test_first(base, head, test_first_title(subjects, branch), os.environ.get("PR") or os.environ.get("NUMBER") or "0",
                                    time_left(os.environ.get(DEADLINE_ENV, ""), time.time()))
-    if io and verdict != "skip":
+    if io and text:
         with open(os.path.join(io, TEST_FIRST_NOTE), "w", encoding="utf-8") as fh:
             fh.write(f"Test first at {head[:7]}: {verdict}\n\n{text}\n")
     return verdict, text
@@ -7623,6 +7639,7 @@ def main(argv):
         if sub == ["run"]:
             with open(result_file, "w", encoding="utf-8") as fh:
                 json.dump({"head": head, "rc": TIMEOUT}, fh)
+            tf = ""
             if not prepr.has_target(prepr.makefile(".")):
                 rc = 0
                 with open(log, "w", encoding="utf-8") as fh:
@@ -7633,14 +7650,16 @@ def main(argv):
                 if rc == 0:
                     # #1149: then Test first, as the pull request runs it;
                     # what it said goes to the end of the log.
-                    verdict, said = test_first_here("", head)
-                    if verdict != "skip":
+                    tf, said = test_first_here("", head)
+                    if said:
                         with open(log, "a", encoding="utf-8") as fh:
-                            fh.write(f"\nTest first at {head[:7]}: {verdict}\n{said}\n")
-                    if verdict == "fail":
+                            fh.write(f"\nTest first at {head[:7]}: {tf}\n{said}\n")
+                    if tf == "fail":
                         rc = 1
+                    elif tf == TIMEOUT:
+                        rc = TIMEOUT
             with open(result_file, "w", encoding="utf-8") as fh:
-                json.dump({"head": head, "rc": rc}, fh)
+                json.dump({"head": head, "rc": rc, **({"test-first": tf} if tf else {})}, fh)
             return 0
         try:
             result = json.load(open(result_file, encoding="utf-8"))
@@ -7651,7 +7670,10 @@ def main(argv):
         if verdict != "pass" and os.path.exists(log):
             # #679: what failed first, wherever it is in the log.
             tail = read_failures(log) or tail
-        missing = missing_command(tail) if verdict != "pass" else ""
+        # #1149: a Test first failure is the tests', never the runner's,
+        # whatever a test's output says of a command.
+        tf = (result or {}).get("test-first", "") if isinstance(result, dict) else ""
+        missing = missing_command(tail) if verdict != "pass" and tf != "fail" else ""
         if missing:
             # #682: a command the runner lacks, which the agent cannot fix.
             verdict = ENGINE
@@ -7661,7 +7683,8 @@ def main(argv):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                 fh.write(f"verdict={verdict}\n")
         print(tail)
-        print(f"`make pre-pr` at {head[:7]}: {verdict}" + (f" (the runner lacks `{missing}`)." if missing else "."))
+        print(f"`make pre-pr` at {head[:7]}: {verdict}" + (f" (the runner lacks `{missing}`)." if missing else "")
+              + (" (it passed; Test first, run after it as the pull request runs it, did not)." if tf == "fail" else "."))
         return 0
     if argv[:1] == ["apply"]:
         # The agent's outbox, applied with the key (#287): its commits are
