@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1127,
+  "prd_sha256": "957ad615122d5954e714ffc000898f3d1bc12ba8c262cd591ef315ca55756fed",
+  "prd": "### Problem\n\nA comment of who decides on a ready autopilot pull request is a hint only under a stop or when its board waits on the autopilot; any other is dropped silently.\n\n### Scope\n\n- `scripts/autopilot.py hint_of`: \"ready\" for a comment of the pull request's own (not in a review thread) on one that is not a draft.\n- `.github/workflows/review-reply.yml`: reads whether the pull request is a draft (a failed read fails the job) and takes a \"ready\" hint into one fix round through `answered_stop`.\n- docs/agents.md says so.\n\n### Out of scope\n\n- A reply in a review thread, which stays a reply to the review.\n\n### Acceptance criteria\n\n- C1: Given a ready autopilot pull request without `needs-human`, when who decides comments on it outside a thread, then the autopilot runs one fix round with the comment as its hint.\n- C2: Given a reply in a review thread or a draft, when who decides writes it, then it is not a hint, as before.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T02:39:04Z",
+  "policy": "DiluxOne/.github@888393a4d92d57aa7140bcb174728ac2c86707d2",
+  "how": "own-bug"
+}
