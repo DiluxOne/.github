@@ -68,7 +68,7 @@ jobs:
     with:
       slug: my-plugin
       version-constant: MY_PLUGIN_VERSION
-      dry-run: true # rehearse first: everything but the tag and the release
+      dry-run: true # rehearse first: everything but the tag, the release and wordpress.org; the development build is published
     secrets: inherit
 
   publish:
