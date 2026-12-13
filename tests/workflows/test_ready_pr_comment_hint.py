@@ -7,6 +7,7 @@ comment is now a hint, "ready": one fix round from it, as a stop's answer on
 a ready pull request (#1009). A reply in a review thread stays a reply."""
 import importlib.util
 import inspect
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,3 +61,60 @@ def test_only_an_open_pull_requests_own_comment_that_is_no_command():
     assert '"OPEN false") ready_top=true' in WORKFLOW, "a closed pull request's comment counts"
     assert 'case $COMMENT_BODY in /*|*"@${DX_BOT_LOGIN%\\[bot\\]}"*) command=true' in WORKFLOW
     assert '[[ "$was" > "$at" ]] || at=$was' in WORKFLOW, "a second comment hides the first"
+
+
+def _harness():
+    s = importlib.util.spec_from_file_location("ready_stop_answer_harness", Path(__file__).with_name("test_ready_stop_answer.py"))
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m
+
+
+H = _harness()
+
+
+def _no_round(ran):
+    return not H.answered_stop_writes(ran) and not H.continue_at(ran)
+
+
+def test_run_a_comment_on_a_ready_pull_request_starts_one_round(tmp_path):
+    ran = H.answer(tmp_path, "autopilot,type:fix", draft=False, stop=False, env={"COMMENT_BODY": "Change the title."})
+    assert H.answered_stop_writes(ran) and H.continue_at(ran), ran.calls
+
+
+def test_run_a_reply_in_a_review_thread_starts_none(tmp_path):
+    ran = H.answer(tmp_path, "autopilot,type:fix", draft=False, stop=False, env={"IN_THREAD": "true", "COMMENT_BODY": "Why?"})
+    assert _no_round(ran), ran.calls
+
+
+def test_run_a_command_or_a_question_to_the_bot_starts_none(tmp_path):
+    for i, body in enumerate(("/autopilot more", f"@{H.BOT.removesuffix('[bot]')} why this?")):
+        ran = H.answer(tmp_path / str(i), "autopilot,type:fix", draft=False, stop=False, env={"COMMENT_BODY": body})
+        assert _no_round(ran), (body, ran.calls)
+
+
+def test_run_a_closed_pull_request_or_an_issues_comment_starts_none(tmp_path):
+    ran = H.answer(tmp_path / "a", "autopilot,type:fix", draft=False, stop=False, state="CLOSED", env={"COMMENT_BODY": "x"})
+    assert _no_round(ran), ran.calls
+    ran = H.answer(tmp_path / "b", "autopilot,type:fix", draft=False, stop=False, env={"IS_PR": "false", "COMMENT_BODY": "x"})
+    assert _no_round(ran), ran.calls
+
+
+def test_run_a_state_that_cannot_be_read_fails_and_moves_nothing(tmp_path):
+    ran = H.answer(tmp_path, "autopilot,type:fix", draft="fail", stop=False, ok=False, env={"COMMENT_BODY": "x"})
+    assert _no_round(ran), ran.calls
+
+
+def test_run_a_second_comment_keeps_the_earlier_time(tmp_path):
+    earlier = "2026-01-01T00:00:00Z"
+    receipts = (f"print({json.dumps(json.dumps(earlier))} if sys.argv[1:4] == ['state', 'get', 'answered_stop'] "
+                f"else {json.dumps(json.dumps(json.dumps({'role': 'the maintainer', 'what': 'review'})))} if sys.argv[1:4] == ['state', 'get', 'waits'] "
+                "else 'null' if sys.argv[1:3] == ['state', 'get'] else '')")
+    ran = H.answer(tmp_path, "autopilot,type:fix", draft=False, stop=False, receipts=receipts, env={"COMMENT_BODY": "And the changelog."})
+    writes = [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]]
+    assert writes and writes[-1][5] == f'answered_stop="{earlier}"', writes
+
+
+def test_run_the_continue_passes_the_answers_time_on(tmp_path):
+    ran = H.what(tmp_path, answered_stop=H.AT)
+    assert ran.output.get("answered_at") == H.AT, ran.output

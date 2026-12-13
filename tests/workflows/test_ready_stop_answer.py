@@ -50,7 +50,7 @@ with open(os.environ["DX_CALLS"], "a") as f:
 REAL = f"import runpy\nsys.path.insert(0, {str(SCRIPTS)!r})\nsys.argv[0] = {str(SCRIPTS / 'autopilot.py')!r}\nrunpy.run_path({str(SCRIPTS / 'autopilot.py')!r}, run_name='__main__')"
 
 
-def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
+def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True, state="OPEN", env=None):
     """review-reply.yml's `answer` step as written, gh stood in: a decider
     comments on pull request #9 (closing #7, opened by dilux-bot) labelled
     LABELS, a draft or not (DRAFT="fail": the isDraft read fails, any other
@@ -64,7 +64,7 @@ def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
           "  *closingIssuesReferences*) echo 7 ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
           + ("  'pr view 9 '*'--json isDraft'*) echo 'HTTP 502' >&2; exit 1 ;;\n" if draft == "fail"
-             else f"  'pr view 9 '*'--json isDraft,state'*) echo 'OPEN {draft if isinstance(draft, str) else str(draft).lower()}' ;;\n"
+             else f"  'pr view 9 '*'--json isDraft,state'*) echo '{state} {draft if isinstance(draft, str) else str(draft).lower()}' ;;\n"
                   f"  'pr view 9 '*'--json isDraft'*) echo '{draft if isinstance(draft, str) else str(draft).lower()}' ;;\n")
           + f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
           f"  'pr view 9 '*'--json author'*) echo '{BOT}' ;;\n"
@@ -84,7 +84,7 @@ def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
     if receipts is not None:
         files[".dx-central/scripts/receipts.py"] = HELPER.format(name="receipts.py", body=receipts)
     ran = run(step("review-reply.yml", "back", "answer"), tmp_path, stubs={"gh": gh}, files=files, central=False,
-              env={"DX_BOT_LOGIN": BOT, "LOGIN": "maintainer", "NUMBER": "9", "IS_PR": "true", "COMMENTED_AT": AT})
+              env={"DX_BOT_LOGIN": BOT, "LOGIN": "maintainer", "NUMBER": "9", "IS_PR": "true", "COMMENTED_AT": AT, **(env or {})})
     assert (ran.code == 0) == ok, ran.stdout + ran.stderr
     return ran
 
