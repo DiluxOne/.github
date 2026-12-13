@@ -378,7 +378,8 @@ repro:
 # tests/e2e/network through the browser-network way, on a subdirectory
 # network with the plugin network-activated (#1032), and one under
 # tests/e2e/single through the browser-single way, on a single site
-# whatever the repository's wp-env says (#1132). A fixture or a
+# whatever the repository's wp-env says (#1132), the browser on wp-env's
+# tests site, the one `tests-cli` changes (#1144). A fixture or a
 # screenshot is never a test.
 test-first:
   setup:
