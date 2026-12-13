@@ -5,7 +5,8 @@
 # WordPress is newest that day). Prints the source for WP_ENV_CORE, which
 # wp-env lays over its configuration: wordpress.org's zip of that version.
 # Prints nothing, so wp-env keeps what it would take, when the repository
-# pins a core of its own (in .wp-env.json or its .wp-env.override.json),
+# pins a core of its own (in .wp-env.json or its .wp-env.override.json, at
+# the root or in an environment of `env`),
 # when it has no .wp-env.json, or when the setting is empty; a setting that
 # is not a version (7.2, 7.2.1) fails. Raising the version is a change of
 # the setting, on purpose; the weekly run (github.event_name schedule in
@@ -23,7 +24,9 @@ core() {
   local f
   for f in .wp-env.json .wp-env.override.json; do
     [ -f "$f" ] || continue
-    jq -e 'type == "object" and .core != null' "$f" >/dev/null 2>&1 && return 0
+    # WP_ENV_CORE replaces every environment's core, so a pin in `env`
+    # (development, tests) is a pin too.
+    jq -e 'type == "object" and (.core != null or ([(.env // {}) | objects | .[] | objects | .core] | any(. != null)))' "$f" >/dev/null 2>&1 && return 0
   done
   local v
   v=$(python3 -I -c 'import sys, yaml
@@ -49,6 +52,10 @@ self_test() {
   printf '{"core": null}' > .wp-env.json; printf '{"core": "WordPress/WordPress#6.9", "port": 8890}' > .wp-env.override.json
   out=$(PACK=$d/pack.yml core); [ -z "$out" ] || { echo "FAIL an override's core stays"; failed=1; }
   rm .wp-env.override.json
+  printf '{"core": null, "env": {"tests": {"core": "WordPress/WordPress#6.7"}}}' > .wp-env.json
+  out=$(PACK=$d/pack.yml core); [ -z "$out" ] || { echo "FAIL an environment's core stays"; failed=1; }
+  printf '{"core": null, "env": {"tests": {"port": 8899}}}' > .wp-env.json
+  out=$(PACK=$d/pack.yml core); [ "$out" = https://wordpress.org/wordpress-7.2.zip ] || { echo "FAIL an environment without core: the fixed one"; failed=1; }
   printf 'settings:\n  wordpress:\n    core: "latest; rm -rf /"\n' > "$d/pack.yml"
   if (PACK=$d/pack.yml core >/dev/null 2>&1); then echo "FAIL a setting that is no version fails"; failed=1; fi
   printf 'settings: {}\n' > "$d/pack.yml"

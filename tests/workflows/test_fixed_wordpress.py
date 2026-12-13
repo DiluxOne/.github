@@ -59,3 +59,17 @@ def test_c2_the_weekly_run_takes_the_newest():
     for name in ("integration", "e2e"):
         fix = [s for s in flow["jobs"][name]["steps"] if "wp-core.sh" in (s.get("run") or "")]
         assert fix and "github.event_name != 'schedule'" in fix[0]["if"], fix
+
+
+def test_c1_each_job_checks_out_the_organisation_before_it_reads_the_script():
+    flow = yaml.safe_load((ROOT / ".github/workflows/plugin-tests-wp.yml").read_text())
+    for name in ("integration", "e2e"):
+        steps = flow["jobs"][name]["steps"]
+        fix = next(i for i, s in enumerate(steps) if "wp-core.sh" in (s.get("run") or ""))
+        central = [s for s in steps[:fix] if (s.get("with") or {}).get("path") == ".dx-central"]
+        assert central, f"{name} reads wp-core.sh with no .dx-central"
+        assert central[0]["if"] == "env.GO == 'true'", f"{name} checks out .dx-central only when {central[0]['if']}"
+
+
+def test_c3_a_core_pinned_in_an_environment_stays(tmp_path):
+    assert core(tmp_path, '{"core": null, "env": {"tests": {"core": "WordPress/WordPress#6.7"}}}') == ""

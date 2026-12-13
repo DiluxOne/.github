@@ -377,7 +377,8 @@ jobs:
         run: |
           [ "$RESULT" = success ] || { echo "::error::The required plugins ($(printf '%s' "$REQUIRES" | tr '\n' ' ')) could not be fetched (the Required plugins job: $RESULT; its log names the repository). The suite does not run without them."; exit 1; }
       # The organisation's checkout whenever the suite runs: its
-      # offline-setup.sh keeps the site off the internet (#1147).
+      # offline-setup.sh keeps the site off the internet (#1147), and its
+      # wp-core.sh names the WordPress the site runs (#1148).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.GO == 'true'
         with:

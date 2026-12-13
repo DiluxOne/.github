@@ -26,8 +26,9 @@ on:
   push:
     branches: [$default-branch]
   # Every night, and by hand, everything runs whatever changed: the whole
-  # regression against today's WordPress and tools (#1146). A failure opens
-  # (or updates) one issue and blocks no pull request.
+  # regression against today's WordPress and tools (#1146; every other run
+  # on the organisation's fixed WordPress, #1148). A failure opens (or
+  # updates) one issue and blocks no pull request.
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:

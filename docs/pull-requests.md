@@ -256,7 +256,7 @@ paths map to, by the kind's convention or the repository's own map, its
 reproduction tests and the smoke set; every suite when a path is mapped to
 none; the syntax and unit tests on the oldest PHP checked and the newest);
 the release's pull request and the nightly run run the whole regression, and
-a nightly failure opens one `ci:weekly` issue and blocks nothing (#1146,
+a nightly failure opens one `ci:weekly` issue and blocks nothing; the nightly run takes today's WordPress, every other run a plugin's on the organisation's fixed one (#1148) (#1146,
 [`scripts/test-level.py`](../scripts/test-level.py)). The review, CodeQL,
 the security gate, Plugin Check and "Test first" always run whole; *Run workflow* runs everything by hand, and its failure
 is in the run alone.
