@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1130,
+  "prd_sha256": "55122428332bd8086c4b9b70cd4105c5c8c96099458e3cc0860735c48d0c8ce8",
+  "prd": "### Problem\n\nThe maintainer's rule (2026-12-13): every plugin is checked on the PHP it declares, and the organisation's minimum binds a plugin at its next major, never the major it has published. php-versions.py checks a lower Requires PHP from the minimum instead.\n\n### Scope\n\n- `scripts/php-versions.py plan`: a Requires PHP below the minimum is checked from what it declares, with a notice; a pull request that raises the plugin's major (`Version:` in its main file) while declaring a Requires PHP below the minimum fails.\n- The wordpress-plugin pack's comment says so.\n\n### Out of scope\n\n- Which plugins move to 8.3 at their next major: each repository's own.\n\n### Acceptance criteria\n\n- C1: Given a plugin whose published major declares PHP 7.4, when its pull request is checked, then the checks run from 7.4 to the tools' PHP and PHPStan analyses for 7.4.\n- C2: Given a pull request that takes a plugin to a new major still declaring PHP below the minimum, when the PHP versions job runs, then it fails, saying the new major declares at least the minimum.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T03:03:48Z",
+  "policy": "DiluxOne/.github@888393a4d92d57aa7140bcb174728ac2c86707d2",
+  "how": "own-bug"
+}
