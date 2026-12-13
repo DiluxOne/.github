@@ -127,11 +127,12 @@ def test_1130_a_plugin_that_declares_less_keeps_its_php_checks(monkeypatch):
     declaring 7.4 in its readme.txt, keeps its 7.4 to 8.2 checks."""
     sr = load()
     assert hasattr(sr, "php_floor_of"), "the sync reads no declared PHP"
-    puts = []
+    puts, bodies = [], []
 
     def gh(*args, input_text=None):
         if "PUT" in args:
             puts.append(args)
+            bodies.append(json.loads(input_text))
         out = "=== P ===\nRequires PHP: 7.4\n" if any("readme.txt" in a for a in args) else "[]"
         return type("R", (), {"stdout": out, "returncode": 0})()
 
@@ -145,7 +146,11 @@ def test_1130_a_plugin_that_declares_less_keeps_its_php_checks(monkeypatch):
     monkeypatch.setattr(sr, "superseded", lambda *a: [])
     monkeypatch.setattr(sr, "org_rulesets", lambda: [])
     sr.sync_own_checks({"name": "diluxone-offload-wordpress", "defaultBranchRef": {"name": "main"}}, False)
-    assert puts == [], puts
+    # One PUT at most, and it keeps the 7.4 check and brings back 8.0 to 8.2.
+    assert len(puts) <= 1, puts
+    for call, body in zip(puts, bodies):
+        got = {c["context"] for r in body["rules"] if r["type"] == "required_status_checks" for c in r["parameters"]["required_status_checks"]}
+        assert "checks / PHP 7.4 syntax" in got and "checks / PHP 8.0 syntax" in got, got
 
 
 def test_1130_dropped_checks_of_the_declared_php_come_back():

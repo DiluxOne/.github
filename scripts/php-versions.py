@@ -45,7 +45,10 @@ Writes to $GITHUB_OUTPUT (and prints):
   tools     the tools' PHP, e.g. 8.5
   minimum   the oldest PHP the checks run on, e.g. 8.3
   declared  the plugin's own `Requires PHP`, "major.minor"; empty when none
-  versions  every release from minimum to tools, as a JSON list
+  versions  every release from minimum to tools, as a JSON list; on a pull
+            request that raises Requires PHP, from what the base was checked on
+  skip      those releases below the minimum (#1130): their jobs report
+            green with nothing run, so the checks required for them resolve
   phpstan   the minimum as PHPStan's `phpVersion` (80300)
   analysis-only
             the pack's `php.analysis-only`, as a JSON list: the dev
@@ -171,11 +174,22 @@ def plan(settings, main, readme, base=None):
         notes.append(f"::notice file={where}::Requires PHP is {own[0]}.{own[1]}, below the organisation's minimum, PHP {floor[0]}.{floor[1]}: the checks run from {own[0]}.{own[1]}, what the plugin declares; its next major declares at least {floor[0]}.{floor[1]} (DiluxOne/.github#1130).")
     if low > tools:
         raise ValueError(f"Requires PHP ({low[0]}.{low[1]}) is newer than the tools' PHP ({tools[0]}.{tools[1]})")
+    # #1130: the releases the base was checked on and this pull request no
+    # longer declares stay in the matrix, with nothing run, so the checks
+    # the repository requires for them resolve.
+    start, skip = low, []
+    if base is not None:
+        braw, _ = declared(*base)
+        before = parse(braw, "Requires PHP in the base") if braw is not None else None
+        was = min(before, floor) if before is not None else floor
+        if was < low:
+            start, skip = was, [v for v in releases(was, low) if v != f"{low[0]}.{low[1]}"]
     out = {
         "tools": f"{tools[0]}.{tools[1]}",
         "minimum": f"{low[0]}.{low[1]}",
         "declared": f"{own[0]}.{own[1]}" if own is not None else "",
-        "versions": json.dumps(releases(low, tools), separators=(",", ":")),
+        "versions": json.dumps(releases(start, tools), separators=(",", ":")),
+        "skip": json.dumps(skip, separators=(",", ":")),
         "phpstan": str(low[0] * 10000 + low[1] * 100),
         "analysis-only": json.dumps(analysis_only(php), separators=(",", ":")),
     }
@@ -391,6 +405,7 @@ def self_test():
     check("#1130 a new major below the minimum fails", out is None and "a new major declares at least" in notes[0], notes)
     out, notes = run(pack, vh.format("3.0.0", "7.4"), None, vh.format("2.1.0", "7.2"))
     check("#1130 a new major at the minimum passes", out and out["minimum"] == "7.4", (out, notes))
+    check("#1130 the base's releases it drops stay, skipped", out and json.loads(out["versions"])[0] == "7.2" and json.loads(out["skip"]) == ["7.2", "7.3"], out)
 
     out, notes = run(pack, "<?php\n// no header\n", "=== P ===\nRequires PHP: 8.1\n")
     check("no header in the main file: the readme's", out and out["minimum"] == "8.1" and "readme.txt" in notes[0], (out, notes))
