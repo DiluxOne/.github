@@ -145,6 +145,26 @@ def test_a_repository_that_declares_no_tests_is_not_the_changes_to_fix(tmp_path,
     assert run_it(ap, tmp_path, monkeypatch, undeclared, {})[0] == "pass"
 
 
+def test_an_unreadable_plan_is_reported_and_stops_nothing(tmp_path, monkeypatch):
+    ap = loaded()
+    repo, central, seen, base, head = two_commits(tmp_path)
+    (central / "scripts" / "test-first.py").write_text("import sys\nprint('the plan crashed', file=sys.stderr)\nsys.exit(3)\n")
+    monkeypatch.chdir(repo)
+    verdict, text = ap.run_test_first(base, head, "feat: x", "8", 600, central=str(central), env={**os.environ, "RUNNER_ENVIRONMENT": "github-hosted"})
+    assert verdict != "fail" and "the plan crashed" in text and "could not run" in text
+    assert not ap.test_first_blocks(None, False, [])
+
+
+def test_a_plan_that_hangs_is_bounded_without_a_deadline(tmp_path, monkeypatch):
+    ap = loaded()
+    repo, central, seen, base, head = two_commits(tmp_path)
+    (central / "scripts" / "test-first.py").write_text("import time\ntime.sleep(30)\n")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(ap, "PLAN_SECONDS", 1)
+    verdict, text = ap.run_test_first(base, head, "feat: x", "8", None, central=str(central), env={**os.environ, "RUNNER_ENVIRONMENT": "github-hosted"})
+    assert verdict == "skip" and "more than 1 seconds" in text
+
+
 def test_a_self_hosted_runner_leaves_it_to_the_pull_request(tmp_path, monkeypatch):
     ap = loaded()
     verdict, text, _, seen, _, _ = run_it(ap, tmp_path, monkeypatch, RUN_PLAN, {}, {"RUNNER_ENVIRONMENT": "self-hosted"})
@@ -159,6 +179,8 @@ def test_the_title_is_the_branch_type_never_the_autopilots_start_commit():
     assert ap.test_first_title(["chore(autopilot): start on #12", "feat: the thing (C1)"], "feat/12-the-thing") == "feat: 12-the-thing"
     assert ap.test_first_title(["chore(autopilot): start on #3", "fix: the bug (C1)"], "main") == "fix: the bug (C1)"
     assert ap.test_first_title([], "main") == ""
+    # A branch whose prefix is no Conventional type says nothing of it.
+    assert ap.test_first_title(["fix: the bug (C1)"], "dependabot/npm-x") == "fix: the bug (C1)"
 
 
 def test_a_draft_starting_with_the_autopilots_commit_runs_its_tests(tmp_path, monkeypatch):
@@ -211,8 +233,9 @@ def test_a_test_first_past_the_deadline_is_deferred_to_verify(tmp_path, monkeypa
     monkeypatch.chdir(repo)
     monkeypatch.setenv("DX_BASE", base)
     monkeypatch.setattr(ap, "run_test_first", lambda *a, **k: (ap.TIMEOUT, "ran out of time"))
-    with quiet():
+    with quiet() as said:
         assert ap.run_pre_pr(str(io_dir)) == 0
+    assert "it did not fail" in said.getvalue() and "after your step" in said.getvalue()
     head = git(repo, "rev-parse", "HEAD")
     mark = ap.read_mark(str(io_dir))
     assert mark["rc"] == ap.TIMEOUT

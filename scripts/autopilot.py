@@ -6584,6 +6584,9 @@ def run_pre_pr(io):
             # runs both after the agent's step.
             mark["rc"] = TIMEOUT
             print(said)
+            print(f"Test first did not finish at {head[:7]} before this step's time runs out: it did not fail. Go on without new commits "
+                  "(`finish ready`, or in a fix round your replies): the workflow runs it after your step, and the pull request's own "
+                  "check runs it too.")
         elif said:
             print(said)
     with open(os.path.join(io, PRE_PR_MARK), "w", encoding="utf-8") as fh:
@@ -6604,6 +6607,8 @@ def run_pre_pr(io):
 # none of the job's secrets: what it starts gets the job's environment less
 # every token, key and file a later step reads (sandbox_env).
 TEST_FIRST_NOTE = "test-first.md"
+PLAN_SECONDS = 300
+SETUP_SECONDS = 1800
 # git's configuration from the environment goes whole (an extra header
 # with a token travels that way), never a count left without its keys.
 SANDBOX_DROP = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE|ASKPASS|(^|_)KEY($|_)|^GIT_CONFIG_(COUNT|KEY_|VALUE_|PARAMETERS)|"
@@ -6624,7 +6629,7 @@ def test_first_title(subjects, branch):
     Conventional Commit header and not the autopilot's own (`chore(autopilot):
     start on #n` opens every draft); "" when neither says. Pure."""
     kind = branch.split("/", 1)[0] if "/" in branch else ""
-    if re.fullmatch(r"[a-z]+", kind):
+    if title_ok(f"{kind}: {branch.split('/', 1)[-1]}x"):
         return f"{kind}: {branch.split('/', 1)[1]}"
     return next((s for s in subjects if title_ok(s) and not s.startswith("chore(autopilot)")), "")
 
@@ -6637,7 +6642,8 @@ def test_first_blocks(plan, ok, results):
     fix, and a test that could not run here (`limit`: the runner, not the
     change) stops nothing: the pull request's own check says them. Pure."""
     if not isinstance(plan, dict):
-        return True
+        # A plan that could not be read: the engine's, not the change's.
+        return False
     if plan.get("result") == "fail":
         return plan.get("reason") != "declaration"
     if plan.get("result") != "run":
@@ -6666,6 +6672,8 @@ def run_test_first(base, head, title, number, left, central=None, env=None):
         return "skip", "Test first runs its tests on GitHub's runners only: the pull request's own check runs them."
     deadline = None if left is None else time.time() + left
     rest = lambda: None if deadline is None else max(0, deadline - time.time())
+    # The plan and the setup have a bound of their own, the deadline or not.
+    bounded = lambda most: most if deadline is None else min(most, rest())
     tmp = tempfile.mkdtemp(prefix="dx-test-first-")
     tree = os.path.join(tmp, "base")
     try:
@@ -6674,23 +6682,33 @@ def run_test_first(base, head, title, number, left, central=None, env=None):
             return "skip", f"Test first did not run: no checkout of the base ({added.stderr.strip()[:300]})."
         common = {**env, "DIR": tree, "CENTRAL": central, "BASE": base, "HEAD": head}
         plan_file, results_file = os.path.join(tmp, "plan.json"), os.path.join(tmp, "results.json")
-        planned = subprocess.run([sys.executable, script, "plan"], cwd=tree, capture_output=True, text=True,
-                                 env={**common, "TITLE": title, "NUMBER": str(number or 0), "PLAN_FILE": plan_file,
-                                      "REPO": env.get("GITHUB_REPOSITORY", ""),
-                                      "DECLARATION_AT_BASE": "1" if env.get("GITHUB_REPOSITORY") == "DiluxOne/.github" else ""})
+        try:
+            planned = subprocess.run([sys.executable, script, "plan"], cwd=tree, capture_output=True, text=True, timeout=bounded(PLAN_SECONDS),
+                                     env={**common, "TITLE": title, "NUMBER": str(number or 0), "PLAN_FILE": plan_file,
+                                          "REPO": env.get("GITHUB_REPOSITORY", ""),
+                                          "DECLARATION_AT_BASE": "1" if env.get("GITHUB_REPOSITORY") == "DiluxOne/.github" else ""})
+        except subprocess.TimeoutExpired:
+            if rest() == 0:
+                return TIMEOUT, "Test first's plan ran out of the step's time."
+            return "skip", f"Test first could not run here: its plan took more than {PLAN_SECONDS} seconds; the pull request's check runs it."
         try:
             plan = json.load(open(plan_file, encoding="utf-8"))
         except (OSError, ValueError):
             plan = None
         said = (planned.stdout + planned.stderr)[-4000:]
-        if plan is None or plan.get("result") != "run":
+        if plan is None:
+            return "skip", scrub(f"Test first could not run here: its plan gave no result (exit {planned.returncode}); the pull "
+                                 f"request's check runs it.\n{said}")
+        if plan.get("result") != "run":
             return ("fail" if test_first_blocks(plan, False, []) else "pass"), (plan or {}).get("message") or said
         for cmd in plan.get("setup") or []:
             try:
                 done = subprocess.run(["bash", "-c", cmd], cwd=tree, env=common, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                      timeout=rest())
+                                      timeout=bounded(SETUP_SECONDS))
             except subprocess.TimeoutExpired:
-                return TIMEOUT, "Test first's setup ran out of the step's time."
+                if rest() == 0:
+                    return TIMEOUT, "Test first's setup ran out of the step's time."
+                return "skip", f"Test first could not run here: its setup `{cmd}` took more than {SETUP_SECONDS} seconds; the pull request's check runs it."
             if done.returncode:
                 # The base's own setup, not the change: the pull request's
                 # check runs it on a fresh runner.
