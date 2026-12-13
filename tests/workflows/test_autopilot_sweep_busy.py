@@ -96,4 +96,5 @@ def test_the_runs_are_read_only_on_an_update(tmp_path):
 def test_the_token_may_list_runs():
     wf = yaml.safe_load((ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8"))
     token = next(s for s in wf["jobs"]["sweep"]["steps"] if s.get("id") == "bot")
-    assert token["with"].get("permission-actions") == "read"
+    # #1062 C4: write, so the sweep re-runs a run the infrastructure failed.
+    assert token["with"].get("permission-actions") == "write"

@@ -1306,6 +1306,102 @@ def runner_lost(work_result, agent_outcome):
     the agent's own failure or timeout has an outcome. A cancelled run is a
     person's doing, never continued on its own. Pure."""
     return work_result == "failure" and not agent_outcome
+
+
+# #1062 C4: the runner's own lines when the infrastructure, not the work,
+# failed a job; with waiting.py's TRANSIENT (GitHub's 5xx, a timeout, a
+# reset connection), read from there.
+INFRA = re.compile(r"The runner has received a shutdown signal|lost communication with the server|The hosted runner\b.*\blost\b"
+                   r"|No space left on device|Process completed with exit code 143\b", re.I)
+_TRANSIENT = []
+# The jobs of autopilot.yml whose failure with no verdict is read (#1062
+# C4), by the end of their name as the run lists them.
+LOST_JOBS = {"spec": " · the Spec", "work": " · the work", "verify": " · make pre-pr in full"}
+
+
+def infra_failure(log):
+    """The log line that shows a job failed for the infrastructure (#1062
+    C4): the runner shut down, lost or out of disk, killed (exit code 143),
+    or GitHub's transient error (waiting.py's TRANSIENT); "" when the log
+    shows none. Pure."""
+    if not _TRANSIENT:
+        _TRANSIENT.append(_load("waiting_transient", "waiting.py").TRANSIENT)
+    for line in str(log or "").splitlines():
+        if INFRA.search(line) or _TRANSIENT[0].search(line):
+            return line.strip()
+    return ""
+
+
+def infra_plan(run_attempt, matched):
+    """`rerun` while the run's attempt is 1 or 2 (two re-runs at most),
+    `stop` from the third, for a job the infrastructure failed (`matched`,
+    infra_failure's line); "" when it did not: the end's way as before
+    (#1062 C4). An attempt that cannot be read counts as the first. Pure."""
+    if not matched:
+        return ""
+    try:
+        attempt = int(run_attempt)
+    except (TypeError, ValueError):
+        attempt = 1
+    return "rerun" if attempt <= 2 else "stop"
+
+
+def lost_jobs(env):
+    """The jobs of the run that failed with no verdict (#1062 C4, runner_lost
+    applied to each): the work job with no agent's outcome, the Spec's with
+    none, `make pre-pr`'s with no verdict. Pure."""
+    env = env or {}
+    out = []
+    for name, result, said in (("spec", "SPEC_RESULT", "SPEC_AGENT"), ("work", "WORK_RESULT", "AGENT_OUTCOME"),
+                               ("verify", "VERIFY_RESULT", "VERIFY_VERDICT")):
+        if runner_lost(env.get(result, ""), env.get(said, "")):
+            out.append(name)
+    return out
+
+
+def infra_of_run(repo, run_id, attempt, names):
+    """infra_failure's line for the first of the jobs NAMES (lost_jobs) that
+    failed in this attempt of the run, its log read with the App token
+    (#1062 C4); "" when none shows it, or a log cannot be read (the end's
+    way as before)."""
+    if not names or not run_id:
+        return ""
+    try:
+        jobs = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs") or "{}").get("jobs") or []
+    except (RuntimeError, ValueError, AttributeError) as err:
+        print(f"::warning::The run's jobs could not be read ({str(err)[:200]}): its failure is taken as the work's.")
+        return ""
+    for j in jobs:
+        name = str(j.get("name") or "")
+        if j.get("conclusion") != "failure" or not any(name.endswith(LOST_JOBS[n]) for n in names if n in LOST_JOBS):
+            continue
+        try:
+            line = infra_failure(gh("api", f"repos/{repo}/actions/jobs/{j.get('id')}/logs"))
+        except RuntimeError as err:
+            print(f"::warning::The log of `{name}` could not be read ({str(err)[:200]}).")
+            continue
+        if line:
+            return line
+    return ""
+
+
+def infra_rerun_step(board, run):
+    """What the hourly sweep does for an issue whose run the infrastructure
+    failed (#1062 C4, `infra_rerun` on its board, the maintainer's answer B
+    1): `rerun` its failed jobs once that run (`run`, the API's) completed
+    failed, `clear` the key once it completed otherwise, "" while it runs,
+    cannot be read, or no key is there. Returns (what, why). Pure."""
+    if not isinstance(board, dict) or not board.get("infra_rerun"):
+        return "", "no run waits for a re-run"
+    if not isinstance(run, dict):
+        return "", "the run could not be read: the next sweep tries again"
+    if run.get("status") != "completed":
+        return "", "the run has not completed yet"
+    if run.get("conclusion") == "failure":
+        return "rerun", "the infrastructure failed a job of the run, which has completed: its failed jobs run again"
+    return "clear", f"the run completed ({run.get('conclusion') or 'no conclusion'}): nothing to re-run"
+
+
 SILENT = "<!-- dx-autopilot-silent -->"
 # A draft with every box ticked whose run ended without `finish` (#482): it
 # continues once, and this comment says so and marks that it did.
@@ -2112,7 +2208,7 @@ def rate_limit_step(board, labels=(), now=None):
 CLOSES_NUMBER = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b")
 # The board's keys of the sweep's other passes (the core, the rate limit) and
 # of its own start: an issue that carries one is not a missed start.
-SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited")
+SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun")
 
 
 def closed_by_person(prs, number):
@@ -6128,6 +6224,17 @@ Clamp the value in Sum::add.
     check("#1062 C5 quoted_line: one line, cut to 300", (quoted_line("\n a\nb"), len(quoted_line("x" * 900))), ("a", 300))
     check("#1062 C5 first_error: the first error line, or none",
           (first_error("ok\n2026Z ##[error]one\n::error::two"), first_error("::error file=a::x"), first_error("fine\n")), ("2026Z ##[error]one", "::error file=a::x", ""))
+    check("#1062 C4 infra_failure: the runner's lines and GitHub's transient errors, not the work's",
+          (infra_failure("x\n##[error]The runner has received a shutdown signal.\ny"), infra_failure("No space left on device"),
+           infra_failure("HTTP 503 Service Unavailable"), infra_failure("##[error]Process completed with exit code 1.")),
+          ("##[error]The runner has received a shutdown signal.", "No space left on device", "HTTP 503 Service Unavailable", ""))
+    check("#1062 C4 infra_plan: two re-runs, then a stop; not the infrastructure, as before",
+          (infra_plan(1, "l"), infra_plan("2", "l"), infra_plan(3, "l"), infra_plan(1, "")), ("rerun", "rerun", "stop", ""))
+    check("#1062 C4 lost_jobs: each job with no verdict",
+          lost_jobs({"WORK_RESULT": "failure", "VERIFY_RESULT": "failure", "VERIFY_VERDICT": "fail"}), ["work"])
+    check("#1062 C4 infra_rerun_step: once the run completed",
+          [infra_rerun_step({"infra_rerun": 1}, r)[0] for r in (None, {"status": "queued"}, {"status": "completed", "conclusion": "failure"},
+                                                                 {"status": "completed", "conclusion": "success"})], ["", "", "rerun", "clear"])
     if not failed:
         print("all tests passed")
     return failed
@@ -7417,6 +7524,43 @@ def stop_comment(why):
     return f"{STOP}\n**The autopilot stopped here.** {why.strip()}\n\nA person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over.\n\n{AI_LINE}"
 
 
+def infra_end(repo, number, target, plan, attempt, line, run_url):
+    """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
+    `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
+    the log and the run's summary, and no `needs-human`; on `stop`, after
+    two re-runs, the stop with the log line and `needs-human`."""
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if plan == "rerun":
+        said = (f"A job of this run failed for the infrastructure (attempt {attempt}): {quoted_line(line)}. "
+                f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked (#1062).")
+        if number and run_id.isdigit():
+            set_board(repo, number, infra_rerun=int(run_id))
+    else:
+        said = (f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs: "
+                f"a person has it (#1062). {quoted_line(line)}")
+        why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
+        print(f"::error::{why}")
+        gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
+           stop_body(why, line, "Re-run the run's failed jobs once the outage ends (Re-run failed jobs on the run's page), or take it over.", run_url))
+        gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
+        if number:
+            try:
+                set_board(repo, number, infra_rerun=None)
+            except RuntimeError as err:
+                print(f"::warning::{err}")
+    print(said)
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(f"### The infrastructure failed a job\n\n{said}\n")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"verdict={'rerun' if plan == 'rerun' else 'stopped'}\n")
+    if number:
+        refresh_board(repo, number)
+    return 0 if plan == "rerun" else 1
+
+
 def main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
@@ -7935,6 +8079,36 @@ def main(argv):
         for r, n, what in core_next(got.get("waiters") or [], got.get("started") or []):
             print(f"{r}\t{n}\t{what}")
         return 0
+    if argv[:2] == ["sweep", "infra-rerun"]:
+        # #1062 C4: issue NUMBER's run that the infrastructure failed
+        # (`infra_rerun` on its board): once it completed, its failed jobs
+        # run again, and the key goes.
+        st, intact = board_state(repo, number)
+        if not intact:
+            print(f"#{number}'s board was edited by hand: nothing re-run.")
+            return 0
+        run_id = st.get("infra_rerun")
+        run = None
+        if run_id:
+            try:
+                run = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}") or "null")
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::#{number}: run {run_id} could not be read ({str(err)[:200]}).")
+        what, why = infra_rerun_step(st, run)
+        print(f"#{number}: {why}")
+        if what == "rerun":
+            try:
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs")
+            except RuntimeError as err:
+                why = f"The infrastructure failed run {run_id}, and GitHub refused to re-run it: {str(err)[:200]}"
+                print(f"::error::{why}")
+                url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
+                gh("issue", "comment", str(number), "--repo", repo, "--body",
+                   stop_body(why, f"::error::{why}", "Re-run the run's failed jobs from its page, or take it over.", url))
+                gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
+        if what in ("rerun", "clear"):
+            set_board(repo, number, infra_rerun=None)
+        return 0
     if argv[:2] == ["sweep", "rate-limited"]:
         # An accepted issue's board on stdin (#925), its labels in LABELS
         # (comma-separated): `continue` or nothing, then a tab and why.
@@ -8430,6 +8604,14 @@ def main(argv):
                 if _runs(st):
                     runs, frees = run_numbers(st)[1], free_runs(st)
         nudged = bool(pr) and nudged_before(comments)
+        # #1062 C4: a job with no verdict whose log shows the infrastructure
+        # failed is run again by the hourly sweep, twice at most, before
+        # anything is asked of a person.
+        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+        infra_line = "" if stopped or asked else infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, lost_jobs(os.environ))
+        infra = infra_plan(attempt, infra_line)
+        if infra:
+            return infra_end(repo, number, target, infra, attempt, infra_line, run_url)
         engine = held_back and prepr_verdict == ENGINE
         tail_file = os.environ.get("PREPR_TAIL", "")
         tail = open(tail_file, encoding="utf-8", errors="replace").read() if held_back and tail_file and os.path.exists(tail_file) else ""
