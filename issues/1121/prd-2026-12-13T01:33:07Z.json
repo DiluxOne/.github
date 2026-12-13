@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1121,
+  "prd_sha256": "86f226ea001766ed1c99e2baab1cba84f545c525351c793ce944567f00071934",
+  "prd": "### Problem\n\nTest first takes the test file alone from the head, never the support files under tests/ it was written against.\n\n### Scope\n\n- `scripts/test-first.py run`: at the base, the pull request's added or modified files under tests/ other than the test itself go to the way in TEST_SUPPORT.\n- `scripts/repro-run.sh run-ref` and `scripts/repro-sandbox.sh run-ref`: with TEST_REF, each TEST_SUPPORT path (a plain path under tests/, any other refused) is written from TEST_REF over the base's tree.\n\n### Out of scope\n\n- Files outside tests/: the code under test stays the base's.\n\n### Acceptance criteria\n\n- C1: Given a pull request that adds a helper under tests/ and a test that needs it, when Test first runs the test at the base, then the helper is in the base's tree, as the head committed it.\n- C2: Given a TEST_SUPPORT path outside tests/ or with `..`, when run-ref reads it, then it refuses it and writes nothing.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T01:33:07Z",
+  "policy": "DiluxOne/.github@e9ecccf8fc8ebf3813100cd26f05ac0f07a8b498",
+  "how": "own-bug"
+}
