@@ -172,6 +172,10 @@ jobs:
           # When the answer was given (#1009): a stop's answer on a ready
           # pull request is kept on its board with it.
           COMMENTED_AT: ${{ github.event.comment.created_at }}
+          # A comment of the pull request's own, not a reply in a review
+          # thread (#1127).
+          IN_THREAD: ${{ github.event_name == 'pull_request_review_comment' }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
           set -euo pipefail
           issue=$NUMBER
@@ -230,8 +234,24 @@ jobs:
               author=$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json author --jq .author.login)
               case $author in "$DX_BOT_LOGIN"|"${DX_BOT_LOGIN%\[bot\]}"|app/"${DX_BOT_LOGIN%\[bot\]}") author_is_bot=true ;; esac
               waits=$(ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state get waits 2>/dev/null) || waits=null
-              hint=$(LABELS="$labels" AUTHOR_IS_BOT="$author_is_bot" WAITS="$waits" python3 .dx-central/scripts/autopilot.py hint)
-              [ "$hint" = waits ] || nothing
+              # #1127: on a ready pull request, a comment of its own (not in
+              # a review thread) from who decides asks for a change: one fix
+              # round from it, as a stop's answer on a ready one (#1009).
+              # Whether it is open and a draft is read, never assumed. Only a
+              # comment on the pull request itself, open, that is no command
+              # (`/autopilot`, `/yield`, ...) and asks dilux-bot nothing.
+              ready_top=false
+              case $COMMENT_BODY in /*|*"@${DX_BOT_LOGIN%\[bot\]}"*) command=true ;; *) command=false ;; esac
+              if [ "$IN_THREAD" != true ] && [ "$IS_PR" = true ] && [ "$command" = false ]; then
+                isdraft=$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft,state --jq '"\(.state) \(.isDraft)"' 2> "$RUNNER_TEMP/draft.err") || isdraft=
+                case $isdraft in
+                  "OPEN false") ready_top=true ;;
+                  "OPEN true"|CLOSED\ *|MERGED\ *) ;;
+                  *) echo "::error::Whether #$stopped is a draft could not be read, so the comment was not taken: $(head -c 200 "$RUNNER_TEMP/draft.err"). Comment again once GitHub answers."; exit 1 ;;
+                esac
+              fi
+              hint=$(LABELS="$labels" AUTHOR_IS_BOT="$author_is_bot" WAITS="$waits" READY_TOP="$ready_top" python3 .dx-central/scripts/autopilot.py hint)
+              case $hint in waits|ready) ;; *) nothing ;; esac
             else
               hint=stop
               case ",$labels," in *,needs-human,*) ;; *) nothing ;; esac
@@ -278,7 +298,9 @@ jobs:
             # neither true nor false, fails the job before any label moves,
             # instead of reading as a draft and losing the answer.
             draft=
-            if [ "$hint" = stop ] && [ "$kind" = pr ]; then
+            if [ "$hint" = ready ]; then
+              draft=false
+            elif [ "$hint" = stop ] && [ "$kind" = pr ]; then
               draft=$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/draft.err") || draft=
               case $draft in
                 true|false) ;;
@@ -287,7 +309,12 @@ jobs:
               esac
             fi
             if [ "$draft" = false ]; then
-              if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set "answered_stop=\"${COMMENTED_AT:-$(date -u +%FT%TZ)}\"" 2> "$RUNNER_TEMP/board.err"; then
+              # #1127: two comments before the round: the earliest unread one
+              # stays, so the round reads both.
+              at=${COMMENTED_AT:-$(date -u +%FT%TZ)}
+              was=$(ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state get answered_stop 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+              case $was in [0-9][0-9][0-9][0-9]-*T*Z) [[ "$was" > "$at" ]] || at=$was ;; esac
+              if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set "answered_stop=\"$at\"" 2> "$RUNNER_TEMP/board.err"; then
                 echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
                 exit 1
               fi

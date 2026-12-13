@@ -4,7 +4,9 @@ is not a draft, writes `answered_stop` on the pull request's board before
 it takes `needs-human` off and adds `autopilot:continue`; autopilot.yml's
 `what` step reads it (and clears it), so next-step answers a fix round,
 whose prompt carries the deciders' answer as `<answers>` data. A ready pull
-request that is not stopped, and a stopped draft, behave as before."""
+request that is not stopped, and a stopped draft, behave as before; a
+decider's own comment on a ready one with no stop is a fix round too
+(#1127)."""
 import importlib.util
 import inspect
 import json
@@ -48,7 +50,7 @@ with open(os.environ["DX_CALLS"], "a") as f:
 REAL = f"import runpy\nsys.path.insert(0, {str(SCRIPTS)!r})\nsys.argv[0] = {str(SCRIPTS / 'autopilot.py')!r}\nrunpy.run_path({str(SCRIPTS / 'autopilot.py')!r}, run_name='__main__')"
 
 
-def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
+def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True, state="OPEN", env=None):
     """review-reply.yml's `answer` step as written, gh stood in: a decider
     comments on pull request #9 (closing #7, opened by dilux-bot) labelled
     LABELS, a draft or not (DRAFT="fail": the isDraft read fails, any other
@@ -62,7 +64,8 @@ def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
           "  *closingIssuesReferences*) echo 7 ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
           + ("  'pr view 9 '*'--json isDraft'*) echo 'HTTP 502' >&2; exit 1 ;;\n" if draft == "fail"
-             else f"  'pr view 9 '*'--json isDraft'*) echo '{draft if isinstance(draft, str) else str(draft).lower()}' ;;\n")
+             else f"  'pr view 9 '*'--json isDraft,state'*) echo '{state} {draft if isinstance(draft, str) else str(draft).lower()}' ;;\n"
+                  f"  'pr view 9 '*'--json isDraft'*) echo '{draft if isinstance(draft, str) else str(draft).lower()}' ;;\n")
           + f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
           f"  'pr view 9 '*'--json author'*) echo '{BOT}' ;;\n"
           '  *"/events"*|*"/comments"*)\n'
@@ -81,7 +84,7 @@ def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
     if receipts is not None:
         files[".dx-central/scripts/receipts.py"] = HELPER.format(name="receipts.py", body=receipts)
     ran = run(step("review-reply.yml", "back", "answer"), tmp_path, stubs={"gh": gh}, files=files, central=False,
-              env={"DX_BOT_LOGIN": BOT, "LOGIN": "maintainer", "NUMBER": "9", "IS_PR": "true", "COMMENTED_AT": AT})
+              env={"DX_BOT_LOGIN": BOT, "LOGIN": "maintainer", "NUMBER": "9", "IS_PR": "true", "COMMENTED_AT": AT, **(env or {})})
     assert (ran.code == 0) == ok, ran.stdout + ran.stderr
     return ran
 
@@ -326,8 +329,10 @@ def test_c2_a_ready_pull_request_with_no_answer_stays_ready_for_review():
 
 
 def test_c2_a_comment_with_no_stop_writes_no_answer(tmp_path):
+    # #1127: a decider's own comment on a ready pull request with no stop
+    # asks for a change: one fix round from it, through answered_stop.
     ran = answer(tmp_path, "autopilot,type:fix", draft=False, stop=False)
-    assert not answered_stop_writes(ran) and not continue_at(ran), ran.calls
+    assert answered_stop_writes(ran) and continue_at(ran), ran.calls
     # needs-human there, but no stop of the autopilot's: a person's, kept.
     ran = answer(tmp_path / "b", "autopilot,needs-human", draft=False, stop=False)
     assert not answered_stop_writes(ran) and not continue_at(ran), ran.calls

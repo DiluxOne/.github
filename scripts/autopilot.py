@@ -2239,13 +2239,16 @@ def settlements(comments, since, bot):
 WAITS_ON_AUTOPILOT = "the autopilot"
 
 
-def hint_of(labels, author_is_bot, waits, ended):
+def hint_of(labels, author_is_bot, waits, ended, ready_top=False):
     """What a comment of someone who decides is on an autopilot pull request
     (#699 C4, review-reply.yml): "stop", a hint after its stop or silent end
     (#561: `needs-human` comes off); "waits", a hint on one whose board
-    says it waits on the autopilot, stopped or not; "" otherwise, a reply to
-    the review. Pure. `waits`: its board's `waits`; `ended`: run-end's
-    answer, read under `needs-human`."""
+    says it waits on the autopilot, stopped or not; "ready", a comment of
+    the pull request's own (not a reply in a review thread) on one ready
+    for review (#1127: what it asks is a fix round, never dropped); ""
+    otherwise, a reply to the review. Pure. `waits`: its board's `waits`;
+    `ended`: run-end's answer, read under `needs-human`; `ready_top`: the
+    pull request is not a draft and the comment is not in a thread."""
     labels = list(labels or [])
     if "autopilot" not in labels or not author_is_bot:
         return ""
@@ -2253,7 +2256,7 @@ def hint_of(labels, author_is_bot, waits, ended):
         return "stop" if ended in ("stop", "silent") else ""
     if isinstance(waits, dict) and waits.get("role") == WAITS_ON_AUTOPILOT:
         return "waits"
-    return ""
+    return "ready" if ready_top else ""
 
 
 def step_comment(step):
@@ -2271,7 +2274,7 @@ def asked_since(comments, started):
                and c.get("createdAt", "") >= started for c in comments)
 
 
-def answer_comments(comments, deciders, ended_only=False, from_more=False):
+def answer_comments(comments, deciders, ended_only=False, from_more=False, since_at=""):
     """[(login, at, text)]: what maintainers wrote after the autopilot's
     last comment that ended a run and waits on a person (a question, a stop, a silent or an
     unfinished end), or since the start when there is none (#540): their
@@ -2295,9 +2298,12 @@ def answer_comments(comments, deciders, ended_only=False, from_more=False):
     if ended_only and not last:
         more_at = max((c.get("createdAt", "") for c in comments if more_hint(c.get("body", "")) is not None
                        and (c.get("author") or {}).get("login") in deciders), default="") if from_more else ""
-        if not more_at:
+        # #1127: a fix round a decider's comment on a ready pull request
+        # started reads from that comment on (its `answered_stop`).
+        start = more_at or (since_at if from_more else "")
+        if not start:
             return []
-        since = lambda c: c.get("createdAt", "") >= more_at
+        since = lambda c: c.get("createdAt", "") >= start
 
     def text(c):
         hint = more_hint(c.get("body", ""))
@@ -2306,11 +2312,11 @@ def answer_comments(comments, deciders, ended_only=False, from_more=False):
     return [((c.get("author") or {}).get("login"), c.get("createdAt", ""), text(c)) for c in sorted(picked, key=lambda c: c.get("createdAt", ""))]
 
 
-def answers(comments, deciders, ended_only=False, from_more=False):
+def answers(comments, deciders, ended_only=False, from_more=False, since_at=""):
     """`answer_comments` as `login: text`, one paragraph each, with the
     summaries of the others' opinions the answer adopts (#287); criteria-edit
     reads its lines. Pure."""
-    said = "\n\n".join(f"{login}: {text}" for login, _, text in answer_comments(comments, deciders, ended_only, from_more))
+    said = "\n\n".join(f"{login}: {text}" for login, _, text in answer_comments(comments, deciders, ended_only, from_more, since_at))
     # An opinion the maintainer took (#287): its summary, as data, never the
     # other person's own words.
     took = adopted(comments, said)
@@ -2335,14 +2341,14 @@ def doc_attr(value):
     return str(value or "").replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def answer_documents(comments, deciders, ended_only=False, bound=ANSWERS_BOUND, from_more=False):
+def answer_documents(comments, deciders, ended_only=False, bound=ANSWERS_BOUND, from_more=False, since_at=""):
     """The deciders' comments since the autopilot's last end (#924 C2,
     `answer_comments`), as `<answers>` documents, one `<document author=…
     at=…>` per comment, within `bound` bytes in all: the newest are kept,
     and a line says how many older ones were left out; a newest comment
     longer than the bound alone is cut, and says so. The others' opinions an
     answer adopts (#287) follow, inside the bound too. "" with none. Pure."""
-    picked = answer_comments(comments, deciders, ended_only, from_more)
+    picked = answer_comments(comments, deciders, ended_only, from_more, since_at)
     if not picked:
         return ""
     size = lambda t: len(t.encode("utf-8"))
@@ -7807,12 +7813,15 @@ def main(argv):
         return 0
     if argv[:1] == ["hint"]:
         # #699 C4: LABELS (comma-separated), AUTHOR_IS_BOT, WAITS (the
-        # board's, JSON), ENDED (run-end's): prints stop, waits or nothing.
+        # board's, JSON), ENDED (run-end's), READY_TOP (#1127: true when the
+        # pull request is ready and the comment is its own, not in a
+        # thread): prints stop, waits, ready or nothing.
         try:
             waits = json.loads(os.environ.get("WAITS") or "null")
         except ValueError:
             waits = None
-        print(hint_of([l for l in (os.environ.get("LABELS") or "").split(",") if l], os.environ.get("AUTHOR_IS_BOT") == "true", waits, os.environ.get("ENDED", "")))
+        print(hint_of([l for l in (os.environ.get("LABELS") or "").split(",") if l], os.environ.get("AUTHOR_IS_BOT") == "true", waits,
+                      os.environ.get("ENDED", ""), os.environ.get("READY_TOP") == "true"))
         return 0
     if argv[:1] == ["edit-starts"]:
         # next-step's answer on stdin, the issue's board in BOARD (JSON):
@@ -8517,9 +8526,11 @@ def main(argv):
         # autopilot's is among the comments.
         # DOCUMENTS=true (#924 C2): as the prompt carries them, bounded.
         # FROM_MORE=true (#1104, a ready pull request's fix round): with no
-        # end, from the newest `/autopilot more` on.
+        # end, from the newest `/autopilot more` on, else from SINCE (#1127,
+        # the decider's comment that started the round, its answered_stop).
         how = answer_documents if os.environ.get("DOCUMENTS") == "true" else answers
-        print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true", from_more=os.environ.get("FROM_MORE") == "true"))
+        print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true", from_more=os.environ.get("FROM_MORE") == "true",
+                  since_at=os.environ.get("SINCE", "")))
         return 0
     if argv[:1] in (["others"], ["others-comment"]):
         # COMMENTS (the pull request's and the issue's), DECIDERS: the
