@@ -2809,13 +2809,14 @@ def same_rules(a, b):
 MAIN_REFS = {"~DEFAULT_BRANCH", "refs/heads/main"}
 
 
-def superseded(name, mine, org, pipeline):
+def superseded(name, mine, org, pipeline, gone=()):
     """The repository's own rulesets the organisation's cover, each as
     (id, name): on tags, one that does exactly what an organisation tag
     ruleset that applies does; on the default branch, one whose every rule
     an organisation branch ruleset on the default branch has too, but its
     required checks, and whose every required check is either the
-    organisation pipeline's or already in "own checks". Anything else stays."""
+    organisation pipeline's or already in "own checks", or in GONE: checks
+    that no longer run (below the PHP floor, #1118). Anything else stays."""
     org = [r for r in org if covers(r, name)]
     org_branch = [r for r in org if r.get("target") == "branch"
                   and set(((r.get("conditions") or {}).get("ref_name") or {}).get("include") or []) & MAIN_REFS]
@@ -2832,7 +2833,7 @@ def superseded(name, mine, org, pipeline):
             rules = {json.dumps(x, sort_keys=True) for x in r.get("rules") or [] if x.get("type") != "required_status_checks"}
             checks = required_checks(r)
             bypass = {json.dumps(x, sort_keys=True) for x in r.get("bypass_actors") or []}
-            if rules <= org_rules and bypass <= org_bypass and all(c in own or c.split(" / ", 1)[0] in pipeline for c in checks):
+            if rules <= org_rules and bypass <= org_bypass and all(c in own or c in gone or c.split(" / ", 1)[0] in pipeline for c in checks):
                 found.append((r["id"], r["name"]))
     return found
 
@@ -2986,7 +2987,9 @@ def sync_own_checks(repo, dry):
             gh("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-", input_text=json.dumps(body))
             print(f"  \"{OWN}\" created with {len(contexts)} checks")
         mine = mine + [{"id": None, **body}]
-    for rid, rname in superseded(repo["name"], mine, org_rulesets(), pipeline):
+    gone = set(below_php_floor([c for r in mine for c in required_checks(r)], pack_php_minimum(full, default),
+                               set(spec.get("jobs") or []))) if spec else set()
+    for rid, rname in superseded(repo["name"], mine, org_rulesets(), pipeline, gone):
         if dry:
             print(f"  would delete the ruleset \"{rname}\" (the organisation's and \"{OWN}\" cover it)")
         else:

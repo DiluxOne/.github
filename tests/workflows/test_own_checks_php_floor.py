@@ -105,3 +105,18 @@ def test_another_jobs_php_check_stays(monkeypatch):
     assert hasattr(sr, "below_php_floor"), "no below_php_floor"
     assert len(__import__("inspect").signature(sr.below_php_floor).parameters) == 3, "below_php_floor takes no jobs"
     assert sr.below_php_floor(["checks / PHP 7.4 syntax", "legacy / PHP 7.4 unit tests"], "8.3", {"checks"}) == ["checks / PHP 7.4 syntax"]
+
+
+def test_an_old_ruleset_of_only_below_floor_checks_is_superseded():
+    sr = load()
+    old = {"id": 3, "name": "main", "target": "branch", "enforcement": "active", "bypass_actors": [],
+           "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+           "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+               {"context": "checks / PHP 7.4 syntax"}, {"context": "checks / PHPStan"}]}}]}
+    own = {"id": 4, "name": "own checks", "target": "branch", "enforcement": "active",
+           "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "checks / PHPStan"}]}}]}
+    org = [{"target": "branch", "enforcement": "active", "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]},
+            "repository_name": {"include": ["~ALL"]}}, "rules": [], "bypass_actors": []}]
+    assert "gone" in __import__("inspect").signature(sr.superseded).parameters, "superseded takes no gone"
+    assert sr.superseded("r", [old, own], org, set(), {"checks / PHP 7.4 syntax"}) == [(3, "main")]
+    assert sr.superseded("r", [old, own], org, set()) == []
