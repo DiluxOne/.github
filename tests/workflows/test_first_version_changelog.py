@@ -50,7 +50,7 @@ def run(script, cwd, env):
 
 def fake_gh(tmp_path, names):
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(parents=True)
     (tmp_path / "tags").write_text("".join(n + "\n" for n in names))
     (bin_dir / "gh").write_text(f"#!/usr/bin/env bash\ncat {tmp_path / 'tags'}\n")
     (bin_dir / "gh").chmod(0o755)
@@ -131,3 +131,24 @@ def test_c1_the_version_job_holds_nothing_on_a_fragment_before_the_first_version
         snippet = f'last={last}; {lines[says[0]].strip()}\nheld=false\nrc=0; bash {ROOT}/scripts/release-ready.sh readme.txt >/dev/null || rc=$?\n[ "$rc" != 1 ] || held=true\necho "$held"'
         done = run(snippet, tmp_path, {})
         assert done.stdout.strip() == held, done.stderr
+
+
+def test_c1_the_release_proof_runs_the_command_as_it_was_opened(tmp_path):
+    """auto-merge.yml proves a release pull request by running the kind's
+    command again on the base: it must get the FIRST_VERSION
+    issue-accepted.yml gave it, or the fragments are written in there and
+    the trees differ."""
+    jobs = yaml.safe_load((WF / "auto-merge.yml").read_text(encoding="utf-8"))["jobs"]
+    runs = [s["run"] for job in jobs.values() for s in job.get("steps", []) if '"${cmd[@]}"' in s.get("run", "")]
+    assert len(runs) == 1, "no step runs the kind's release command again"
+    lines = runs[0].splitlines()
+    says = [i for i, l in enumerate(lines) if "export FIRST_VERSION" in l]
+    ran = [i for i, l in enumerate(lines) if '"${cmd[@]}"' in l]
+    assert says and says[0] < ran[0], "the release command runs again without FIRST_VERSION"
+    central = tmp_path / "central"
+    central.symlink_to(ROOT)
+    for tags, want in ((["dev"], "true"), (["dev", "1.0.0"], "false")):
+        env = {**fake_gh(tmp_path / want, tags), "RUNNER_TEMP": str(tmp_path), "GITHUB_REPOSITORY": "DiluxOne/p"}
+        snippet = 'person() { echo "PERSON $1"; exit 0; }\n' + "\n".join(l.strip() for l in lines[says[0] - 1:says[0] + 1]) + '\necho "$FIRST_VERSION"'
+        done = run(snippet, tmp_path, env)
+        assert done.stdout.strip() == want, done.stdout + done.stderr
