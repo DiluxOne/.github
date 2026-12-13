@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1116,
+  "prd_sha256": "d2f77b00082e8ca18baae2c7405e1990f186a0e015f60afb7454ff4b7e45459a",
+  "prd": "### Problem\n\nOn PHPUnit 10 or later, the unit suite lets PHPUnit create its cache where the repository's configuration says, which the read-only sandbox refuses on PHPUnit 13.\n\n### Scope\n\n- `scripts/unit-suite.py`: on PHPUnit 10 or later (the major #1110 reads), the command passes `--cache-directory build/.phpunit.cache`, under `build/`, which the sandbox and CI both leave writable, so no repository's configuration needs a change.\n\n### Out of scope\n\n- Which vendor the head's tests run with (the base's `composer install`): a separate question.\n- PHPUnit 9 and earlier, which have no `--cache-directory`.\n\n### Acceptance criteria\n\n- C1: Given PHPUnit 10 or later installed, when the unit suite builds its command, then it carries `--cache-directory build/.phpunit.cache`.\n- C2: Given PHPUnit 9 or an unknown version, when the unit suite builds its command, then it carries no `--cache-directory`.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T00:28:08Z",
+  "policy": "DiluxOne/.github@8bdabe0308da28e1c1872861e417c0b1da8b2d72",
+  "how": "own-bug"
+}
