@@ -29,7 +29,10 @@ name: WordPress plugin checks (fast)
 # Psalm as --php-version. The syntax and unit-test jobs run on every release
 # from the minimum to the tools' PHP. A plugin whose Requires PHP is still
 # higher than the pack's minimum is checked from its own, with a warning,
-# until it lowers it in its own pull request; a pull request that raises
+# until it lowers it in its own pull request; one whose Requires PHP is
+# lower is checked from its own too, with a notice: the minimum binds a
+# plugin at its next major, and a pull request that takes it to a new
+# major still below the minimum fails (#1130). A pull request that raises
 # it above both the base's and the minimum fails. Psalm 5 cannot run on a PHP
 # newer than 8.3: a repository that still installs it gets 8.3 for Psalm,
 # with a warning, until it requires vimeo/psalm ^6.14.2.
@@ -137,6 +140,7 @@ jobs:
       versions: ${{ steps.php.outputs.versions }}
       phpstan: ${{ steps.php.outputs.phpstan }}
       analysis-only: ${{ steps.php.outputs.analysis-only }}
+      skip: ${{ steps.php.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,12 +199,23 @@ jobs:
       fail-fast: false
       matrix:
         php: ${{ fromJSON(needs.php.outputs.versions) }}
+    env:
+      # #1130: a release the base declared and this pull request no longer
+      # does reports green with nothing run, so its required check resolves.
+      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) }}
     steps:
+      - name: A PHP this pull request no longer declares
+        if: env.DX_SKIP == 'true'
+        env:
+          PHP: ${{ matrix.php }}
+        run: echo "::notice::PHP $PHP - the base declared it and this pull request raises Requires PHP above it, so nothing runs (DiluxOne/.github#1130)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.DX_SKIP != 'true'
         with:
           persist-credentials: false
       # The organisation's staging script alone (scripts/stage-plugin.sh).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.DX_SKIP != 'true'
         with:
           repository: DiluxOne/.github
           ref: ${{ inputs.central-ref || job.workflow_sha }}
@@ -209,11 +224,13 @@ jobs:
           sparse-checkout: scripts/stage-plugin.sh
           sparse-checkout-cone-mode: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: env.DX_SKIP != 'true'
         with:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: none
       - name: php -l on every shipped PHP file
+        if: env.DX_SKIP != 'true'
         # Only what ships has to parse on the oldest PHP; tests and dev
         # tooling run on the PHP their own tools require.
         env:
@@ -231,29 +248,45 @@ jobs:
       fail-fast: false
       matrix:
         php: ${{ fromJSON(needs.php.outputs.versions) }}
+    env:
+      # #1130: a release the base declared and this pull request no longer
+      # does reports green with nothing run, so its required check resolves.
+      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) }}
     steps:
+      - name: A PHP this pull request no longer declares
+        if: env.DX_SKIP == 'true'
+        env:
+          PHP: ${{ matrix.php }}
+        run: echo "::notice::PHP $PHP - the base declared it and this pull request raises Requires PHP above it, so nothing runs (DiluxOne/.github#1130)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.DX_SKIP != 'true'
         with:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.DX_SKIP != 'true'
         with:
           repository: DiluxOne/.github
           ref: ${{ inputs.central-ref || job.workflow_sha }}
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
+        if: env.DX_SKIP != 'true'
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
       - name: The organisation's scripts, out of the tree
+        if: env.DX_SKIP != 'true'
         run: mv .dx-central "$RUNNER_TEMP/dx-central"
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: env.DX_SKIP != 'true'
         with:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: composer:v2
       - name: Composer cache directory
+        if: env.DX_SKIP != 'true'
         id: cache-dir
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.DX_SKIP != 'true'
         with:
           path: ${{ steps.cache-dir.outputs.dir }}
           key: composer-${{ runner.os }}-php-${{ matrix.php }}-${{ hashFiles('composer.json') }}
@@ -264,16 +297,19 @@ jobs:
       # and the rest is resolved for this PHP (`update`, so a lock written
       # on the tools' PHP never holds an older lane to it).
       - name: Without the analysis-only packages
+        if: env.DX_SKIP != 'true'
         env:
           ANALYSIS_ONLY: ${{ needs.php.outputs.analysis-only }}
         run: python3 "$RUNNER_TEMP/dx-central/scripts/php-versions.py" unit-deps
       - run: composer update --no-interaction --prefer-dist --no-progress
+        if: env.DX_SKIP != 'true'
       # The kind's unit suite, declared once (#1069, the pack's `unit:`,
       # scripts/unit-suite.py), as `make pre-pr`, the "Test first" check
       # and the reproduction sandbox run it: its preparation (the compiled
       # translations, never committed, #452, #473), then PHPUnit on
       # tests/Unit.
       - name: The unit suite's tools
+        if: env.DX_SKIP != 'true'
         env:
           KIND: wordpress-plugin
         run: |
@@ -281,6 +317,7 @@ jobs:
           need=$(python3 "$RUNNER_TEMP/dx-central/scripts/unit-suite.py" tools .)
           if [ -n "$need" ]; then sudo apt-get update -qq && xargs sudo apt-get install -y -qq <<<"$need"; fi
       - name: The unit suite
+        if: env.DX_SKIP != 'true'
         env:
           KIND: wordpress-plugin
         run: python3 "$RUNNER_TEMP/dx-central/scripts/unit-suite.py" run

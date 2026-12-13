@@ -120,3 +120,45 @@ def test_an_old_ruleset_of_only_below_floor_checks_is_superseded():
     assert "gone" in __import__("inspect").signature(sr.superseded).parameters, "superseded takes no gone"
     assert sr.superseded("r", [old, own], org, set(), {"checks / PHP 7.4 syntax"}) == [(3, "main")]
     assert sr.superseded("r", [old, own], org, set()) == []
+
+
+def test_1130_a_plugin_that_declares_less_keeps_its_php_checks(monkeypatch):
+    """A plugin is checked on the PHP it declares (#1130): Offload 2.x,
+    declaring 7.4 in its readme.txt, keeps its 7.4 to 8.2 checks."""
+    sr = load()
+    assert hasattr(sr, "php_floor_of"), "the sync reads no declared PHP"
+    puts, bodies = [], []
+
+    def gh(*args, input_text=None):
+        if "PUT" in args:
+            puts.append(args)
+            bodies.append(json.loads(input_text))
+        out = "=== P ===\nRequires PHP: 7.4\n" if any("readme.txt" in a for a in args) else "[]"
+        return type("R", (), {"stdout": out, "returncode": 0})()
+
+    monkeypatch.setattr(sr, "gh", gh)
+    monkeypatch.setattr(sr, "required_checks_of", lambda name: None)
+    monkeypatch.setattr(sr, "own_checks_spec", lambda *a: {"jobs": ["checks", "tests"]})
+    monkeypatch.setattr(sr, "workflow_texts", lambda full: [])
+    monkeypatch.setattr(sr, "rulesets", lambda full: [OWN])
+    monkeypatch.setattr(sr, "pipeline_jobs", lambda: set())
+    monkeypatch.setattr(sr, "repo_kind", lambda full, default: "wordpress-plugin")
+    monkeypatch.setattr(sr, "superseded", lambda *a: [])
+    monkeypatch.setattr(sr, "org_rulesets", lambda: [])
+    sr.sync_own_checks({"name": "diluxone-offload-wordpress", "defaultBranchRef": {"name": "main"}}, False)
+    # One PUT at most, and it keeps the 7.4 check and brings back 8.0 to 8.2.
+    assert len(puts) <= 1, puts
+    for call, body in zip(puts, bodies):
+        got = {c["context"] for r in body["rules"] if r["type"] == "required_status_checks" for c in r["parameters"]["required_status_checks"]}
+        assert "checks / PHP 7.4 syntax" in got and "checks / PHP 8.0 syntax" in got, got
+
+
+def test_1130_dropped_checks_of_the_declared_php_come_back():
+    """Offload declares 7.4: the 7.4 to 8.2 checks the floor dropped are
+    required again, next to the 8.3 ones."""
+    sr = load()
+    assert hasattr(sr, "below_floor_restored"), "nothing restores the declared PHP's checks"
+    got = sr.below_floor_restored(["checks / PHP 8.3 syntax", "checks / PHP 8.3 unit tests", "checks / PHP 8.4 syntax", "other / PHP 8.3 syntax"],
+                                  "7.4", "8.3", {"checks"})
+    assert got == sorted(f"checks / PHP {v} {k}" for v in ("7.4", "8.0", "8.1", "8.2") for k in ("syntax", "unit tests")), got
+    assert sr.below_floor_restored(["checks / PHP 8.3 syntax"], "8.3", "8.3") == []

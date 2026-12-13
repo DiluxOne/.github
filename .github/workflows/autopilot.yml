@@ -566,6 +566,10 @@ jobs:
             else
               case $got in null|false|'""'|'') ;; *)
                 answered=true
+                # #1127: when the answer was given, so the fix round reads it
+                # from there even with no stop before it.
+                answered_at=$(jq -r 'if type == "string" then . else empty end' <<<"$got" 2>/dev/null || true)
+                case $answered_at in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z) echo "answered_at=$answered_at" >> "$GITHUB_OUTPUT" ;; esac
                 ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set answered_stop= >/dev/null \
                   || echo "::warning::#$PR's board: the answer to its stop could not be cleared." ;;
               esac
@@ -997,6 +1001,7 @@ jobs:
           DESCRIPTION_OK: ${{ inputs.description-ok }}
           # #1009: a continue's fix round a decider's answer to a stop started.
           ANSWERED: ${{ steps.what.outputs.answered }}
+          ANSWERED_AT: ${{ steps.what.outputs.answered_at }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         run: |
           set -euo pipefail
@@ -1106,7 +1111,7 @@ jobs:
                 | jq -s 'add | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/comments.json"; then
                 jq -r '.[].author.login' "$RUNNER_TEMP/comments.json" | sort -u \
                   | python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/deciders.txt" || : > "$RUNNER_TEMP/deciders.txt"
-                COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" ENDED_ONLY=true DOCUMENTS=true FROM_MORE=true python3 .dx-central/scripts/autopilot.py answers > "$RUNNER_TEMP/fix-answers.md" \
+                COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" ENDED_ONLY=true DOCUMENTS=true FROM_MORE=true SINCE="${ANSWERED_AT:-}" python3 .dx-central/scripts/autopilot.py answers > "$RUNNER_TEMP/fix-answers.md" \
                   || { : > "$RUNNER_TEMP/fix-answers.md"; echo "::warning::#$PR's answers could not be read: the fix round reads none."; }
               else
                 echo "::warning::#$PR's comments could not be read: the fix round reads no answer."
