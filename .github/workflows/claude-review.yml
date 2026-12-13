@@ -424,7 +424,14 @@ jobs:
           # the most they may cost together, policy/autonomy.yml
           # budgets-usd.review-per-pr, which the repository's own file, read
           # from the base, only lowers.
-          SPENT=$(python3 .dx-central/scripts/review-count.py spent 0 < "$RUNNER_TEMP/previous.json") || SPENT=0
+          # A central-ref older than #1062 has no `spent` nor `mode` in its
+          # review-count.py (central-ref: main runs main's scripts with this
+          # workflow): its pull requests are chosen as before, with no
+          # ceiling and no exception to the cap.
+          SPENT=0
+          if grep -q '^def mode' .dx-central/scripts/review-count.py 2>/dev/null; then
+            SPENT=$(python3 .dx-central/scripts/review-count.py spent 0 < "$RUNNER_TEMP/previous.json") || SPENT=0
+          fi
           git show "$BASE:.github/autonomy.yml" > "$RUNNER_TEMP/repo-autonomy.yml" 2>/dev/null || : > "$RUNNER_TEMP/repo-autonomy.yml"
           CEILING=$(REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autonomy.py policy 2>/dev/null \
                     | jq -r '."budgets-usd"."review-per-pr" // 20') || CEILING=20
@@ -435,6 +442,14 @@ jobs:
             if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null \
                && git merge-base --is-ancestor "$last" "$HEAD" \
                && [ -z "$(git rev-list --merges "$last..$HEAD")" ]; then inc=true; fi
+            if ! grep -q '^def mode' .dx-central/scripts/review-count.py 2>/dev/null; then
+              if [ "$FULL_LABEL" = true ]; then echo full
+              elif [ "$last" = "$HEAD" ] && [ "$has_verdict" = yes ] && [ "${settled_since:-0}" = 0 ]; then echo reuse
+              elif [ -n "$last" ] && [ "${count:-0}" -ge "${MAX_AUTO:-5}" ] && [ "$has_verdict" = yes ]; then echo capped
+              elif [ "$inc" = true ]; then echo incremental
+              else echo full; fi
+              return
+            fi
             jq -n --argjson full "$FULL_LABEL" --arg last "$last" --arg head "$HEAD" --arg verdict "$has_verdict" \
                   --argjson settled "${settled_since:-0}" --argjson count "${count:-0}" --argjson max "${MAX_AUTO:-5}" \
                   --argjson own "$OWN" --argjson inc "$inc" --slurpfile prev "$RUNNER_TEMP/previous.json" \

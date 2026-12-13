@@ -95,7 +95,7 @@ def git(repo, *args):
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def run_scope(tmp_path, spent_so_far, full=False, repo_autonomy=""):
+def run_scope(tmp_path, spent_so_far, full=False, repo_autonomy="", central=ROOT):
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
@@ -130,7 +130,7 @@ def run_scope(tmp_path, spent_so_far, full=False, repo_autonomy=""):
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(out), GITHUB_REPOSITORY="o/r", RUNNER_TEMP=str(tmp_path),
                GITHUB_RUN_ID="1", GH_TOKEN="x", BOT=BOT, PR="9", HEAD=head, BASE=base, ACTION="synchronize", FLOOR="low", MAX_AUTO="5",
                MODEL="m", EFFORT="low")
-    (repo / ".dx-central").symlink_to(ROOT)
+    (repo / ".dx-central").symlink_to(central)
     r = subprocess.run(["bash", "-c", scope()["run"]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
     return r, outputs
@@ -154,6 +154,43 @@ def test_a_repository_that_lowers_the_ceiling_is_stopped_sooner(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert out["mode"] == "over-budget" and float(out["ceiling"]) == 10
 
+
+# review-count.py as it was before #1062: `blocking`, `line`, `serious`, and
+# the usage with exit 64 for anything else, as main's is while this pull
+# request's workflow runs with `central-ref: main`.
+OLD_COUNT = """import sys
+if len(sys.argv) < 2 or sys.argv[1] not in ("line", "serious", "blocking", "--test"):
+    print(__doc__ or "usage", file=sys.stderr)
+    sys.exit(64)
+"""
+
+
+def older_central(tmp_path):
+    central = tmp_path / "central"
+    (central / "scripts").mkdir(parents=True)
+    for entry in ROOT.iterdir():
+        if entry.name not in ("scripts", ".git"):
+            (central / entry.name).symlink_to(entry)
+    for script in (ROOT / "scripts").iterdir():
+        if script.name != "review-count.py":
+            (central / "scripts" / script.name).symlink_to(script)
+    (central / "scripts/review-count.py").write_text(OLD_COUNT, encoding="utf-8")
+    return central
+
+
+def test_an_older_central_ref_still_chooses_the_mode(tmp_path):
+    # The review of the pull request that adds `mode` runs main's scripts:
+    # without it the step chooses as before instead of failing (exit 64).
+    r, out = run_scope(tmp_path, 25, central=older_central(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert out["mode"] == "incremental"
+    assert float(out["spent"]) == 0
+
+
+def test_an_older_central_ref_honours_review_full(tmp_path):
+    r, out = run_scope(tmp_path, 25, full=True, central=older_central(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert out["mode"] == "full"
 
 GH = """
 case "$*" in
