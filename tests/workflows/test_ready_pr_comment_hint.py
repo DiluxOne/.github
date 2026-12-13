@@ -50,3 +50,13 @@ def test_the_fix_round_reads_the_comment_that_started_it():
     got = autopilot.answer_comments(comments, {"pablo"}, ended_only=True, from_more=True, since_at="2026-12-13T02:25:58Z")
     assert [text for _, _, text in got] == ["Change the title and the changelog."], got
     assert 'SINCE="${ANSWERED_AT:-}"' in (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+
+
+def test_only_an_open_pull_requests_own_comment_that_is_no_command():
+    """The review's findings: an issue's comment, a closed pull request, a
+    `/command` or an @dilux-bot question start no round; two comments keep
+    the earliest unread time."""
+    assert '[ "$IS_PR" = true ] && [ "$command" = false ]' in WORKFLOW, "an issue's comment or a command counts"
+    assert '"OPEN false") ready_top=true' in WORKFLOW, "a closed pull request's comment counts"
+    assert 'case $COMMENT_BODY in /*|*"@${DX_BOT_LOGIN%\\[bot\\]}"*) command=true' in WORKFLOW
+    assert '[[ "$was" > "$at" ]] || at=$was' in WORKFLOW, "a second comment hides the first"

@@ -64,7 +64,8 @@ def answer(tmp_path, labels, draft, stop=True, receipts=None, ok=True):
           "  *closingIssuesReferences*) echo 7 ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
           + ("  'pr view 9 '*'--json isDraft'*) echo 'HTTP 502' >&2; exit 1 ;;\n" if draft == "fail"
-             else f"  'pr view 9 '*'--json isDraft'*) echo '{draft if isinstance(draft, str) else str(draft).lower()}' ;;\n")
+             else f"  'pr view 9 '*'--json isDraft,state'*) echo 'OPEN {draft if isinstance(draft, str) else str(draft).lower()}' ;;\n"
+                  f"  'pr view 9 '*'--json isDraft'*) echo '{draft if isinstance(draft, str) else str(draft).lower()}' ;;\n")
           + f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
           f"  'pr view 9 '*'--json author'*) echo '{BOT}' ;;\n"
           '  *"/events"*|*"/comments"*)\n'

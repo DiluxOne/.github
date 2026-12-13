@@ -175,6 +175,7 @@ jobs:
           # A comment of the pull request's own, not a reply in a review
           # thread (#1127).
           IN_THREAD: ${{ github.event_name == 'pull_request_review_comment' }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
           set -euo pipefail
           issue=$NUMBER
@@ -236,13 +237,16 @@ jobs:
               # #1127: on a ready pull request, a comment of its own (not in
               # a review thread) from who decides asks for a change: one fix
               # round from it, as a stop's answer on a ready one (#1009).
-              # Whether it is a draft is read, never assumed.
+              # Whether it is open and a draft is read, never assumed. Only a
+              # comment on the pull request itself, open, that is no command
+              # (`/autopilot`, `/yield`, ...) and asks dilux-bot nothing.
               ready_top=false
-              if [ "$IN_THREAD" != true ]; then
-                isdraft=$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/draft.err") || isdraft=
+              case $COMMENT_BODY in /*|*"@${DX_BOT_LOGIN%\[bot\]}"*) command=true ;; *) command=false ;; esac
+              if [ "$IN_THREAD" != true ] && [ "$IS_PR" = true ] && [ "$command" = false ]; then
+                isdraft=$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft,state --jq '"\(.state) \(.isDraft)"' 2> "$RUNNER_TEMP/draft.err") || isdraft=
                 case $isdraft in
-                  false) ready_top=true ;;
-                  true) ;;
+                  "OPEN false") ready_top=true ;;
+                  "OPEN true"|CLOSED\ *|MERGED\ *) ;;
                   *) echo "::error::Whether #$stopped is a draft could not be read, so the comment was not taken: $(head -c 200 "$RUNNER_TEMP/draft.err"). Comment again once GitHub answers."; exit 1 ;;
                 esac
               fi
@@ -305,7 +309,12 @@ jobs:
               esac
             fi
             if [ "$draft" = false ]; then
-              if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set "answered_stop=\"${COMMENTED_AT:-$(date -u +%FT%TZ)}\"" 2> "$RUNNER_TEMP/board.err"; then
+              # #1127: two comments before the round: the earliest unread one
+              # stays, so the round reads both.
+              at=${COMMENTED_AT:-$(date -u +%FT%TZ)}
+              was=$(ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state get answered_stop 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+              case $was in [0-9][0-9][0-9][0-9]-*T*Z) [[ "$was" > "$at" ]] || at=$was ;; esac
+              if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set "answered_stop=\"$at\"" 2> "$RUNNER_TEMP/board.err"; then
                 echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
                 exit 1
               fi
