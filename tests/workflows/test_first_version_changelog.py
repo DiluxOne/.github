@@ -5,6 +5,8 @@ by hand. From the first tag on, both work as before."""
 import subprocess
 from pathlib import Path
 
+from steps import run, step
+
 ROOT = Path(__file__).resolve().parents[2]
 MARKERS = ROOT / "scripts/release-markers.sh"
 FRAGMENTS = ROOT / "scripts/changelog-fragments.sh"
@@ -96,17 +98,44 @@ def test_c2_no_release_yet_the_readme_check_accepts_a_hand_written_changelog(tmp
     assert "No release yet" in r.stdout
 
 
-def test_c2_the_readme_job_passes_the_last_release():
-    import yaml
+def run_readme_step(tmp_path, next_version):
+    """The readme job's "Changelog fragments" step, run on a pull request whose
+    head adds a bullet to readme.txt's changelog by hand, with next-version.py
+    replaced by NEXT_VERSION (the body of a Python script)."""
+    work = tmp_path / "work"
+    scripts = work / ".dx-central/scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "changelog-fragments.sh").symlink_to(FRAGMENTS)
+    (scripts / "next-version.py").write_text(next_version, encoding="utf-8")
+    (work / "readme.txt").write_text(BASE_README, encoding="utf-8")
+    (work / ".gitignore").write_text(".dx-central\n", encoding="utf-8")
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    git(work, "init", "-q")
+    git(work, *ident, "add", ".")
+    git(work, *ident, "commit", "-qm", "base")
+    (work / "readme.txt").write_text(BASE_README + "* New by hand.\n", encoding="utf-8")
+    git(work, *ident, "commit", "-qam", "head")
+    s = step("plugin-checks-wp.yml", "Changelog fragments", job="readme")
+    return run(s, tmp_path, central=False, exprs={"github.event_name": "pull_request", "github.token": "t",
+                                                  "github.event.repository.default_branch": "main"})
 
-    wf = yaml.safe_load((ROOT / ".github/workflows/plugin-checks-wp.yml").read_text(encoding="utf-8"))
-    step = next(s for s in wf["jobs"]["readme"]["steps"] if s.get("name") == "Changelog fragments")
-    run = step["run"]
-    assert "scripts/next-version.py" in run
-    assert "jq -r .last" in run
-    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
-    call = run[run.index("changelog-fragments.sh pull-request"):]
-    assert '"$last"' in call.splitlines()[0]
+
+def test_c2_the_readme_job_passes_the_last_release(tmp_path):
+    ran = run_readme_step(tmp_path, 'import json\nprint(json.dumps({"last": "0.0.0", "next": "0.1.0", "pending": True}))\n')
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "No release yet" in ran.stdout
+
+
+def test_c3_the_readme_job_refuses_a_hand_edit_after_a_release(tmp_path):
+    ran = run_readme_step(tmp_path, 'import json\nprint(json.dumps({"last": "1.0.0", "next": "1.1.0", "pending": True}))\n')
+    assert ran.code == 1
+    assert "changed by hand" in ran.stderr
+
+
+def test_the_readme_job_fails_when_it_cannot_read_the_last_release(tmp_path):
+    ran = run_readme_step(tmp_path, "import sys\nsys.exit(3)\n")
+    assert ran.code != 0
+    assert "No release yet" not in ran.stdout
 
 
 def test_the_release_prepares_in_a_checkout_with_every_tag():
@@ -117,3 +146,9 @@ def test_the_release_prepares_in_a_checkout_with_every_tag():
     own = [s for s in wf["jobs"]["release"]["steps"]
            if "actions/checkout" in s.get("uses", "") and "repository" not in s.get("with", {})]
     assert own and all(s["with"]["fetch-depth"] == 0 for s in own)
+
+
+def test_c3_after_the_first_tag_a_hand_written_changelog_still_fails(tmp_path):
+    r = readme_check(tmp_path, "1.0.0")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "The changelog in readme.txt changed by hand" in r.stderr
