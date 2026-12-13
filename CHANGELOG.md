@@ -2,12 +2,22 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.26.5](https://github.com/DiluxOne/.github/releases/tag/v7.26.5) · 2026-12-13
+
+### Fixes
+
+- browser-single opens the tests site its WP-CLI changes ([#1145](https://github.com/DiluxOne/.github/pull/1145))
+
 ## [7.26.4](https://github.com/DiluxOne/.github/releases/tag/v7.26.4) · 2026-12-13
 
 ### Fixes
 
 - make pre-pr has the runner's disk for its stacks ([#1139](https://github.com/DiluxOne/.github/pull/1139))
 - Test first runs a plugin in its slug's folder ([#1137](https://github.com/DiluxOne/.github/pull/1137))
+
+### Maintenance
+
+- release v7.26.4 ([#1143](https://github.com/DiluxOne/.github/pull/1143))
 
 ## [7.26.3](https://github.com/DiluxOne/.github/releases/tag/v7.26.3) · 2026-12-13
 
