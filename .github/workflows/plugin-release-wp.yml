@@ -14,7 +14,9 @@ name: WordPress plugin release
 # summary shows the version, the bump and the pull requests that justify
 # it), then the `release` job checks that the three version markers
 # already say X.Y.Z (the release pull request, the one that removed the
-# `Unreleased.` line and wrote the changelog fragments in, set them:
+# `Unreleased.` line and wrote the changelog fragments in, set them; before
+# the first version the changelog is readme.txt's, written by hand, and
+# changelog.d/ is ignored, #1150:
 # scripts/release-markers.sh prepare), builds the plugin's zip (the checkout
 # minus .distignore, with the .mo compiled from every languages/*.po, which
 # a plugin never commits: scripts/plugin-i18n.sh, #452), then creates the tag
