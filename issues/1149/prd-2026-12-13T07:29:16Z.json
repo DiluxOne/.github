@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1149,
+  "prd_sha256": "18ed145794c5ae68e1109e824226719c36108898aaae1e9ae4041f643f54fd54",
+  "prd": "### Problem\n\nThe autopilot checks its work under other conditions than Test first, so it cannot see a Test first failure before it pushes.\n\n### Scope\n\n- Before it pushes, the autopilot runs the tests its change adds or changes through test-first.py, the same way the check does (sandbox, ways, base and head), and treats its verdict as a failing check it fixes in the same round.\n- The verdict and its log go to the round's record.\n\n### Out of scope\n\n- Test first itself, which keeps running on the pull request.\n\n### Acceptance criteria\n\n- C1: Given the autopilot's change adds a test that errors at the base instead of failing an assertion, when it checks its work, then it sees Test first's verdict and fixes it before it pushes.\n- C2: Given a test that passes in `make pre-pr` but fails in the sandbox, when the autopilot checks its work, then the sandbox's failure stops the push.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-13T07:29:16Z",
+  "policy": "DiluxOne/.github@2aab9fc1241f"
+}
