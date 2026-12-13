@@ -25,6 +25,10 @@ def test_the_readme_job_holds_the_fragments_against_the_base():
     # script's, tested there: the workflow hands it the diff against the base.
     assert "git diff --name-status --no-renames HEAD^1 HEAD -- changelog.d" in run
     assert "changelog-fragments.sh pull-request" in run
+    # #1150: and the last release, from the API (the checkout has no tags),
+    # so the script knows when there is none yet.
+    assert 'last=$(jq -r .last <<<"$next")' in run
+    assert 'pull-request "$RUNNER_TEMP/base-readme.txt" . "$last"' in run
 
 
 def test_the_translations_job_holds_the_form_that_merges():

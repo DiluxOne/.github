@@ -73,3 +73,47 @@ def test_c1_with_a_tag_the_fragments_are_still_written_in(tmp_path):
     assert entry(readme, "= 1.1.0 =") == [
         "* From a fragment.", "* From another fragment.", "* Written by hand.", "* And its second line.",
     ]
+
+
+BASE_README = "== Changelog ==\n\n= Unreleased =\nUnreleased.\n\n* Old.\n"
+
+
+def readme_check(tmp_path, last):
+    base = tmp_path / "base.txt"
+    base.write_text(BASE_README, encoding="utf-8")
+    head = tmp_path / "h"
+    (head / "changelog.d").mkdir(parents=True)
+    (head / "readme.txt").write_text(BASE_README.replace("* Old.\n", "* Old.\n* New by hand.\n"), encoding="utf-8")
+    return subprocess.run(
+        ["bash", str(FRAGMENTS), "pull-request", str(base), str(head), last],
+        input="M\treadme.txt\n", capture_output=True, text=True,
+    )
+
+
+def test_c2_no_release_yet_the_readme_check_accepts_a_hand_written_changelog(tmp_path):
+    r = readme_check(tmp_path, "0.0.0")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "No release yet" in r.stdout
+
+
+def test_c2_the_readme_job_passes_the_last_release():
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/plugin-checks-wp.yml").read_text(encoding="utf-8"))
+    step = next(s for s in wf["jobs"]["readme"]["steps"] if s.get("name") == "Changelog fragments")
+    run = step["run"]
+    assert "scripts/next-version.py" in run
+    assert "jq -r .last" in run
+    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    call = run[run.index("changelog-fragments.sh pull-request"):]
+    assert '"$last"' in call.splitlines()[0]
+
+
+def test_the_release_prepares_in_a_checkout_with_every_tag():
+    # A shallow checkout has no tags and would count as "no release yet".
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/issue-accepted.yml").read_text(encoding="utf-8"))
+    own = [s for s in wf["jobs"]["release"]["steps"]
+           if "actions/checkout" in s.get("uses", "") and "repository" not in s.get("with", {})]
+    assert own and all(s["with"]["fetch-depth"] == 0 for s in own)

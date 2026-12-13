@@ -10,7 +10,8 @@ name: WordPress plugin checks (fast)
 # design system repos.yml gives the repository (stylelint, from the system's
 # rules.yml: scripts/design-lint.py), readme/version alignment, the
 # changelog fragments (changelog.d/<issue>.md, never readme.txt's changelog
-# by hand: scripts/changelog-fragments.sh, #452), and the version markers
+# by hand once a version is released: scripts/changelog-fragments.sh, #452,
+# #1150), and the version markers
 # against what was released (scripts/release-markers.sh). Opt-in:
 # the shipped translations complete, CodeQL, and a required plugin that
 # wordpress.org does not have yet, from the organisation (Plugin Check
@@ -925,9 +926,15 @@ jobs:
         # (#452, scripts/changelog-fragments.sh), so two pull requests never
         # edit the same lines of readme.txt. Each fragment holds bullets; on a
         # pull request, readme.txt's changelog does not change by hand, except
-        # in the one that removes fragments (the release, which writes them in).
+        # in the one that removes fragments (the release, which writes them in)
+        # and before the first version (no X.Y.Z tag: next-version.py's
+        # `.last` is 0.0.0, #1150), when it is written by hand. The checkout
+        # has no tags, so the last release comes from the API, as in the
+        # markers step; a failed call fails the step.
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           bash .dx-central/scripts/changelog-fragments.sh check .
@@ -935,9 +942,11 @@ jobs:
           if ! git rev-parse --verify -q HEAD^1 >/dev/null; then
             echo "::notice::The checkout has no parent, so readme.txt's changelog is not compared with the base's."; exit 0
           fi
+          next=$(python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$BASE" --json)
+          last=$(jq -r .last <<<"$next")
           git show HEAD^1:readme.txt > "$RUNNER_TEMP/base-readme.txt" 2>/dev/null || : > "$RUNNER_TEMP/base-readme.txt"
           git diff --name-status --no-renames HEAD^1 HEAD -- changelog.d \
-            | bash .dx-central/scripts/changelog-fragments.sh pull-request "$RUNNER_TEMP/base-readme.txt" .
+            | bash .dx-central/scripts/changelog-fragments.sh pull-request "$RUNNER_TEMP/base-readme.txt" . "$last"
       - name: The markers name the released version
         # The three markers say the last version released, or, in the pull
         # request that releases the next one (it removes the `Unreleased.`

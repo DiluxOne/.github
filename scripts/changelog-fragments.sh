@@ -5,7 +5,9 @@
 # A pull request that changes what a user sees adds changelog.d/<n>.md,
 # <n> the number of the issue it closes, with its lines: one bullet each
 # (`* Fixed …`), as readme.txt's lines are written. Nothing in readme.txt's
-# `== Changelog ==` changes by hand. The release pull request writes them
+# `== Changelog ==` changes by hand, except before the first version, when
+# there are no fragments to assemble and it is written by hand (#1150).
+# The release pull request writes them
 # under the version's heading and removes them (scripts/release-markers.sh
 # prepare); while any is there, the readme is held: the next version is
 # not ready (scripts/release-ready.sh).
@@ -17,11 +19,14 @@
 #       their lines, by number, for the release
 #   changelog-fragments.sh any <dir>
 #       exit 0 when there is at least one, 1 when there is none
-#   changelog-fragments.sh pull-request <base-readme> <head-dir>
+#   changelog-fragments.sh pull-request <base-readme> <head-dir> [<last>]
 #       the check of a pull request, its `git diff --name-status` against
 #       its base on stdin: the release (it removes fragments and leaves none)
 #       may write readme.txt's changelog; any other pull request gets
-#       `hand-edit`
+#       `hand-edit`. <last>, the last X.Y.Z released (scripts/next-version.py's
+#       `.last`): when it is 0.0.0 there is no release yet, and readme.txt's
+#       changelog is written by hand until the first version (#1150), so
+#       `hand-edit` is skipped; missing, it works as from the first tag on
 #   changelog-fragments.sh hand-edit <base-readme> <head-readme>
 #       exit 1 when the head's changelog has a line the base's lacks or
 #       lacks one it has, beside headings, blank lines and the
@@ -86,9 +91,13 @@ hand_edit() {
   echo "readme.txt's changelog unchanged by hand."
 }
 
-pull_request() { # <base-readme> <head-dir>, the name-status on stdin
+pull_request() { # <base-readme> <head-dir> [<last>], the name-status on stdin
   # Read whole first: the writer of the pipe never meets a closed end.
   local diff; diff=$(cat)
+  if [ "${3:-}" = 0.0.0 ]; then
+    echo "No release yet: readme.txt's changelog is written by hand until the first version (DiluxOne/.github#1150)."
+    return 0
+  fi
   if grep -qE '^D[[:space:]]+changelog\.d/[0-9]+\.md$' <<<"$diff" && ! any "$2"; then
     echo "This pull request removes the changelog fragments and leaves none: the release, which writes them into readme.txt."
     return 0
@@ -136,6 +145,7 @@ if [ "${1:-}" = "--test" ]; then
   ok    "hand-edit: another section changed"       hand_edit "$t/base.txt" "$t/head.txt"
   mkdir -p "$t/h/changelog.d"
   sed 's/^\* Old\.$/* Old.\n* Written by the release./' "$t/base.txt" > "$t/h/readme.txt"
+  # shellcheck disable=SC2329 # called through ok/fails
   pr() { printf '%s\n' "$1" | pull_request "$t/base.txt" "$t/h"; }
   ok    "pull-request: the release removes every fragment and writes them in" pr $'D\tchangelog.d/9.md\nM\treadme.txt'
   printf '* Left.\n' > "$t/h/changelog.d/10.md"
@@ -145,6 +155,12 @@ if [ "${1:-}" = "--test" ]; then
   fails "pull-request: a file that is not a fragment removed is no release" pr $'D\tchangelog.d/notes.txt\nM\treadme.txt'
   cp "$t/base.txt" "$t/h/readme.txt"
   ok    "pull-request: an ordinary one with a fragment"  pr $'A\tchangelog.d/11.md'
+  # #1150: before the first version, the changelog is written by hand.
+  sed 's/^\* Old\.$/* Old.\n* New by hand./' "$t/base.txt" > "$t/h/readme.txt"
+  # shellcheck disable=SC2329 # called through ok/fails
+  prl() { printf '%s\n' "$2" | pull_request "$t/base.txt" "$t/h" "$1"; }
+  ok    "#1150 pull-request: no release yet, a bullet by hand" prl 0.0.0 $'M\treadme.txt'
+  fails "#1150 pull-request: after 1.0.0, a bullet by hand"   prl 1.0.0 $'M\treadme.txt'
   [ "$fail" -eq 0 ] && echo "all tests passed"
   exit "$fail"
 fi
@@ -153,7 +169,7 @@ case "${1:-}" in
   check)     shift; [ $# -eq 1 ] || { echo "usage: changelog-fragments.sh check <dir>" >&2; exit 64; }; check "$1" ;;
   collect)   shift; [ $# -eq 1 ] || { echo "usage: changelog-fragments.sh collect <dir>" >&2; exit 64; }; collect "$1" ;;
   any)       shift; [ $# -eq 1 ] || { echo "usage: changelog-fragments.sh any <dir>" >&2; exit 64; }; any "$1" ;;
-  pull-request) shift; [ $# -eq 2 ] || { echo "usage: changelog-fragments.sh pull-request <base-readme> <head-dir> < name-status" >&2; exit 64; }; pull_request "$1" "$2" ;;
+  pull-request) shift; [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: changelog-fragments.sh pull-request <base-readme> <head-dir> [<last>] < name-status" >&2; exit 64; }; pull_request "$@" ;;
   hand-edit) shift; [ $# -eq 2 ] || { echo "usage: changelog-fragments.sh hand-edit <base-readme> <head-readme>" >&2; exit 64; }; hand_edit "$1" "$2" ;;
   *) echo "usage: changelog-fragments.sh check|collect|any|pull-request|hand-edit … | --test" >&2; exit 64 ;;
 esac
