@@ -11,6 +11,9 @@
   issue-schema.py g1                         gate G1 on the body on stdin, as
         {ok, errors}: the one check issue-accepted.yml and the autopilot's
         start (autopilot.py may_start) both run (#699); exit 0 when it passes.
+  issue-schema.py without-spec               the issue body on stdin
+        without its Spec sections (#1157): what a PRD edited after its
+        acceptance keeps, the Spec written for the old one taken off.
   issue-schema.py markers                    every mark the engine writes before
         an issue's first section (LEADING_MARKS), as JSON (#699).
   issue-schema.py criteria                   print the PRD's acceptance criteria
@@ -280,6 +283,16 @@ def part_text(body, part, sch=None):
     sections, _ = parse(body)
     chunks = [f"### {h}\n\n{normalise(t)}" for h, t in sections if h in wanted]
     return "\n\n".join(chunks)
+
+
+SPEC_HEAD = re.compile(r"^### Spec: ", re.M)
+
+
+def without_spec(body):
+    """BODY without its Spec sections: from its first "### Spec: " heading
+    to the end, as autopilot.py's spec_of reads them (#1157). Pure."""
+    m = SPEC_HEAD.search(body or "")
+    return (body[:m.start()].rstrip() + "\n") if m else body
 
 
 def criteria_ids(text):
@@ -678,6 +691,8 @@ A class on <html> and a cookie.
 - C2 → tests/e2e/persist.spec.ts
 """
     check_("passes: a complete PRD", check(good)["ok"], True)
+    check_("#1157 without_spec: the Spec goes, the PRD stays", without_spec("### Problem\n\nx\n\n### Spec: tests\n\n- C1\n"), "### Problem\n\nx\n")
+    check_("#1157 without_spec: a body with no Spec is the same", without_spec("### Problem\n\nx\n"), "### Problem\n\nx\n")
     check_("criteria are read", check(good)["criteria"], ["C1", "C2"])
     check_("passes: a report before the PRD", check("### What happened?\n\nIt broke.\n\n" + good)["ok"], True)
     check_("passes: a dx marker before the first section", check("<!-- dx-lane: platform run: https://github.com/a/b/actions/runs/1 -->\n" + good)["ok"], True)
@@ -941,6 +956,9 @@ def main(argv):
         result = g1(sys.stdin.read())
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 1
+    if argv == ["without-spec"]:
+        sys.stdout.write(without_spec(sys.stdin.read()))
+        return 0
     if argv == ["markers"]:
         print(json.dumps([{"name": n, "writer": w, "pattern": p} for n, w, p in LEADING_MARKS], indent=2))
         return 0
