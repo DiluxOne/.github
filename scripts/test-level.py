@@ -129,9 +129,12 @@ def self_test():
           [marker_of(s) for s in ({}, {"release-marker": "x"}, {"release-marker": {"file": "../x", "line": "a"}}, {"release-marker": {"file": "a", "line": "("}})],
           [None] * 4)
     with tempfile.TemporaryDirectory() as d:
+        # A throwaway repository: none of the user's own git configuration.
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
         def git(*args):
-            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
-                           cwd=d, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                           cwd=d, check=True, capture_output=True, env=env)
         git("init", "-q")
         open(os.path.join(d, "readme.txt"), "w").write("=== P ===\nStable tag: 1.0.0\n\n== Changelog ==\n")
         git("add", "-A"); git("commit", "-qm", "a")

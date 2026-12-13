@@ -2318,8 +2318,11 @@ COMPARED = ("uses", "needs", "if", "permissions", "with", "secrets")
 # Triggers a template no longer declares that a caller's copy must not keep
 # (#1043): the sync drops them, and the drift check reports a caller that
 # still declares one, instead of taking it for a trigger of the
-# repository's own.
-RETIRED_TRIGGERS = {"issues.yml": ["pull_request_target"]}
+# repository's own. An (event, value) pair is a value the template once
+# had (#1146: the weekly schedule, now nightly): a caller that still has it
+# takes the template's, where any other value stays the repository's own.
+RETIRED_TRIGGERS = {"issues.yml": ["pull_request_target"],
+                    "plugin-checks-wp.yml": [("schedule", [{"cron": "17 6 * * 1"}])]}
 
 
 def triggers(data):
@@ -2346,6 +2349,8 @@ def trigger_gaps(have, want, default, retired=()):
     (RETIRED_TRIGGERS, #1043) counts with what it lacks: the rewrite drops
     it. Pure."""
     missing, extra, own = [], [], []
+    old_values = [r for r in retired if isinstance(r, tuple)]
+    retired = [r for r in retired if isinstance(r, str)]
     sub = lambda x: default if x == "$default-branch" else x
     for event in want:
         if event not in have:
@@ -2355,7 +2360,9 @@ def trigger_gaps(have, want, default, retired=()):
         if not isinstance(w, dict) or not isinstance(h, dict):
             # A schedule's crons, or an event written otherwise: the
             # repository's own when they differ, so never overwritten.
-            if w != h:
+            if w != h and (event, have[event]) in old_values:
+                missing.append(f"`{event}` is a value its template no longer has")
+            elif w != h:
                 own.append(f"sets `{event}` its own way")
             continue
         for key in set(w) | set(h):
@@ -3852,6 +3859,15 @@ def triggers_test(check):
           (trigger_gaps(cron("0 1 * * *"), cron("0 2 * * *"), "main")[:2], with_triggers(mine_cron, their_cron, "main") == mine_cron,
            with_triggers(mine_cron, their_cron.replace("  push:", "  release:\n    types: [published]\n  push:"), "main")) == (([], []), True, None),
           trigger_gaps(cron("0 1 * * *"), cron("0 2 * * *"), "main"))
+    weekly = "on:\n  schedule:\n    - cron: '17 6 * * 1'\n  push:\n    branches: [main]\njobs:\n  x:\n    uses: y\n"
+    nightly = "on:\n  schedule:\n    - cron: '17 6 * * *'\n  push:\n    branches: [$default-branch]\njobs:\n  x:\n    uses: y\n"
+    old = RETIRED_TRIGGERS["plugin-checks-wp.yml"]
+    check("#1146 triggers: the template's old weekly schedule is drift, rewritten to its nightly one",
+          (bool(trigger_gaps(triggers(parse_yaml(weekly)), triggers(parse_yaml(nightly)), "main", old)[0]),
+           triggers(parse_yaml(with_triggers(weekly, nightly, "main", old) or "")).get("schedule")),
+          (True, [{"cron": "17 6 * * *"}]))
+    check("#1146 triggers: any other schedule stays the repository's own",
+          with_triggers(mine_cron, their_cron, "main", old) == mine_cron, "")
     conf = {"callers": {"every-repository": [], "repository-owned": {"release-wp.yml": ["slug", "version-constant", "dry-run"]}}}
     rel = tpl.replace("$default-branch, 'security/[0-9]+.[0-9]+.[0-9]+'", "main")
     got = [f for n, p, f in callers_drift({".github/workflows/release.yml": rel}, conf) if n == "release-wp.yml"]

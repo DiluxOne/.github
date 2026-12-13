@@ -133,6 +133,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -793,10 +794,15 @@ def mine_verdict(mine, assertion=None):
     return "reproduced" if failed else "passed"
 
 
+def glob_rx(pattern):
+    """fnmatch's pattern as a regular expression, where ** spans folders and
+    * stays inside one."""
+    return re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+
+
 def glob_match(path, pattern):
     """fnmatch where ** spans folders and * stays inside one."""
-    rx = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
-    return re.fullmatch(rx, path) is not None
+    return re.fullmatch(glob_rx(pattern), path) is not None
 
 
 def repro_tests(conf):
@@ -807,38 +813,51 @@ def repro_tests(conf):
 
 
 # #1146: a test of an `affected` entry may name the changed file itself
-# (`{path}`) or, through a glob, the tests named after it (`{stem}`: its
-# name without folder or extension, `class-`, `trait-`, `interface-` or
-# `abstract-` taken off and CamelCase written as kebab-case, so
+# (`{path}`: the spec the pull request changes, as its head has it) or,
+# through a glob, the specs named after it (`{stem}`: its name without
+# folder or extension, `class-`, `trait-`, `interface-` or `abstract-` taken
+# off and CamelCase written as kebab-case, so
 # `includes/class-account-closing.php` and `src/AccountClosing.php` both
-# give `account-closing`). Such a test is the files of the repository it
-# names now; a path for which it names none is not covered by that entry.
-# A name too short or too common to say which tests it is gives none.
-PLAIN_STEMS = {"index", "main"}
+# give `account-closing`; a block's own file, edit.js or render.php, its
+# folder's name). `{stem}` matches whole parts of a spec's name, between
+# `-`, `_`, `.` or `/`, never part of a word: `log` is not `login`. The specs
+# it names are the base branch's, so a pull request cannot narrow its own
+# run by adding one. A path for which it names none is not covered by that
+# entry; a name too short or too common to say which specs it is gives none.
+PLAIN_STEMS = {"index", "main", "block", "edit", "save", "view", "style", "styles", "editor", "script",
+               "render", "frontend", "functions", "init", "plugin", "app"}
 
 
-def stem_of(path):
+def stem_of(path, folder=True):
     name = os.path.splitext(os.path.basename(path))[0]
     name = re.sub(r"^(class|trait|interface|abstract)[-_.]", "", name)
     name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower().replace("_", "-")
+    if name in PLAIN_STEMS and folder and os.path.dirname(path):
+        return stem_of(os.path.dirname(path), folder=False)
     return "" if len(name) < 3 or name in PLAIN_STEMS or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name) else name
 
 
-def convention(test, path, files):
+STEM_MARK = "DXSTEMDX"
+
+
+def convention(test, path, files, root="."):
     """The tests `test` names for the changed `path` (#1146), or None when it
-    has no placeholder: then it is a test as it is written."""
+    has no placeholder: then it is a test as it is written. `files` are the
+    base branch's; `{path}` is the file as the head has it."""
     if "{path}" not in test and "{stem}" not in test:
         return None
+    if "{stem}" not in test:
+        want = test.replace("{path}", path)
+        return [want] if os.path.isfile(os.path.join(root, want)) else []
     stem = stem_of(path)
-    if "{stem}" in test and not stem:
+    if not stem:
         return []
-    want = test.replace("{path}", path).replace("{stem}", stem)
-    if not any(c in want for c in "*?["):
-        return [want] if want in files else []
-    return [f for f in files if glob_match(f, want)]
+    rx = re.compile(glob_rx(test.replace("{path}", path).replace("{stem}", STEM_MARK)).replace(
+        STEM_MARK, r"(?<![a-zA-Z0-9])(?i:" + re.escape(stem) + r")(?![a-zA-Z0-9])"))
+    return [f for f in files if rx.fullmatch(f)]
 
 
-def affected(conf, paths, root="."):
+def affected(conf, paths, root=".", base_files=None):
     """The tests a pull request runs: the reproduction tests it carries (the
     files there now, named as a way names its test), and the tests mapped to
     the paths it touches. Targeted only when every path it touches is one of
@@ -858,9 +877,9 @@ def affected(conf, paths, root="."):
                 continue
             mine, plain = [], True
             for test in entry.get("tests") or []:
-                if files is None and ("{path}" in test or "{stem}" in test):
-                    files = tree_of(root)
-                found = convention(test, p, files or [])
+                if files is None and "{stem}" in test:
+                    files = tree_of(root) if base_files is None else base_files
+                found = convention(test, p, files or [], root)
                 if found is None:
                     mine.append(test)
                 else:
@@ -868,7 +887,9 @@ def affected(conf, paths, root="."):
                     mine += found
             if plain or mine:
                 covered.add(p)
-            tests += [t for t in mine if t not in tests]
+            for t in mine:
+                if t not in tests:
+                    tests.append(t)
     covered.update(p for p in paths if p in tests)
     every = bool(paths) and covered >= set(paths)
     return {"targeted": bool(conf["affected"]) and every and bool(repro or tests), "tests": tests, "repro": repro}
@@ -1265,8 +1286,17 @@ def self_test():
         repo(wp, ["tests/e2e/repro/issue-69.spec.ts", "tests/e2e/specs/layout.spec.ts"])
         check("#1146 a reproduction test runs as one, not as its own spec too",
               affected(conv, ["tests/e2e/repro/issue-69.spec.ts"], d), {"targeted": True, "tests": [], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
-        check("#1146 the names", [stem_of(p) for p in ["a/class-foo-bar.php", "src/FooBar.php", "x/foo_bar.js", "x/ab.css", "x/main.js"]],
-              ["foo-bar", "foo-bar", "foo-bar", "", ""])
+        check("#1146 the names", [stem_of(p) for p in ["a/class-foo-bar.php", "src/FooBar.php", "x/foo_bar.js", "x/ab.css", "main.js", "blocks/calendar/edit.js", "blocks/edit/index.js"]],
+              ["foo-bar", "foo-bar", "foo-bar", "", "", "calendar", ""])
+        repo(wp, ["tests/e2e/specs/login.spec.ts", "tests/e2e/specs/editor.spec.ts", "tests/e2e/specs/blocks.spec.ts", "tests/e2e/specs/calendar-view.spec.ts"])
+        check("#1146 C2 a name matches whole parts, never part of a word: log is not login, block not blocks",
+              [affected(conv, [p], d)["targeted"] for p in ["includes/log.php", "assets/block.json", "assets/edit.js"]], [False, False, False])
+        check("#1146 C1 a block's own file runs the specs named after its folder",
+              affected(conv, ["assets/calendar/edit.js"], d)["tests"], ["tests/e2e/specs/calendar-view.spec.ts"])
+        check("#1146 C2 the specs come from the base: one the pull request adds does not narrow its own run",
+              affected(conv, ["includes/login.php", "tests/e2e/specs/login.spec.ts"], d, base_files=[])["targeted"], False)
+        check("#1146 C1 and one the base has does",
+              affected(conv, ["includes/login.php"], d, base_files=["tests/e2e/specs/login.spec.ts"])["tests"], ["tests/e2e/specs/login.spec.ts"])
         check("#479 C3 the smoke set is the pack's, then the repository's, each once, never a non-string",
               merged({"repro": {"smoke": ["tests/e2e/specs/smoke.spec.ts"]}}, {"repro": {"smoke": ["tests/e2e/specs/smoke.spec.ts", "tests/e2e/specs/login.spec.ts", 3]}})["smoke"],
               ["tests/e2e/specs/smoke.spec.ts", "tests/e2e/specs/login.spec.ts"])
@@ -1481,7 +1511,12 @@ def main():
     if args == ["affected"]:
         _, conf = config(root, central)
         paths = [line.strip() for line in sys.stdin if line.strip()]
-        print(json.dumps(dict(affected(conf, paths, root), smoke=conf.get("smoke") or [])))
+        # #1146: the specs a convention names are the base's (BASE_REF).
+        base_files, ref = None, os.environ.get("BASE_REF") or ""
+        if ref and not ref.startswith("-"):
+            done = subprocess.run(["git", "ls-tree", "-r", "--name-only", ref], cwd=root, capture_output=True, text=True, check=False)
+            base_files = done.stdout.splitlines() if done.returncode == 0 else []
+        print(json.dumps(dict(affected(conf, paths, root, base_files), smoke=conf.get("smoke") or [])))
         return 0
     print(__doc__, file=sys.stderr)
     return 2

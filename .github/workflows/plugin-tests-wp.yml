@@ -199,7 +199,8 @@ jobs:
       # repository that maps nothing, or a change that touches nothing
       # mapped, runs the whole suite as before. The map is the base branch's
       # (HEAD^1 of the merge commit), as scripts/changes.sh reads the policy:
-      # a pull request cannot narrow its own required run.
+      # a pull request cannot narrow its own required run, and so are the
+      # specs a convention names (BASE_REF, #1146).
       # Where the repository has a merge queue (#479), a pull request runs
       # only the mapped tests, its reproduction tests and the smoke set
       # (`repro.smoke`): `quick` says whether there is any of them to run.
@@ -212,7 +213,7 @@ jobs:
           CENTRAL: .dx-central
         run: |
           git show HEAD^1:.github/review-policy.yml > "$RUNNER_TEMP/base-policy.yml" 2>/dev/null || : > "$RUNNER_TEMP/base-policy.yml"
-          plan=$(git diff --name-only HEAD^1 HEAD 2>/dev/null | DIR=. REPO_POLICY="$RUNNER_TEMP/base-policy.yml" python3 .dx-central/scripts/repro-ways.py affected 2>/dev/null) || plan='{"targeted":false}'
+          plan=$(git diff --name-only HEAD^1 HEAD 2>/dev/null | DIR=. BASE_REF=HEAD^1 REPO_POLICY="$RUNNER_TEMP/base-policy.yml" python3 .dx-central/scripts/repro-ways.py affected 2>/dev/null) || plan='{"targeted":false}'
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
           quick=$(jq -r 'if (((.tests // []) + (.smoke // []) + (.repro // [])) | length) > 0 then "true" else "false" end' <<<"$plan" 2>/dev/null) || quick=false
           echo "quick=$quick" >> "$GITHUB_OUTPUT"

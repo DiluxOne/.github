@@ -32,9 +32,10 @@ def test_the_slow_suites_run_in_the_group_where_the_repository_has_a_queue():
     go = wf["jobs"]["integration"]["env"]["GO"]
     assert "!(github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on')" in go
     # #479: the E2E suites run at the pull request's level there, when it
-    # has mapped specs, reproduction tests or a smoke set to run.
+    # has mapped specs, reproduction tests or a smoke set to run; #1146: the
+    # level is scripts/test-level.py's, the older rule when it says none.
     go = wf["jobs"]["e2e"]["env"]["GO"]
-    assert "!(github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && needs.changes.outputs.quick != 'true')" in go
+    assert "!((needs.changes.outputs.e2e-level || (github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '')) == 'pr' && needs.changes.outputs.quick != 'true')" in go
 
 
 def step(job, name):
@@ -46,9 +47,11 @@ def test_a_queues_pull_request_runs_the_mapped_specs_and_the_smoke_set():
     level (a queue) e2e-run.sh runs its mapped specs and the smoke set."""
     wf = workflow("plugin-tests-wp.yml")
     e2e = wf["jobs"]["e2e"]
-    assert e2e["env"]["LEVEL"] == "${{ github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '' }}"
+    # #1146: scripts/test-level.py's level, the older rule when it says none;
+    # the queue's group reads the same plan.
+    assert e2e["env"]["LEVEL"] == "${{ needs.changes.outputs.e2e-level || (github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '') }}"
     plan = step("changes", "targeted")
-    assert plan["if"] == "github.event_name == 'pull_request'"
+    assert plan["if"] == "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
     assert wf["jobs"]["changes"]["outputs"]["quick"] == "${{ steps.targeted.outputs.quick }}"
     run = step("e2e", "Run the suite")["run"]
     assert "CENTRAL=.dx-central bash .dx-central/scripts/e2e-run.sh run" in run
