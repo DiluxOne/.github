@@ -83,6 +83,8 @@ def test_c1_make_pre_pr_starts_wp_env_on_the_fixed_wordpress(tmp_path):
     (central / "scripts").mkdir(parents=True)
     for name in ("e2e-run.sh", "unit-suite.py", "repro-ways.py", "stage-plugin.sh"):
         (central / "scripts" / name).write_text("")
+    for name in ("pre-pr.py", "policy.py", "repos_conf.py"):
+        (central / "scripts" / name).write_text((ROOT / "scripts" / name).read_text())
     (central / "kinds").symlink_to(ROOT / "kinds")
     lines = yaml.safe_load((KIND / "pack.yml").read_text())["pre-pr-make"]["run"]
     assert all(isinstance(line, str) for line in lines), [line for line in lines if not isinstance(line, str)]

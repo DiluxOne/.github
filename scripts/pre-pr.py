@@ -37,6 +37,11 @@ What it must cover is data: a kind's pack says it (kinds/<kind>/pack.yml
                                `pre-pr-tools`, the package of each command
                                not on PATH, one per line (none for a
                                repository of no kind)
+  pre-pr.py wp-env [DIR]       writes the pre-pr's own wp-env config (#1203)
+                               into DIR (build/pre-pr): the checkout's
+                               .wp-env.json and its override, its paths
+                               read from DIR, on WP_ENV_PORT and
+                               WP_ENV_TESTS_PORT
   pre-pr.py --test             self-test
 """
 import json
@@ -152,6 +157,78 @@ def render(make, gate=True):
             "export DX_PRE_PR\n"
             "pre-pr:\n"
             "\t@bash -euo pipefail -c \"$$DX_PRE_PR\"\n")
+
+
+# The pre-pr's own wp-env (#1203): its config in a folder of its own
+# (build/pre-pr), so wp-env, which names an environment after its config's
+# path, never touches the one the checkout's .wp-env.json runs (`make env`),
+# on ports of its own, and destroyed at the end.
+WP_ENV_DIR = "build/pre-pr"
+WP_ENV_LISTS = ("plugins", "themes")
+
+
+def wp_env_config(own, override, port, tests_port, back="../.."):
+    """The pre-pr's .wp-env.json (#1203): the checkout's (OWN, {} for none:
+    the checkout as the one plugin) with its .wp-env.override.json laid
+    over it as wp-env lays it (`config`, `mappings` and each `env` entry
+    merged, any other key replaced), every local path ("." and what starts
+    with "./" or "../") read from the folder it is written in (BACK the
+    checkout from there), and PORT and TESTS_PORT its ports, the `env`
+    entries' own dropped. Pure."""
+    def merged(base, over):
+        out = dict(base)
+        for key, value in over.items():
+            if key in ("config", "mappings") and isinstance(out.get(key), dict) and isinstance(value, dict):
+                out[key] = {**out[key], **value}
+            elif key == "env" and isinstance(out.get(key), dict) and isinstance(value, dict):
+                out[key] = {name: merged(out[key].get(name) or {}, v or {}) for name, v in value.items()} | \
+                           {name: v for name, v in out[key].items() if name not in value}
+            else:
+                out[key] = value
+        return out
+
+    def local(value):
+        if isinstance(value, str) and (value == "." or value.startswith(("./", "../")) or value == ".."):
+            return os.path.normpath(os.path.join(back, value))
+        return value
+
+    def rebased(conf):
+        conf = dict(conf)
+        if "core" in conf:
+            conf["core"] = local(conf["core"])
+        for key in WP_ENV_LISTS:
+            if isinstance(conf.get(key), list):
+                conf[key] = [local(x) for x in conf[key]]
+        if isinstance(conf.get("mappings"), dict):
+            conf["mappings"] = {k: local(v) for k, v in conf["mappings"].items()}
+        return conf
+
+    own = own if isinstance(own, dict) and own else {"plugins": ["."]}
+    conf = rebased(merged(own, override if isinstance(override, dict) else {}))
+    if isinstance(conf.get("env"), dict):
+        conf["env"] = {name: {k: v for k, v in rebased(e).items() if k != "port"} if isinstance(e, dict) else e
+                       for name, e in conf["env"].items()}
+    conf["port"], conf["testsPort"] = int(port), int(tests_port)
+    return conf
+
+
+def write_wp_env(directory=WP_ENV_DIR):
+    """Writes the pre-pr's .wp-env.json into DIRECTORY, from the checkout's
+    (the current directory) and WP_ENV_PORT and WP_ENV_TESTS_PORT."""
+    def read(name):
+        if not os.path.isfile(name):
+            return {}
+        with open(name, encoding="utf-8") as fh:
+            return json.load(fh)
+    port, tests_port = os.environ.get("WP_ENV_PORT", ""), os.environ.get("WP_ENV_TESTS_PORT", "")
+    if not (port.isdigit() and tests_port.isdigit()):
+        raise ValueError("WP_ENV_PORT and WP_ENV_TESTS_PORT are the pre-pr's wp-env ports")
+    conf = wp_env_config(read(".wp-env.json"), read(".wp-env.override.json"), port, tests_port,
+                         back=os.path.relpath(".", directory))
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, ".wp-env.json"), "w", encoding="utf-8") as fh:
+        json.dump(conf, fh, indent=2)
+        fh.write("\n")
 
 
 def render_kind(kind):
@@ -489,6 +566,16 @@ def self_test():
         with open(os.path.join(d, ".github", "review-policy.yml"), "w") as fh:
             fh.write("kind: no-such-kind\n")
         check("C1 a kind with no pack needs none", tools(d, have=lambda c: None), [])
+    # #1203 C2: the pre-pr's own wp-env config.
+    conf = wp_env_config({"plugins": [".", "./vendor/x", "https://x.zip", "akismet"], "themes": ["/abs/t"], "core": None,
+                          "mappings": {"a": "./m"}, "config": {"A": 1}, "env": {"tests": {"port": 1, "mappings": {"b": "../o"}}}},
+                         {"config": {"B": 2}, "env": {"tests": {"config": {"C": 3}}}}, "8890", "8891")
+    check("#1203 C2 local paths are read from build/pre-pr, others kept",
+          (conf["plugins"], conf["themes"], conf["core"], conf["mappings"], conf["env"]["tests"]["mappings"]),
+          (["../..", "../../vendor/x", "https://x.zip", "akismet"], ["/abs/t"], None, {"a": "../../m"}, {"b": "../../../o"}))
+    check("#1203 C2 the override is laid over it, config merged", (conf["config"], conf["env"]["tests"]["config"]), ({"A": 1, "B": 2}, {"C": 3}))
+    check("#1203 C2 its own ports, an env entry's dropped", (conf["port"], conf["testsPort"], "port" in conf["env"]["tests"]), (8890, 8891, False))
+    check("#1203 C2 no config: the checkout is the plugin", wp_env_config({}, {}, 1, 2), {"plugins": ["../.."], "port": 1, "testsPort": 2})
     v = {"wp-cli": "2.12.0"}
     check("#1068 an unpinned wordpress:cli image is drift, and says the version",
           [("`wordpress:cli`" in l, "2.12.0" in l, "`wordpress:cli-2.12.0`" in l) for l in tool_drift("WP_CLI_IMAGE ?= wordpress:cli\n", v)], [(True, True, True)])
@@ -527,6 +614,13 @@ def main(argv):
     if argv[:1] == ["tools"] and len(argv) <= 2:
         for package in tools(argv[1] if len(argv) == 2 else "."):
             print(package)
+        return 0
+    if argv[:1] == ["wp-env"] and len(argv) <= 2:
+        try:
+            write_wp_env(argv[1] if len(argv) == 2 else WP_ENV_DIR)
+        except (ValueError, OSError) as e:
+            print(f"pre-pr: {e}", file=sys.stderr)
+            return 1
         return 0
     if argv[:1] == ["render"] and len(argv) <= 2:
         if len(argv) == 1:

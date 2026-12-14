@@ -36,11 +36,12 @@ python3 -c 'import json, os, sys; print(json.dumps({"cmd": sys.argv[1], "args": 
 """
 
 
-def make_pre_pr(tmp_path, policy=None, own_makefile=""):
+def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None):
     """`make pre-pr` of a plugin checkout with the pack's dx.mk (the gate
     left out, it is tested on its own), against a central whose own
     scripts do nothing but the kind's, and with every outside command a
-    stub: what ran, each as a dict of STUB."""
+    stub: what ran, each as a dict of STUB. FAIL_ON: a text that fails
+    the docker command that holds it."""
     central = tmp_path / "central"
     (central / "scripts").mkdir(parents=True)
     for name in ("e2e-run.sh", "unit-suite.py", "repro-ways.py", "stage-plugin.sh"):
@@ -52,7 +53,7 @@ def make_pre_pr(tmp_path, policy=None, own_makefile=""):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name in ("docker", "composer", "php", "wp", "npm", "npx"):
-        (bin_dir / name).write_text(STUB)
+        (bin_dir / name).write_text(STUB + (f'case "$*" in *{fail_on}*) exit 3 ;; esac\n' if fail_on and name == "docker" else ""))
         (bin_dir / name).chmod(0o755)
     work = tmp_path / "my-plugin"
     work.mkdir()
@@ -92,3 +93,41 @@ def test_c1_no_php_on_the_host(tmp_path):
     assert any(a[0] == "php" and a[1].endswith("/wp") and a[2:4] == ["i18n", "make-pot"] for a in inside), inside
     # The checkout is mounted where it is, and run from there.
     assert all(f"{work}:{work}" in a and a[a.index("-w") + 1] == str(work) for a in docker), docker
+
+
+def wp_env_calls(ran):
+    return [r for r in ran if r["cmd"] == "npx" and r["args"][:1] == ["wp-env"]]
+
+
+def test_c2_maintainer_env_untouched_own_ports_destroyed(tmp_path):
+    done, ran, work = make_pre_pr(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    own = work / "build" / "pre-pr"
+    calls = wp_env_calls(ran)
+    assert calls, "make pre-pr started no wp-env"
+    # Every wp-env call is the pre-pr's own: its config under build/pre-pr,
+    # never the checkout's, which is the one `make env` runs.
+    assert [c["args"] for c in calls if c["cwd"] != str(own)] == [], calls
+    # On its own ports, never wp-env's defaults (8888, 8889), which the
+    # maintainer's environment holds.
+    ports = {(c["port"], c["tests_port"]) for c in calls}
+    assert len(ports) == 1, ports
+    port, tests_port = ports.pop()
+    assert port and tests_port and {port, tests_port}.isdisjoint({"8888", "8889"}), (port, tests_port)
+    config = json.loads((own / ".wp-env.json").read_text())
+    assert (str(config.get("port")), str(config.get("testsPort"))) == (port, tests_port), config
+    # The checkout's own config, its paths read from build/pre-pr: the plugin
+    # is mounted under the checkout's folder name, its mappings kept.
+    assert config["plugins"] == ["../.."], config
+    assert config["mappings"] == {"wp-content/mu-plugins/x": "../../tests/mu"}, config
+    assert (work / ".wp-env.json").read_text() == json.dumps({"core": None, "plugins": ["."], "mappings": {"wp-content/mu-plugins/x": "./tests/mu"}})
+    # Destroyed at the end, never only stopped.
+    assert calls[0]["args"][:2] == ["wp-env", "start"] and calls[-1]["args"][:3] == ["wp-env", "destroy", "--force"], calls
+    assert not [c for c in calls if c["args"][:2] == ["wp-env", "stop"]], calls
+
+
+def test_c2_destroyed_even_when_a_step_fails(tmp_path):
+    done, ran, work = make_pre_pr(tmp_path, fail_on="review-rules.php")
+    assert done.returncode != 0
+    calls = wp_env_calls(ran)
+    assert calls and calls[-1]["args"][:3] == ["wp-env", "destroy", "--force"] and calls[-1]["cwd"] == str(work / "build" / "pre-pr"), calls
