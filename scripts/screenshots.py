@@ -310,7 +310,11 @@ def self_test():
         check("C4 a spec the change touches is one of them", plan(conf, ["tests/e2e/specs/admin.spec.ts", "readme.txt"], d)["specs"], ["tests/e2e/specs/admin.spec.ts"])
         check("C4 a path only a unit test covers runs nothing", plan(conf, ["includes/a.php"], d)["specs"], [])
         check("C4 nor does a mapped spec that is not there", plan(ways.merged(pack, {"repro": {"affected": [{"paths": ["a.css"], "tests": ["tests/e2e/specs/gone.spec.ts"]}]}}), ["a.css"], d)["specs"], [])
-        check("C4 no browser way, nothing runs", plan(ways.merged(pack, {"repro": {"ways": {"browser": False}}}), ["assets/css/front.css"], d)["specs"], [])
+        # Every way of the browser layer off (browser-network and
+        # browser-single are of it too): with the pack's map (#1146) front.css
+        # names front-layout.spec.ts, which no way then runs.
+        none = {"repro": {"ways": {n: False for n, w in ways.merged(pack, {})["ways"].items() if "browser" in ways.layers(w)}}}
+        check("C4 no browser way, nothing runs", plan(ways.merged(pack, none), ["assets/css/front.css"], d)["specs"], [])
         check("C4 the way's setup and its shots command come from the pack",
               (p["setup"][0], "cp /c/kinds/wordpress-plugin/playwright.dx-repro.config.ts" in " ".join(p["setup"]), p["shots"], p["teardown"]),
               ("npm ci --no-audit --no-fund", True, f"npx playwright test -c {CONFIG} --project=chromium {{tests}}", "npx wp-env stop"))

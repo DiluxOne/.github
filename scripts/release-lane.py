@@ -412,23 +412,31 @@ def decide(p, results, lane_run=""):
 
 def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     """The release pull request, merged, the tag, the move and the Release,
-    of the commit the scenarios tried (the plan's `sha`) and nothing else:
-    main past it releases nothing (the next green run plans it again). An
+    of the commit the scenarios tried (the plan's `sha`) and nothing else.
+    Main past it still releases it (#1185): the release pull request is
+    built at that commit, brought up to date by merge_when_checked, and the
+    tag and `vN` point at the commit the scenarios tried, never at main or
+    the merge; what merged after it is planned by its own green run. An
     earlier lane's release pull request of this version, still open, is
     reused; one someone else opened there stops it, nothing pushed (#925).
-    A release pull request merged on a main that moved meanwhile (brought
-    up to date by merge_when_checked) tags the commit the scenarios tried,
-    not its merge, and only when the merge changed CHANGELOG.md alone.
-    Returns {moved_at, version, previous}, with `error` when the
-    Release could not be published after `vN` moved (the watch still runs);
-    or {do: none, why} when main moved."""
+    A release pull request merged on a main that moved (before the step or
+    while it waited) tags the commit the scenarios tried, not its merge,
+    and only when the merge changed CHANGELOG.md alone. Returns {moved_at,
+    version, previous}, with `error` when the Release could not be
+    published after `vN` moved (the watch still runs); or {do: none, why}
+    when main no longer holds the commit the scenarios tried."""
     version, major, planned = p["version"], p["major"], p.get("sha") or ""
     if not planned:
         raise RuntimeError("the plan names no commit: nothing is released that the scenarios did not try")
     run("git", "-C", root, "fetch", "-q", "origin", "main")
     head = run("git", "-C", root, "rev-parse", "origin/main").strip()
     if head != planned:
-        return {"do": "none", "why": f"main moved past {planned[:12]}, the commit the scenarios tried: its own green run plans it again"}
+        # #1185: main moved past it, which still releases it; only a main
+        # that no longer holds it (a history rewritten) releases nothing.
+        try:
+            run("git", "-C", root, "merge-base", "--is-ancestor", planned, "origin/main")
+        except RuntimeError:
+            return {"do": "none", "why": f"main ({head[:12]}) no longer holds {planned[:12]}, the commit the scenarios tried: nothing released"}
     # #1178: a watch of the last release still running may move `vN` back:
     # this lane moves nothing, and the next one releases this commit.
     watching = watch_running(repo, run)
@@ -448,8 +456,10 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     run("git", "-C", root, "commit", "-qam", f"chore: release {version}")
     # The ruleset refuses an unsigned commit on any branch (#610, #780): the
     # commit is made again through the API with GH_TOKEN (scripts/api-
-    # commit.py), which GitHub signs, onto the planned commit, which is main
-    # on GitHub. It runs from the checkout, as candidate() does.
+    # commit.py), which GitHub signs, onto the planned commit, which is on
+    # main on GitHub (main itself, or below it when main moved, #1185: the
+    # pull request is then BEHIND and merge_when_checked updates it). It
+    # runs from the checkout, as candidate() does.
     pushed = run(sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch, "--onto", "HEAD~1", "--force")
     # The head it pushed (api-commit.py says "<branch> is at <sha> on
     # GitHub"): the one the merge follows, never the reused pull request's
@@ -467,7 +477,8 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     parent = run("git", "-C", root, "rev-parse", f"{sha}^").strip()
     target = sha
     if parent != planned:
-        # Main moved while it merged (#925, the Spec's rule E): the merge's
+        # Main moved before the step or while it merged (#925, the Spec's
+        # rule E; #1185): the merge's
         # parent carries commits no scenario played, so the tag is the
         # commit they tried, on main below it, once the merge is the lane's
         # own release (its diff is CHANGELOG.md alone); CHANGELOG.md gains
@@ -1497,10 +1508,15 @@ def self_test():
         check("C4: its GitHub Release is published", fake.has("gh", "release", "create", "v7.10.1"), True)
         check("C4: no person's step: no release issue", fake.has("gh", "issue", "create"), False)
         check("C4: what the watch needs", (d["version"], d["previous"], "error" in d), ("v7.10.1", "v7.10.0", False))
-        # Main moved past the commit the scenarios tried.
-        fake = merged(main="p2")
+        # Main moved past the commit the scenarios tried (#1185): it is
+        # still released, tagged at that commit, never at main or the merge.
+        fake = merged(main="p2", parent="p2", **{"diff --name-only": "CHANGELOG.md\n"})
         d = act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)
-        check("main moved since the plan: nothing released, the next green run plans it", (d["do"], fake.has("gh", "pr"), [c for c in fake.calls if c[3:4] == ("tag",)]), ("none", False, []))
+        check("#1185: main moved since the plan: the commit the scenarios tried is released, never main",
+              (d["do"], d.get("version"), [c[-1] for c in fake.calls if c[3:4] == ("tag",)]), ("release", "v7.10.1", ["p1", "p1^{commit}"]))
+        fake = merged(main="p2", **{"merge-base --is-ancestor p1 origin/main": lambda a: (_ for _ in ()).throw(RuntimeError("exit 1"))})
+        d = act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)
+        check("#1185: main no longer holds the commit the scenarios tried: nothing released", (d["do"], fake.has("gh", "pr"), [c for c in fake.calls if c[3:4] == ("tag",)]), ("none", False, []))
         fake = merged(parent="p2")
         try:
             act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)

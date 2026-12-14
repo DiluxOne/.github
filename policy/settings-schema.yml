@@ -363,6 +363,14 @@ files:
       read-by: [scripts/docs-check.py]
       issue: "#957"
       says: The docs the documentation check asks to change with a path of the repository.
+    - key: test-hosts
+      default: []
+      org: never
+      repo: any
+      limit: "plain host names (no wildcard, scheme or port); the local hosts are always there"
+      read-by: [kinds/wordpress-plugin/offline-setup.sh]
+      issue: "#1147"
+      says: The hosts a plugin's tests may reach; every other outgoing request of WordPress is blocked.
     - key: trusted-authors
       org: any
       repo: any
@@ -604,7 +612,7 @@ files:
       org: any
       repo: add-only
       limit: a repository adds exceptions with `kind-settings`, never turns a gate off
-      read-by: [scripts/policy.py]
+      read-by: [scripts/policy.py, scripts/test-level.py]
       issue: "#191"
       says: The kind's settings for its checks.
     - key: autopilot
