@@ -760,6 +760,10 @@ jobs:
           ref: ${{ inputs.central-ref || job.workflow_sha }}
           path: .dx-central
           persist-credentials: false
+          # The script that reads the markers alone: no configuration of the
+          # organisation is read here.
+          sparse-checkout: scripts/e2e-run.sh
+          sparse-checkout-cone-mode: false
       # None found is no error here: the check below names the missing shards.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
