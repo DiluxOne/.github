@@ -42,13 +42,19 @@ What it must cover is data: a kind's pack says it (kinds/<kind>/pack.yml
   pre-pr.py wp-env [DIR]       writes the pre-pr's own wp-env config (#1203)
                                into DIR (build/pre-pr): the checkout's
                                .wp-env.json and its override, its paths
-                               read from DIR, on WP_ENV_PORT and
-                               WP_ENV_TESTS_PORT
+                               read from DIR, on ports of its own, which
+                               it prints ("PORT TESTS_PORT")
+  pre-pr.py integration-targets [DIR]
+                               where the integration suite runs, as the
+                               checkout's caller of plugin-tests-wp.yml
+                               says (#1203): "single", "network" or both,
+                               single first; nothing when it is off
   pre-pr.py --test             self-test
 """
 import json
 import os
 import re
+import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -131,10 +137,13 @@ def own_steps(conf):
     """The steps of its pack a repository runs itself (#1203), from its
     .github/review-policy.yml (a dict, its text, or None): `pre-pr-own`,
     a list of names. Raises ValueError on one that is not a list of
-    names. Pure."""
+    names, or on a text that is not YAML. Pure."""
     if isinstance(conf, str):
         import yaml
-        conf = yaml.safe_load(conf)
+        try:
+            conf = yaml.safe_load(conf)
+        except yaml.YAMLError as e:
+            raise ValueError(f"its .github/review-policy.yml is not YAML: {e}") from None
     own = (conf if isinstance(conf, dict) else {}).get("pre-pr-own") or []
     if not isinstance(own, list) or not all(isinstance(x, str) and x for x in own):
         raise ValueError("`pre-pr-own` is a list of the names of the pack's `pre-pr-make` steps")
@@ -204,28 +213,72 @@ def render(make, gate=True, own=()):
 # on ports of its own, and destroyed at the end.
 WP_ENV_DIR = "build/pre-pr"
 WP_ENV_LISTS = ("plugins", "themes")
+# Where a wp-env environment runs when its config names no port.
+WP_ENV_DEFAULT_PORTS = (8888, 8889)
+
+
+def is_port_key(key):
+    """A wp-env key that names a port: port, testsPort, mysqlPort,
+    phpmyadminPort... (any env entry's too)."""
+    return isinstance(key, str) and key.lower().endswith("port")
+
+
+def taken_ports(conf, environ=None):
+    """The ports the checkout's own environment may hold (#1203): wp-env's
+    defaults, WP_ENV_PORT and WP_ENV_TESTS_PORT, and every port its config
+    (CONF, override laid over it) names, at the root or in an `env` entry.
+    Pure."""
+    environ = os.environ if environ is None else environ
+    out = set(WP_ENV_DEFAULT_PORTS)
+    for name in ("WP_ENV_PORT", "WP_ENV_TESTS_PORT"):
+        if str(environ.get(name, "")).isdigit():
+            out.add(int(environ[name]))
+    entries = [conf] + list((conf.get("env") or {}).values() if isinstance(conf.get("env"), dict) else [])
+    for entry in entries:
+        if isinstance(entry, dict):
+            out.update(int(v) for k, v in entry.items() if is_port_key(k) and str(v).isdigit())
+    return out
+
+
+def pre_pr_ports(conf, environ=None):
+    """The pre-pr's two ports (#1203): DX_PRE_PR_PORT and the next, when a
+    person sets it; otherwise the two after every port the checkout's
+    environment may hold (taken_ports), so a running `make env` keeps its
+    own. Pure."""
+    environ = os.environ if environ is None else environ
+    given = str(environ.get("DX_PRE_PR_PORT", ""))
+    if given:
+        if not given.isdigit():
+            raise ValueError(f"DX_PRE_PR_PORT is a port, not {given!r}")
+        return int(given), int(given) + 1
+    first = max(taken_ports(conf, environ)) + 1
+    return first, first + 1
+
+
+def merged_config(base, over):
+    """OVER laid over BASE as wp-env lays .wp-env.override.json over
+    .wp-env.json: `config`, `mappings` and `lifecycleScripts` merged, each
+    `env` entry merged the same way, any other key replaced. Pure."""
+    out = dict(base)
+    for key, value in over.items():
+        if key in ("config", "mappings", "lifecycleScripts") and isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = {**out[key], **value}
+        elif key == "env" and isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = {name: merged_config(out[key].get(name) or {}, v or {}) for name, v in value.items()} | \
+                       {name: v for name, v in out[key].items() if name not in value}
+        else:
+            out[key] = value
+    return out
 
 
 def wp_env_config(own, override, port, tests_port, back="../.."):
     """The pre-pr's .wp-env.json (#1203): the checkout's (OWN, {} for none:
     the checkout as the one plugin) with its .wp-env.override.json laid
-    over it as wp-env lays it (`config`, `mappings` and each `env` entry
-    merged, any other key replaced), every local path ("." and what starts
-    with "./" or "../") read from the folder it is written in (BACK the
-    checkout from there), and PORT and TESTS_PORT its ports, the `env`
-    entries' own dropped. Pure."""
-    def merged(base, over):
-        out = dict(base)
-        for key, value in over.items():
-            if key in ("config", "mappings") and isinstance(out.get(key), dict) and isinstance(value, dict):
-                out[key] = {**out[key], **value}
-            elif key == "env" and isinstance(out.get(key), dict) and isinstance(value, dict):
-                out[key] = {name: merged(out[key].get(name) or {}, v or {}) for name, v in value.items()} | \
-                           {name: v for name, v in out[key].items() if name not in value}
-            else:
-                out[key] = value
-        return out
-
+    over it (merged_config), every local path ("." and what starts with
+    "./" or "../") read from the folder it is written in (BACK the
+    checkout from there), each lifecycle script run from the checkout, and
+    PORT and TESTS_PORT its ports, every other port it names dropped (the
+    checkout's environment holds those). Pure."""
     def local(value):
         if isinstance(value, str) and (value == "." or value.startswith(("./", "../")) or value == ".."):
             return os.path.normpath(os.path.join(back, value))
@@ -240,34 +293,79 @@ def wp_env_config(own, override, port, tests_port, back="../.."):
                 conf[key] = [local(x) for x in conf[key]]
         if isinstance(conf.get("mappings"), dict):
             conf["mappings"] = {k: local(v) for k, v in conf["mappings"].items()}
-        return conf
+        if isinstance(conf.get("lifecycleScripts"), dict):
+            conf["lifecycleScripts"] = {k: f"cd {shlex.quote(back)} && {v}" if isinstance(v, str) and v else v
+                                        for k, v in conf["lifecycleScripts"].items()}
+        return {k: v for k, v in conf.items() if not is_port_key(k)}
 
     own = own if isinstance(own, dict) and own else {"plugins": ["."]}
-    conf = rebased(merged(own, override if isinstance(override, dict) else {}))
+    conf = rebased(merged_config(own, override if isinstance(override, dict) else {}))
     if isinstance(conf.get("env"), dict):
-        conf["env"] = {name: {k: v for k, v in rebased(e).items() if k != "port"} if isinstance(e, dict) else e
-                       for name, e in conf["env"].items()}
+        conf["env"] = {name: rebased(e) if isinstance(e, dict) else e for name, e in conf["env"].items()}
     conf["port"], conf["testsPort"] = int(port), int(tests_port)
     return conf
 
 
 def write_wp_env(directory=WP_ENV_DIR):
     """Writes the pre-pr's .wp-env.json into DIRECTORY, from the checkout's
-    (the current directory) and WP_ENV_PORT and WP_ENV_TESTS_PORT."""
+    (the current directory), on the ports pre_pr_ports() picks, and
+    returns them."""
     def read(name):
         if not os.path.isfile(name):
             return {}
         with open(name, encoding="utf-8") as fh:
             return json.load(fh)
-    port, tests_port = os.environ.get("WP_ENV_PORT", ""), os.environ.get("WP_ENV_TESTS_PORT", "")
-    if not (port.isdigit() and tests_port.isdigit()):
-        raise ValueError("WP_ENV_PORT and WP_ENV_TESTS_PORT are the pre-pr's wp-env ports")
-    conf = wp_env_config(read(".wp-env.json"), read(".wp-env.override.json"), port, tests_port,
-                         back=os.path.relpath(".", directory))
+    own, override = read(".wp-env.json"), read(".wp-env.override.json")
+    port, tests_port = pre_pr_ports(merged_config(own if isinstance(own, dict) else {}, override if isinstance(override, dict) else {}))
+    conf = wp_env_config(own, override, port, tests_port, back=os.path.relpath(".", directory))
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, ".wp-env.json"), "w", encoding="utf-8") as fh:
         json.dump(conf, fh, indent=2)
         fh.write("\n")
+    return port, tests_port
+
+
+# The reusable workflow whose integration job the pack's pre-pr mirrors.
+TESTS_WORKFLOW = "plugin-tests-wp.yml"
+
+
+def integration_targets(directory="."):
+    """Where the integration suite runs (#1203), as the checkout's caller of
+    plugin-tests-wp.yml says, read with the plan CI reads
+    (scripts/test-targets.py integration): its `integration-targets`, or
+    the network unless `multisite` is false; none when `integration` is
+    false. Single first, the network converting the tests site for good.
+    A caller with no such job: the workflow's defaults (the network). An
+    input given as an expression counts as left out."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("test_targets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-targets.py"))
+    targets = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(targets)
+    given = {}
+    folder = os.path.join(directory, ".github", "workflows")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith((".yml", ".yaml")):
+            continue
+        data = policy.load_yaml(os.path.join(folder, name)) or {}
+        for job in (data.get("jobs") or {}).values() if isinstance(data, dict) else []:
+            if isinstance(job, dict) and str(job.get("uses") or "").split("@")[0].endswith("/" + TESTS_WORKFLOW):
+                given = job.get("with") if isinstance(job.get("with"), dict) else {}
+                break
+        if given:
+            break
+
+    def value(key):
+        v = given.get(key)
+        if v is None or "${{" in str(v):
+            return ""
+        return json.dumps(v) if isinstance(v, list) else str(v).lower() if isinstance(v, bool) else str(v)
+    env = {"INTEGRATION": value("integration"), "MULTISITE": value("multisite"), "INTEGRATION_TARGETS": value("integration-targets")}
+    try:
+        plan = targets.integration(env)
+    except targets.InputError as e:
+        raise ValueError(f"its caller of {TESTS_WORKFLOW}: {e}") from None
+    sites = {t["site"] for t in plan if t.get("enabled")}
+    return [site for site in ("single", "network") if site in sites]
 
 
 def render_kind(kind, own=(), gate=True):
@@ -616,6 +714,31 @@ def self_test():
     check("#1203 C2 the override is laid over it, config merged", (conf["config"], conf["env"]["tests"]["config"]), ({"A": 1, "B": 2}, {"C": 3}))
     check("#1203 C2 its own ports, an env entry's dropped", (conf["port"], conf["testsPort"], "port" in conf["env"]["tests"]), (8890, 8891, False))
     check("#1203 C2 no config: the checkout is the plugin", wp_env_config({}, {}, 1, 2), {"plugins": ["../.."], "port": 1, "testsPort": 2})
+    life = wp_env_config({"lifecycleScripts": {"afterStart": "bash bin/a.sh"}}, {"lifecycleScripts": {"afterDestroy": "x"}}, 1, 2)
+    check("#1203 C2 lifecycle scripts merged as wp-env does, run from the checkout", life["lifecycleScripts"],
+          {"afterStart": "cd ../.. && bash bin/a.sh", "afterDestroy": "cd ../.. && x"})
+    check("#1203 C2 every other port the checkout names is dropped",
+          wp_env_config({"mysqlPort": 3306, "env": {"tests": {"phpmyadminPort": 9000, "port": 1}}}, {}, 5, 6),
+          {"env": {"tests": {}}, "port": 5, "testsPort": 6})
+    check("#1203 C2 the default ports: past wp-env's", pre_pr_ports({}, {}), (8890, 8891))
+    check("#1203 C2 past the ones the checkout's config and WP_ENV_PORT name",
+          (pre_pr_ports({"port": 8890, "testsPort": 8891}, {}), pre_pr_ports({}, {"WP_ENV_PORT": "9100", "WP_ENV_TESTS_PORT": "9101"})),
+          ((8892, 8893), (9102, 9103)))
+    check("#1203 C2 DX_PRE_PR_PORT decides", pre_pr_ports({"port": 9999}, {"DX_PRE_PR_PORT": "7000"}), (7000, 7001))
+    with tempfile.TemporaryDirectory() as d:
+        check("#1203 C3 no caller: the network, the workflow's default", integration_targets(d), ["network"])
+        os.makedirs(os.path.join(d, ".github", "workflows"))
+        for given, want in (({"integration-targets": '["network","single"]'}, ["single", "network"]),
+                            ({"multisite": False}, ["single"]), ({"integration": False}, []),
+                            ({"multisite": "${{ inputs.m }}"}, ["network"])):
+            with open(os.path.join(d, ".github", "workflows", "t.yml"), "w") as fh:
+                json.dump({"jobs": {"t": {"uses": "DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7", "with": given}}}, fh)
+            check(f"#1203 C3 the caller's {given} runs it on {want}", integration_targets(d), want)
+    try:
+        own_steps("pre-pr-own: [lint\n")
+        check("#1203 C4 a policy that is not YAML is refused as a ValueError", "passed", "raised")
+    except ValueError:
+        check("#1203 C4 a policy that is not YAML is refused as a ValueError", "raised", "raised")
     # #1203 C4: the steps a repository runs itself.
     wp_make = policy.load_yaml(policy.pack_path("wordpress-plugin")).get("pre-pr-make")
     check("#1203 C4 every step of the pack names exactly one line", len(skipped(wp_make, list(wp_make.get("steps") or {}))),
@@ -672,8 +795,15 @@ def main(argv):
         return 0
     if argv[:1] == ["wp-env"] and len(argv) <= 2:
         try:
-            write_wp_env(argv[1] if len(argv) == 2 else WP_ENV_DIR)
+            print(*write_wp_env(argv[1] if len(argv) == 2 else WP_ENV_DIR))
         except (ValueError, OSError) as e:
+            print(f"pre-pr: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if argv[:1] == ["integration-targets"] and len(argv) <= 2:
+        try:
+            print(" ".join(integration_targets(argv[1] if len(argv) == 2 else ".")))
+        except ValueError as e:
             print(f"pre-pr: {e}", file=sys.stderr)
             return 1
         return 0

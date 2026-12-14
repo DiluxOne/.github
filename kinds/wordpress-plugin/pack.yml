@@ -57,16 +57,23 @@ pre-pr:
 # `Text Domain` header, as WP-CLI does with no --domain: the checkout's
 # folder is not the slug). The sites are the pre-pr's own (#1203): its
 # wp-env config in build/pre-pr (scripts/pre-pr.py wp-env: the checkout's
-# .wp-env.json and its override, its paths read from there), so wp-env,
-# which names an environment after its config's path, never touches the one
-# the checkout's config runs (`make env`); on ports of its own,
-# DX_PRE_PR_PORT and the next, by default two above WP_ENV_PORT (8890 and
-# 8891 beside wp-env's 8888 and 8889; on the organisation's runners, in the
-# slot's own range), which WP_BASE_URL and WP_NETWORK_URL name as CI's do;
-# destroyed at the end, never only stopped. The integration suite runs on a
-# network, as plugin-tests-wp.yml's integration job does: the tests site
-# made a subdirectory network with the plugin network-activated
-# (network-setup.sh, the browser-network way's too). No repository runs an image of its own
+# .wp-env.json and its override, its paths and lifecycle scripts read from
+# there), so wp-env, which names an environment after its config's path,
+# never touches the one the checkout's config runs (`make env`); on ports of
+# its own, DX_PRE_PR_PORT and the next, by default the two after every port
+# the checkout's environment may hold (wp-env's 8888 and 8889, WP_ENV_PORT,
+# WP_ENV_TESTS_PORT and the ports its config names), which WP_BASE_URL and
+# WP_NETWORK_URL name as CI's do; destroyed and removed at the end, never
+# only stopped. The integration suite runs where plugin-tests-wp.yml's
+# integration jobs run it, read from the checkout's caller of that workflow
+# (scripts/pre-pr.py integration-targets: `integration-targets`, or the
+# network unless `multisite` is false): the single site first, then the
+# tests site made a subdirectory network with the plugin network-activated
+# (network-setup.sh, the browser-network way's too). E2E runs from the
+# checkout, where Playwright's configuration is; a spec (or that
+# configuration) that calls wp-env itself would reach the checkout's own
+# environment, so then E2E is left to the pull request, saying so, and the
+# repository that wants it locally names `e2e` in `pre-pr-own`. No repository runs an image of its own
 # (`WP_CLI_IMAGE`): the drift check reports a Makefile that still names
 # another (scripts/pre-pr.py tool_drift). `image` is the PHP image that
 # composer, php and wp run in (#1203, scripts/pre-pr.py in_image): none of
@@ -81,7 +88,7 @@ pre-pr-make:
     - 'test -f "$central/scripts/pre-pr.py" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
     - central=$(cd "$central" && pwd -P)
     - dx_tools=${DX_TOOLS:-"$(git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/dx-pre-pr")/dx-tools"}
-    - if [ -f "$central/scripts/tool.sh" ]; then bash "$central/scripts/tool.sh" wp-cli "$dx_tools/wp"; export PATH="$dx_tools:$PATH"; fi
+    - 'if [ -f "$central/scripts/tool.sh" ]; then bash "$central/scripts/tool.sh" wp-cli "$dx_tools/wp"; case ":$PATH:" in *":$dx_tools/bin:"*) ;; *) export PATH="$dx_tools:$PATH" ;; esac; fi'
     - composer install --no-interaction --prefer-dist --no-progress
     - composer lint
     - composer stan
@@ -92,21 +99,21 @@ pre-pr-make:
     - bash "$central/kinds/wordpress-plugin/offline-setup.sh" apply
     - WP_ENV_CORE=$(bash "$central/kinds/wordpress-plugin/wp-core.sh")
     - export WP_ENV_CORE
-    - dx_port=${DX_PRE_PR_PORT:-$((${WP_ENV_PORT:-8888} + 2))}
-    - export WP_ENV_PORT=$dx_port WP_ENV_TESTS_PORT=$((dx_port + 1))
-    - export WP_BASE_URL="http://localhost:$WP_ENV_PORT" WP_NETWORK_URL="http://localhost:$WP_ENV_TESTS_PORT"
-    - python3 "$central/scripts/pre-pr.py" wp-env build/pre-pr
+    - ports=$(python3 "$central/scripts/pre-pr.py" wp-env build/pre-pr)
+    - read -r WP_ENV_PORT WP_ENV_TESTS_PORT <<< "$ports"
+    - export WP_ENV_PORT WP_ENV_TESTS_PORT WP_BASE_URL="http://localhost:$WP_ENV_PORT" WP_NETWORK_URL="http://localhost:$WP_ENV_TESTS_PORT"
     - slug=${PWD##*/}
     - (cd build/pre-pr && npx wp-env start)
-    - (cd build/pre-pr && bash "$central/kinds/wordpress-plugin/network-setup.sh" "$slug")
-    - (cd build/pre-pr && npx wp-env run tests-cli sh -c "cd wp-content/plugins/$slug && php vendor/bin/phpunit -c phpunit-integration.xml")
+    - targets=$(python3 "$central/scripts/pre-pr.py" integration-targets)
+    - 'for site in $targets; do if [ "$site" = network ]; then (cd build/pre-pr && bash "$central/kinds/wordpress-plugin/network-setup.sh" "$slug"); fi; echo "pre-pr: integration suite, $site"; (cd build/pre-pr && npx wp-env run tests-cli sh -c "cd wp-content/plugins/$slug && php vendor/bin/phpunit -c phpunit-integration.xml"); done'
     - plan=$(git diff --name-only origin/main...HEAD | DIR=. REPO_POLICY=.github/review-policy.yml python3 "$central/scripts/repro-ways.py" affected 2>/dev/null) || plan='{"targeted":false}'
-    - TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run
+    - 'if grep -rqsE --include="*.[cm]js" --include="*.js" --include="*.ts" "wp-env.{0,4}run" tests/e2e playwright.config.*; then echo "pre-pr: E2E left to the pull request: its specs call wp-env run from the checkout, which reaches the checkout''s own environment (make env), not the pre-pr''s; name e2e in pre-pr-own to run them yourself" >&2; else TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run; fi'
     - tree=$(STAGE_ROOT=$(mktemp -d) bash "$central/scripts/stage-plugin.sh" "${PWD##*/}")
     - php "$central/scripts/review-rules.php" --kind wordpress-plugin --repo . --tree "$tree"
     - 'if command -v wp >/dev/null; then out=$(wp i18n make-pot "$tree" "$tree.pot" 2>&1) || { printf "%s\n" "$out" >&2; exit 1; }; if printf "%s\n" "$out" | grep -E "^(Warning|Error):" >&2; then echo "pre-pr: wp i18n make-pot reported warnings, as the i18n check of the pull request does" >&2; exit 1; fi; fi'
   finally:
     - (cd build/pre-pr && npx wp-env destroy --force)
+    - rm -rf build/pre-pr
     - bash "${DX_CENTRAL:-.dx-central}/kinds/wordpress-plugin/offline-setup.sh" restore
   # The steps a repository may run itself (#1203): it names them in its
   # .github/review-policy.yml (`pre-pr-own: [lint, e2e]`), runs them as
@@ -117,7 +124,7 @@ pre-pr-make:
     analysis: [composer stan, "composer psalm:taint"]
     unit: ['unit-suite.py" run']
     translations: ['plugin-i18n.sh" check']
-    integration: [network-setup.sh, phpunit-integration.xml]
+    integration: ['pre-pr.py" integration-targets', phpunit-integration.xml]
     e2e: ['repro-ways.py" affected', 'e2e-run.sh" run']
     review-rules: [review-rules.php]
     i18n: [i18n make-pot]

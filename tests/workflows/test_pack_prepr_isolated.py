@@ -29,26 +29,40 @@ def pre_pr():
 
 
 # Each stub records how it was called, one JSON line: the command, its
-# arguments, the directory and the wp-env ports it saw.
+# arguments, the directory and the wp-env ports it saw. `wp-env start`
+# keeps a copy of the config it starts (the pre-pr removes it at the end).
 STUB = """#!/usr/bin/env bash
 python3 -c 'import json, os, sys; print(json.dumps({"cmd": sys.argv[1], "args": sys.argv[2:], "cwd": os.getcwd(),
   "port": os.environ.get("WP_ENV_PORT", ""), "tests_port": os.environ.get("WP_ENV_TESTS_PORT", "")}))' "$(basename "$0")" "$@" >> "$DX_LOG"
+if [ "$(basename "$0") $1 $2" = "npx wp-env start" ] && [ -f .wp-env.json ]; then cp .wp-env.json "$DX_LOG.started.json"; fi
+"""
+
+# The organisation's tool.sh, stubbed: the WP-CLI phar it installs is a stub
+# too, so a phar run on the host is logged as `wp`.
+TOOL_SH = """#!/usr/bin/env bash
+mkdir -p "$(dirname "$2")"
+cat "$DX_STUB" > "$2"
+chmod 0755 "$2"
 """
 
 
-def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None, relative=False):
+def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None, relative=False, files=None):
     """`make pre-pr` of a plugin checkout with the pack's dx.mk (the gate
     left out, it is tested on its own), against a central whose own
     scripts do nothing but the kind's, and with every outside command a
     stub: what ran, each as a dict of STUB. FAIL_ON: a text that fails
     the docker command that holds it. RELATIVE: DX_CENTRAL given from the
-    checkout, as its default (.dx-central) is."""
+    checkout, as its default (.dx-central) is. FILES: more files of the
+    checkout, {path: text}."""
     central = tmp_path / "central"
     (central / "scripts").mkdir(parents=True)
     for name in ("e2e-run.sh", "unit-suite.py", "repro-ways.py", "stage-plugin.sh"):
         (central / "scripts" / name).write_text("")
+    (central / "scripts" / "e2e-run.sh").write_text('printf \'{"cmd": "e2e-run.sh", "args": [], "cwd": "%s", "port": "", "tests_port": ""}\\n\' "$PWD" >> "$DX_LOG"\n')
+    (central / "scripts" / "tool.sh").write_text(TOOL_SH)
+    (tmp_path / "stub").write_text(STUB)
     shutil.copy(ROOT / "scripts" / "pre-pr.py", central / "scripts" / "pre-pr.py")
-    for name in ("policy.py", "repos_conf.py"):
+    for name in ("policy.py", "repos_conf.py", "test-targets.py"):
         shutil.copy(ROOT / "scripts" / name, central / "scripts" / name)
     (central / "kinds").symlink_to(ROOT / "kinds")
     bin_dir = tmp_path / "bin"
@@ -59,6 +73,9 @@ def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None, relative=F
     work = tmp_path / "my-plugin"
     work.mkdir()
     (work / ".wp-env.json").write_text(json.dumps({"core": None, "plugins": ["."], "mappings": {"wp-content/mu-plugins/x": "./tests/mu"}}))
+    for path, text in (files or {}).items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text)
     if policy is not None:
         (work / ".github").mkdir()
         (work / ".github" / "review-policy.yml").write_text(yaml.safe_dump(policy))
@@ -70,8 +87,9 @@ def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None, relative=F
     (work / "dx.mk").write_text(dx_mk)
     (work / "Makefile").write_text(own_makefile + "include dx.mk\n")
     env = {**os.environ, "DX_CENTRAL": os.path.relpath(central, work) if relative else str(central), "DX_LOG": str(tmp_path / "log.jsonl"),
+           "DX_STUB": str(tmp_path / "stub"),
            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
-    for name in ("WP_ENV_PORT", "WP_ENV_TESTS_PORT", "WP_ENV_CORE", "DX_TOOLS", "DX_RUN"):
+    for name in ("WP_ENV_PORT", "WP_ENV_TESTS_PORT", "WP_ENV_CORE", "DX_TOOLS", "DX_RUN", "DX_PRE_PR_PORT"):
         env.pop(name, None)
     subprocess.run(["git", "init", "-q", str(work)], check=True, env=env)
     done = subprocess.run(["make", "-s", "pre-pr"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
@@ -115,16 +133,29 @@ def test_c2_maintainer_env_untouched_own_ports_destroyed(tmp_path):
     assert len(ports) == 1, ports
     port, tests_port = ports.pop()
     assert port and tests_port and {port, tests_port}.isdisjoint({"8888", "8889"}), (port, tests_port)
-    config = json.loads((own / ".wp-env.json").read_text())
+    config = json.loads((tmp_path / "log.jsonl.started.json").read_text())
     assert (str(config.get("port")), str(config.get("testsPort"))) == (port, tests_port), config
     # The checkout's own config, its paths read from build/pre-pr: the plugin
     # is mounted under the checkout's folder name, its mappings kept.
     assert config["plugins"] == ["../.."], config
     assert config["mappings"] == {"wp-content/mu-plugins/x": "../../tests/mu"}, config
     assert (work / ".wp-env.json").read_text() == json.dumps({"core": None, "plugins": ["."], "mappings": {"wp-content/mu-plugins/x": "./tests/mu"}})
-    # Destroyed at the end, never only stopped.
+    # Destroyed at the end, never only stopped, and its config removed.
     assert calls[0]["args"][:2] == ["wp-env", "start"] and calls[-1]["args"][:3] == ["wp-env", "destroy", "--force"], calls
     assert not [c for c in calls if c["args"][:2] == ["wp-env", "stop"]], calls
+    assert not own.exists()
+
+
+def test_c2_ports_clear_of_the_ones_the_checkout_names(tmp_path):
+    # A checkout whose override already runs its environment on 8890/8891
+    # (diluxone-mail's): the pre-pr's ports are past those.
+    override = json.dumps({"port": 8890, "testsPort": 8891, "env": {"tests": {"mysqlPort": 13306}}})
+    done, ran, work = make_pre_pr(tmp_path, files={".wp-env.override.json": override})
+    assert done.returncode == 0, done.stdout + done.stderr
+    ports = {(c["port"], c["tests_port"]) for c in wp_env_calls(ran)}
+    assert ports == {("13307", "13308")}, ports
+    config = json.loads((tmp_path / "log.jsonl.started.json").read_text())
+    assert "mysqlPort" not in config["env"]["tests"], config
 
 
 def test_c2_destroyed_even_when_a_step_fails(tmp_path):
@@ -146,6 +177,47 @@ def test_c3_integration_on_a_network(tmp_path):
     assert ["wp-env", "run", "tests-cli", "wp", "core", "is-installed", "--network"] in before, before
     assert ["wp-env", "run", "tests-cli", "wp", "plugin", "activate", work.name, "--network"] in before, before
     assert calls.index(["wp-env", "start"]) < before.index(["wp-env", "run", "tests-cli", "wp", "plugin", "activate", work.name, "--network"])
+
+
+CALLER = """jobs:
+  tests:
+    uses: DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7
+    with:
+%s
+"""
+
+
+@pytest.mark.parametrize("given, single, network", [
+    ("      integration-targets: '[\"single\",\"network\"]'", True, True),
+    ("      integration-targets: '[\"single\"]'", True, False),
+    ("      multisite: false", True, False),
+    ("      integration: false", False, False),
+])
+def test_c3_integration_where_ci_runs_it(tmp_path, given, single, network):
+    done, ran, work = make_pre_pr(tmp_path, files={".github/workflows/tests.yml": CALLER % given})
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = [c["args"] for c in wp_env_calls(ran)]
+    suites = [i for i, a in enumerate(calls) if "phpunit-integration.xml" in " ".join(a)]
+    convert = [i for i, a in enumerate(calls) if a[-2:] == [work.name, "--network"]]
+    assert len(suites) == int(single) + int(network), calls
+    assert bool(convert) == network, calls
+    if single and network:
+        # The single site first: the network's conversion is for good.
+        assert suites[0] < convert[0] < suites[1], calls
+
+
+def test_c2_e2e_left_out_when_its_specs_call_wp_env(tmp_path):
+    # A spec that runs `npx wp-env run` from the checkout would reach the
+    # checkout's own environment, not the pre-pr's: E2E is left to the
+    # pull request, saying so.
+    spec = "execSync('npx wp-env run cli wp option get home');\n"
+    done, ran, work = make_pre_pr(tmp_path, files={"tests/e2e/a.spec.ts": spec})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not [r for r in ran if r["cmd"] == "e2e-run.sh"], ran
+    assert "E2E left to the pull request" in done.stderr
+    done, ran, work = make_pre_pr(tmp_path / "plain", files={"tests/e2e/a.spec.ts": "// runs on wp-env's site\n"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [r for r in ran if r["cmd"] == "e2e-run.sh"], ran
 
 
 def test_c4_declared_own_steps_skipped_and_dx_tools_exported(tmp_path):
