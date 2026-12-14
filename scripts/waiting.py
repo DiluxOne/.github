@@ -284,7 +284,9 @@ def blocker(pr, rounds=None):
     if autopilot and not pr.get("isDraft") and bug.startswith("https://github.com/") and head and board.get("queue_bug_head") == head and bug_open(bug):
         return QUEUE_BUG, BUG
     red = str(board.get("main_red") or "")
-    if autopilot and not pr.get("isDraft") and red.startswith("https://github.com/") and head and board.get("main_red_head") == head and bug_open(red):
+    # #1196: a draft too, when the agent stopped on a failure main has too
+    # (`main_red_stop`), at the head it stopped at.
+    if autopilot and (not pr.get("isDraft") or board.get("main_red_stop") is True) and red.startswith("https://github.com/") and head and board.get("main_red_head") == head and bug_open(red):
         return MAIN_RED, MAIN_ISSUE
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER
@@ -452,6 +454,14 @@ def waits_of(item, maintainers):
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if what == "needs-human" and is_pr(item):
+        # #1196 C4: the agent's stop that could not be compared with main.
+        board = board_of(item)[0]
+        commits = (item.get("commits") or {}).get("nodes") or []
+        head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+        unknown = str(board.get("main_red_unknown") or "")
+        if unknown and head and board.get("main_red_unknown_head") == head:
+            out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if logins:
         out["who"] = logins
     return out

@@ -2239,7 +2239,7 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
-def sweep_step(pr, issue_labels=(), runs=0, cap=5):
+def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -2253,6 +2253,10 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5):
     author = (pr.get("author") or {}).get("login", "") if isinstance(pr.get("author"), dict) else str(pr.get("author") or "")
     if "autopilot" not in labels or author not in BOT_LOGINS:
         return "", "not an autopilot pull request"
+    if pr.get("isDraft", True) and red_closed and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
+        # #1196: the agent stopped on a failure main had too, whose issue
+        # closed (`red_closed`): its round runs again, catching up.
+        return "continue", "the agent stopped on a failure of main whose issue is closed: its round runs again"
     if pr.get("isDraft", True):
         # Only behind, with no conflicting hunk (#563 C13): GitHub's
         # update-branch merges main in, a step with no model, and no run is
@@ -4188,6 +4192,79 @@ def main_red_waiting(prs, number):
         if marks and marks[-1] == int(number):
             out.append(pr["number"])
     return out
+
+
+# #1196: the agent's stop after its own `make pre-pr` failed (`check`, its
+# output kept in DX_IO/CHECK_LOG) compared, as #1068 C5 compares a check,
+# with the head of the default branch: the first error line of the output,
+# normalised as the #682 signature is, against the failed steps' logs of
+# the failed jobs there. Found there too, it is not the pull request's: it
+# waits on the `ci:weekly` issue, its stop comment carries MAIN_RED_MARK
+# and this, and the issue's close continues it. Anything uncertain stops
+# for a person as before, the board saying it could not compare.
+CHECK_LOG = "check.log"
+MAIN_RED_STOP = "<!-- dx-main-red-stop -->"
+# Lines that say a step failed, not what failed: make's own, the runner's.
+ERROR_SKIP = re.compile(r"^make(\[\d+\])?: \*\*\*|Process completed with exit code|^Error: Process completed", re.I)
+ERROR_PREFIX = re.compile(r"^\ufeff?(?:\d{4}-\d\d-\d\dT[0-9:.]+Z ?)?(?:##\[error\]|::error(?:\s[^:]*)?::)?\s*")
+# Main's logs read at most: the App's API budget is not spent on them.
+MAIN_LOGS_MAX = 10
+
+
+def error_key(line):
+    """A line as compared with main's (#1196): its timestamp and error mark
+    off, then what changes from run to run replaced as the #682 signature
+    replaces it, its spaces collapsed. Pure."""
+    line = ERROR_PREFIX.sub("", ANSI.sub("", str(line or "")).strip())
+    for pattern, by in SIG_SUBS:
+        line = pattern.sub(by, line)
+    return " ".join(line.split())
+
+
+def prepr_error_line(log):
+    """The first line of a `make pre-pr` output that says what failed
+    (#1196): an error mark, else one the #682 signature counts as failing,
+    never make's or the runner's own line that a step failed; "" with
+    none. Pure."""
+    lines = [ANSI.sub("", l).strip() for l in str(log or "").splitlines()]
+    lines = [l for l in lines if l and not ERROR_SKIP.search(ERROR_PREFIX.sub("", l)) and len(error_key(l)) >= 8]
+    return next((l for l in lines if LOG_MARK.search(l)), "") or next((l for l in lines if FAILING.search(l)), "")
+
+
+def main_head_verdict(line, runs, logs):
+    """Whether the agent's failed `make pre-pr` fails at the head of the
+    default branch too (#1196): `red` with the jobs whose failed steps' log
+    has its error line, `green` when every run there finished and none has
+    it, `unknown` with why when it cannot be told (no error line, nothing
+    finished there, a log that could not be read, runs still going). runs:
+    the runs at that head (the newest of each workflow); logs: (job, log,
+    error) of their failed jobs. Pure."""
+    key = error_key(line)
+    if not key:
+        return "unknown", "its output has no error line to look for"
+    if not [r for r in runs or [] if r.get("status") == "completed"]:
+        return "unknown", "no run has finished at the head of the default branch"
+    found = [j for j, log, err in logs or [] if not err and any(key in error_key(l) for l in str(log or "").splitlines())]
+    if found:
+        return "red", found
+    if any(err for _, _, err in logs or []):
+        return "unknown", "a failed job's log at the head of the default branch could not be read"
+    if any(r.get("status") != "completed" for r in runs or []):
+        return "unknown", "runs at the head of the default branch have not finished"
+    return "green", []
+
+
+def main_red_stop_comment(number, issue_url, jobs, line, why):
+    """The stop comment when the agent's `make pre-pr` failed at a step that
+    fails at the head of the default branch too (#1196): a stop (STOP, so
+    the end reads it as the run's), its MAIN_RED_MARK and MAIN_RED_STOP,
+    the issue it waits on, and no mention, nor `needs-human`. Pure."""
+    runs = ", ".join(f"[{inline_text(scrub(str(j.get('name') or '')), 120)}]({j.get('html_url')})" for j in jobs
+                     if str(j.get("html_url") or "").startswith("https://github.com/"))
+    return (f"{STOP}\n{MAIN_RED_MARK.format(number=number)}\n{MAIN_RED_STOP}\n**The autopilot stopped here, on a failure that is not this pull "
+            f"request's.** {inline_text(scrub(why), 600)}\n\n`make pre-pr` failed at a step that fails at the head of the default branch too "
+            f"({runs}): {quoted_line(line)}\n\nSo nobody is asked for anything here. It waits on {issue_url}, the one issue of that failure; "
+            "when that issue closes the default branch is merged in here and the autopilot continues.\n\n" + AI_LINE)
 
 
 def superseded(run_id, run_head, pr_head, review_conclusion, newer_runs):
@@ -6831,6 +6908,9 @@ def valid_intent(obj):
     if not isinstance(text, str) or not text.strip() or len(text) > INTENTS[kind]:
         return None
     out = {"kind": kind, "text": text}
+    if kind == "stop" and isinstance(obj.get("prepr"), str) and len(obj["prepr"]) <= INTENTS["stop"]:
+        # #1196: the first error line of the agent's failed `make pre-pr`.
+        out["prepr"] = obj["prepr"]
     if kind == "ready" and obj.get("deferred") is True:
         # #673: `make pre-pr` ran out of the agent's step: `verify` runs it.
         out["deferred"] = True
@@ -7038,24 +7118,46 @@ def stop_group(proc, grace=20):
             continue
 
 
-def make_pre_pr(left, log=None, env=None):
+def make_pre_pr(left, log=None, env=None, tee=None):
     """`make pre-pr` in a process group of its own, its output to the
     terminal or to the file log: its exit code, or TIMEOUT once it runs past
     left seconds (None: no limit), its whole group then stopped (#673).
-    ENV (None: this process's) is its environment."""
+    ENV (None: this process's) is its environment. tee (#1196): a file the
+    terminal's output is copied to as well."""
     if left is not None and left <= 0:
         return TIMEOUT
     out = open(log, "w", encoding="utf-8") if log else None
+    copy = open(tee, "wb") if tee and not log else None
+    pump = None
     try:
-        proc = subprocess.Popen(["make", "pre-pr"], stdout=out, stderr=subprocess.STDOUT if out else None, start_new_session=True, env=env)
+        stdout = out or (subprocess.PIPE if copy else None)
+        proc = subprocess.Popen(["make", "pre-pr"], stdout=stdout, stderr=subprocess.STDOUT if stdout else None, start_new_session=True, env=env)
+        if copy:
+            import threading
+
+            def relay():
+                screen = getattr(sys.stdout, "buffer", None)
+                for chunk in iter(lambda: proc.stdout.read1(65536), b""):
+                    copy.write(chunk)
+                    if screen:
+                        screen.write(chunk)
+                        screen.flush()
+
+            pump = threading.Thread(target=relay, daemon=True)
+            pump.start()
         try:
-            return proc.wait(timeout=left)
+            rc = proc.wait(timeout=left)
         except subprocess.TimeoutExpired:
             stop_group(proc)
-            return TIMEOUT
+            rc = TIMEOUT
+        if pump:
+            pump.join(timeout=10)
+        return rc
     finally:
         if out:
             out.close()
+        if copy:
+            copy.close()
 
 
 def timeout_note(head, mode):
@@ -7100,7 +7202,8 @@ def run_pre_pr(io):
     gate_json = gate_result_path()
     if os.path.exists(gate_json):
         os.remove(gate_json)
-    rc = make_pre_pr(time_left(os.environ.get(DEADLINE_ENV, ""), time.time()), env=prepr_env(io))
+    # #1196: its output kept in DX_IO, which a stop compares with main's.
+    rc = make_pre_pr(time_left(os.environ.get(DEADLINE_ENV, ""), time.time()), env=prepr_env(io), tee=os.path.join(io, CHECK_LOG))
     # #956 C4: the security gate's findings, attempt by attempt.
     try:
         with open(gate_json, encoding="utf-8") as fh:
@@ -7117,6 +7220,7 @@ def run_pre_pr(io):
         if note:
             print(note, flush=True)
     mark = {"head": head, "rc": rc if rc == TIMEOUT or not exhausted or rc else 1}
+    make_rc = rc
     if mark["rc"] == 0:
         # #1149: then the "Test first" check, as the pull request runs it.
         print(f"`make pre-pr` passed; now Test first at {head[:7]}, as the pull request's check runs it.", flush=True)
@@ -7138,6 +7242,10 @@ def run_pre_pr(io):
                   f"(`finish ready`, or in a fix round your replies): {later}.")
         elif said:
             print(said)
+    if mark["rc"] != make_rc:
+        # #1196: `make pre-pr`'s own exit code, when Test first or the
+        # gate's attempts changed the verdict: a stop reads it.
+        mark["make"] = make_rc
     with open(os.path.join(io, PRE_PR_MARK), "w", encoding="utf-8") as fh:
         json.dump(mark, fh)
     if mark.get("test-first") == "fail":
@@ -7299,6 +7407,22 @@ def test_first_here(io, head):
         with open(os.path.join(io, TEST_FIRST_NOTE), "w", encoding="utf-8") as fh:
             fh.write(f"Test first at {head[:7]}: {verdict}\n\n{text}\n")
     return verdict, text
+
+
+def stop_prepr(io):
+    """The first error line of the agent's own `make pre-pr` when its last
+    `check` failed in it (#1196: not Test first, nor a time-out), "" when
+    its output has none, None when it did not fail. Read from DX_IO."""
+    mark = read_mark(io) or {}
+    rc = mark.get("make", mark.get("rc"))
+    if not isinstance(rc, int) or isinstance(rc, bool) or rc == 0:
+        return None
+    try:
+        with open(os.path.join(io, CHECK_LOG), encoding="utf-8", errors="replace") as fh:
+            log = fh.read()
+    except OSError:
+        log = ""
+    return prepr_error_line(log)[:INTENTS["stop"]]
 
 
 def read_mark(io):
@@ -7655,7 +7779,13 @@ def agent_helper(argv, io):
             if how == "ask" and not pr_body:
                 print("finish ask needs the draft pull request; without one, finish stop.")
                 return 1
-            queue(io, {"kind": how, "text": text})
+            intent = {"kind": how, "text": text}
+            line = stop_prepr(io) if how == "stop" else None
+            if line is not None:
+                # #1196: its `make pre-pr` failed: the stop is compared with
+                # the head of the default branch when it is applied.
+                intent["prepr"] = line
+            queue(io, intent)
             print("Asked: the question goes on the pull request when you end. End now." if how == "ask"
                   else "Stopped: a person takes it from here. End now.")
             return 0
@@ -7849,8 +7979,16 @@ def _apply_intents(intents, repo, number, pr):
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                     fh.write("retitled=true\n")
             continue
-        argv = {"decision": ["decision", text], "tick": ["tick", it.get("id", "")], "ask": ["finish", "ask", text],
-                "stop": ["finish", "stop", text]}.get(kind)
+        if kind == "stop":
+            # #1196: with its `make pre-pr`'s error line, compared with main.
+            try:
+                rc = finish_stop(repo, number, pr, text, it.get("prepr"))
+            except (RuntimeError, OSError, ValueError, KeyError) as err:
+                print(f"::warning::stop failed: {str(err)[:300]}")
+                rc = 1
+            failed += 1 if rc else 0
+            continue
+        argv = {"decision": ["decision", text], "tick": ["tick", it.get("id", "")], "ask": ["finish", "ask", text]}.get(kind)
         if kind == "credits":
             tmp = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "credits.md")
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -8150,6 +8288,127 @@ def stop_comment(why, log_line="", run_url=""):
     """A stop a person answers (#1062 C5: through stop_body, with the log
     line that caused it, or the engine's own). Pure."""
     return stop_body(why.strip(), log_line, STOP_NEXT, run_url)
+
+
+def main_head_compare(repo, line):
+    """(verdict, jobs or why, sha) of main_head_verdict at the head of the
+    default branch (#1196): its runs, the newest of each workflow, and the
+    failed steps' logs of the failed jobs of its failed runs alone, at most
+    MAIN_LOGS_MAX of them. Raises when the runs could not be read."""
+    default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
+    sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
+    runs = latest_runs(json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"))["workflow_runs"])
+    logs = []
+    for r in runs:
+        if r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
+            continue
+        pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+        for j in [j for page in pages for j in page.get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")]:
+            if len(logs) >= MAIN_LOGS_MAX:
+                logs.append((j, "", f"more than {MAIN_LOGS_MAX} failed jobs"))
+                break
+            logs.append((j, *job_log(repo, j["id"])))
+    verdict, got = main_head_verdict(line, runs, logs)
+    return verdict, got, sha
+
+
+def stop_main_red(repo, number, pr, why, line, jobs, sha):
+    """The agent's stop on a failure the default branch has too (#1196): the
+    pull request waits on the failure's one issue (weekly-failure.sh find),
+    on its board, with a stop comment that mentions no one; no
+    `needs-human`. Raises when it could not be found or written."""
+    env = dict(os.environ, RUN_URL=str(jobs[0].get("html_url") or "").split("/job/")[0], SHA=sha)
+    got = subprocess.run(["bash", os.path.join(HERE, "weekly-failure.sh"), "find"], env=env, capture_output=True, text=True)
+    number_red = got.stdout.strip()
+    if got.returncode != 0 or not number_red.isdigit():
+        raise RuntimeError(f"the issue of the failure on main could not be found or opened: {(got.stderr or got.stdout).strip()[:200]}")
+    url = f"https://github.com/{repo}/issues/{number_red}"
+    head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+    # The board first: a comment that says nobody is asked is posted only
+    # once the board says so.
+    with contextlib.redirect_stdout(sys.stderr):
+        set_board(repo, pr, "pr", main_red=url, main_red_head=head, main_red_stop=True)
+    waits = {"role": "the failure on main", "what": "the step of `make pre-pr` that fails on main too is fixed there, then the autopilot continues here",
+             "url": url, "step": f"main-red@{url}"}
+    r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"#{pr}'s board could not say it waits on {url}: {(r.stderr or r.stdout).strip()[:200]}")
+    gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_stop_comment(number_red, url, jobs, line, why)}")
+    print(f"Stopped on a failure the default branch has too: #{pr} waits on {url}, nobody mentioned.")
+    if number:
+        refresh_board(repo, number)
+    return 0
+
+
+def red_closed_of(pr, repo, issue_labels=()):
+    """Whether a draft the agent stopped on a failure main had too (#1196:
+    `main_red_stop` on its board) waits on an issue that closed: then the
+    sweep continues it, once. It only reads: the continue it leads to may
+    still fail, and the next sweep then asks again; the key comes off when
+    the run the continue starts counts itself (`count`). Its repository
+    from the issue it closes, else `repo`. False when it cannot be told
+    (said on stderr)."""
+    if not isinstance(pr, dict) or not pr.get("isDraft") or not str(pr.get("number") or "").isdigit() or "autopilot:continue" in issue_labels:
+        return False
+    if "needs-human" in [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]:
+        return False
+    closes = (pr.get("closingIssuesReferences") or [{}])[0] or {}
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", str(closes.get("url") or ""))
+    there = m.group(1) if m else repo
+    try:
+        board = board_state(there, pr["number"], "pr")[0]
+        red = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+)", str(board.get("main_red") or ""))
+        if board.get("main_red_stop") is not True or not red:
+            return False
+        return gh("api", f"repos/{red.group(1)}/issues/{red.group(2)}", "--jq", ".state").strip() == "closed"
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::{there}#{pr.get('number')}: whether it waits on a closed issue of main could not be read ({str(err)[:200]})", file=sys.stderr)
+        return False
+
+
+def finish_stop(repo, number, pr, why, prepr=None):
+    """A stop (`finish stop`): a person takes it (`needs-human`); but when
+    the agent's own `make pre-pr` failed (prepr, its first error line) at a
+    step the head of the default branch fails too (#1196), it waits on that
+    failure's issue, nobody asked."""
+    why = why or "No reason given."
+    unknown = ""
+    if pr and prepr is not None:
+        try:
+            verdict, got, sha = main_head_compare(repo, prepr)
+            if verdict == "red":
+                return stop_main_red(repo, number, pr, why, prepr, got, sha)
+            if verdict == "green":
+                # #1196 C3: main passes that step, so the failure is the
+                # pull request's: a person has it, as before.
+                print(f"The failed `make pre-pr` step passes at the head of the default branch ({sha[:7]}): a person takes it.")
+            else:
+                unknown = got
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            unknown = f"the default branch's runs could not be read or written ({inline_text(scrub(str(err)), 200)})"
+    if unknown:
+        # #1196 C4: a person takes it as before, and the stop and the
+        # board say it could not compare, at the head it stopped at.
+        print(f"::warning::The stop could not be compared with the default branch: {unknown}. A person takes it.")
+        why = (f"{why}\n\nIt could not compare the failed `make pre-pr` with the head of the default branch ({unknown}), "
+               "so it could not tell whether the failure is this pull request's.")
+        try:
+            head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+            with contextlib.redirect_stdout(sys.stderr):
+                set_board(repo, pr, "pr", main_red_unknown=unknown[:200], main_red_unknown_head=head)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}'s board could not say it could not compare ({str(err)[:200]})")
+    if pr:
+        gh("pr", "comment", str(pr), "--repo", repo, "--body", stop_comment(why))
+        gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    else:
+        gh("issue", "comment", str(number), "--repo", repo, "--body", stop_comment(why))
+        gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
+    print("Stopped; a person takes it from here.")
+    if number:
+        refresh_board(repo, number)
+    return 0
 
 
 def infra_end(repo, number, target, plan, attempt, line, run_url):
@@ -8462,17 +8721,7 @@ def main(argv):
                 refresh_board(repo, number)
             return 0
         if how == "stop":
-            why = " ".join(argv[2:]).strip() or "No reason given."
-            if pr:
-                gh("pr", "comment", str(pr), "--repo", repo, "--body", stop_comment(why))
-                gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
-            else:
-                gh("issue", "comment", str(number), "--repo", repo, "--body", stop_comment(why))
-                gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
-            print("Stopped; a person takes it from here.")
-            if number:
-                refresh_board(repo, number)
-            return 0
+            return finish_stop(repo, number, pr, " ".join(argv[2:]).strip())
         print("finish ready FILE | finish stop WHY | finish ask QUESTION", file=sys.stderr)
         return 64
     if argv[:1] == ["draft"]:
@@ -8822,7 +9071,10 @@ def main(argv):
             print(f"#{pr}'s board's state was edited by hand: the run is not counted on it.", file=sys.stderr)
             return 3
         entry = run_entry(int(os.environ.get("RUNS") or 1), flags.get("answered"), flags.get("catchup"))
-        set_board(repo, pr, "pr", runs=with_run(mine, entry))
+        # #1196: the run a continue started after the agent's stop on a
+        # failure of main: that stop is taken up, the sweep asks no more.
+        resumed = {"main_red_stop": None} if os.environ.get("MODE") == "continue" and mine.get("main_red_stop") else {}
+        set_board(repo, pr, "pr", runs=with_run(mine, entry), **resumed)
         if flags:
             set_board(repo, number, **{k: None for k in flags})
         print(f"Run {entry['n']}" + (" is free: " + " and ".join(flags) if flags else " counts"))
@@ -9051,7 +9303,7 @@ def main(argv):
         except ValueError as err:
             print(f"sweep needs a JSON object on stdin ({err})", file=sys.stderr)
             return 64
-        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [])
+        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []))
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["conflict-note"]:
