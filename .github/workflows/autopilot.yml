@@ -2324,6 +2324,22 @@ jobs:
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl
           fi
 
+      # #1185 C1: a fix round that set the title and pushed nothing leaves
+      # the red Conventions of the run it is part of on the old title: the
+      # organisation's required workflow runs on a push, never on an edit,
+      # and that run, still in progress, cannot be re-run from here. One
+      # empty commit through the API (signed, as #269's ready push) starts
+      # the pipeline again, which reads the title as it is now (#832). Not
+      # where an edit runs the pipeline (this repository, the test
+      # repository); a warning, never a failure, so the end rule runs.
+      - name: The checks again on the new title
+        if: always() && steps.applied.outputs.retitled == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
+          HEAD_BEFORE: ${{ needs.prep.outputs.head }}
+        run: python3 .dx-central/scripts/autopilot.py checks-again
+
       # A fresh token for the verdict, however long the rest took.
       - name: App token for the end
         id: bot-end

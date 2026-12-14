@@ -28,7 +28,8 @@ name: Pull request (organisation)
 # nothing, and its auto-merge and fix round skip: the head's run does them,
 # #888). In the other repositories, where the ruleset runs it,
 # only a push does: not an edit, and not a draft marked ready, so the
-# autopilot pushes an empty commit once it marks one ready (#269). The `on:`
+# autopilot pushes an empty commit once it marks one ready (#269), and
+# after a fix round that only set the title (#1185). The `on:`
 # types below still list them for this repository; elsewhere they gave no run
 # (DiluxOne/diluxone-users-wordpress#62: marked ready, then edited). Where it
 # runs on them (the test repository's caller), the review skips an autopilot

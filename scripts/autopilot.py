@@ -4314,6 +4314,12 @@ A class on html.
     check("#269 the ready push is an empty commit on the head, moving the branch",
           (review_push("o/r", 7, fake), "tree=t1" in calls[2], "parents[]=h1" in calls[2], f"message={READY_COMMIT}" in calls[2], calls[3][3].endswith("refs/heads/fix/7-x"), "sha=c2" in calls[3]),
           ("c2", True, True, True, True, True))
+    calls.clear()
+    conf = {"org": "O", "test-repo": "o-test"}
+    check("#1185 C1: a round that only retitled pushes one empty commit; a moved head, the engine's or the test repository pushes none",
+          (checks_again("O/r", 7, "h1", conf, fake), f"message={RETITLE_COMMIT}" in calls[-2], checks_again("O/r", 7, "h0", conf, fake),
+           checks_again("O/.github", 7, "h1", conf, fake), checks_again("O/o-test", 7, "h1", conf, fake), checks_again("O/r", 7, "", conf, fake)),
+          ("c2", True, "", "", "", ""))
     check("C3: ready when the draft was marked ready", end_verdict("start", "5", False, False, 2, 2, False, 1, 5), "ready")
     check("#247: a run that asked ends as asked, not silent", end_verdict("start", "5", True, False, 1, 2, False, 1, 5, asked=True), "asked")
     q = {"body": ASK + " Which one?", "author": {"login": "dilux-bot"}, "createdAt": "2026-10-17T10:00:00Z"}
@@ -6172,7 +6178,11 @@ def repro_needed(body, labels, seal):
 READY_COMMIT = "chore: ready for review"
 
 
-def review_push(repo, pr, call=None):
+# #1185: the empty commit after a fix round that only retitled.
+RETITLE_COMMIT = "chore: check the new title"
+
+
+def review_push(repo, pr, call=None, message=READY_COMMIT):
     """One empty commit on the branch once it is ready, made through the API
     so GitHub signs it (#269). The organisation's required workflow, which
     runs the review, runs on a push to a pull request, not on it being
@@ -6185,10 +6195,37 @@ def review_push(repo, pr, call=None):
     call = call or gh
     head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
     tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
-    sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={READY_COMMIT}", "-f", f"tree={tree}",
+    sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
                "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
     call("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{head['ref']}", "-f", f"sha={sha}")
     return sha
+
+
+def edit_runs_pipeline(repo, conf):
+    """Whether an edit of the pull request's title runs the repository's
+    pipeline (#1185): in the engine's own repository (pull-request-edited.yml)
+    and the test repository (its caller lists `edited`), yes; everywhere
+    else the organisation's required workflow runs on a push alone."""
+    name = str(repo).rpartition("/")[2]
+    return name == ".github" or name == org.test_repo(conf)
+
+
+def checks_again(repo, pr, before, conf, call=None):
+    """After a fix round that set the title and pushed nothing (#1185 C1):
+    one empty commit on the head through the API (review_push, signed by
+    GitHub), so the required workflow runs again, its Conventions reading
+    the new title (#832). A re-run of the failed run is no way: that run is
+    the one this round is part of, still in progress, and GitHub re-runs
+    only a finished run. Returns the commit pushed, or "" when nothing is:
+    the head moved since prep read it (`before`; a push already started a
+    run), `before` is unknown, or an edit runs the pipeline there."""
+    call = call or gh
+    if not before or edit_runs_pipeline(repo, conf):
+        return ""
+    head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
+    if head.get("sha") != before:
+        return ""
+    return review_push(repo, pr, call=call, message=RETITLE_COMMIT)
 
 
 def api_push(branch):
@@ -7912,6 +7949,17 @@ def main(argv):
         failed = queue_failed(runs, pr)
         print(", ".join(f"{r.get('name')} ({r.get('html_url')})" for r in failed) or "no check failed in its last merge group")
         return 0 if failed else 1
+    if argv[:1] == ["checks-again"]:
+        # #1185 C1: after a fix round that retitled (HEAD_BEFORE, the head
+        # prep read): never fails the job, so the end rule still runs.
+        try:
+            sha = checks_again(repo, pr, os.environ.get("HEAD_BEFORE", ""), org.load())
+        except (RuntimeError, ValueError, KeyError, OSError) as err:
+            print(f"::warning::#{pr}'s checks were not started again on its new title: {str(err)[:200]}")
+            return 0
+        print(f"#{pr} is at {sha}: its checks run again on the new title." if sha
+              else f"#{pr}'s checks run on the new title without a push here (the head moved, or an edit runs them).")
+        return 0
     if argv[:1] == ["checks-failed"]:
         # #741: exit 0 when a gate of the pipeline failed at the head, or
         # the review ended there without a verdict (a check round), 1 when
