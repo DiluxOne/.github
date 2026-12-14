@@ -65,7 +65,7 @@ run() {
   elif [ "$level" = whole ]; then
     echo "Whole (#1146): every test of the suite."
     suite "$run"; return
-  elif [ "$level" = queue ] && [ "$(jq -r '.targeted // false' <<<"${plan:-{\}}" 2>/dev/null)" = true ]; then
+  elif [ "$level" = queue ] && [ "$(jq -r '.mapped // .targeted // false' <<<"${plan:-{\}}" 2>/dev/null)" = true ]; then
     mapfile -t tests < <(jq -r '((.tests // []) + (.smoke // [])) | unique[]' <<<"$plan")
     mapfile -t repro < <(jq -r '(.repro // [])[]' <<<"$plan")
     echo "The merge's gate (#1146): ${tests[*]:-no mapped or smoke tests}; ${repro[*]:-no reproduction tests}."
@@ -135,6 +135,8 @@ self_test() {
   local q_plan='{"targeted":true,"tests":["tests/e2e/specs/layout.spec.ts"],"repro":[],"smoke":["tests/e2e/specs/smoke.spec.ts"]}'
   RUN="npx playwright test" TARGETED=$q_plan LEVEL=queue t "#1146 C3 the queue's group, targeted, runs the mapped specs and the smoke set" \
     "playwright test --pass-with-no-tests tests/e2e/specs/layout.spec.ts tests/e2e/specs/smoke.spec.ts" "^npx playwright test$"
+  RUN="npx playwright test" TARGETED='{"targeted":false,"mapped":true,"tests":[],"repro":[],"smoke":["tests/e2e/specs/smoke.spec.ts"]}' LEVEL=queue t "#1146 C3 the queue's group, every path mapped to no spec, runs the smoke set alone" \
+    "^npx playwright test --pass-with-no-tests tests/e2e/specs/smoke.spec.ts"
   RUN="npx playwright test" TARGETED='{"targeted":false,"tests":[],"repro":[],"smoke":["tests/e2e/specs/smoke.spec.ts"]}' LEVEL=queue t "#1146 C2 the queue's group, with a path nothing maps, runs the whole suite" \
     "^npx playwright test$" "pass-with-no-tests"
   RUN="npx playwright test" TARGETED=$q_plan LEVEL=whole t "#1146 C4 the whole level runs the whole suite, whatever the plan" "^npx playwright test$" "pass-with-no-tests"

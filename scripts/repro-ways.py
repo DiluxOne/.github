@@ -894,7 +894,11 @@ def affected(conf, paths, root=".", base_files=None):
                     tests.append(t)
     covered.update(p for p in paths if p in tests)
     every = bool(paths) and covered >= set(paths)
-    return {"targeted": bool(conf["affected"]) and every and bool(repro or tests), "tests": tests, "repro": repro}
+    # `mapped`: every path is named by an entry, even with nothing to run (a
+    # unit test, a workflow), which the merge queue's group reads as "the
+    # mapped specs and the smoke set" instead of the whole suite (#1146).
+    mapped = bool(conf["affected"]) and every
+    return {"targeted": mapped and bool(repro or tests), "mapped": mapped, "tests": tests, "repro": repro}
 
 
 def emit(pairs):
@@ -1252,9 +1256,9 @@ def self_test():
         repo(wp, ["tests/e2e/repro/issue-69.spec.ts", "tests/e2e/repro/helpers.ts"])
         check("C5 a pull request touching mapped paths runs the reproduction and the mapped tests",
               affected(conf, ["assets/css/front.css", "tests/e2e/repro/issue-69.spec.ts"], d),
-              {"targeted": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
+              {"targeted": True, "mapped": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
         check("C5 a file beside the reproduction tests that is not one is not run, and keeps it whole",
-              affected(conf, ["assets/css/front.css", "tests/e2e/repro/helpers.ts"], d), {"targeted": False, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
+              affected(conf, ["assets/css/front.css", "tests/e2e/repro/helpers.ts"], d), {"targeted": False, "mapped": False, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
         check("C5 a reproduction test the pull request deletes is not run",
               affected(conf, ["assets/css/front.css", "tests/e2e/repro/issue-70.spec.ts"], d)["repro"], [])
         check("C5 one touching nothing mapped runs the whole suite", affected(conf, ["includes/a.php"], d)["targeted"], False)
@@ -1263,6 +1267,8 @@ def self_test():
         docs = merged({"repro": {"ways": way, "affected": [{"paths": ["assets/**/*.css"], "tests": ["tests/e2e/specs/layout.spec.ts"]}, {"paths": ["readme.txt"], "tests": []}]}}, {})
         check("C5 a path an entry maps to no tests (the changelog) keeps it targeted",
               affected(docs, ["assets/css/front.css", "readme.txt"], d)["targeted"], True)
+        check("#1146 C3 a change mapped only to paths with no tests runs nothing, yet is mapped for the queue",
+              {k: v for k, v in affected(docs, ["readme.txt"], d).items() if k in ("targeted", "mapped")}, {"targeted": False, "mapped": True})
         check("C5 a change to a mapped test itself keeps it targeted",
               affected(docs, ["assets/css/front.css", "tests/e2e/specs/layout.spec.ts"], d)["targeted"], True)
         check("C5 a repository that maps nothing runs the whole suite", affected(merged({}, {}), ["assets/a.css"], d)["targeted"], False)
@@ -1275,11 +1281,11 @@ def self_test():
             {"paths": ["readme.txt"], "tests": []}]}}, {})
         check("#1146 C1 a source file runs the specs named after it, nothing outside the repository's own",
               affected(conv, ["includes/class-account-closing.php", "readme.txt"], d),
-              {"targeted": True, "tests": ["tests/e2e/network/account-closing-network.spec.ts", "tests/e2e/specs/account-closing.spec.ts"], "repro": []})
+              {"targeted": True, "mapped": True, "tests": ["tests/e2e/network/account-closing-network.spec.ts", "tests/e2e/specs/account-closing.spec.ts"], "repro": []})
         check("#1146 C1 CamelCase is the same name", affected(conv, ["src/AccountClosing.php"], d)["tests"],
               ["tests/e2e/network/account-closing-network.spec.ts", "tests/e2e/specs/account-closing.spec.ts"])
         check("#1146 C1 a spec the pull request changes runs itself", affected(conv, ["tests/e2e/specs/layout.spec.ts"], d),
-              {"targeted": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
+              {"targeted": True, "mapped": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
         check("#1146 C2 a source file no spec is named after runs the whole suite",
               affected(conv, ["includes/class-account-closing.php", "includes/billing.php"], d)["targeted"], False)
         check("#1146 C2 a name too common says nothing", affected(conv, ["includes/index.php"], d)["targeted"], False)
@@ -1287,7 +1293,7 @@ def self_test():
         check("#1146 C2 a deleted spec runs nothing of itself, so the whole suite", affected(conv, ["tests/e2e/specs/gone.spec.ts"], d)["targeted"], False)
         repo(wp, ["tests/e2e/repro/issue-69.spec.ts", "tests/e2e/specs/layout.spec.ts"])
         check("#1146 a reproduction test runs as one, not as its own spec too",
-              affected(conv, ["tests/e2e/repro/issue-69.spec.ts"], d), {"targeted": True, "tests": [], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
+              affected(conv, ["tests/e2e/repro/issue-69.spec.ts"], d), {"targeted": True, "mapped": True, "tests": [], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
         check("#1146 the names", [stem_of(p) for p in ["a/class-foo-bar.php", "src/FooBar.php", "x/foo_bar.js", "x/ab.css", "main.js", "blocks/calendar/edit.js", "blocks/edit/index.js"]],
               ["foo-bar", "foo-bar", "foo-bar", "", "", "calendar", ""])
         repo(wp, ["tests/e2e/specs/login.spec.ts", "tests/e2e/specs/editor.spec.ts", "tests/e2e/specs/blocks.spec.ts", "tests/e2e/specs/calendar-view.spec.ts"])
