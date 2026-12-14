@@ -284,7 +284,9 @@ def blocker(pr, rounds=None):
     if autopilot and not pr.get("isDraft") and bug.startswith("https://github.com/") and head and board.get("queue_bug_head") == head and bug_open(bug):
         return QUEUE_BUG, BUG
     red = str(board.get("main_red") or "")
-    if autopilot and not pr.get("isDraft") and red.startswith("https://github.com/") and head and board.get("main_red_head") == head and bug_open(red):
+    # #1196: a draft too, when the agent stopped on a failure main has too
+    # (`main_red_stop`), at the head it stopped at.
+    if autopilot and (not pr.get("isDraft") or board.get("main_red_stop") is True) and red.startswith("https://github.com/") and head and board.get("main_red_head") == head and bug_open(red):
         return MAIN_RED, MAIN_ISSUE
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER
