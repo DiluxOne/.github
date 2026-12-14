@@ -631,7 +631,9 @@ def settings_tests():
              # #957: the repository's own docs map, read by docs-check.py at the merge base.
              "docs-map": "any",
              # #1147: the hosts a plugin's tests may reach, read by offline-setup.sh.
-             "test-hosts": "any"}
+             "test-hosts": "any",
+             # #1203: the steps of its kind's make pre-pr it runs itself, read by pre-pr.py.
+             "pre-pr-own": "any"}
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import settings  # the schema's reader
     schema = {s["key"]: s.get("repo") for s in settings.entries(settings.schema(), "policy/review-policy.default.yml")}

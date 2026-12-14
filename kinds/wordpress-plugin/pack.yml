@@ -78,8 +78,8 @@ pre-pr-make:
   image: composer:2
   run:
     - central=${DX_CENTRAL:-.dx-central}
-    - 'test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
-    - dx_tools="$(git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/dx-pre-pr")/dx-tools"
+    - 'test -f "$central/scripts/pre-pr.py" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
+    - dx_tools=${DX_TOOLS:-"$(git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/dx-pre-pr")/dx-tools"}
     - if [ -f "$central/scripts/tool.sh" ]; then bash "$central/scripts/tool.sh" wp-cli "$dx_tools/wp"; export PATH="$dx_tools:$PATH"; fi
     - composer install --no-interaction --prefer-dist --no-progress
     - composer lint
@@ -107,6 +107,19 @@ pre-pr-make:
   finally:
     - (cd build/pre-pr && npx wp-env destroy --force)
     - bash "${DX_CENTRAL:-.dx-central}/kinds/wordpress-plugin/offline-setup.sh" restore
+  # The steps a repository may run itself (#1203): it names them in its
+  # .github/review-policy.yml (`pre-pr-own: [lint, e2e]`), runs them as
+  # prerequisites of its own (`pre-pr: my-lint`), and its dx.mk leaves out
+  # their lines. Each entry is a text that exactly one line of `run` holds.
+  steps:
+    lint: [composer lint]
+    analysis: [composer stan, "composer psalm:taint"]
+    unit: ['unit-suite.py" run']
+    translations: ['plugin-i18n.sh" check']
+    integration: [network-setup.sh, phpunit-integration.xml]
+    e2e: ['repro-ways.py" affected', 'e2e-run.sh" run']
+    review-rules: [review-rules.php]
+    i18n: [i18n make-pot]
 
 # What a GitHub-hosted runner carries that this kind's checks never use
 # (#1138, scripts/runner-room.sh): the autopilot removes it before `make

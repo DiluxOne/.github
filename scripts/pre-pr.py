@@ -26,8 +26,10 @@ What it must cover is data: a kind's pack says it (kinds/<kind>/pack.yml
                                none by design)
   pre-pr.py check NAME [DIR]   for the conventions check: exit 1 when NAME
                                must have one (`required`) and DIR has none
-  pre-pr.py render [KIND]      the dx.mk of a repository of KIND, from its
-                               pack's `pre-pr-make`, after the security
+  pre-pr.py render [KIND [DIR]] the dx.mk of a repository of KIND, from its
+                               pack's `pre-pr-make` (less the steps DIR's
+                               .github/review-policy.yml `pre-pr-own` says
+                               it runs itself, #1203), after the security
                                gate's lines (#956), every kind's; with no
                                KIND, that of a repository of no kind, the
                                gate alone (nothing, exit 1, for a KIND with
@@ -125,11 +127,46 @@ def in_image():
     return lines
 
 
-def render(make, gate=True):
+def own_steps(conf):
+    """The steps of its pack a repository runs itself (#1203), from its
+    .github/review-policy.yml (a dict, its text, or None): `pre-pr-own`,
+    a list of names. Raises ValueError on one that is not a list of
+    names. Pure."""
+    if isinstance(conf, str):
+        import yaml
+        conf = yaml.safe_load(conf)
+    own = (conf if isinstance(conf, dict) else {}).get("pre-pr-own") or []
+    if not isinstance(own, list) or not all(isinstance(x, str) and x for x in own):
+        raise ValueError("`pre-pr-own` is a list of the names of the pack's `pre-pr-make` steps")
+    return [str(x) for x in own]
+
+
+def skipped(make, own):
+    """The `run` lines of a pack's `pre-pr-make` that the steps OWN name
+    (#1203, its `steps`: each entry a text that exactly one line holds).
+    Raises ValueError on a step the pack does not have, or an entry that
+    does not name exactly one line. Pure."""
+    steps = make.get("steps") if isinstance(make.get("steps"), dict) else {}
+    run = [str(x) for x in make.get("run") or []]
+    out = set()
+    for name in own:
+        if name not in steps:
+            have = ", ".join(steps) or "none"
+            raise ValueError(f"`pre-pr-own` names `{name}`, which is no step of the pack's `pre-pr-make` (its steps: {have})")
+        for text in steps[name] or []:
+            lines = [i for i, line in enumerate(run) if str(text) in line]
+            if len(lines) != 1:
+                raise ValueError(f"the pack's step `{name}` names `{text}`, which {len(lines)} lines of `run` hold, not one")
+            out.add(lines[0])
+    return out
+
+
+def render(make, gate=True, own=()):
     """The dx.mk text for a pack's `pre-pr-make` ({run: [...], finally:
     [...], image: ...}): the security gate's lines (GATE), then its `run`;
     the gate alone when it has none (GATE left out with GATE=False, for a
-    test of the rest). With an `image`, composer, php and wp run in it,
+    test of the rest), less the lines of the steps OWN names, which the
+    repository runs itself (#1203, skipped()). With an `image`, composer, php and wp run in it,
     never on the host (#1203, in_image()). The lines run as one bash script,
     stopping at the first failure; `finally` after it either way, keeping
     the exit code of `run`. Make expands `$`, so each one is doubled; the
@@ -137,7 +174,9 @@ def render(make, gate=True):
     DX_TOOLS is exported for every target."""
     make = make if isinstance(make, dict) else {}
     image = str(make.get("image") or "")
-    run = (GATE if gate else []) + (in_image() if image else []) + [str(x) for x in make.get("run") or []]
+    drop = skipped(make, own)
+    lines = [str(x) for i, x in enumerate(make.get("run") or []) if i not in drop]
+    run = (GATE if gate else []) + (in_image() if image else []) + lines
     after = [str(x) for x in make.get("finally") or []]
     body = []
     if after:
@@ -231,14 +270,14 @@ def write_wp_env(directory=WP_ENV_DIR):
         fh.write("\n")
 
 
-def render_kind(kind):
-    """render() for a kind's pack; the gate alone for no kind (#956); None
-    for a kind with no pack."""
+def render_kind(kind, own=(), gate=True):
+    """render() for a kind's pack, less the steps OWN names (#1203); the
+    gate alone for no kind (#956); None for a kind with no pack."""
     if not kind:
-        return render({})
+        return render({}, gate=gate)
     if not os.path.isfile(policy.pack_path(str(kind))):
         return None
-    return render(policy.load_yaml(policy.pack_path(str(kind))).get("pre-pr-make"))
+    return render(policy.load_yaml(policy.pack_path(str(kind))).get("pre-pr-make"), gate=gate, own=own)
 
 
 def with_include(text):
@@ -266,12 +305,13 @@ def own_recipe(text):
     return False
 
 
-def wanted(kind, have_fragment, have_makefile, name="Makefile"):
+def wanted(kind, have_fragment, have_makefile, name="Makefile", own=()):
     """The files a repository of KIND needs for its `make pre-pr`, {path:
     text}, given its dx.mk and its Makefile (text, None for none; `name` the
-    one make picks). Empty for a kind with no pack, or one in step; a
-    repository of no kind gets the gate's (#956)."""
-    fragment = render_kind(kind)
+    one make picks) and the steps it runs itself (OWN, #1203). Empty for a
+    kind with no pack, or one in step; a repository of no kind gets the
+    gate's (#956)."""
+    fragment = render_kind(kind, own=own)
     if fragment is None:
         return {}
     out = {}
@@ -576,6 +616,21 @@ def self_test():
     check("#1203 C2 the override is laid over it, config merged", (conf["config"], conf["env"]["tests"]["config"]), ({"A": 1, "B": 2}, {"C": 3}))
     check("#1203 C2 its own ports, an env entry's dropped", (conf["port"], conf["testsPort"], "port" in conf["env"]["tests"]), (8890, 8891, False))
     check("#1203 C2 no config: the checkout is the plugin", wp_env_config({}, {}, 1, 2), {"plugins": ["../.."], "port": 1, "testsPort": 2})
+    # #1203 C4: the steps a repository runs itself.
+    wp_make = policy.load_yaml(policy.pack_path("wordpress-plugin")).get("pre-pr-make")
+    check("#1203 C4 every step of the pack names exactly one line", len(skipped(wp_make, list(wp_make.get("steps") or {}))),
+          sum(len(v) for v in (wp_make.get("steps") or {}).values()))
+    lean = render(wp_make, gate=False, own=["lint", "e2e"])
+    check("#1203 C4 the steps it runs itself are left out, the others kept",
+          ("composer lint" in lean, "e2e-run.sh\" run" in lean, "composer stan" in lean), (False, False, True))
+    for bad in (["lnit"], "lint", [1]):
+        try:
+            render(wp_make, own=own_steps({"pre-pr-own": bad}))
+            check(f"#1203 C4 `pre-pr-own: {bad!r}` is refused", "passed", "raised")
+        except ValueError:
+            check(f"#1203 C4 `pre-pr-own: {bad!r}` is refused", "raised", "raised")
+    check("#1203 C4 its policy's text or none", (own_steps("kind: x\npre-pr-own: [lint]\n"), own_steps(None), own_steps({})), (["lint"], [], []))
+    check("#1203 C4 every dx.mk exports DX_TOOLS", all("export DX_TOOLS\n" in render_kind(k) for k in (None, "wordpress-plugin", "engine-test")), True)
     v = {"wp-cli": "2.12.0"}
     check("#1068 an unpinned wordpress:cli image is drift, and says the version",
           [("`wordpress:cli`" in l, "2.12.0" in l, "`wordpress:cli-2.12.0`" in l) for l in tool_drift("WP_CLI_IMAGE ?= wordpress:cli\n", v)], [(True, True, True)])
@@ -622,11 +677,16 @@ def main(argv):
             print(f"pre-pr: {e}", file=sys.stderr)
             return 1
         return 0
-    if argv[:1] == ["render"] and len(argv) <= 2:
+    if argv[:1] == ["render"] and len(argv) <= 3:
         if len(argv) == 1:
             sys.stdout.write(render_kind(None))
             return 0
-        text = render_kind(argv[1])
+        try:
+            own = own_steps(policy.load_yaml(os.path.join(argv[2], ".github", "review-policy.yml"))) if len(argv) == 3 else []
+            text = render_kind(argv[1], own=own)
+        except ValueError as e:
+            print(f"pre-pr: {e}", file=sys.stderr)
+            return 1
         if text is None:
             print(f"The {argv[1]} kind has no pack.", file=sys.stderr)
             return 1

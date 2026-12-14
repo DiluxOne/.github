@@ -145,3 +145,38 @@ def test_c3_integration_on_a_network(tmp_path):
     assert ["wp-env", "run", "tests-cli", "wp", "core", "is-installed", "--network"] in before, before
     assert ["wp-env", "run", "tests-cli", "wp", "plugin", "activate", work.name, "--network"] in before, before
     assert calls.index(["wp-env", "start"]) < before.index(["wp-env", "run", "tests-cli", "wp", "plugin", "activate", work.name, "--network"])
+
+
+def test_c4_declared_own_steps_skipped_and_dx_tools_exported(tmp_path):
+    # The repository says which of the pack's steps it runs itself, in its
+    # .github/review-policy.yml; its dx.mk, rendered for it, leaves them out.
+    repo = tmp_path / "repo"
+    (repo / ".github").mkdir(parents=True)
+    (repo / ".github" / "review-policy.yml").write_text("kind: wordpress-plugin\npre-pr-own: [lint, e2e]\n")
+    rendered = subprocess.run(["python3", str(ROOT / "scripts" / "pre-pr.py"), "render", "wordpress-plugin", str(repo)],
+                              capture_output=True, text=True)
+    assert rendered.returncode == 0, rendered.stderr
+    assert "composer lint" not in rendered.stdout and "e2e-run.sh" not in rendered.stdout, rendered.stdout
+    assert "composer stan" in rendered.stdout and "phpunit-integration.xml" in rendered.stdout
+    # And make pre-pr runs the rest, not those.
+    done, ran, work = make_pre_pr(tmp_path / "run", policy={"kind": "wordpress-plugin", "pre-pr-own": ["lint", "e2e"]},
+                                  own_makefile='where:\n\t@printf %s "$$DX_TOOLS" > where.txt\n')
+    assert done.returncode == 0, done.stdout + done.stderr
+    docker = [r["args"] for r in ran if r["cmd"] == "docker"]
+    assert not [a for a in docker if a[-2:] == ["composer", "lint"]] and [a for a in docker if a[-2:] == ["composer", "stan"]], docker
+    # A step the pack does not have is refused, naming the ones it has.
+    (repo / ".github" / "review-policy.yml").write_text("kind: wordpress-plugin\npre-pr-own: [lnit]\n")
+    refused = subprocess.run(["python3", str(ROOT / "scripts" / "pre-pr.py"), "render", "wordpress-plugin", str(repo)],
+                             capture_output=True, text=True)
+    assert refused.returncode != 0 and "lnit" in refused.stderr and "lint" in refused.stderr.replace("lnit", ""), refused.stderr
+    # DX_TOOLS, the folder make pre-pr installs its tools in, is there for
+    # any target of the Makefile, the repository's own too.
+    where = subprocess.run(["make", "-s", "where"], cwd=work, capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if k != "DX_TOOLS"})
+    assert where.returncode == 0, where.stderr
+    assert (work / "where.txt").read_text() == str(work / ".git" / "dx-tools")
+    # The pack's tools line installs there when DX_TOOLS says so.
+    line = next(l for l in yaml.safe_load(PACK.read_text())["pre-pr-make"]["run"] if l.startswith("dx_tools="))
+    got = subprocess.run(["bash", "-e", "-c", f'{line}; printf %s "$dx_tools"'], cwd=work, capture_output=True, text=True,
+                         env={"PATH": os.environ["PATH"], "DX_TOOLS": str(tmp_path / "elsewhere")})
+    assert got.stdout == str(tmp_path / "elsewhere"), got.stderr
