@@ -307,6 +307,16 @@ jobs:
           permission-issues: write
           permission-contents: write # the receipts branch
           permission-pull-requests: read # the change's files, for who decides (#588)
+      # No second token (#1205): nothing may write on the issue, so the job
+      # says it in its log and fails, never a quiet green run.
+      - name: No App token after the reset
+        id: after-lost
+        if: steps.guard.outputs.reset != '' && steps.bot-after.outputs.token == ''
+        env:
+          LABEL: ${{ inputs.label }}
+        run: |
+          echo "::error::No App token after GitHub's API rate limit reset: \`$LABEL\` stays, unchecked and unsealed; add it again."
+          exit 1
       - name: Who may add the label, after the reset
         id: guard-after
         if: steps.guard.outputs.reset != '' && steps.bot-after.outputs.token != ''

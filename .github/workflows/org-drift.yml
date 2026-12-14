@@ -39,7 +39,8 @@ name: Repositories in step
 # At most once an hour (#1200): the whole engine shares one App budget, so
 # a run dispatched less than an hour after the last one finished reads and
 # writes nothing and says when the next may run (scripts/sync-repos.py
-# guard, the last run's end kept in the Actions cache).
+# guard, the last run's end kept in the Actions cache). The daily schedule
+# always goes (#1205).
 
 on:
   schedule:
@@ -82,9 +83,12 @@ jobs:
           key: org-drift-guard-${{ github.run_id }}
           restore-keys: org-drift-guard-
 
+      # The daily schedule always goes (#1205): only a dispatched run waits.
       - name: Within the hour?
         id: guard
-        run: python3 scripts/sync-repos.py guard --file "$RUNNER_TEMP/drift-guard/last-run"
+        env:
+          EVENT: ${{ github.event_name }}
+        run: python3 scripts/sync-repos.py guard --file "$RUNNER_TEMP/drift-guard/last-run" --event "$EVENT"
 
       # Every repository the App is installed on, to write what the sync
       # brings: labels, and the shared files as an issue and a pull request.

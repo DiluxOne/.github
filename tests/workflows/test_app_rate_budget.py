@@ -56,6 +56,13 @@ def test_c1_drift_twice_within_an_hour_writes_nothing(tmp_path):
     assert out.get("next") == when
     assert f"the next may run from {when}" in ran.stdout
     assert not (nogh / "calls").exists(), "the guard called the API"
+    # The daily schedule is never skipped (#1205): only a dispatched run
+    # waits for the hour, so a dispatch just before it costs no day's run.
+    ran, out = guard(tmp_path, "--event", "schedule")
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert out.get("go") == "true"
+    _, out = guard(tmp_path, "--event", "workflow_dispatch")
+    assert out.get("go") == "false"
 
     # An hour after the last one finished, it goes again: it only delays.
     (tmp_path / "last-run").write_text(str(int(time.time()) - 3601))
@@ -89,6 +96,9 @@ def test_c1_drift_twice_within_an_hour_writes_nothing(tmp_path):
     again = steps_run(steps[at], job)
     assert (again.code, again.output.get("go")) == (0, "false"), again.stdout + again.stderr
     assert "the next may run from " in again.stdout
+    assert "github.event_name" in steps[at]["env"].get("EVENT", ""), "the guard does not know a scheduled run"
+    scheduled = steps_run(steps[at], job, exprs={"github.event_name": "schedule"})
+    assert (scheduled.code, scheduled.output.get("go")) == (0, "true"), scheduled.stdout + scheduled.stderr
 
     ctx = {"steps.guard.outputs.go": "false", "github.ref": "refs/heads/main",
            "steps.sync.outputs.token": "t", "steps.callers.outputs.token": "t"}
@@ -364,6 +374,17 @@ def test_c4_rate_limited_deciders_read_keeps_accepted(tmp_path, monkeypatch):
     for x in (wait, where["bot-after"], where["guard-after"]):
         assert steps.evaluate(x["if"], ctx) is True
         assert steps.evaluate(x["if"], dict(ctx, **{"steps.guard.outputs.reset": ""})) is False
+
+    # No second token (#1205): the label stays unchecked, and the job says
+    # so and fails, never a quiet green run.
+    lost = next((x for x in ready["steps"] if x.get("id") == "after-lost"), None)
+    assert lost is not None, "a failed second token is said nowhere"
+    nok = dict(ctx, **{"steps.bot-after.outputs.token": ""})
+    assert steps.evaluate(lost["if"], nok) is True
+    assert steps.evaluate(lost["if"], ctx) is False
+    assert steps.evaluate(lost["if"], dict(nok, **{"steps.guard.outputs.reset": ""})) is False
+    said = steps.run(lost, tmp_path / "lost", central=False, exprs={"inputs.label": "accepted"})
+    assert said.code != 0 and "::error" in said.stdout and "accepted" in said.stdout
 
     # A decider after the reset: the check runs. Still limited: the label
     # stays and nothing is checked nor sealed. Anyone else: it comes off.

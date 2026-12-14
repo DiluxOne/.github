@@ -5738,6 +5738,10 @@ def self_test():
         check("#1200: an hour after, it goes", drift_guard(gfile, now=4600) == (True, None))
         open(gfile, "w").write("soon")
         check("#1200: a file that is not a time never stops it", drift_guard(gfile, now=1500) == (True, None))
+        drift_guard(gfile, stamp=True)
+        ran = subprocess.run([sys.executable, os.path.abspath(__file__), "guard", "--file", gfile, "--event", "schedule"],
+                             capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"})
+        check("#1205: the daily schedule is never skipped", ran.returncode == 0 and "this one goes" in ran.stdout, ran.stdout + ran.stderr)
 
     # C8 (#563): the test repository is no product, and its identity
     # accepts nowhere else.
@@ -6324,7 +6328,10 @@ def guard_main(rest):
         drift_guard(path, stamp=True)
         print(f"This run's end noted: the next may run from {iso_utc(int(open(path).read()) + GUARD_SECONDS)}.")
         return 0
-    go, at = drift_guard(path)
+    event = next((rest[i + 1] for i, a in enumerate(rest) if a == "--event" and i + 1 < len(rest)), "")
+    # The daily schedule always goes (#1205): only a dispatched run waits
+    # for the hour, so a dispatch just before it never costs a day's run.
+    go, at = (True, None) if event == "schedule" else drift_guard(path)
     lines = [f"go={'true' if go else 'false'}"] + ([f"next={iso_utc(at)}"] if at else [])
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
