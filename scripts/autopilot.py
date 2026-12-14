@@ -8660,8 +8660,8 @@ def main(argv):
             # the core again), never hidden behind the wait.
             said = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
             started_at = os.environ.get("STARTED", "")
-            prepr = verdict_of(os.environ.get("CORE_PREPR"))
-            if stopped_since(said, started_at) or asked_since(said, started_at) or (prepr and prepr != "pass"):
+            core_verdict = verdict_of(os.environ.get("CORE_PREPR"))
+            if stopped_since(said, started_at) or asked_since(said, started_at) or (core_verdict and core_verdict != "pass"):
                 core_wait = ""
         if core_wait:
             # It waits for another pull request on the core (#563): said
