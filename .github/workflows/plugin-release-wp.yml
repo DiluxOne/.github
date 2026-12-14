@@ -678,12 +678,14 @@ jobs:
             echo "::error file=readme.txt::The newest changelog entry still says 'Unreleased.': the version is not ready. Nothing was released."
             exit 1
           fi
-          newest=$(grep -m1 -oP '^= \K[0-9]+\.[0-9]+\.[0-9]+(?= =$)' readme.txt || true)
+          # The changelog's own newest entry, never a heading of another
+          # section such as `== Upgrade Notice ==` (#1169).
+          newest=$(bash .dx-central/scripts/release-ready.sh --newest readme.txt)
           if [ "$newest" != "$VERSION" ]; then
             echo "::error file=readme.txt::The newest changelog entry is '= ${newest:-none} =' but the labels of what merged give $VERSION. Either the readme announces a version the labels do not reach (add version:major, version:minor or version:patch to a merged pull request) or the labels went further than the readme (head the entry and set the markers to $VERSION in a pull request). Nothing was released."
             exit 1
           fi
-          awk -v head="= ${VERSION} =" '$0 == head { found = 1; next } found && /^=/ { exit } found { print }' readme.txt > "$RUNNER_TEMP/notes.md"
+          bash .dx-central/scripts/release-ready.sh --notes readme.txt "$VERSION" > "$RUNNER_TEMP/notes.md"
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "::error file=readme.txt::The '= ${VERSION} =' changelog entry is empty."; exit 1; }
 
       - name: What was merged, grouped by type
