@@ -510,7 +510,9 @@ jobs:
     # the `code` and `plugin-check` lists of the policy (the organisation's
     # defaults plus the repository's .github/review-policy.yml, read from
     # the base branch so a change cannot exempt itself). Anything else
-    # (docs, translations, a readme) gets the fast checks and the review.
+    # (docs, translations, a readme) gets the fast checks and the review;
+    # the merge queue's group is read the same way, from the paths it adds
+    # over its base (#1211).
     # A push to main runs everything unless the merge queue's run passed on
     # this very commit (#1167), or the commit is the squash merge of a
     # pull request of this repository whose checks ran on this very tree. The
