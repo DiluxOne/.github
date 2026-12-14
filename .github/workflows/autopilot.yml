@@ -223,6 +223,11 @@ name: Autopilot
 # and the run says so (verdict `held`). Started by issue-claim.yml after a
 # maintainer's `/adopt`, the draft's branch starts at the adopted head they
 # read, and every commit pushed carries `Co-authored-by` for its author.
+# A maintainer holds it by removing `accepted` (#1189, scripts/autopilot.py
+# unaccepted): a continue or a fix round on an issue a person accepted that
+# no longer carries it ends in `prep` before the agent, with one comment on
+# the issue and `held` on its board; adding `accepted` again resumes it (the
+# start adds the continue it refused). A lane's own issue is the lane's.
 # A fix already on its way (#807, scripts/autopilot.py taken, on a start
 # only): dilux-bot's open "The bug reproduced from #N" issue of the
 # `bugfix-reproduced` lane, or an open pull request that closes the issue,

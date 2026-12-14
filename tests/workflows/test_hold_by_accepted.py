@@ -205,3 +205,17 @@ def test_c3_a_fix_round_with_accepted_runs(tmp_path):
 def test_c3_a_maintainers_answer_on_the_open_draft_brings_it_back(tmp_path):
     ran = answer(tmp_path, "OPEN", asked='"2026-01-01T00:00:00Z"')
     assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"] in ran.of("gh"), ran.calls
+
+
+# --- C4: the docs say how to hold an issue -------------------------------
+
+def test_c4_the_model_says_removing_accepted_holds_and_adding_it_resumes():
+    from steps import sections
+    found = sections((ROOT / "docs/model.md").read_text(encoding="utf-8"))
+    hold = next((t for h, t in found.items() if "holds an issue" in h.lower()), "")
+    assert hold, f"no section on holding an issue in docs/model.md: {sorted(found)}"
+    text = " ".join(hold.split())
+    assert "Removing `accepted` holds" in text, text
+    assert "Adding `accepted` again resumes" in text, text
+    # Neither its pull request's comments nor closing it brings it back.
+    assert "closed" in text, text

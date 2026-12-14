@@ -119,7 +119,9 @@ jobs:
   # `needs-human` to take off (autopilot.py hint). A stop's answer on a
   # pull request already ready for review (#1009) is written on its board
   # first (`answered_stop`): the continue reads it and runs one fix round
-  # whose prompt carries the answer.
+  # whose prompt carries the answer. A comment on a pull request that is
+  # closed or merged is no answer (#1189): closing the autopilot's pull
+  # request with a comment brings nothing back.
   answer:
     name: The autopilot's answer
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
