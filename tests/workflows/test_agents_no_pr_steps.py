@@ -42,3 +42,29 @@ def test_c1_a_rule_says_an_agent_never_asks_a_maintainer_for_the_engines_step():
         assert said in eleven, said
     for label in ("`autopilot:continue`", "`needs-human`", "`autopilot:*`"):
         assert label in eleven, label
+
+
+# A step of a pull request: what the engine does, never what an example asks
+# a maintainer for (#1176 C2).
+PR_STEP = re.compile(r"(?i)\b(approve|merge|re-?run|mark it ready)\b|/pull/")
+
+
+def examples(seven):
+    """Rule 7's examples to a maintainer: the quoted actions in the
+    parentheses before "never "the issue needs accepting" alone", not its
+    fork half, which says what someone from a fork cannot do."""
+    head = seven.split('never "the issue needs accepting" alone')[0]
+    found = re.search(r"\(([^()]*)\),?\s*$", head)
+    assert found, "rule 7 has its examples"
+    return re.findall(r'"([^"]+)"', found.group(1))
+
+
+def test_c2_none_of_rule_7s_examples_asks_for_a_step_of_a_pull_request():
+    seven = rule(block(), 7)
+    said = examples(seven)
+    assert "Add `accepted` to https://github.com/DiluxOne/<repo>/issues/<n>" in said
+    assert len(said) >= 2, said
+    assert "Approve and merge" not in seven
+    assert not [s for s in said if PR_STEP.search(s)], said
+    # Its fork half stays as it was.
+    assert "Someone working from a fork or a clone cannot accept, approve or merge" in seven
