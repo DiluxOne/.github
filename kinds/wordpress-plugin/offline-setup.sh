@@ -63,9 +63,17 @@ block() {
   # wp-env copies the tests site's wp-config.php to the PHPUnit library's
   # wp-tests-config.php during the start: a suite that boots through
   # WP_TESTS_DIR (WP_UnitTestCase) reads that copy, so it gets the block too.
+  # wp-env writes it as root and `run` is the host's user, so it is made
+  # writable first (the CLI image gives that user passwordless sudo); where
+  # it cannot be, the run says so and goes on: both sites are blocked and
+  # checked above.
   if npx wp-env run tests-cli test -f "$TESTS_CONFIG" >/dev/null 2>&1; then
-    npx wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant --config-file="$TESTS_CONFIG"
-    npx wp-env run tests-cli wp config set WP_ACCESSIBLE_HOSTS "$list" --type=constant --config-file="$TESTS_CONFIG"
+    if npx wp-env run tests-cli sh -c "test -w $TESTS_CONFIG || sudo -n chmod a+w $TESTS_CONFIG" >/dev/null 2>&1; then
+      npx wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant --config-file="$TESTS_CONFIG"
+      npx wp-env run tests-cli wp config set WP_ACCESSIBLE_HOSTS "$list" --type=constant --config-file="$TESTS_CONFIG"
+    else
+      echo "::warning::offline-setup.sh: $TESTS_CONFIG cannot be written, so a suite that boots through WP_TESTS_DIR is not blocked from external HTTP (the sites are)" >&2
+    fi
   fi
   echo "External HTTP blocked on both sites; reachable: $list"
 }
@@ -89,7 +97,9 @@ self_test() {
   mkdir -p "$d/bin" "$d/repo"
   # The stub: logs every call; `wp eval` fails when NOT_READ says WordPress
   # does not see the constant, `test -f` when NO_PHPUNIT says there is no
-  # PHPUnit library's config, any call when DOWN says wp-env is not running.
+  # PHPUnit library's config, a write to that config before it was made
+  # writable (NO_SUDO: it cannot be), any call when DOWN says wp-env is not
+  # running.
   cat > "$d/bin/npx" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$LOG"
@@ -97,6 +107,8 @@ printf '%s\n' "$*" >> "$LOG"
 case "$*" in
   *" wp eval "*) [ -z "${NOT_READ:-}" ] ;;
   *" test -f "*) [ -z "${NO_PHPUNIT:-}" ] ;;
+  *" sh -c test -w "*) [ -z "${NO_SUDO:-}" ] && : > "$WRITABLE" ;;
+  *"--config-file="*) [[ "$*" == *" config delete "* || -f "$WRITABLE" ]] ;;
   *) : ;;
 esac
 STUB
@@ -105,7 +117,8 @@ STUB
   each() {
     : > "$d/log"
     rc=0
-    (cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" bash "$me" "$@" >/dev/null 2>"$d/err") || rc=$?
+    rm -f "$d/writable"
+    (cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" WRITABLE="$d/writable" bash "$me" "$@" >/dev/null 2>"$d/err") || rc=$?
   }
 
   each block
@@ -121,6 +134,9 @@ STUB
   mkdir -p "$d/repo/.github"; printf 'test-hosts: [api.example.com, localhost]\n' > "$d/repo/.github/review-policy.yml"
   each block
   t "the repository's hosts are added once" "$(grep -c 'WP_ACCESSIBLE_HOSTS localhost,127.0.0.1,api.example.com --type' "$d/log")" 3
+  NO_SUDO=1 each block
+  t "a PHPUnit config that cannot be made writable: the sites alone, and it succeeds" "$rc:$(grep -c -- 'config set .*--config-file' "$d/log")" "0:0"
+  t "saying so" "$(grep -c 'cannot be written' "$d/err")" 1
   NO_PHPUNIT=1 each block
   t "no PHPUnit library: the sites alone, and it succeeds" "$rc:$(grep -c -- '--config-file' "$d/log")" "0:0"
 
