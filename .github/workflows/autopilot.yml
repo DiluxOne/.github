@@ -692,26 +692,30 @@ jobs:
           set -euo pipefail
           export BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
           # Removing `accepted` holds the issue (#1189, autopilot.py
-          # unaccepted): a continue or a fix round on an issue that no
-          # longer carries it (a lane's own issue is the lane's to accept,
-          # below) ends here, before the agent, with one comment on the
-          # issue; `held` on its board, so adding `accepted` again resumes
-          # it (below, on the start that label runs). A start came from the
-          # label itself. A read that fails stops the step: it is never
-          # read as accepted. Scripts older than it go on as before.
+          # unaccepted, which reads the issue): a continue or a fix round on
+          # an issue that no longer carries it ends here, before the agent,
+          # with one comment on the issue; `held` on its board, so adding
+          # `accepted` again resumes it (below, on the start that label
+          # runs). A lane's own issue (its `lane:` label, or a sub-issue,
+          # the delegated lane's by its parent) is the lane's to accept,
+          # below. A start came from the label itself. A read that fails
+          # stops the step: it is never read as accepted. Scripts older
+          # than it go on as before.
           if [ "$MODE" != start ] && grep -q '^def unaccepted' .dx-central/scripts/autopilot.py; then
-            labels=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')
-            rc=0; held=$(LABELS="$labels" NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py unaccepted) || rc=$?
+            rc=0; held=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py unaccepted) || rc=$?
             # Held is exit 1 with its marked comment; any other failure (a
             # crash exits 1 too) stops the step, never read either way.
             if [ "$rc" -ne 0 ] && [[ "$held" != "<!-- dx-autopilot-held -->"* ]]; then
-              echo "::error::Whether #$ISSUE is held could not be read (exit $rc)."; exit 1
+              echo "::error::Whether #$ISSUE is held could not be read (exit $rc): $held"; exit 1
             fi
             if [ "$rc" -eq 1 ]; then
               echo "#$ISSUE carries no \`accepted\`: it is held, and the autopilot does not go on."
+              # One comment per hold: a continue refused again on an issue
+              # its board already says is held adds none.
+              was=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get held 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
               NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "held=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
                 || echo "::warning::#$ISSUE's board: its hold could not be noted, so adding \`accepted\` again will not resume it by itself."
-              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$held" >/dev/null || true
+              [ -n "$was" ] || gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$held" >/dev/null || true
               echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi

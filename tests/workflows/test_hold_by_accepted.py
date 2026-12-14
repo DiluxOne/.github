@@ -32,22 +32,26 @@ RECEIPTS = ("if sys.argv[1] == 'verify-prd': print('match')\n"
             "elif sys.argv[1:3] == ['state', 'get'] and sys.argv[3] == 'held': print(os.environ.get('HELD') or 'null')\n")
 
 
-def may(tmp_path, issue_labels, mode="continue", held="", code=0, helper_crash=False):
+def may(tmp_path, issue_labels, mode="continue", held="", code=0, helper_crash=False, parent=None, unreadable=False):
     """The "may" step for a continue (or a fix round) of the autopilot's
-    draft #9 that closes #7, which carries ISSUE_LABELS."""
+    draft #9 that closes #7, which carries ISSUE_LABELS (and PARENT, a
+    sub-issue's parent), as GitHub's GraphQL gives it (autonomy.read_issue);
+    UNREADABLE, GitHub does not answer."""
     s = next(x for x in yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text())["jobs"]["prep"]["steps"] if x.get("id") == "may")
     body = AUTOPILOT.replace("cmd = sys.argv[1]\n", "cmd = sys.argv[1]\nif cmd == 'unaccepted': raise RuntimeError('down')\n") if helper_crash else AUTOPILOT
     files = {".dx-central/scripts/autopilot.py": HELPER.format(name="autopilot.py", body=body),
              ".dx-central/scripts/autonomy.py": HELPER.format(name="autonomy.py", body="print(json.dumps({'autopilot-rounds': 3}))"),
              ".dx-central/scripts/receipts.py": HELPER.format(name="receipts.py", body=RECEIPTS)}
+    issue = {"number": 7, "labels": {"nodes": [{"name": n} for n in issue_labels]}, "parent": parent}
+    graphql = "exit 1" if unreadable else f"echo {json.dumps({'data': {'repository': {'issue': issue}}})!r}"
     gh = ('case "$*" in\n'
-          f"  'issue view 7 '*'--json labels'*) echo {','.join(issue_labels)!r} ;;\n"
+          f"  'api graphql '*'i=7'*) {graphql} ;;\n"
           "  *'--json labels'*) echo false ;;\n"
           "esac")
     ran = run(s, tmp_path, central=False, files=files, stubs={"gh": gh},
               exprs={"inputs.mode": mode, "steps.what.outputs.mode": mode, "steps.what.outputs.issue": "7",
                      "steps.what.outputs.pr": "" if mode == "start" else "9", "steps.what.outputs.round": "1", "steps.what.outputs.runs": "2"},
-              env={"QUEUE": "false", "HELD": held})
+              env={"QUEUE": "false", "HELD": held, "GITHUB_REPOSITORY": "DiluxOne/x"})
     assert ran.code == code, ran.stdout + ran.stderr
     return ran
 
@@ -88,6 +92,31 @@ def test_c1_a_hold_that_cannot_be_read_stops_the_step_and_comments_nothing(tmp_p
     assert not comments(ran), ran.calls
 
 
+def test_c1_a_continue_refused_again_adds_no_second_comment(tmp_path):
+    # Its board already says it is held: the hold is noted, nothing said.
+    ran = may(tmp_path, ["autopilot:continue"], held='"2026-12-14T10:00:00Z"')
+    assert ran.output.get("go") == "false", ran.stdout
+    assert not comments(ran), ran.calls
+
+
+def test_c1_an_issue_that_cannot_be_read_stops_the_step_and_comments_nothing(tmp_path):
+    ran = may(tmp_path, ["autopilot:continue"], code=1, unreadable=True)
+    assert ran.output.get("go") != "true"
+    assert not comments(ran), ran.calls
+
+
+def test_c1_a_delegated_sub_issue_is_the_lane_s_to_accept(tmp_path):
+    # The delegated lane's sub-issue carries no `accepted` and no `lane:`
+    # label: its parent is what the lane knows it by (autonomy.lane_of).
+    parent = {"number": 189, "state": "OPEN", "repository": {"nameWithOwner": "DiluxOne/.github"}}
+    for mode in ("continue", "fix"):
+        ran = may(tmp_path / mode, [], mode=mode, parent=parent)
+        assert ran.output.get("go") == "true", ran.stdout
+        assert not comments(ran), ran.calls
+        assert ["autopilot.py", "lane"] in ran.calls
+        assert not [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]], ran.calls
+
+
 def test_c1_a_lane_issue_is_the_lane_s_to_accept(tmp_path):
     # A lane's own issue carries no `accepted`: the policy accepted it, and
     # `autopilot.py lane` checks that acceptance.
@@ -103,10 +132,13 @@ def test_c1_the_command_says_why_and_what_resumes_it():
     ap = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ap)
     assert hasattr(ap, "unaccepted"), "missing: unaccepted"
-    said = ap.unaccepted(["autopilot:continue"], 7, "9")
+    def issue(*labels, parent=None):
+        return {"labels": {"nodes": [{"name": n} for n in labels]}, "parent": parent}
+    said = ap.unaccepted(issue("autopilot:continue"), 7, "9")
     assert "`accepted`" in said and "#9" in said, said
-    assert ap.unaccepted(["accepted", "autopilot:continue"], 7, "9") == ""
-    assert ap.unaccepted(["lane:delegated"], 7, "") == ""
+    assert ap.unaccepted(issue("accepted", "autopilot:continue"), 7, "9") == ""
+    assert ap.unaccepted(issue("lane:bugfix-reproduced"), 7, "") == ""
+    assert ap.unaccepted(issue(parent={"number": 189}), 7, "9") == ""
     assert json.dumps(said)
 
 

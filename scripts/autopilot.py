@@ -314,14 +314,17 @@ def person_accepted(issue, label="accepted"):
 HELD_MARK = "<!-- dx-autopilot-held -->"
 
 
-def unaccepted(labels, number, pr=""):
+def unaccepted(issue, number, pr=""):
     """The issue's comment when removing `accepted` holds it (#1189), "" when
-    it may go on: an issue that carries neither `accepted` nor a lane's
-    `lane:` label (a lane's own issue is the policy's to accept, which
-    `autopilot.py lane` checks) is held, and adding `accepted` again resumes
-    it. Pure."""
-    names = [str(n) for n in labels or []]
-    if "accepted" in names or any(n.startswith("lane:") for n in names):
+    it may go on. ISSUE is autonomy.ISSUE_QUERY's shape. Only an issue a
+    person accepts with the label is held: one that carries no `accepted`,
+    no lane's `lane:` label and no parent. A lane's own issue (its label, or
+    a sub-issue, the delegated lane's by its parent: autonomy.lane_of) is
+    the policy's to accept, which `autopilot.py lane` checks; a maintainer's
+    own Bug carries `accepted` (triage-act.sh own-bug adds it), so removing
+    it holds that one too. Adding `accepted` again resumes it. Pure."""
+    names = [str(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or [])]
+    if "accepted" in names or any(n.startswith("lane:") for n in names) or issue.get("parent"):
         return ""
     where = f"its pull request #{pr}" if pr else "it"
     return (f"{HELD_MARK}\nThe autopilot did not go on with #{number}: it carries no `accepted`, so it is held. "
@@ -6477,9 +6480,13 @@ Clamp the value in Sum::add.
     pr696 = {"number": 9, "labels": ["autopilot", "needs-human"], "comments": [stop696, board696]}
     check("#696 C1 reaccepted: the draft's stop: needs-human comes off it, and it names the pull request to continue",
           reaccept_cmd(["accepted"], [g2], [pr696]), (0, "9", ["repos/o/r/issues/9/labels/needs-human"]))
+    def iss1189(*labels, parent=None):
+        return {"labels": {"nodes": [{"name": n} for n in labels]}, **({"parent": parent} if parent else {})}
     check("#1189 C1 unaccepted: an issue without `accepted` is held, one with it or a lane's own issue is not",
-          (unaccepted(["autopilot:continue"], 7, "9").startswith(HELD_MARK), "#9" in unaccepted([], 7, "9"),
-           unaccepted(["accepted"], 7, "9"), unaccepted(["lane:bugfix-reproduced"], 7, "")), (True, True, "", ""))
+          (unaccepted(iss1189("autopilot:continue"), 7, "9").startswith(HELD_MARK), "#9" in unaccepted(iss1189(), 7, "9"),
+           unaccepted(iss1189("accepted"), 7, "9"), unaccepted(iss1189("lane:bugfix-reproduced"), 7, "")), (True, True, "", ""))
+    check("#1189 C1 unaccepted: the delegated lane's sub-issue (a parent, no label) is the lane's, never held",
+          unaccepted(iss1189(parent={"number": 189, "state": "OPEN", "repository": {"nameWithOwner": "DiluxOne/.github"}}), 7, "9"), "")
     check("#696 C1 reaccepted: a person's pull request, or a closed one, is left alone",
           (reaccept_cmd(["accepted"], [], [{**pr696, "labels": ["needs-human"]}]), reaccept_cmd(["accepted"], [], [{**pr696, "state": "CLOSED"}])),
           ((0, "", []), (0, "", [])))
@@ -8490,10 +8497,18 @@ def main(argv):
             print(json.dumps({**rec, "trailer": co_author(rec)}))
         return 0
     if argv[:1] == ["unaccepted"]:
-        # #1189: removing `accepted` holds the issue. LABELS, the issue's
-        # labels joined by commas: exit 1 with the issue's comment on
-        # stdout when it is held, 0 when it may go on.
-        said = unaccepted([l for l in os.environ.get("LABELS", "").split(",") if l], number, pr)
+        # #1189: removing `accepted` holds the issue. Exit 1 with the
+        # issue's comment on stdout when it is held, 0 when it may go on,
+        # 2 when the issue could not be read (never read either way).
+        try:
+            issue = autonomy.read_issue(repo, number)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"issue #{number} could not be read: {str(err)[:200]}")
+            return 2
+        if not issue:
+            print(f"issue #{number} could not be read")
+            return 2
+        said = unaccepted(issue, number, pr)
         if said:
             print(said)
             return 1
