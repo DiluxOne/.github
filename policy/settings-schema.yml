@@ -564,7 +564,7 @@ files:
       limit: "absolute paths, a glob allowed"
       read-by: [scripts/runner-room.sh]
       issue: "#1138"
-      says: What a GitHub-hosted runner carries that its checks never use, which the autopilot removes before `make pre-pr`.
+      says: What a GitHub-hosted runner carries that its checks never use, which the autopilot removes before `make pre-pr`; read with yq as the engine reads YAML on the runners, and a list that cannot be read removes nothing (#1140).
     - key: unit
       org: any
       repo: never
