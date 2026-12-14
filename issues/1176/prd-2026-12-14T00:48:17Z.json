@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1176,
+  "prd_sha256": "2a1b54e4728e430e19275925bfea078c3a502350d617f19f0acbeaa57ded669a",
+  "prd": "### Problem\n\nAgents of plugin repositories still ask the maintainers for steps of a pull request (\"approve and merge\", \"add `autopilot:continue`\", \"re-run the checks\"). Each request makes a person do what the engine does on its own, or hides an engine gap behind a manual step that nobody reports. Rule 7 of the block itself gives \"Approve and merge \u2026/pull/<n>\" as an example of what to ask.\n\n### Scope\n\n- `agents-block.md`: rule 7's examples, and the new rule.\n- `AGENTS.md` of this repository: the block, in step.\n- `docs/agents.md`: the line in \"Never\".\n\n### Out of scope\n\n- The copies in the other repositories: the daily drift check (`sync-repos.py files`) opens their pull requests.\n- Any change to the engine's behaviour, the boards or the mentions.\n- What a person working from a fork is told (rule 7's second half stays as it is).\n\n### Acceptance criteria\n\nC1: Given `agents-block.md`, when an agent reads it, then a rule says an agent never asks a maintainer for a pull request's step, a flow label or a decision already taken, and that a stalled flow is reported as a gap of the engine in DiluxOne/.github with the item's URL.\nC2: Given `agents-block.md`, when rule 7 is read, then none of its examples asks for a step of a pull request (no \"Approve and merge\").\nC3: Given `docs/agents.md`, when its \"Never\" section is read, then it holds the same rule and links to the block.\nC4: Given this repository's AGENTS.md, when its text between the `dx:org` markers is compared with `agents-block.md`, then they are the same, word for word.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T00:48:17Z",
+  "policy": "DiluxOne/.github@f7e65fda89ef"
+}
