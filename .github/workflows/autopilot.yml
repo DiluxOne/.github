@@ -2223,6 +2223,7 @@ jobs:
               [ -z "$core" ] || echo "#$PR's diff touches the core #$core already changes: it stays a draft."
             else
               core=unread
+              echo "core_unread=true" >> "$GITHUB_OUTPUT"
               echo "::warning::Whether #$PR's diff touches a core another autopilot pull request changes could not be read: it stays a draft."
             fi
           }
@@ -2410,7 +2411,8 @@ jobs:
           # not: a draft with every box ticked that is green there, the end
           # marks ready itself. Compared by tree with the pull request's
           # head, since the push makes the commits again (new SHAs).
-          PREPR_PASSED: ${{ (needs.work.outputs.checked == 'true' || needs.verify.outputs.verdict == 'pass') && needs.work.outputs.head || '' }}
+          # #1177 C6: never while the core check could not be read.
+          PREPR_PASSED: ${{ steps.applied.outputs.core_unread != 'true' && (needs.work.outputs.checked == 'true' || needs.verify.outputs.verdict == 'pass') && needs.work.outputs.head || '' }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
         run: |

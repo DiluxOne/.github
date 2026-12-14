@@ -180,3 +180,62 @@ def test_c6_a_diff_within_its_spec_goes_on_as_before(tmp_path):
     calls = central(ran)
     assert ["ready-goes", ".dx-out/outbox.jsonl"] in calls and "core" not in ran.output, (calls, ran.output)
     assert ["apply", ".dx-out/outbox.jsonl", "-describe,ready"] not in calls
+
+
+def end_with_core(tmp_path, comments, **extra):
+    """autopilot.py end for #9 with CORE=#12 on its draft #20, whose
+    conversation is COMMENTS: the board afterwards and the step's output."""
+    fx = tmp_path / "fx"
+    fx.mkdir(parents=True, exist_ok=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (tmp_path / "comments.json").write_text(json.dumps({"comments": comments}))
+    (bin_dir / "gh").write_text(f"#!/bin/bash\ncase \"$*\" in\n  \"pr view 20 --repo o/r --json comments\") cat {tmp_path / 'comments.json'} ;;\n"
+                                "  *'--json comments'*) echo '{\"comments\": []}' ;;\n  *) echo '{}' ;;\nesac\n")
+    (bin_dir / "gh").chmod(0o755)
+    env = dict(os.environ, GITHUB_REPOSITORY="o/r", NUMBER="9", PR="20", MODE="continue", CORE="#12", STARTED="2026-12-14T10:00:00Z",
+               RECEIPTS_FIXTURE=str(fx), PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", GITHUB_OUTPUT=str(tmp_path / "out"), **extra)
+    env.pop("DX_IO", None)
+    (tmp_path / "out").write_text("")
+    subprocess.run(["python3", REAL, "end"], env=env, capture_output=True, text=True, timeout=120)
+    return board(fx, 9), (tmp_path / "out").read_text()
+
+
+def test_c6_a_question_the_agent_asked_is_never_hidden_behind_the_core_wait(tmp_path):
+    ask = json.loads(subprocess.run(["python3", "-c", f"import runpy; m = runpy.run_path({REAL!r}); print(__import__('json').dumps(m['ASK']))"],
+                                    capture_output=True, text=True).stdout)
+    asked = [{"body": ask + " 1. this, 2. that", "author": {"login": "app/dilux-bot"}, "createdAt": "2026-12-14T10:05:00Z"}]
+    st, out = end_with_core(tmp_path / "asked", asked)
+    assert "core_wait" not in st and "verdict=core" not in out, (st, out)
+    # A `make pre-pr` that failed is the run's to report too.
+    st, out = end_with_core(tmp_path / "prepr", [], PREPR="fail")
+    assert "core_wait" not in st and "verdict=core" not in out, (st, out)
+    # With neither, it waits on the core.
+    st, out = end_with_core(tmp_path / "plain", [])
+    assert st.get("core_wait") == 12 and "verdict=core" in out, (st, out)
+
+
+def test_c6_an_unread_check_never_lets_the_end_mark_it_ready():
+    run = steps.step("autopilot.yml", "applied", job="apply")["run"]
+    assert 'echo "core_unread=true" >> "$GITHUB_OUTPUT"' in run
+    end = steps.step("autopilot.yml", "end", job="apply")
+    assert end["env"]["PREPR_PASSED"].startswith("${{ steps.applied.outputs.core_unread != 'true' && ")
+
+
+def test_c6_the_sweep_never_counts_the_issues_own_draft_as_another(tmp_path):
+    """A waiter whose draft's undeclared files are none (`core_files` empty)
+    still finds its own pull request, the one that closes it, and waits only
+    on an older one."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    prs = [{"number": 20, "author": {"login": "app/dilux-bot"}, "files": [{"path": "scripts/autopilot.py"}], "closingIssuesReferences": [{"number": 9}]},
+           {"number": 30, "author": {"login": "app/dilux-bot"}, "files": [{"path": "scripts/autopilot.py"}], "closingIssuesReferences": [{"number": 4}]}]
+    (tmp_path / "prs.json").write_text(json.dumps(prs))
+    (bin_dir / "gh").write_text(f"#!/bin/bash\ncat {tmp_path / 'prs.json'}\n")
+    (bin_dir / "gh").chmod(0o755)
+    (tmp_path / "body.md").write_text(BODY)
+    env = dict(os.environ, GITHUB_REPOSITORY="o/r", NUMBER="9", BODY=str(tmp_path / "body.md"), FILES="",
+               PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    env.pop("PR", None)
+    done = subprocess.run(["python3", REAL, "core-wait"], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "", done.stdout + done.stderr

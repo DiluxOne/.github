@@ -8169,7 +8169,7 @@ def main(argv):
         bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
         others = [{"number": p["number"], "files": [f.get("path") for f in p.get("files") or []]} for p in bots]
         mine = int(pr or 0)
-        if not mine and number and files:
+        if not mine and number:
             own = [p["number"] for p in bots if any(str(c.get("number")) == str(number) for c in p.get("closingIssuesReferences") or [])]
             mine = min(own) if own else 0
         import deciders  # the Spec's files, read as who-decides reads them
@@ -8643,10 +8643,21 @@ def main(argv):
         return 0 if ok else 1
     if argv[:1] == ["end"]:
         mode = os.environ.get("MODE", "start")
-        if os.environ.get("CORE"):
+        core_wait = os.environ.get("CORE", "")
+        if core_wait and pr:
+            # #1177 C6: a draft that waits on the core after the agent's
+            # work: its question or stop, or a `make pre-pr` that did not
+            # pass, ends the run as it would anyway (the next round checks
+            # the core again), never hidden behind the wait.
+            said = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
+            started_at = os.environ.get("STARTED", "")
+            prepr = verdict_of(os.environ.get("PREPR"))
+            if stopped_since(said, started_at) or asked_since(said, started_at) or (prepr and prepr != "pass"):
+                core_wait = ""
+        if core_wait:
             # It waits for another pull request on the core (#563): said
             # once on the issue, which autopilot-sweep.yml starts again.
-            n = os.environ["CORE"].lstrip("#")
+            n = core_wait.lstrip("#")
             said = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
             # #1177 C6: CORE_FILES, the core files the agent's commits change
             # that the Spec does not list (comma-separated), named once.

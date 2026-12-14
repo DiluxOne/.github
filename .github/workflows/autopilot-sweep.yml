@@ -242,8 +242,11 @@ jobs:
     if: needs.repos.outputs.list != '' && needs.repos.outputs.list != '[]'
     runs-on: ubuntu-latest # fresh: it holds the bot's key, with contents: write on the repository it sweeps (#287)
     timeout-minutes: 15
+    # Search allows 30 calls a minute, and each entry makes about a dozen:
+    # a few at a time, each waiting on the limit (scripts/gh-wait.sh).
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         repo: ${{ fromJSON(needs.repos.outputs.list) }}
     # #1177 C4: one sweep of a repository at a time, the hourly one and a
@@ -279,6 +282,13 @@ jobs:
           set -euo pipefail
           git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+
+      # GitHub's API rate limit (#925, #1177): gh waits for the reset of the
+      # search limit the matrix's entries share, within this job's time.
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 15
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       # #802: the flow's old labels onto the boards, before anything reads
       # one: the autopilot's open pull requests (their runs and rounds) and

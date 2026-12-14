@@ -143,6 +143,12 @@ def test_c4_one_concurrency_group_per_repository_for_the_hourly_and_the_dispatch
     assert sweep["concurrency"] == {"group": "autopilot-sweep-${{ matrix.repo }}", "cancel-in-progress": False}
     assert sweep["strategy"]["matrix"]["repo"] == "${{ fromJSON(needs.repos.outputs.list) }}"
     assert sweep["strategy"]["fail-fast"] is False
+    # Search's 30 calls a minute are shared: a few entries at a time, each
+    # waiting on the limit (scripts/gh-wait.sh) before its first gh.
+    assert sweep["strategy"]["max-parallel"] <= 3
+    names = [s.get("name") for s in sweep["steps"]]
+    wait = next(s for s in sweep["steps"] if "gh-wait.sh --install" in s.get("run", ""))
+    assert names.index(wait["name"]) < names.index("The flow's old labels onto the boards")
     # Every step of the sweep reads its repository from the matrix entry.
     for s in sweep["steps"]:
         if "REPO" in (s.get("env") or {}):
