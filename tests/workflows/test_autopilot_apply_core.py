@@ -208,17 +208,26 @@ def test_c6_a_question_the_agent_asked_is_never_hidden_behind_the_core_wait(tmp_
     st, out = end_with_core(tmp_path / "asked", asked)
     assert "core_wait" not in st and "verdict=core" not in out, (st, out)
     # A `make pre-pr` that failed is the run's to report too.
-    st, out = end_with_core(tmp_path / "prepr", [], PREPR="fail")
+    st, out = end_with_core(tmp_path / "prepr", [], CORE_PREPR="fail")
     assert "core_wait" not in st and "verdict=core" not in out, (st, out)
     # With neither, it waits on the core.
     st, out = end_with_core(tmp_path / "plain", [])
     assert st.get("core_wait") == 12 and "verdict=core" in out, (st, out)
 
 
-def test_c6_an_unread_check_never_lets_the_end_mark_it_ready():
-    run = steps.step("autopilot.yml", "applied", job="apply")["run"]
-    assert 'echo "core_unread=true" >> "$GITHUB_OUTPUT"' in run
+def test_c6_an_unread_check_never_lets_the_end_mark_it_ready(tmp_path):
+    start = world(tmp_path)
+    s = steps.step("autopilot.yml", "applied", job="apply")
+    broken = CENTRAL.replace('if cmd[:1] == ["core-diff"]:', 'if cmd[:1] == ["core-diff"]:\n    sys.exit(1)')
+    ran = steps.run(s, tmp_path, central=False, files={".dx-central/scripts/autopilot.py": f"REAL = {REAL!r}\n" + broken},
+                    stubs={"gh": gh(tmp_path), "sleep": ""},
+                    env={"GH_TOKEN": "t", "NUMBER": "9", "PR": "20", "BRANCH": BRANCH, "ENGINE": "true", "REWORD_OK": "false",
+                         "START": start, "DEFAULT": "main", "PREPR": "", "REPO_AUTONOMY": "", "DX_BOT_LOGIN": "dilux-bot[bot]", "DX_BOT_ID": "1"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert ran.output.get("core_unread") == "true" and "core" not in ran.output, ran.output
+    assert ["apply", ".dx-out/outbox.jsonl", "-describe,ready"] in central(ran)
     end = steps.step("autopilot.yml", "end", job="apply")
+    assert end["env"]["CORE_PREPR"] == "${{ needs.verify.result != 'skipped' && (needs.verify.outputs.verdict || 'lost') || '' }}"
     assert end["env"]["PREPR_PASSED"].startswith("${{ steps.applied.outputs.core_unread != 'true' && ")
 
 

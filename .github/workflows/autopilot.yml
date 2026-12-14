@@ -2395,6 +2395,9 @@ jobs:
           # naming the core files its Spec does not list.
           CORE: ${{ needs.draft.outputs.core || steps.applied.outputs.core }}
           CORE_FILES: ${{ steps.applied.outputs.core_files }}
+          # `verify`'s verdict, as `applied` reads it: a draft held on the
+          # core never applies `ready`, so `prepr` is not written then.
+          CORE_PREPR: ${{ needs.verify.result != 'skipped' && (needs.verify.outputs.verdict || 'lost') || '' }}
           WORK_LOG: .dx-out/transcript/2-work.json
           # #673: `apply` kept `ready` back on `verify`'s verdict: a comment
           # with the output's tail, the run free, and a fix round.
