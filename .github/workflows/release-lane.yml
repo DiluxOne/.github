@@ -83,11 +83,17 @@ name: Release lane
 # All but `play`, whose scenario player retries a rate limit itself, within
 # its own deadline (release-scenarios.py, #878).
 
+# The run of "Pull request" it follows, by event and commit (#1178): a lane
+# finds its sibling of the same commit by this title.
+run-name: "Release lane: ${{ github.event.workflow_run.event || 'dispatch' }} ${{ github.event.workflow_run.head_sha || github.sha }}"
+
 on:
   workflow_run:
     workflows: [Pull request]
     types: [completed]
-    branches: [main]
+    # A merge group's head branch (#1178): the merge queue's run, on the
+    # commit main becomes, plans before the push run of main.
+    branches: [main, 'gh-readonly-queue/main/**']
   workflow_dispatch:
 
 permissions: {}
@@ -101,13 +107,15 @@ jobs:
     name: Plan
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'merge_group') &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read # the labels of what merged (next-version.py)
+      actions: read # this lane's runs: the merge group's sibling (#1178)
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
       release: ${{ steps.plan.outputs.release }}
@@ -126,22 +134,21 @@ jobs:
           TIMEOUT: 10
         run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
 
+      # Which commit (#1178, release-lane.py planned): a dispatch plans
+      # main; the merge queue's run plans its commit once main is it (5
+      # minutes at most); a push run plans nothing when main moved past it
+      # or the merge group's lane of the same commit runs or succeeded.
       - name: What is releasable
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event.workflow_run.event }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          # Main moved on since the green run: the next green run plans it.
-          if [ -n "$HEAD_SHA" ] && [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
-            echo "main is past the green run's commit; its own run plans it"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          plan=$(python3 scripts/release-lane.py plan --repo "$GITHUB_REPOSITORY")
+          plan=$(python3 scripts/release-lane.py plan --repo "$GITHUB_REPOSITORY" --event "$EVENT" --head-sha "$HEAD_SHA")
           echo "$plan"
-          { echo "plan=$plan"; echo "release=$(jq -r .release <<<"$plan")"; echo "sha=$(git rev-parse HEAD)"; } >> "$GITHUB_OUTPUT"
+          { echo "plan=$plan"; echo "release=$(jq -r .release <<<"$plan")"; echo "sha=$(jq -r '.sha // ""' <<<"$plan")"; } >> "$GITHUB_OUTPUT"
 
   candidate:
     name: Candidate at v7-next

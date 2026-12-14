@@ -5,7 +5,12 @@ in the test repository; a breaking change waits on a person.
 
 .github/workflows/release-lane.yml runs it on main, never on a fork's code:
 
-  release-lane.py plan --repo R
+  release-lane.py plan --repo R [--event push|merge_group --head-sha S]
+        which commit to plan (#1178, `planned`): a dispatch plans main; the
+        run of "Pull request" on a merge group plans its commit once main
+        is it (looked at every 30 seconds, 5 minutes at most, else
+        nothing); a push run plans its commit while main is it and no lane
+        of the merge group of the same commit runs or succeeded. Then
         what is releasable since the last vX.Y.Z (scripts/next-version.py,
         from the labels of what merged) and whether a commit since says `!`:
         JSON {release, version, previous, major, breaking, why, sha}, `sha`
@@ -140,6 +145,56 @@ def same_candidate(root, major, tree, run=sh):
     except RuntimeError:
         return ""
     return kept if same else ""
+
+
+# How long a lane on the merge queue's run waits for main to be its commit
+# (#1178), and how often it looks.
+QUEUE_WAIT, QUEUE_EVERY = 5, 30
+
+
+def lane_title(event, sha):
+    """The lane's run-name for the run of "Pull request" on `event` at
+    `sha` (release-lane.yml `run-name`), by which a lane finds its sibling.
+    Pure."""
+    return f"Release lane: {event} {sha}"
+
+
+def planned(event, head_sha, main_sha, siblings):
+    """Whether the lane on the run of "Pull request" on `event` at
+    `head_sha`, with main at `main_sha`, plans (#1178): {mode, why}, `mode`
+    `plan`, `wait` (main is not that commit yet: look again) or `none`. A
+    dispatch (no event) plans main. A `merge_group` run plans its commit
+    once main is it, so the lane need not wait for the push run of main.
+    A `push` run plans nothing when main moved past it (its own run plans
+    it). Pure."""
+    if not event:
+        return {"mode": "plan", "why": "a dispatch plans main"}
+    if event == "merge_group":
+        if head_sha and main_sha == head_sha:
+            return {"mode": "plan", "why": f"main is {head_sha[:12]}, the commit the merge queue's run passed"}
+        return {"mode": "wait", "why": f"main is not {head_sha[:12]}, the merge group's commit, yet"}
+    if event == "push":
+        if main_sha != head_sha:
+            return {"mode": "none", "why": "main is past the green run's commit; its own run plans it"}
+        return {"mode": "plan", "why": f"main is {head_sha[:12]}, the commit the push run passed"}
+    return {"mode": "none", "why": f"a run on {event} plans nothing"}
+
+
+def plan_target(event, head_sha, repo, run=sh, sleep=time.sleep, root=".", run_id="", minutes=QUEUE_WAIT, every=QUEUE_EVERY):
+    """`planned`, with main fetched every `every` seconds while it says
+    `wait`, `minutes` at most, then `none` (#1178): {mode, why, sha}, `sha`
+    the commit to plan."""
+    waited = 0
+    while True:
+        run("git", "-C", root, "fetch", "-q", "origin", "main")
+        main_sha = run("git", "-C", root, "rev-parse", "origin/main").strip()
+        d = dict(planned(event, head_sha, main_sha, []), sha=head_sha or main_sha)
+        if d["mode"] != "wait":
+            return d
+        if waited >= minutes * 60:
+            return dict(d, mode="none", why=f"{d['why']} after {minutes} minutes: nothing planned, the next lane releases it")
+        sleep(every)
+        waited += every
 
 
 def candidate(central, major, root=".", run=sh):
@@ -1008,6 +1063,13 @@ def self_test():
     p = dict(plan(nxt, ["fix(autopilot): a stuck draft goes on (#600)"]), sha="p1")
     check("plan: a fix since the last release is a patch, not breaking", (p["release"], p["version"], p["previous"], p["major"], p["breaking"]), (True, "v7.10.1", "v7.10.0", "v7", False))
     check("plan: nothing pending, nothing released", plan(dict(nxt, pending=False, bump="none"), [])["release"], False)
+    h1178, o1178 = "a" * 40, "b" * 40
+    mains = iter([o1178, h1178])
+    naps = []
+    got = plan_target("merge_group", h1178, "O/.github", run=lambda *a, input=None: next(mains) if "rev-parse" in a else "", sleep=naps.append)
+    stale = plan_target("merge_group", h1178, "O/.github", run=lambda *a, input=None: o1178 if "rev-parse" in a else "", sleep=naps.append)
+    check("#1178 C5: the merge queue's run plans its commit once main is it, and nothing after 5 minutes of another",
+          (got["mode"], got["sha"], stale["mode"], sum(naps)), ("plan", h1178, "none", 30 + 5 * 60))
     held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
     check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
           (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
@@ -1372,6 +1434,8 @@ def main(argv):
     ap.add_argument("--every", type=int, default=120)
     ap.add_argument("--org", default="")
     ap.add_argument("--property", default="")
+    ap.add_argument("--event", default="")
+    ap.add_argument("--head-sha", default="")
     a = ap.parse_args(argv)
     sys.path.insert(0, HERE)
     import org
@@ -1387,6 +1451,16 @@ def main(argv):
         return json.loads(m.group(1)) if m else []
 
     if a.mode == "plan":
+        # #1178: the merge queue's run plans its commit once main is it; a
+        # push run whose merge-queue lane runs or released plans nothing.
+        target = plan_target(a.event, a.head_sha, a.repo, run_id=os.environ.get("GITHUB_RUN_ID", ""))
+        if target["mode"] != "plan":
+            print(json.dumps({"release": False, "why": target["why"]}))
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                    fh.write(f"\nNothing planned: {target['why']}\n")
+            return 0
+        sh("git", "checkout", "-q", "--detach", target["sha"])
         nxt = json.loads(sh("python3", os.path.join(HERE, "next-version.py"), "--repo", a.repo, "--tag-prefix", "v", "--json"))
         subjects = sh("git", "log", "--format=%s", f"v{nxt['last']}..HEAD").splitlines()
         print(json.dumps(dict(plan(nxt, subjects), sha=sh("git", "rev-parse", "HEAD").strip())))

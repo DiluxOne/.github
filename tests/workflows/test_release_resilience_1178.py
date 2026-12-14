@@ -180,3 +180,86 @@ def test_c4_merge_dir_and_the_cli_read_the_quarantine(tmp_path):
         scen.write_results(got, str(d / "results.md"), echo=False)
     rows = scen.merge_dir(str(tmp_path), QGROUPS, QJOBS, quarantine=QUARANTINE, today=datetime.date(2026, 12, 14))
     assert next(r for r in rows if r["id"] == "flaky-one").get("quarantined") is True
+
+
+# C5, C6: planning from the merge queue's run.
+
+HEAD = "a" * 40
+OLD = "b" * 40
+
+
+def git_main(shas):
+    """A fake `run` whose main is each of `shas` in turn (the last one
+    after), with the lane's runs `runs`; the calls it saw."""
+    calls, at = [], [0]
+
+    def run(*argv, input=None):
+        calls.append(argv)
+        if argv[:1] == ("git",) and "rev-parse" in argv:
+            sha = shas[min(at[0], len(shas) - 1)]
+            at[0] += 1
+            return sha + "\n"
+        if argv[:3] == ("gh", "run", "list"):
+            return json.dumps(run.runs)
+        return ""
+    run.runs = []
+    return run, calls
+
+
+def test_c5_a_merge_group_run_of_mains_commit_plans_it_without_waiting_for_the_push_run():
+    assert lane.planned("merge_group", HEAD, HEAD, [])["mode"] == "plan"
+    assert lane.planned("merge_group", HEAD, OLD, [])["mode"] == "wait"
+    run, calls = git_main([OLD, HEAD])
+    slept = []
+    d = lane.plan_target("merge_group", HEAD, "O/.github", run=run, sleep=slept.append)
+    assert (d["mode"], d["sha"]) == ("plan", HEAD)
+    assert slept == [30]
+    # It never reads the lane's runs: no push run is waited for.
+    assert not [c for c in calls if c[:3] == ("gh", "run", "list")]
+
+
+def test_c5_a_merge_group_run_of_another_commit_plans_nothing_after_five_minutes():
+    run, _ = git_main([OLD])
+    slept = []
+    d = lane.plan_target("merge_group", HEAD, "O/.github", run=run, sleep=slept.append)
+    assert d["mode"] == "none" and "5 minutes" in d["why"]
+    assert sum(slept) == 5 * 60 and set(slept) == {30}
+
+
+def sibling(status, conclusion, sha=HEAD, event="merge_group", rid=7):
+    return {"displayTitle": f"Release lane: {event} {sha}", "status": status, "conclusion": conclusion, "databaseId": rid,
+            "url": f"https://github.com/O/.github/actions/runs/{rid}"}
+
+
+def test_c6_a_push_run_plans_nothing_while_its_merge_group_lane_runs_or_succeeded():
+    for s in (sibling("in_progress", ""), sibling("queued", ""), sibling("completed", "success")):
+        d = lane.planned("push", HEAD, HEAD, [s])
+        assert d["mode"] == "none" and "actions/runs/7" in d["why"], s
+    run, _ = git_main([HEAD])
+    run.runs = [sibling("in_progress", ""), sibling("in_progress", "", event="push", rid=8)]
+    assert lane.plan_target("push", HEAD, "O/.github", run=run, sleep=lambda s: None, run_id="8")["mode"] == "none"
+
+
+def test_c6_a_push_run_plans_when_its_merge_group_lane_failed_or_there_is_none():
+    for s in ([sibling("completed", "failure")], [sibling("completed", "cancelled")], [], [sibling("in_progress", "", sha=OLD)]):
+        assert lane.planned("push", HEAD, HEAD, s)["mode"] == "plan", s
+    run, _ = git_main([HEAD])
+    run.runs = [sibling("completed", "failure")]
+    d = lane.plan_target("push", HEAD, "O/.github", run=run, sleep=lambda s: None, run_id="8")
+    assert (d["mode"], d["sha"]) == ("plan", HEAD)
+    # Main past the push run's commit: its own run plans it, as before.
+    assert lane.planned("push", HEAD, OLD, [])["mode"] == "none"
+    # A dispatch plans main, as before.
+    assert lane.planned("", "", HEAD, [])["mode"] == "plan"
+
+
+def test_c5_c6_the_lane_runs_on_the_merge_queues_run_and_names_its_sibling():
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/release-lane.yml").read_text(encoding="utf-8"))
+    on = wf.get("on") or wf.get(True)
+    assert set(on["workflow_run"]["branches"]) == {"main", "gh-readonly-queue/main/**"}
+    assert "workflow_run.event || 'dispatch'" in wf["run-name"] and "workflow_run.head_sha || github.sha" in wf["run-name"]
+    plan = wf["jobs"]["plan"]
+    assert "merge_group" in plan["if"] and plan["permissions"].get("actions") == "read"
+    step = next(s for s in plan["steps"] if s.get("id") == "plan")
+    assert "--event" in step["run"] and "--head-sha" in step["run"]
