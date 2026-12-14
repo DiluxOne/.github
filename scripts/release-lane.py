@@ -769,6 +769,18 @@ def adopted(org_name, prop, run=sh):
                   if any(p.get("property_name") == prop and str(p.get("value")).lower() == "true" for p in v.get("properties") or []))
 
 
+def from_a_fork(r, full):
+    """A `pull_request` run from a fork runs the fork's own workflow files
+    and code: anyone can make it fail, so it never rolls a release back
+    (#1172), nor one whose head repository is unknown. `pull_request_target`
+    and every other event run the
+    repository's own files, and count. Pure."""
+    head = ((r.get("head_repository") or {}).get("full_name") or "")
+    # A head repository that cannot be read (a deleted fork) is a fork's:
+    # what cannot be told apart from untrusted fails closed.
+    return r.get("event") == "pull_request" and head.lower() != full.lower()
+
+
 def runs_since(full, since, run=sh, before=None):
     """The runs of `full` since `since`, a failed one with its failed jobs.
     For each workflow with a `startup_failure` among them, its last run
@@ -777,6 +789,8 @@ def runs_since(full, since, run=sh, before=None):
     listed = pages(run("gh", "api", "--paginate", f"repos/{full}/actions/runs?created=>={since}&per_page=100", "--jq", ".workflow_runs"))
     out = []
     for r in listed:
+        if from_a_fork(r, full):
+            continue
         r = dict(r, repository=dict(r.get("repository") or {}, full_name=full))
         if r.get("conclusion") == "startup_failure" and before is not None and r.get("workflow_id") is not None and run_key(r) not in before:
             try:
@@ -1268,6 +1282,12 @@ def self_test():
         two = (json.dumps([{"repository_full_name": "O/a", "properties": [{"property_name": "dx-adopted", "value": "true"}]}]) + "\n"
                + json.dumps([{"repository_full_name": "O/c", "properties": [{"property_name": "dx-adopted", "value": "true"}]}]) + "\n")
         check("C6: two pages of properties are both read", adopted("O", "dx-adopted", Fake({"properties/values": two})), ["O/a", "O/c"])
+        forks = [{"id": 7, "event": "pull_request", "conclusion": "failure", "head_repository": {"full_name": "stranger/a"}},
+                 {"id": 8, "event": "pull_request_target", "conclusion": "failure", "head_repository": {"full_name": "stranger/a"}},
+                 {"id": 9, "event": "pull_request", "conclusion": "failure", "head_repository": {"full_name": "O/a"}}]
+        read_forks = Fake({"actions/runs?": json.dumps(forks), "/jobs": "[]"})
+        check("#1172 C1-C2: a fork's pull_request run is left out; pull_request_target and the repository's own branch count",
+              [r["id"] for r in runs_since("O/a", since, read_forks)], [8, 9])
         check("C6: two pages of runs are both read", [r["id"] for r in runs_since("O/a", since, Fake({"actions/runs?": json.dumps(runs[:1]) + "\n" + json.dumps(runs[1:]) + "\n"}))], [1, 2, 3])
         check("C6: every list is read with --paginate", all("--paginate" in c for c in reader.calls), True)
         broken = Fake({"properties/values": lambda argv: (_ for _ in ()).throw(RuntimeError("HTTP 502"))})

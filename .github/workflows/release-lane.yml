@@ -54,7 +54,8 @@ name: Release lane
 # token; its write token is this repository's alone) and, on the first that
 # never started or failed in one of the engine's own steps, moves `v7`
 # back to the previous release, opens a bug with the run's link and says so
-# on the release (docs/versioning.md).
+# on the release (docs/versioning.md). A fork's `pull_request` run, which
+# runs the fork's own files, never counts (#1172).
 #
 # A lane on a candidate already tried replays only what did not pass on it
 # (#929): the candidate keeps a `v7-next` already built on main's commit
