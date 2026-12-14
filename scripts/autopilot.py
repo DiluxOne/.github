@@ -226,6 +226,7 @@ output), WORK_STARTED (when the work step started), GITHUB_WORKSPACE.
 """
 import base64
 import collections
+import contextlib
 import hashlib
 import importlib.util
 import inspect
@@ -1752,18 +1753,49 @@ CORE_MARK = "<!-- dx-autopilot-core -->"
 def core_busy(spec_files, core, others, mine=0):
     """The open autopilot pull request an issue waits for (#563): when the
     Spec's files touch the core (globs), the lowest-numbered other one
-    (`others`: [{number, files}]) whose diff touches it; 0 when none. Pure."""
-    def keys(files):
-        # #694: the part of the core each file touches (org.core_key): the
-        # test repository's is one directory per scenario.
-        return {k for k in (org.core_key(f, core) for f in files or []) if k is not None}
-    mine_keys = keys(spec_files)
+    (`others`: [{number, files}]) whose diff touches it; 0 when none. With
+    `mine`, the issue's own open pull request (#1177 C6: its diff is checked
+    too), only an older one counts, so two open drafts never wait on each
+    other. Pure."""
+    mine_keys = core_keys(spec_files, core)
     if not core or not mine_keys:
         return 0
     for other in sorted(others or [], key=lambda o: int(o.get("number") or 0)):
-        if int(other.get("number") or 0) != int(mine or 0) and mine_keys & keys(other.get("files")):
-            return int(other["number"])
+        n = int(other.get("number") or 0)
+        if n != int(mine or 0) and (not mine or n < int(mine)) and mine_keys & core_keys(other.get("files"), core):
+            return n
     return 0
+
+
+def core_keys(files, core):
+    """#694: the parts of the core FILES touch (org.core_key): the test
+    repository's is one directory per scenario. Pure."""
+    return {k for k in (org.core_key(f, core) for f in files or []) if k is not None}
+
+
+def core_undeclared(spec_files, files, core):
+    """#1177 C6: the core files of a branch's diff (FILES) that its Spec does
+    not list, sorted, for the comment that names them. Pure."""
+    listed = set(spec_files or [])
+    return sorted({f for f in files or [] if f not in listed and org.core_key(f, core) is not None})
+
+
+def sweep_dispatch(repo, number, workflow_ref):
+    """#1177 C1, C3: the `gh` arguments that ask DiluxOne/.github's
+    autopilot-sweep.yml to sweep REPO (OWNER/NAME) for item NUMBER (digits,
+    or empty), at the ref this engine runs from (WORKFLOW_REF, as
+    `job.workflow_ref` gives it: a branch or a tag; any other, a pull
+    request's merge ref, asks main). Raises ValueError on an input that does
+    not match its pattern. Pure."""
+    repo, number = str(repo or ""), str(number or "")
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo) or ".." in repo:
+        raise ValueError(f"the repository {repo!r} is not OWNER/NAME")
+    if not re.fullmatch(r"[0-9]*", number):
+        raise ValueError(f"the number {number!r} is not digits")
+    m = re.fullmatch(r"[^@\s]+@refs/(?:heads|tags)/([A-Za-z0-9._/-]+)", str(workflow_ref or ""))
+    ref = m.group(1) if m and ".." not in m.group(1) and not m.group(1).startswith(("-", "/")) else "main"
+    owner = repo.split("/")[0]
+    return ["workflow", "run", "autopilot-sweep.yml", "--repo", f"{owner}/.github", "--ref", ref, "-f", f"repo={repo}", "-f", f"number={number}"]
 
 
 def runs_busy(repo, number, run=None):
@@ -1782,17 +1814,24 @@ def runs_busy(repo, number, run=None):
 
 # #832 C1: the waiter the sweep starts carries `core_started` (UTC) on its
 # board until its draft opens, its run waits on the core again or stops, or
-# CORE_HOLD_HOURS pass; while one does, its repository's core is taken.
-CORE_HOLD_HOURS = 6
+# CORE_HOLD_MINUTES pass with no autopilot run of its issue queued or in
+# progress (#1177 C5, `busy`: a run may take 120 minutes, #1163, and the hold
+# never drops in the middle of one); while one does, its repository's core
+# is taken.
+CORE_HOLD_MINUTES = 90
 
 
 def core_next(waiters, started, now=None):
-    """Which issues waiting on the core start (#832 C1), oldest first, at
-    most one per repository. `waiters`: [{repo, number}] whose core is free;
-    `started`: [{repo, number, at}] carrying `core_started`. Returns
-    [(repo, number, what)]: `start`, `first <n>` (it still waits, #n goes
-    first) or, for a start older than CORE_HOLD_HOURS or unreadable,
-    `expired` (its `core_started` comes off). Pure."""
+    """Which issues waiting on the core start (#832 C1), at most one per
+    repository: expedited first (#1177 C9, `expedite` on the waiter, a
+    decider's label), then oldest first. `waiters`: [{repo, number,
+    expedite}] whose core is free; `started`: [{repo, number, at, busy}]
+    carrying `core_started`, `busy` when its issue has an autopilot run
+    queued or in progress. A start held goes first, expedited or not.
+    Returns [(repo, number, what)]: `start`, `first <n>` (it still waits,
+    #n goes first) or `expired` (its `core_started` comes off): a start
+    whose time cannot be read, or CORE_HOLD_MINUTES old or more and not
+    busy. Pure."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     out, held = [], {}
     for s in sorted(started or [], key=lambda s: int(s.get("number") or 0)):
@@ -1800,11 +1839,11 @@ def core_next(waiters, started, now=None):
             at = datetime.datetime.strptime(str(s.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
         except ValueError:
             at = None
-        if at is None or now - at >= datetime.timedelta(hours=CORE_HOLD_HOURS):
+        if at is None or (now - at >= datetime.timedelta(minutes=CORE_HOLD_MINUTES) and not s.get("busy")):
             out.append((s["repo"], int(s["number"]), "expired"))
         else:
             held.setdefault(s["repo"], int(s["number"]))
-    for w in sorted(waiters or [], key=lambda w: (w["repo"], int(w.get("number") or 0))):
+    for w in sorted(waiters or [], key=lambda w: (w["repo"], not w.get("expedite"), int(w.get("number") or 0))):
         n = int(w["number"])
         if w["repo"] in held:
             out.append((w["repo"], n, f"first {held[w['repo']]}"))
@@ -1814,8 +1853,15 @@ def core_next(waiters, started, now=None):
     return out
 
 
-def core_comment(number):
-    """What the issue says while it waits for `core` (#563)."""
+def core_comment(number, files=None):
+    """What the issue says while it waits for `core` (#563); with FILES, the
+    core files its pull request's diff changes that its Spec does not list
+    (#1177 C6), whose commits are pushed while it stays a draft."""
+    if files:
+        named = ", ".join(f"`{f}`" for f in files)
+        return (f"{CORE_MARK}\nThe autopilot waits for #{number}: the agent's commits change {named}, part of the engine's core "
+                f"(org.yml `core`) that this issue's Spec does not list, and that open autopilot pull request already changes it. "
+                f"The commits are pushed and the pull request stays a draft; the autopilot continues it on its own once #{number} merges or closes.\n\n{AI_LINE}")
     return (f"{CORE_MARK}\nThe autopilot waits for #{number}: that open autopilot pull request already changes the engine's core "
             f"(org.yml `core`), which this issue's Spec touches too, and two changes to the core at once keep putting each other in conflict. "
             f"It starts this one on its own once #{number} merges or closes.\n\n{AI_LINE}")
@@ -5017,10 +5063,46 @@ A class on html.
           [("o/r", 7, "start"), ("o/r", 9, "first 7"), ("o/s", 3, "start")])
     check("#832 C1: while a started one has not opened its draft, none starts",
           core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T11:00:00Z"}], t832), [("o/r", 9, "first 7")])
-    check("#832 C1: a start older than six hours, or unreadable, holds nothing",
+    check("#832 C1, #1177 C5: a start 90 minutes old or more, or unreadable, holds nothing",
           (core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T06:00:00Z"}], t832),
            core_next([], [{"repo": "o/r", "number": 7, "at": None}], t832)),
           ([("o/r", 7, "expired"), ("o/r", 9, "start")], [("o/r", 7, "expired")]))
+    # #1177 C5: the hold is 90 minutes, and never while a run of the issue is busy.
+    check("#1177 C5: 91 minutes old with no run expires; busy, or 89 minutes old, it holds",
+          (core_next([], [{"repo": "o/r", "number": 7, "at": "2026-11-18T10:29:00Z"}], t832),
+           core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T10:29:00Z", "busy": True}], t832),
+           core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T10:31:00Z"}], t832)),
+          ([("o/r", 7, "expired")], [("o/r", 9, "first 7")], [("o/r", 9, "first 7")]))
+    # #1177 C9: an expedited waiter goes first, behind a start held.
+    check("#1177 C9: the expedited waiter starts before an older one; a start held still goes first",
+          (core_next([{"repo": "o/r", "number": 7}, {"repo": "o/r", "number": 9, "expedite": True}], [], t832),
+           core_next([{"repo": "o/r", "number": 9, "expedite": True}], [{"repo": "o/r", "number": 5, "at": "2026-11-18T11:30:00Z"}], t832)),
+          ([("o/r", 9, "start"), ("o/r", 7, "first 9")], [("o/r", 9, "first 5")]))
+    # #1177 C6: an open draft waits only on an older pull request, never two on each other.
+    check("#1177 C6: with its own pull request, only an older one on the core is waited for",
+          (core_busy(["scripts/autopilot.py"], core, [{"number": 5, "files": ["scripts/autopilot.py"]}], mine=9),
+           core_busy(["scripts/autopilot.py"], core, [{"number": 12, "files": ["scripts/autopilot.py"]}], mine=9),
+           core_busy(["scripts/autopilot.py"], core, [{"number": 12, "files": ["scripts/autopilot.py"]}])), (5, 0, 12))
+    check("#1177 C6: the diff's core files its Spec does not list",
+          core_undeclared(["docs/x.md", "scripts/autopilot.py"], ["docs/x.md", "scripts/autopilot.py", ".github/workflows/a.yml", "README.md"], core),
+          [".github/workflows/a.yml"])
+    check("#1177 C6: the comment names the undeclared files", "`.github/workflows/a.yml`" in core_comment(5, [".github/workflows/a.yml"]), True)
+    # #1177 C1, C3: the sweep's dispatch, its inputs checked first.
+    check("#1177 C1: a caller at v7 asks the sweep at v7, for its repository and item",
+          sweep_dispatch("DiluxOne/x", "12", "DiluxOne/.github/.github/workflows/autopilot-sweep.yml@refs/tags/v7"),
+          ["workflow", "run", "autopilot-sweep.yml", "--repo", "DiluxOne/.github", "--ref", "v7", "-f", "repo=DiluxOne/x", "-f", "number=12"])
+    check("#1177 C1: a pull request's merge ref asks main",
+          sweep_dispatch("DiluxOne/.github", "", "DiluxOne/.github/.github/workflows/issues.yml@refs/pull/3/merge")[6], "main")
+
+    def refused1177(*a):
+        try:
+            sweep_dispatch(*a)
+        except ValueError:
+            return True
+        return False
+    check("#1177 C3: a repository or number off its pattern asks nothing",
+          [refused1177("DiluxOne/x; rm -rf /", "1", ""), refused1177("DiluxOne/x", "1 2", ""), refused1177("x", "", ""),
+           refused1177("DiluxOne/..", "", ""), refused1177("DiluxOne/x", "", "")], [True, True, True, True, False])
     # #934 C1: the issue's runs in progress, and a read that fails raises.
     def runs934(*args, input_text=None):
         if args[:2] == ("run", "list"):
@@ -7172,6 +7254,14 @@ def apply_outbox(path, repo, number, pr, kinds=None, skip=False, later=False):
     unless `later` applies them); with `skip`, all but those (applied
     before). Returns how many failed."""
     intents, rejected = read_outbox(path)
+    if kinds and skip and "ready" in kinds and os.environ.get("CORE_HELD") == "true":
+        # #1177 C6: a `ready` held back for the core (CORE_HELD) still says
+        # when `make pre-pr` did not pass after the agent's step, so the end
+        # rule runs its fix round instead of waiting on the core.
+        verdict = verdict_of(os.environ.get("PREPR"))
+        if any(it["kind"] == "ready" and not ready_goes(it, verdict) for it in intents) and os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(f"prepr={verdict or 'lost'}\n")
     if kinds and skip:
         intents = [it for it in intents if it["kind"] not in kinds]
     elif kinds:
@@ -8106,20 +8196,66 @@ def main(argv):
             with open(copy, "w", encoding="utf-8") as fh:
                 fh.write(new)
         return 0
-    if argv[:1] == ["core-wait"]:
+    if argv[:1] in (["core-wait"], ["core-diff"]):
         # Before the draft opens (#563): BODY, the issue's body with its
         # Spec; prints the number of the open autopilot pull request whose
-        # diff already touches the core the Spec touches, or nothing.
-        body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
+        # diff already touches the core the Spec touches, or nothing. FILES
+        # (#1177 C6, newline-separated): the issue's own branch's files
+        # against the default branch, checked with the Spec's; then its own
+        # open pull request (PR, or the one that closes NUMBER) waits only
+        # on an older one. `core-diff`, for autopilot.yml's apply, on its
+        # draft PR: only when the diff touches the core, and the pull
+        # request is still a draft, the same check with the issue's body
+        # read here; when it names one, the diff's core files the Spec does
+        # not list go on the issue's board (`core_files`, which the sweep
+        # checks again) and in $GITHUB_OUTPUT (`core`, `core_files`). A read
+        # that fails exits non-zero.
+        files = [f.strip() for f in os.environ.get("FILES", "").splitlines() if f.strip()]
         core = org.core_of(org.load(), repo)
         if not core:
             return 0
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,files,author", "--limit", "100") or "[]")
-        others = [{"number": p["number"], "files": [f.get("path") for f in p.get("files") or []]} for p in listed
-                  if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
+        if argv[:1] == ["core-diff"]:
+            if not core_keys(files, core) or not pr_json(repo, pr, "isDraft").get("isDraft"):
+                return 0
+            body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
+        else:
+            body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
+        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,files,author,closingIssuesReferences",
+                               "--limit", "100") or "[]")
+        bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
+        others = [{"number": p["number"], "files": [f.get("path") for f in p.get("files") or []]} for p in bots]
+        mine = int(pr or 0)
+        if not mine and number:
+            own = [p["number"] for p in bots if any(str(c.get("number")) == str(number) for c in p.get("closingIssuesReferences") or [])]
+            mine = min(own) if own else 0
         import deciders  # the Spec's files, read as who-decides reads them
-        busy = core_busy(deciders.spec_files(body), core, others, int(pr or 0))
+        spec = deciders.spec_files(body)
+        busy = core_busy(spec + files, core, others, mine)
+        if busy and argv[:1] == ["core-diff"]:
+            undeclared = core_undeclared(spec, files, core)
+            # The board's own line goes to stderr: stdout is the number.
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    set_board(repo, number, core_files=undeclared or None)
+            except RuntimeError as err:
+                print(f"::warning::{err}: the sweep checks the Spec's files alone.", file=sys.stderr)
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                    fh.write(f"core={busy}\ncore_files={','.join(undeclared)}\n")
         print(busy or "")
+        return 0
+    if argv[:1] == ["dispatch-sweep"]:
+        # #1177 C1, C2: asks DiluxOne/.github's autopilot-sweep.yml to sweep
+        # REPO now, for item NUMBER, at the ref of WORKFLOW_REF
+        # (job.workflow_ref), with GH_TOKEN (actions: write there alone).
+        # An input that does not match its pattern asks nothing and exits 2.
+        try:
+            args = sweep_dispatch(os.environ.get("REPO", ""), os.environ.get("NUMBER", ""), os.environ.get("WORKFLOW_REF", ""))
+        except ValueError as err:
+            print(f"::error::No sweep is asked for: {err}.")
+            return 2
+        gh(*args)
+        print(f"Asked {args[4]}'s autopilot-sweep.yml at {args[6]} to sweep {args[8][5:]}" + (f" for #{args[10][7:]}." if args[10][7:] else "."))
         return 0
     if argv[:1] == ["runs-busy"]:
         # #934 C1, for autopilot-sweep.yml: prints the ids of the issue's
@@ -8563,13 +8699,29 @@ def main(argv):
         return 0 if ok else 1
     if argv[:1] == ["end"]:
         mode = os.environ.get("MODE", "start")
-        if os.environ.get("CORE"):
+        core_wait = os.environ.get("CORE", "")
+        if core_wait and pr:
+            # #1177 C6: a draft that waits on the core after the agent's
+            # work: its question or stop, or a `make pre-pr` that did not
+            # pass (CORE_PREPR, `verify`'s verdict; the held `ready` wrote
+            # it as `prepr` too, CORE_HELD), ends the run as it would anyway (the next round checks
+            # the core again), never hidden behind the wait.
+            said = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
+            started_at = os.environ.get("STARTED", "")
+            core_verdict = verdict_of(os.environ.get("CORE_PREPR"))
+            if stopped_since(said, started_at) or asked_since(said, started_at) or (core_verdict and core_verdict != "pass"):
+                core_wait = ""
+        if core_wait:
             # It waits for another pull request on the core (#563): said
             # once on the issue, which autopilot-sweep.yml starts again.
-            n = os.environ["CORE"].lstrip("#")
+            n = core_wait.lstrip("#")
             said = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
-            if not any(c.get("body", "").startswith(CORE_MARK) and f"#{n}:" in c.get("body", "") for c in said):
-                gh("issue", "comment", str(number), "--repo", repo, "--body", core_comment(n))
+            # #1177 C6: CORE_FILES, the core files the agent's commits change
+            # that the Spec does not list (comma-separated), named once.
+            undeclared = [f for f in os.environ.get("CORE_FILES", "").split(",") if f]
+            if not any(c.get("body", "").startswith(CORE_MARK) and f"#{n}:" in c.get("body", "")
+                       and all(f"`{f}`" in c.get("body", "") for f in undeclared) for c in said):
+                gh("issue", "comment", str(number), "--repo", repo, "--body", core_comment(n, undeclared))
             # #832 C1: waiting again, it no longer holds the core's queue.
             set_board(repo, number, core_wait=int(n) if n.isdigit() else True, core_started=None)
             if os.environ.get("GITHUB_OUTPUT"):
@@ -8711,7 +8863,7 @@ def main(argv):
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #832 C1: stopped, it no longer holds the core's queue (the
-            # sweep lets it go after CORE_HOLD_HOURS when this fails).
+            # sweep lets it go after CORE_HOLD_MINUTES when this fails).
             if number:
                 try:
                     if board_state(repo, number)[0].get("core_started"):

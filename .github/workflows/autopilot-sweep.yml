@@ -1,6 +1,7 @@
 name: Autopilot in step with main
 
-# Reusable, and run here every hour. A merge into main brings every open
+# Reusable, and run here every hour and on the events that free it (#1177,
+# below). A merge into main brings every open
 # autopilot pull request it leaves behind or in conflict back in step on its
 # own (#561, #556, #549), with no label a person adds: for each one,
 # scripts/autopilot.py sweep (next-step's own answer) says `update`, and the
@@ -18,12 +19,17 @@ name: Autopilot in step with main
 # and so is one whose runs cannot be read. A pull request whose state GitHub has not worked out yet is left
 # to the next sweep. An issue that waits for another autopilot pull request
 # on the engine's core (`core_wait` on its board, #563, #802) gets its
-# `autopilot:continue` once no open one touches the core its Spec touches:
-# here at once on a merge, within the hour on a close; of two waiters on a
-# freed core, only the oldest of each repository starts (#832), and carries
+# `autopilot:continue` once no open one touches the core its Spec touches
+# (and the core files its own draft's diff changes, `core_files` on its
+# board, #1177 C6): within minutes of the close that frees it, merged or
+# not. Of two waiters on a freed core, only one of each repository starts
+# (#832): the one a decider labelled `expedite` (#1177 C9, one per
+# repository, issue-triage.yml's `steer`), else the oldest; it carries
 # `core_started` on its board until its draft opens, its run waits on the
-# core again or stops, or 6 hours pass: the next starts once that one's pull
-# request merges or closes (scripts/autopilot.py core-next). Search gives 1000
+# core again or stops, or 90 minutes pass with no autopilot run of its
+# issue queued or in progress (#1177 C5, scripts/autopilot.py runs-busy):
+# the next starts once that one's pull request merges or closes
+# (scripts/autopilot.py core-next). Search gives 1000
 # at most: when it found more accepted issues than it gave, or they cannot
 # be counted, those read are started and the step fails (#811). An accepted
 # issue whose run GitHub's API rate limit left to the next (#925:
@@ -46,21 +52,46 @@ name: Autopilot in step with main
 # off); an item a run of the old engine labels during a deploy is caught
 # the next hour. A later change removes that step.
 #
-#   a merge         from the `autopilot-sweep` job of each repository's
-#                   issues.yml (workflow-templates/issues.yml, and its
-#                   mirror here, #669): a pull request merged into the
-#                   default branch (pull_request `closed` from a branch of
-#                   the repository, or a fork's through issues-fork.yml on
+#   an event        called (workflow_call), it sweeps nothing in the
+#                   caller's run (#1177 C1): its `dispatch` job checks
+#                   `repo` and `number`, then, with an App token for
+#                   DiluxOne/.github alone (actions: write), asks this
+#                   workflow there to run for that one repository
+#                   (scripts/autopilot.py dispatch-sweep, at the ref the
+#                   caller uses: v7 for callers, main here). Callers: the
+#                   `autopilot-sweep` job of each repository's issues.yml
+#                   (workflow-templates/issues.yml, and its mirror here,
+#                   #669) on a pull request of the repository that closes,
+#                   merged into the default branch or carrying `autopilot`
+#                   (a fork's, merged, through issues-fork.yml on
 #                   workflow_run, #1043; metadata only, no code checked
-#                   out) sweeps that one repository
-#                   within minutes, with an App token for it alone.
-#   schedule        every hour, for every repository of the organisation:
-#                   the one a caller not yet in step misses is seen within
-#                   the hour.
-#   by hand         workflow_dispatch, every repository or one.
+#                   out). A decider's valid answer asks the same with the
+#                   same script, from issue-triage.yml's `steer` and
+#                   review-reply.yml's `answer`. `number` names the item
+#                   that asked (a caller that passes none, its pull
+#                   request's): it is in the run's name, and the whole
+#                   repository is swept.
+#   schedule        every hour, for every repository of the organisation
+#                   with something to sweep (an open `autopilot` pull
+#                   request, an open accepted issue, or an item that still
+#                   carries an old flow label; the `repos` job): the one an
+#                   event missed is seen within the hour.
+#   by hand         workflow_dispatch, every repository or one; the
+#                   dispatched runs come this way too. Its first step stops
+#                   the run before any token is minted unless `repo` is
+#                   empty or OWNER/NAME of this organisation, and `number`
+#                   digits or empty (#1177 C3), both read through env.
+#
+# One sweep per repository at a time (#1177 C4): the `sweep` job is a matrix
+# over the `repos` job's list, one entry for a dispatched run, each in the
+# concurrency group autopilot-sweep-<owner/name>, never cancelled; a
+# dispatch while that repository's sweep runs waits behind it, and GitHub
+# keeps the newest pending one, which recomputes everything from GitHub.
 #
 # It runs none of the caller's code: the engine's scripts, cloned at the
 # commit this workflow runs from (job.workflow_sha) into .dx-central.
+
+run-name: ${{ inputs.repo != '' && format('Autopilot in step with main · {0} {1}', inputs.repo, inputs.number) || 'Autopilot in step with main' }}
 
 on:
   schedule:
@@ -71,9 +102,16 @@ on:
         description: One repository (owner/name); empty for every one.
         type: string
         default: ''
+      number:
+        description: The issue or pull request that asked for the sweep (#1177), for the run's name; empty for none.
+        type: string
+        default: ''
   workflow_call:
     inputs:
       repo:
+        type: string
+        default: ''
+      number:
         type: string
         default: ''
     secrets:
@@ -83,27 +121,145 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: autopilot-sweep-${{ inputs.repo || 'all' }}
-  cancel-in-progress: false
-
 env:
   DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
   DX_BOT_APP: ${{ vars.DX_BOT_APP }}
   DX_BOT_ID: ${{ vars.DX_BOT_ID }}
 
 jobs:
+  # Called (#1177 C1): the sweep is asked of DiluxOne/.github, never run in
+  # the caller's run. It checks the inputs, then mints a token for
+  # DiluxOne/.github alone that may only dispatch (scripts/caller-contract.py
+  # pins it), and runs only the engine's scripts at job.workflow_sha.
+  dispatch:
+    name: Ask for the sweep of this repository
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest # fresh: it holds the bot's key, that may only dispatch the sweep on DiluxOne/.github (#287)
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # A caller that names no `number` (the templates do not until the
+      # release carries the input) asks for its pull request's.
+      - name: The inputs
+        env:
+          REPO: ${{ inputs.repo }}
+          NUMBER: ${{ inputs.number || github.event.pull_request.number || '' }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          [[ $REPO =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && $REPO != *..* && ${REPO%%/*} == "$OWNER" ]] || { echo "::error::The repository to sweep is not OWNER/NAME of $OWNER: nothing is asked."; exit 1; }
+          [[ $NUMBER =~ ^[0-9]*$ ]] || { echo "::error::The number is not digits: nothing is asked."; exit 1; }
+
+      - name: The organisation's scripts
+        env:
+          REF: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+
+      - name: App token (dispatch autopilot-sweep.yml)
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: .github
+          permission-actions: write # dispatch autopilot-sweep.yml, nothing else
+          permission-metadata: read
+
+      - name: Ask for the sweep
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ inputs.repo }}
+          NUMBER: ${{ inputs.number || github.event.pull_request.number || '' }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: python3 .dx-central/scripts/autopilot.py dispatch-sweep
+
+  # The repositories this run sweeps (#1177 C4): the one asked for, or,
+  # hourly, those with something to sweep, read with a token that may only
+  # read them.
+  repos:
+    name: The repositories to sweep
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest # fresh: it holds the bot's key, that may only read the repositories it lists (#287)
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      # #1177 C3: before any token is minted.
+      - name: The inputs
+        env:
+          REPO: ${{ inputs.repo }}
+          NUMBER: ${{ inputs.number }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          [ -z "$REPO" ] || [[ $REPO =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && $REPO != *..* && ${REPO%%/*} == "$OWNER" ]] || { echo "::error::The repository to sweep is not OWNER/NAME of $OWNER: nothing is swept."; exit 1; }
+          [[ $NUMBER =~ ^[0-9]*$ ]] || { echo "::error::The number is not digits: nothing is swept."; exit 1; }
+
+      - name: App token (read)
+        id: bot
+        if: inputs.repo == ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: read
+          permission-pull-requests: read
+          permission-metadata: read
+
+      # Hourly, only those with something to sweep: an open autopilot pull
+      # request, an open accepted issue, or an open item that still carries
+      # an old flow label (#802). A search that fails fails the run.
+      - name: The repositories
+        id: list
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ inputs.repo }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REPO" ]; then
+            printf '%s\n' "$REPO" > "$RUNNER_TEMP/repos.txt"
+          else
+            : > "$RUNNER_TEMP/repos.txt"
+            found() { gh search "$1" --owner "$OWNER" --state open --label "$2" --limit 1000 --json repository --jq '.[].repository.nameWithOwner' > "$RUNNER_TEMP/found.txt"
+              [ "$(wc -l < "$RUNNER_TEMP/found.txt")" -lt 1000 ] || echo "::warning::$1 labelled $2: the search gave its 1000 at most."
+              cat "$RUNNER_TEMP/found.txt" >> "$RUNNER_TEMP/repos.txt"; }
+            found prs autopilot
+            for label in accepted accepted-by:policy autopilot:waiting autopilot:answered autopilot:catchup autopilot:core-wait; do found issues "$label"; done
+          fi
+          list=$({ grep -E "^$OWNER/[A-Za-z0-9._-]+\$" "$RUNNER_TEMP/repos.txt" || true; } | sort -u | jq -Rnc '[inputs | select(length > 0)]')
+          echo "To sweep: $list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
   sweep:
     name: Autopilot pull requests in step with main
-    runs-on: ubuntu-latest # fresh: it holds the bot's key, with contents: write on the repository it sweeps, or on every one hourly (#287)
+    needs: repos
+    if: needs.repos.outputs.list != '' && needs.repos.outputs.list != '[]'
+    runs-on: ubuntu-latest # fresh: it holds the bot's key, with contents: write on the repository it sweeps (#287)
     timeout-minutes: 15
+    # Search allows 30 calls a minute, and each entry makes about a dozen:
+    # a few at a time, each waiting on the limit (scripts/gh-wait.sh).
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        repo: ${{ fromJSON(needs.repos.outputs.list) }}
+    # #1177 C4: one sweep of a repository at a time, the hourly one and a
+    # dispatched one alike; never cancelled.
+    concurrency:
+      group: autopilot-sweep-${{ matrix.repo }}
+      cancel-in-progress: false
     steps:
-      # One repository's merge: a token for it alone; the hourly run, the
-      # organisation's.
+      # One repository: a token for it alone.
       - name: Which repository
         id: where
         env:
-          REPO: ${{ inputs.repo }}
+          REPO: ${{ matrix.repo }}
         run: echo "name=${REPO#*/}" >> "$GITHUB_OUTPUT"
 
       - name: App token
@@ -127,6 +283,13 @@ jobs:
           git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
 
+      # GitHub's API rate limit (#925, #1177): gh waits for the reset of the
+      # search limit the matrix's entries share, within this job's time.
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 15
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       # #802: the flow's old labels onto the boards, before anything reads
       # one: the autopilot's open pull requests (their runs and rounds) and
       # the open issues that carry a wait's label. An item it cannot move
@@ -135,7 +298,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           OWNER: ${{ github.repository_owner }}
-          REPO: ${{ inputs.repo }}
+          REPO: ${{ matrix.repo }}
         run: |
           set -euo pipefail
           # Scripts older than #802 (a REF before it) have no migration.
@@ -164,7 +327,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           OWNER: ${{ github.repository_owner }}
-          REPO: ${{ inputs.repo }}
+          REPO: ${{ matrix.repo }}
         run: |
           set -euo pipefail
           # The catch-up and the wait for the core are on the issue's board
@@ -236,17 +399,28 @@ jobs:
             ''|*[!0-9]*) short="the open issues labelled $waiting_on could not be counted, so an issue waiting on the core may be missed" ;;
             *) [ "$total" -le "$given" ] || short="the search found $total open issues labelled $waiting_on and gave $given: an issue past them waiting on the core is not started" ;;
           esac
-          # One start per repository at a time, oldest first (#832 C1): the
-          # waiters whose core is free and those already started
-          # (`core_started`, until their draft opens) are read first, then
-          # autopilot.py core-next says which one starts.
+          # One start per repository at a time (#832 C1): the waiters whose
+          # core is free and those already started (`core_started`, until
+          # their draft opens) are read first, then autopilot.py core-next
+          # says which one starts: an expedited one first (#1177 C9, the
+          # open issues labelled `expedite`; a search that fails expedites
+          # none), then the oldest. A start whose issue has an autopilot run
+          # queued or in progress (runs-busy; a read that fails counts as
+          # busy) holds past 90 minutes (#1177 C5).
           : > "$RUNNER_TEMP/core-free.txt"
           : > "$RUNNER_TEMP/core-started.txt"
+          gh search issues "${where[@]}" --state open --label expedite --limit 100 --json repository,number \
+            --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/expedite.txt" 2>/dev/null \
+            || { echo "::warning::The issues labelled expedite could not be read: none goes first."; : > "$RUNNER_TEMP/expedite.txt"; }
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
             st=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; continue; }
             at=$(jq -r '.core_started // empty' <<<"$st")
-            [ -z "$at" ] || echo "$repo $n $at" >> "$RUNNER_TEMP/core-started.txt"
+            if [ -n "$at" ]; then
+              runs=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || runs="(unreadable)"
+              busy=false; [ -z "$runs" ] || busy=true
+              echo "$repo $n $at $busy" >> "$RUNNER_TEMP/core-started.txt"
+            fi
             # A run GitHub's API rate limit left to the next (#925,
             # `rate_limited` on its board, scripts/gh-wait.sh): once the
             # limit reset, dilux-bot asks the continue, whose run clears it.
@@ -263,20 +437,25 @@ jobs:
             waits=$(jq -c '.core_wait // null' <<<"$st")
             case $waits in null|false) continue ;; esac
             gh issue view "$n" --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/body.md" || continue
-            busy=$(GITHUB_REPOSITORY="$repo" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-wait) || { echo "::warning::$repo#$n: the core could not be checked."; continue; }
+            # #1177 C6: the core files its own draft's diff changes that its
+            # Spec does not list (`core_files`, autopilot.yml's apply) are
+            # checked with the Spec's.
+            files=$(jq -r '.core_files // [] | if type == "array" then .[] else empty end' <<<"$st")
+            busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" FILES="$files" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-wait) || { echo "::warning::$repo#$n: the core could not be checked."; continue; }
             if [ -n "$busy" ]; then echo "$repo#$n: still waits for #$busy"; continue; fi
-            echo "$repo $n $waits" >> "$RUNNER_TEMP/core-free.txt"
+            expedite=false; ! grep -qx "$repo $n" "$RUNNER_TEMP/expedite.txt" || expedite=true
+            echo "$repo $n $waits $expedite" >> "$RUNNER_TEMP/core-free.txt"
           done 3< "$RUNNER_TEMP/core.txt"
           jq -Rn --rawfile free "$RUNNER_TEMP/core-free.txt" --rawfile started "$RUNNER_TEMP/core-started.txt" '
             def rows(t): [t | split("\n")[] | select(length > 0) | split(" ")];
-            {waiters: [rows($free)[] | {repo: .[0], number: (.[1] | tonumber)}],
-             started: [rows($started)[] | {repo: .[0], number: (.[1] | tonumber), at: .[2]}]}' \
+            {waiters: [rows($free)[] | {repo: .[0], number: (.[1] | tonumber), expedite: (.[3] == "true")}],
+             started: [rows($started)[] | {repo: .[0], number: (.[1] | tonumber), at: .[2], busy: (.[3] == "true")}]}' \
             | python3 .dx-central/scripts/autopilot.py core-next > "$RUNNER_TEMP/core-next.txt"
           while IFS=$'\t' read -r repo n what <&3; do
             [ -n "$repo" ] || continue
             case $what in
               expired)
-                echo "$repo#$n: started on the core more than 6 hours ago with no draft: it no longer holds the queue"
+                echo "$repo#$n: started on the core 90 minutes ago or more with no draft and no run in progress: it no longer holds the queue"
                 GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set core_started= >/dev/null \
                   || echo "::warning::$repo#$n: its board could not be written; its start is let go all the same." ;;
               first\ *)
@@ -286,7 +465,7 @@ jobs:
                 gh issue view "$n" --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/body.md" || continue
                 echo "$repo#$n: the core is free: it starts"
                 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-                if ! GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py state set core_wait= "core_started=\"$started\""; then
+                if ! GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py state set core_wait= core_files= "core_started=\"$started\""; then
                   echo "::warning::$repo#$n: its board could not be written; no continue."; continue
                 fi
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
@@ -325,7 +504,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           OWNER: ${{ github.repository_owner }}
-          REPO: ${{ inputs.repo }}
+          REPO: ${{ matrix.repo }}
           # The kill switch the real start reads (autopilot.yml "May it
           # start"): with it off, may-start refuses every issue.
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
