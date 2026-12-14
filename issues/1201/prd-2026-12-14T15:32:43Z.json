@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1201,
+  "prd_sha256": "52c08c0963baec1267117c17bf7519bfe351d81744cad10269295d48c2ab934b",
+  "prd": "### Problem\n\nA person has to find and close or queue a pull request in the test repository by hand, or the release waits for nothing.\n\n### Scope\n\nscripts/release-scenarios.py (`move`, `wait_merged`, `merge_when_checked`, `back`), the callers steps of release-lane.yml.\n\n### Out of scope\n\nThe scenarios themselves.\n\n### Acceptance criteria\n\n- [ ] C1: Given an open `ci/callers-v7-next` pull request left by another run (other candidate or failed checks), when `move` runs, then it closes it, deletes its branch and opens its own.\n- [ ] C2: Given this run's callers pull request CLEAN and not in the merge queue, when `wait_merged` polls, then it queues it.\n- [ ] C3: Given a lane run cancelled after its callers pull request opened, when its `back` step runs, then that pull request is closed.\n- [ ] C4: Given a callers pull request opened by a run still in progress (same candidate, checks pending), when another run's `move` sees it, then it waits for it as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T15:32:43Z",
+  "policy": "DiluxOne/.github@792a0c246458978fcca2559098d0550c0264b51f",
+  "how": "own-bug"
+}
