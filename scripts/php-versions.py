@@ -47,6 +47,11 @@ Writes to $GITHUB_OUTPUT (and prints):
   declared  the plugin's own `Requires PHP`, "major.minor"; empty when none
   versions  every release from minimum to tools, as a JSON list; on a pull
             request that raises Requires PHP, from what the base was checked on
+  between   with PHP_LEVEL=ends (#1146, scripts/test-level.py: a pull
+            request and the merge queue's group, not the release), the
+            releases strictly between the oldest checked and the newest,
+            as a JSON list: their jobs report green with nothing run, as
+            `skip`'s do; empty otherwise
   skip      those releases below the minimum (#1130): their jobs report
             green with nothing run, so the checks required for them resolve
   phpstan   the minimum as PHPStan's `phpVersion` (80300)
@@ -138,7 +143,14 @@ def declared(main, readme):
     return None, None
 
 
-def plan(settings, main, readme, base=None):
+def ends_only(versions, skip):
+    """#1146: the releases a pull request leaves to the release and the
+    nightly run: every one between the oldest it checks and the newest."""
+    run = [v for v in versions if v not in skip]
+    return run[1:-1]
+
+
+def plan(settings, main, readme, base=None, level="whole"):
     """(outputs, notes): what the checks run on, and the annotations that say why.
 
     `base` is (main, readme) as the base branch has them, on a pull request:
@@ -190,6 +202,7 @@ def plan(settings, main, readme, base=None):
         "declared": f"{own[0]}.{own[1]}" if own is not None else "",
         "versions": json.dumps(releases(start, tools), separators=(",", ":")),
         "skip": json.dumps(skip, separators=(",", ":")),
+        "between": json.dumps(ends_only(releases(start, tools), skip) if level == "ends" else [], separators=(",", ":")),
         "phpstan": str(low[0] * 10000 + low[1] * 100),
         "analysis-only": json.dumps(analysis_only(php), separators=(",", ":")),
     }
@@ -331,7 +344,8 @@ def main(argv):
         base = None
         if os.environ.get("BASE_MAIN") or os.environ.get("BASE_README"):
             base = (os.environ.get("BASE_MAIN", ""), os.environ.get("BASE_README", ""))
-        emit(*plan(settings, os.environ.get("MAIN", ""), os.environ.get("README", "readme.txt"), base))
+        emit(*plan(settings, os.environ.get("MAIN", ""), os.environ.get("README", "readme.txt"), base,
+                   os.environ.get("PHP_LEVEL") or "whole"))
     except (ValueError, KeyError) as err:
         print(annotation(f"::error::{err}"))
         return 1
@@ -406,6 +420,15 @@ def self_test():
     out, notes = run(pack, vh.format("3.0.0", "7.4"), None, vh.format("2.1.0", "7.2"))
     check("#1130 a new major at the minimum passes", out and out["minimum"] == "7.4", (out, notes))
     check("#1130 the base's releases it drops stay, skipped", out and json.loads(out["versions"])[0] == "7.2" and json.loads(out["skip"]) == ["7.2", "7.3"], out)
+    check("#1146 the whole level runs every release", out and json.loads(out["between"]) == [], out)
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in (("m.php", vh.format("3.0.0", "7.4")), ("b.php", vh.format("2.1.0", "7.2"))):
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write(text)
+        ends, _ = plan(pack, os.path.join(d, "m.php"), os.path.join(d, "r.txt"), (os.path.join(d, "b.php"), os.path.join(d, "x.txt")), "ends")
+    check("#1146 C1 at the ends level, the releases between the oldest checked and the newest are skipped",
+          json.loads(ends["between"]) == ["8.0", "8.1", "8.2", "8.3", "8.4"] and json.loads(ends["skip"]) == ["7.2", "7.3"], ends)
+    check("#1146 one or two releases leave nothing between", (ends_only(["8.5"], []), ends_only(["8.4", "8.5"], [])) == ([], []))
 
     out, notes = run(pack, "<?php\n// no header\n", "=== P ===\nRequires PHP: 8.1\n")
     check("no header in the main file: the readme's", out and out["minimum"] == "8.1" and "readme.txt" in notes[0], (out, notes))

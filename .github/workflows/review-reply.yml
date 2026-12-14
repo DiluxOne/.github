@@ -26,7 +26,10 @@ name: Claude review reply
 # scripts/deciders.py: the code owners of what the change touches, the
 # person who accepted it, or every writer; each with write access) answer
 # it, and everyone else's comments, the issue's author's included, are
-# summarised for them by a model with no tools.
+# summarised for them by a model with no tools. An answer of someone who
+# decides also asks DiluxOne/.github to sweep the repository at once
+# (#1177, scripts/autopilot.py dispatch-sweep), so what it frees is seen
+# within minutes, not the hour.
 #
 # A maintainer's `/coauthor @login` or `/uncoauthor @login` on a pull request
 # (#491) corrects its Credits block, which the merge turns into the commit's
@@ -129,6 +132,7 @@ jobs:
     outputs:
       others: ${{ steps.back.outputs.others }}
       issue: ${{ steps.back.outputs.issue }}
+      sweep: ${{ steps.back.outputs.sweep }}
     steps:
       - name: App token
         id: bot
@@ -282,6 +286,9 @@ jobs:
             { echo "others=true"; echo "issue=$issue"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # #1177 C2: only an answer `deciders.py may answer` allowed (exit
+          # 0) asks for the sweep of this repository, below.
+          { echo "sweep=true"; echo "issue=$issue"; } >> "$GITHUB_OUTPUT"
           gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
           if [ -n "$stopped" ]; then
             # needs-human first, after a stop: the continue's run stays out
@@ -338,6 +345,32 @@ jobs:
           [ "$label_waits" != true ] || gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --remove-label "autopilot:waiting" >/dev/null
           gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
           echo "$LOGIN answered; the autopilot goes on with #$issue."
+
+      # #1177: a decider's answer asks DiluxOne/.github to sweep this
+      # repository at once (scripts/autopilot.py dispatch-sweep), with a
+      # token for that repository alone that may only dispatch: what the
+      # answer frees is seen within minutes. A dispatch that fails is a
+      # warning: the hourly sweep is the fallback.
+      - name: App token (dispatch autopilot-sweep.yml)
+        id: central
+        if: steps.back.outputs.sweep == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: .github
+          permission-actions: write # dispatch autopilot-sweep.yml, nothing else
+          permission-metadata: read
+      - name: Ask for the sweep
+        if: steps.back.outputs.sweep == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.central.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.back.outputs.issue }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: python3 .dx-central/scripts/autopilot.py dispatch-sweep || echo "::warning::The sweep could not be asked for; the hourly one sees this."
 
   # The others' opinions (#287), on their own: a summary waiting here never
   # holds a maintainer's answer, and a newer comment's run replaces a

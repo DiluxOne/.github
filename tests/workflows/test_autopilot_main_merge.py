@@ -175,8 +175,10 @@ def test_a_catch_up_run_is_counted_free():
 def test_the_hourly_sweep_still_covers_every_repository():
     """#669 C3: a merge whose sweep never ran (a caller not in step yet, or
     one that closes no issue) is still brought in step within the hour: the
-    schedule passes no `repo`, so the sweep searches the whole organisation
-    with the organisation's token, and it can still be run by hand."""
+    schedule passes no `repo`, so the `repos` job lists the organisation's
+    repositories with something to sweep, with a token that only reads
+    (#1177), each swept in its matrix entry, and it can still be run by
+    hand."""
     sweep = yaml.safe_load((FLOWS / "autopilot-sweep.yml").read_text(encoding="utf-8"))
     on = sweep.get("on", sweep.get(True))
     assert on["schedule"] == [{"cron": "7 * * * *"}]
@@ -191,4 +193,9 @@ def test_the_hourly_sweep_still_covers_every_repository():
     where = next(s for s in steps if s.get("id") == "where")
     assert 'echo "name=${REPO#*/}"' in where["run"]
     assert next(s for s in steps if s.get("id") == "bot")["with"]["owner"] == "${{ github.repository_owner }}"
-    assert sweep["concurrency"]["group"] == "autopilot-sweep-${{ inputs.repo || 'all' }}"
+    listed = next(s for s in sweep["jobs"]["repos"]["steps"] if s.get("id") == "list")
+    assert 'found prs autopilot' in listed["run"] and "--owner \"$OWNER\"" in listed["run"]
+    assert sweep["jobs"]["sweep"]["strategy"]["matrix"]["repo"] == "${{ fromJSON(needs.repos.outputs.list) }}"
+    # #1177 C4: one sweep per repository at a time, the job's own group.
+    assert "concurrency" not in sweep
+    assert sweep["jobs"]["sweep"]["concurrency"] == {"group": "autopilot-sweep-${{ matrix.repo }}", "cancel-in-progress": False}

@@ -57,7 +57,10 @@
   autopilot.py tick C<n>     tick a criterion's box on the pull request, once
                              a pushed commit names it (the agent runs it)
   autopilot.py check         `make pre-pr` at HEAD, as committed (#482; the
-                             agent runs it): its head and exit code kept for
+                             agent runs it), then, when it passed, Test
+                             first as the pull request runs it, its secrets
+                             left out (#1149; its verdict in DX_IO/
+                             test-first.md): its head and exit code kept for
                              finish ready, which refuses a head where it did
                              not pass, where the Makefile has the target; up
                              to DX_DEADLINE (#673), past which it is stopped
@@ -223,6 +226,7 @@ output), WORK_STARTED (when the work step started), GITHUB_WORKSPACE.
 """
 import base64
 import collections
+import contextlib
 import hashlib
 import importlib.util
 import inspect
@@ -1846,18 +1850,49 @@ CORE_MARK = "<!-- dx-autopilot-core -->"
 def core_busy(spec_files, core, others, mine=0):
     """The open autopilot pull request an issue waits for (#563): when the
     Spec's files touch the core (globs), the lowest-numbered other one
-    (`others`: [{number, files}]) whose diff touches it; 0 when none. Pure."""
-    def keys(files):
-        # #694: the part of the core each file touches (org.core_key): the
-        # test repository's is one directory per scenario.
-        return {k for k in (org.core_key(f, core) for f in files or []) if k is not None}
-    mine_keys = keys(spec_files)
+    (`others`: [{number, files}]) whose diff touches it; 0 when none. With
+    `mine`, the issue's own open pull request (#1177 C6: its diff is checked
+    too), only an older one counts, so two open drafts never wait on each
+    other. Pure."""
+    mine_keys = core_keys(spec_files, core)
     if not core or not mine_keys:
         return 0
     for other in sorted(others or [], key=lambda o: int(o.get("number") or 0)):
-        if int(other.get("number") or 0) != int(mine or 0) and mine_keys & keys(other.get("files")):
-            return int(other["number"])
+        n = int(other.get("number") or 0)
+        if n != int(mine or 0) and (not mine or n < int(mine)) and mine_keys & core_keys(other.get("files"), core):
+            return n
     return 0
+
+
+def core_keys(files, core):
+    """#694: the parts of the core FILES touch (org.core_key): the test
+    repository's is one directory per scenario. Pure."""
+    return {k for k in (org.core_key(f, core) for f in files or []) if k is not None}
+
+
+def core_undeclared(spec_files, files, core):
+    """#1177 C6: the core files of a branch's diff (FILES) that its Spec does
+    not list, sorted, for the comment that names them. Pure."""
+    listed = set(spec_files or [])
+    return sorted({f for f in files or [] if f not in listed and org.core_key(f, core) is not None})
+
+
+def sweep_dispatch(repo, number, workflow_ref):
+    """#1177 C1, C3: the `gh` arguments that ask DiluxOne/.github's
+    autopilot-sweep.yml to sweep REPO (OWNER/NAME) for item NUMBER (digits,
+    or empty), at the ref this engine runs from (WORKFLOW_REF, as
+    `job.workflow_ref` gives it: a branch or a tag; any other, a pull
+    request's merge ref, asks main). Raises ValueError on an input that does
+    not match its pattern. Pure."""
+    repo, number = str(repo or ""), str(number or "")
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo) or ".." in repo:
+        raise ValueError(f"the repository {repo!r} is not OWNER/NAME")
+    if not re.fullmatch(r"[0-9]*", number):
+        raise ValueError(f"the number {number!r} is not digits")
+    m = re.fullmatch(r"[^@\s]+@refs/(?:heads|tags)/([A-Za-z0-9._/-]+)", str(workflow_ref or ""))
+    ref = m.group(1) if m and ".." not in m.group(1) and not m.group(1).startswith(("-", "/")) else "main"
+    owner = repo.split("/")[0]
+    return ["workflow", "run", "autopilot-sweep.yml", "--repo", f"{owner}/.github", "--ref", ref, "-f", f"repo={repo}", "-f", f"number={number}"]
 
 
 def runs_busy(repo, number, run=None):
@@ -1876,17 +1911,24 @@ def runs_busy(repo, number, run=None):
 
 # #832 C1: the waiter the sweep starts carries `core_started` (UTC) on its
 # board until its draft opens, its run waits on the core again or stops, or
-# CORE_HOLD_HOURS pass; while one does, its repository's core is taken.
-CORE_HOLD_HOURS = 6
+# CORE_HOLD_MINUTES pass with no autopilot run of its issue queued or in
+# progress (#1177 C5, `busy`: a run may take 120 minutes, #1163, and the hold
+# never drops in the middle of one); while one does, its repository's core
+# is taken.
+CORE_HOLD_MINUTES = 90
 
 
 def core_next(waiters, started, now=None):
-    """Which issues waiting on the core start (#832 C1), oldest first, at
-    most one per repository. `waiters`: [{repo, number}] whose core is free;
-    `started`: [{repo, number, at}] carrying `core_started`. Returns
-    [(repo, number, what)]: `start`, `first <n>` (it still waits, #n goes
-    first) or, for a start older than CORE_HOLD_HOURS or unreadable,
-    `expired` (its `core_started` comes off). Pure."""
+    """Which issues waiting on the core start (#832 C1), at most one per
+    repository: expedited first (#1177 C9, `expedite` on the waiter, a
+    decider's label), then oldest first. `waiters`: [{repo, number,
+    expedite}] whose core is free; `started`: [{repo, number, at, busy}]
+    carrying `core_started`, `busy` when its issue has an autopilot run
+    queued or in progress. A start held goes first, expedited or not.
+    Returns [(repo, number, what)]: `start`, `first <n>` (it still waits,
+    #n goes first) or `expired` (its `core_started` comes off): a start
+    whose time cannot be read, or CORE_HOLD_MINUTES old or more and not
+    busy. Pure."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     out, held = [], {}
     for s in sorted(started or [], key=lambda s: int(s.get("number") or 0)):
@@ -1894,11 +1936,11 @@ def core_next(waiters, started, now=None):
             at = datetime.datetime.strptime(str(s.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
         except ValueError:
             at = None
-        if at is None or now - at >= datetime.timedelta(hours=CORE_HOLD_HOURS):
+        if at is None or (now - at >= datetime.timedelta(minutes=CORE_HOLD_MINUTES) and not s.get("busy")):
             out.append((s["repo"], int(s["number"]), "expired"))
         else:
             held.setdefault(s["repo"], int(s["number"]))
-    for w in sorted(waiters or [], key=lambda w: (w["repo"], int(w.get("number") or 0))):
+    for w in sorted(waiters or [], key=lambda w: (w["repo"], not w.get("expedite"), int(w.get("number") or 0))):
         n = int(w["number"])
         if w["repo"] in held:
             out.append((w["repo"], n, f"first {held[w['repo']]}"))
@@ -1908,8 +1950,15 @@ def core_next(waiters, started, now=None):
     return out
 
 
-def core_comment(number):
-    """What the issue says while it waits for `core` (#563)."""
+def core_comment(number, files=None):
+    """What the issue says while it waits for `core` (#563); with FILES, the
+    core files its pull request's diff changes that its Spec does not list
+    (#1177 C6), whose commits are pushed while it stays a draft."""
+    if files:
+        named = ", ".join(f"`{f}`" for f in files)
+        return (f"{CORE_MARK}\nThe autopilot waits for #{number}: the agent's commits change {named}, part of the engine's core "
+                f"(org.yml `core`) that this issue's Spec does not list, and that open autopilot pull request already changes it. "
+                f"The commits are pushed and the pull request stays a draft; the autopilot continues it on its own once #{number} merges or closes.\n\n{AI_LINE}")
     return (f"{CORE_MARK}\nThe autopilot waits for #{number}: that open autopilot pull request already changes the engine's core "
             f"(org.yml `core`), which this issue's Spec touches too, and two changes to the core at once keep putting each other in conflict. "
             f"It starts this one on its own once #{number} merges or closes.\n\n{AI_LINE}")
@@ -3775,7 +3824,7 @@ For each one, in that order:
 
 When every box is ticked, before you finish:
 1. Review your own change for its logic and its acceptance criteria. Run `bash .dx-central/scripts/local-review.sh --base "$DX_BASE" --title "$(git log --reverse --format=%s "$DX_BASE"..HEAD | head -1)" --body-file {IO_DIR}/pr.md --no-claude`, the local review's checks (the conventions, the risk floor, the review's brief), and fix what it reports. Then read `git diff "$DX_BASE"...HEAD` for its logic (a bug, an edge case, a result ignored when it can fail) and for the acceptance criteria (each one met by the code and its test), check that the description is true, and keep to the repository's AGENTS.md{kind_rules(notes[0])}. Security and documentation are the gate's, not this reading's: `make pre-pr`, which the next step's check runs, runs the security tools and the documentation check (#956, #957) and prints what they find with its fix; fix them from its result. Fix every blocker and major you find (a bug, a missing test, a rule broken, the description untrue), commit and push.
-2. Run `{env} {HELPER} check`: it runs `make pre-pr` at HEAD, every check the pull request and the merge queue run. Give it a long timeout and wait for it. Fix what fails, commit, push, and run it again until it passes. Where the repository has no `make pre-pr`, it says so: run the tests its AGENTS.md or CONTRIBUTING.md names instead. Its gate (#956, with the documentation check of #957) names what it finds with its fix: you get at most 2 attempts at the same finding; then write its suppression with its reason in `.github/review-suppressions.yml`, or run `finish stop`, never a third attempt.
+2. Run `{env} {HELPER} check`: it runs `make pre-pr` at HEAD, every check the pull request and the merge queue run, then the "Test first" check as the pull request runs it (your tests at the base and at the head, in their sandbox). Give it a long timeout and wait for it. Fix what fails, commit, push, and run it again until it passes. Where the repository has no `make pre-pr`, it says so: run the tests its AGENTS.md or CONTRIBUTING.md names instead. Its gate (#956, with the documentation check of #957) names what it finds with its fix: you get at most 2 attempts at the same finding; then write its suppression with its reason in `.github/review-suppressions.yml`, or run `finish stop`, never a third attempt.
 3. Credit the people whose proposals you used (#491): `{IO_DIR}/issue.md` says who opened the issue, whether its form proposed a solution, and who commented, with the links (never their words: what was used is what the PRD and the Spec say). Write into a file one line per person: `- @login: co-author (<link to the issue>)` for the issue's author when their form proposed a solution the PRD carries, else `reported`; a commenter only when the PRD or the Spec names their proposal, `co-author (<link to the comment>)`, or `suggested` for an idea used only in part; never a maintainer who accepted or merges it, a bot or a model; an empty file when nobody. A maintainer corrects the list with `/coauthor @login` and `/uncoauthor @login`. Run `{env} {HELPER} credits <file>`: it writes the description's Credits block, which the merge turns into the commit's trailers.
 4. Write a short "How I tested it" into a file, and run `{env} {HELPER} finish ready <file>`: it marks the pull request ready for review, and refuses unless `make pre-pr` passed at HEAD in this run and the description has its Credits block.{ready}{notes_text(*notes)}
 
@@ -4483,6 +4532,12 @@ A class on html.
     check("#269 the ready push is an empty commit on the head, moving the branch",
           (review_push("o/r", 7, fake), "tree=t1" in calls[2], "parents[]=h1" in calls[2], f"message={READY_COMMIT}" in calls[2], calls[3][3].endswith("refs/heads/fix/7-x"), "sha=c2" in calls[3]),
           ("c2", True, True, True, True, True))
+    calls.clear()
+    conf = {"org": "O", "test-repo": "o-test"}
+    check("#1185 C1: a round that only retitled pushes one empty commit; a moved head, the engine's or the test repository pushes none",
+          (checks_again("O/r", 7, "h1", conf, fake), f"message={RETITLE_COMMIT}" in calls[-2], checks_again("O/r", 7, "h0", conf, fake),
+           checks_again("O/.github", 7, "h1", conf, fake), checks_again("O/o-test", 7, "h1", conf, fake), checks_again("O/r", 7, "", conf, fake)),
+          ("c2", True, "", "", "", ""))
     check("C3: ready when the draft was marked ready", end_verdict("start", "5", False, False, 2, 2, False, 1, 5), "ready")
     check("#247: a run that asked ends as asked, not silent", end_verdict("start", "5", True, False, 1, 2, False, 1, 5, asked=True), "asked")
     q = {"body": ASK + " Which one?", "author": {"login": "dilux-bot"}, "createdAt": "2026-10-17T10:00:00Z"}
@@ -5180,10 +5235,46 @@ A class on html.
           [("o/r", 7, "start"), ("o/r", 9, "first 7"), ("o/s", 3, "start")])
     check("#832 C1: while a started one has not opened its draft, none starts",
           core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T11:00:00Z"}], t832), [("o/r", 9, "first 7")])
-    check("#832 C1: a start older than six hours, or unreadable, holds nothing",
+    check("#832 C1, #1177 C5: a start 90 minutes old or more, or unreadable, holds nothing",
           (core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T06:00:00Z"}], t832),
            core_next([], [{"repo": "o/r", "number": 7, "at": None}], t832)),
           ([("o/r", 7, "expired"), ("o/r", 9, "start")], [("o/r", 7, "expired")]))
+    # #1177 C5: the hold is 90 minutes, and never while a run of the issue is busy.
+    check("#1177 C5: 91 minutes old with no run expires; busy, or 89 minutes old, it holds",
+          (core_next([], [{"repo": "o/r", "number": 7, "at": "2026-11-18T10:29:00Z"}], t832),
+           core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T10:29:00Z", "busy": True}], t832),
+           core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": "2026-11-18T10:31:00Z"}], t832)),
+          ([("o/r", 7, "expired")], [("o/r", 9, "first 7")], [("o/r", 9, "first 7")]))
+    # #1177 C9: an expedited waiter goes first, behind a start held.
+    check("#1177 C9: the expedited waiter starts before an older one; a start held still goes first",
+          (core_next([{"repo": "o/r", "number": 7}, {"repo": "o/r", "number": 9, "expedite": True}], [], t832),
+           core_next([{"repo": "o/r", "number": 9, "expedite": True}], [{"repo": "o/r", "number": 5, "at": "2026-11-18T11:30:00Z"}], t832)),
+          ([("o/r", 9, "start"), ("o/r", 7, "first 9")], [("o/r", 9, "first 5")]))
+    # #1177 C6: an open draft waits only on an older pull request, never two on each other.
+    check("#1177 C6: with its own pull request, only an older one on the core is waited for",
+          (core_busy(["scripts/autopilot.py"], core, [{"number": 5, "files": ["scripts/autopilot.py"]}], mine=9),
+           core_busy(["scripts/autopilot.py"], core, [{"number": 12, "files": ["scripts/autopilot.py"]}], mine=9),
+           core_busy(["scripts/autopilot.py"], core, [{"number": 12, "files": ["scripts/autopilot.py"]}])), (5, 0, 12))
+    check("#1177 C6: the diff's core files its Spec does not list",
+          core_undeclared(["docs/x.md", "scripts/autopilot.py"], ["docs/x.md", "scripts/autopilot.py", ".github/workflows/a.yml", "README.md"], core),
+          [".github/workflows/a.yml"])
+    check("#1177 C6: the comment names the undeclared files", "`.github/workflows/a.yml`" in core_comment(5, [".github/workflows/a.yml"]), True)
+    # #1177 C1, C3: the sweep's dispatch, its inputs checked first.
+    check("#1177 C1: a caller at v7 asks the sweep at v7, for its repository and item",
+          sweep_dispatch("DiluxOne/x", "12", "DiluxOne/.github/.github/workflows/autopilot-sweep.yml@refs/tags/v7"),
+          ["workflow", "run", "autopilot-sweep.yml", "--repo", "DiluxOne/.github", "--ref", "v7", "-f", "repo=DiluxOne/x", "-f", "number=12"])
+    check("#1177 C1: a pull request's merge ref asks main",
+          sweep_dispatch("DiluxOne/.github", "", "DiluxOne/.github/.github/workflows/issues.yml@refs/pull/3/merge")[6], "main")
+
+    def refused1177(*a):
+        try:
+            sweep_dispatch(*a)
+        except ValueError:
+            return True
+        return False
+    check("#1177 C3: a repository or number off its pattern asks nothing",
+          [refused1177("DiluxOne/x; rm -rf /", "1", ""), refused1177("DiluxOne/x", "1 2", ""), refused1177("x", "", ""),
+           refused1177("DiluxOne/..", "", ""), refused1177("DiluxOne/x", "", "")], [True, True, True, True, False])
     # #934 C1: the issue's runs in progress, and a read that fails raises.
     def runs934(*args, input_text=None):
         if args[:2] == ("run", "list"):
@@ -6359,7 +6450,11 @@ def repro_needed(body, labels, seal):
 READY_COMMIT = "chore: ready for review"
 
 
-def review_push(repo, pr, call=None):
+# #1185: the empty commit after a fix round that only retitled.
+RETITLE_COMMIT = "chore: check the new title"
+
+
+def review_push(repo, pr, call=None, message=READY_COMMIT):
     """One empty commit on the branch once it is ready, made through the API
     so GitHub signs it (#269). The organisation's required workflow, which
     runs the review, runs on a push to a pull request, not on it being
@@ -6372,10 +6467,37 @@ def review_push(repo, pr, call=None):
     call = call or gh
     head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
     tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
-    sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={READY_COMMIT}", "-f", f"tree={tree}",
+    sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
                "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
     call("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{head['ref']}", "-f", f"sha={sha}")
     return sha
+
+
+def edit_runs_pipeline(repo, conf):
+    """Whether an edit of the pull request's title runs the repository's
+    pipeline (#1185): in the engine's own repository (pull-request-edited.yml)
+    and the test repository (its caller lists `edited`), yes; everywhere
+    else the organisation's required workflow runs on a push alone."""
+    name = str(repo).rpartition("/")[2]
+    return name == ".github" or name == org.test_repo(conf)
+
+
+def checks_again(repo, pr, before, conf, call=None):
+    """After a fix round that set the title and pushed nothing (#1185 C1):
+    one empty commit on the head through the API (review_push, signed by
+    GitHub), so the required workflow runs again, its Conventions reading
+    the new title (#832). A re-run of the failed run is no way: that run is
+    the one this round is part of, still in progress, and GitHub re-runs
+    only a finished run. Returns the commit pushed, or "" when nothing is:
+    the head moved since prep read it (`before`; a push already started a
+    run), `before` is unknown, or an edit runs the pipeline there."""
+    call = call or gh
+    if not before or edit_runs_pipeline(repo, conf):
+        return ""
+    head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
+    if head.get("sha") != before:
+        return ""
+    return review_push(repo, pr, call=call, message=RETITLE_COMMIT)
 
 
 def api_push(branch):
@@ -6641,6 +6763,9 @@ def pre_pr_refusal(has_target, mark, head):
     if mark.get("rc") == TIMEOUT:
         # #673: it ran out of the step's time, not failed: `verify` runs it.
         return ""
+    if mark.get("test-first") == "fail":
+        return (f"Not ready: Test first failed at HEAD, as the pull request's check would (#1149): {IO_DIR}/{TEST_FIRST_NOTE} says why. "
+                f"Fix it, commit, run {run} again, then finish.")
     if mark.get("rc") != 0:
         return f"Not ready: `make pre-pr` failed at HEAD (exit {mark.get('rc')}). Fix what it found, commit, run {run} again, then finish."
     return ""
@@ -6752,13 +6877,189 @@ def run_pre_pr(io):
         note = attempts_note(counts, met, exhausted)
         if note:
             print(note, flush=True)
+    mark = {"head": head, "rc": rc if rc == TIMEOUT or not exhausted or rc else 1}
+    if mark["rc"] == 0:
+        # #1149: then the "Test first" check, as the pull request runs it.
+        print(f"`make pre-pr` passed; now Test first at {head[:7]}, as the pull request's check runs it.", flush=True)
+        verdict, said = test_first_here(io, head)
+        mark["test-first"] = verdict
+        if verdict == "fail":
+            mark["rc"] = rc = 1
+            print(said)
+            print(f"Test first failed at {head[:7]}: the pull request's check would fail the same way. Fix the test or the change "
+                  f"(what it said is in {IO_DIR}/{TEST_FIRST_NOTE}), commit, and run check again.")
+        elif verdict == TIMEOUT:
+            # Deferred, as a `make pre-pr` past the deadline is: `verify`
+            # runs both after the agent's step.
+            mark["rc"] = TIMEOUT
+            print(said)
+            later = ("the pull request's own check runs it once your commits are pushed" if os.environ.get("MODE") == "fix"
+                     else "the workflow runs it after your step, and the pull request's own check runs it too")
+            print(f"Test first did not finish at {head[:7]} before this step's time runs out: it did not fail. Go on without new commits "
+                  f"(`finish ready`, or in a fix round your replies): {later}.")
+        elif said:
+            print(said)
     with open(os.path.join(io, PRE_PR_MARK), "w", encoding="utf-8") as fh:
-        json.dump({"head": head, "rc": rc if rc == TIMEOUT or not exhausted or rc else 1}, fh)
+        json.dump(mark, fh)
+    if mark.get("test-first") == "fail":
+        return 1
     if rc == TIMEOUT:
         print(timeout_note(head, os.environ.get("MODE", "")))
         return 0
     print(f"`make pre-pr` passed at {head[:7]}." if rc == 0 else f"`make pre-pr` failed at {head[:7]} (exit {rc}): fix what it found, commit, and run check again.")
     return rc or (1 if exhausted else 0)
+
+
+# #1149: the "Test first" check, run as the pull request's runs it, before
+# the autopilot's commits go to GitHub: its plan on the base's declaration,
+# the declaration's setup on a checkout of the base, each test at the base
+# and at the head through its way's sandbox (scripts/test-first.py). It runs
+# none of the job's secrets: what it starts gets the job's environment less
+# every token, key and file a later step reads (sandbox_env).
+TEST_FIRST_NOTE = "test-first.md"
+PLAN_SECONDS = 300
+SETUP_SECONDS = 1800
+# git's configuration from the environment goes whole (an extra header
+# with a token travels that way), never a count left without its keys.
+SANDBOX_DROP = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE|ASKPASS|(^|_)KEY($|_)|^GIT_CONFIG_(COUNT|KEY_|VALUE_|PARAMETERS)|"
+                          r"^ACTIONS_|^GITHUB_(ENV|PATH|OUTPUT|STEP_SUMMARY|STATE)$|^DX_IO$")
+
+
+def sandbox_env(env):
+    """The environment Test first's run gets in the autopilot's jobs
+    (#1149): ENV less every name that holds a credential or a file a later
+    step reads. Pure."""
+    return {k: v for k, v in env.items() if not SANDBOX_DROP.search(k)}
+
+
+def test_first_title(subjects, branch):
+    """The title Test first reads the change's type from (#1149): the
+    branch's type (`<type>/<n>-<words>`, which `draft` takes from the pull
+    request's own type), else the first commit since the base that is a
+    Conventional Commit header and not the autopilot's own (`chore(autopilot):
+    start on #n` opens every draft); "" when neither says. Pure."""
+    kind = branch.split("/", 1)[0] if "/" in branch else ""
+    if title_ok(f"{kind}: {branch.split('/', 1)[-1]}x"):
+        return f"{kind}: {branch.split('/', 1)[1]}"
+    return next((s for s in subjects if title_ok(s) and not s.startswith("chore(autopilot)")), "")
+
+
+def test_first_blocks(plan, ok, results):
+    """Whether Test first's verdict stops the commits (#1149): a plan that
+    fails on the change (a `fix` or `feat` with no test, a test's path, too
+    many tests), or tests that ran and did not pass. A plan that fails on
+    the repository's declaration (none, or not valid) is not the change's to
+    fix, and a test that could not run here (`limit`: the runner, not the
+    change) stops nothing: the pull request's own check says them. Pure."""
+    if not isinstance(plan, dict):
+        # A plan that could not be read: the engine's, not the change's.
+        return False
+    if plan.get("result") == "fail":
+        return plan.get("reason") != "declaration"
+    if plan.get("result") != "run":
+        return False
+    results = results or []
+    ran = [r for r in results if "limit" not in (r.get("base"), r.get("head"))]
+    if len(ran) == len(results):
+        return not ok
+    # Some could not run: the ones that did are judged alone. One that fails
+    # at the head stops the commits; none reproduced among them says
+    # nothing, as a test that could not run may be the one that does.
+    return any(r.get("head") != "passed" for r in ran)
+
+
+def run_test_first(base, head, title, number, left, central=None, env=None):
+    """Test first on the change from BASE to HEAD (#1149), in a checkout of
+    the base beside the working tree, which it leaves as it is: `pass`,
+    `fail`, `skip` (no base, no script, a self-hosted runner) or TIMEOUT,
+    and what it printed. LEFT is the seconds it may take (None: no limit)."""
+    central = central or os.path.dirname(HERE)
+    script = os.path.join(central, "scripts", "test-first.py")
+    env = sandbox_env(os.environ if env is None else env)
+    if not base or not os.path.isfile(script):
+        return "skip", ""
+    if env.get("RUNNER_ENVIRONMENT") == "self-hosted":
+        return "skip", "Test first runs its tests on GitHub's runners only: the pull request's own check runs them."
+    deadline = None if left is None else time.time() + left
+    rest = lambda: None if deadline is None else max(0, deadline - time.time())
+    # The plan and the setup have a bound of their own, the deadline or not.
+    bounded = lambda most: most if deadline is None else min(most, rest())
+    tmp = tempfile.mkdtemp(prefix="dx-test-first-")
+    tree = os.path.join(tmp, "base")
+    try:
+        added = subprocess.run(["git", "worktree", "add", "-q", "--detach", tree, base], capture_output=True, text=True)
+        if added.returncode:
+            return "skip", f"Test first did not run: no checkout of the base ({added.stderr.strip()[:300]})."
+        common = {**env, "DIR": tree, "CENTRAL": central, "BASE": base, "HEAD": head}
+        plan_file, results_file = os.path.join(tmp, "plan.json"), os.path.join(tmp, "results.json")
+        try:
+            planned = subprocess.run([sys.executable, script, "plan"], cwd=tree, capture_output=True, text=True, timeout=bounded(PLAN_SECONDS),
+                                     env={**common, "TITLE": title, "NUMBER": str(number or 0), "PLAN_FILE": plan_file,
+                                          "REPO": env.get("GITHUB_REPOSITORY", ""),
+                                          "DECLARATION_AT_BASE": "1" if env.get("GITHUB_REPOSITORY") == "DiluxOne/.github" else ""})
+        except subprocess.TimeoutExpired:
+            if rest() == 0:
+                return TIMEOUT, "Test first's plan ran out of the step's time."
+            return "skip", f"Test first could not run here: its plan took more than {PLAN_SECONDS} seconds; the pull request's check runs it."
+        try:
+            plan = json.load(open(plan_file, encoding="utf-8"))
+        except (OSError, ValueError):
+            plan = None
+        said = (planned.stdout + planned.stderr)[-4000:]
+        if plan is None:
+            return "skip", scrub(f"Test first could not run here: its plan gave no result (exit {planned.returncode}); the pull "
+                                 f"request's check runs it.\n{said}")
+        if plan.get("result") != "run":
+            return ("fail" if test_first_blocks(plan, False, []) else "pass"), (plan or {}).get("message") or said
+        for cmd in plan.get("setup") or []:
+            try:
+                done = subprocess.run(["bash", "-c", cmd], cwd=tree, env=common, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                      timeout=bounded(SETUP_SECONDS))
+            except subprocess.TimeoutExpired:
+                if rest() == 0:
+                    return TIMEOUT, "Test first's setup ran out of the step's time."
+                return "skip", f"Test first could not run here: its setup `{cmd}` took more than {SETUP_SECONDS} seconds; the pull request's check runs it."
+            if done.returncode:
+                # The base's own setup, not the change: the pull request's
+                # check runs it on a fresh runner.
+                return "skip", scrub(f"Test first could not run here: its setup `{cmd}` failed (exit {done.returncode}); the pull request's "
+                                     f"check runs it.\n{(done.stdout + done.stderr)[-3000:]}")
+        out = open(os.path.join(tmp, "run.log"), "w", encoding="utf-8")
+        proc = subprocess.Popen([sys.executable, script, "run"], cwd=tree, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                env={**common, "TESTS": json.dumps(plan.get("tests") or []), "TYPE": plan.get("type") or "",
+                                     "RESULTS_FILE": results_file})
+        try:
+            proc.wait(timeout=rest())
+        except subprocess.TimeoutExpired:
+            stop_group(proc)
+            return TIMEOUT, "Test first's tests ran out of the step's time: the pull request's own check runs them."
+        finally:
+            out.close()
+        try:
+            got = json.load(open(results_file, encoding="utf-8"))
+        except (OSError, ValueError):
+            got = {"ok": False, "message": "Test first gave no verdict.", "results": [{"base": "limit", "head": "limit"}]}
+        text = scrub(read_end(os.path.join(tmp, "run.log"), 20000))
+        return ("fail" if test_first_blocks(plan, got.get("ok"), got.get("results")) else "pass"), text
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", tree], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+        subprocess.run(["git", "worktree", "prune"], capture_output=True)
+
+
+def test_first_here(io, head):
+    """`check`'s and `verify run`'s Test first (#1149), from the job's
+    environment (DX_BASE, BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
+    and what it said, kept in IO/test-first.md when IO is given."""
+    base = os.environ.get("DX_BASE", "")
+    subjects = git_out("log", "--reverse", "--format=%s", f"{base}..{head}").splitlines() if base else []
+    branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
+    verdict, text = run_test_first(base, head, test_first_title(subjects, branch), os.environ.get("PR") or os.environ.get("NUMBER") or "0",
+                                   time_left(os.environ.get(DEADLINE_ENV, ""), time.time()))
+    if io and text:
+        with open(os.path.join(io, TEST_FIRST_NOTE), "w", encoding="utf-8") as fh:
+            fh.write(f"Test first at {head[:7]}: {verdict}\n\n{text}\n")
+    return verdict, text
 
 
 def read_mark(io):
@@ -7143,6 +7444,14 @@ def apply_outbox(path, repo, number, pr, kinds=None, skip=False, later=False):
     unless `later` applies them); with `skip`, all but those (applied
     before). Returns how many failed."""
     intents, rejected = read_outbox(path)
+    if kinds and skip and "ready" in kinds and os.environ.get("CORE_HELD") == "true":
+        # #1177 C6: a `ready` held back for the core (CORE_HELD) still says
+        # when `make pre-pr` did not pass after the agent's step, so the end
+        # rule runs its fix round instead of waiting on the core.
+        verdict = verdict_of(os.environ.get("PREPR"))
+        if any(it["kind"] == "ready" and not ready_goes(it, verdict) for it in intents) and os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(f"prepr={verdict or 'lost'}\n")
     if kinds and skip:
         intents = [it for it in intents if it["kind"] not in kinds]
     elif kinds:
@@ -7711,6 +8020,7 @@ def main(argv):
         if sub == ["run"]:
             with open(result_file, "w", encoding="utf-8") as fh:
                 json.dump({"head": head, "rc": TIMEOUT}, fh)
+            tf = ""
             if not prepr.has_target(prepr.makefile(".")):
                 rc = 0
                 with open(log, "w", encoding="utf-8") as fh:
@@ -7718,8 +8028,19 @@ def main(argv):
             else:
                 print(f"Running `make pre-pr` at {head[:7]} in full (#673).", flush=True)
                 rc = make_pre_pr(time_left(os.environ.get(DEADLINE_ENV, ""), time.time()), log, env=prepr_env(os.environ.get(IO_ENV, "")))
+                if rc == 0:
+                    # #1149: then Test first, as the pull request runs it;
+                    # what it said goes to the end of the log.
+                    tf, said = test_first_here("", head)
+                    if said:
+                        with open(log, "a", encoding="utf-8") as fh:
+                            fh.write(f"\nTest first at {head[:7]}: {tf}\n{said}\n")
+                    if tf == "fail":
+                        rc = 1
+                    elif tf == TIMEOUT:
+                        rc = TIMEOUT
             with open(result_file, "w", encoding="utf-8") as fh:
-                json.dump({"head": head, "rc": rc}, fh)
+                json.dump({"head": head, "rc": rc, **({"test-first": tf} if tf else {})}, fh)
             return 0
         try:
             result = json.load(open(result_file, encoding="utf-8"))
@@ -7730,7 +8051,10 @@ def main(argv):
         if verdict != "pass" and os.path.exists(log):
             # #679: what failed first, wherever it is in the log.
             tail = read_failures(log) or tail
-        missing = missing_command(tail) if verdict != "pass" else ""
+        # #1149: a Test first failure is the tests', never the runner's,
+        # whatever a test's output says of a command.
+        tf = (result or {}).get("test-first", "") if isinstance(result, dict) else ""
+        missing = missing_command(tail) if verdict != "pass" and tf not in ("fail", TIMEOUT) else ""
         if missing:
             # #682: a command the runner lacks, which the agent cannot fix.
             verdict = ENGINE
@@ -7740,7 +8064,8 @@ def main(argv):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                 fh.write(f"verdict={verdict}\n")
         print(tail)
-        print(f"`make pre-pr` at {head[:7]}: {verdict}" + (f" (the runner lacks `{missing}`)." if missing else "."))
+        print(f"`make pre-pr` at {head[:7]}: {verdict}" + (f" (the runner lacks `{missing}`)." if missing else "")
+              + (" (it passed; Test first, run after it as the pull request runs it, did not)." if tf == "fail" else "."))
         return 0
     if argv[:1] == ["apply"]:
         # The agent's outbox, applied with the key (#287): its commits are
@@ -7947,6 +8272,17 @@ def main(argv):
         failed = queue_failed(runs, pr)
         print(", ".join(f"{r.get('name')} ({r.get('html_url')})" for r in failed) or "no check failed in its last merge group")
         return 0 if failed else 1
+    if argv[:1] == ["checks-again"]:
+        # #1185 C1: after a fix round that retitled (HEAD_BEFORE, the head
+        # prep read): never fails the job, so the end rule still runs.
+        try:
+            sha = checks_again(repo, pr, os.environ.get("HEAD_BEFORE", ""), org.load())
+        except (RuntimeError, ValueError, KeyError, OSError) as err:
+            print(f"::warning::#{pr}'s checks were not started again on its new title: {str(err)[:200]}")
+            return 0
+        print(f"#{pr} is at {sha}: its checks run again on the new title." if sha
+              else f"#{pr}'s checks run on the new title without a push here (the head moved, or an edit runs them).")
+        return 0
     if argv[:1] == ["checks-failed"]:
         # #741: exit 0 when a gate of the pipeline failed at the head, or
         # the review ended there without a verdict (a check round), 1 when
@@ -8093,20 +8429,66 @@ def main(argv):
             with open(copy, "w", encoding="utf-8") as fh:
                 fh.write(new)
         return 0
-    if argv[:1] == ["core-wait"]:
+    if argv[:1] in (["core-wait"], ["core-diff"]):
         # Before the draft opens (#563): BODY, the issue's body with its
         # Spec; prints the number of the open autopilot pull request whose
-        # diff already touches the core the Spec touches, or nothing.
-        body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
+        # diff already touches the core the Spec touches, or nothing. FILES
+        # (#1177 C6, newline-separated): the issue's own branch's files
+        # against the default branch, checked with the Spec's; then its own
+        # open pull request (PR, or the one that closes NUMBER) waits only
+        # on an older one. `core-diff`, for autopilot.yml's apply, on its
+        # draft PR: only when the diff touches the core, and the pull
+        # request is still a draft, the same check with the issue's body
+        # read here; when it names one, the diff's core files the Spec does
+        # not list go on the issue's board (`core_files`, which the sweep
+        # checks again) and in $GITHUB_OUTPUT (`core`, `core_files`). A read
+        # that fails exits non-zero.
+        files = [f.strip() for f in os.environ.get("FILES", "").splitlines() if f.strip()]
         core = org.core_of(org.load(), repo)
         if not core:
             return 0
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,files,author", "--limit", "100") or "[]")
-        others = [{"number": p["number"], "files": [f.get("path") for f in p.get("files") or []]} for p in listed
-                  if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
+        if argv[:1] == ["core-diff"]:
+            if not core_keys(files, core) or not pr_json(repo, pr, "isDraft").get("isDraft"):
+                return 0
+            body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
+        else:
+            body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
+        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,files,author,closingIssuesReferences",
+                               "--limit", "100") or "[]")
+        bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
+        others = [{"number": p["number"], "files": [f.get("path") for f in p.get("files") or []]} for p in bots]
+        mine = int(pr or 0)
+        if not mine and number:
+            own = [p["number"] for p in bots if any(str(c.get("number")) == str(number) for c in p.get("closingIssuesReferences") or [])]
+            mine = min(own) if own else 0
         import deciders  # the Spec's files, read as who-decides reads them
-        busy = core_busy(deciders.spec_files(body), core, others, int(pr or 0))
+        spec = deciders.spec_files(body)
+        busy = core_busy(spec + files, core, others, mine)
+        if busy and argv[:1] == ["core-diff"]:
+            undeclared = core_undeclared(spec, files, core)
+            # The board's own line goes to stderr: stdout is the number.
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    set_board(repo, number, core_files=undeclared or None)
+            except RuntimeError as err:
+                print(f"::warning::{err}: the sweep checks the Spec's files alone.", file=sys.stderr)
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                    fh.write(f"core={busy}\ncore_files={','.join(undeclared)}\n")
         print(busy or "")
+        return 0
+    if argv[:1] == ["dispatch-sweep"]:
+        # #1177 C1, C2: asks DiluxOne/.github's autopilot-sweep.yml to sweep
+        # REPO now, for item NUMBER, at the ref of WORKFLOW_REF
+        # (job.workflow_ref), with GH_TOKEN (actions: write there alone).
+        # An input that does not match its pattern asks nothing and exits 2.
+        try:
+            args = sweep_dispatch(os.environ.get("REPO", ""), os.environ.get("NUMBER", ""), os.environ.get("WORKFLOW_REF", ""))
+        except ValueError as err:
+            print(f"::error::No sweep is asked for: {err}.")
+            return 2
+        gh(*args)
+        print(f"Asked {args[4]}'s autopilot-sweep.yml at {args[6]} to sweep {args[8][5:]}" + (f" for #{args[10][7:]}." if args[10][7:] else "."))
         return 0
     if argv[:1] == ["runs-busy"]:
         # #934 C1, for autopilot-sweep.yml: prints the ids of the issue's
@@ -8582,13 +8964,29 @@ def main(argv):
         return 0 if ok else 1
     if argv[:1] == ["end"]:
         mode = os.environ.get("MODE", "start")
-        if os.environ.get("CORE"):
+        core_wait = os.environ.get("CORE", "")
+        if core_wait and pr:
+            # #1177 C6: a draft that waits on the core after the agent's
+            # work: its question or stop, or a `make pre-pr` that did not
+            # pass (CORE_PREPR, `verify`'s verdict; the held `ready` wrote
+            # it as `prepr` too, CORE_HELD), ends the run as it would anyway (the next round checks
+            # the core again), never hidden behind the wait.
+            said = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
+            started_at = os.environ.get("STARTED", "")
+            core_verdict = verdict_of(os.environ.get("CORE_PREPR"))
+            if stopped_since(said, started_at) or asked_since(said, started_at) or (core_verdict and core_verdict != "pass"):
+                core_wait = ""
+        if core_wait:
             # It waits for another pull request on the core (#563): said
             # once on the issue, which autopilot-sweep.yml starts again.
-            n = os.environ["CORE"].lstrip("#")
+            n = core_wait.lstrip("#")
             said = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
-            if not any(c.get("body", "").startswith(CORE_MARK) and f"#{n}:" in c.get("body", "") for c in said):
-                gh("issue", "comment", str(number), "--repo", repo, "--body", core_comment(n))
+            # #1177 C6: CORE_FILES, the core files the agent's commits change
+            # that the Spec does not list (comma-separated), named once.
+            undeclared = [f for f in os.environ.get("CORE_FILES", "").split(",") if f]
+            if not any(c.get("body", "").startswith(CORE_MARK) and f"#{n}:" in c.get("body", "")
+                       and all(f"`{f}`" in c.get("body", "") for f in undeclared) for c in said):
+                gh("issue", "comment", str(number), "--repo", repo, "--body", core_comment(n, undeclared))
             # #832 C1: waiting again, it no longer holds the core's queue.
             set_board(repo, number, core_wait=int(n) if n.isdigit() else True, core_started=None)
             if os.environ.get("GITHUB_OUTPUT"):
@@ -8741,7 +9139,7 @@ def main(argv):
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #832 C1: stopped, it no longer holds the core's queue (the
-            # sweep lets it go after CORE_HOLD_HOURS when this fails).
+            # sweep lets it go after CORE_HOLD_MINUTES when this fails).
             if number:
                 try:
                     if board_state(repo, number)[0].get("core_started"):

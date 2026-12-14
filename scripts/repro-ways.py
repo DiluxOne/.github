@@ -133,6 +133,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -793,10 +794,15 @@ def mine_verdict(mine, assertion=None):
     return "reproduced" if failed else "passed"
 
 
+def glob_rx(pattern):
+    """fnmatch's pattern as a regular expression, where ** spans folders and
+    * stays inside one."""
+    return re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+
+
 def glob_match(path, pattern):
     """fnmatch where ** spans folders and * stays inside one."""
-    rx = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
-    return re.fullmatch(rx, path) is not None
+    return re.fullmatch(glob_rx(pattern), path) is not None
 
 
 def repro_tests(conf):
@@ -806,24 +812,93 @@ def repro_tests(conf):
             for w in conf["ways"].values() if w.get("sandbox") is None and w.get("test")]
 
 
-def affected(conf, paths, root="."):
+# #1146: a test of an `affected` entry may name the changed file itself
+# (`{path}`: the spec the pull request changes, as its head has it) or,
+# through a glob, the specs named after it (`{stem}`: its name without
+# folder or extension, `class-`, `trait-`, `interface-` or `abstract-` taken
+# off and CamelCase written as kebab-case, so
+# `includes/class-account-closing.php` and `src/AccountClosing.php` both
+# give `account-closing`; a block's own file, edit.js or render.php, its
+# folder's name). `{stem}` matches whole parts of a spec's name, between
+# `-`, `_`, `.` or `/`, never part of a word: `log` is not `login`. The specs
+# it names are the base branch's that the head still has, so a pull request
+# cannot narrow its own run by adding one, nor by deleting one. A path for which it names none is not covered by that
+# entry; a name too short or too common to say which specs it is gives none.
+PLAIN_STEMS = {"index", "main", "block", "edit", "save", "view", "style", "styles", "editor", "script",
+               "render", "frontend", "functions", "init", "plugin", "app"}
+
+
+def stem_of(path, folder=True):
+    name = os.path.splitext(os.path.basename(path))[0]
+    name = re.sub(r"^(class|trait|interface|abstract)[-_.]", "", name)
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower().replace("_", "-")
+    if name in PLAIN_STEMS and folder and os.path.dirname(path):
+        return stem_of(os.path.dirname(path), folder=False)
+    return "" if len(name) < 3 or name in PLAIN_STEMS or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name) else name
+
+
+STEM_MARK = "DXSTEMDX"
+
+
+def convention(test, path, files, root="."):
+    """The tests `test` names for the changed `path` (#1146), or None when it
+    has no placeholder: then it is a test as it is written. `files` are the
+    base branch's; `{path}` is the file as the head has it."""
+    if "{path}" not in test and "{stem}" not in test:
+        return None
+    if "{stem}" not in test:
+        want = test.replace("{path}", path)
+        return [want] if os.path.isfile(os.path.join(root, want)) else []
+    stem = stem_of(path)
+    if not stem:
+        return []
+    rx = re.compile(glob_rx(test.replace("{path}", path).replace("{stem}", STEM_MARK)).replace(
+        STEM_MARK, r"(?<![a-zA-Z0-9])(?i:" + re.escape(stem) + r")(?![a-zA-Z0-9])"))
+    # The base's specs that the head still has: one the pull request deletes
+    # runs nothing, so it covers nothing.
+    return [f for f in files if rx.fullmatch(f) and os.path.isfile(os.path.join(root, f))]
+
+
+def affected(conf, paths, root=".", base_files=None):
     """The tests a pull request runs: the reproduction tests it carries (the
     files there now, named as a way names its test), and the tests mapped to
     the paths it touches. Targeted only when every path it touches is one of
     those, or matches an entry of `affected` (one with no tests: what no test
-    covers, such as a readme), and there is something to run; otherwise the
-    whole suite runs, as before: a path no entry names may break any test."""
+    covers, such as a readme; one whose tests follow a convention, #1146,
+    only when the convention names a test for it), and there is something to
+    run; otherwise the whole suite runs, as before: a path no entry names may
+    break any test."""
     named = repro_tests(conf)
     repro = sorted(p for p in paths if any(rx.fullmatch(p) for rx in named) and os.path.isfile(os.path.join(root, p)))
-    tests, covered = [], set(repro)
+    tests, covered, files = [], set(repro), None
     for entry in conf["affected"]:
         hit = [p for p in paths if any(glob_match(p, g) for g in entry.get("paths") or [])]
-        covered.update(hit)
-        if hit:
-            tests += [t for t in entry.get("tests") or [] if t not in tests]
+        for p in hit:
+            # A reproduction test runs as one (above), never through a suite.
+            if p in repro:
+                continue
+            mine, plain = [], True
+            for test in entry.get("tests") or []:
+                if files is None and "{stem}" in test:
+                    files = tree_of(root) if base_files is None else base_files
+                found = convention(test, p, files or [], root)
+                if found is None:
+                    mine.append(test)
+                else:
+                    plain = False
+                    mine += found
+            if plain or mine:
+                covered.add(p)
+            for t in mine:
+                if t not in tests:
+                    tests.append(t)
     covered.update(p for p in paths if p in tests)
     every = bool(paths) and covered >= set(paths)
-    return {"targeted": bool(conf["affected"]) and every and bool(repro or tests), "tests": tests, "repro": repro}
+    # `mapped`: every path is named by an entry, even with nothing to run (a
+    # unit test, a workflow), which the merge queue's group reads as "the
+    # mapped specs and the smoke set" instead of the whole suite (#1146).
+    mapped = bool(conf["affected"]) and every
+    return {"targeted": mapped and bool(repro or tests), "mapped": mapped, "tests": tests, "repro": repro}
 
 
 def emit(pairs):
@@ -1181,9 +1256,9 @@ def self_test():
         repo(wp, ["tests/e2e/repro/issue-69.spec.ts", "tests/e2e/repro/helpers.ts"])
         check("C5 a pull request touching mapped paths runs the reproduction and the mapped tests",
               affected(conf, ["assets/css/front.css", "tests/e2e/repro/issue-69.spec.ts"], d),
-              {"targeted": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
+              {"targeted": True, "mapped": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
         check("C5 a file beside the reproduction tests that is not one is not run, and keeps it whole",
-              affected(conf, ["assets/css/front.css", "tests/e2e/repro/helpers.ts"], d), {"targeted": False, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
+              affected(conf, ["assets/css/front.css", "tests/e2e/repro/helpers.ts"], d), {"targeted": False, "mapped": False, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
         check("C5 a reproduction test the pull request deletes is not run",
               affected(conf, ["assets/css/front.css", "tests/e2e/repro/issue-70.spec.ts"], d)["repro"], [])
         check("C5 one touching nothing mapped runs the whole suite", affected(conf, ["includes/a.php"], d)["targeted"], False)
@@ -1192,9 +1267,46 @@ def self_test():
         docs = merged({"repro": {"ways": way, "affected": [{"paths": ["assets/**/*.css"], "tests": ["tests/e2e/specs/layout.spec.ts"]}, {"paths": ["readme.txt"], "tests": []}]}}, {})
         check("C5 a path an entry maps to no tests (the changelog) keeps it targeted",
               affected(docs, ["assets/css/front.css", "readme.txt"], d)["targeted"], True)
+        check("#1146 C3 a change mapped only to paths with no tests runs nothing, yet is mapped for the queue",
+              {k: v for k, v in affected(docs, ["readme.txt"], d).items() if k in ("targeted", "mapped")}, {"targeted": False, "mapped": True})
         check("C5 a change to a mapped test itself keeps it targeted",
               affected(docs, ["assets/css/front.css", "tests/e2e/specs/layout.spec.ts"], d)["targeted"], True)
         check("C5 a repository that maps nothing runs the whole suite", affected(merged({}, {}), ["assets/a.css"], d)["targeted"], False)
+        # #1146: the tests a convention names, from the repository's files.
+        repo(wp, ["tests/e2e/specs/account-closing.spec.ts", "tests/e2e/network/account-closing-network.spec.ts",
+                  "tests/e2e/specs/layout.spec.ts", "tests/e2e/support/ui.ts", "node_modules/x/account-closing.spec.ts"])
+        conv = merged({"repro": {"ways": way, "affected": [
+            {"paths": ["tests/e2e/**/*.spec.ts"], "tests": ["{path}"]},
+            {"paths": ["includes/**", "src/**", "assets/**"], "tests": ["tests/e2e/**/*{stem}*.spec.ts"]},
+            {"paths": ["readme.txt"], "tests": []}]}}, {})
+        check("#1146 C1 a source file runs the specs named after it, nothing outside the repository's own",
+              affected(conv, ["includes/class-account-closing.php", "readme.txt"], d),
+              {"targeted": True, "mapped": True, "tests": ["tests/e2e/network/account-closing-network.spec.ts", "tests/e2e/specs/account-closing.spec.ts"], "repro": []})
+        check("#1146 C1 CamelCase is the same name", affected(conv, ["src/AccountClosing.php"], d)["tests"],
+              ["tests/e2e/network/account-closing-network.spec.ts", "tests/e2e/specs/account-closing.spec.ts"])
+        check("#1146 C1 a spec the pull request changes runs itself", affected(conv, ["tests/e2e/specs/layout.spec.ts"], d),
+              {"targeted": True, "mapped": True, "tests": ["tests/e2e/specs/layout.spec.ts"], "repro": []})
+        check("#1146 C2 a source file no spec is named after runs the whole suite",
+              affected(conv, ["includes/class-account-closing.php", "includes/billing.php"], d)["targeted"], False)
+        check("#1146 C2 a name too common says nothing", affected(conv, ["includes/index.php"], d)["targeted"], False)
+        check("#1146 C2 a test helper nothing maps runs the whole suite", affected(conv, ["tests/e2e/support/ui.ts"], d)["targeted"], False)
+        check("#1146 C2 a deleted spec runs nothing of itself, so the whole suite", affected(conv, ["tests/e2e/specs/gone.spec.ts"], d)["targeted"], False)
+        repo(wp, ["tests/e2e/repro/issue-69.spec.ts", "tests/e2e/specs/layout.spec.ts"])
+        check("#1146 a reproduction test runs as one, not as its own spec too",
+              affected(conv, ["tests/e2e/repro/issue-69.spec.ts"], d), {"targeted": True, "mapped": True, "tests": [], "repro": ["tests/e2e/repro/issue-69.spec.ts"]})
+        check("#1146 the names", [stem_of(p) for p in ["a/class-foo-bar.php", "src/FooBar.php", "x/foo_bar.js", "x/ab.css", "main.js", "blocks/calendar/edit.js", "blocks/edit/index.js"]],
+              ["foo-bar", "foo-bar", "foo-bar", "", "", "calendar", ""])
+        repo(wp, ["tests/e2e/specs/login.spec.ts", "tests/e2e/specs/editor.spec.ts", "tests/e2e/specs/blocks.spec.ts", "tests/e2e/specs/calendar-view.spec.ts"])
+        check("#1146 C2 a name matches whole parts, never part of a word: log is not login, block not blocks",
+              [affected(conv, [p], d)["targeted"] for p in ["includes/log.php", "assets/block.json", "assets/edit.js"]], [False, False, False])
+        check("#1146 C1 a block's own file runs the specs named after its folder",
+              affected(conv, ["assets/calendar/edit.js"], d)["tests"], ["tests/e2e/specs/calendar-view.spec.ts"])
+        check("#1146 C2 the specs come from the base: one the pull request adds does not narrow its own run",
+              affected(conv, ["includes/login.php", "tests/e2e/specs/login.spec.ts"], d, base_files=[])["targeted"], False)
+        check("#1146 C2 nor by deleting one the base has",
+              affected(conv, ["includes/billing.php"], d, base_files=["tests/e2e/specs/billing.spec.ts"])["targeted"], False)
+        check("#1146 C1 and one the base has does",
+              affected(conv, ["includes/login.php"], d, base_files=["tests/e2e/specs/login.spec.ts"])["tests"], ["tests/e2e/specs/login.spec.ts"])
         check("#479 C3 the smoke set is the pack's, then the repository's, each once, never a non-string",
               merged({"repro": {"smoke": ["tests/e2e/specs/smoke.spec.ts"]}}, {"repro": {"smoke": ["tests/e2e/specs/smoke.spec.ts", "tests/e2e/specs/login.spec.ts", 3]}})["smoke"],
               ["tests/e2e/specs/smoke.spec.ts", "tests/e2e/specs/login.spec.ts"])
@@ -1409,7 +1521,12 @@ def main():
     if args == ["affected"]:
         _, conf = config(root, central)
         paths = [line.strip() for line in sys.stdin if line.strip()]
-        print(json.dumps(dict(affected(conf, paths, root), smoke=conf.get("smoke") or [])))
+        # #1146: the specs a convention names are the base's (BASE_REF).
+        base_files, ref = None, os.environ.get("BASE_REF") or ""
+        if ref and not ref.startswith("-"):
+            done = subprocess.run(["git", "ls-tree", "-r", "--name-only", ref], cwd=root, capture_output=True, text=True, check=False)
+            base_files = done.stdout.splitlines() if done.returncode == 0 else []
+        print(json.dumps(dict(affected(conf, paths, root, base_files), smoke=conf.get("smoke") or [])))
         return 0
     print(__doc__, file=sys.stderr)
     return 2

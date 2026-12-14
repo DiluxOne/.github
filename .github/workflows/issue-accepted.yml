@@ -423,7 +423,9 @@ jobs:
   # `awaiting-acceptance` or `incomplete` goes on (the G1 check), and one
   # comment says what changed since the seal, section by section, and who
   # may accept it again. The autopilot stops as before, as the seal no
-  # longer matches. An edit that leaves the PRD as sealed (the Spec the
+  # longer matches, and a Spec on the body, written for the PRD as it was,
+  # is taken off when no pull request of the autopilot's is open for it, so
+  # its next start writes one for this PRD (#1157). An edit that leaves the PRD as sealed (the Spec the
   # autopilot appends, a report above it) changes nothing.
   unseal:
     name: Edited after its acceptance
@@ -479,6 +481,27 @@ jobs:
             else gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; fi
           done
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
+          # #1157: a Spec on the body was written for the PRD as it was
+          # sealed: it goes, from the body as it is now (an edit since the
+          # event stays), so the autopilot's next start writes one for this
+          # PRD. Not while a pull request of the autopilot's is open for the
+          # issue: only a start writes a Spec, and that pull request keeps
+          # the one it was opened from.
+          spec_gone=false
+          # A list that cannot be read keeps the Spec: never taken for none.
+          if heads=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 500 --json headRefName --jq '.[].headRefName'); then
+            open_pr=$(grep -E "^[a-z]+!?/${NUMBER}-" <<<"$heads" || true)
+          else
+            echo "::warning::The open pull requests could not be read: the Spec stays."; open_pr=unknown
+          fi
+          if [ -z "$open_pr" ]; then
+            gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/now.md"
+            python3 .dx-central/scripts/issue-schema.py without-spec < "$RUNNER_TEMP/now.md" > "$RUNNER_TEMP/no-spec.md"
+            if ! cmp -s "$RUNNER_TEMP/now.md" "$RUNNER_TEMP/no-spec.md"; then
+              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/no-spec.md" >/dev/null
+              spec_gone=true
+            fi
+          fi
           python3 .dx-central/scripts/receipts.py sealed-prd > "$RUNNER_TEMP/sealed.md" || : > "$RUNNER_TEMP/sealed.md"
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/sealed.md" < "$BODY")
           who=$(python3 .dx-central/scripts/deciders.py who accepted) || who="those who-decides allows (org.yml, repos.yml)"
@@ -488,6 +511,7 @@ jobs:
           {
             printf '**Acceptance withdrawn (G2):** @%s edited the PRD after it was accepted, so it is no longer the one sealed: `%s` was taken off and the issue is %s. The autopilot does not go on until it is accepted again.\n\n' "$SENDER" "$LABEL" "$state"
             printf '**What changed since the seal:**\n\n%s\n\n' "$changed"
+            [ "$spec_gone" != true ] || printf 'The Spec was written for the PRD as it was accepted, so it was taken off the issue: the autopilot writes a new one for this PRD.\n\n'
             [ -z "$missing" ] || printf '**What is missing before it can be accepted (G1):**\n\n%s\n\n' "$missing"
             printf 'Who may accept it again: %s.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$who"
           } > "$RUNNER_TEMP/unseal.md"

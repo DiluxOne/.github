@@ -11,6 +11,9 @@
   issue-schema.py g1                         gate G1 on the body on stdin, as
         {ok, errors}: the one check issue-accepted.yml and the autopilot's
         start (autopilot.py may_start) both run (#699); exit 0 when it passes.
+  issue-schema.py without-spec               the issue body on stdin
+        without its Spec sections (#1157): what a PRD edited after its
+        acceptance keeps, the Spec written for the old one taken off.
   issue-schema.py markers                    every mark the engine writes before
         an issue's first section (LEADING_MARKS), as JSON (#699).
   issue-schema.py criteria                   print the PRD's acceptance criteria
@@ -280,6 +283,26 @@ def part_text(body, part, sch=None):
     sections, _ = parse(body)
     chunks = [f"### {h}\n\n{normalise(t)}" for h, t in sections if h in wanted]
     return "\n\n".join(chunks)
+
+
+def without_spec(body):
+    """BODY without its Spec sections (#1157): each "### Spec: " heading
+    outside a code fence and its text, up to the next heading of level 1 to
+    3 outside a fence; everything else, the PRD below one included, stays.
+    Pure."""
+    out, fence, in_spec = [], None, False
+    for line in (body or "").split("\n"):
+        m = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+        if m and fence is None:
+            fence = m.group(1)[0] * len(m.group(1))
+        elif m and fence and m.group(1).startswith(fence):
+            fence = None
+        elif fence is None and re.match(r"^\s{0,3}#{1,3}\s", line):
+            in_spec = line.startswith("### Spec: ")
+        if not in_spec:
+            out.append(line)
+    text = "\n".join(out)
+    return text.rstrip() + "\n" if text != (body or "") else body
 
 
 def criteria_ids(text):
@@ -678,6 +701,10 @@ A class on <html> and a cookie.
 - C2 → tests/e2e/persist.spec.ts
 """
     check_("passes: a complete PRD", check(good)["ok"], True)
+    check_("#1157 without_spec: the Spec goes, the PRD stays", without_spec("### Problem\n\nx\n\n### Spec: tests\n\n- C1\n"), "### Problem\n\nx\n")
+    check_("#1157 without_spec: a Spec mid-body goes, the PRD after it stays", without_spec("### Problem\n\nx\n\n### Spec: tests\n\n- C1\n\n### Criticality\n\nNormal\n"), "### Problem\n\nx\n\n### Criticality\n\nNormal\n")
+    check_("#1157 without_spec: a Spec heading inside a fence is text", without_spec("### Problem\n\n```\n### Spec: tests\n```\n\nmore\n"), "### Problem\n\n```\n### Spec: tests\n```\n\nmore\n")
+    check_("#1157 without_spec: a body with no Spec is the same", without_spec("### Problem\n\nx\n"), "### Problem\n\nx\n")
     check_("criteria are read", check(good)["criteria"], ["C1", "C2"])
     check_("passes: a report before the PRD", check("### What happened?\n\nIt broke.\n\n" + good)["ok"], True)
     check_("passes: a dx marker before the first section", check("<!-- dx-lane: platform run: https://github.com/a/b/actions/runs/1 -->\n" + good)["ok"], True)
@@ -941,6 +968,9 @@ def main(argv):
         result = g1(sys.stdin.read())
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 1
+    if argv == ["without-spec"]:
+        sys.stdout.write(without_spec(sys.stdin.read()))
+        return 0
     if argv == ["markers"]:
         print(json.dumps([{"name": n, "writer": w, "pattern": p} for n, w, p in LEADING_MARKS], indent=2))
         return 0

@@ -2,6 +2,77 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.28.0](https://github.com/DiluxOne/.github/releases/tag/v7.28.0) · 2026-12-14
+
+### Features
+
+- the autopilot checks its tests as Test first does ([#1155](https://github.com/DiluxOne/.github/pull/1155))
+- v7 does not move while an adopted repository's callers lag ([#1182](https://github.com/DiluxOne/.github/pull/1182))
+
+## [7.27.0](https://github.com/DiluxOne/.github/releases/tag/v7.27.0) · 2026-12-14
+
+### Features
+
+- the development build publishes while the release rehearses ([#1165](https://github.com/DiluxOne/.github/pull/1165))
+
+### Fixes
+
+- a fork's run cannot roll back the release ([#1173](https://github.com/DiluxOne/.github/pull/1173))
+- the release reads its version from the changelog alone ([#1170](https://github.com/DiluxOne/.github/pull/1170))
+- a push to main reruns what the merge queue tested ([#1168](https://github.com/DiluxOne/.github/pull/1168))
+
+### CI
+
+- the autopilot's agent gets 120 minutes, not 75 ([#1166](https://github.com/DiluxOne/.github/pull/1166))
+
+### Maintenance
+
+- release v7.27.0 ([#1183](https://github.com/DiluxOne/.github/pull/1183))
+- **agents:** an agent never asks a maintainer for the engine's step ([#1180](https://github.com/DiluxOne/.github/pull/1180))
+
+## [7.26.6](https://github.com/DiluxOne/.github/releases/tag/v7.26.6) · 2026-12-13
+
+### Fixes
+
+- a PRD edited after acceptance drops its old Spec ([#1160](https://github.com/DiluxOne/.github/pull/1160))
+
+### Maintenance
+
+- release v7.26.6 ([#1161](https://github.com/DiluxOne/.github/pull/1161))
+
+## [7.26.5](https://github.com/DiluxOne/.github/releases/tag/v7.26.5) · 2026-12-13
+
+### Fixes
+
+- browser-single opens the tests site its WP-CLI changes ([#1145](https://github.com/DiluxOne/.github/pull/1145))
+
+### Maintenance
+
+- release v7.26.5 ([#1156](https://github.com/DiluxOne/.github/pull/1156))
+
+## [7.26.4](https://github.com/DiluxOne/.github/releases/tag/v7.26.4) · 2026-12-13
+
+### Fixes
+
+- make pre-pr has the runner's disk for its stacks ([#1139](https://github.com/DiluxOne/.github/pull/1139))
+- Test first runs a plugin in its slug's folder ([#1137](https://github.com/DiluxOne/.github/pull/1137))
+
+### Maintenance
+
+- release v7.26.4 ([#1143](https://github.com/DiluxOne/.github/pull/1143))
+
+## [7.26.3](https://github.com/DiluxOne/.github/releases/tag/v7.26.3) · 2026-12-13
+
+### Fixes
+
+- Test first runs a single-site spec on a single site ([#1134](https://github.com/DiluxOne/.github/pull/1134))
+- a decider's comment on a ready autopilot PR is a fix round ([#1133](https://github.com/DiluxOne/.github/pull/1133))
+- a plugin is checked on the PHP it declares ([#1131](https://github.com/DiluxOne/.github/pull/1131))
+
+### Maintenance
+
+- release v7.26.3 ([#1135](https://github.com/DiluxOne/.github/pull/1135))
+
 ## [7.26.2](https://github.com/DiluxOne/.github/releases/tag/v7.26.2) · 2026-12-13
 
 ### Fixes
@@ -13,6 +84,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.26.2 ([#1129](https://github.com/DiluxOne/.github/pull/1129))
 - release v7.26.1 ([#1120](https://github.com/DiluxOne/.github/pull/1120))
 
 ## [7.26.1](https://github.com/DiluxOne/.github/releases/tag/v7.26.1) · 2026-12-13

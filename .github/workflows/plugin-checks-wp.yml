@@ -141,6 +141,7 @@ jobs:
       phpstan: ${{ steps.php.outputs.phpstan }}
       analysis-only: ${{ steps.php.outputs.analysis-only }}
       skip: ${{ steps.php.outputs.skip }}
+      between: ${{ steps.php.outputs.between }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,6 +163,16 @@ jobs:
           DEFAULT_POLICY: .dx-central/policy/review-policy.default.yml
           EVENT: ${{ github.event_name }}
         run: bash .dx-central/scripts/kind.sh
+      # #1146: a pull request and the queue's group run the syntax and unit
+      # tests on the oldest PHP checked and the newest; the release and the
+      # nightly run on every one between (scripts/test-level.py).
+      - name: How much runs (scripts/test-level.py)
+        id: level
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE: ${{ vars.DX_MERGE_QUEUE }}
+          SETTINGS: ${{ steps.kind.outputs.settings }}
+        run: test ! -f .dx-central/scripts/test-level.py || python3 .dx-central/scripts/test-level.py
       - name: From the pack and the plugin's Requires PHP
         id: php
         # The plugin's Requires PHP is read from the change itself: the pull
@@ -175,6 +186,7 @@ jobs:
           README: readme.txt
           PHP_VERSIONS: ${{ inputs.php-versions }}
           EVENT: ${{ github.event_name }}
+          PHP_LEVEL: ${{ steps.level.outputs.php }}
         run: |
           [ -z "$PHP_VERSIONS" ] || echo "::warning::php-versions is ignored: the PHP versions come from the pack and the plugin's Requires PHP (DiluxOne/.github#85). Remove it from the caller."
           case "$EVENT" in
@@ -201,14 +213,21 @@ jobs:
         php: ${{ fromJSON(needs.php.outputs.versions) }}
     env:
       # #1130: a release the base declared and this pull request no longer
-      # does reports green with nothing run, so its required check resolves.
-      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) }}
+      # does reports green with nothing run, so its required check resolves;
+      # #1146: so does one between the two a pull request runs on.
+      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) || contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
+      DX_BETWEEN: ${{ contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
     steps:
       - name: A PHP this pull request no longer declares
-        if: env.DX_SKIP == 'true'
+        if: env.DX_SKIP == 'true' && env.DX_BETWEEN != 'true'
         env:
           PHP: ${{ matrix.php }}
         run: echo "::notice::PHP $PHP - the base declared it and this pull request raises Requires PHP above it, so nothing runs (DiluxOne/.github#1130)."
+      - name: A PHP between the two a pull request runs on
+        if: env.DX_BETWEEN == 'true'
+        env:
+          PHP: ${{ matrix.php }}
+        run: echo "::notice::PHP $PHP - a pull request runs on the oldest PHP checked and the newest; the release and the nightly run on every one (DiluxOne/.github#1146)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.DX_SKIP != 'true'
         with:
@@ -250,14 +269,21 @@ jobs:
         php: ${{ fromJSON(needs.php.outputs.versions) }}
     env:
       # #1130: a release the base declared and this pull request no longer
-      # does reports green with nothing run, so its required check resolves.
-      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) }}
+      # does reports green with nothing run, so its required check resolves;
+      # #1146: so does one between the two a pull request runs on.
+      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) || contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
+      DX_BETWEEN: ${{ contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
     steps:
       - name: A PHP this pull request no longer declares
-        if: env.DX_SKIP == 'true'
+        if: env.DX_SKIP == 'true' && env.DX_BETWEEN != 'true'
         env:
           PHP: ${{ matrix.php }}
         run: echo "::notice::PHP $PHP - the base declared it and this pull request raises Requires PHP above it, so nothing runs (DiluxOne/.github#1130)."
+      - name: A PHP between the two a pull request runs on
+        if: env.DX_BETWEEN == 'true'
+        env:
+          PHP: ${{ matrix.php }}
+        run: echo "::notice::PHP $PHP - a pull request runs on the oldest PHP checked and the newest; the release and the nightly run on every one (DiluxOne/.github#1146)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.DX_SKIP != 'true'
         with:
@@ -484,7 +510,8 @@ jobs:
     # defaults plus the repository's .github/review-policy.yml, read from
     # the base branch so a change cannot exempt itself). Anything else
     # (docs, translations, a readme) gets the fast checks and the review.
-    # A push to main runs everything unless the commit is the squash merge of a
+    # A push to main runs everything unless the merge queue's run passed on
+    # this very commit (#1167), or the commit is the squash merge of a
     # pull request of this repository whose checks ran on this very tree; a
     # weekly scheduled run covers drift. The gates below run on !cancelled()
     # and treat a missing answer as "run", so this job failing (or an older

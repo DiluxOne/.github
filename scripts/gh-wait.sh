@@ -5,8 +5,8 @@
 # fixed number of calls an hour; on a busy day it runs out, and a run that
 # failed on "API rate limit already exceeded for installation ID …" stopped
 # its issue or pull request until a person re-ran it. Every job of
-# autopilot.yml, claude-review.yml, review-reply.yml and release-lane.yml
-# installs this as the `gh` first on its PATH (`--install`), so the bash
+# autopilot.yml, claude-review.yml, review-reply.yml and release-lane.yml,
+# and autopilot-sweep.yml's `sweep` (#1177), installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
 #   gh-wait.sh <gh's arguments>   runs the real gh (the next `gh` on PATH

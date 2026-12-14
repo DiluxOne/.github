@@ -69,7 +69,7 @@ name: WordPress plugin release
 # A bump the policy releases without a person (`release.<bump>: auto`,
 # through the auto-environment, which has no reviewers by design) passes
 # the gate: the policy decided. A rehearsal (`dry-run`) passes it too,
-# since it publishes nothing, and the summary says what a real release
+# since it makes no tag, no release and no publishing to wordpress.org, and the summary says what a real release
 # would have met. The same job names any older run of this workflow still
 # waiting for an approval, since it holds the one-release-at-a-time group
 # and this run's deployment queues behind it.
@@ -97,15 +97,17 @@ name: WordPress plugin release
 # them); releases X.Y.Z are untouched and "Latest" stays the last of them.
 # The moving tag must be left free by the repository's tag rulesets (the
 # adoption guide's cover X.Y.Z only) and never publishes anything to
-# wordpress.org. In a rehearsal (`dry-run: true`) the build is made and its
-# notes go to the summary, but no tag moves and no pre-release is published:
-# a rehearsal publishes nothing, as documented.
+# wordpress.org. A rehearsal (`dry-run: true`) publishes it too (#1162):
+# `dry-run` guards the tag, the release and wordpress.org, and the
+# development build is none of them, but the build a maintainer tries on the
+# local copies of their sites before deciding to release.
 #
 # Release tags are permanent (tag protection): a failed release is fixed and
 # re-run, never re-tagged; a failed publishing to wordpress.org is re-run
 # from its release (plugin-publish-wp.yml, by hand with the tag).
 # `dry-run: true` rehearses everything but the tag and the release (the zip
-# is built), and shows the release notes in the run's summary.
+# is built), and shows the release notes in the run's summary; the
+# development build is published all the same.
 #
 # The release job runs in the calling repository's environment
 # (`environment`, default `wordpress-org`), and that is where the release
@@ -158,7 +160,7 @@ on:
         type: string
         default: ''
       dry-run:
-        description: Build the zip, create no tag and no release, show the notes in the summary. For rehearsing.
+        description: Build the zip, create no tag and no release, show the notes in the summary. For rehearsing. The development build is published all the same.
         type: boolean
         default: false
       environment:
@@ -409,7 +411,7 @@ jobs:
     # build, and only from the default branch: a push there replaces the
     # public pre-release. No secrets; contents: write only to move the `dev`
     # tag and replace that pre-release, which publishes nothing to
-    # wordpress.org. In a rehearsal the build is made and nothing is published.
+    # wordpress.org. A rehearsal (`dry-run`) publishes it too (#1162).
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.dev-tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -486,17 +488,7 @@ jobs:
             if [ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then printf '**Coming in the next version:**\n%s\n' "$notes"; fi
           } > "$RUNNER_TEMP/dev-notes.md"
 
-      - name: The notes, in a rehearsal
-        if: inputs.dry-run
-        env:
-          DEV: ${{ steps.dev.outputs.dev }}
-        run: |
-          # shellcheck disable=SC2016 # backticks in the Markdown of the summary, not commands.
-          printf '## Development build %s (rehearsal)\n\nBuilt, not published: `dry-run: true`. The pre-release would say:\n\n' "$DEV" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/dev-notes.md" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Publish the pre-release on the moving tag
-        if: ${{ !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ github.token }}
           DEV: ${{ steps.dev.outputs.dev }}
@@ -678,12 +670,14 @@ jobs:
             echo "::error file=readme.txt::The newest changelog entry still says 'Unreleased.': the version is not ready. Nothing was released."
             exit 1
           fi
-          newest=$(grep -m1 -oP '^= \K[0-9]+\.[0-9]+\.[0-9]+(?= =$)' readme.txt || true)
+          # The changelog's own newest entry, never a heading of another
+          # section such as `== Upgrade Notice ==` (#1169).
+          newest=$(bash .dx-central/scripts/release-ready.sh --newest readme.txt)
           if [ "$newest" != "$VERSION" ]; then
             echo "::error file=readme.txt::The newest changelog entry is '= ${newest:-none} =' but the labels of what merged give $VERSION. Either the readme announces a version the labels do not reach (add version:major, version:minor or version:patch to a merged pull request) or the labels went further than the readme (head the entry and set the markers to $VERSION in a pull request). Nothing was released."
             exit 1
           fi
-          awk -v head="= ${VERSION} =" '$0 == head { found = 1; next } found && /^=/ { exit } found { print }' readme.txt > "$RUNNER_TEMP/notes.md"
+          bash .dx-central/scripts/release-ready.sh --notes readme.txt "$VERSION" > "$RUNNER_TEMP/notes.md"
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "::error file=readme.txt::The '= ${VERSION} =' changelog entry is empty."; exit 1; }
 
       - name: What was merged, grouped by type

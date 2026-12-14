@@ -382,6 +382,9 @@ discard() {
 # when it has none a folder can take (#1072).
 tree_name() {
   local name
+  # #1136: the folder the kind names (TREE_NAME, test-first.py: a plugin's
+  # slug), else the checkout's own.
+  if [[ "${TREE_NAME:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]]; then printf '%s\n' "$TREE_NAME"; return; fi
   name=$(basename -- "$1")
   case "$name" in "" | / | . | ..) name=tree ;; esac
   printf '%s\n' "$name"
@@ -512,6 +515,10 @@ self_test() {
   mkdir -p "$rt"
   got=$(RUNNER_TEMP=$rt DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("[ \"$(basename \"$PWD\")\" = repo ] && " + .run)' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
   if [ "$got" = "outcome=passed" ] && ! ls -A "$rt" | grep -q '^repro-'; then echo "ok   #1072 run-ref runs the way in a folder named as the checkout, and removes its parent"; else echo "FAIL #1072 run-ref's folder ($got, left: $(ls -A "$rt"))"; fail=1; fi
+  got=$(RUNNER_TEMP=$rt TREE_NAME=wpm-user-sync DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("[ \"$(basename \"$PWD\")\" = wpm-user-sync ] && " + .run)' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
+  if [ "$got" = "outcome=passed" ]; then echo "ok   #1136 run-ref runs the way in the folder TREE_NAME names"; else echo "FAIL #1136 run-ref's TREE_NAME folder ($got)"; fail=1; fi
+  got=$(RUNNER_TEMP=$rt TREE_NAME='../x' DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("[ \"$(basename \"$PWD\")\" = repo ] && " + .run)' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
+  if [ "$got" = "outcome=passed" ]; then echo "ok   #1136 a TREE_NAME that is no plain name keeps the checkout's"; else echo "FAIL #1136 an unsafe TREE_NAME ($got)"; fail=1; fi
   if [ "$(tree_name /x/diluxone-users)|$(tree_name /)" = "diluxone-users|tree" ]; then echo "ok   #1072 the tree's folder takes the checkout's name, or tree"; else echo "FAIL #1072 tree_name"; fail=1; fi
   # #734: TEST_REF, the test of another commit (the head) against REF's
   # tree (the base), placed at its own path over REF's copy.

@@ -30,7 +30,20 @@ in the test repository; a breaking change waits on a person.
         `issue` (a `!`: the release issue for a person, nothing tagged); JSON.
         `act` names too, as a warning that fails nothing (#843), the pairs
         no scenario's runs triggered, which merge recorded
+  release-lane.py callers --verdicts F [--config DIR]
+        (#1175) before `v7` moves: the verdicts `sync-repos.py callers
+        --dry-run --json` printed from the plan's commit (so against the
+        candidate's templates), with repos.yml and org.yml read from DIR
+        (this checkout by default). `.github`, repos.yml `no-workflows` and
+        org.yml `test-repo` (whose callers sit at `@v7-next` during the
+        lane) never count; of the rest, one `behind` or `unknown` holds the
+        release, but one whose repos.yml entry says `callers-hold-release:
+        false`, which is left out and named. A table in GITHUB_STEP_SUMMARY
+        names each with https://github.com/<owner>/<name>, its verdict and
+        why; JSON {hold, behind, unknown, left_out} on stdout; exit 1 when
+        any holds, or when the verdicts cannot be read
   release-lane.py act --plan F --results F --repo R [--run URL]
+                      [--callers RESULT --callers-behind JSON]
         does what `decide` says, and names in a Flaky line (on stderr and
         in GITHUB_STEP_SUMMARY, #843) each scenario that failed, then
         passed on its retry, which fails nothing. A failure is a comment on
@@ -51,7 +64,11 @@ in the test repository; a breaking change waits on a person.
         (lightweight: `git tag -f` and a force push of that ref alone), its
         GitHub Release published or, when engine-release.yml made it first,
         edited; JSON {moved_at, version, previous[, error]} on stdout, and
-        exit 1 when `vN` moved but the Release failed (the watch still runs)
+        exit 1 when `vN` moved but the Release failed (the watch still runs).
+        With `--callers` (the `callers` job's result, #1175), a release only
+        when it is `success`: anything else is {do: none, why, callers,
+        behind}, nothing tagged nor pushed; `bug` and `issue` are as they
+        were. Without it (a run by hand), as before
   release-lane.py watch --repo R --version V --previous P --since ISO
                         [--minutes 30] [--every 120] [--org O] [--property P]
         for `--minutes` after `vN` moved, every `--every` seconds: the runs
@@ -308,23 +325,31 @@ def decide(p, results, lane_run=""):
 
 def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     """The release pull request, merged, the tag, the move and the Release,
-    of the commit the scenarios tried (the plan's `sha`) and nothing else:
-    main past it releases nothing (the next green run plans it again). An
+    of the commit the scenarios tried (the plan's `sha`) and nothing else.
+    Main past it still releases it (#1185): the release pull request is
+    built at that commit, brought up to date by merge_when_checked, and the
+    tag and `vN` point at the commit the scenarios tried, never at main or
+    the merge; what merged after it is planned by its own green run. An
     earlier lane's release pull request of this version, still open, is
     reused; one someone else opened there stops it, nothing pushed (#925).
-    A release pull request merged on a main that moved meanwhile (brought
-    up to date by merge_when_checked) tags the commit the scenarios tried,
-    not its merge, and only when the merge changed CHANGELOG.md alone.
-    Returns {moved_at, version, previous}, with `error` when the
-    Release could not be published after `vN` moved (the watch still runs);
-    or {do: none, why} when main moved."""
+    A release pull request merged on a main that moved (before the step or
+    while it waited) tags the commit the scenarios tried, not its merge,
+    and only when the merge changed CHANGELOG.md alone. Returns {moved_at,
+    version, previous}, with `error` when the Release could not be
+    published after `vN` moved (the watch still runs); or {do: none, why}
+    when main no longer holds the commit the scenarios tried."""
     version, major, planned = p["version"], p["major"], p.get("sha") or ""
     if not planned:
         raise RuntimeError("the plan names no commit: nothing is released that the scenarios did not try")
     run("git", "-C", root, "fetch", "-q", "origin", "main")
     head = run("git", "-C", root, "rev-parse", "origin/main").strip()
     if head != planned:
-        return {"do": "none", "why": f"main moved past {planned[:12]}, the commit the scenarios tried: its own green run plans it again"}
+        # #1185: main moved past it, which still releases it; only a main
+        # that no longer holds it (a history rewritten) releases nothing.
+        try:
+            run("git", "-C", root, "merge-base", "--is-ancestor", planned, "origin/main")
+        except RuntimeError:
+            return {"do": "none", "why": f"main ({head[:12]}) no longer holds {planned[:12]}, the commit the scenarios tried: nothing released"}
     pr = release_pull(p)
     engine_post().refuse("pull", pr["title"], pr["branch"], pr["body"])
     branch = pr["branch"]
@@ -339,8 +364,10 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     run("git", "-C", root, "commit", "-qam", f"chore: release {version}")
     # The ruleset refuses an unsigned commit on any branch (#610, #780): the
     # commit is made again through the API with GH_TOKEN (scripts/api-
-    # commit.py), which GitHub signs, onto the planned commit, which is main
-    # on GitHub. It runs from the checkout, as candidate() does.
+    # commit.py), which GitHub signs, onto the planned commit, which is on
+    # main on GitHub (main itself, or below it when main moved, #1185: the
+    # pull request is then BEHIND and merge_when_checked updates it). It
+    # runs from the checkout, as candidate() does.
     pushed = run(sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch, "--onto", "HEAD~1", "--force")
     # The head it pushed (api-commit.py says "<branch> is at <sha> on
     # GitHub"): the one the merge follows, never the reused pull request's
@@ -358,7 +385,8 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     parent = run("git", "-C", root, "rev-parse", f"{sha}^").strip()
     target = sha
     if parent != planned:
-        # Main moved while it merged (#925, the Spec's rule E): the merge's
+        # Main moved before the step or while it merged (#925, the Spec's
+        # rule E; #1185): the merge's
         # parent carries commits no scenario played, so the tag is the
         # commit they tried, on main below it, once the merge is the lane's
         # own release (its diff is CHANGELOG.md alone); CHANGELOG.md gains
@@ -668,11 +696,67 @@ def untriggered(text):
     return [str(p) for p in got] if isinstance(got, list) else []
 
 
-def act(p, results, repo, run=sh, sleep=time.sleep, root=".", lane_run=""):
+# The callers (#1175): no `v7` while an adopted repository's are behind.
+
+def callers_gate(verdicts, conf, test_repo):
+    """From sync-repos.py's verdicts and repos.yml (`conf`): {hold, behind,
+    unknown, left_out}, names in the verdicts' order. `.github`,
+    `no-workflows` and the test repository never count. Pure."""
+    never = {".github", test_repo} | set(conf.get("no-workflows") or [])
+    entries = conf.get("repos") or {}
+    out = {"hold": [], "behind": [], "unknown": [], "left_out": []}
+    for v in verdicts:
+        name, verdict = str(v.get("repo") or ""), v.get("verdict")
+        if name in never or verdict not in ("behind", "unknown"):
+            continue
+        if (entries.get(name) or {}).get("callers-hold-release") is False:
+            out["left_out"].append(name)
+            continue
+        out["hold"].append(name)
+        out[verdict].append(name)
+    return out
+
+
+def callers_summary(verdicts, gate, owner):
+    """The step summary's table of the repositories that hold or are left
+    out, each with its URL, verdict and why. Pure."""
+    why = {str(v.get("repo")): v for v in verdicts}
+
+    def row(name):
+        v = why.get(name) or {}
+        return f"| https://github.com/{owner}/{name} | {v.get('verdict', '')} | {visible(' '.join(str(v.get('why', '')).split())).replace('|', '/')} |"
+    lines = ["## The callers against the candidate's templates (#1175)", ""]
+    if gate["hold"]:
+        lines += ["`v7` does not move while these callers are behind (`python3 scripts/sync-repos.py callers --repo NAME` brings them in step; "
+                  "then `gh run rerun --failed`):", "", "| Repository | Verdict | Why |", "| --- | --- | --- |"] + [row(n) for n in gate["hold"]]
+    else:
+        lines += ["Every adopted repository's callers are in step with the candidate's templates."]
+    if gate["left_out"]:
+        lines += ["", "Left out (repos.yml `callers-hold-release: false`):", "", "| Repository | Verdict | Why |", "| --- | --- | --- |"] + [row(n) for n in gate["left_out"]]
+    return "\n".join(lines) + "\n"
+
+
+def callers_held(p, d, callers, behind, owner):
+    """`act`'s decision once the `callers` job ended `callers`: a release
+    only when it succeeded; any other result holds it, naming BEHIND. Pure."""
+    if d.get("do") != "release" or callers is None or callers == "success":
+        return d
+    named = ", ".join(f"{n} https://github.com/{owner}/{n}" for n in behind) or "the callers job's verdicts (see its summary)"
+    out = {"do": "none", "why": f"callers behind the candidate {p.get('version', '')}: {named}", "callers": callers, "behind": list(behind)}
+    if d.get("flaky"):
+        out["flaky"] = d["flaky"]
+    return out
+
+
+def act(p, results, repo, run=sh, sleep=time.sleep, root=".", lane_run="", callers=None, behind=()):
     d = decide(p, results, lane_run)
     if flaky_line(results):
         # #843: a flaky scenario fails nothing, and the summary names it.
         d["flaky"] = flaky_line(results)
+    # #1175: `v7` moves only once every adopted repository's callers are in
+    # step with the candidate's templates; the scenarios' bugs and the
+    # release issue are filed as before.
+    d = callers_held(p, d, callers, behind, repo.split("/", 1)[0])
     if d["do"] == "bug":
         # #843: one report per scenario, or a comment on its open one.
         d["filed"], warnings = file_reports(p, d["filings"], repo, run, lane_run)
@@ -769,6 +853,18 @@ def adopted(org_name, prop, run=sh):
                   if any(p.get("property_name") == prop and str(p.get("value")).lower() == "true" for p in v.get("properties") or []))
 
 
+def from_a_fork(r, full):
+    """A `pull_request` run from a fork runs the fork's own workflow files
+    and code: anyone can make it fail, so it never rolls a release back
+    (#1172), nor one whose head repository is unknown. `pull_request_target`
+    and every other event run the
+    repository's own files, and count. Pure."""
+    head = ((r.get("head_repository") or {}).get("full_name") or "")
+    # A head repository that cannot be read (a deleted fork) is a fork's:
+    # what cannot be told apart from untrusted fails closed.
+    return r.get("event") == "pull_request" and head.lower() != full.lower()
+
+
 def runs_since(full, since, run=sh, before=None):
     """The runs of `full` since `since`, a failed one with its failed jobs.
     For each workflow with a `startup_failure` among them, its last run
@@ -777,6 +873,8 @@ def runs_since(full, since, run=sh, before=None):
     listed = pages(run("gh", "api", "--paginate", f"repos/{full}/actions/runs?created=>={since}&per_page=100", "--jq", ".workflow_runs"))
     out = []
     for r in listed:
+        if from_a_fork(r, full):
+            continue
         r = dict(r, repository=dict(r.get("repository") or {}, full_name=full))
         if r.get("conclusion") == "startup_failure" and before is not None and r.get("workflow_id") is not None and run_key(r) not in before:
             try:
@@ -944,6 +1042,22 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     check("workflow: back needs play and runs under always(), so the callers come back whatever the groups did",
           ("play" in needs("back"), "always()" in str(jobs.get("back", {}).get("if"))), (True, True))
     check("workflow: act reads the move, the play and the back jobs", {"move", "play", "back"} <= set(needs("act")), True)
+    # #1175: the callers job only reads and stops; act reads its result
+    # through env: alone, and releases only on its success.
+    cjob = jobs.get("callers", {})
+    ctok = tokens("callers")
+    check("#1175 workflow: the callers job needs the plan, runs when it releases, in no environment, reading its own repository alone",
+          (needs("callers"), cjob.get("if"), "environment" in cjob, cjob.get("permissions")),
+          (["plan"], "needs.plan.outputs.release == 'true'", False, {"contents": "read"}))
+    check("#1175 workflow: the callers job's App token asks for no write permission",
+          bool(ctok) and all(v == "read" for t in ctok for k, v in t.items() if k.startswith("permission-")), True)
+    check("#1175 workflow: the callers job asks sync-repos.py for a dry run alone",
+          [bool(re.search(r"sync-repos\.py callers --dry-run --json\b", str(st.get("run")))) for st in cjob.get("steps") or [] if "sync-repos.py" in str(st.get("run"))], [True])
+    outside = json.dumps({**{k: v for k, v in jobs.get("act", {}).items() if k != "steps"},
+                          "steps": [{k: v for k, v in st.items() if k != "env"} for st in jobs.get("act", {}).get("steps") or []]})
+    check("#1175 workflow: act needs callers and reads its result only through env:",
+          ("callers" in needs("act"), "needs.callers" in outside, (astep.get("env") or {}).get("CALLERS"), '--callers "$CALLERS"' in str(astep.get("run"))),
+          (True, False, "${{ needs.callers.result }}", True))
     # bash sets these itself: a step's `env:` of one of them reaches its
     # script as bash's value, never the workflow's (GROUPS is the user's
     # group ids).
@@ -1077,10 +1191,15 @@ def self_test():
         check("C4: its GitHub Release is published", fake.has("gh", "release", "create", "v7.10.1"), True)
         check("C4: no person's step: no release issue", fake.has("gh", "issue", "create"), False)
         check("C4: what the watch needs", (d["version"], d["previous"], "error" in d), ("v7.10.1", "v7.10.0", False))
-        # Main moved past the commit the scenarios tried.
-        fake = merged(main="p2")
+        # Main moved past the commit the scenarios tried (#1185): it is
+        # still released, tagged at that commit, never at main or the merge.
+        fake = merged(main="p2", parent="p2", **{"diff --name-only": "CHANGELOG.md\n"})
         d = act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)
-        check("main moved since the plan: nothing released, the next green run plans it", (d["do"], fake.has("gh", "pr"), [c for c in fake.calls if c[3:4] == ("tag",)]), ("none", False, []))
+        check("#1185: main moved since the plan: the commit the scenarios tried is released, never main",
+              (d["do"], d.get("version"), [c[-1] for c in fake.calls if c[3:4] == ("tag",)]), ("release", "v7.10.1", ["p1", "p1^{commit}"]))
+        fake = merged(main="p2", **{"merge-base --is-ancestor p1 origin/main": lambda a: (_ for _ in ()).throw(RuntimeError("exit 1"))})
+        d = act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)
+        check("#1185: main no longer holds the commit the scenarios tried: nothing released", (d["do"], fake.has("gh", "pr"), [c for c in fake.calls if c[3:4] == ("tag",)]), ("none", False, []))
         fake = merged(parent="p2")
         try:
             act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)
@@ -1268,6 +1387,12 @@ def self_test():
         two = (json.dumps([{"repository_full_name": "O/a", "properties": [{"property_name": "dx-adopted", "value": "true"}]}]) + "\n"
                + json.dumps([{"repository_full_name": "O/c", "properties": [{"property_name": "dx-adopted", "value": "true"}]}]) + "\n")
         check("C6: two pages of properties are both read", adopted("O", "dx-adopted", Fake({"properties/values": two})), ["O/a", "O/c"])
+        forks = [{"id": 7, "event": "pull_request", "conclusion": "failure", "head_repository": {"full_name": "stranger/a"}},
+                 {"id": 8, "event": "pull_request_target", "conclusion": "failure", "head_repository": {"full_name": "stranger/a"}},
+                 {"id": 9, "event": "pull_request", "conclusion": "failure", "head_repository": {"full_name": "O/a"}}]
+        read_forks = Fake({"actions/runs?": json.dumps(forks), "/jobs": "[]"})
+        check("#1172 C1-C2: a fork's pull_request run is left out; pull_request_target and the repository's own branch count",
+              [r["id"] for r in runs_since("O/a", since, read_forks)], [8, 9])
         check("C6: two pages of runs are both read", [r["id"] for r in runs_since("O/a", since, Fake({"actions/runs?": json.dumps(runs[:1]) + "\n" + json.dumps(runs[1:]) + "\n"}))], [1, 2, 3])
         check("C6: every list is read with --paginate", all("--paginate" in c for c in reader.calls), True)
         broken = Fake({"properties/values": lambda argv: (_ for _ in ()).throw(RuntimeError("HTTP 502"))})
@@ -1296,6 +1421,22 @@ def self_test():
     check("#843: a flaky scenario is named with its first failure, and fails nothing",
           (flaky_line([{"id": "a", "ok": True, "flaky": True, "first_why": ["no <!-- x -->"]}, {"id": "b", "ok": False, "flaky": True}]), decide(p, [{"id": "a", "ok": True, "flaky": True}])["do"]),
           ("Flaky: `a` (it failed first: no &lt;!-- x --&gt;, then passed on its retry)", "release"))
+    # #1175: the callers gate.
+    conf = {"no-workflows": ["nw"], "repos": {"a": {}, "out": {"callers-hold-release": False}, "nw": {}}}
+    verdicts = [{"repo": "a", "verdict": "behind", "why": "would open"}, {"repo": "u", "verdict": "unknown", "why": "HTTP 403"},
+                {"repo": "out", "verdict": "behind", "why": "x"}, {"repo": "nw", "verdict": "behind", "why": "x"},
+                {"repo": ".github", "verdict": "behind", "why": "x"}, {"repo": "t", "verdict": "behind", "why": "x"},
+                {"repo": "ok", "verdict": "in-step", "why": "callers in step"}, {"repo": "s", "verdict": "skipped", "why": "x"}]
+    gate = callers_gate(verdicts, conf, "t")
+    check("#1175: behind and unknown hold, callers-hold-release: false is left out, .github, no-workflows and the test repository never count",
+          gate, {"hold": ["a", "u"], "behind": ["a"], "unknown": ["u"], "left_out": ["out"]})
+    summary = callers_summary(verdicts, gate, "O")
+    check("#1175: the summary names each with its URL, and the left out", ("https://github.com/O/a" in summary, "https://github.com/O/u" in summary,
+                                                                              "Left out" in summary and "https://github.com/O/out" in summary), (True, True, True))
+    held = act(p, [{"id": "a", "ok": True}], "O/.github", Fake(), callers="failure", behind=["a"])
+    check("#1175 C8: act with the callers failed releases nothing and names them", (held["do"], held["behind"], "https://github.com/O/a" in held["why"]), ("none", ["a"], True))
+    check("#1175: a decision that is not a release is never changed by the callers",
+          callers_held(p, {"do": "bug"}, "failure", [], "O"), {"do": "bug"})
     check_workflow(check)
     import copy
     import yaml
@@ -1326,7 +1467,14 @@ def self_test():
             ("back before play", lambda j: j["back"].update({"needs": ["plan", "move"]}), "back needs play"),
             ("back's token without statuses", lambda j: next(s for s in j["back"]["steps"] if s.get("id") == "back")["with"].pop("permission-statuses"), "statuses"),
             ("move's token for every repository", lambda j: next(s for s in j["move"]["steps"] if s.get("id") == "app")["with"].pop("repositories"), "alone"),
-            ("act's groups in bash's GROUPS", lambda j: next(s for s in j["act"]["steps"] if s.get("id") == "act")["env"].update({"GROUPS": "x"}), "bash sets")):
+            ("act's groups in bash's GROUPS", lambda j: next(s for s in j["act"]["steps"] if s.get("id") == "act")["env"].update({"GROUPS": "x"}), "bash sets"),
+            ("a callers token that writes", lambda j: next(s for s in j["callers"]["steps"] if s.get("id") == "app")["with"].update({"permission-contents": "write"}), "no write"),
+            ("the callers job in the release environment", lambda j: j["callers"].update({"environment": "release"}), "no environment"),
+            ("act not needing callers", lambda j: j["act"].update({"needs": ["plan", "candidate", "move", "play", "back"]}), "act needs callers"),
+            ("act reading needs.callers in its run", lambda j: next(s for s in j["act"]["steps"] if s.get("id") == "act").update(
+                {"run": next(s for s in j["act"]["steps"] if s.get("id") == "act")["run"].replace('"$CALLERS"', "${{ needs.callers.result }}")}), "act needs callers"),
+            ("the callers without --dry-run", lambda j: next(s for s in j["callers"]["steps"] if s.get("id") == "callers").update(
+                {"run": "python3 scripts/sync-repos.py callers --json"}), "dry run")):
         names = broken(change)
         check(f"C1: check_workflow fails a release-lane.yml with {how}", any(word in n for n in names), True)
     print("all tests passed" if not failed else "some tests failed")
@@ -1338,7 +1486,7 @@ def main(argv):
         return self_test()
     import argparse
     ap = argparse.ArgumentParser(prog="release-lane.py")
-    ap.add_argument("mode", choices=("plan", "candidate", "decide", "act", "watch"))
+    ap.add_argument("mode", choices=("plan", "candidate", "decide", "act", "watch", "callers"))
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     ap.add_argument("--central", default="")
     ap.add_argument("--plan", default="")
@@ -1351,6 +1499,10 @@ def main(argv):
     ap.add_argument("--every", type=int, default=120)
     ap.add_argument("--org", default="")
     ap.add_argument("--property", default="")
+    ap.add_argument("--verdicts", default="")
+    ap.add_argument("--config", default=ROOT)
+    ap.add_argument("--callers", default=None)
+    ap.add_argument("--callers-behind", default="")
     a = ap.parse_args(argv)
     sys.path.insert(0, HERE)
     import org
@@ -1376,8 +1528,34 @@ def main(argv):
     if a.mode == "decide":
         print(json.dumps(decide(load(a.plan), results_of(a.results), a.run)))
         return 0
+    if a.mode == "callers":
+        import yaml
+        try:
+            verdicts = load(a.verdicts)
+            if not isinstance(verdicts, list) or not all(isinstance(v, dict) for v in verdicts):
+                raise ValueError("not a list of verdicts")
+        except (OSError, ValueError) as err:
+            print(f"::error::the callers' verdicts cannot be read ({err}): v7 does not move", file=sys.stderr)
+            return 1
+        conf_org = org.load(os.path.join(a.config, "org.yml"))
+        with open(os.path.join(a.config, "repos.yml"), encoding="utf-8") as fh:
+            conf = yaml.safe_load(fh) or {}
+        owner = a.org or str(conf_org.get("org") or org.ORG)
+        gate = callers_gate(verdicts, conf, org.test_repo(conf_org))
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                fh.write(callers_summary(verdicts, gate, owner))
+        print(json.dumps(gate))
+        for name in gate["hold"]:
+            print(f"::error::the callers of https://github.com/{owner}/{name} are behind the candidate: v7 does not move", file=sys.stderr)
+        return 1 if gate["hold"] else 0
     if a.mode == "act":
-        d = act(load(a.plan), results_of(a.results), a.repo, lane_run=a.run)
+        try:
+            behind = json.loads(a.callers_behind) if a.callers_behind else []
+        except ValueError:
+            behind = []
+        behind = [str(n) for n in behind] if isinstance(behind, list) else []
+        d = act(load(a.plan), results_of(a.results), a.repo, lane_run=a.run, callers=a.callers, behind=behind)
         missing = untriggered(open(a.results, encoding="utf-8").read() if a.results and os.path.exists(a.results) else "")
         if missing:
             # #843: a pair no scenario's runs triggered is named, and fails nothing.

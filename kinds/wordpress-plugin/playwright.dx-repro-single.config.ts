@@ -5,17 +5,32 @@
  * with no retries, and a JUnit report the verdict is read from. Neither the
  * repository's setup and teardown projects nor its storage state: a plugin
  * that runs only on a network prepares a network there (its sites, the
- * plugin network-activated), which a single site has not. Its address stays
- * the repository's. Copied to the repository's root by the way's setup,
- * never committed.
+ * plugin network-activated), which a single site has not. The browser opens
+ * wp-env's tests site, the one its specs change with `tests-cli` (#1144):
+ * WP_ENV_TESTS_PORT, else `testsPort` of .wp-env.override.json, else of
+ * .wp-env.json, else wp-env's 8889; never the repository's address, which
+ * may be its development site. Copied to the repository's root by the way's
+ * setup, never committed.
  */
+import { readFileSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 import base from './playwright.config';
 
 const SINGLE = './tests/e2e/single';
+const testsPortOf = (file) => {
+	try {
+		const port = JSON.parse(readFileSync(file, 'utf8')).testsPort;
+		return Number.isInteger(port) && port > 0 ? port : undefined;
+	} catch {
+		return undefined;
+	}
+};
+const fromEnv = /^[1-9][0-9]{0,4}$/.test(process.env.WP_ENV_TESTS_PORT ?? '') ? Number(process.env.WP_ENV_TESTS_PORT) : undefined;
+const TESTS_URL = `http://localhost:${fromEnv ?? testsPortOf('.wp-env.override.json') ?? testsPortOf('.wp-env.json') ?? 8889}`;
 
 export default defineConfig({
 	...base,
+	use: { ...base.use, baseURL: TESTS_URL },
 	testDir: SINGLE,
 	retries: 0,
 	// build/ is the one folder the reproduction's user can write.
@@ -27,7 +42,7 @@ export default defineConfig({
 			testDir: SINGLE,
 			testMatch: /\.spec\.ts$/,
 			testIgnore: [],
-			use: { ...devices['Desktop Chrome'], baseURL: base.use?.baseURL },
+			use: { ...devices['Desktop Chrome'], baseURL: TESTS_URL },
 		},
 	],
 });

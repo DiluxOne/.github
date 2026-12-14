@@ -20,8 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 FLOWS = ROOT / ".github" / "workflows"
 CALLERS = ((ROOT / "workflow-templates" / "issues.yml", "DiluxOne/.github/.github/workflows/autopilot-sweep.yml@v7"),
            (FLOWS / "issues.yml", "./.github/workflows/autopilot-sweep.yml"))
-MERGED = ("github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.action == 'closed' && github.event.pull_request.merged == true"
-          " && github.event.pull_request.base.ref == github.event.repository.default_branch")
+# #1177 C1: and an autopilot pull request that closes, merged or not.
+MERGED = ("github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.action == 'closed'"
+          " && ((github.event.pull_request.merged == true && github.event.pull_request.base.ref == github.event.repository.default_branch)"
+          " || contains(github.event.pull_request.labels.*.name, 'autopilot'))")
 
 
 def load(path):
@@ -63,8 +65,9 @@ def test_the_sweep_runs_the_engine_at_its_own_commit_and_no_callers_code():
 
 
 def test_one_repositorys_sweep_gets_a_token_for_it_alone():
+    # #1177 C4: one repository per entry of the sweep's matrix.
     where = step("Which repository")
-    assert where["env"]["REPO"] == "${{ inputs.repo }}"
+    assert where["env"]["REPO"] == "${{ matrix.repo }}"
     assert 'echo "name=${REPO#*/}"' in where["run"]
     token = step("App token")["with"]
     assert token["repositories"] == "${{ steps.where.outputs.name }}"

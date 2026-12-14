@@ -32,6 +32,9 @@ request cannot exempt itself:
              gate G7 reads (scripts/autopilot.py criteria_evidence): none,
              and it is this check, "test-first / Test first", for a `fix`
              or `feat` pull request only
+  folder     {glob, pattern} (#1136): the root file whose name, without its
+             extension, names the folder each tree runs in (a plugin's
+             slug); left out, the checkout's own name
   not-tests  [globs]: never a test, whatever `tests` says (release
              scenarios, fixtures, expected outputs)
 
@@ -61,10 +64,12 @@ The verdict:
                          (1: read kinds/ and repos.yml at BASE in DIR too,
                          the organisation's own repository): result=pass|
                          fail|run, type, message, tests (JSON), setup
-                         (JSON), to $GITHUB_OUTPUT too; exit 1 on fail
+                         (JSON), to $GITHUB_OUTPUT too; exit 1 on fail;
+                         PLAN_FILE (#1149): the plan as JSON there too
   test-first.py run      TESTS (plan's JSON), TYPE, BASE, HEAD, DIR,
                          CENTRAL: each test at the base and at the head,
-                         then the verdict; exit 1 when it fails
+                         then the verdict; exit 1 when it fails;
+                         RESULTS_FILE (#1149): {ok, message, results} there
   test-first.py verdict  TYPE, RESULTS (JSON [{test, base, head}]): the
                          verdict alone; exit 1 when it fails
   test-first.py --test   self-test
@@ -72,6 +77,7 @@ The verdict:
 The message goes to the job summary ($GITHUB_STEP_SUMMARY) too.
 """
 import importlib.util
+import fnmatch
 import json
 import os
 import re
@@ -86,7 +92,7 @@ import repos_conf  # noqa: E402
 # The types whose pull request alters behaviour the check tests.
 TESTED = ("fix", "feat")
 KEY = "test-first"
-KEYS = {"setup", "tests", "not-tests"}
+KEYS = {"setup", "tests", "not-tests", "folder"}
 # A pull request with more tests than this is asked to split (Spec: threats).
 MAX_TESTS = 20
 # What a test's path may hold: it reaches a shell through the scripts.
@@ -137,6 +143,8 @@ def merged(*layers):
             out["setup"] = [setup] if isinstance(setup, str) else list(setup or [])
         out["tests"] += list(layer.get("tests") or [])
         out["not-tests"] += list(layer.get("not-tests") or [])
+        if "folder" in layer:
+            out["folder"] = layer["folder"]
         out["unknown"] = sorted(set(out.get("unknown", [])) | (set(layer) - KEYS))
     return out
 
@@ -164,6 +172,10 @@ def problems(decl, ways):
             out.append(f"{KEY}.tests[{i}].way: '{entry.get('way')}' is no way of its `repro:` ({', '.join(ways) or 'none'})")
     if not all(isinstance(g, str) and g for g in decl["not-tests"]):
         out.append(f"{KEY}.not-tests: a list of globs")
+    folder = decl.get("folder")
+    if folder is not None and not (isinstance(folder, dict) and set(folder) == {"glob", "pattern"}
+                                   and all(isinstance(folder[k], str) and folder[k] for k in folder)):
+        out.append(f"{KEY}.folder: `{{glob, pattern}}`, the root file whose name the tree's folder takes")
     return out
 
 
@@ -219,6 +231,31 @@ def declared(conf, name, policy, kinds_dir):
     return merged(pack.get(KEY), repos_conf.value(conf, name, KEY), (policy or {}).get(KEY)) is not None
 
 
+FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def folder_of(root, ref, rule):
+    """The folder the tree runs in (#1136): RULE, the declaration's
+    `folder: {glob, pattern}`, names the root file at REF whose first 8 KB
+    match PATTERN, and the folder is that file's name without its extension
+    (a WordPress plugin's main file, named as its slug: the folder
+    wordpress.org installs it in). "" when there is no rule, no such file,
+    more than one, or a name that is not a plain folder name."""
+    if not isinstance(rule, dict) or not rule.get("glob") or not rule.get("pattern"):
+        return ""
+    listed = git(root, "ls-tree", "--name-only", ref)
+    if listed.returncode != 0:
+        return ""
+    found = []
+    for name in listed.stdout.splitlines():
+        if "/" in name or not fnmatch.fnmatch(name, rule["glob"]):
+            continue
+        shown = git(root, "show", f"{ref}:{name}")
+        if shown.returncode == 0 and re.search(rule["pattern"], shown.stdout[:8192]):
+            found.append(os.path.splitext(name)[0])
+    return found[0] if len(found) == 1 and FOLDER.fullmatch(found[0]) else ""
+
+
 def changed(root, base, head):
     """The files the pull request adds or modifies, BASE...HEAD; a rename is
     a file added."""
@@ -266,7 +303,9 @@ def missing_message(kind_of_pr, decl):
 
 def plan(root, central, title, base, head, name, number, at_base=False):
     """What the check does for the pull request: {result: pass|fail|run,
-    type, message, tests: [{test, way, sandbox, spec}], setup: [commands]}."""
+    type, message, tests: [{test, way, sandbox, spec}], setup: [commands]},
+    and, when it fails, its reason (#1149): `declaration` (the repository's,
+    none or not valid), `no-test`, `path` or `too-many` (the change's)."""
     kind_of_pr, bang = pr_type(title)
     out = {"result": "pass", "type": kind_of_pr, "message": "", "tests": [], "setup": []}
     if kind_of_pr not in TESTED:
@@ -277,22 +316,27 @@ def plan(root, central, title, base, head, name, number, at_base=False):
     kind, decl, repro = declaration(root, central, name, base, at_base)
     out["result"] = "fail"
     if decl is None:
+        out["reason"] = "declaration"
         out["message"] = (f"Test first: this repository declares no `{KEY}:`, so the check cannot tell its tests from its other "
                           f"files, and a {kind_of_pr} pull request needs a test that fails before the change; to {HOW}.")
         return out
     bad = problems(decl, repro["ways"])
     if bad:
+        out["reason"] = "declaration"
         out["message"] = f"Test first: the repository's `{KEY}:` is not valid ({'; '.join(bad)}); to fix it, {HOW}."
         return out
     tests = tests_of(decl, changed(root, base, head))
     if not tests:
+        out["reason"] = "no-test"
         out["message"] = missing_message(kind_of_pr, decl)
         return out
     unsafe = [p for p, _ in tests if not SAFE_PATH.fullmatch(p) or ".." in p.split("/")]
     if unsafe:
+        out["reason"] = "path"
         out["message"] = f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it."
         return out
     if len(tests) > MAX_TESTS:
+        out["reason"] = "too-many"
         out["message"] = (f"Test first: this pull request adds or changes {len(tests)} tests, more than the {MAX_TESTS} the check "
                           "runs at the base and at the head: split it.")
         return out
@@ -301,7 +345,8 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         # The kind goes with the test: the sandbox runs that kind's unit
         # suite (#1069, scripts/unit-suite.py), wherever the kind is declared.
         out["tests"].append({"test": path, "way": way_name, "sandbox": str(way.get("sandbox") or ""),
-                             "spec": spec_of(way, path, number, central, kind), "kind": kind})
+                             "spec": spec_of(way, path, number, central, kind), "kind": kind,
+                             "folder": folder_of(root, head, decl.get("folder"))})
     out["setup"] = decl["setup"]
     out["result"] = "run"
     out["message"] = "Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head."
@@ -401,6 +446,9 @@ def run_one(root, central, test, ref, test_ref, out_dir, support=()):
     if support:
         env["TEST_SUPPORT"] = "\n".join(support)
     env.pop("KIND", None)
+    env.pop("TREE_NAME", None)
+    if FOLDER.fullmatch(str(test.get("folder") or "")):
+        env["TREE_NAME"] = test["folder"]
     if test.get("kind"):
         env["KIND"] = test["kind"]
     if test["sandbox"]:
@@ -556,6 +604,10 @@ def main():
         p = plan(root, central, os.environ.get("TITLE") or "", os.environ.get("BASE") or "HEAD^1", os.environ.get("HEAD") or "HEAD",
                  name, os.environ.get("NUMBER") or "0", os.environ.get("DECLARATION_AT_BASE") == "1")
         summary(p["message"])
+        if os.environ.get("PLAN_FILE"):
+            # #1149: the plan whole, for the autopilot's own run of the check.
+            with open(os.environ["PLAN_FILE"], "w", encoding="utf-8") as fh:
+                json.dump(p, fh)
         emit({"result": p["result"], "type": p["type"], "message": p["message"],
               "tests": json.dumps(p["tests"], separators=(",", ":")), "setup": json.dumps(p["setup"], separators=(",", ":"))})
         if p["result"] == "fail":
@@ -566,6 +618,10 @@ def main():
         tests = json.loads(os.environ.get("TESTS") or "[]")
         ok, message, results = run(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1", os.environ.get("HEAD") or "HEAD")
         print(summary(message, results))
+        if os.environ.get("RESULTS_FILE"):
+            # #1149: the verdict and each test's outcomes, for the autopilot.
+            with open(os.environ["RESULTS_FILE"], "w", encoding="utf-8") as fh:
+                json.dump({"ok": ok, "message": message, "results": results}, fh)
         if not ok:
             print(f"::error::{message}")
         return 0 if ok else 1

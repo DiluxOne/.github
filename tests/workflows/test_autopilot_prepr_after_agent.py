@@ -260,7 +260,7 @@ def test_a_quick_check_that_passed_at_the_head_skips_verify_and_the_work_keeps_i
     assert ap.ready_goes({"kind": "ready", "text": "Ran it."}, "")
     # The work's limits are what they were before #673.
     work = step("work", step_id="work")
-    assert (wf["jobs"]["work"]["timeout-minutes"], work["timeout-minutes"], work["env"]["BASH_MAX_TIMEOUT_MS"]) == (90, 75, "4500000")
+    assert (wf["jobs"]["work"]["timeout-minutes"], work["timeout-minutes"], work["env"]["BASH_MAX_TIMEOUT_MS"]) == (135, 120, "7200000")
 
 
 def test_the_verdict_and_the_output_reach_apply_through_the_artifact():
