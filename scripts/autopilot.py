@@ -8375,6 +8375,7 @@ def finish_stop(repo, number, pr, why, prepr=None):
     step the head of the default branch fails too (#1196), it waits on that
     failure's issue, nobody asked."""
     why = why or "No reason given."
+    unknown = ""
     if pr and prepr is not None:
         try:
             verdict, got, sha = main_head_compare(repo, prepr)
@@ -8384,8 +8385,22 @@ def finish_stop(repo, number, pr, why, prepr=None):
                 # #1196 C3: main passes that step, so the failure is the
                 # pull request's: a person has it, as before.
                 print(f"The failed `make pre-pr` step passes at the head of the default branch ({sha[:7]}): a person takes it.")
+            else:
+                unknown = got
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
-            print(f"::warning::The stop could not be compared with the default branch ({str(err)[:300]}): a person takes it.")
+            unknown = f"the default branch's runs could not be read or written ({inline_text(scrub(str(err)), 200)})"
+    if unknown:
+        # #1196 C4: a person takes it as before, and the stop and the
+        # board say it could not compare, at the head it stopped at.
+        print(f"::warning::The stop could not be compared with the default branch: {unknown}. A person takes it.")
+        why = (f"{why}\n\nIt could not compare the failed `make pre-pr` with the head of the default branch ({unknown}), "
+               "so it could not tell whether the failure is this pull request's.")
+        try:
+            head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+            with contextlib.redirect_stdout(sys.stderr):
+                set_board(repo, pr, "pr", main_red_unknown=unknown[:200], main_red_unknown_head=head)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}'s board could not say it could not compare ({str(err)[:200]})")
     if pr:
         gh("pr", "comment", str(pr), "--repo", repo, "--body", stop_comment(why))
         gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")

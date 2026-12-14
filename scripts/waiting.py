@@ -454,6 +454,14 @@ def waits_of(item, maintainers):
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if what == "needs-human" and is_pr(item):
+        # #1196 C4: the agent's stop that could not be compared with main.
+        board = board_of(item)[0]
+        commits = (item.get("commits") or {}).get("nodes") or []
+        head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+        unknown = str(board.get("main_red_unknown") or "")
+        if unknown and head and board.get("main_red_unknown_head") == head:
+            out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if logins:
         out["who"] = logins
     return out

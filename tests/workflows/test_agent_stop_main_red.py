@@ -245,7 +245,8 @@ def test_c2_closing_the_main_red_issue_resumes_the_agent_stop(ap, monkeypatch):
         out = __import__("io").StringIO()
         monkeypatch.setattr(ap.sys, "stdout", out)
         assert ap.main(["sweep"]) == 0
-        return out.getvalue().split("\t")[0]
+        what, _, _why = out.getvalue().partition("\t")
+        return what
 
     # Its issue still open: nothing but today's update.
     state["12"] = "open"
