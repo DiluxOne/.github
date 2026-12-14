@@ -95,7 +95,8 @@ step-by-step flow with its commands is in
    its checks, mark it ready), for a flow label (`autopilot:continue`,
    `needs-human`, `autopilot:*`) or for a decision already taken (an issue
    already accepted, an answer already given): the engine takes those
-   steps on its own. When the flow stalls, report it as a gap of the
-   engine, in one issue in DiluxOne/.github with the full URL of the
-   stalled item, never as a manual step for a person.
+   steps, or asks the person whose step it is on the item's board. When
+   the flow stalls, report it as a gap of the engine, in one issue in
+   DiluxOne/.github with the full URL of the stalled item, never as a
+   manual step for a person.
 <!-- dx:org:end -->
