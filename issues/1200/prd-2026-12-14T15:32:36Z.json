@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1200,
+  "prd_sha256": "bf9f35cc9d011640752f66eea11121bcc7c9ff37b3f3342f7505b459090ca36f",
+  "prd": "### Problem\n\nThe whole engine shares one App budget; one burst stops every repository's flow for up to an hour, and a rate-limit error is mistaken for a permission answer.\n\n### Scope\n\norg-drift.yml and sync-repos.py (once an hour, read before write), the shared gh wrapper of the App-token jobs (spend line, retry after reset), the deciders check that removes `accepted`.\n\n### Out of scope\n\nAsking GitHub for a higher limit. Moving jobs off the App token.\n\n### Acceptance criteria\n\n- [ ] C1: Given an `org-drift.yml` run that finished less than an hour ago, when another is dispatched, then it exits without writing and says when the next may run.\n- [ ] C2: Given a repository whose callers and shared files are already in step, when `sync-repos.py` syncs it, then it makes no write call for it.\n- [ ] C3: Given an App-token job, when it ends, then its summary names the API calls it spent and the remaining budget.\n- [ ] C4: Given a read of who may add `accepted` that fails on the rate limit, when the deciders check runs, then `accepted` stays and the read is retried after the reset.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T15:32:36Z",
+  "policy": "DiluxOne/.github@792a0c246458978fcca2559098d0550c0264b51f",
+  "how": "own-bug"
+}
