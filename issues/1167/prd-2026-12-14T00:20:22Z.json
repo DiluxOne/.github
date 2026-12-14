@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1167,
+  "prd_sha256": "794abc428e21c46da55004a7eb5bc48195754fb87d781adf9d99a3b2b3b0d090",
+  "prd": "### Problem\n\nEvery merge of a plugin through the merge queue runs the slow suites twice on the same commit: about 40 more minutes per merge in users-wordpress.\n\n### Scope\n\n- `scripts/changes.sh`: on a push, skip the slow suites when the pushed commit has completed check suites on a `gh-readonly-queue/` branch and every check run in them passed.\n- The header of the job \"What changed\" in `plugin-checks-wp.yml` and `docs/workflows.md`.\n\n### Out of scope\n\n- Which suites the pull request and the queue run (#1146).\n- Any new permission for the callers.\n\n### Acceptance criteria\n\nC1: Given a push of a commit whose `gh-readonly-queue/` check suites completed and every check run in them passed, when \"What changed\" runs, then the slow suites do not run.\nC2: Given a failed check run in those suites, when it runs, then everything runs.\nC3: Given no such suite, or one still running, or an API that does not answer, when it runs, then everything runs as before.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T00:20:22Z",
+  "policy": "DiluxOne/.github@7779d92b3c79"
+}
