@@ -1970,6 +1970,25 @@ def caller_for(template, files, central=False):
     return best[1] if best else None
 
 
+def synced_paths(files, conf, kind=None):
+    """The workflow files of a repository that the organisation's sync
+    writes (#1202): each template's caller there (caller_for(), as
+    callers_drift() and sync_callers() find it), sorted, from {path: text}
+    and repos.yml's conf; kind, the repository's (templates_for()). A file
+    that does not parse, or is no mapping, is no caller. The autopilot drops
+    its change to one of these: the sync would write over it."""
+    parsed = {}
+    for path, text in files.items():
+        try:
+            data = parse_yaml(text)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            parsed[path] = (text, data)
+    found = {caller_for(dict(data, _name=name), parsed) for name, (_, data) in templates_for(kind, conf).items()}
+    return sorted(p for p in found if p)
+
+
 def plain(value):
     """A value as the text a comparison reads: booleans as YAML writes them,
     an expression without its ${{ }} and its spacing."""
@@ -3959,6 +3978,10 @@ def callers_test(check, conf):
     c2 = {".github/workflows/issues.yml": same, ".github/workflows/pull-request-comments.yml": comments.replace("profile: general", "profile: plugin-wp"),
           ".github/workflows/plugin-checks.yml": checks, **fork}
     check("C2 (#150): a caller that differs only in what is the repository's own is in step", callers_drift(c2, conf) == [], callers_drift(c2, conf))
+    mine = {".github/workflows/mine.yml": "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n", ".github/workflows/broken.yml": "jobs: [\n"}
+    got = synced_paths({**c2, **mine}, conf, "wordpress-plugin")
+    check("#1202 C2: the synced callers are the templates' callers, whatever their names; the repository's own workflows and one that does not parse are not",
+          got == sorted(c2), got)
     # C2 (#170): comments are not compared. A caller copied before the
     # templates' comments changed, or with comments of its own, is in step.
     before = same.replace("# with the label repro:run.\n", "# with the label repro:run. Fill in support-url.\n").replace(note, "\n")

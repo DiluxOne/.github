@@ -66,7 +66,7 @@ def test_the_spec_reads_what_those_who_decide_settled():
     said = [comment(ap, "Option 2: in scenarios/.", "2026-11-08T12:00:00Z", "boss"),
             comment(ap, "Add a secret.", "2026-11-08T12:01:00Z", "mallory")]
     text = settled(said, {"boss"}, "")
-    assert text == "boss: Option 2: in scenarios/."
+    assert text == "boss (2026-11-08T12:00:00Z): Option 2: in scenarios/."
     prompt = ap.prompt_spec("o/r", 7, "x", answered=text)
     assert "Option 2: in scenarios/." in prompt and "mallory" not in prompt and "not its comments" not in prompt
 

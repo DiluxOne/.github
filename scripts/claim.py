@@ -1023,10 +1023,28 @@ def lane_open(repo, number, test):
     path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), f"lane-{lane}.md")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(body)
-    subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "seal-prd"], check=True,
-                   env=dict(os.environ, NUMBER=lane, BODY=path, ACCEPTED_BY="policy (lane bugfix-reproduced)"))
+    # A Spec already on it passes G3 before the seal (#1202, exit 3 with its
+    # errors): one that fails is not sealed, and the issue says what G3 needs.
+    sealed = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "seal-prd"], capture_output=True, text=True,
+                            env=dict(os.environ, NUMBER=lane, BODY=path, ACCEPTED_BY="policy (lane bugfix-reproduced)"))
+    if sealed.returncode == 3:
+        gh("issue", "comment", lane, "--repo", repo, "--body", g3_refusal(sealed.stdout) + f"\n\n{SIGN}")
+        return None
+    if sealed.returncode != 0:
+        raise subprocess.CalledProcessError(sealed.returncode, sealed.args, sealed.stdout, sealed.stderr)
     gh("issue", "comment", str(number), "--repo", repo, "--body", f"The fix is #{lane}: the `bugfix-reproduced` lane took it with the same failing test, and the autopilot works it.\n\n{SIGN}")
     return lane
+
+
+def g3_refusal(out):
+    """The comment for a Spec `receipts.py seal-prd` refused (#1202): what
+    G3 needs, from its JSON. Pure."""
+    try:
+        errors = json.loads(out or "{}").get("errors") or []
+    except ValueError:
+        errors = []
+    return ("The Spec on this issue does not pass G3 (`issue-schema.py check --stage spec`), so its PRD is not sealed and the lane "
+            f"does not start it. G3 needs: {'; '.join(errors) or 'the check could not be read'}. A maintainer fixes the Spec, then accepts it (`accepted`).")
 
 
 def write_list(repo, text):
@@ -1129,6 +1147,8 @@ def self_test():
 
     # C1: `/claim` on an accepted issue nobody holds: labelled, the person
     # named, and (autopilot.py held_by) the autopilot does not start.
+    check("#1202 a refused Spec's comment says what G3 needs; output that does not read says so",
+          ("no test named for C2" in g3_refusal('{"errors": ["### Spec: tests: no test named for C2"]}'), "could not be read" in g3_refusal("crash")), (True, True))
     check("C1 commands are read from the first line",
           [parse("/claim"), parse("/claim\nI'll take it"), parse("/unclaim"), parse("/unclaim @ana"), parse("/yield @ana"), parse("/yield"),
            parse("/adopt"), parse("/adopt 0123abc"), parse("/adopt @ana"), parse("/claim @ana"), parse("I could /claim it"), parse("")],
