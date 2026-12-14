@@ -5,7 +5,12 @@ in the test repository; a breaking change waits on a person.
 
 .github/workflows/release-lane.yml runs it on main, never on a fork's code:
 
-  release-lane.py plan --repo R
+  release-lane.py plan --repo R [--event push|merge_group --head-sha S]
+        which commit to plan (#1178, `planned`): a dispatch plans main; the
+        run of "Pull request" on a merge group plans its commit once main
+        is it (looked at every 30 seconds, 5 minutes at most, else
+        nothing); a push run plans its commit while main is it and no lane
+        of the merge group of the same commit runs or succeeded. Then
         what is releasable since the last vX.Y.Z (scripts/next-version.py,
         from the labels of what merged) and whether a commit since says `!`:
         JSON {release, version, previous, major, breaking, why, sha}, `sha`
@@ -61,25 +66,36 @@ in the test repository; a breaking change waits on a person.
         (`gh pr update-branch`, its new head's checks waited for again)
         and the merge changed CHANGELOG.md alone (#925); an earlier lane's
         release pull request still open is reused (#925), `vN` moved to it
-        (lightweight: `git tag -f` and a force push of that ref alone), its
-        GitHub Release published or, when engine-release.yml made it first,
-        edited; JSON {moved_at, version, previous[, error]} on stdout, and
-        exit 1 when `vN` moved but the Release failed (the watch still runs).
+        (lightweight: `git tag -f` and a push of that ref alone, with a
+        lease on the commit `vN` was at, #1178), its GitHub Release
+        published or, when engine-release.yml made it first, edited; JSON
+        {moved_at, version, previous, major[, error]} on stdout, `previous`
+        the highest vN.x.y at `vN` before the move (#1178), and exit 1 when
+        `vN` moved but the Release failed (the watch still runs) or when
+        the lease was refused (`vN` did not move). Nothing moves while a
+        run of release-watch.yml is queued or in progress (#1178), and
+        `act` names in a Quarantined line each scenario that failed while
+        quarantined (scenarios.yml `quarantine:`), which fails nothing.
         With `--callers` (the `callers` job's result, #1175), a release only
         when it is `success`: anything else is {do: none, why, callers,
         behind}, nothing tagged nor pushed; `bug` and `issue` are as they
         were. Without it (a run by hand), as before
-  release-lane.py watch --repo R --version V --previous P --since ISO
+  release-lane.py watch --repo R --release FILE
                         [--minutes 30] [--every 120] [--org O] [--property P]
-        for `--minutes` after `vN` moved, every `--every` seconds: the runs
+        release-watch.yml's (#1178): FILE is the lane's `lane-release`
+        artifact, {version, previous, major, moved_at} (`watched_release`),
+        never an input. For `--minutes` after `vN` moved, every `--every`
+        seconds: the runs
         of every adopted repository (org.yml `adopted-property`) since the
         move that ended in `startup_failure` (but for a workflow whose
         last run before the move for the same event ended so too, #1043,
         #1094) or failed in one of the
         engine's own steps of an engine job (ENGINE_STEPS, never the
         product's lint or tests inside it), read with GH_READ_TOKEN; on the
-        first, `vN` back at P, a bug with the
-        run's link, and the release says so
+        first, `vN` back at `previous` with a lease on the watched
+        release's commit (#1178: when a later release moved `vN` first, it
+        stays there, and the release says why), a bug with the run's link,
+        and the release says so
   release-lane.py --test
 
 Every command goes through `sh`, so the self-test records them with a fake
@@ -157,6 +173,75 @@ def same_candidate(root, major, tree, run=sh):
     except RuntimeError:
         return ""
     return kept if same else ""
+
+
+# How long a lane on the merge queue's run waits for main to be its commit
+# (#1178), and how often it looks.
+QUEUE_WAIT, QUEUE_EVERY = 5, 30
+# The states of a run not finished yet (`gh run list`'s `status`).
+LANE_RUNNING = ("queued", "in_progress", "waiting", "requested", "pending")
+
+
+def lane_title(event, sha):
+    """The lane's run-name for the run of "Pull request" on `event` at
+    `sha` (release-lane.yml `run-name`), by which a lane finds its sibling.
+    Pure."""
+    return f"Release lane: {event} {sha}"
+
+
+def planned(event, head_sha, main_sha, siblings):
+    """Whether the lane on the run of "Pull request" on `event` at
+    `head_sha`, with main at `main_sha`, plans (#1178): {mode, why}, `mode`
+    `plan`, `wait` (main is not that commit yet: look again) or `none`. A
+    dispatch (no event) plans main. A `merge_group` run plans its commit
+    once main is it, so the lane need not wait for the push run of main.
+    A `push` run plans nothing when main moved past it (its own run plans
+    it), or when the lane of the merge group of the same commit (in
+    `siblings`, this workflow's runs as `gh run list` gives them, by
+    `lane_title`) is running or succeeded; it plans when that lane failed
+    or was cancelled, or when there is none. Pure."""
+    if not event:
+        return {"mode": "plan", "why": "a dispatch plans main"}
+    if event == "merge_group":
+        if head_sha and main_sha == head_sha:
+            return {"mode": "plan", "why": f"main is {head_sha[:12]}, the commit the merge queue's run passed"}
+        return {"mode": "wait", "why": f"main is not {head_sha[:12]}, the merge group's commit, yet"}
+    if event == "push":
+        if main_sha != head_sha:
+            return {"mode": "none", "why": "main is past the green run's commit; its own run plans it"}
+        for s in siblings or []:
+            if s.get("displayTitle") != lane_title("merge_group", head_sha):
+                continue
+            where = s.get("url") or f"run {s.get('databaseId')}"
+            if s.get("status") in LANE_RUNNING:
+                return {"mode": "none", "why": f"the merge queue's lane of {head_sha[:12]} is running ({where}): it plans this commit"}
+            if s.get("status") == "completed" and s.get("conclusion") == "success":
+                return {"mode": "none", "why": f"the merge queue's lane of {head_sha[:12]} succeeded ({where}): it planned this commit"}
+        return {"mode": "plan", "why": f"main is {head_sha[:12]}, the commit the push run passed, and no lane of its merge group ran it to success"}
+    return {"mode": "none", "why": f"a run on {event} plans nothing"}
+
+
+def plan_target(event, head_sha, repo, run=sh, sleep=time.sleep, root=".", run_id="", minutes=QUEUE_WAIT, every=QUEUE_EVERY):
+    """`planned`, with main fetched every `every` seconds while it says
+    `wait`, `minutes` at most, then `none` (#1178): {mode, why, sha}, `sha`
+    the commit to plan."""
+    waited = 0
+    while True:
+        run("git", "-C", root, "fetch", "-q", "origin", "main")
+        main_sha = run("git", "-C", root, "rev-parse", "origin/main").strip()
+        siblings = []
+        if event == "push":
+            # This lane's runs but its own (#1178): its merge group's sibling.
+            listed = json.loads(run("gh", "run", "list", "--repo", repo, "--workflow", "release-lane.yml", "--limit", "100",
+                                    "--json", "displayTitle,status,conclusion,databaseId,url") or "[]")
+            siblings = [s for s in listed if str(s.get("databaseId")) != str(run_id)]
+        d = dict(planned(event, head_sha, main_sha, siblings), sha=head_sha or main_sha)
+        if d["mode"] != "wait":
+            return d
+        if waited >= minutes * 60:
+            return dict(d, mode="none", why=f"{d['why']} after {minutes} minutes: nothing planned, the next lane releases it")
+        sleep(every)
+        waited += every
 
 
 def candidate(central, major, root=".", run=sh):
@@ -311,7 +396,9 @@ def decide(p, results, lane_run=""):
     top (`scenario`, `run`, `title`, `body`). Pure."""
     if not p.get("release"):
         return {"do": "none", "why": p.get("why", "")}
-    failed = [r for r in results if not r.get("ok")]
+    # #1178: a quarantined scenario's failure (release-scenarios.py merge)
+    # releases all the same; act names it in a Quarantined line.
+    failed = [r for r in results if not r.get("ok") and not r.get("quarantined")]
     if not results:
         failed = [{"id": "(none ran)", "why": ["no scenario result"], "run": "", "class": "harness"}]
     if failed:
@@ -350,6 +437,11 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
             run("git", "-C", root, "merge-base", "--is-ancestor", planned, "origin/main")
         except RuntimeError:
             return {"do": "none", "why": f"main ({head[:12]}) no longer holds {planned[:12]}, the commit the scenarios tried: nothing released"}
+    # #1178: a watch of the last release still running may move `vN` back:
+    # this lane moves nothing, and the next one releases this commit.
+    watching = watch_running(repo, run)
+    if watching:
+        return {"do": "none", "why": f"a watch of the last release is running ({watching}): {major} moves after it; the next lane releases this commit"}
     pr = release_pull(p)
     engine_post().refuse("pull", pr["title"], pr["branch"], pr["body"])
     branch = pr["branch"]
@@ -401,10 +493,19 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
             raise RuntimeError(f"the release pull request #{number} merged onto {parent[:12]}, not {planned[:12]}, the commit the scenarios tried, "
                                f"and {'it changed ' + ', '.join(changed) if changed != ['CHANGELOG.md'] else 'that commit is not below it'}: nothing tagged, {major} did not move")
         target = planned
+    # #1178: `previous` is the release `vN` points at now (after a
+    # rollback, not the last vX.Y.Z), and its commit the lease of the move.
+    previous, lease = at_major(major, p["previous"], run, root)
     run("git", "-C", root, "tag", version, target)
     run("git", "-C", root, "push", "origin", f"refs/tags/{version}")
-    move(major, target, run, root)
-    out = {"moved_at": now(), "version": version, "previous": p["previous"]}
+    try:
+        move(major, target, run, root, lease)
+    except RuntimeError as err:
+        # #1178: `vN` moved since it was read (a rollback, another lane):
+        # the tag is out, `vN` stays, and nothing is watched.
+        return {"version": version, "previous": previous,
+                "error": f"{version} is tagged, but {major} did not move: it was no longer at {lease[:12] or 'nothing'} when pushed ({err})"}
+    out = {"moved_at": now(), "version": version, "previous": previous, "major": major}
     # From here `vN` moved: whatever fails, the watch must still run.
     try:
         notes = run("python3", os.path.join(HERE, "changelog.py"), "notes", version)
@@ -412,6 +513,18 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     except RuntimeError as err:
         out["error"] = f"{major} moved to {version}, but its Release could not be published: {err}"
     return out
+
+
+WATCH = "release-watch.yml"
+
+
+def watch_running(repo, run=sh):
+    """The URL of a run of release-watch.yml (#1178) queued, waiting or in
+    progress, or "". A run for a lane that moved nothing ends with its
+    check job, in seconds, outside release-lane-move (#1181)."""
+    runs = json.loads(run("gh", "run", "list", "--repo", repo, "--workflow", WATCH, "--limit", "20", "--json", "status,databaseId,url") or "[]")
+    busy = [r for r in runs if r.get("status") in LANE_RUNNING]
+    return (busy[0].get("url") or f"run {busy[0].get('databaseId')}") if busy else ""
 
 
 def lane_logins():
@@ -553,11 +666,35 @@ def publish(version, notes, repo, run=sh):
     run(*edit)
 
 
-def move(major, target, run=sh, root="."):
+def version_key(tag):
+    """(N, x, y) of `vN.x.y`. Pure."""
+    return tuple(int(n) for n in tag[1:].split("."))
+
+
+def at_major(major, fallback, run=sh, root="."):
+    """(previous, commit) of `vN` on the remote (#1178): the highest
+    `vN.x.y` tag at `vN`'s commit and that commit, or (`fallback`, "") when
+    `vN` does not exist; (`fallback`, commit) when no such tag is there."""
+    run("git", "-C", root, "fetch", "-q", "--force", "--tags", "origin")
+    try:
+        at = run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{major}^{{commit}}").strip()
+    except RuntimeError:
+        return fallback, ""
+    if not at:
+        return fallback, ""
+    tags = [t for t in run("git", "-C", root, "tag", "--points-at", at, "-l", f"{major}.*.*").split()
+            if re.fullmatch(rf"{re.escape(major)}\.\d+\.\d+", t)]
+    return (max(tags, key=version_key) if tags else fallback), at
+
+
+def move(major, target, run=sh, root=".", expect=""):
     """`vN` at `target`, lightweight: a tag with no object of its own (an
-    annotated one breaks the organisation's required workflow)."""
+    annotated one breaks the organisation's required workflow); pushed
+    with a lease (#1178): only while `vN` is still at `expect` on the
+    remote (`""`, while there is no `vN`), else a RuntimeError and nothing
+    moves."""
     run("git", "-C", root, "tag", "-f", major, f"{target}^{{commit}}")
-    run("git", "-C", root, "push", "-f", "origin", f"refs/tags/{major}")
+    run("git", "-C", root, "push", f"--force-with-lease=refs/tags/{major}:{expect}", "origin", f"refs/tags/{major}")
 
 
 def now():
@@ -685,6 +822,18 @@ def flaky_line(results):
     return "Flaky: " + "; ".join(named)
 
 
+def quarantined_line(results):
+    """The scenarios that failed while quarantined (#1178, release-
+    scenarios.py merge): one line naming each, until when, its issue and
+    its failure, or "" when none. Pure."""
+    rows = [r for r in results if not r.get("ok") and r.get("quarantined")]
+    if not rows:
+        return ""
+    named = [f"`{r.get('id')}` (until {r.get('until')}, #{r.get('issue')}): {visible('; '.join(str(w) for w in r.get('why') or []) or 'failed')}"
+             for r in rows]
+    return "Quarantined: " + "; ".join(named)
+
+
 def untriggered(text):
     """The pairs no scenario's runs triggered (#843), as scripts/release-
     scenarios.py merge records them in its results file, or []. Pure."""
@@ -757,6 +906,9 @@ def act(p, results, repo, run=sh, sleep=time.sleep, root=".", lane_run="", calle
     # step with the candidate's templates; the scenarios' bugs and the
     # release issue are filed as before.
     d = callers_held(p, d, callers, behind, repo.split("/", 1)[0])
+    if quarantined_line(results):
+        # #1178: a quarantined failure fails nothing, and the summary names it.
+        d["quarantined"] = quarantined_line(results)
     if d["do"] == "bug":
         # #843: one report per scenario, or a comment on its open one.
         d["filed"], warnings = file_reports(p, d["filings"], repo, run, lane_run)
@@ -894,25 +1046,67 @@ def runs_since(full, since, run=sh, before=None):
 
 def rollback(p, failure, repo, run=sh, root="."):
     """`vN` back at the previous release, a bug with the run's link, and
-    the release says so."""
-    major, link = p["major"], failure.get("html_url", "")
-    move(major, p["previous"], run, root)
-    bug = rollback_bug(p, link)
+    the release says so: True. Only while `vN` still points at the watched
+    version's commit (a lease on it, #1178): when a later release moved it
+    first, `vN` stays there, and the bug and the release say why: False."""
+    major, link, version = p["major"], failure.get("html_url", ""), p["version"]
+    watched = run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{version}^{{commit}}").strip()
+    try:
+        move(major, p["previous"], run, root, watched)
+        stays = ""
+    except RuntimeError:
+        stays, at = at_major(major, "", run, root)
+        if at == watched:
+            # Still the watched release's: the push failed for another reason.
+            raise
+        stays = stays or (at[:12] or "nothing")
+    note = (f"`{major}` stays at {stays}: a later release moved it before this failure was found ({link})" if stays
+            else f"{major} moved back to {p['previous']}: this release failed in a repository ({link}).")
+    bug = rollback_bug(p, link, stays and note)
     open_bug(repo, bug["title"], bug["body"], run)
-    body = json.loads(run("gh", "release", "view", p["version"], "--repo", repo, "--json", "body") or "{}").get("body", "")
-    run("gh", "release", "edit", p["version"], "--repo", repo, "--notes",
-        f"> {major} moved back to {p['previous']}: this release failed in a repository ({link}).\n\n{body}")
+    body = json.loads(run("gh", "release", "view", version, "--repo", repo, "--json", "body") or "{}").get("body", "")
+    run("gh", "release", "edit", version, "--repo", repo, "--notes", f"> {note}\n\n{body}")
+    return not stays
 
 
-def rollback_bug(p, link):
-    """The watch's bug, in the issue schema's sections (#694). Pure."""
+def rollback_bug(p, link, stays=""):
+    """The watch's bug, in the issue schema's sections (#694); with
+    `stays` (#1178), why `vN` stays where a later release moved it. Pure."""
     major, version, previous = p["major"], p["version"], p["previous"]
+    if stays:
+        return {"title": f"fix: {version} failed in a repository after a later release moved {major}",
+                "body": bug_body(f"Within 30 minutes of `{major}` moving to {version}, a run failed on the engine: {link}\n\n{stays}.",
+                                 f"Read the run {link}: it failed in one of the engine's own steps of an engine job (scripts/release-lane.py ENGINE_STEPS), or never started.",
+                                 f"{version} fails in an adopted repository; `{major}` was not moved back, since a later release already moved it, which may carry the same failure.",
+                                 [f"The cause of the failure in {link}, in the engine, fixed with a test that would have caught it, so the next release does not fail there."],
+                                 f"Given the fix, when the next release reaches the adopted repositories, then no run fails in the engine's own steps and `{major}` stays.")}
     return {"title": f"fix: {version} failed in a repository; {major} is back at {previous}",
             "body": bug_body(f"Within 30 minutes of `{major}` moving to {version}, a run failed on the engine: {link}\n\n`{major}` points at {previous} again.",
                              f"Read the run {link}: it failed in one of the engine's own steps of an engine job (scripts/release-lane.py ENGINE_STEPS), or never started.",
                              f"{version} fails in an adopted repository, so the release lane moved `{major}` back to {previous} and every repository runs the previous release.",
                              [f"The cause of the failure in {link}, in the engine, fixed with a test that would have caught it, so the next release does not fail there."],
                              f"Given the fix, when the next release reaches the adopted repositories, then no run fails in the engine's own steps and `{major}` stays.")}
+
+
+VERSION_TAG = re.compile(r"^(v\d+)\.\d+\.\d+$")
+
+
+def watched_release(d):
+    """The release release-watch.yml watches (#1178), as the lane's `act`
+    wrote it to its `lane-release` artifact: {version, previous, major,
+    moved_at}, checked: `version` and `previous` are `vN.x.y` tags of the
+    same `major`, `moved_at` a time; a ValueError otherwise, and nothing
+    is watched or moved. Pure."""
+    d = d if isinstance(d, dict) else {}
+    version, previous, major, moved_at = (str(d.get(k) or "") for k in ("version", "previous", "major", "moved_at"))
+    v, prev = VERSION_TAG.match(version), VERSION_TAG.match(previous)
+    if not v or not prev or v.group(1) != major or prev.group(1) != major:
+        raise ValueError(f"lane-release names no release to watch: version {version!r}, previous {previous!r}, major {major!r}")
+    try:
+        parse_time(moved_at)
+    except ValueError:
+        raise ValueError(f"lane-release names no time of the move: {moved_at!r}") from None
+    return {"version": version, "previous": previous, "major": major, "moved_at": moved_at}
 
 
 def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, minutes=30, every=120, root=".", read=None):
@@ -936,14 +1130,21 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
             print(f"::warning::the watch could not read the runs: {failed}", file=sys.stderr)
         bad = first_failure(runs, central, since, minutes, before)
         if bad:
-            rollback(p, bad, repo, run, root)
-            return bad
+            return dict(bad, rolled_back=rollback(p, bad, repo, run, root))
         if waited >= minutes * 60:
             if failed:
                 raise RuntimeError(f"the watch could not read the runs at its last poll, nothing is known of the last minutes: {failed}")
             return None
         sleep(every)
         waited += every
+
+
+def _raises_value(fn):
+    try:
+        fn()
+    except ValueError as err:
+        return err
+    return None
 
 
 def _raises(fn):
@@ -954,11 +1155,81 @@ def _raises(fn):
     return None
 
 
-def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "release-lane.yml")):
+MOVE_GROUP = "release-lane-move"
+
+# The lane runs release-watch.yml watches (#1178): this repository's, on
+# main or on a merge group of main. A run started by workflow_run carries
+# the head branch of the run that started it, so the lane the merge queue's
+# run started is on gh-readonly-queue/main/..., and a gate on main alone
+# would watch no release planned from the merge queue. Only a workflow_run
+# lane is taken on a queue branch: a dispatch from one is not main's. The
+# watch job's `if` is this text (check_workflow), `lane_run_watched` its
+# twin, tested on each branch.
+QUEUE_PREFIX = "gh-readonly-queue/main/"
+WATCH_IF = ("github.event.workflow_run.head_repository.full_name == github.repository && "
+            "(github.event.workflow_run.head_branch == 'main' || "
+            "(github.event.workflow_run.event == 'workflow_run' && "
+            f"startsWith(github.event.workflow_run.head_branch, '{QUEUE_PREFIX}')))")
+
+
+# release-watch.yml's watch runs only when its check found the lane run's
+# lane-release artifact (#1181): its `if` is this, then WATCH_IF.
+WATCH_GO = "needs.check.outputs.watch == 'true'"
+
+
+def lane_run_watched(r, repo):
+    """Whether release-watch.yml watches the lane run `r` (the API's) of
+    `repo`: WATCH_IF in Python. Pure."""
+    head = (r.get("head_repository") or {}).get("full_name")
+    branch = str(r.get("head_branch") or "")
+    return head == repo and (branch == "main" or (r.get("event") == "workflow_run" and branch.startswith(QUEUE_PREFIX)))
+
+
+def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "release-lane.yml"),
+                   watch_path=os.path.join(ROOT, ".github", "workflows", WATCH)):
     """What the self-test cannot see in a fake: the tokens release-lane.yml
-    mints, and that the watch runs once `vN` moved even when `act` failed."""
+    and release-watch.yml mint, and (#1178) that the watch is a workflow of
+    its own that runs once `vN` moved even when `act` failed, reading the
+    release from the lane's `lane-release` artifact alone."""
     import yaml
     jobs = (yaml.safe_load(open(path, encoding="utf-8")) or {}).get("jobs") or {}
+    watch_doc = yaml.safe_load(open(watch_path, encoding="utf-8")) or {}
+    watch_on = watch_doc.get("on", watch_doc.get(True)) or {}
+    wjob = (watch_doc.get("jobs") or {}).get("watch") or {}
+    cjob = (watch_doc.get("jobs") or {}).get("check") or {}
+    wsteps = wjob.get("steps") or []
+    crun = " ".join(str(st.get("run")) for st in cjob.get("steps") or [])
+    check("#1178 C10: workflow: the lane has no `watch` job", "watch" in jobs, False)
+    check(f"#1178 C10: workflow: act and release-watch's watch share the group {MOVE_GROUP}, never cancelled",
+          (jobs.get("act", {}).get("concurrency"), wjob.get("concurrency")), ({"group": MOVE_GROUP, "cancel-in-progress": False},) * 2)
+    astep_ = next((st for st in jobs.get("act", {}).get("steps") or [] if st.get("id") == "act"), {})
+    check("#1178 C10: workflow: act uploads lane-release whatever it decided, from the file its act step writes once vN moved",
+          ([(st.get("with") or {}).get("path") for st in jobs.get("act", {}).get("steps") or []
+            if "upload-artifact" in str(st.get("uses")) and st.get("if") == "always()" and (st.get("with") or {}).get("name") == "lane-release"],
+           "lane-release/release.json" in str(astep_.get("run"))), (["${{ runner.temp }}/lane-release/"], True))
+    loads = [st for st in wsteps if "download-artifact" in str(st.get("uses"))]
+    wrun = " ".join(str(st.get("run")) for st in wsteps if "release-lane.py watch" in str(st.get("run")))
+    check("#1178 C10: workflow: the watch reads previous from the lane run's lane-release artifact, with --release and no --previous",
+          ([((st.get("with") or {}).get("name"), (st.get("with") or {}).get("run-id")) for st in loads],
+           "--release \"$RUNNER_TEMP/lane-release/release.json\"" in wrun, "--previous" in wrun or "--version" in wrun),
+          ([("lane-release", "${{ github.event.workflow_run.id }}")], True, False))
+    check("#1178 C10: workflow: release-watch.yml has no workflow_dispatch, and runs on the lane's completed runs alone",
+          ("workflow_dispatch" in watch_on, (watch_on.get("workflow_run") or {}).get("workflows"), "inputs." in open(watch_path, encoding="utf-8").read()),
+          (False, ["Release lane"], False))
+    check("#1178 workflow: the watch runs on this repository's lane of main or of its merge queue alone (WATCH_IF), reading another run's artifact",
+          (" ".join(str(cjob.get("if")).split()), " ".join(str(wjob.get("if")).split()), wjob.get("permissions"), wjob.get("environment")),
+          (WATCH_IF, f"{WATCH_GO} && ({WATCH_IF})", {"contents": "read", "actions": "read"}, "release"))
+    # #1181: a lane run that moved nothing never joins the group. GitHub
+    # keeps one pending job per group, the newest: a no-op watch in it would
+    # cancel a waiting act or a real watch.
+    check(f"#1181 workflow: only a lane run that moved vN joins {MOVE_GROUP}: release-watch's check, outside the group, gates its watch",
+          ("concurrency" in cjob, "environment" in cjob, cjob.get("permissions"), wjob.get("needs") in ("check", ["check"]),
+           (cjob.get("outputs") or {}).get("watch")),
+          (False, False, {"actions": "read"}, True, "${{ steps.what.outputs.watch }}"))
+    check("#1181 workflow: an artifact list release-watch's check cannot read fails it, and the watch's download is never allowed to fail",
+          ("artifacts?name=lane-release" in crun, "set -euo pipefail" in crun, "exit 1" in crun,
+           any(st.get("continue-on-error") for st in (cjob.get("steps") or []) + wsteps), [st.get("if") for st in loads]),
+          (True, True, True, False, [None]))
 
     def tokens(job):
         return [st.get("with") or {} for st in jobs.get(job, {}).get("steps") or [] if "create-github-app-token" in str(st.get("uses"))]
@@ -974,12 +1245,11 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     check("C8: workflow: the triage's bot-bug job and the reproduction take an issue that starts with the lane's mark",
           (f"startsWith(github.event.issue.body, '{MARK[:-4].strip()}')" in str(triage["nightly"]["if"]), len(nightly_env) > 0 and all(f"startsWith(github.event.issue.body, '{MARK[:-4].strip()}')" in e for e in nightly_env),
            "vars.DX_BOT_LOGIN" in str(triage["nightly"]["if"])), (True, True, True))
-    watch_tokens = tokens("watch")
+    watch_tokens = [st.get("with") or {} for st in wsteps if "create-github-app-token" in str(st.get("uses"))]
     writes = [t for t in watch_tokens if any(v == "write" for k, v in t.items() if k.startswith("permission-"))]
     check("workflow: the watch's write token is this repository's alone", bool(writes) and all(t.get("repositories") for t in writes), True)
     wide = [t for t in watch_tokens if not t.get("repositories")]
     check("workflow: the watch's installation-wide token only reads", bool(wide) and all(v in ("read",) for t in wide for k, v in t.items() if k.startswith("permission-")), True)
-    check("workflow: the watch runs once v7 moved, even when act failed after", "always()" in str(jobs.get("watch", {}).get("if")), True)
     # The move and back jobs wait on the callers pull request's checks with
     # the token each passes as DX_CALLERS_TOKEN: that token reads them (#627).
     used, minted = [], []
@@ -1026,8 +1296,8 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     check("#929 workflow: the move job reads its own repository's earlier runs, and nothing more",
           (jobs.get("move", {}).get("permissions"), (gstep.get("env") or {}).get("GH_TOKEN")), ({"contents": "read", "actions": "read"}, "${{ github.token }}"))
     check("#929 workflow: act uploads scenarios-results whatever it decided",
-          [(st.get("with") or {}).get("name") for st in jobs.get("act", {}).get("steps") or [] if "upload-artifact" in str(st.get("uses")) and st.get("if") == "always()"],
-          ["scenarios-results"])
+          "scenarios-results" in [(st.get("with") or {}).get("name") for st in jobs.get("act", {}).get("steps") or []
+                                  if "upload-artifact" in str(st.get("uses")) and st.get("if") == "always()"], True)
     psteps = play.get("steps") or []
     # #929: on a re-run alone, play mints the callers' App token, used by
     # its own step that moves them again, never by the scenarios.
@@ -1064,14 +1334,14 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     special = {"GROUPS", "UID", "EUID", "PPID", "BASHPID", "RANDOM", "SECONDS", "LINENO", "HOSTNAME", "PWD", "OLDPWD", "SHELLOPTS", "BASH_VERSION"}
     check("workflow: no step's env names a variable bash sets itself",
           sorted({k for job in jobs.values() for st in job.get("steps") or [] for k in st.get("env") or {} if k in special}), [])
-    # The play job has half an hour, its play step (20 minutes, above every
-    # scenario's limit of 15: #694) stops before it, and the bug names those
-    # two numbers (#690).
+    # The play job has an hour, its play step (50 minutes, above three
+    # attempts, #1178, of every scenario's limit of 15: #694) stops before
+    # it, and the bug names those two numbers (#690).
     play_step = next((st for st in psteps if st.get("id") == "play"), {})
     env = next((st.get("env") or {} for st in jobs.get("act", {}).get("steps") or [] if st.get("id") == "act"), {})
     job_t, play_t = play.get("timeout-minutes") or 0, play_step.get("timeout-minutes") or 0
-    check("C3: workflow: the play job has 30 minutes, its play step 20, and the bug names both (#690, #694)",
-          (job_t == 30, play_t == 20, str(env.get("SCENARIOS_TIMEOUT")), str(env.get("PLAY_TIMEOUT"))), (True, True, str(job_t), str(play_t)))
+    check("C3: workflow: the play job has 60 minutes, its play step 50, and the bug names both (#690, #694, #1178)",
+          (job_t == 60, play_t == 50, str(env.get("SCENARIOS_TIMEOUT")), str(env.get("PLAY_TIMEOUT"))), (True, True, str(job_t), str(play_t)))
 
 class Fake:
     """A fake `gh` and `git` that records every command."""
@@ -1105,6 +1375,53 @@ def self_test():
     p = dict(plan(nxt, ["fix(autopilot): a stuck draft goes on (#600)"]), sha="p1")
     check("plan: a fix since the last release is a patch, not breaking", (p["release"], p["version"], p["previous"], p["major"], p["breaking"]), (True, "v7.10.1", "v7.10.0", "v7", False))
     check("plan: nothing pending, nothing released", plan(dict(nxt, pending=False, bump="none"), [])["release"], False)
+    h1178, o1178 = "a" * 40, "b" * 40
+    mains = iter([o1178, h1178])
+    naps = []
+    got = plan_target("merge_group", h1178, "O/.github", run=lambda *a, input=None: next(mains) if "rev-parse" in a else "", sleep=naps.append)
+    stale = plan_target("merge_group", h1178, "O/.github", run=lambda *a, input=None: o1178 if "rev-parse" in a else "", sleep=naps.append)
+    check("#1178 C5: the merge queue's run plans its commit once main is it, and nothing after 5 minutes of another",
+          (got["mode"], got["sha"], stale["mode"], sum(naps)), ("plan", h1178, "none", 30 + 5 * 60))
+    sib = {"displayTitle": f"Release lane: merge_group {h1178}", "status": "in_progress", "conclusion": "", "databaseId": 7, "url": "u7"}
+    check("#1178 C6: a push run plans nothing while its merge group's lane runs or succeeded, and plans when it failed or there is none",
+          [planned("push", h1178, h1178, s)["mode"] for s in ([sib], [dict(sib, status="completed", conclusion="success")],
+                                                              [dict(sib, status="completed", conclusion="failure")], [])],
+          ["none", "none", "plan", "plan"])
+    rolled = Fake({"rev-parse --verify": "c73\n", "tag --points-at": "v7.2.9\nv7.3.0\nv7-next\n"})
+    check("#1178 C7: previous is the highest vN.x.y at vN's commit (v7.3.0 after v7.4.0 rolled back), with that commit; the plan's when there is none",
+          (at_major("v7", "v7.4.0", rolled), at_major("v7", "v7.4.0", Fake({"rev-parse --verify": "c73\n"}))), (("v7.3.0", "c73"), ("v7.4.0", "c73")))
+    def stale_push(argv):
+        if any(str(a).startswith("--force-with-lease") for a in argv):
+            raise RuntimeError("stale info")
+        return ""
+    later = Fake({"refs/tags/v7.4.0^{commit}": "c74\n", "refs/tags/v7^{commit}": "c75\n", "tag --points-at": "v7.5.0\n", "push": stale_push,
+                  "gh release view": json.dumps({"body": "notes"})})
+    kept = rollback({"version": "v7.4.0", "previous": "v7.3.0", "major": "v7"}, {"html_url": "L"}, "O/.github", run=later)
+    check("#1178 C8: a rollback after a later release moved v7 is refused by its lease: v7 stays, and the release and the bug say why",
+          (kept, [c for c in later.calls if "push" in c][0][3:5], all("`v7` stays at v7.5.0: a later release moved it before this failure was found (L)" in " ".join(c)
+                                                                         for c in later.calls if c[:3] in (("gh", "release", "edit"), ("gh", "api", "repos/O/.github/issues")))),
+          (False, ("push", "--force-with-lease=refs/tags/v7:c74"), True))
+    busy = Fake({"gh run list": json.dumps([{"status": "in_progress", "databaseId": 9, "url": "W"}]), "rev-parse origin/main": "p1\n"})
+    held_back = release(p, "O/.github", run=busy, sleep=lambda s: None, minutes=1, root=".")
+    check("#1178 C9: a watch running holds the move: nothing pushed, and it says why",
+          (held_back["do"], "a watch of the last release is running (W)" in held_back["why"], [c for c in busy.calls if "push" in c or c[:3] == ("gh", "pr", "create")]),
+          ("none", True, []))
+    check("#1178 C10: the watch's release comes checked from lane-release, a previous of another major or none refused",
+          (watched_release({"version": "v7.4.0", "previous": "v7.3.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})["previous"],
+           isinstance(_raises_value(lambda: watched_release({"version": "v7.4.0", "previous": "v6.9.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})), ValueError),
+           isinstance(_raises_value(lambda: watched_release({"version": "v7.4.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})), ValueError)),
+          ("v7.3.0", True, True))
+    lane_run = {"event": "workflow_run", "head_branch": "main", "head_repository": {"full_name": "O/.github"}}
+    check("#1178: the watch takes the lane of main and of its merge queue, never another branch, a dispatch from a queue branch or a fork",
+          [lane_run_watched(dict(lane_run, **d), "O/.github") for d in
+           ({}, {"head_branch": "gh-readonly-queue/main/pr-9-abc"}, {"event": "workflow_dispatch"}, {"head_branch": "feat/1-x"},
+            {"event": "workflow_dispatch", "head_branch": "gh-readonly-queue/main/pr-9-abc"}, {"head_branch": "gh-readonly-queue/other/pr-9-abc"},
+            {"head_repository": {"full_name": "f/.github"}, "head_branch": "gh-readonly-queue/main/pr-9-abc"})],
+          [True, True, True, False, False, False, False])
+    held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
+    check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
+          (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
+          ("release", "Quarantined: `q` (until 2026-12-16, #9): slow", "bug", ""))
     check("plan: a `!` is breaking", plan(dict(nxt, bump="minor", next="7.11.0"), ["feat!: a required input"])["breaking"], True)
     check("plan: a major label is breaking", plan(dict(nxt, bump="major", next="8.0.0"), [])["breaking"], True)
 
@@ -1187,7 +1504,7 @@ def self_test():
         check("C4: vX.Y.Z is tagged at its merge commit, lightweight", (fake.has("git", "-C", root, "tag", "v7.10.1", "abc123"), fake.has("git", "-C", root, "push", "origin", "refs/tags/v7.10.1")), (True, True))
         tags = [c for c in fake.calls if c[3:4] == ("tag",)]
         check("C4: no tag is annotated", any("-a" in c or "-m" in c or "-s" in c for c in tags), False)
-        check("C4: v7 points at it, a force push of that ref alone", (fake.has("git", "-C", root, "tag", "-f", "v7", "abc123^{commit}"), fake.has("git", "-C", root, "push", "-f", "origin", "refs/tags/v7")), (True, True))
+        check("C4: v7 points at it, a force push of that ref alone", (fake.has("git", "-C", root, "tag", "-f", "v7", "abc123^{commit}"), any(c[:4] == ("git", "-C", root, "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") and c[-1] == "refs/tags/v7" for c in fake.calls)), (True, True))
         check("C4: its GitHub Release is published", fake.has("gh", "release", "create", "v7.10.1"), True)
         check("C4: no person's step: no release issue", fake.has("gh", "issue", "create"), False)
         check("C4: what the watch needs", (d["version"], d["previous"], "error" in d), ("v7.10.1", "v7.10.0", False))
@@ -1309,7 +1626,7 @@ def self_test():
         fake = merged(**{"gh release": missing})
         d = act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)
         check("the Release fails after v7 moved: still a release, with its error and what the watch needs",
-              (d["do"], bool(d.get("error")), bool(d.get("moved_at")), fake.has("git", "-C", root, "push", "-f", "origin", "refs/tags/v7")), ("release", True, True, True))
+              (d["do"], bool(d.get("error")), bool(d.get("moved_at")), any(c[:4] == ("git", "-C", root, "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") and c[-1] == "refs/tags/v7" for c in fake.calls)), ("release", True, True, True))
         # C5: one scenario fails.
         fake = Fake()
         failing = passed[:1] + [{"id": "spec-to-draft", "ok": False, "why": ["no label autopilot"], "run": "https://github.com/o/t/actions/runs/9"}]
@@ -1379,7 +1696,7 @@ def self_test():
         check("C6: the watch reads only the adopted repositories", (bool(reader.named("repos/O/a/")), bool(reader.named("repos/O/b/"))), (True, False))
         check("C6: the other repositories are only read, with the read token; every write is this repository's",
               (all(c[:2] == ("gh", "api") and "-X" not in c for c in reader.calls), all("repos/O/a" not in " ".join(c) for c in fake.calls)), (True, True))
-        check("C6: v7 points at the previous release again", (fake.has("git", "-C", root, "tag", "-f", "v7", "v7.10.0^{commit}"), fake.has("git", "-C", root, "push", "-f", "origin", "refs/tags/v7")), (True, True))
+        check("C6: v7 points at the previous release again", (fake.has("git", "-C", root, "tag", "-f", "v7", "v7.10.0^{commit}"), any(c[:4] == ("git", "-C", root, "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") and c[-1] == "refs/tags/v7" for c in fake.calls)), (True, True))
         made = [c for c in fake.calls if c[:3] == ("gh", "api", "repos/O/.github/issues")]
         check("C6: a bug with the run's link, of Type Bug", bool(made) and "https://github.com/O/a/actions/runs/2" in " ".join(made[0]) and "type=Bug" in made[0], True)
         edit = [c for c in fake.calls if c[:3] == ("gh", "release", "edit")]
@@ -1492,13 +1809,13 @@ def main(argv):
     ap.add_argument("--plan", default="")
     ap.add_argument("--results", default="")
     ap.add_argument("--run", default="")
-    ap.add_argument("--version", default="")
-    ap.add_argument("--previous", default="")
-    ap.add_argument("--since", default="")
+    ap.add_argument("--release", default="")
     ap.add_argument("--minutes", type=int, default=30)
     ap.add_argument("--every", type=int, default=120)
     ap.add_argument("--org", default="")
     ap.add_argument("--property", default="")
+    ap.add_argument("--event", default="")
+    ap.add_argument("--head-sha", default="")
     ap.add_argument("--verdicts", default="")
     ap.add_argument("--config", default=ROOT)
     ap.add_argument("--callers", default=None)
@@ -1518,6 +1835,16 @@ def main(argv):
         return json.loads(m.group(1)) if m else []
 
     if a.mode == "plan":
+        # #1178: the merge queue's run plans its commit once main is it; a
+        # push run whose merge-queue lane runs or released plans nothing.
+        target = plan_target(a.event, a.head_sha, a.repo, run_id=os.environ.get("GITHUB_RUN_ID", ""))
+        if target["mode"] != "plan":
+            print(json.dumps({"release": False, "why": target["why"]}))
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                    fh.write(f"\nNothing planned: {target['why']}\n")
+            return 0
+        sh("git", "checkout", "-q", "--detach", target["sha"])
         nxt = json.loads(sh("python3", os.path.join(HERE, "next-version.py"), "--repo", a.repo, "--tag-prefix", "v", "--json"))
         subjects = sh("git", "log", "--format=%s", f"v{nxt['last']}..HEAD").splitlines()
         print(json.dumps(dict(plan(nxt, subjects), sha=sh("git", "rev-parse", "HEAD").strip())))
@@ -1563,13 +1890,15 @@ def main(argv):
         print(json.dumps(d))
         if missing:
             print(f"::warning::Pairs no scenario triggered: {', '.join(missing)}", file=sys.stderr)
-        if d.get("flaky"):
-            # stdout stays the JSON the workflow reads: the Flaky line goes
-            # to the log as a warning and to the lane's summary (#843).
-            print(f"::warning::{d['flaky']}", file=sys.stderr)
-            if os.environ.get("GITHUB_STEP_SUMMARY"):
-                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-                    fh.write(f"\n{d['flaky']}\n")
+        for key in ("flaky", "quarantined"):
+            if d.get(key):
+                # stdout stays the JSON the workflow reads: the Flaky line
+                # (#843) and the Quarantined line (#1178) go to the log as a
+                # warning and to the lane's summary.
+                print(f"::warning::{d[key]}", file=sys.stderr)
+                if os.environ.get("GITHUB_STEP_SUMMARY"):
+                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                        fh.write(f"\n{d[key]}\n")
         for w in d.get("warnings", []):
             print(f"::warning::{w}", file=sys.stderr)
         if d.get("error"):
@@ -1577,16 +1906,19 @@ def main(argv):
         return 1 if d.get("error") else 0
     if a.mode == "watch":
         conf = org.load()
-        p = {"version": a.version, "previous": a.previous, "major": f"v{a.version.lstrip('v').split('.')[0]}"}
+        # #1178: the release, its previous one and the move's time from the
+        # lane's lane-release artifact alone; its version must be a tag.
+        p = watched_release(load(a.release))
+        sh("git", "rev-parse", "--verify", "-q", f"refs/tags/{p['version']}^{{commit}}")
         # GH_READ_TOKEN reads every repository's runs; GH_TOKEN writes here.
         token = os.environ.get("GH_READ_TOKEN") or os.environ.get("GH_TOKEN", "")
         read_env = dict(os.environ, GH_TOKEN=token)
 
         def read(*argv, input=None):
             return sh(*argv, input=input, env=read_env)
-        bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), a.since,
+        bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), p["moved_at"],
                     minutes=a.minutes, every=a.every, read=read)
-        print(json.dumps({"rolled_back": bool(bad), "run": (bad or {}).get("html_url", "")}))
+        print(json.dumps({"rolled_back": bool(bad and bad.get("rolled_back")), "run": (bad or {}).get("html_url", "")}))
         return 0
     return 64
 

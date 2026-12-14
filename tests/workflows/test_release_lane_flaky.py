@@ -112,10 +112,11 @@ def classed(outcomes):
     return play
 
 
-def test_a_scenario_that_fails_twice_keeps_the_first_failures_class(monkeypatch):
-    monkeypatch.setattr(scen, "play", classed([(False, "infrastructure"), (False, "engine")]))
+def test_a_scenario_that_fails_every_attempt_keeps_the_first_failures_class(monkeypatch):
+    # #1178: ATTEMPTS is 3.
+    monkeypatch.setattr(scen, "play", classed([(False, "infrastructure"), (False, "engine"), (False, "harness")]))
     rows = scen.play_group(CONF, "spec-to-draft", "o/t", "v7-next", run=lambda *a, **k: "", sleep=lambda s: None, minutes=20)
-    assert (rows[0]["ok"], rows[0].get("attempts"), rows[0].get("class")) == (False, 2, "infrastructure")
+    assert (rows[0]["ok"], rows[0].get("attempts"), rows[0].get("class")) == (False, 3, "infrastructure")
 
 
 def test_a_scenario_that_passes_on_retry_is_flaky_with_no_class(monkeypatch):

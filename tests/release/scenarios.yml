@@ -396,6 +396,17 @@ statically:
   # write token is minted only on a decider's command.
   next_step:wait:workflows: "scripts/autopilot.py --test: next_step's case 'a workflow patch waits for a decider (#1045)'; tests/workflows/test_autopilot_workflows_patch.py"
 
+# The scenarios set aside while their flakiness is fixed (#1178): each
+# `{id, issue, since, until}`, the issue that fixes it, and dates no more
+# than seven days apart. A quarantined scenario still plays; from `since`
+# to `until` its failure releases all the same, named in the lane's
+# summary as Quarantined, and past `until` it is filed as any failure.
+# `release-scenarios.py coverage` fails for an entry of a scenario with
+# `gate: true`, with no issue, or past seven days. A scenario with
+# `gate: true` is never set aside; each of release-scenarios.py's GATES
+# must carry it (coverage names one that does not).
+quarantine: []
+
 scenarios:
   # Issues, before acceptance.
   - id: issue-complete
@@ -440,6 +451,7 @@ scenarios:
             {until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}}]
     expect: {comments: ["<!-- dx-autopilot-core -->"]}
   - id: prd-edited-after-acceptance
+    gate: true
     covers: [next_step:wait:answer]
     minutes: 15
     opens: {issue: {title: "feat: a greeting, then edited", body: complete-feature}}
@@ -456,6 +468,7 @@ scenarios:
 
   # Claims.
   - id: claim-and-release
+    gate: true
     covers: [issue-claim.yml:issue_comment, next_step:wait:claim]
     # #713: claimed before it is accepted, so the autopilot steps aside.
     opens: {issue: {title: "feat: a greeting, claimed", body: complete-feature}}
@@ -497,6 +510,7 @@ scenarios:
   # takes it) that a maintainer accepts, to its merge: the autopilot's fix
   # closes the issue when it merges.
   - id: bug-by-person-merges
+    gate: true
     covers: []
     minutes: 15
     before: [{lands: footer, says: thanks}]
@@ -566,6 +580,7 @@ scenarios:
 
   # The review, the required checks and the merge queue.
   - id: review-changes-asked
+    gate: true
     review: model # tests the review or reads its verdict (#943)
     covers: [conventions.yml:pull_request, claude-review.yml:pull_request, autopilot.yml:pull_request, pull-request-assignee.yml:pull_request, runner-wake.yml:pull_request, waiting-update.yml:pull_request, test-first.yml:pull_request, security-gate.yml:pull_request]
     opens: {pull: {title: "feat: a greeting with a secret", body: pull, issue: {title: "feat: a greeting with a secret", body: complete-feature, labels: [accepted]}}}
@@ -581,6 +596,7 @@ scenarios:
   # (branch, title, commits)" (`check_named`); a run GitHub holds for a
   # maintainer's approval of a fork's fails it at once, named.
   - id: fork-without-secrets
+    gate: true
     review: model # tests the review or reads its verdict (#943)
     covers: []
     opens: {pull: {title: "docs: a greeting from a fork", body: pull, fork: true, issue: {title: "docs: a greeting from a fork", body: task, labels: [accepted]}}}
@@ -600,6 +616,7 @@ scenarios:
   # for kind engine-test (kinds/engine-test/surface.yml `high-risk`), so
   # the review's floor is high from the path (`coverage`: risk_problems).
   - id: high-risk-waits
+    gate: true
     review: model # tests the review or reads its verdict (#943)
     covers: []
     opens: {pull: {title: "ci: a greeting in a workflow", body: pull, issue: {title: "ci: a greeting in a workflow", body: task, labels: [accepted]}}}
@@ -607,6 +624,7 @@ scenarios:
 
   # A release, the drift check and adopting.
   - id: release-issue
+    gate: true
     covers: []
     opens: {issue: {title: "Release 0.0.1", body: release, labels: [lane:release, accepted]}}
     # #713: the test identity has the write role, and only admin or
@@ -621,6 +639,7 @@ scenarios:
   # #585: a caller that does not grant a permission the engine asks for:
   # every repository's Issues workflow failed at startup.
   - id: caller-permission-585
+    gate: true
     covers: []
     opens: {issue: {title: "feat: a greeting, with the adopted callers", body: complete-feature}}
     expect: {labels: [awaiting-acceptance]}

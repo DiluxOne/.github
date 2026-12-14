@@ -84,7 +84,8 @@ def test_a_release_closes_the_reports_of_earlier_candidates_naming_the_version(t
         assert RUN in comment
     # Only after the tag moved.
     first = next(i for i, c in enumerate(f.calls) if c[:3] == ("gh", "issue", "close"))
-    assert any(c[:6] == ("git", "-C", str(tmp_path), "push", "-f", "origin") for c in f.calls[:first])
+    # #1178: v7 moves with a lease.
+    assert any(c[:4] == ("git", "-C", str(tmp_path), "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") for c in f.calls[:first])
     assert d.get("closed") == [11, 12]
 
 
