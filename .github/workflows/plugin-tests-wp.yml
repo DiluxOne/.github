@@ -38,7 +38,8 @@ name: WordPress plugin tests (slow)
 #                        reproduction tests on shard 1), and one more job
 #                        named "E2E (<name>)", the check a ruleset requires,
 #                        passes only when every shard passed: it reads the
-#                        marker each shard that passed uploads, and fails
+#                        marker each shard uploads with its job's status on
+#                        every attempt, and fails
 #                        naming a shard that failed, was cancelled, skipped
 #                        or never ran. Left out or 1, nothing changes: the
 #                        same jobs and check names, the aggregator skipped.

@@ -300,3 +300,22 @@ def test_a_closed_bug_counts_the_drops_anew(ap, monkeypatch):
     state = "closed"
     assert ap.main(["queue-step"]) == 0
     assert len(written["queue_drops"]) == 1 and written["queue_bug"] is None
+
+
+def test_bug_open_reads_the_issue_state(monkeypatch):
+    waiting = load("waiting_1179b", "waiting.py")
+    asked = []
+
+    def fake_gh(*args):
+        asked.append(args)
+        if args[1] == "repos/o/r/issues/3":
+            raise RuntimeError("HTTP 502")
+        return {"repos/o/r/issues/1": "open\n", "repos/o/r/issues/2": "closed\n"}[args[1]]
+
+    monkeypatch.setattr(waiting, "gh", fake_gh)
+    got = [waiting.bug_open(f"https://github.com/o/r/issues/{n}") for n in (1, 2, 3)] + [waiting.bug_open("https://evil.example/o/r/issues/1")]
+    assert got == [True, False, False, False]
+    assert asked[0] == ("api", "repos/o/r/issues/1", "--jq", ".state")
+    # Read once per run.
+    waiting.bug_open("https://github.com/o/r/issues/1")
+    assert len(asked) == 3
