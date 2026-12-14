@@ -2119,9 +2119,52 @@ def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20):
 # How many polls a callers branch with no pull request and the same head is
 # another job's before it is a leftover to delete (#929).
 STALE = 2
+# The mark the lane's callers pull request carries in its body (#1201): the
+# run that opened it and the candidate (`v7-next`'s sha) it was opened for.
+CALLERS_MARK = re.compile(r"<!-- dx-lane-callers: run=(\S+) candidate=(\S+) -->")
 
 
-def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, minutes=20):
+def lane_run(env=None):
+    """This lane run and its candidate (#1201), from DX_LANE_RUN and
+    DX_CANDIDATE, which release-lane.yml sets on the steps that move the
+    callers: {run, candidate}, each "" when unknown."""
+    env = os.environ if env is None else env
+    return {"run": str(env.get("DX_LANE_RUN") or ""), "candidate": str(env.get("DX_CANDIDATE") or "")}
+
+
+def callers_mark(lane):
+    """The mark of `lane`'s callers pull request (#1201). Pure."""
+    return f"<!-- dx-lane-callers: run={lane.get('run') or '-'} candidate={lane.get('candidate') or '-'} -->"
+
+
+def mark_of(body):
+    """The {run, candidate} a callers pull request's body names (#1201),
+    each "" when it names none. Pure."""
+    m = CALLERS_MARK.search(str(body or ""))
+    got = (m.group(1), m.group(2)) if m else ("-", "-")
+    return {"run": "" if got[0] == "-" else got[0], "candidate": "" if got[1] == "-" else got[1]}
+
+
+def leftover_pull(repo, number, lane, run=gh, body=None):
+    """Why the open callers pull request `number` is a leftover of another
+    run (#1201), else None (a run still in progress on it: waited for): it
+    names neither this run nor this candidate (`lane`, when known), or one
+    of its required checks failed or was cancelled."""
+    if lane.get("run") or lane.get("candidate"):
+        if body is None:
+            view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "body") or "{}")
+            body = view.get("body") if isinstance(view, dict) else ""
+        theirs = mark_of(body)
+        same = (lane.get("run") and theirs["run"] == lane["run"]) or (lane.get("candidate") and theirs["candidate"] == lane["candidate"])
+        if not same:
+            return f"it was opened for {'the candidate ' + theirs['candidate'] if theirs['candidate'] else 'no candidate it names'}, not {lane.get('candidate') or 'this run'}"
+    bad = [c.get("name") for c in required_checks(repo, number, run) if isinstance(c, dict) and c.get("bucket") in ("fail", "cancel")]
+    if bad:
+        return f"its required check {bad[0]} failed"
+    return None
+
+
+def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, minutes=20, lane=None):
     """The test repository's callers at `ref` (`v7-next` while the lane
     tries a candidate, `v7` once the installer plays them), so what plays
     is that ref's engine; with `back` ({name: text}), those callers put back
@@ -2139,8 +2182,12 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     for `STALE` polls is a leftover, deleted and made anew. Every caller it finds already at `ref` is
     returned too, with the text it had before the lane's pull request that
     moved it there (#929, `leftovers`), so `back` puts back the ref from
-    before any lane."""
+    before any lane. An open pull request another run left (#1201,
+    `leftover_pull`: it names neither this run nor this candidate, `lane`,
+    by default `lane_run()`, or a required check of it failed) is closed
+    with its branch, and the lane opens its own, marked `callers_mark`."""
     import base64
+    lane = lane_run() if lane is None else lane
     if central is None:
         sys.path.insert(0, HERE)
         import org
@@ -2180,9 +2227,22 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     # pull request soon open: waited for, never a second) or a leftover of
     # a run that died. A branch is deleted only once it is stale: no pull
     # request and the same head for `STALE` polls.
-    seen, waited, total = None, 0, 0
+    seen, waited, total, closed = None, 0, 0, set()
     while True:
-        opened = json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url") or "[]")
+        opened = [p for p in json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url,body") or "[]")
+                  if str(p.get("number")) not in closed]
+        stale = leftover_pull(repo, str(opened[0]["number"]), lane, run, opened[0].get("body")) if opened else None
+        if stale:
+            # Another run's (#1201): closed with its branch, and the lane
+            # opens its own instead of waiting for nothing.
+            print(f"::notice::closing {opened[0].get('url') or opened[0]['number']}, a callers pull request another run left: {stale}", file=sys.stderr)
+            try:
+                run("pr", "close", str(opened[0]["number"]), "--repo", repo, "--delete-branch")
+            except RuntimeError as e:
+                raise RuntimeError(f"the pull request {opened[0].get('url') or opened[0]['number']} another run left ({stale}) could not be closed: {e}")
+            closed.add(str(opened[0]["number"]))
+            seen = None
+            continue
         if opened:
             wait_merged(repo, str(opened[0]["number"]), str(opened[0].get("url") or opened[0]["number"]), run, sleep, minutes)
             changes = read()
@@ -2221,7 +2281,7 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     # The head it created the branch at (#1112): never that branch read back.
     commit_files(repo, branch, {f".github/workflows/{name}": new for name, _, new in changes}, title, run, head=head)
     url = run("pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body-file", "-",
-              input=f"The release lane's scenarios (scripts/release-scenarios.py): {title[4:]}.\n").strip()
+              input=f"The release lane's scenarios (scripts/release-scenarios.py): {title[4:]}.\n\n{callers_mark(lane)}\n").strip()
     number = url.rstrip("/").rsplit("/", 1)[-1]
     try:
         pull = json.loads(run("api", f"repos/{repo}/pulls/{number}") or "{}")

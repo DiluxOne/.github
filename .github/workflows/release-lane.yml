@@ -405,6 +405,10 @@ jobs:
         id: move
         env:
           DX_CALLERS_TOKEN: ${{ steps.app.outputs.token }}
+          # This run and its candidate, which the callers pull request is
+          # marked with: one another run left is closed (#1201).
+          DX_LANE_RUN: ${{ github.run_id }}
+          DX_CANDIDATE: ${{ needs.candidate.outputs.next }}
           OWNER: ${{ github.repository_owner }}
           TEST_REPO: ${{ steps.test.outputs.repo }}
           LEFT: ${{ steps.groups.outputs.groups }}
@@ -498,6 +502,9 @@ jobs:
         if: github.run_attempt != '1'
         env:
           DX_CALLERS_TOKEN: ${{ steps.callers.outputs.token }}
+          # This run: its own callers pull request is waited for, another
+          # run's closed (#1201).
+          DX_LANE_RUN: ${{ github.run_id }}
           OWNER: ${{ github.repository_owner }}
           TEST_REPO: ${{ steps.test.outputs.repo }}
         run: |
