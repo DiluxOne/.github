@@ -1,0 +1,119 @@
+name: Release watch
+
+# Not reusable: this repository's own (#1178), the release lane's watch, out
+# of the lane so a next release need not wait 30 minutes for it. When a run
+# of release-lane.yml ends, on main, this reads the release its `act` job
+# moved `v7` to, from that run's `lane-release` artifact ({version,
+# previous, major, moved_at}: `previous` is the release `v7` pointed at
+# before the move, read from the tags, never an input). No artifact (the
+# lane moved nothing) is nothing to watch, and the job ends green. Then,
+# for 30 minutes, every 2 minutes, scripts/release-lane.py watch reads the
+# runs of every adopted repository (a read-only token; its write token is
+# this repository's alone) and, on the first that never started or failed
+# in one of the engine's own steps, moves `v7` back to `previous` with a
+# lease on the watched release's commit: when a later release moved `v7`
+# first, `v7` stays there, and the bug and the release say why
+# (docs/versioning.md).
+#
+# Its job holds the concurrency group `release-lane-move`, which the
+# lane's `act` holds while it moves `v7`: a release waits for a watch, and
+# a watch for a release, never both at once. `act` also moves nothing
+# while a run of this workflow is queued or in progress.
+#
+# It runs on main's own code, never a fork's: workflow_run of the lane, on
+# main, in this repository; no workflow_dispatch, so no `previous` comes
+# from anyone's input. Its tokens are minted in the `release` environment,
+# which only main may use.
+
+on:
+  workflow_run:
+    workflows: [Release lane]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  watch:
+    name: Watch the repositories for 30 minutes
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    concurrency:
+      group: release-lane-move
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read # the lane run's lane-release artifact
+    steps:
+      # The release the lane's act moved v7 to, from that run alone. None
+      # when v7 did not move: nothing to watch.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: release
+        continue-on-error: true
+        with:
+          name: lane-release
+          path: ${{ runner.temp }}/lane-release
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Anything to watch
+        id: what
+        run: |
+          if [ -f "$RUNNER_TEMP/lane-release/release.json" ]; then
+            cat "$RUNNER_TEMP/lane-release/release.json"
+            echo "watch=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The lane moved nothing: nothing to watch." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "watch=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: App token (every repository's runs, read only)
+        id: read
+        if: steps.what.outputs.watch == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: read
+          permission-metadata: read
+          permission-organization-custom-properties: read
+
+      - name: App token (this repository's tags, issues and release)
+        id: app
+        if: steps.what.outputs.watch == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write # moving v7 back, and the release's notes
+          permission-issues: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.what.outputs.watch == 'true'
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+
+      # GitHub's API rate limit (#925): gh waits for its reset, within this
+      # job's time (scripts/gh-wait.sh), before the job's first gh.
+      - name: The waiting gh (#925)
+        if: steps.what.outputs.watch == 'true'
+        env:
+          TIMEOUT: 45
+        run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
+
+      # The release, its previous one and the move's time come from the
+      # lane's artifact alone (release-lane.py watched_release checks them).
+      - name: Watch, and move v7 back on the first engine failure
+        if: steps.what.outputs.watch == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_READ_TOKEN: ${{ steps.read.outputs.token }}
+        run: python3 scripts/release-lane.py watch --repo "$GITHUB_REPOSITORY" --release "$RUNNER_TEMP/lane-release/release.json" --minutes 30 --every 120

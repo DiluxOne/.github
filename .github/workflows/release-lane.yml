@@ -1,7 +1,11 @@
 name: Release lane
 
 # Not reusable: this repository's own (#563). Once the pull request pipeline
-# is green on main, a fix reaches every repository with no person's step:
+# is green on the merge queue's merge group (#1178: once main is that
+# commit, 5 minutes at most, without waiting for the push run of main) or on
+# main (a push run plans nothing when the merge group's lane of the same
+# commit runs or succeeded; release-lane.py planned), a fix reaches every
+# repository with no person's step:
 # scripts/release-lane.py plans what is releasable since the last vX.Y.Z,
 # points the lightweight `v7-next` tag at a release candidate (main with the
 # reusable workflows' inner calls at `@v7-next`, checked to differ in nothing
@@ -40,21 +44,26 @@ name: Release lane
 # token has `workflows`: its commit rewrites workflow files, and it makes
 # that commit through the API (scripts/api-commit.py), so GitHub signs it,
 # as the organisation's ruleset requires on every branch; so is the release
-# pull request's commit (CHANGELOG.md), made by `act` the same way (#780). A scenario that fails is played once
-# more (#843): passing then, it is flaky, named in the run's summary, and
-# fails nothing; failing twice, nothing is tagged, `v7` stays, and it is
+# pull request's commit (CHANGELOG.md), made by `act` the same way (#780). A scenario that fails is played
+# again, three attempts at most (#843, #1178): passing then, it is flaky,
+# named in the run's summary, and fails nothing; one quarantined on the
+# run's date (scenarios.yml `quarantine:`, never a `gate: true` one) fails
+# nothing either, named as Quarantined; failing on each, nothing is
+# tagged, `v7` stays, and it is
 # filed by its first failure's class (an `engine` failure a bug, a
 # `harness` or an `infrastructure` one a Task), naming the scenario and its
 # run, once: an open report of the same scenario gets a comment instead of
 # a new issue; so is a scenarios job that runs out
-# of time (the play step at 20 minutes, the job at 30), as
+# of time (the play step at 50 minutes, the job at 60), as
 # infrastructure's, naming the timeout (#690): only a run a person cancelled stays silent. A breaking change (`!`): the scenarios
-# run, then the release issue opens for a person. After `v7` moves, the
-# watch reads every adopted repository's runs for 30 minutes (a read-only
-# token; its write token is this repository's alone) and, on the first that
-# never started or failed in one of the engine's own steps, moves `v7`
-# back to the previous release, opens a bug with the run's link and says so
-# on the release (docs/versioning.md).
+# run, then the release issue opens for a person. `v7` moves with a lease
+# on the commit it was at, `previous` the release there (#1178); `act` holds
+# the concurrency group `release-lane-move` and moves nothing while a watch
+# runs. Once `v7` moved, `act` leaves `lane-release` ({version, previous,
+# major, moved_at}) for release-watch.yml, a workflow of its own (#1178),
+# which watches every adopted repository's runs for 30 minutes and moves
+# `v7` back on the first engine failure (docs/versioning.md): the next lane
+# does not wait for it.
 #
 # A lane on a candidate already tried replays only what did not pass on it
 # (#929): the candidate keeps a `v7-next` already built on main's commit
@@ -70,8 +79,9 @@ name: Release lane
 # every caller, one already at `v7-next` with its text from before the
 # lane's pull request, so `back` puts the callers where the lane found them.
 #
-# It runs on main's own code, never a fork's: workflow_run of a push to main,
-# or a maintainer's dispatch. The jobs that push tags and hold the test
+# It runs on main's own code, never a fork's: workflow_run of a push to main
+# or of a merge group of this repository's merge queue, or a maintainer's
+# dispatch; its run-name says which run of "Pull request" and its commit. The jobs that push tags and hold the test
 # identity's tokens (DX_TEST_TOKEN, and DX_TEST_FORK_TOKEN, which may fork
 # the test repository, #694) run in the `release` environment, which only
 # main may use.
@@ -536,6 +546,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: release
+    # #1178: `vN` moves in this group alone, which release-watch.yml's watch
+    # holds while it may move it back: a release waits for a watch, never
+    # the whole lane. Its timeout counts from the job's start.
+    concurrency:
+      group: release-lane-move
+      cancel-in-progress: false
     permissions:
       contents: read
     outputs:
@@ -625,14 +641,30 @@ jobs:
           cp "$results" "$RUNNER_TEMP/lane/results.md"
           jq -n --arg sha "$SHA" --arg next "$NEXT" '{sha: $sha, next: $next}' > "$RUNNER_TEMP/lane/key.json"
           # Exit 1 with its JSON when v7 moved but the Release failed: the
-          # outputs are written first, so the watch still runs.
+          # outputs and the lane-release record are written first, so the
+          # watch still runs.
           status=0
           out=$(python3 scripts/release-lane.py act --plan "$RUNNER_TEMP/plan.json" --results "$results" --repo "$GITHUB_REPOSITORY" --run "$RUN_URL") || status=$?
           echo "$out"
           if [ -n "$out" ]; then
             for key in "do" version previous moved_at; do echo "$key=$(jq -r --arg k "$key" '.[$k] // ""' <<<"$out")" >> "$GITHUB_OUTPUT"; done
+            # What release-watch.yml watches (#1178), only once vN moved.
+            if [ -n "$(jq -r '.moved_at // ""' <<<"$out")" ]; then
+              mkdir -p "$RUNNER_TEMP/lane-release"
+              jq '{version, previous, major, moved_at}' <<<"$out" > "$RUNNER_TEMP/lane-release/release.json"
+            fi
           fi
           exit "$status"
+
+      # The release release-watch.yml watches (#1178): uploaded only when vN
+      # moved (no file, no artifact), even when act failed after the move.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lane-release
+          path: ${{ runner.temp }}/lane-release/
+          if-no-files-found: ignore
+          overwrite: true
 
       # What this lane passed on its candidate (#929): the next lane on the
       # same one plays only the rest (release-scenarios.py passed).
@@ -643,58 +675,3 @@ jobs:
           path: ${{ runner.temp }}/lane/
           if-no-files-found: ignore
           overwrite: true
-
-  watch:
-    name: Watch the repositories for 30 minutes
-    needs: act
-    # always(): v7 moved even when act failed after it (its Release).
-    if: always() && needs.act.outputs.do == 'release' && needs.act.outputs.moved_at != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - name: App token (every repository's runs, read only)
-        id: read
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          permission-actions: read
-          permission-metadata: read
-          permission-organization-custom-properties: read
-
-      - name: App token (this repository's tags, issues and release)
-        id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write # moving v7 back, and the release's notes
-          permission-issues: write
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
-
-      # GitHub's API rate limit (#925): gh waits for its reset, within this
-      # job's time (scripts/gh-wait.sh), before the job's first gh.
-      - name: The waiting gh (#925)
-        env:
-          TIMEOUT: 45
-        run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
-
-      - name: Watch, and move v7 back on the first engine failure
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          GH_READ_TOKEN: ${{ steps.read.outputs.token }}
-          VERSION: ${{ needs.act.outputs.version }}
-          PREVIOUS: ${{ needs.act.outputs.previous }}
-          SINCE: ${{ needs.act.outputs.moved_at }}
-        run: python3 scripts/release-lane.py watch --repo "$GITHUB_REPOSITORY" --version "$VERSION" --previous "$PREVIOUS" --since "$SINCE" --minutes 30 --every 120

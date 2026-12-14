@@ -368,3 +368,60 @@ def test_c9_a_running_watch_holds_the_move_and_says_why(tmp_path):
     # A finished watch holds nothing.
     fake = release_run(watches=[{"status": "completed", "conclusion": "success", "databaseId": 9, "url": "u"}])
     assert lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path)).get("moved_at")
+
+
+# C10: the watch in a workflow of its own.
+
+def test_c10_check_workflow_holds_the_lane_and_the_watch():
+    seen = []
+    lane.check_workflow(lambda name, got, want=True: seen.append((name, got == want)))
+    failed = [name for name, ok in seen if not ok]
+    assert seen and failed == []
+    names = " ".join(name for name, _ in seen)
+    for part in ("no `watch` job", "release-lane-move", "lane-release", "workflow_dispatch"):
+        assert part in names, part
+
+
+def test_c10_the_real_files_have_no_watch_in_the_lane_and_share_the_group():
+    import yaml
+    lane_wf = yaml.safe_load((ROOT / ".github/workflows/release-lane.yml").read_text(encoding="utf-8"))
+    watch_wf = yaml.safe_load((ROOT / ".github/workflows/release-watch.yml").read_text(encoding="utf-8"))
+    assert "watch" not in lane_wf["jobs"]
+    group = {"group": "release-lane-move", "cancel-in-progress": False}
+    assert lane_wf["jobs"]["act"]["concurrency"] == group
+    assert watch_wf["jobs"]["watch"]["concurrency"] == group
+    on = watch_wf.get("on") or watch_wf.get(True)
+    assert "workflow_dispatch" not in on and on["workflow_run"]["workflows"] == ["Release lane"]
+    text = (ROOT / ".github/workflows/release-watch.yml").read_text(encoding="utf-8")
+    assert "--previous" not in text and "inputs." not in text
+    steps = watch_wf["jobs"]["watch"]["steps"]
+    dl = [s for s in steps if "download-artifact" in str(s.get("uses"))]
+    assert dl and dl[0]["with"]["name"] == "lane-release" and "workflow_run.id" in str(dl[0]["with"]["run-id"])
+    assert any("--release" in str(s.get("run")) for s in steps)
+
+
+def test_c10_check_workflow_fails_a_lane_with_a_watch_job_or_a_watch_with_previous(tmp_path):
+    import yaml
+    lane_wf = yaml.safe_load((ROOT / ".github/workflows/release-lane.yml").read_text(encoding="utf-8"))
+    watch_text = (ROOT / ".github/workflows/release-watch.yml").read_text(encoding="utf-8")
+    bad_lane = tmp_path / "lane.yml"
+    lane_wf["jobs"]["watch"] = {"runs-on": "ubuntu-latest", "steps": []}
+    bad_lane.write_text(yaml.safe_dump(lane_wf))
+    bad_watch = tmp_path / "watch.yml"
+    bad_watch.write_text(watch_text.replace("--release ", "--previous \"$P\" --release ").replace("on:\n", "on:\n  workflow_dispatch:\n", 1))
+    seen = []
+    lane.check_workflow(lambda name, got, want=True: seen.append((name, got == want)), str(bad_lane), str(bad_watch))
+    failed = " ".join(name for name, ok in seen if not ok)
+    assert "no `watch` job" in failed and "--previous" in failed and "workflow_dispatch" in failed
+
+
+def test_c10_the_watch_reads_its_release_from_the_artifact(tmp_path):
+    good = {"version": "v7.4.0", "previous": "v7.3.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"}
+    assert lane.watched_release(good) == good
+    for wrong in (dict(good, version="7.4.0"), dict(good, previous="v6.9.0"), dict(good, previous="latest"), dict(good, major="v8"), dict(good, moved_at="")):
+        try:
+            lane.watched_release(wrong)
+            raised = False
+        except ValueError:
+            raised = True
+        assert raised, wrong

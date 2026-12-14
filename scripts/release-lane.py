@@ -53,21 +53,32 @@ in the test repository; a breaking change waits on a person.
         (`gh pr update-branch`, its new head's checks waited for again)
         and the merge changed CHANGELOG.md alone (#925); an earlier lane's
         release pull request still open is reused (#925), `vN` moved to it
-        (lightweight: `git tag -f` and a force push of that ref alone), its
-        GitHub Release published or, when engine-release.yml made it first,
-        edited; JSON {moved_at, version, previous[, error]} on stdout, and
-        exit 1 when `vN` moved but the Release failed (the watch still runs)
-  release-lane.py watch --repo R --version V --previous P --since ISO
+        (lightweight: `git tag -f` and a push of that ref alone, with a
+        lease on the commit `vN` was at, #1178), its GitHub Release
+        published or, when engine-release.yml made it first, edited; JSON
+        {moved_at, version, previous, major[, error]} on stdout, `previous`
+        the highest vN.x.y at `vN` before the move (#1178), and exit 1 when
+        `vN` moved but the Release failed (the watch still runs) or when
+        the lease was refused (`vN` did not move). Nothing moves while a
+        run of release-watch.yml is queued or in progress (#1178), and
+        `act` names in a Quarantined line each scenario that failed while
+        quarantined (scenarios.yml `quarantine:`), which fails nothing
+  release-lane.py watch --repo R --release FILE
                         [--minutes 30] [--every 120] [--org O] [--property P]
-        for `--minutes` after `vN` moved, every `--every` seconds: the runs
+        release-watch.yml's (#1178): FILE is the lane's `lane-release`
+        artifact, {version, previous, major, moved_at} (`watched_release`),
+        never an input. For `--minutes` after `vN` moved, every `--every`
+        seconds: the runs
         of every adopted repository (org.yml `adopted-property`) since the
         move that ended in `startup_failure` (but for a workflow whose
         last run before the move for the same event ended so too, #1043,
         #1094) or failed in one of the
         engine's own steps of an engine job (ENGINE_STEPS, never the
         product's lint or tests inside it), read with GH_READ_TOKEN; on the
-        first, `vN` back at P, a bug with the
-        run's link, and the release says so
+        first, `vN` back at `previous` with a lease on the watched
+        release's commit (#1178: when a later release moved `vN` first, it
+        stays there, and the release says why), a bug with the run's link,
+        and the release says so
   release-lane.py --test
 
 Every command goes through `sh`, so the self-test records them with a fake
@@ -466,7 +477,7 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
         # the tag is out, `vN` stays, and nothing is watched.
         return {"version": version, "previous": previous,
                 "error": f"{version} is tagged, but {major} did not move: it was no longer at {lease[:12] or 'nothing'} when pushed ({err})"}
-    out = {"moved_at": now(), "version": version, "previous": previous}
+    out = {"moved_at": now(), "version": version, "previous": previous, "major": major}
     # From here `vN` moved: whatever fails, the watch must still run.
     try:
         notes = run("python3", os.path.join(HERE, "changelog.py"), "notes", version)
@@ -978,6 +989,27 @@ def rollback_bug(p, link, stays=""):
                              f"Given the fix, when the next release reaches the adopted repositories, then no run fails in the engine's own steps and `{major}` stays.")}
 
 
+VERSION_TAG = re.compile(r"^(v\d+)\.\d+\.\d+$")
+
+
+def watched_release(d):
+    """The release release-watch.yml watches (#1178), as the lane's `act`
+    wrote it to its `lane-release` artifact: {version, previous, major,
+    moved_at}, checked: `version` and `previous` are `vN.x.y` tags of the
+    same `major`, `moved_at` a time; a ValueError otherwise, and nothing
+    is watched or moved. Pure."""
+    d = d if isinstance(d, dict) else {}
+    version, previous, major, moved_at = (str(d.get(k) or "") for k in ("version", "previous", "major", "moved_at"))
+    v, prev = VERSION_TAG.match(version), VERSION_TAG.match(previous)
+    if not v or not prev or v.group(1) != major or prev.group(1) != major:
+        raise ValueError(f"lane-release names no release to watch: version {version!r}, previous {previous!r}, major {major!r}")
+    try:
+        parse_time(moved_at)
+    except ValueError:
+        raise ValueError(f"lane-release names no time of the move: {moved_at!r}") from None
+    return {"version": version, "previous": previous, "major": major, "moved_at": moved_at}
+
+
 def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, minutes=30, every=120, root=".", read=None):
     """Returns the failed run it rolled back on, or None. `read` reads every
     repository's runs (a read-only token for the installation); `run`
@@ -1008,6 +1040,14 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
         waited += every
 
 
+def _raises_value(fn):
+    try:
+        fn()
+    except ValueError as err:
+        return err
+    return None
+
+
 def _raises(fn):
     try:
         fn()
@@ -1016,11 +1056,42 @@ def _raises(fn):
     return None
 
 
-def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "release-lane.yml")):
+MOVE_GROUP = "release-lane-move"
+
+
+def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "release-lane.yml"),
+                   watch_path=os.path.join(ROOT, ".github", "workflows", WATCH)):
     """What the self-test cannot see in a fake: the tokens release-lane.yml
-    mints, and that the watch runs once `vN` moved even when `act` failed."""
+    and release-watch.yml mint, and (#1178) that the watch is a workflow of
+    its own that runs once `vN` moved even when `act` failed, reading the
+    release from the lane's `lane-release` artifact alone."""
     import yaml
     jobs = (yaml.safe_load(open(path, encoding="utf-8")) or {}).get("jobs") or {}
+    watch_doc = yaml.safe_load(open(watch_path, encoding="utf-8")) or {}
+    watch_on = watch_doc.get("on", watch_doc.get(True)) or {}
+    wjob = (watch_doc.get("jobs") or {}).get("watch") or {}
+    wsteps = wjob.get("steps") or []
+    check("#1178 C10: workflow: the lane has no `watch` job", "watch" in jobs, False)
+    check(f"#1178 C10: workflow: act and release-watch's watch share the group {MOVE_GROUP}, never cancelled",
+          (jobs.get("act", {}).get("concurrency"), wjob.get("concurrency")), ({"group": MOVE_GROUP, "cancel-in-progress": False},) * 2)
+    astep_ = next((st for st in jobs.get("act", {}).get("steps") or [] if st.get("id") == "act"), {})
+    check("#1178 C10: workflow: act uploads lane-release whatever it decided, from the file its act step writes once vN moved",
+          ([(st.get("with") or {}).get("path") for st in jobs.get("act", {}).get("steps") or []
+            if "upload-artifact" in str(st.get("uses")) and st.get("if") == "always()" and (st.get("with") or {}).get("name") == "lane-release"],
+           "lane-release/release.json" in str(astep_.get("run"))), (["${{ runner.temp }}/lane-release/"], True))
+    loads = [st for st in wsteps if "download-artifact" in str(st.get("uses"))]
+    wrun = " ".join(str(st.get("run")) for st in wsteps if "release-lane.py watch" in str(st.get("run")))
+    check("#1178 C10: workflow: the watch reads previous from the lane run's lane-release artifact, with --release and no --previous",
+          ([((st.get("with") or {}).get("name"), (st.get("with") or {}).get("run-id")) for st in loads],
+           "--release \"$RUNNER_TEMP/lane-release/release.json\"" in wrun, "--previous" in wrun or "--version" in wrun),
+          ([("lane-release", "${{ github.event.workflow_run.id }}")], True, False))
+    check("#1178 C10: workflow: release-watch.yml has no workflow_dispatch, and runs on the lane's completed runs alone",
+          ("workflow_dispatch" in watch_on, (watch_on.get("workflow_run") or {}).get("workflows"), "inputs." in open(watch_path, encoding="utf-8").read()),
+          (False, ["Release lane"], False))
+    check("#1178 workflow: the watch runs on this repository's lane of main alone, reading another run's artifact",
+          ("head_repository.full_name == github.repository" in str(wjob.get("if")), "head_branch == 'main'" in str(wjob.get("if")),
+           wjob.get("permissions"), wjob.get("environment")),
+          (True, True, {"contents": "read", "actions": "read"}, "release"))
 
     def tokens(job):
         return [st.get("with") or {} for st in jobs.get(job, {}).get("steps") or [] if "create-github-app-token" in str(st.get("uses"))]
@@ -1036,12 +1107,11 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     check("C8: workflow: the triage's bot-bug job and the reproduction take an issue that starts with the lane's mark",
           (f"startsWith(github.event.issue.body, '{MARK[:-4].strip()}')" in str(triage["nightly"]["if"]), len(nightly_env) > 0 and all(f"startsWith(github.event.issue.body, '{MARK[:-4].strip()}')" in e for e in nightly_env),
            "vars.DX_BOT_LOGIN" in str(triage["nightly"]["if"])), (True, True, True))
-    watch_tokens = tokens("watch")
+    watch_tokens = [st.get("with") or {} for st in wsteps if "create-github-app-token" in str(st.get("uses"))]
     writes = [t for t in watch_tokens if any(v == "write" for k, v in t.items() if k.startswith("permission-"))]
     check("workflow: the watch's write token is this repository's alone", bool(writes) and all(t.get("repositories") for t in writes), True)
     wide = [t for t in watch_tokens if not t.get("repositories")]
     check("workflow: the watch's installation-wide token only reads", bool(wide) and all(v in ("read",) for t in wide for k, v in t.items() if k.startswith("permission-")), True)
-    check("workflow: the watch runs once v7 moved, even when act failed after", "always()" in str(jobs.get("watch", {}).get("if")), True)
     # The move and back jobs wait on the callers pull request's checks with
     # the token each passes as DX_CALLERS_TOKEN: that token reads them (#627).
     used, minted = [], []
@@ -1088,8 +1158,8 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     check("#929 workflow: the move job reads its own repository's earlier runs, and nothing more",
           (jobs.get("move", {}).get("permissions"), (gstep.get("env") or {}).get("GH_TOKEN")), ({"contents": "read", "actions": "read"}, "${{ github.token }}"))
     check("#929 workflow: act uploads scenarios-results whatever it decided",
-          [(st.get("with") or {}).get("name") for st in jobs.get("act", {}).get("steps") or [] if "upload-artifact" in str(st.get("uses")) and st.get("if") == "always()"],
-          ["scenarios-results"])
+          "scenarios-results" in [(st.get("with") or {}).get("name") for st in jobs.get("act", {}).get("steps") or []
+                                  if "upload-artifact" in str(st.get("uses")) and st.get("if") == "always()"], True)
     psteps = play.get("steps") or []
     # #929: on a re-run alone, play mints the callers' App token, used by
     # its own step that moves them again, never by the scenarios.
@@ -1182,6 +1252,11 @@ def self_test():
     check("#1178 C9: a watch running holds the move: nothing pushed, and it says why",
           (held_back["do"], "a watch of the last release is running (W)" in held_back["why"], [c for c in busy.calls if "push" in c or c[:3] == ("gh", "pr", "create")]),
           ("none", True, []))
+    check("#1178 C10: the watch's release comes checked from lane-release, a previous of another major or none refused",
+          (watched_release({"version": "v7.4.0", "previous": "v7.3.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})["previous"],
+           isinstance(_raises_value(lambda: watched_release({"version": "v7.4.0", "previous": "v6.9.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})), ValueError),
+           isinstance(_raises_value(lambda: watched_release({"version": "v7.4.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})), ValueError)),
+          ("v7.3.0", True, True))
     held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
     check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
           (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
@@ -1539,9 +1614,7 @@ def main(argv):
     ap.add_argument("--plan", default="")
     ap.add_argument("--results", default="")
     ap.add_argument("--run", default="")
-    ap.add_argument("--version", default="")
-    ap.add_argument("--previous", default="")
-    ap.add_argument("--since", default="")
+    ap.add_argument("--release", default="")
     ap.add_argument("--minutes", type=int, default=30)
     ap.add_argument("--every", type=int, default=120)
     ap.add_argument("--org", default="")
@@ -1608,14 +1681,17 @@ def main(argv):
         return 1 if d.get("error") else 0
     if a.mode == "watch":
         conf = org.load()
-        p = {"version": a.version, "previous": a.previous, "major": f"v{a.version.lstrip('v').split('.')[0]}"}
+        # #1178: the release, its previous one and the move's time from the
+        # lane's lane-release artifact alone; its version must be a tag.
+        p = watched_release(load(a.release))
+        sh("git", "rev-parse", "--verify", "-q", f"refs/tags/{p['version']}^{{commit}}")
         # GH_READ_TOKEN reads every repository's runs; GH_TOKEN writes here.
         token = os.environ.get("GH_READ_TOKEN") or os.environ.get("GH_TOKEN", "")
         read_env = dict(os.environ, GH_TOKEN=token)
 
         def read(*argv, input=None):
             return sh(*argv, input=input, env=read_env)
-        bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), a.since,
+        bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), p["moved_at"],
                     minutes=a.minutes, every=a.every, read=read)
         print(json.dumps({"rolled_back": bool(bad and bad.get("rolled_back")), "run": (bad or {}).get("html_url", "")}))
         return 0
