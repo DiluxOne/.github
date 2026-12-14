@@ -370,11 +370,20 @@ def test_c4_rate_limited_deciders_read_keeps_accepted(tmp_path, monkeypatch):
     ready = steps.workflow("issue-accepted.yml")["jobs"]["ready"]
     where = {x.get("id"): x for x in ready["steps"] if x.get("id")}
 
-    def guard(key, rc, out, name):
+    # One decision for both reads (#1205): the same script, never two
+    # copies of the shell that can drift.
+    assert where["guard"]["run"].strip() == where["guard-after"]["run"].strip() == "bash .dx-central/scripts/accept-guard.sh"
+    real = (ROOT / "scripts" / "accept-guard.sh").read_text()
+
+    def guard(key, rc, out, name, labels="accepted"):
         decider = f"import sys\nprint({out!r})\nsys.exit({rc})\n"
-        return steps.run(where[key], tmp_path / name, central=False, stubs={"gh": ""},
-                         files={".dx-central/scripts/deciders.py": decider},
+        gh = f"case \"$*\" in *labels*) printf '%s\\n' {labels!r} | tr ',' '\\n' ;; esac"
+        return steps.run(where[key], tmp_path / name, central=False, stubs={"gh": gh},
+                         files={".dx-central/scripts/deciders.py": decider, ".dx-central/scripts/accept-guard.sh": real},
                          exprs={"inputs.label": "accepted", "github.event.issue.number": "7", "github.event.sender.login": "eve"})
+
+    def writes(ran):
+        return [c for c in ran.of("gh") if c[:2] != ["api", "repos/o/r/issues/7/labels"]]
 
     first = guard("guard", 3, f"rate_limited={reset}", "first")
     assert first.code == 0, first.stdout + first.stderr
@@ -409,11 +418,15 @@ def test_c4_rate_limited_deciders_read_keeps_accepted(tmp_path, monkeypatch):
     # A decider after the reset: the check runs. Still limited: the label
     # stays and nothing is checked nor sealed. Anyone else: it comes off.
     passed = guard("guard-after", 0, "eve may", "after-ok")
-    assert (passed.code, passed.calls, passed.output) == (0, [], {"passed": "true"})
+    assert (passed.code, writes(passed), passed.output) == (0, [], {"passed": "true"})
     still = guard("guard-after", 3, f"rate_limited={reset}", "after-limited")
-    assert (still.code, still.calls, still.output) == (0, [], {"refused": "true"})
+    assert (still.code, writes(still), still.output) == (0, [], {"refused": "true"})
+    # A maintainer who took the label off during the wait holds the issue:
+    # nothing is checked nor sealed, and nothing is written (#1205).
+    held = guard("guard-after", 0, "eve may", "after-held", labels="bug")
+    assert (held.code, writes(held), held.output) == (0, [], {"refused": "true"})
     no = guard("guard-after", 1, "eve may not", "after-no")
-    assert no.output == {"refused": "true"} and no.of("gh")[0][-2:] == ["--remove-label", "accepted"]
+    assert no.output == {"refused": "true"} and writes(no)[0][-2:] == ["--remove-label", "accepted"]
 
     monkeypatch.setitem(steps.FUNCS, "hashFiles", lambda *paths: "abc")
     base = dict(ctx, **{"steps.guard.outputs.refused": "", "steps.guard-after.outputs.refused": "", "steps.guard-after.outputs.passed": ""})

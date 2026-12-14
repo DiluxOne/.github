@@ -18,7 +18,8 @@ def run_guard(tmp_path, rc):
     s = steps.step("issue-accepted.yml", "guard", job="ready")
     decider = f"import sys\nprint('not a decider: ' + ' '.join(sys.argv[1:]))\nsys.exit({rc})\n"
     return steps.run(s, tmp_path, central=False, stubs={"gh": ""},
-                     files={".dx-central/scripts/deciders.py": decider},
+                     files={".dx-central/scripts/deciders.py": decider,
+                            ".dx-central/scripts/accept-guard.sh": (ROOT / "scripts/accept-guard.sh").read_text(encoding="utf-8")},
                      exprs={"inputs.label": "accepted", "github.event.issue.number": "7", "github.event.sender.login": "eve"})
 
 
