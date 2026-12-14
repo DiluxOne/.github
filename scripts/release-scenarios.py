@@ -201,7 +201,9 @@ after GitHub's back-off within the scenario's limit, then named.
         or killed while pointing: could not tell, never "nothing moved");
         exits 1 when a row of FILE fails. With --moved-dir, every
         attempt's record under DIR (#929, `read_moved_dir`), each caller
-        put back as the earliest attempt that recorded it found it
+        put back as the earliest attempt that recorded it found it. First,
+        the callers pull request this run (DX_LANE_RUN) left open on
+        `ci/callers-<ref>` is closed with its branch (#1201, `close_own`)
   release-scenarios.py --test
 """
 import ast
@@ -2032,7 +2034,7 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
     it merged. Raises, naming the pull request and the check, on a required
     check that fails or is cancelled, a pull request that closes, a head
     that moves, or `minutes` running out."""
-    waited, queued, why = 0, False, "its checks did not finish"
+    waited, sent, why = 0, False, "its checks did not finish"
     while True:
         view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state,headRefOid,statusCheckRollup") or "{}")
         if view.get("mergedAt"):
@@ -2041,7 +2043,7 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
             raise RuntimeError(f"the pull request {url} that moves them closed unmerged")
         if view.get("headRefOid") and view["headRefOid"] != head:
             raise RuntimeError(f"the pull request {url} that moves them changed head ({view['headRefOid']}, not {head})")
-        if not queued:
+        if not sent:
             required = required_checks(repo, number, run)
             bad = [c.get("name") for c in required if c.get("bucket") in ("fail", "cancel")]
             if bad:
@@ -2050,8 +2052,15 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
             pending = [c.get("name") or c.get("context") for c in rollup if (c.get("status") or c.get("state") or "").upper() not in DONE]
             pending += [c.get("name") for c in required if c.get("bucket") not in ("pass", "skipping")]
             if rollup and not pending:
-                run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
-                queued, why = True, "it did not merge from the merge queue"
+                try:
+                    run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
+                except RuntimeError:
+                    # Queued already by another job's `wait_merged` (#1201):
+                    # waited for, never closed for it.
+                    q = queued(repo, number, run)
+                    if not (q and q[1]):
+                        raise
+                sent, why = True, "it did not merge from the merge queue"
             else:
                 why = f"its check {pending[0]} did not finish" if pending else "it reported no check"
         if waited >= minutes * 60:
@@ -2099,17 +2108,47 @@ def leftovers(repo, ref, at, run=gh, central=None, base=None):
     return out
 
 
-def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20):
+def lane_change(repo, number, run=gh, central=None):
+    """What the callers pull request `number` changes other than the
+    engine's ref in the callers it changes (`not_only_ref`, read from
+    GitHub), None when nothing."""
+    pull = json.loads(run("api", f"repos/{repo}/pulls/{number}") or "{}")
+    pages = json.loads(run("api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files") or "[]")
+    files = [str(f.get("filename") or "") for page in pages for f in (page if isinstance(page, list) else [page])]
+    names = [os.path.basename(f) for f in files if os.path.dirname(f) == ".github/workflows"]
+    if not names:
+        return "it changes no caller"
+    return not_only_ref(repo, number, pull["base"]["sha"], pull["head"]["sha"], names, central or central_of(), run)
+
+
+def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20, central=None):
     """The callers pull request another job opened (#929), waited for until
-    it merged, never queued nor closed here: that job queues it. Raises,
-    naming it, when it closes unmerged or `minutes` run out."""
-    waited = 0
+    it merged, never closed here. Once it is CLEAN and out of the merge
+    queue (#1201: a queue entry dropped, or the job that opened it gone),
+    it is queued here at its head, as `merge_when_checked` does, once
+    `lane_change` finds it changes nothing but the engine's ref. Raises,
+    naming it, when it closes unmerged, changes more, or `minutes` run
+    out."""
+    waited, checked = 0, None
     while True:
-        view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state") or "{}")
+        view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state,mergeStateStatus,headRefOid") or "{}")
         if view.get("mergedAt"):
             return
         if view.get("state") == "CLOSED":
             raise RuntimeError(f"the pull request {url} that moves them, opened by another job, closed unmerged")
+        head = view.get("headRefOid")
+        if view.get("mergeStateStatus") == "CLEAN" and head:
+            q = queued(repo, number, run)
+            if q is not None and q[0] == "OPEN" and not q[1]:
+                if checked != head:
+                    differs = lane_change(repo, number, run, central)
+                    if differs:
+                        raise RuntimeError(f"the pull request {url} that moves them changes more than the engine's ref, so the lane does not merge it: {differs}")
+                    checked = head
+                try:
+                    run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
+                except RuntimeError as e:
+                    print(f"::warning::could not queue {url}, waited for all the same: {e}", file=sys.stderr)
         if waited >= minutes * 60:
             raise RuntimeError(f"the pull request {url} that moves them, opened by another job, did not merge in {minutes} minutes")
         sleep(POLL)
@@ -2119,9 +2158,52 @@ def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20):
 # How many polls a callers branch with no pull request and the same head is
 # another job's before it is a leftover to delete (#929).
 STALE = 2
+# The mark the lane's callers pull request carries in its body (#1201): the
+# run that opened it and the candidate (`v7-next`'s sha) it was opened for.
+CALLERS_MARK = re.compile(r"<!-- dx-lane-callers: run=(\S+) candidate=(\S+) -->")
 
 
-def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, minutes=20):
+def lane_run(env=None):
+    """This lane run and its candidate (#1201), from DX_LANE_RUN and
+    DX_CANDIDATE, which release-lane.yml sets on the steps that move the
+    callers: {run, candidate}, each "" when unknown."""
+    env = os.environ if env is None else env
+    return {"run": str(env.get("DX_LANE_RUN") or ""), "candidate": str(env.get("DX_CANDIDATE") or "")}
+
+
+def callers_mark(lane):
+    """The mark of `lane`'s callers pull request (#1201). Pure."""
+    return f"<!-- dx-lane-callers: run={lane.get('run') or '-'} candidate={lane.get('candidate') or '-'} -->"
+
+
+def mark_of(body):
+    """The {run, candidate} a callers pull request's body names (#1201),
+    each "" when it names none. Pure."""
+    m = CALLERS_MARK.search(str(body or ""))
+    got = (m.group(1), m.group(2)) if m else ("-", "-")
+    return {"run": "" if got[0] == "-" else got[0], "candidate": "" if got[1] == "-" else got[1]}
+
+
+def leftover_pull(repo, number, lane, run=gh, body=None):
+    """Why the open callers pull request `number` is a leftover of another
+    run (#1201), else None (a run still in progress on it: waited for): it
+    names neither this run nor this candidate (`lane`, when known), or one
+    of its required checks failed or was cancelled."""
+    if lane.get("run") or lane.get("candidate"):
+        if body is None:
+            view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "body") or "{}")
+            body = view.get("body") if isinstance(view, dict) else ""
+        theirs = mark_of(body)
+        same = (lane.get("run") and theirs["run"] == lane["run"]) or (lane.get("candidate") and theirs["candidate"] == lane["candidate"])
+        if not same:
+            return f"it was opened for {'the candidate ' + theirs['candidate'] if theirs['candidate'] else 'no candidate it names'}, not {lane.get('candidate') or 'this run'}"
+    bad = [c.get("name") for c in required_checks(repo, number, run) if isinstance(c, dict) and c.get("bucket") in ("fail", "cancel")]
+    if bad:
+        return f"its required check {bad[0]} failed"
+    return None
+
+
+def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, minutes=20, lane=None):
     """The test repository's callers at `ref` (`v7-next` while the lane
     tries a candidate, `v7` once the installer plays them), so what plays
     is that ref's engine; with `back` ({name: text}), those callers put back
@@ -2139,8 +2221,12 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     for `STALE` polls is a leftover, deleted and made anew. Every caller it finds already at `ref` is
     returned too, with the text it had before the lane's pull request that
     moved it there (#929, `leftovers`), so `back` puts back the ref from
-    before any lane."""
+    before any lane. An open pull request another run left (#1201,
+    `leftover_pull`: it names neither this run nor this candidate, `lane`,
+    by default `lane_run()`, or a required check of it failed) is closed
+    with its branch, and the lane opens its own, marked `callers_mark`."""
     import base64
+    lane = lane_run() if lane is None else lane
     if central is None:
         sys.path.insert(0, HERE)
         import org
@@ -2180,11 +2266,24 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     # pull request soon open: waited for, never a second) or a leftover of
     # a run that died. A branch is deleted only once it is stale: no pull
     # request and the same head for `STALE` polls.
-    seen, waited, total = None, 0, 0
+    seen, waited, total, closed = None, 0, 0, set()
     while True:
-        opened = json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url") or "[]")
+        opened = [p for p in json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url,body") or "[]")
+                  if str(p.get("number")) not in closed]
+        stale = leftover_pull(repo, str(opened[0]["number"]), lane, run, opened[0].get("body")) if opened else None
+        if stale:
+            # Another run's (#1201): closed with its branch, and the lane
+            # opens its own instead of waiting for nothing.
+            print(f"::notice::closing {opened[0].get('url') or opened[0]['number']}, a callers pull request another run left: {stale}", file=sys.stderr)
+            try:
+                run("pr", "close", str(opened[0]["number"]), "--repo", repo, "--delete-branch")
+            except RuntimeError as e:
+                raise RuntimeError(f"the pull request {opened[0].get('url') or opened[0]['number']} another run left ({stale}) could not be closed: {e}")
+            closed.add(str(opened[0]["number"]))
+            seen = None
+            continue
         if opened:
-            wait_merged(repo, str(opened[0]["number"]), str(opened[0].get("url") or opened[0]["number"]), run, sleep, minutes)
+            wait_merged(repo, str(opened[0]["number"]), str(opened[0].get("url") or opened[0]["number"]), run, sleep, minutes, central)
             changes = read()
             if not changes:
                 return leftovers(repo, ref, at, run, central)
@@ -2221,7 +2320,7 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     # The head it created the branch at (#1112): never that branch read back.
     commit_files(repo, branch, {f".github/workflows/{name}": new for name, _, new in changes}, title, run, head=head)
     url = run("pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body-file", "-",
-              input=f"The release lane's scenarios (scripts/release-scenarios.py): {title[4:]}.\n").strip()
+              input=f"The release lane's scenarios (scripts/release-scenarios.py): {title[4:]}.\n\n{callers_mark(lane)}\n").strip()
     number = url.rstrip("/").rsplit("/", 1)[-1]
     try:
         pull = json.loads(run("api", f"repos/{repo}/pulls/{number}") or "{}")
@@ -2266,6 +2365,26 @@ def put_back(repo, ref, moved, callers=gh, central=None, sleep=time.sleep, minut
         point_callers(repo, ref, callers, central, back={m["name"]: m["before"] for m in moved}, sleep=sleep, minutes=minutes)
     except (RuntimeError, ValueError) as e:
         return [{"id": "callers", "ok": False, "why": [f"the callers were not put back from {ref}: {e}"], "run": "", "class": "harness"}]
+    return []
+
+
+def close_own(repo, ref, lane, run=gh):
+    """The callers pull request this run (`lane`'s `run`) left open on
+    `ci/callers-<ref>` (#1201: a run cancelled while it waited for it)
+    closed with its branch: [] once it is, or when there is none or the
+    run is unknown, else one failing `callers` row that says why. Another
+    run's is left to that run's `move` (`leftover_pull`)."""
+    if not lane.get("run"):
+        return []
+    branch = f"ci/callers-{ref}"
+    try:
+        opened = json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url,body") or "[]")
+        for p in opened:
+            if mark_of(p.get("body"))["run"] == lane["run"]:
+                run("pr", "close", str(p["number"]), "--repo", repo, "--delete-branch")
+                print(f"::notice::closed {p.get('url') or p['number']}, the callers pull request this run left open", file=sys.stderr)
+    except (RuntimeError, ValueError) as e:
+        return [{"id": "callers", "ok": False, "why": [f"the callers pull request this run opened on {branch} may be left open: {e}"], "run": "", "class": "harness"}]
     return []
 
 
@@ -5146,7 +5265,10 @@ def main(argv):
         p.add_argument("--minutes", type=int, default=20)
         a = p.parse_args(argv[1:])
         moved, unread = read_moved_dir(a.moved_dir, a.ref) if a.moved_dir else read_moved(a.moved, a.ref)
-        results = (read_results(a.out) if a.out else []) + unread + put_back(a.repo, a.ref, moved, callers_gh(), minutes=a.minutes)
+        # #1201: this run's callers pull request, left open by a move
+        # cancelled while it waited, closed first.
+        own = close_own(a.repo, a.ref, lane_run(), callers_gh())
+        results = (read_results(a.out) if a.out else []) + unread + own + put_back(a.repo, a.ref, moved, callers_gh(), minutes=a.minutes)
         write_results(results, a.out)
         return 0 if all(r["ok"] for r in results) else 1
     print(__doc__, file=sys.stderr)
