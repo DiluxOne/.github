@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1172,
+  "prd_sha256": "cd488cf113421cec0f00394c4a9d4f9659b9cb0cbced91b36dca6d2d73e70814",
+  "prd": "### Problem\n\nAnyone can roll back the organisation's release from a fork.\n\n### Scope\n\n- `scripts/release-lane.py` (`runs_since`) and its self-test.\n- The header of `release-lane.yml` and `docs/workflows.md` where they describe what the watch reads.\n\n### Out of scope\n\n- The watch's other rules (engine steps, startup failures, #1043).\n\n### Acceptance criteria\n\nC1: Given a failed `pull_request` run whose head repository is a fork, when the watch reads the runs, then it is left out and `v7` stays.\nC2: Given a failed `pull_request_target` run, or a `pull_request` run from a branch of the repository itself, when the watch reads the runs, then it still counts.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T00:27:15Z",
+  "policy": "DiluxOne/.github@7779d92b3c79ac33600c2fdd09969e29f05bdbf8",
+  "how": "own-bug"
+}
