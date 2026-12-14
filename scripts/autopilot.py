@@ -9758,9 +9758,21 @@ def main(argv):
             except UnicodeDecodeError:
                 kept, dropped = None, []
             if dropped:
-                gh("pr", "comment", str(pr), "--repo", repo, "--body", synced_note(dropped))
+                # Said once per change (its parts' sha256 on the board's
+                # `workflows_synced`): a later round that drops the same
+                # change says nothing again.
+                said_sha = hashlib.sha256("".join(t for p, t in workflows_files(text) if p in dropped).encode("utf-8")).hexdigest()
+                if not (intact and st.get("workflows_synced") == said_sha):
+                    gh("pr", "comment", str(pr), "--repo", repo, "--body", synced_note(dropped))
+                    set_board(repo, pr, "pr", workflows_synced=said_sha)
                 print(f"Dropped from the workflow patch, synced by the organisation: {', '.join(dropped)}.", file=sys.stderr)
                 data = kept.encode("utf-8")
+        declined = st.get("workflows_declined") if intact and isinstance(st.get("workflows_declined"), dict) else {}
+        if data and declined.get("sha256") == hashlib.sha256(data).hexdigest():
+            # #1202 C3: a decider declined this very patch in words: it is
+            # not proposed again, and nothing waits for it.
+            print(f"The workflow patch is the one {declined.get('by') or 'a decider'} declined: it is not proposed again.", file=sys.stderr)
+            data = b""
         if data:
             try:
                 body = workflows_comment(data.decode("utf-8"), os.environ.get("HEAD", ""))

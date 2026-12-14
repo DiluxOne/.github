@@ -1662,6 +1662,26 @@ jobs:
           # Most repositories' `make pre-pr` never asks, so a failure warns.
           python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$DEFAULT" --save-pulls "$DX_IO/pulls.json" \
             || { rm -f "$DX_IO/pulls.json"; echo "::warning::The pull requests could not be saved for next-version.py: a make pre-pr that runs it will fail."; }
+          # #1202 C1: the first work round reads what those who decide
+          # answered on the issue, right after the PRD, as a continue does
+          # (`answers`, as `<answers>` documents within a bound), with when
+          # the PRD as it stands was first sealed (`receipts.py sealed-at`).
+          # A read that fails reads no answer, with a warning; never a
+          # reproduced bug's (#84), which reads its test alone.
+          export ANSWERS="$RUNNER_TEMP/answer-documents.md"
+          : > "$ANSWERS"
+          SEALED_AT=$(python3 .dx-central/scripts/receipts.py sealed-at 2>/dev/null) || SEALED_AT=""
+          export SEALED_AT
+          if [ "$LANE" != bugfix-reproduced ]; then
+            if gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/comments.json"; then
+              jq -r '.[].author.login' "$RUNNER_TEMP/comments.json" | sort -u \
+                | python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/deciders.txt" || : > "$RUNNER_TEMP/deciders.txt"
+              COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" DOCUMENTS=true python3 .dx-central/scripts/autopilot.py answers > "$ANSWERS" \
+                || { : > "$ANSWERS"; echo "::warning::#$NUMBER's answers could not be read: the work reads none."; }
+            else
+              echo "::warning::#$NUMBER's comments could not be read: the work reads no answer."
+            fi
+          fi
           python3 .dx-central/scripts/autopilot.py prompt work > "$DX_IO/prompt.md"
 
       - name: Hand it to the agent

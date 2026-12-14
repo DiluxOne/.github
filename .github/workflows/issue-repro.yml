@@ -1285,12 +1285,23 @@ jobs:
             evidence=$(jq -cn --arg why "$why" --arg report "$NUMBER" --arg run "$RUN_URL" '{why: $why, report: ($report | tonumber), run: $run}')
             NUMBER=$lane LANE=bugfix-reproduced DECIDED=policy EVIDENCE_JSON="$evidence" python3 .dx-central/scripts/receipts.py lane-decision >/dev/null
             gh issue view "$lane" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/sealed.md"
-            NUMBER=$lane BODY="$RUNNER_TEMP/sealed.md" ACCEPTED_BY="policy (lane bugfix-reproduced)" python3 .dx-central/scripts/receipts.py seal-prd
-            board=$(NUMBER=$lane BODY="$RUNNER_TEMP/sealed.md" python3 .dx-central/scripts/receipts.py board)
-            gh issue comment "$lane" --repo "$GITHUB_REPOSITORY" --body "$board" >/dev/null
-            next="The fix is #$lane: the ${BT}bugfix-reproduced${BT} lane of the autonomy policy accepted it, and the autopilot works it in the open. It must make this test pass, exactly as written, and go through every check and the review."
-            echo "issue=$lane" >> "$GITHUB_OUTPUT"
-            echo "#$lane: $why"
+            # A Spec already on it passes G3 before the seal (#1202,
+            # receipts.py seal-prd exits 3 with its errors): one that fails
+            # is not sealed, the issue says what G3 needs, and it waits for
+            # a maintainer, as one no lane accepts.
+            rc=0; sealed=$(NUMBER=$lane BODY="$RUNNER_TEMP/sealed.md" ACCEPTED_BY="policy (lane bugfix-reproduced)" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+            if [ "$rc" -eq 3 ]; then
+              errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+              gh issue comment "$lane" --repo "$GITHUB_REPOSITORY" --body "$(printf 'The Spec on this issue does not pass G3 (%sissue-schema.py check --stage spec%s), so its PRD is not sealed and the lane does not start it. G3 needs: %s. A maintainer fixes the Spec, then accepts it (%saccepted%s).\n\n%s' "$BT" "$BT" "$errors" "$BT" "$BT" "$sign")" >/dev/null
+              next="The fix is tracked in #$lane, whose Spec does not pass G3 yet: it waits for a maintainer."
+            else
+              [ "$rc" -eq 0 ] || exit "$rc"
+              board=$(NUMBER=$lane BODY="$RUNNER_TEMP/sealed.md" python3 .dx-central/scripts/receipts.py board)
+              gh issue comment "$lane" --repo "$GITHUB_REPOSITORY" --body "$board" >/dev/null
+              next="The fix is #$lane: the ${BT}bugfix-reproduced${BT} lane of the autonomy policy accepted it, and the autopilot works it in the open. It must make this test pass, exactly as written, and go through every check and the review."
+              echo "issue=$lane" >> "$GITHUB_OUTPUT"
+              echo "#$lane: $why"
+            fi
           else
             gh issue comment "$lane" --repo "$GITHUB_REPOSITORY" --body "$(printf 'No lane accepted this issue (%s), so it waits for a maintainer: accepting it (%saccepted%s) hands it to the autopilot.\n\n%s' "$why" "$BT" "$BT" "$sign")" >/dev/null
             next="The fix is tracked in #$lane, which waits for a maintainer to accept it."
@@ -1383,7 +1394,15 @@ jobs:
           # The lane's decision on the receipts (#804), never a label.
           evidence=$(jq -c --arg why "$why" --arg run "$RUN_URL" '{why: $why, run: $run, reproduced_by: .run, scenario: .scenario}' <<<"$ev")
           LANE=bugfix-reproduced DECIDED=policy EVIDENCE_JSON="$evidence" python3 .dx-central/scripts/receipts.py lane-decision >/dev/null
-          ACCEPTED_BY="policy (lane bugfix-reproduced)" python3 .dx-central/scripts/receipts.py seal-prd
+          # A Spec already on it passes G3 before the seal (#1202, exit 3):
+          # one that fails is not sealed and the issue says what G3 needs.
+          rc=0; sealed=$(ACCEPTED_BY="policy (lane bugfix-reproduced)" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'The Spec on this issue does not pass G3 (%sissue-schema.py check --stage spec%s), so its PRD is not sealed and the lane does not start it. G3 needs: %s. A maintainer fixes the Spec, then accepts it (%saccepted%s).\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$BT" "$BT" "$errors" "$BT" "$BT")" >/dev/null
+            exit 0
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
           board=$(python3 .dx-central/scripts/receipts.py board)
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$board" >/dev/null
           echo "issue=$NUMBER" >> "$GITHUB_OUTPUT"

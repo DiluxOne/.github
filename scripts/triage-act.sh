@@ -187,10 +187,11 @@ own_accept() {
   # seal-prd: exit 3 and its errors): one that would stop the autopilot at
   # its draft waits here instead, on its author, with what G3 needs; a Bug
   # with no Spec yet goes on, and the autopilot writes it. This job has no
-  # checkout of the repository: its kind is none, and the threat trigger's
-  # organisation entries apply.
+  # checkout of the repository: its kind is none (KIND, when given), and the
+  # threat trigger's organisation entries apply. A check that cannot run
+  # (exit 2) is no G3 verdict: it reads as a seal that failed.
   local sealed seal_rc=0 errors
-  sealed=$(GH_TOKEN=${SEAL_TOKEN:-${GH_TOKEN:-}} ACCEPTED_BY=$AUTHOR ACCEPTED_HOW=own-bug ISSUE_TYPE=Bug KIND="" python3 "$here/receipts.py" seal-prd 2>/dev/null) || seal_rc=$?
+  sealed=$(GH_TOKEN=${SEAL_TOKEN:-${GH_TOKEN:-}} ACCEPTED_BY=$AUTHOR ACCEPTED_HOW=own-bug ISSUE_TYPE=Bug KIND=${KIND:-} python3 "$here/receipts.py" seal-prd 2>/dev/null) || seal_rc=$?
   if [ "$seal_rc" -eq 3 ]; then
     errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
     echo "accepted=false" >> "$out"

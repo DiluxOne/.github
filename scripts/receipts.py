@@ -13,7 +13,7 @@ signed by GitHub and show as Verified.
                            (#1202, issue-schema.py check --stage spec, the
                            Type from ISSUE_TYPE or GitHub, the kind from KIND):
                            one that fails is not sealed, exit 3, its errors
-                           as JSON on stdout
+                           as JSON on stdout; a check that cannot run, exit 2
   receipts.py sealed-at    when the PRD as it stands was first sealed (#1202):
                            the oldest of the last seals that share its hash,
                            so a re-acceptance of an unchanged PRD keeps it;
@@ -1121,10 +1121,9 @@ def spec_refusal(body, issue_type=None, kind=""):
     organisation's ("" for these alone). Pure but for the policy files."""
     if not any(h.startswith("Spec: ") for h, _ in schema_mod.parse(body)[0]):
         return None
-    try:
-        threats = schema_mod.spec_threats(body, kind or "")
-    except (ValueError, OSError) as err:
-        return {"ok": False, "errors": [f"the threat trigger could not be read: {err}"], "criteria": []}
+    # A trigger that cannot be read raises: the check did not run, which is
+    # no G3 failure of the Spec (seal-prd exits 2, never 3).
+    threats = schema_mod.spec_threats(body, kind or "")
     result = schema_mod.check(body, "spec", issue_type=issue_type or None, threats=threats)
     return None if result["ok"] else result
 
@@ -1643,6 +1642,10 @@ Normal
                                env=dict(os.environ, RECEIPTS_FIXTURE=d1202, GITHUB_REPOSITORY="o/r", NUMBER="7", BODY=bf, ISSUE_TYPE="Bug"))
         check("#1202 seal-prd: a Spec that fails G3 exits 3, says why, and seals nothing",
               (r1202.returncode, "no test named for C2" in r1202.stdout, os.path.isdir(os.path.join(d1202, "issues"))), (3, True, False))
+        c1202 = subprocess.run([sys.executable, os.path.abspath(__file__), "seal-prd"], capture_output=True, text=True,
+                               env=dict(os.environ, RECEIPTS_FIXTURE=d1202, GITHUB_REPOSITORY="o/r", NUMBER="7", BODY=bf, ISSUE_TYPE="Bug", KIND="no-such-kind"))
+        check("#1202 seal-prd: a check that cannot run exits 2, seals nothing and is no G3 verdict",
+              (c1202.returncode, c1202.stdout, os.path.isdir(os.path.join(d1202, "issues"))), (2, "", False))
     if not failed:
         print("all tests passed")
     return failed
@@ -1657,7 +1660,11 @@ def main(argv):
     body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
     policy_ref = os.environ.get("POLICY_REF")
     if mode == "seal-prd":
-        refused = spec_refusal(body, issue_type(repo, number), os.environ.get("KIND", ""))
+        try:
+            refused = spec_refusal(body, issue_type(repo, number), os.environ.get("KIND", ""))
+        except Exception as e:  # noqa: BLE001 — the check did not run: no seal, and no G3 verdict either
+            print(f"error: the Spec could not be checked against G3: {e}", file=sys.stderr)
+            return 2
         if refused:
             print(json.dumps(refused))
             print(f"#{number}'s Spec does not pass G3: its PRD is not sealed.", file=sys.stderr)

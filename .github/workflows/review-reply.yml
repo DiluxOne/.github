@@ -363,7 +363,9 @@ jobs:
               # declined by this answer, and the round runs without it; the
               # answer reaches its prompt with the others. A board that
               # cannot be written fails the job, and no label moves.
-              declined=$(jq -cn --arg by "$LOGIN" --arg at "${COMMENTED_AT:-$(date -u +%FT%TZ)}" '{by: $by, at: $at}')
+              # Its sha256 too: autopilot.py workflows-patch never proposes
+              # the same patch again.
+              declined=$(jq -cn --arg by "$LOGIN" --arg at "${COMMENTED_AT:-$(date -u +%FT%TZ)}" --argjson wf "$workflows" '{by: $by, at: $at, sha256: ($wf.sha256 // null)}')
               if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set workflows= "workflows_declined=$declined" 2> "$RUNNER_TEMP/board.err"; then
                 echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
                 exit 1

@@ -250,6 +250,8 @@ def test_c3_words_answer_leaves_workflows_wait(tmp_path):
     ran = answer_on_workflows_wait(tmp_path / "words", "Leave it out: no version file, and no change to plugin-checks.yml.")
     sets = [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]]
     assert any("workflows=" in c[5:] for c in sets), f"the workflow patch still waits: {ran.calls}"
+    declined = [json.loads(a.removeprefix("workflows_declined=")) for c in sets for a in c[5:] if a.startswith("workflows_declined=")]
+    assert declined and declined[0]["sha256"] == ENTRY["sha256"] and declined[0]["by"] == "boss", sets
     # A round runs: dilux-bot's continue on the issue, and no person's label.
     assert ["gh", "issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"] in ran.calls, ran.calls
     assert not [c for c in ran.calls if any("needs-human" in str(a) for a in c)], ran.calls
@@ -310,7 +312,7 @@ src/loader.py
 SPEC_BAD = SPEC_OK.replace("- C2 → tests/test_loader.py::test_c2\n", "")
 
 
-def accept_own(tmp_path, body):
+def accept_own(tmp_path, body, kind=""):
     """triage-act.sh own-bug, as issue-triage.yml's `own` job runs it, for a
     Bug its admin author wrote with BODY; gh and who-decides stood in, the
     seal in RECEIPTS_FIXTURE."""
@@ -328,7 +330,7 @@ def accept_own(tmp_path, body):
     own = {"run": 'BODY="$BODY_FILE" bash .dx-central/scripts/triage-act.sh own-bug'}
     ran = run(own, tmp_path, stubs={"gh": gh},
               env={"BODY_FILE": str(tmp_path / "body.md"), "AUTHOR": "boss", "NUMBER": "7", "GH_TOKEN": "t",
-                   "DECIDERS_PY": str(decider), "RECEIPTS_FIXTURE": str(seals), "AUTOPILOT_JSON": "null", "LABELS_JSON": "[]", "HELD": ""})
+                   "DECIDERS_PY": str(decider), "RECEIPTS_FIXTURE": str(seals), "KIND": kind, "AUTOPILOT_JSON": "null", "LABELS_JSON": "[]", "HELD": ""})
     assert ran.code == 0, ran.stdout + ran.stderr
     sealed = sorted(p.name for p in seals.rglob("prd-*.json"))
     return ran, sealed
@@ -346,6 +348,11 @@ def test_c4_accept_with_writing_checks_spec_before_seal(tmp_path):
     ran, sealed = accept_own(tmp_path / "threats", BUG + SPEC_OK.replace("src/loader.py", ".github/workflows/ci.yml"))
     assert ran.output.get("accepted") == "false" and sealed == [], ran.calls
     assert any("Spec: threats" in " ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"]), ran.calls
+    # A check that cannot run (a kind with no pack) is no G3 verdict: no
+    # seal, and the reply says the seal failed, not what G3 needs.
+    ran, sealed = accept_own(tmp_path / "crash", BUG + SPEC_OK, kind="no-such-kind")
+    said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
+    assert ran.output.get("accepted") == "false" and sealed == [] and "could not be sealed" in said and "G3 needs" not in said, said
     # A Spec that passes G3, or none yet (the autopilot writes it), is
     # accepted with its writing and sealed, as before.
     for name, body in (("good", BUG + SPEC_OK), ("none", BUG)):
@@ -413,3 +420,77 @@ def test_every_seal_path_checks_the_spec_first(tmp_path):
     ran, sealed = seal("good", ISSUE_BODY)
     assert ran.code == 0 and sealed, ran.stdout + ran.stderr
     assert not [c for c in ran.of("gh") if "--remove-label" in c and "accepted" in c], ran.calls
+
+
+# --- review 2 of #1209 ---------------------------------------------------------
+
+def stand_ins(scripts):
+    """Files for .dx-central/scripts: each a stand-in that records its call
+    and runs BODY (the real autopilot.py for `answers`)."""
+    return {f".dx-central/scripts/{name}": HELPER.format(name=name, body=body) for name, body in scripts.items()}
+
+
+def test_the_first_work_round_reads_the_answers_and_the_seal(tmp_path):
+    """C1 for the draft job too: its `prompt work` reads the deciders'
+    answers on the issue (ANSWERS) and when the PRD was sealed (SEALED_AT)."""
+    comments = [{"body": ANSWER, "createdAt": "2026-12-14T11:58:00Z", "author": {"login": "boss"}}]
+    gh = ('case "$*" in\n'
+          f"  'issue view 7 '*'--json comments'*) echo '{json.dumps(comments)}' ;;\n"
+          "  *) : ;;\n"
+          "esac\n")
+    scripts = ROOT / "scripts"
+    files = stand_ins({
+        "deciders.py": "print('boss')",
+        "receipts.py": "print('2026-12-10T10:00:00Z') if sys.argv[1:] == ['sealed-at'] else None",
+        "next-version.py": "",
+        "autopilot.py": (
+            "if sys.argv[1:] == ['answers']:\n"
+            f"    import runpy; sys.path.insert(0, {str(scripts)!r}); runpy.run_path({str(scripts / 'autopilot.py')!r}, run_name='__main__')\n"
+            "elif sys.argv[1:] == ['prompt', 'work']:\n"
+            "    print('SEALED_AT=' + os.environ.get('SEALED_AT', ''))\n"
+            "    print(open(os.environ['ANSWERS'], encoding='utf-8').read() if os.environ.get('ANSWERS') else 'no ANSWERS')"),
+    })
+    ran = run(step("autopilot.yml", "The work's task", "draft"), tmp_path, stubs={"gh": gh}, files=files, central=False,
+              env={"NUMBER": "7", "PR": "8", "BRANCH": "feat/7-x", "LANE": "standard", "DEFAULT": "main"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    prompt = (tmp_path / "work" / ".dx-io" / "prompt.md").read_text(encoding="utf-8")
+    assert "SEALED_AT=2026-12-10T10:00:00Z" in prompt and ANSWER in prompt and 'author="boss"' in prompt, prompt
+
+
+def test_the_lanes_seal_says_what_g3_needs(tmp_path):
+    """issue-repro.yml's lane seals (#1202): a Spec `seal-prd` refuses
+    (exit 3) is said on the issue, and the lane does not start it."""
+    work = tmp_path / "work" / ".dx-central"
+    work.mkdir(parents=True)
+    git(work, "init", "-q")
+    git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base")
+    refusal = json.dumps({"ok": False, "errors": ["### Spec: tests: no test named for C2"]})
+    files = stand_ins({
+        "repro-lane.py": "print(json.dumps({'run': 'u', 'scenario': 's'}))",
+        "autonomy.py": "print('the lane accepts it')",
+        "receipts.py": f"if sys.argv[1:] == ['seal-prd']:\n    print({refusal!r}); sys.exit(3)\nprint('')",
+    })
+    ran = run(step("issue-repro.yml", "Accept it by policy", "release-bug"), tmp_path, stubs={"gh": "echo ''"}, files=files, central=False,
+              env={"NUMBER": "7", "RUN_URL": "u", "BT": "`"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
+    assert "does not pass G3" in said and "no test named for C2" in said, ran.calls
+    assert "issue" not in ran.output and not [c for c in ran.calls if c[:2] == ["receipts.py", "board"]], ran.calls
+
+
+def test_a_declined_patch_is_not_proposed_again_and_a_drop_is_said_once(tmp_path, monkeypatch):
+    repo, both, only, _ = repository(tmp_path)
+    (tmp_path / "w").mkdir()
+    w = World(tmp_path / "w", monkeypatch, repo)
+    # The same synced change dropped in two rounds is said once.
+    assert w.patch(only) == 0 and w.patch(only) == 0
+    assert len([b for b in w.posted if "dx-autopilot-workflows-synced" in b]) == 1, w.posted
+    # A patch a decider declined in words (its sha256 on the board's
+    # `workflows_declined`) is not proposed again; another one is.
+    import hashlib
+    kept = w.ap.drop_synced(both, (".github/workflows/plugin-checks.yml",))[0]
+    w.ap.set_board("o/r", "8", "pr", workflows_declined={"by": "boss", "at": "t", "sha256": hashlib.sha256(kept.encode("utf-8")).hexdigest()})
+    assert w.patch(both) == 0
+    assert w.marked() == [] and "workflows" not in w.board(), w.posted
+    other = kept.replace("echo 2", "echo 3")
+    assert w.patch(other) == 0 and len(w.marked()) == 1
