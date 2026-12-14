@@ -44,9 +44,10 @@ pre-pr:
 # suite (`unit:` below, scripts/unit-suite.py), as its unit job runs them. The E2E specs are those repro.affected maps for
 # the branch's changes against origin/main (scripts/e2e-run.sh), every suite
 # when it touches a path nothing maps. The sites are cut off from the
-# internet after `npx wp-env start`, whose afterStart runs online, and before
-# the first test, and given it back before `npx wp-env stop`
-# (offline-setup.sh, #1147, #1211). DX_CENTRAL is the organisation's
+# internet by a must-use plugin mounted before `npx wp-env start` and closed
+# after it, whose afterStart keeps the network for WP-CLI, before the first
+# test; the checkout is put back after `npx wp-env stop` (offline-setup.sh,
+# #1147, #1211). DX_CENTRAL is the organisation's
 # checkout (`dx check` sets it; the autopilot's is .dx-central, the
 # default). The lines run as one script, so a variable set on one is there on
 # the next. A repository adds its own steps as prerequisites in its Makefile
@@ -74,6 +75,7 @@ pre-pr-make:
     - KIND=wordpress-plugin python3 "$central/scripts/unit-suite.py" run
     - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check languages; fi
     - npm ci --no-audit --no-fund
+    - bash "$central/kinds/wordpress-plugin/offline-setup.sh" apply
     - WP_ENV_CORE=$(bash "$central/kinds/wordpress-plugin/wp-core.sh")
     - export WP_ENV_CORE
     - npx wp-env start
@@ -85,8 +87,8 @@ pre-pr-make:
     - php "$central/scripts/review-rules.php" --kind wordpress-plugin --repo . --tree "$tree"
     - 'if command -v wp >/dev/null; then out=$(wp i18n make-pot "$tree" "$tree.pot" 2>&1) || { printf "%s\n" "$out" >&2; exit 1; }; if printf "%s\n" "$out" | grep -E "^(Warning|Error):" >&2; then echo "pre-pr: wp i18n make-pot reported warnings, as the i18n check of the pull request does" >&2; exit 1; fi; fi'
   finally:
-    - bash "${DX_CENTRAL:-.dx-central}/kinds/wordpress-plugin/offline-setup.sh" restore
     - npx wp-env stop
+    - bash "${DX_CENTRAL:-.dx-central}/kinds/wordpress-plugin/offline-setup.sh" restore
 
 # What a GitHub-hosted runner carries that this kind's checks never use
 # (#1138, scripts/runner-room.sh): the autopilot removes it before `make
@@ -295,6 +297,7 @@ repro:
         - npm ci --no-audit --no-fund
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts
+        - bash {kind}/offline-setup.sh apply
         - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
         - bash {kind}/offline-setup.sh block
       # The site never reaches wordpress.org (#1147): the runner fetches the
@@ -352,6 +355,7 @@ repro:
         - npm ci --no-audit --no-fund
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro-network.config.ts playwright.dx-repro-network.config.ts
+        - bash {kind}/offline-setup.sh apply
         - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
         - bash {kind}/offline-setup.sh block
         - bash {kind}/network-setup.sh "${PWD##*/}"
@@ -387,6 +391,7 @@ repro:
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro-single.config.ts playwright.dx-repro-single.config.ts
         - bash {kind}/single-site-setup.sh
+        - bash {kind}/offline-setup.sh apply
         - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
         - bash {kind}/offline-setup.sh block
       run: npx playwright test -c playwright.dx-repro-single.config.ts --project=chromium {test}

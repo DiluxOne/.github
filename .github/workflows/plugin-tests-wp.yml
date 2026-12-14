@@ -446,13 +446,17 @@ jobs:
         run: |
           core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
           echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
-      - run: npx wp-env start
-        if: env.GO == 'true'
       # #1147: the sites never reach the internet; the repository's
       # .github/review-policy.yml `test-hosts` are the only hosts they may.
-      # Blocked after the start (#1211), whose afterStart (.wp-env.json's
-      # lifecycleScripts) may download languages or plugins, and before
-      # anything of the suite runs.
+      # The block is mounted before the start and closed after it (#1211):
+      # the start's afterStart (.wp-env.json's lifecycleScripts) may
+      # download languages or plugins with WP-CLI, and nothing of the suite
+      # runs before `block` checked both sites.
+      - name: Offline (mounted)
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
+      - run: npx wp-env start
+        if: env.GO == 'true'
       - name: Offline
         if: env.GO == 'true'
         run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh block
@@ -615,13 +619,17 @@ jobs:
         run: |
           core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
           echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
-      - run: npx wp-env start
-        if: env.GO == 'true'
       # #1147: the sites never reach the internet; the repository's
       # .github/review-policy.yml `test-hosts` are the only hosts they may.
-      # Blocked after the start (#1211), whose afterStart (.wp-env.json's
-      # lifecycleScripts) may download languages or plugins, and before
-      # anything of the suite runs.
+      # The block is mounted before the start and closed after it (#1211):
+      # the start's afterStart (.wp-env.json's lifecycleScripts) may
+      # download languages or plugins with WP-CLI, and nothing of the suite
+      # runs before `block` checked both sites.
+      - name: Offline (mounted)
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
+      - run: npx wp-env start
+        if: env.GO == 'true'
       - name: Offline
         if: env.GO == 'true'
         run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh block
