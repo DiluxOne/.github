@@ -772,10 +772,13 @@ def adopted(org_name, prop, run=sh):
 def from_a_fork(r, full):
     """A `pull_request` run from a fork runs the fork's own workflow files
     and code: anyone can make it fail, so it never rolls a release back
-    (#1172). `pull_request_target` and every other event run the
+    (#1172), nor one whose head repository is unknown. `pull_request_target`
+    and every other event run the
     repository's own files, and count. Pure."""
     head = ((r.get("head_repository") or {}).get("full_name") or "")
-    return r.get("event") == "pull_request" and bool(head) and head.lower() != full.lower()
+    # A head repository that cannot be read (a deleted fork) is a fork's:
+    # what cannot be told apart from untrusted fails closed.
+    return r.get("event") == "pull_request" and head.lower() != full.lower()
 
 
 def runs_since(full, since, run=sh, before=None):
