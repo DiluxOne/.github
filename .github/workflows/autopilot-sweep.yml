@@ -134,7 +134,7 @@ jobs:
   dispatch:
     name: Ask for the sweep of this repository
     if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # fresh: it holds the bot's key, that may only dispatch the sweep on DiluxOne/.github (#287)
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -182,7 +182,7 @@ jobs:
   repos:
     name: The repositories to sweep
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # fresh: it holds the bot's key, that may only read the repositories it lists (#287)
     timeout-minutes: 5
     permissions: {}
     outputs:
