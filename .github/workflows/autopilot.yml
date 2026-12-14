@@ -186,7 +186,8 @@ name: Autopilot
 #                   round and add no `needs-human`, even past the cap: the
 #                   pull request waits on the one `ci:weekly` issue of that
 #                   failure (opened when there is none), marked on it, and
-#                   its failed checks run again when that issue closes.
+#                   the default branch is merged into it when that issue
+#                   closes, so its checks run on the fix.
 #                   A run a newer one superseded (the pull request's head
 #                   moved past what it checked, or its review was cancelled
 #                   by a newer run, #820, `autopilot.py superseded`) runs no
@@ -902,8 +903,8 @@ jobs:
             # nobody mentioned, and before the rounds cap so it never hands
             # the pull request to a person for them. It waits on the one
             # `ci:weekly` issue of that failure (`autopilot.py main-red`,
-            # weekly-failure.sh find, opened when there is none), and its
-            # failed checks run again when that issue closes
+            # weekly-failure.sh find, opened when there is none), and the
+            # default branch is merged into it when that issue closes
             # (waiting-update.yml, `autopilot.py main-red-closed`). A read
             # that fails (exit 2) goes on as before.
             if [ "${QUEUE:-}" != true ]; then

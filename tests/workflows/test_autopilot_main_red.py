@@ -8,6 +8,7 @@ step runs as written, its helper scripts and gh stood in; the commands run
 with gh and the board stood in."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -235,6 +236,8 @@ def test_the_close_of_the_issue_reaches_the_autopilot():
     # which the board's token never gets.
     token = next(s for s in job["steps"] if s.get("id") == "bot")
     assert token["with"]["permission-contents"] == "write" and token["with"]["permission-actions"] == "write"
+    # update-branch is a pull request's endpoint: read alone answers 403.
+    assert token["with"]["permission-pull-requests"] == "write"
     board = next(s for s in flow["jobs"]["update"]["steps"] if s.get("id") == "bot")
     assert board["with"]["permission-contents"] == "read"
 
@@ -281,3 +284,27 @@ def test_main_red_reads_every_failed_job_at_the_head_when_asked(ap, monkeypatch)
     monkeypatch.setenv("MAIN_RED_HEAD", "true")
     assert ap.main(["main-red"]) == 0
     assert seen == ["h9"] and board["main_red_head"] == "h9"
+
+
+def test_the_heads_failed_jobs_are_the_newest_runs_finished_or_not(ap):
+    """A failed Plugin Check counts while the E2E of its run still runs; a
+    failure that a later run of the same workflow passed does not."""
+    need(ap, "head_failed_jobs")
+    runs = {"workflow_runs": [
+        {"id": 1, "workflow_id": 10, "name": "Plugin checks", "status": "in_progress", "conclusion": None, "created_at": "2026-12-14T01:00:00Z"},
+        {"id": 2, "workflow_id": 20, "name": "Pull request", "status": "completed", "conclusion": "failure", "created_at": "2026-12-14T01:00:00Z"},
+        {"id": 3, "workflow_id": 20, "name": "Pull request", "status": "completed", "conclusion": "success", "created_at": "2026-12-14T02:00:00Z"}]}
+    jobs = {1: [{"id": 11, "name": "Plugin Check", "conclusion": "failure"}, {"id": 12, "name": "E2E", "conclusion": None}],
+            2: [{"id": 21, "name": "conventions", "conclusion": "failure"}]}
+    read = []
+
+    def fake_gh(*args, **kw):
+        read.append(args[1])
+        if "runs?head_sha=h" in args[1]:
+            return json.dumps(runs)
+        run_id = int(re.search(r"/runs/(\d+)/jobs", args[1]).group(1))
+        return json.dumps([{"jobs": jobs.get(run_id, [])}])
+
+    got = ap.head_failed_jobs(REPO, "h", run=fake_gh)
+    assert [(j["workflow_name"], j["name"]) for j in got] == [("Plugin checks", "Plugin Check")]
+    assert not [r for r in read if "/runs/2/" in r]

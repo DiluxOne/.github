@@ -175,7 +175,7 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write # merge the default branch into the pull request's branch (update-branch)
-          permission-pull-requests: read # the bot's open pull requests
+          permission-pull-requests: write # update-branch answers 403 without it; and the bot's open pull requests
           permission-issues: read # the marks, in their comments
           permission-actions: write # the failed runs, run again when the branch cannot be updated
           permission-metadata: read

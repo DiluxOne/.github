@@ -4153,13 +4153,13 @@ def main_red_comment(number, issue_url, jobs):
                      if str(j.get("html_url") or "").startswith("https://github.com/"))
     return (f"{MAIN_RED_MARK.format(number=number)}\n**These checks fail at the head of the default branch too** ({runs}), so the "
             f"failure is not this pull request's: no fix round runs and nobody is asked for anything here. It waits on {issue_url}, "
-            "the one issue of that failure, and its failed checks run again on their own when that issue closes.\n\n" + AI_LINE)
+            "the one issue of that failure; when that issue closes the default branch is merged in here, so its checks run on the fix.\n\n" + AI_LINE)
 
 
 def main_red_waiting(prs, number):
     """The open pull requests (with their comments, as the REST API gives
     them) whose last dx-main-red mark of the bot names issue `number`: those
-    whose failed checks run again when it closes (#1068 C5). Pure."""
+    the default branch is merged into when it closes (#1068 C5). Pure."""
     out = []
     for pr in prs or []:
         marks = [int(m.group(1)) for c in pr.get("comments") or []
@@ -7902,16 +7902,31 @@ def review_for_agent(repo, pr):
     return review_text(threads, comments)
 
 
-def head_failed_jobs(repo, head):
-    """Every failed job of the completed runs at commit `head` (#1068 C5):
-    the repository's own workflows' too (Plugin Check), each with its
-    workflow's name. Raises when one could not be read."""
-    runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
+def latest_runs(runs):
+    """The newest run of each workflow at a commit (#1068 C5): a failure of
+    an older run that a later one of the same workflow passed (a re-run, a
+    description edit) is not the head's. Pure."""
+    newest = {}
+    for r in runs or []:
+        key = r.get("workflow_id") or r.get("name")
+        if key not in newest or (r.get("created_at") or "", r.get("id") or 0) > (newest[key].get("created_at") or "", newest[key].get("id") or 0):
+            newest[key] = r
+    return list(newest.values())
+
+
+def head_failed_jobs(repo, head, run=None):
+    """Every failed job at commit `head` (#1068 C5), the repository's own
+    workflows' too (Plugin Check), each with its workflow's name: the jobs
+    of the newest run of each workflow, finished or not (a failed Plugin
+    Check counts while the E2E of its run still runs). Raises when one
+    could not be read. run is for the self-test."""
+    run = run or gh
+    runs = json.loads(run("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
     out = []
-    for r in runs:
-        if r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
+    for r in latest_runs(runs):
+        if r.get("status") == "completed" and r.get("conclusion") not in ("failure", "timed_out"):
             continue
-        pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+        pages = json.loads(run("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
         out += [dict(j, workflow_name=j.get("workflow_name") or r.get("name")) for page in pages for j in page.get("jobs") or []
                 if j.get("conclusion") in ("failure", "timed_out")]
     return out

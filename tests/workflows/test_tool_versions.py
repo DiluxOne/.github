@@ -55,7 +55,10 @@ def test_make_pre_pr_uses_that_wp_cli_as_the_i18n_check_does(tmp_path):
                               cwd=tmp_path, env={"PATH": f"{stub}:/usr/bin:/bin"})
 
     assert run_with("Success: POT file successfully generated.").returncode == 0
-    assert (tmp_path / "args").read_text().split()[:3] == ["i18n", "make-pot", f"{tmp_path}/tree"]
+    args = (tmp_path / "args").read_text().split()
+    assert args[:3] == ["i18n", "make-pot", f"{tmp_path}/tree"]
+    # The domain is the plugin's `Text Domain` header, never the folder's name.
+    assert not [a for a in args if a.startswith(("--domain", "--slug"))]
     warned = run_with("Warning: The string uses a dynamic domain.")
     assert warned.returncode == 1 and "make-pot reported warnings" in warned.stderr
 
