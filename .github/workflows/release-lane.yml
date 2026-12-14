@@ -63,7 +63,8 @@ name: Release lane
 # major, moved_at}) for release-watch.yml, a workflow of its own (#1178),
 # which watches every adopted repository's runs for 30 minutes and moves
 # `v7` back on the first engine failure (docs/versioning.md): the next lane
-# does not wait for it.
+# does not wait for it. A fork's `pull_request` run, which runs the fork's
+# own files, never counts (#1172).
 #
 # A lane on a candidate already tried replays only what did not pass on it
 # (#929): the candidate keeps a `v7-next` already built on main's commit
