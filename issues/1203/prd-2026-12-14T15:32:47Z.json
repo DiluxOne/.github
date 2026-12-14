@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1203,
+  "prd_sha256": "3c909f9e4f7f288c8df11355d722364ae396403504ce546229dbb018f959b784",
+  "prd": "### Problem\n\nNo mature plugin can use the organisation's pre-pr, so the pinned tools and the shared checks do not reach them locally.\n\n### Scope\n\nkinds/wordpress-plugin/pack.yml (`pre-pr-make`), scripts/pre-pr.py (render), dx.mk.\n\n### Out of scope\n\nChanging CI's own jobs.\n\n### Acceptance criteria\n\n- [ ] C1: Given the rendered dx.mk, when `make pre-pr` runs, then no composer, php or wp command runs on the host (each runs in the PHP image).\n- [ ] C2: Given a running `make env` on the default ports, when `make pre-pr` runs, then that environment is untouched and the pre-pr's own wp-env, on its own ports, is destroyed at the end.\n- [ ] C3: Given the pack's integration step, when it runs, then it runs on a network like CI.\n- [ ] C4: Given a repository that declares steps it runs itself, when dx.mk is rendered, then the pack skips them, and `DX_TOOLS` names the dx-tools path for any target.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T15:32:47Z",
+  "policy": "DiluxOne/.github@792a0c246458978fcca2559098d0550c0264b51f",
+  "how": "own-bug"
+}
