@@ -15,11 +15,18 @@ name: Release watch
 # first, `v7` stays there, and the bug and the release say why
 # (docs/versioning.md).
 #
-# Its job holds the concurrency group `release-lane-move`, which the
-# lane's `act` holds while it moves `v7`: a release waits for a watch, and
-# a watch for a release, never both at once. `act` also moves nothing
-# while a run of this workflow is queued or in progress.
-#
+# Its `watch` job holds the concurrency group `release-lane-move`, which
+# the lane's `act` holds while it moves `v7`: a release waits for a watch,
+# and a watch for a release, never both at once. `act` also moves nothing
+# while a run of this workflow is queued or in progress. Only a lane run
+# that moved `v7` enters the group: the `check` job, outside it, reads
+# whether the run left a `lane-release` artifact, and `watch` runs (and
+# joins the group) only when it did, so the many lane runs that moved
+# nothing never take the group's one pending place from a waiting `act` or
+# a real watch (GitHub keeps one pending job per group, the newest).
+# An artifact list that cannot be read fails `check`: it is never taken
+# for "nothing to watch".
+
 # It runs on main's own code, never a fork's: workflow_run of the lane, on
 # main or on a merge group of main (the lane the merge queue's run started
 # carries its head branch, gh-readonly-queue/main/...), in this repository; no workflow_dispatch, so no `previous` comes
@@ -34,8 +41,8 @@ on:
 permissions: {}
 
 jobs:
-  watch:
-    name: Watch the repositories for 30 minutes
+  check:
+    name: Did the lane move v7
     # A lane run started by the merge queue's run carries that run's head
     # branch, gh-readonly-queue/main/...: it is watched as one of main's
     # (release-lane.py WATCH_IF).
@@ -44,6 +51,45 @@ jobs:
       (github.event.workflow_run.head_branch == 'main' ||
        (github.event.workflow_run.event == 'workflow_run' &&
         startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # the lane run's artifacts
+    outputs:
+      watch: ${{ steps.what.outputs.watch }}
+    steps:
+      # The lane's act uploads lane-release only once v7 moved. No such
+      # artifact: nothing to watch. A list that cannot be read fails here.
+      - name: Anything to watch
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?name=lane-release" --jq '.total_count')
+          case "$count" in
+            ''|*[!0-9]*) echo "::error::The lane run's artifacts could not be read: $count"; exit 1 ;;
+          esac
+          if [ "$count" -gt 0 ]; then
+            echo "watch=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The lane moved nothing: nothing to watch." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "watch=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  watch:
+    name: Watch the repositories for 30 minutes
+    needs: check
+    # Only a lane run that moved v7 reaches here, so only a real watch
+    # joins release-lane-move (WATCH_IF again, as the check's).
+    if: >-
+      needs.check.outputs.watch == 'true' &&
+      (github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.head_branch == 'main' ||
+       (github.event.workflow_run.event == 'workflow_run' &&
+        startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: release
@@ -54,31 +100,20 @@ jobs:
       contents: read
       actions: read # the lane run's lane-release artifact
     steps:
-      # The release the lane's act moved v7 to, from that run alone. None
-      # when v7 did not move: nothing to watch.
+      # The release the lane's act moved v7 to, from that run alone; the
+      # check saw it there, so a download that fails fails the watch.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        id: release
-        continue-on-error: true
         with:
           name: lane-release
           path: ${{ runner.temp }}/lane-release
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
-      - name: Anything to watch
-        id: what
-        run: |
-          if [ -f "$RUNNER_TEMP/lane-release/release.json" ]; then
-            cat "$RUNNER_TEMP/lane-release/release.json"
-            echo "watch=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "The lane moved nothing: nothing to watch." | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "watch=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: The release to watch
+        run: cat "$RUNNER_TEMP/lane-release/release.json"
 
       - name: App token (every repository's runs, read only)
         id: read
-        if: steps.what.outputs.watch == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
@@ -90,7 +125,6 @@ jobs:
 
       - name: App token (this repository's tags, issues and release)
         id: app
-        if: steps.what.outputs.watch == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
@@ -101,7 +135,6 @@ jobs:
           permission-issues: write
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.what.outputs.watch == 'true'
         with:
           ref: main
           fetch-depth: 0
@@ -110,7 +143,6 @@ jobs:
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
-        if: steps.what.outputs.watch == 'true'
         env:
           TIMEOUT: 45
         run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
@@ -118,7 +150,6 @@ jobs:
       # The release, its previous one and the move's time come from the
       # lane's artifact alone (release-lane.py watched_release checks them).
       - name: Watch, and move v7 back on the first engine failure
-        if: steps.what.outputs.watch == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_READ_TOKEN: ${{ steps.read.outputs.token }}

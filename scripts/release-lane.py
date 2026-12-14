@@ -492,7 +492,8 @@ WATCH = "release-watch.yml"
 
 def watch_running(repo, run=sh):
     """The URL of a run of release-watch.yml (#1178) queued, waiting or in
-    progress, or ""."""
+    progress, or "". A run for a lane that moved nothing ends with its
+    check job, in seconds, outside release-lane-move (#1181)."""
     runs = json.loads(run("gh", "run", "list", "--repo", repo, "--workflow", WATCH, "--limit", "20", "--json", "status,databaseId,url") or "[]")
     busy = [r for r in runs if r.get("status") in LANE_RUNNING]
     return (busy[0].get("url") or f"run {busy[0].get('databaseId')}") if busy else ""
@@ -1087,6 +1088,11 @@ WATCH_IF = ("github.event.workflow_run.head_repository.full_name == github.repos
             f"startsWith(github.event.workflow_run.head_branch, '{QUEUE_PREFIX}')))")
 
 
+# release-watch.yml's watch runs only when its check found the lane run's
+# lane-release artifact (#1181): its `if` is this, then WATCH_IF.
+WATCH_GO = "needs.check.outputs.watch == 'true'"
+
+
 def lane_run_watched(r, repo):
     """Whether release-watch.yml watches the lane run `r` (the API's) of
     `repo`: WATCH_IF in Python. Pure."""
@@ -1106,7 +1112,9 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     watch_doc = yaml.safe_load(open(watch_path, encoding="utf-8")) or {}
     watch_on = watch_doc.get("on", watch_doc.get(True)) or {}
     wjob = (watch_doc.get("jobs") or {}).get("watch") or {}
+    cjob = (watch_doc.get("jobs") or {}).get("check") or {}
     wsteps = wjob.get("steps") or []
+    crun = " ".join(str(st.get("run")) for st in cjob.get("steps") or [])
     check("#1178 C10: workflow: the lane has no `watch` job", "watch" in jobs, False)
     check(f"#1178 C10: workflow: act and release-watch's watch share the group {MOVE_GROUP}, never cancelled",
           (jobs.get("act", {}).get("concurrency"), wjob.get("concurrency")), ({"group": MOVE_GROUP, "cancel-in-progress": False},) * 2)
@@ -1125,8 +1133,19 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
           ("workflow_dispatch" in watch_on, (watch_on.get("workflow_run") or {}).get("workflows"), "inputs." in open(watch_path, encoding="utf-8").read()),
           (False, ["Release lane"], False))
     check("#1178 workflow: the watch runs on this repository's lane of main or of its merge queue alone (WATCH_IF), reading another run's artifact",
-          (" ".join(str(wjob.get("if")).split()), wjob.get("permissions"), wjob.get("environment")),
-          (WATCH_IF, {"contents": "read", "actions": "read"}, "release"))
+          (" ".join(str(cjob.get("if")).split()), " ".join(str(wjob.get("if")).split()), wjob.get("permissions"), wjob.get("environment")),
+          (WATCH_IF, f"{WATCH_GO} && ({WATCH_IF})", {"contents": "read", "actions": "read"}, "release"))
+    # #1181: a lane run that moved nothing never joins the group. GitHub
+    # keeps one pending job per group, the newest: a no-op watch in it would
+    # cancel a waiting act or a real watch.
+    check(f"#1181 workflow: only a lane run that moved vN joins {MOVE_GROUP}: release-watch's check, outside the group, gates its watch",
+          ("concurrency" in cjob, "environment" in cjob, cjob.get("permissions"), wjob.get("needs") in ("check", ["check"]),
+           (cjob.get("outputs") or {}).get("watch")),
+          (False, False, {"actions": "read"}, True, "${{ steps.what.outputs.watch }}"))
+    check("#1181 workflow: an artifact list release-watch's check cannot read fails it, and the watch's download is never allowed to fail",
+          ("artifacts?name=lane-release" in crun, "set -euo pipefail" in crun, "exit 1" in crun,
+           any(st.get("continue-on-error") for st in (cjob.get("steps") or []) + wsteps), [st.get("if") for st in loads]),
+          (True, True, True, False, [None]))
 
     def tokens(job):
         return [st.get("with") or {} for st in jobs.get(job, {}).get("steps") or [] if "create-github-app-token" in str(st.get("uses"))]

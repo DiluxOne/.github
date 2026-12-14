@@ -450,3 +450,47 @@ def test_c10_check_workflow_fails_a_watch_gated_on_main_alone(tmp_path):
     seen = []
     lane.check_workflow(lambda name, got, want=True: seen.append((name, got == want)), watch_path=str(bad_watch))
     assert [name for name, ok in seen if not ok] == [n for n, _ in seen if "merge queue alone (WATCH_IF)" in n]
+
+
+# #1181: only a lane run that moved v7 joins release-lane-move.
+
+def _watch_failures(tmp_path, change):
+    import yaml
+    watch_wf = yaml.safe_load((ROOT / ".github/workflows/release-watch.yml").read_text(encoding="utf-8"))
+    change(watch_wf["jobs"])
+    bad_watch = tmp_path / "watch.yml"
+    bad_watch.write_text(yaml.safe_dump(watch_wf))
+    seen = []
+    lane.check_workflow(lambda name, got, want=True: seen.append((name, got == want)), watch_path=str(bad_watch))
+    return [name for name, ok in seen if not ok]
+
+
+def test_1181_the_real_watch_gates_the_group_on_its_check():
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-watch.yml").read_text(encoding="utf-8"))["jobs"]
+    assert "concurrency" not in jobs["check"] and jobs["watch"]["needs"] == "check"
+    assert " ".join(jobs["watch"]["if"].split()).startswith("needs.check.outputs.watch == 'true' && (")
+    assert " ".join(jobs["check"]["if"].split()) == lane.WATCH_IF
+
+
+def test_1181_check_workflow_fails_a_check_in_the_group_or_a_watch_without_it(tmp_path):
+    group = {"group": "release-lane-move", "cancel-in-progress": False}
+    for change in (lambda j: j["check"].update({"concurrency": group}),
+                   lambda j: j["watch"].pop("needs"),
+                   lambda j: j["check"].pop("outputs")):
+        failed = _watch_failures(tmp_path, change)
+        assert failed and all("joins release-lane-move" in n for n in failed), failed
+
+
+def test_1181_check_workflow_fails_an_unreadable_artifact_list_taken_for_nothing(tmp_path):
+    def soft_download(j):
+        next(s for s in j["watch"]["steps"] if "download-artifact" in str(s.get("uses")))["continue-on-error"] = True
+
+    def soft_list(j):
+        j["check"]["steps"][0]["run"] = j["check"]["steps"][0]["run"].replace("set -euo pipefail", "")
+
+    def gated_download(j):
+        next(s for s in j["watch"]["steps"] if "download-artifact" in str(s.get("uses")))["if"] = "always()"
+    for change in (soft_download, soft_list, gated_download):
+        failed = _watch_failures(tmp_path, change)
+        assert failed and all("cannot read fails it" in n for n in failed), failed
