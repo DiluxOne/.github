@@ -54,7 +54,6 @@ What it must cover is data: a kind's pack says it (kinds/<kind>/pack.yml
 import json
 import os
 import re
-import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -240,11 +239,23 @@ def taken_ports(conf, environ=None):
     return out
 
 
-def pre_pr_ports(conf, environ=None):
+def port_free(port):
+    """Whether nothing listens on PORT of this machine."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def pre_pr_ports(conf, environ=None, free=port_free):
     """The pre-pr's two ports (#1203): DX_PRE_PR_PORT and the next, when a
-    person sets it; otherwise the two after every port the checkout's
-    environment may hold (taken_ports), so a running `make env` keeps its
-    own. Pure."""
+    person sets it; otherwise the first two free ones (FREE) after every
+    port the checkout's environment may hold (taken_ports), so a running
+    `make env`, the checkout's or another plugin's, keeps its own."""
     environ = os.environ if environ is None else environ
     given = str(environ.get("DX_PRE_PR_PORT", ""))
     if given:
@@ -252,7 +263,10 @@ def pre_pr_ports(conf, environ=None):
             raise ValueError(f"DX_PRE_PR_PORT is a port, not {given!r}")
         return int(given), int(given) + 1
     first = max(taken_ports(conf, environ)) + 1
-    return first, first + 1
+    for port in range(first, min(first + 200, 65535)):
+        if free(port) and free(port + 1):
+            return port, port + 1
+    raise ValueError(f"no two free ports from {first}: set DX_PRE_PR_PORT")
 
 
 def merged_config(base, over):
@@ -276,8 +290,7 @@ def wp_env_config(own, override, port, tests_port, back="../.."):
     the checkout as the one plugin) with its .wp-env.override.json laid
     over it (merged_config), every local path ("." and what starts with
     "./" or "../") read from the folder it is written in (BACK the
-    checkout from there), each lifecycle script run from the checkout, and
-    PORT and TESTS_PORT its ports, every other port it names dropped (the
+    checkout from there), and PORT and TESTS_PORT its ports, every other port it names dropped (the
     checkout's environment holds those). Pure."""
     def local(value):
         if isinstance(value, str) and (value == "." or value.startswith(("./", "../")) or value == ".."):
@@ -293,9 +306,6 @@ def wp_env_config(own, override, port, tests_port, back="../.."):
                 conf[key] = [local(x) for x in conf[key]]
         if isinstance(conf.get("mappings"), dict):
             conf["mappings"] = {k: local(v) for k, v in conf["mappings"].items()}
-        if isinstance(conf.get("lifecycleScripts"), dict):
-            conf["lifecycleScripts"] = {k: f"cd {shlex.quote(back)} && {v}" if isinstance(v, str) and v else v
-                                        for k, v in conf["lifecycleScripts"].items()}
         return {k: v for k, v in conf.items() if not is_port_key(k)}
 
     own = own if isinstance(own, dict) and own else {"plugins": ["."]}
@@ -714,16 +724,18 @@ def self_test():
     check("#1203 C2 the override is laid over it, config merged", (conf["config"], conf["env"]["tests"]["config"]), ({"A": 1, "B": 2}, {"C": 3}))
     check("#1203 C2 its own ports, an env entry's dropped", (conf["port"], conf["testsPort"], "port" in conf["env"]["tests"]), (8890, 8891, False))
     check("#1203 C2 no config: the checkout is the plugin", wp_env_config({}, {}, 1, 2), {"plugins": ["../.."], "port": 1, "testsPort": 2})
-    life = wp_env_config({"lifecycleScripts": {"afterStart": "bash bin/a.sh"}}, {"lifecycleScripts": {"afterDestroy": "x"}}, 1, 2)
-    check("#1203 C2 lifecycle scripts merged as wp-env does, run from the checkout", life["lifecycleScripts"],
-          {"afterStart": "cd ../.. && bash bin/a.sh", "afterDestroy": "cd ../.. && x"})
+    life = wp_env_config({"lifecycleScripts": {"afterStart": "npx wp-env run cli wp x"}}, {"lifecycleScripts": {"afterDestroy": "y"}}, 1, 2)
+    check("#1203 C2 lifecycle scripts merged as wp-env does, kept as they are (run from build/pre-pr, so wp-env run reaches the pre-pr's)",
+          life["lifecycleScripts"], {"afterStart": "npx wp-env run cli wp x", "afterDestroy": "y"})
     check("#1203 C2 every other port the checkout names is dropped",
           wp_env_config({"mysqlPort": 3306, "env": {"tests": {"phpmyadminPort": 9000, "port": 1}}}, {}, 5, 6),
           {"env": {"tests": {}}, "port": 5, "testsPort": 6})
-    check("#1203 C2 the default ports: past wp-env's", pre_pr_ports({}, {}), (8890, 8891))
+    anything = lambda port: True  # noqa: E731
+    check("#1203 C2 the default ports: past wp-env's", pre_pr_ports({}, {}, anything), (8890, 8891))
     check("#1203 C2 past the ones the checkout's config and WP_ENV_PORT name",
-          (pre_pr_ports({"port": 8890, "testsPort": 8891}, {}), pre_pr_ports({}, {"WP_ENV_PORT": "9100", "WP_ENV_TESTS_PORT": "9101"})),
+          (pre_pr_ports({"port": 8890, "testsPort": 8891}, {}, anything), pre_pr_ports({}, {"WP_ENV_PORT": "9100", "WP_ENV_TESTS_PORT": "9101"}, anything)),
           ((8892, 8893), (9102, 9103)))
+    check("#1203 C2 past the ones another plugin's make env holds", pre_pr_ports({}, {}, lambda port: port not in (8890, 8892)), (8893, 8894))
     check("#1203 C2 DX_PRE_PR_PORT decides", pre_pr_ports({"port": 9999}, {"DX_PRE_PR_PORT": "7000"}), (7000, 7001))
     with tempfile.TemporaryDirectory() as d:
         check("#1203 C3 no caller: the network, the workflow's default", integration_targets(d), ["network"])

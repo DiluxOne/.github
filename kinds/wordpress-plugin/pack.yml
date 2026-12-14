@@ -57,10 +57,11 @@ pre-pr:
 # `Text Domain` header, as WP-CLI does with no --domain: the checkout's
 # folder is not the slug). The sites are the pre-pr's own (#1203): its
 # wp-env config in build/pre-pr (scripts/pre-pr.py wp-env: the checkout's
-# .wp-env.json and its override, its paths and lifecycle scripts read from
-# there), so wp-env, which names an environment after its config's path,
+# .wp-env.json and its override, its paths read from there; its lifecycle
+# scripts run from there, as wp-env runs them, so their `wp-env run` reaches
+# the pre-pr's environment), so wp-env, which names an environment after its config's path,
 # never touches the one the checkout's config runs (`make env`); on ports of
-# its own, DX_PRE_PR_PORT and the next, by default the two after every port
+# its own, DX_PRE_PR_PORT and the next, by default the first two free ones after every port
 # the checkout's environment may hold (wp-env's 8888 and 8889, WP_ENV_PORT,
 # WP_ENV_TESTS_PORT and the ports its config names), which WP_BASE_URL and
 # WP_NETWORK_URL name as CI's do; destroyed and removed at the end, never
