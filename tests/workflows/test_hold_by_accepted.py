@@ -26,7 +26,8 @@ AUTOPILOT = ("def unaccepted(): pass\n"
              "cmd = sys.argv[1]\n"
              f"if cmd == 'unaccepted': sys.exit(subprocess.run([sys.executable, {str(AUTOPILOT_PY)!r}, *sys.argv[1:]]).returncode)\n"
              "elif cmd == 'lane': print('human-issue')\n"
-             "elif cmd == 'may-continue': sys.exit(0)\n")
+             "elif cmd == 'may-continue': sys.exit(0)\n"
+             "elif cmd in ('superseded', 'main-red', 'checks-stop'): sys.exit(1)\n")
 RECEIPTS = ("if sys.argv[1] == 'verify-prd': print('match')\n"
             "elif sys.argv[1:3] == ['state', 'get'] and sys.argv[3] == 'held': print(os.environ.get('HELD') or 'null')\n")
 
@@ -180,3 +181,27 @@ def test_c2_a_comment_on_a_closed_autopilot_pull_request_adds_no_continue(tmp_pa
 def test_c2_the_same_comment_on_an_open_one_still_brings_it_back(tmp_path):
     ran = answer(tmp_path, "OPEN")
     assert continued(ran), ran.calls
+
+
+# --- C3: with `accepted`, an answer's continue goes on as today ----------
+
+def test_c3_a_continue_with_accepted_runs(tmp_path):
+    ran = may(tmp_path, ["accepted", "autopilot:continue"])
+    assert ran.output.get("go") == "true", ran.stdout
+    assert not comments(ran), ran.calls
+    # Its own gates ran, as before the hold: who holds it, its lane, its runs.
+    asked = [c[0] for c in ran.of("autopilot.py")]
+    assert ["unaccepted", "holder", "lane", "may-start", "may-continue"] == [a for a in asked if a in
+                                                                            ("unaccepted", "holder", "lane", "may-start", "may-continue")], ran.calls
+    assert not [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]], ran.calls
+
+
+def test_c3_a_fix_round_with_accepted_runs(tmp_path):
+    ran = may(tmp_path, ["accepted"], mode="fix")
+    assert ran.output.get("go") == "true", ran.stdout
+    assert not comments(ran), ran.calls
+
+
+def test_c3_a_maintainers_answer_on_the_open_draft_brings_it_back(tmp_path):
+    ran = answer(tmp_path, "OPEN", asked='"2026-01-01T00:00:00Z"')
+    assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"] in ran.of("gh"), ran.calls
