@@ -201,7 +201,9 @@ after GitHub's back-off within the scenario's limit, then named.
         or killed while pointing: could not tell, never "nothing moved");
         exits 1 when a row of FILE fails. With --moved-dir, every
         attempt's record under DIR (#929, `read_moved_dir`), each caller
-        put back as the earliest attempt that recorded it found it
+        put back as the earliest attempt that recorded it found it. First,
+        the callers pull request this run (DX_LANE_RUN) left open on
+        `ci/callers-<ref>` is closed with its branch (#1201, `close_own`)
   release-scenarios.py --test
 """
 import ast
@@ -2363,6 +2365,26 @@ def put_back(repo, ref, moved, callers=gh, central=None, sleep=time.sleep, minut
         point_callers(repo, ref, callers, central, back={m["name"]: m["before"] for m in moved}, sleep=sleep, minutes=minutes)
     except (RuntimeError, ValueError) as e:
         return [{"id": "callers", "ok": False, "why": [f"the callers were not put back from {ref}: {e}"], "run": "", "class": "harness"}]
+    return []
+
+
+def close_own(repo, ref, lane, run=gh):
+    """The callers pull request this run (`lane`'s `run`) left open on
+    `ci/callers-<ref>` (#1201: a run cancelled while it waited for it)
+    closed with its branch: [] once it is, or when there is none or the
+    run is unknown, else one failing `callers` row that says why. Another
+    run's is left to that run's `move` (`leftover_pull`)."""
+    if not lane.get("run"):
+        return []
+    branch = f"ci/callers-{ref}"
+    try:
+        opened = json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url,body") or "[]")
+        for p in opened:
+            if mark_of(p.get("body"))["run"] == lane["run"]:
+                run("pr", "close", str(p["number"]), "--repo", repo, "--delete-branch")
+                print(f"::notice::closed {p.get('url') or p['number']}, the callers pull request this run left open", file=sys.stderr)
+    except (RuntimeError, ValueError) as e:
+        return [{"id": "callers", "ok": False, "why": [f"the callers pull request this run opened on {branch} may be left open: {e}"], "run": "", "class": "harness"}]
     return []
 
 
@@ -5243,7 +5265,10 @@ def main(argv):
         p.add_argument("--minutes", type=int, default=20)
         a = p.parse_args(argv[1:])
         moved, unread = read_moved_dir(a.moved_dir, a.ref) if a.moved_dir else read_moved(a.moved, a.ref)
-        results = (read_results(a.out) if a.out else []) + unread + put_back(a.repo, a.ref, moved, callers_gh(), minutes=a.minutes)
+        # #1201: this run's callers pull request, left open by a move
+        # cancelled while it waited, closed first.
+        own = close_own(a.repo, a.ref, lane_run(), callers_gh())
+        results = (read_results(a.out) if a.out else []) + unread + own + put_back(a.repo, a.ref, moved, callers_gh(), minutes=a.minutes)
         write_results(results, a.out)
         return 0 if all(r["ok"] for r in results) else 1
     print(__doc__, file=sys.stderr)

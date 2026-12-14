@@ -605,6 +605,9 @@ jobs:
       - name: The callers back from v7-next
         env:
           DX_CALLERS_TOKEN: ${{ steps.back.outputs.token }}
+          # This run: a callers pull request it left open (a move cancelled
+          # while it waited) is closed first (#1201).
+          DX_LANE_RUN: ${{ github.run_id }}
           OWNER: ${{ github.repository_owner }}
           TEST_REPO: ${{ steps.test.outputs.repo }}
         run: |

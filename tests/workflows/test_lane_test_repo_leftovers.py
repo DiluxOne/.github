@@ -193,3 +193,27 @@ def test_c2_the_opener_waits_for_a_pull_request_another_job_queued():
     except RuntimeError as e:
         err = str(e)
     assert err is None, err
+
+
+def test_c3_cancelled_run_back_closes_its_callers_pr(monkeypatch, tmp_path):
+    rs = scenarios()
+    monkeypatch.setenv("DX_LANE_RUN", "300")
+    monkeypatch.delenv("DX_CALLERS_TOKEN", raising=False)
+    (tmp_path / "move").mkdir()
+    out = tmp_path / "results.md"
+    for theirs, closes in (("300", True), ("100", False)):
+        calls = []
+
+        def run(*args, input=None, token=None):
+            calls.append(args)
+            if args[:2] == ("pr", "list") and "ci/callers-v7-next" in args:
+                return json.dumps([{"number": 9, "url": "https://x/pull/9", "body": body(theirs, "c")}])
+            return "[]"
+        monkeypatch.setattr(rs, "gh", run)
+        # A cancelled move recorded nothing: `back` says it could not tell.
+        rs.main(["back", "--repo", "o/t", "--ref", "v7-next", "--moved-dir", str(tmp_path / "move"), "--out", str(out)])
+        closed = [c for c in calls if c[:2] == ("pr", "close")]
+        if closes:
+            assert closed and closed[0][2] == "9" and "--delete-branch" in closed[0], f"its own callers pull request was left open: {calls}"
+        else:
+            assert not closed, f"another run's callers pull request was closed by this run's back: {closed}"
