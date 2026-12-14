@@ -119,3 +119,15 @@ def test_c4_tests_stay_blocked(tmp_path):
     assert f"wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant {copy}" in calls, calls
     # Nothing in the checkout carries the block into the next start.
     assert not (repo / ".wp-env.override.json").exists()
+
+
+def test_c5_the_autopilot_is_told_what_the_queue_runs():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot_queue_1211", ROOT / "scripts" / "autopilot.py")
+    autopilot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(autopilot)
+    said = autopilot.prompt_fix("DiluxOne/p", 8, 1, 3, queue=True) + autopilot.queue_log_text(8, [])
+    # Not every suite whole (#1146): the mapped specs, and nothing slow
+    # without code (#1211).
+    assert "every suite whole" not in said
+    assert "maps to" in said and "no slow suite when it changes no `code` path" in said
