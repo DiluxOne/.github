@@ -184,6 +184,12 @@ jobs:
           set -euo pipefail
           issue=$NUMBER
           if [ "$IS_PR" = true ]; then
+            # A pull request that is not open is answered by nobody (#1189):
+            # a maintainer who closes it with a comment, or comments on it
+            # once closed, never brings the autopilot back. A read that
+            # fails fails the job, never read as open.
+            state=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+            case $state in CLOSED|MERGED) echo "#$NUMBER is ${state,,}: a comment on it is no answer, and the autopilot stays out."; exit 0 ;; esac
             issue=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty')
           fi
           [ -n "$issue" ] || exit 0

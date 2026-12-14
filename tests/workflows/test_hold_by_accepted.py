@@ -111,3 +111,72 @@ def test_c1_a_start_never_held_adds_no_continue(tmp_path):
     ran = may(tmp_path, ["accepted"], mode="start")
     assert not [c for c in ran.of("gh") if "autopilot:continue" in c], ran.calls
     assert not comments(ran), ran.calls
+
+
+# --- C2: a comment on a closed autopilot pull request is no answer -------
+
+REPLY_HELPER = """import json, os, sys
+with open(os.environ["DX_CALLS"], "a") as f:
+    f.write(json.dumps([{name!r}, *sys.argv[1:]]) + "\\n")
+{body}
+"""
+
+
+def answer(tmp_path, state, labels="autopilot,needs-human", asked="null", waits='{"role": "the autopilot"}'):
+    """review-reply.yml's answer step as written, gh stood in: a decider
+    comments on the autopilot's pull request #9 (closing #7, opened by
+    dilux-bot, labelled LABELS, the bot's stop its last comment and
+    needs-human the bot's), which is STATE."""
+    bot = "dilux-bot[bot]"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "comments.json").write_text(json.dumps(
+        [{"user": {"login": bot}, "body": "<!-- dx-autopilot-stop -->\nStopped.", "created_at": "2026-01-01T00:00:00Z"}]))
+    (tmp_path / "events.json").write_text(json.dumps([{"event": "labeled", "label": {"name": "needs-human"}, "actor": {"login": bot}}]))
+    gh = ('case "$*" in\n'
+          "  *closingIssuesReferences*) echo 7 ;;\n"
+          "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
+          f"  'pr view 9 '*'--json state --jq'*) echo {state} ;;\n"
+          f"  'pr view 9 '*'--json isDraft,state'*) echo '{state} true' ;;\n"
+          "  'pr view 9 '*'--json isDraft'*) echo true ;;\n"
+          f"  'pr view 9 '*'--json labels'*) echo {labels} ;;\n"
+          f"  'pr view 9 '*'--json author'*) echo '{bot}' ;;\n"
+          '  *"/events"*|*"/comments"*)\n'
+          '    f=events; case "$*" in *"/comments"*) f=comments ;; esac\n'
+          '    while [ $# -gt 0 ]; do [ "$1" = --jq ] && { shift; q=$1; }; shift; done\n'
+          f'    jq -r "$q" "{tmp_path}/$f.json" ;;\n'
+          "esac\n")
+    scripts = ROOT / "scripts"
+    board = (f"print({json.dumps(waits)!r} if sys.argv[1:4] == ['state', 'get', 'waits'] "
+             f"else {asked!r} if sys.argv[1:4] == ['state', 'get', 'asked'] else 'null' if sys.argv[1:3] == ['state', 'get'] else '')")
+    files = {
+        ".dx-central/scripts/deciders.py": REPLY_HELPER.format(name="deciders.py", body="print('decides')"),
+        ".dx-central/scripts/receipts.py": REPLY_HELPER.format(name="receipts.py", body=board),
+        ".dx-central/scripts/autopilot.py": REPLY_HELPER.format(name="autopilot.py", body=(
+            f"import runpy\nsys.path.insert(0, {str(scripts)!r})\nrunpy.run_path({str(scripts / 'autopilot.py')!r}, run_name='__main__')")),
+    }
+    s = next(x for x in yaml.safe_load((ROOT / ".github/workflows/review-reply.yml").read_text())["jobs"]["answer"]["steps"] if x.get("id") == "back")
+    ran = run(s, tmp_path, stubs={"gh": gh}, files=files, central=False,
+              env={"DX_BOT_LOGIN": bot, "LOGIN": "maintainer", "NUMBER": "9", "IS_PR": "true", "IN_THREAD": "false",
+                   "COMMENT_BODY": "Closing this one."})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    return ran
+
+
+def continued(ran):
+    return [c for c in ran.of("gh") if "autopilot:continue" in c]
+
+
+def test_c2_a_comment_on_a_closed_autopilot_pull_request_adds_no_continue(tmp_path):
+    for n, state in enumerate(("CLOSED", "MERGED")):
+        # After its stop (needs-human), on one that waits on the autopilot,
+        # and while a question waits on the issue.
+        for m, kw in enumerate(({}, {"labels": "autopilot"}, {"asked": '"2026-01-01T00:00:00Z"'})):
+            ran = answer(tmp_path / f"{n}-{m}", state, **kw)
+            assert not continued(ran), (state, kw, ran.calls)
+            assert not [c for c in ran.of("gh") if c[:2] == ["api", "-X"]], ran.calls
+            assert not [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]], ran.calls
+
+
+def test_c2_the_same_comment_on_an_open_one_still_brings_it_back(tmp_path):
+    ran = answer(tmp_path, "OPEN")
+    assert continued(ran), ran.calls
