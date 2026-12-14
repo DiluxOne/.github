@@ -169,7 +169,9 @@ jobs:
     # the `code` and `plugin-check` lists of the policy (the organisation's
     # defaults plus the repository's .github/review-policy.yml, read from
     # the base branch so a change cannot exempt itself). Anything else
-    # (docs, translations, a readme) gets the fast checks and the review.
+    # (docs, translations, a readme) gets the fast checks and the review;
+    # the merge queue's group is read the same way, from the paths it adds
+    # over its base (#1211).
     # A push to main runs everything unless the commit is the squash merge of a
     # pull request of this repository whose checks ran on this very tree; a
     # weekly scheduled run covers drift. The gates below run on !cancelled()
@@ -444,13 +446,16 @@ jobs:
         run: |
           core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
           echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
-      # #1147: the site never reaches the internet; the repository's
-      # .github/review-policy.yml `test-hosts` are the only hosts it may.
-      - name: Offline
-        if: env.GO == 'true'
-        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
+      # #1147: the sites never reach the internet; the repository's
+      # .github/review-policy.yml `test-hosts` are the only hosts they may.
+      # Blocked after the start (#1211), whose afterStart (.wp-env.json's
+      # lifecycleScripts) may download languages or plugins, and before
+      # anything of the suite runs.
+      - name: Offline
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh block
       - name: The required plugins, active (single site)
         if: inputs.requires-plugins-from != '' && env.GO == 'true' && matrix.target.site == 'single'
         env:
@@ -610,13 +615,16 @@ jobs:
         run: |
           core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
           echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
-      # #1147: the site never reaches the internet; the repository's
-      # .github/review-policy.yml `test-hosts` are the only hosts it may.
-      - name: Offline
-        if: env.GO == 'true'
-        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
+      # #1147: the sites never reach the internet; the repository's
+      # .github/review-policy.yml `test-hosts` are the only hosts they may.
+      # Blocked after the start (#1211), whose afterStart (.wp-env.json's
+      # lifecycleScripts) may download languages or plugins, and before
+      # anything of the suite runs.
+      - name: Offline
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh block
       - name: Activate the plugin (single site)
         if: env.GO == 'true' && matrix.suite.site == 'single'
         # The plugins it needs first (requires-plugins-from), in one call.

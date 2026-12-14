@@ -3,24 +3,32 @@
 # HTTP is blocked on every wp-env site the engine starts (the integration
 # and E2E suites of plugin-tests-wp.yml, the ways of "Test first", the
 # autopilot's `make pre-pr`), so a test gives the same verdict on any runner
-# at any hour. `apply` merges into .wp-env.override.json, which wp-env lays
-# over .wp-env.json, keeping every key the repository's own override has:
-# `config.WP_HTTP_BLOCK_EXTERNAL` true and `config.WP_ACCESSIBLE_HOSTS` the
-# local hosts and the hosts the repository names in its
-# .github/review-policy.yml (`test-hosts`, plain host names: a wildcard or
-# anything else is refused). WordPress always reaches the site itself.
-# `restore` puts the override back as it was before `apply` (absent, or its
-# own keys), for a checkout that outlives the run (`make pre-pr` on a
-# developer's machine). Idempotent.
+# at any hour.
 #
-#   offline-setup.sh apply     from the checkout, before `npx wp-env start`
-#   offline-setup.sh restore   from the checkout, after `npx wp-env stop`
-#   offline-setup.sh --test    self-test
+# The block takes effect after `npx wp-env start` and before the first test
+# (#1211): the repository's own setup, `.wp-env.json`'s
+# `lifecycleScripts.afterStart`, runs during the start with the network (a
+# plugin that installs its languages there, `wp language core install`,
+# downloads them from wordpress.org). `block` then writes into both sites'
+# wp-config.php (`cli`, the development site, and `tests-cli`, the tests
+# site, with `wp config set`) `WP_HTTP_BLOCK_EXTERNAL` true and
+# `WP_ACCESSIBLE_HOSTS` the local hosts and the hosts the repository names in
+# its .github/review-policy.yml (`test-hosts`, plain host names: a wildcard
+# or anything else is refused), and checks in each site that WordPress reads
+# the block. WordPress always reaches the site itself. `restore` deletes both
+# constants from the sites again, for an environment that outlives the run
+# (`make pre-pr` on a developer's machine, whose next start must have the
+# network again); a site that is not running is left as it is. Idempotent.
+#
+#   offline-setup.sh block     from the checkout, after `npx wp-env start`
+#   offline-setup.sh restore   from the checkout, before `npx wp-env stop`
+#   offline-setup.sh apply     nothing: a dx.mk written before #1211 calls it
+#                              before the start (the drift check lists it)
+#   offline-setup.sh --test    self-test (`npx` stubbed on PATH)
 set -euo pipefail
 
-FILE=.wp-env.override.json
-WAS=build/dx-offline-was.json
 LOCAL=(localhost 127.0.0.1)
+SITES=(cli tests-cli)
 
 # The repository's hosts, one per line; a host that is not a plain name
 # fails the run.
@@ -39,53 +47,94 @@ for h in hosts:
     print(h)' .github/review-policy.yml
 }
 
-apply() {
-  local was='{}' list
+block() {
+  local list site
   list=$(hosts) || { echo "::error::offline-setup.sh: .github/review-policy.yml's test-hosts is refused" >&2; return 2; }
-  if [ -f "$FILE" ]; then
-    was=$(jq -e 'if type == "object" then . else error("not an object") end' "$FILE") \
-      || { echo "::error::offline-setup.sh: $FILE is not a JSON object" >&2; return 2; }
-  fi
-  mkdir -p build
-  if [ ! -f "$WAS" ]; then
-    if [ -f "$FILE" ]; then printf '%s\n' "$was" > "$WAS"; else printf 'null\n' > "$WAS"; fi
-  fi
-  list=$(printf '%s\n' "${LOCAL[@]}" $list | awk 'NF && !seen[$0]++' | paste -sd, -)
-  jq --arg hosts "$list" '.config = ((.config // {}) + {WP_HTTP_BLOCK_EXTERNAL: true, WP_ACCESSIBLE_HOSTS: $hosts})' <<<"$was" > "$FILE.dx"
-  mv "$FILE.dx" "$FILE"
+  list=$(printf '%s\n' "${LOCAL[@]}" "$list" | awk 'NF && !seen[$0]++' | paste -sd, -)
+  for site in "${SITES[@]}"; do
+    npx wp-env run "$site" wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant
+    npx wp-env run "$site" wp config set WP_ACCESSIBLE_HOSTS "$list" --type=constant
+    npx wp-env run "$site" wp eval 'exit( defined( "WP_HTTP_BLOCK_EXTERNAL" ) && true === WP_HTTP_BLOCK_EXTERNAL ? 0 : 1 );' \
+      || { echo "::error::offline-setup.sh: the $site site does not read WP_HTTP_BLOCK_EXTERNAL after setting it; its tests would reach the internet" >&2; return 1; }
+  done
+  echo "External HTTP blocked on both sites; reachable: $list"
 }
 
 restore() {
-  [ -f "$WAS" ] || return 0
-  if [ "$(cat "$WAS")" = null ]; then rm -f "$FILE"; else cp "$WAS" "$FILE"; fi
-  rm -f "$WAS"
+  local site name
+  for site in "${SITES[@]}"; do
+    for name in WP_HTTP_BLOCK_EXTERNAL WP_ACCESSIBLE_HOSTS; do
+      npx wp-env run "$site" wp config delete "$name" --type=constant >/dev/null 2>&1 || true
+    done
+  done
 }
 
 self_test() {
-  local d failed=0
-  d=$(mktemp -d); trap 'rm -rf "$d"' RETURN
-  (cd "$d" && apply) && jq -e '.config.WP_HTTP_BLOCK_EXTERNAL == true and .config.WP_ACCESSIBLE_HOSTS == "localhost,127.0.0.1"' "$d/$FILE" >/dev/null \
-    || { echo "FAIL no override: external HTTP blocked, local hosts only"; failed=1; }
-  (cd "$d" && restore) && [ ! -e "$d/$FILE" ] || { echo "FAIL restore removes an override that was not there"; failed=1; }
-  printf '{"port": 8890, "config": {"WP_DEBUG": true}}' > "$d/$FILE"
-  mkdir -p "$d/.github"; printf 'test-hosts: [api.example.com, localhost]\n' > "$d/.github/review-policy.yml"
-  (cd "$d" && apply && apply) && jq -e '.port == 8890 and .config.WP_DEBUG == true and .config.WP_ACCESSIBLE_HOSTS == "localhost,127.0.0.1,api.example.com"' "$d/$FILE" >/dev/null \
-    || { echo "FAIL the override's keys stay, the repository's hosts are added once"; failed=1; }
-  (cd "$d" && restore) && [ "$(jq -c . "$d/$FILE")" = '{"port":8890,"config":{"WP_DEBUG":true}}' ] \
-    || { echo "FAIL restore puts the repository's override back"; failed=1; }
-  printf 'test-hosts: ["*.example.com"]\n' > "$d/.github/review-policy.yml"
-  if (cd "$d" && apply 2>/dev/null); then echo "FAIL a wildcard host is refused"; failed=1; fi
-  printf 'test-hosts: ["https://x.com"]\n' > "$d/.github/review-policy.yml"
-  if (cd "$d" && apply 2>/dev/null); then echo "FAIL a URL is refused"; failed=1; fi
-  printf '[1]' > "$d/$FILE"; rm -f "$d/.github/review-policy.yml"
-  if (cd "$d" && apply 2>/dev/null); then echo "FAIL an override that is no object is refused"; failed=1; fi
-  [ "$failed" = 0 ] && echo "all tests passed"
-  return "$failed"
+  local d fail=0 rc me
+  me=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+  d=$(mktemp -d)
+  mkdir -p "$d/bin" "$d/repo"
+  # The stub: logs every call; `wp eval` fails when NOT_READ says WordPress
+  # does not see the constant, any call fails when DOWN says wp-env is not
+  # running.
+  cat > "$d/bin/npx" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LOG"
+[ -z "${DOWN:-}" ] || exit 1
+case "$*" in
+  *" wp eval "*) [ -z "${NOT_READ:-}" ] ;;
+  *) : ;;
+esac
+STUB
+  chmod +x "$d/bin/npx"
+  t() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (want $3, got $2)"; fail=1; fi; }
+  each() {
+    : > "$d/log"
+    rc=0
+    (cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" bash "$me" "$@" >/dev/null 2>"$d/err") || rc=$?
+  }
+
+  each block
+  t "block succeeds" "$rc" 0
+  t "external HTTP blocked on both sites" "$(grep -c 'config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant' "$d/log")" 2
+  t "the development site" "$(grep -c '^wp-env run cli wp config set WP_HTTP_BLOCK_EXTERNAL' "$d/log")" 1
+  t "the tests site" "$(grep -c '^wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL' "$d/log")" 1
+  t "the local hosts only" "$(grep -c 'config set WP_ACCESSIBLE_HOSTS localhost,127.0.0.1 --type=constant$' "$d/log")" 2
+  t "each site checked" "$(grep -c ' wp eval ' "$d/log")" 2
+  t "nothing written into the checkout" "$(find "$d/repo" -mindepth 1 | wc -l | tr -d ' ')" 0
+
+  mkdir -p "$d/repo/.github"; printf 'test-hosts: [api.example.com, localhost]\n' > "$d/repo/.github/review-policy.yml"
+  each block
+  t "the repository's hosts are added once" "$(grep -c 'WP_ACCESSIBLE_HOSTS localhost,127.0.0.1,api.example.com --type' "$d/log")" 2
+
+  NOT_READ=1 each block
+  t "a site that does not read the block fails" "$rc" 1
+  t "saying so" "$(grep -c 'does not read WP_HTTP_BLOCK_EXTERNAL' "$d/err")" 1
+
+  printf 'test-hosts: ["*.example.com"]\n' > "$d/repo/.github/review-policy.yml"
+  each block
+  t "a wildcard host is refused" "$rc" 2
+  t "before any site is touched" "$(wc -l < "$d/log" | tr -d ' ')" 0
+  printf 'test-hosts: ["https://x.com"]\n' > "$d/repo/.github/review-policy.yml"
+  each block
+  t "a URL is refused" "$rc" 2
+
+  each restore
+  t "restore deletes both constants from both sites" "$(grep -c 'config delete WP_[A-Z_]* --type=constant' "$d/log")" 4
+  DOWN=1 each restore
+  t "restore with no site running succeeds" "$rc" 0
+
+  each apply
+  t "apply (an older dx.mk) does nothing" "$rc:$(wc -l < "$d/log" | tr -d ' ')" "0:0"
+
+  rm -rf "$d"
+  if [ "$fail" -eq 0 ]; then echo "all tests passed"; else return 1; fi
 }
 
 case "${1:-}" in
   --test) self_test ;;
-  apply) apply ;;
+  block) block ;;
   restore) restore ;;
-  *) echo "usage: offline-setup.sh apply|restore|--test" >&2; exit 2 ;;
+  apply) echo "offline-setup.sh: the block is written after \`npx wp-env start\` (\`block\`, #1211); this dx.mk is older and runs its tests online until it is synced" ;;
+  *) echo "usage: offline-setup.sh block|restore|--test" >&2; exit 2 ;;
 esac

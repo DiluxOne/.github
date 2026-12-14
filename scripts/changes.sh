@@ -4,14 +4,17 @@
 # beyond contents: read, no size cap), lists both paths of a rename, takes
 # the repository's policy from the base branch so a change cannot exempt
 # itself, and lets policy.py match the paths against the `code` and
-# `plugin-check` lists. Anything but a pull request runs everything; so
-# does a diff that cannot be read.
+# `plugin-check` lists. A merge queue's group (`merge_group`) is read the
+# same way (#1211): a docs-only pull request runs no slow suite in the
+# queue either. Anything else runs everything (but the push and the
+# nightly run below); so does a diff that cannot be read.
 #
 # The checkout is the pull request's merge commit (what a pull_request run
-# tests) at depth 2, so its first parent is the base branch as it stands:
-# the diff between the two is exactly what the merge would change, and the
-# policy is read from that parent. Nothing here depends on the event's
-# shas, which can lag behind the merge ref.
+# tests), or the group's commit in the queue, at depth 2, so its first
+# parent is the base the change lands on: the diff between the two is
+# exactly what the merge would change, and the policy is read from that
+# parent. Nothing here depends on the event's shas, which can lag behind
+# the merge ref.
 #
 # Expects: EVENT, DEFAULT_POLICY, GITHUB_OUTPUT, RUNNER_TEMP; on a push, HEAD_SHA
 # and GH_TOKEN (read) too; the repository checked out at fetch-depth 2, and
@@ -122,10 +125,10 @@ if [ "${EVENT:-}" = "schedule" ]; then
   fi
 fi
 
-if [ "${EVENT:-}" != "pull_request" ]; then
-  everything "a ${EVENT:-?} run"
-  exit 0
-fi
+case "${EVENT:-}" in
+  pull_request|merge_group) ;;
+  *) everything "a ${EVENT:-?} run"; exit 0 ;;
+esac
 
 if ! BASE="$(git rev-parse --verify HEAD^1 2>/dev/null)"; then
   everything "the base of the merge commit is not available"
