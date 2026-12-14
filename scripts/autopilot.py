@@ -4206,7 +4206,7 @@ CHECK_LOG = "check.log"
 MAIN_RED_STOP = "<!-- dx-main-red-stop -->"
 # Lines that say a step failed, not what failed: make's own, the runner's.
 ERROR_SKIP = re.compile(r"^make(\[\d+\])?: \*\*\*|Process completed with exit code|^Error: Process completed", re.I)
-ERROR_PREFIX = re.compile(r"^﻿?(?:\d{4}-\d\d-\d\dT[0-9:.]+Z ?)?(?:##\[error\]|::error(?:\s[^:]*)?::)?\s*")
+ERROR_PREFIX = re.compile(r"^\ufeff?(?:\d{4}-\d\d-\d\dT[0-9:.]+Z ?)?(?:##\[error\]|::error(?:\s[^:]*)?::)?\s*")
 # Main's logs read at most: the App's API budget is not spent on them.
 MAIN_LOGS_MAX = 10
 
