@@ -201,6 +201,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/sync-repos.py]
       issue: "#479"
       says: Whether a repository has `make pre-pr`.
+    - key: repos.*.callers.e2e-shards
+      default: 1
+      org: any
+      repo: any
+      limit: a whole number from 1 to 8; any other value fails the plan
+      read-by: [scripts/test-targets.py, .github/workflows/plugin-tests-wp.yml]
+      issue: "#1179"
+      says: The jobs each E2E suite of a WordPress plugin runs in (Playwright's shards), an input of its caller of plugin-tests-wp.yml; the check "E2E (<name>)" passes when every shard passed.
 
   # The autonomy policy (#78): a repository's .github/autonomy.yml only makes
   # it stricter, but a lane's `merge` up to its `ceiling` (scripts/autonomy.py

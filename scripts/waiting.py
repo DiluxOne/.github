@@ -188,6 +188,10 @@ FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "a
 CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)")
 FIX_ROUND, ROUNDS_SPENT, NOT_RERUN = "the autopilot's fix round", "its checks fail after its rounds", "a check no fix round runs again"
 BOARD_EDITED = "its board edited by hand"
+# #1179: an autopilot pull request the merge queue kept dropping on one
+# check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
+# its board), a role: nobody is mentioned.
+QUEUE_BUG, BUG = "the bug of its failing check", "the bug of the failing check"
 
 
 def fix_check(name, repo=None):
@@ -253,6 +257,8 @@ def blocker(pr, rounds=None):
     # #802: a board edited by hand reads as the most restrictive state.
     if not intact or not all(ok for _, ok in boards):
         return BOARD_EDITED, MAINTAINER
+    if autopilot and not pr.get("isDraft") and str(board.get("queue_bug") or "").startswith("https://github.com/"):
+        return QUEUE_BUG, BUG
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER
     if any("accepted" not in names(i.get("labels")) and i.get("laneAccepted") is not True for i in issues):
@@ -351,6 +357,7 @@ ACTIONS = {
     "its question": "answer the autopilot's question",
     "an acceptance": "accept it (the `accepted` label) or say why not",
     "a failed check": "fix the failed check",
+    QUEUE_BUG: "the check is fixed (its bug says which), then the pull request is re-queued",
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed, which no fix round runs again: read it and decide (run it again, or take it over)",
     "a draft": "finish the draft and mark it ready",
@@ -411,7 +418,10 @@ def waits_of(item, maintainers):
     what, who = found
     logins = people(item, who, maintainers)
     role = who if who != AUTHOR else "its author"
-    out = {"role": role, "what": action(what), "url": item.get("url") or "", "step": step_of(item, what)}
+    url = item.get("url") or ""
+    if what == QUEUE_BUG:
+        url = str(board_of(item)[0].get("queue_bug") or url)
+    out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if logins:
         out["who"] = logins
     return out

@@ -157,6 +157,13 @@ name: Autopilot
 #                   dropped: one round, within the same cap, only when a
 #                   check failed in its last merge group, from the failed
 #                   jobs' log (`autopilot.py queue-failed`, .dx-io/queue.md).
+#                   Each drop is kept on the pull request's board first
+#                   (#1179, `autopilot.py queue-step`, `queue_drops`): once
+#                   a check of the drop dropped it more than 3 times, no
+#                   round runs, nor any agent, and no `needs-human`: one Bug
+#                   for the check opens in the repository, or its open one
+#                   gets a comment (`autopilot.py queue-bug`), and the
+#                   board says the pull request waits on that bug.
 #                   Called too when a gate of the pipeline or "Test
 #                   first" (#972) failed at the head, or the review ended
 #                   without a verdict (#741): a
@@ -877,6 +884,25 @@ jobs:
               rc=0; why=$(python3 .dx-central/scripts/autopilot.py superseded) || rc=$?
               if [ "$rc" -eq 0 ]; then
                 echo "#$PR waits for the newer run's review: $why"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+            fi
+            # #1179: the drop is kept on the pull request's board
+            # (`autopilot.py queue-step`), before the rounds: a check that
+            # dropped it more than 3 times is the cause, not the change. No
+            # round, no agent, no `needs-human`, nobody mentioned: one Bug
+            # for the check (`autopilot.py queue-bug`), which it waits on.
+            # Anything that cannot be read or written goes on as before;
+            # an older central without them answers neither.
+            if [ "${QUEUE:-}" = true ]; then
+              rc=0; step=$(python3 .dx-central/scripts/autopilot.py queue-step 2>/dev/null) || rc=$?
+              if [ "$rc" -eq 0 ] && [ "$(jq -r '.action // empty' <<<"$step" 2>/dev/null)" = queue-bug ]; then
+                rc=0; filed=$(CHECK=$(jq -r '.check' <<<"$step") RUNS=$(jq -c '.runs // []' <<<"$step") python3 .dx-central/scripts/autopilot.py queue-bug) || rc=$?
+                if [ "$rc" -eq 0 ]; then
+                  echo "$filed"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+                fi
+                echo "::warning::The bug of the failing check could not be filed, so the round goes on as before: $filed"
+              elif [ "$rc" -eq 2 ]; then
+                echo "::warning::The merge queue's drop could not be kept on the board, so the round goes on as before: $step"
               fi
             fi
             max=$(python3 .dx-central/scripts/autonomy.py policy | jq -r '."autopilot-rounds" // 3')

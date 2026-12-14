@@ -66,6 +66,9 @@ jobs:
     #   e2e-suites: >-
     #     [{"name":"single","site":"single","run":"npx playwright test"},
     #      {"name":"network","site":"network","run":"npx playwright test -c playwright.network.config.ts","results":"build/e2e-network-results"}]
+    #   # Each E2E suite in 3 jobs (Playwright's shards, 1 to 8); the check
+    #   # "E2E (<name>)" passes when every shard passed.
+    #   e2e-shards: '3'
     #   # An add-on: the plugin it needs, mounted and activated before it.
     #   requires-plugins-from: base-plugin=DiluxOne/base-plugin-wordpress@main
     # secrets:

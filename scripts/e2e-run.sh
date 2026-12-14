@@ -36,6 +36,14 @@
 # test that fails and then passes on its retry is `flaky`, which does not
 # fail the run, and scripts/flaky.py reports it with its spec and line. Any
 # other command runs as it is: its retries and reporters are its own.
+#
+# SHARD (#1179, `<i>/<N>`, plugin-tests-wp.yml's e2e-shards): the suite runs
+# its share alone, `--shard=<i>/<N>` after its command, which must then be
+# Playwright's own (any other fails, naming it); the reproduction tests run on
+# shard 1 only. `e2e-run.sh aggregate` (NAME, the suite; SHARDS, N; DIR, the
+# folder of the shards' markers) is the check "E2E (<name>)": it fails naming
+# each shard with no marker of success (failed, cancelled, skipped or never
+# run), and passes when all N have one.
 set -euo pipefail
 
 # Whether a suite's command is Playwright's own, alone: flags may follow it.
@@ -47,6 +55,7 @@ playwright_own() {
 # with the JSON report where FLAKY_REPORT says, when it is Playwright's own.
 suite() {
   local run=$1; shift
+  [ -z "${SHARD:-}" ] || set -- "$@" "--shard=$SHARD"
   if [ -n "${FLAKY_REPORT:-}" ] && playwright_own "$run"; then
     mkdir -p "$(dirname "$FLAKY_REPORT")"
     PLAYWRIGHT_JSON_OUTPUT_NAME=$FLAKY_REPORT bash -c "$run $* --retries=1 --reporter=list,json"
@@ -58,6 +67,9 @@ suite() {
 run() {
   local run=${RUN:?} plan=${TARGETED:-} site=${SITE:-single} central=${CENTRAL:-.dx-central} level=${LEVEL:-}
   local tests=() repro=()
+  if [ -n "${SHARD:-}" ] && ! playwright_own "$run"; then
+    echo "::error::The suite runs in shards (e2e-shards), but its command is not Playwright's own, which alone takes --shard: $run"; return 1
+  fi
   if [ "$level" = pr ]; then
     mapfile -t tests < <(jq -r '((.tests // []) + (.smoke // [])) | unique[]' <<<"${plan:-{\}}" 2>/dev/null || true)
     mapfile -t repro < <(jq -r '(.repro // [])[]' <<<"${plan:-{\}}" 2>/dev/null || true)
@@ -84,7 +96,7 @@ run() {
       suite "$run"
     fi
   fi
-  if [ "${#repro[@]}" -gt 0 ] && [ "$site" = single ]; then
+  if [ "${#repro[@]}" -gt 0 ] && [ "$site" = single ] && { [ -z "${SHARD:-}" ] || [ "${SHARD%%/*}" = 1 ]; }; then
     cp "$central/kinds/wordpress-plugin/playwright.dx-repro.config.ts" playwright.dx-repro.config.ts
     npx playwright test -c playwright.dx-repro.config.ts --project=chromium "${repro[@]}"
   fi
@@ -144,8 +156,60 @@ self_test() {
   if [ "$fail" -eq 0 ]; then echo "all tests passed"; else return 1; fi
 }
 
+# The check "E2E (<name>)" of a suite in shards (#1179): each shard's marker
+# holds "<name> <i>/<N> success", uploaded by the shard's job when it passed.
+aggregate() {
+  local name=${NAME:?} n=${SHARDS:?} dir=${DIR:?} i missing=()
+  for ((i = 1; i <= n; i++)); do
+    [ "$(cat "$dir/e2e-shard-$name-$i" 2>/dev/null)" = "$name $i/$n success" ] || missing+=("shard $i/$n")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    echo "::error::E2E ($name): ${missing[*]} did not pass (failed, cancelled, skipped or never ran): its job says why."
+    return 1
+  fi
+  echo "E2E ($name): all $n shards passed."
+}
+
+self_test_shards() {
+  local d fail=0 log
+  d=$(mktemp -d)
+  log="$d/log"
+  mkdir -p "$d/bin" "$d/central/kinds/wordpress-plugin" "$d/m"
+  : > "$d/central/kinds/wordpress-plugin/playwright.dx-repro.config.ts"
+  printf '#!/bin/sh\necho "npx $*" >> %s\n' "$log" > "$d/bin/npx"
+  printf '#!/bin/sh\necho "npm $*" >> %s\n' "$log" > "$d/bin/npm"
+  chmod +x "$d/bin/npx" "$d/bin/npm"
+  s() {
+    local name=$1 want=$2 nowant=${3:-} rc=0
+    : > "$log"
+    (cd "$d" && PATH="$d/bin:$PATH" CENTRAL="$d/central" run >"$d/out" 2>&1) || rc=$?
+    if { [ "$want" = FAILS ] && [ "$rc" -ne 0 ] && grep -q "not Playwright's own" "$d/out"; } \
+      || { [ "$want" != FAILS ] && grep -qE -- "$want" "$log" && { [ -z "$nowant" ] || ! grep -qE -- "$nowant" "$log"; }; }; then echo "ok   $name"; else echo "FAIL $name"; cat "$log" "$d/out"; fail=1; fi
+  }
+  local plan='{"targeted":true,"tests":["tests/e2e/specs/layout.spec.ts"],"repro":["tests/e2e/repro/issue-69.spec.ts"]}'
+  RUN="npx playwright test" TARGETED="" SHARD=2/3 s "#1179 a shard runs its share of the whole suite" "^npx playwright test --shard=2/3$"
+  RUN="npx playwright test" TARGETED=$plan SITE=single SHARD=1/3 s "#1179 shard 1 runs the reproduction tests" "dx-repro"
+  RUN="npx playwright test" TARGETED=$plan SITE=single SHARD=2/3 s "#1179 another shard does not, its mapped tests in shards" "pass-with-no-tests tests/e2e/specs/layout.spec.ts +--shard=2/3" "dx-repro"
+  RUN="npm run test:e2e" TARGETED="" SHARD=1/2 s "#1179 a command that is not Playwright's own fails in shards, naming it" FAILS
+  RUN="npx playwright test" TARGETED="" s "#1179 without SHARD, nothing is added" "^npx playwright test$" "shard"
+  a() {
+    local name=$1 want=$2 rc=0
+    NAME=single SHARDS=3 DIR="$d/m" aggregate >"$d/out" 2>&1 || rc=$?
+    if [ "$rc:$(grep -c "shard 2/3" "$d/out")" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name ($rc)"; cat "$d/out"; fail=1; fi
+  }
+  for i in 1 3; do echo "single $i/3 success" > "$d/m/e2e-shard-single-$i"; done
+  a "#1179 C5 a shard with no marker fails the check, named" "1:1"
+  echo "single 2/3 failure" > "$d/m/e2e-shard-single-2"
+  a "#1179 C5 a marker that does not say success is none" "1:1"
+  echo "single 2/3 success" > "$d/m/e2e-shard-single-2"
+  a "#1179 C5 every shard's marker passes the check" "0:0"
+  rm -rf "$d"
+  if [ "$fail" -eq 0 ]; then echo "all tests passed"; else return 1; fi
+}
+
 case "${1:-}" in
   run) run ;;
-  --test) self_test ;;
-  *) echo "usage: e2e-run.sh run | --test" >&2; exit 2 ;;
+  aggregate) aggregate ;;
+  --test) self_test && self_test_shards ;;
+  *) echo "usage: e2e-run.sh run | aggregate | --test" >&2; exit 2 ;;
 esac
