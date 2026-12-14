@@ -35,6 +35,11 @@ name: Repositories in step
 # through scripts/sync-repos.py check, and changes nothing.
 # One issue here, "Repositories out of step", lists what differs: opened or
 # updated when something does, closed when nothing does.
+#
+# At most once an hour (#1200): the whole engine shares one App budget, so
+# a run dispatched less than an hour after the last one finished reads and
+# writes nothing and says when the next may run (scripts/sync-repos.py
+# guard, the last run's end kept in the Actions cache).
 
 on:
   schedule:
@@ -59,11 +64,26 @@ jobs:
         with:
           persist-credentials: false
 
+      # The hourly guard (#1200): the whole engine shares one App budget,
+      # and a run spends a large part of it. A run dispatched less than an
+      # hour after the last one finished reads and writes nothing, and says
+      # when the next may run; the last run's end is kept in the cache.
+      - name: The last run's end
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/drift-guard
+          key: org-drift-guard-${{ github.run_id }}
+          restore-keys: org-drift-guard-
+
+      - name: Within the hour?
+        id: guard
+        run: python3 scripts/sync-repos.py guard --file "$RUNNER_TEMP/drift-guard/last-run"
+
       # Every repository the App is installed on, to write what the sync
       # brings: labels, and the shared files as an issue and a pull request.
       - name: App token (sync, every repository)
         id: sync
-        if: github.ref == 'refs/heads/main'
+        if: steps.guard.outputs.go == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true # without it the check below still runs
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -78,7 +98,7 @@ jobs:
       # A failure in one repository is reported and the others go on; the
       # check below still runs and lists what is left.
       - name: Sync (labels, shared files, decisions, Adopt issues, releases)
-        if: github.ref == 'refs/heads/main' && steps.sync.outputs.token != ''
+        if: steps.guard.outputs.go == 'true' && github.ref == 'refs/heads/main' && steps.sync.outputs.token != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.sync.outputs.token }}
@@ -100,7 +120,7 @@ jobs:
       # holds it, as org-adopt.yml's does.
       - name: App token (callers, every repository)
         id: callers
-        if: github.ref == 'refs/heads/main'
+        if: steps.guard.outputs.go == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true # without it the check below still runs
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -119,7 +139,7 @@ jobs:
       # request of the org-sync lane; one with its callers pull request open
       # is skipped. A failure in one is printed and the others go on.
       - name: Sync (workflow callers)
-        if: github.ref == 'refs/heads/main' && steps.callers.outputs.token != ''
+        if: steps.guard.outputs.go == 'true' && github.ref == 'refs/heads/main' && steps.callers.outputs.token != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.callers.outputs.token }}
@@ -128,6 +148,7 @@ jobs:
       # Every repository the App is installed on, read-only, for the check.
       - name: App token (read, every repository)
         id: read
+        if: steps.guard.outputs.go == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
@@ -145,6 +166,7 @@ jobs:
           permission-administration: read
 
       - name: Compare
+        if: steps.guard.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ steps.read.outputs.token }}
           # The test identity, its token's owner (#739): where it has more
@@ -154,6 +176,7 @@ jobs:
 
       - name: App token (issues, this repository)
         id: write
+        if: steps.guard.outputs.go == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
@@ -162,6 +185,7 @@ jobs:
           permission-issues: write
 
       - name: The issue
+        if: steps.guard.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ steps.write.outputs.token }}
           TITLE: Repositories out of step
@@ -186,3 +210,19 @@ jobs:
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/${url##*/}" -f type=Task >/dev/null 2>&1 || true
             echo "Opened $url."
           fi
+
+      # This run's end, for the guard of the next (#1200): a run that went,
+      # whatever its steps did.
+      - name: Note this run's end
+        id: stamp
+        if: always() && steps.guard.outputs.go == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/drift-guard"
+          python3 scripts/sync-repos.py guard --file "$RUNNER_TEMP/drift-guard/last-run" --stamp
+
+      - name: Keep it for the next run
+        if: always() && steps.guard.outputs.go == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/drift-guard
+          key: org-drift-guard-${{ github.run_id }}
