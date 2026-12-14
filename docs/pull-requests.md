@@ -114,6 +114,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    base branch, so a change cannot pick its own reviewer), skips the
    repository's code rules for text-only changes, and after `max-auto-reviews`
    (5) keeps the last verdict until the `review:full` label asks for more.
+   The autopilot's own pull request whose last review blocked is reviewed
+   past that cap, so its fix round's push is read (#1062); a review there
+   that finds again exactly what the previous one found stops it with
+   `needs-human`, the review and the fix going round in circles. Once a
+   pull request's reviews cost `budgets-usd.review-per-pr` ($20,
+   policy/autonomy.yml, a repository only lowers it) no review runs, even
+   with `review:full`: it adds `needs-human` and says what was spent.
    Drafts and forks are not reviewed; pull requests Dependabot or the
    organisation's App open are (`allowed_bots`).
 3. **Merge.** The autopilot works in a draft pull request (#109): the Spec
@@ -149,7 +156,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    or a gate of the pipeline fails or the review ends without a verdict
    (#741: a round from the failed jobs' log), the autopilot fixes and
    pushes, up to five rounds, then hands it to a
-   person (`needs-human`). A review that says the description does not
+   person (`needs-human`). Every comment that hands it over quotes the log
+   line that caused it (`> Log:`, the failed job's first error line, or
+   the one the engine printed for the stop) and names one action
+   (`**Next:**`), #1062. A job of the autopilot's run that the
+   infrastructure failed is re-run first, twice at most, by the hourly
+   sweep. A review that says the description does not
    match starts a round too (#924): the autopilot rewrites its own
    description's What changes, How I tested it and `Test:` lines
    (`autopilot.py describe`), never `Closes`, the criteria, their ticks or

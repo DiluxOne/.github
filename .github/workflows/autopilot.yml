@@ -47,7 +47,10 @@ name: Autopilot
 #                   every box ticked and still a draft, only runs the checks
 #                   and finishes), up to `autopilot-runs` runs per issue (5);
 #                   a run an answer to its question started, or whose
-#                   runner was lost, is free and does not count (#479), and
+#                   runner was lost, is free and does not count (#479; one
+#                   whose job's log shows the infrastructure failed is
+#                   re-run by the hourly sweep, twice at most, before
+#                   `needs-human`, #1062 C4), and
 #                   so is one whose `make pre-pr` failed after the agent's
 #                   step (#673), or whose commits `apply` refused because
 #                   they do not build on the branch as GitHub has it (#856:
@@ -856,7 +859,8 @@ jobs:
               # hides an older stop from review-reply.yml's answer; scripts
               # older than it (`central-ref`) write the same words unmarked.
               if [[ "$why" == *"cap is"* ]]; then
-                cap=$(python3 .dx-central/scripts/autopilot.py cap-comment "$why" 2>/dev/null) && [[ "$cap" == "<!-- dx-autopilot-cap -->"* ]] \
+                # #1062 C5: its stderr is the `::error::` line the comment quotes, in the log.
+                cap=$(python3 .dx-central/scripts/autopilot.py cap-comment "$why") && [[ "$cap" == "<!-- dx-autopilot-cap -->"* ]] \
                   || cap="The autopilot does not continue: $why. A person takes it from here.
 
           🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
@@ -2404,7 +2408,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
           permission-checks: read
-          permission-actions: read
+          permission-actions: read # the run's failed jobs and their logs (#1062 C4)
 
       - name: The end rule
         id: end
@@ -2426,6 +2430,14 @@ jobs:
           # runner, and the run does not count.
           WORK_RESULT: ${{ needs.work.result }}
           AGENT_OUTCOME: ${{ needs.work.outputs.outcome }}
+          # #1062 C4: the Spec's and `make pre-pr`'s jobs, read the same way:
+          # one that failed with no verdict has its log read, and an
+          # infrastructure failure is re-run by the hourly sweep, twice at
+          # most (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT), before needs-human.
+          SPEC_RESULT: ${{ needs.spec.result }}
+          SPEC_AGENT: ${{ needs.spec.outputs.outcome }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          VERIFY_VERDICT: ${{ needs.verify.outputs.verdict }}
           # A Spec already on the issue is not written again (#535): no
           # outcome to report.
           SPEC_OUTCOME: ${{ needs.prep.outputs.spec != 'present' && (needs.spec.outputs.outcome || needs.spec.result) || '' }}

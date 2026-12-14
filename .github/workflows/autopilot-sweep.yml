@@ -44,6 +44,12 @@ name: Autopilot in step with main
 # queued or in progress and no autopilot pull request of it was closed
 # unmerged by a person (scripts/autopilot.py sweep start, the step "Start a
 # missed one").
+# An accepted issue whose run the infrastructure failed (#1062 C4: a job
+# with no verdict whose log shows the runner lost, killed or out of disk, or
+# GitHub's transient error; `infra_rerun` on its board, written by the run's
+# end) gets that run's failed jobs re-run once it has completed
+# (scripts/autopilot.py sweep infra-rerun, with the token's actions: write),
+# and the key cleared; the third attempt that fails that way stops instead.
 #
 # Until none is left (#802), it first moves the flow's old labels
 # (`autopilot:run-N`, `free-N`, `round-N`, `waiting`, `answered`, `catchup`,
@@ -270,7 +276,7 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.where.outputs.name }}
-          permission-actions: read # the issue's autopilot runs in progress (#934)
+          permission-actions: write # the issue's autopilot runs in progress (#934); a run the infrastructure failed, re-run (#1062 C4)
           permission-contents: write # update-branch
           permission-issues: write # autopilot:continue on the issue
           permission-pull-requests: write
@@ -433,6 +439,12 @@ jobs:
                 gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null \
                   || { echo "::warning::$repo#$n: the continue could not be asked for; the next sweep tries again."; failed="$failed $repo#$n"; }
               fi
+            fi
+            # A run the infrastructure failed (#1062 C4, `infra_rerun` on its
+            # board): once it completed, its failed jobs run again.
+            if [ "$(jq -c '.infra_rerun // null' <<<"$st")" != null ]; then
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py sweep infra-rerun \
+                || { echo "::warning::$repo#$n: its run could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; }
             fi
             waits=$(jq -c '.core_wait // null' <<<"$st")
             case $waits in null|false) continue ;; esac

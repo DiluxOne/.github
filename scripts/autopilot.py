@@ -1321,6 +1321,103 @@ def runner_lost(work_result, agent_outcome):
     the agent's own failure or timeout has an outcome. A cancelled run is a
     person's doing, never continued on its own. Pure."""
     return work_result == "failure" and not agent_outcome
+
+
+# #1062 C4: the runner's own lines when the infrastructure, not the work,
+# failed a job; with waiting.py's TRANSIENT (GitHub's 5xx, a timeout, a
+# reset connection), read from there.
+INFRA = re.compile(r"The runner has received a shutdown signal|lost communication with the server|The hosted runner\b.*\blost\b"
+                   r"|No space left on device|Process completed with exit code 143\b", re.I)
+_TRANSIENT = []
+# The jobs of autopilot.yml whose failure with no verdict is read (#1062
+# C4), by the end of their name as the run lists them.
+LOST_JOBS = {"spec": " · the Spec", "draft": " · the draft", "work": " · the work", "verify": " · make pre-pr in full"}
+
+
+def infra_failure(log):
+    """The log line that shows a job failed for the infrastructure (#1062
+    C4): the runner shut down, lost or out of disk, killed (exit code 143),
+    or GitHub's transient error (waiting.py's TRANSIENT); "" when the log
+    shows none. Pure."""
+    if not _TRANSIENT:
+        _TRANSIENT.append(_load("waiting_transient", "waiting.py").TRANSIENT)
+    for line in str(log or "").splitlines():
+        if INFRA.search(line) or _TRANSIENT[0].search(line):
+            return line.strip()
+    return ""
+
+
+def infra_plan(run_attempt, matched):
+    """`rerun` while the run's attempt is 1 or 2 (two re-runs at most),
+    `stop` from the third, for a job the infrastructure failed (`matched`,
+    infra_failure's line); "" when it did not: the end's way as before
+    (#1062 C4). An attempt that cannot be read counts as the first. Pure."""
+    if not matched:
+        return ""
+    try:
+        attempt = int(run_attempt)
+    except (TypeError, ValueError):
+        attempt = 1
+    return "rerun" if attempt <= 2 else "stop"
+
+
+def lost_jobs(env):
+    """The jobs of the run that failed with no verdict (#1062 C4, runner_lost
+    applied to each): the work job with no agent's outcome, the Spec's with
+    none, `make pre-pr`'s with no verdict. Pure."""
+    env = env or {}
+    out = []
+    for name, result, said in (("spec", "SPEC_RESULT", "SPEC_AGENT"), ("work", "WORK_RESULT", "AGENT_OUTCOME"),
+                               ("verify", "VERIFY_RESULT", "VERIFY_VERDICT")):
+        if runner_lost(env.get(result, ""), env.get(said, "")):
+            out.append(name)
+    return out
+
+
+def infra_of_run(repo, run_id, attempt, names, pick=None):
+    """infra_failure's line (or PICK's) for the first of the jobs NAMES
+    (lost_jobs, or the job FAILED names) that failed in this attempt of the
+    run, its log read with the App token (#1062 C4, C5); "" when none shows
+    one, or a log cannot be read (the end's way as before)."""
+    pick = pick or infra_failure
+    if not names or not run_id:
+        return ""
+    try:
+        jobs = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs") or "{}").get("jobs") or []
+    except (RuntimeError, ValueError, AttributeError) as err:
+        print(f"::warning::The run's jobs could not be read ({str(err)[:200]}): its failure is taken as the work's.")
+        return ""
+    for j in jobs:
+        name = str(j.get("name") or "")
+        if j.get("conclusion") != "failure" or not any(name.endswith(LOST_JOBS[n]) for n in names if n in LOST_JOBS):
+            continue
+        try:
+            line = pick(gh("api", f"repos/{repo}/actions/jobs/{j.get('id')}/logs"))
+        except RuntimeError as err:
+            print(f"::warning::The log of `{name}` could not be read ({str(err)[:200]}).")
+            continue
+        if line:
+            return line
+    return ""
+
+
+def infra_rerun_step(board, run):
+    """What the hourly sweep does for an issue whose run the infrastructure
+    failed (#1062 C4, `infra_rerun` on its board, the maintainer's answer B
+    1): `rerun` its failed jobs once that run (`run`, the API's) completed
+    failed, `clear` the key once it completed otherwise, "" while it runs,
+    cannot be read, or no key is there. Returns (what, why). Pure."""
+    if not isinstance(board, dict) or not board.get("infra_rerun"):
+        return "", "no run waits for a re-run"
+    if not isinstance(run, dict):
+        return "", "the run could not be read: the next sweep tries again"
+    if run.get("status") != "completed":
+        return "", "the run has not completed yet"
+    if run.get("conclusion") == "failure":
+        return "rerun", "the infrastructure failed a job of the run, which has completed: its failed jobs run again"
+    return "clear", f"the run completed ({run.get('conclusion') or 'no conclusion'}): nothing to re-run"
+
+
 SILENT = "<!-- dx-autopilot-silent -->"
 # A draft with every box ticked whose run ended without `finish` (#482): it
 # continues once, and this comment says so and marks that it did.
@@ -2180,7 +2277,7 @@ def rate_limit_step(board, labels=(), now=None):
 CLOSES_NUMBER = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b")
 # The board's keys of the sweep's other passes (the core, the rate limit) and
 # of its own start: an issue that carries one is not a missed start.
-SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited")
+SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun")
 
 
 def closed_by_person(prs, number):
@@ -2467,7 +2564,7 @@ def cap_way(runs=5, more=True):
 def cap_comment(why, runs=5, more=True):
     """The runs cap's comment on the pull request (#696), with the way past
     it (#856, cap_way). Pure."""
-    return f"{CAP}\nThe autopilot does not continue: {why.strip()}. A person takes it from here. {cap_way(runs, more)}\n\n{AI_LINE}"
+    return stop_body(f"The autopilot does not continue: {why.strip()}.", "", f"A person takes it from here: {cap_way(runs, more)}", mark=CAP, lead="")
 
 
 def open_to_claim(runs=5, more=True):
@@ -2700,6 +2797,51 @@ def scrub(text):
     return SECRET.sub("[redacted]", text)
 
 
+LOG_MARK = re.compile(r"^(?:\S+Z\s+)?(?:##\[error\]|::error(?:\s[^:]*)?::)")
+
+
+def quoted_line(text):
+    """A log line as a stop quotes it (#1062 C5): the first non-empty line,
+    its secrets scrubbed, its backticks made plain, its timestamp and
+    `##[error]` or `::error::` mark kept as the log has it, cut to 300
+    characters. Pure."""
+    first = next((l.strip() for l in str(text or "").splitlines() if l.strip()), "")
+    first = scrub(first).replace("`", "'")
+    return first[:297] + "..." if len(first) > 300 else first
+
+
+def first_error(log):
+    """The first `##[error]` or `::error::` line of a job's log (#1062 C5),
+    or "" when it has none. Pure."""
+    for l in str(log or "").splitlines():
+        if LOG_MARK.search(l.strip()):
+            return l.strip()
+    return ""
+
+
+# #1062 C5: the one action of a stop a person answers.
+STOP_NEXT = ("Answer here: a maintainer's answer here, a hint in words, brings it back and takes `needs-human` off; "
+             "or take the pull request over.")
+
+
+def stop_body(why, log_line, action, run_url="", mark=None, lead="**The autopilot stopped here.**"):
+    """Every stop that adds `needs-human` (#1062 C5): its marker (STOP,
+    SILENT or CAP, and what follows it), why, the quoted log line that
+    caused it, and one action, the next one, chosen by the cause. Without a
+    line from the job's log, the line the engine prints for the stop, its
+    reason as `::error::`, printed here to the log as it is built. Pure but
+    for that line."""
+    why = str(why or "").strip() or "It could not go on."
+    line = quoted_line(log_line)
+    if not line:
+        line = quoted_line(f"::error::{why}")
+        print(line, file=sys.stderr)
+    run = f"\n\n<sub>[The run]({run_url}): its log and its summary.</sub>" if run_url else ""
+    head = f"{lead} {why}".strip()
+    return (f"{mark or STOP}\n{head}\n\n> Log: `{line}`\n\n"
+            f"**Next:** {' '.join(str(action or '').split())}{run}\n\n{AI_LINE}")
+
+
 def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, failed=""):
     """Why a run ended without a result, in one sentence, from what the
     workflow knows; a job that failed is named (#561), never left to read
@@ -2719,11 +2861,12 @@ def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, f
     return "The agent finished without marking the pull request ready or saying why it stopped."
 
 
-def silent_comment(verdict_why, run_url):
-    return f"""{SILENT}
-**The autopilot ended without a result.** {verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over. What it did is in [the run]({run_url}): its summary, and the full transcript as an artifact.
-
-{AI_LINE}"""
+def silent_comment(verdict_why, run_url, log_line=""):
+    """A run that ended without a result (#1062 C5: through stop_body, with
+    the failed job's first error line, or the engine's own). Pure."""
+    return stop_body(f"{verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here. "
+                     "The run's summary says what it did, and its transcript is an artifact.", log_line, STOP_NEXT, run_url,
+                     mark=SILENT, lead="**The autopilot ended without a result.**")
 
 
 def nudged_before(comments):
@@ -2739,11 +2882,14 @@ def unfinished_comment(run_url):
 {AI_LINE}"""
 
 
-def last_resort_comment(run_url):
-    return f"""{SILENT}
-**The autopilot's run ended, and its end rule could not say how.** Nothing was marked ready, and the step that writes the verdict failed before it could (the run's log says why), so a person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over. What the agent did is in [the run]({run_url}): its summary, and the transcript as an artifact when there is one.
+LAST_RESORT_LINE = "::error::The end rule failed before it said the run's verdict."
 
-{AI_LINE}"""
+
+def last_resort_comment(run_url):
+    """#1062 C5: through stop_body, quoting the line `last-resort` prints."""
+    return stop_body("Nothing was marked ready, and the step that writes the verdict failed before it could (the run's log says why), "
+                     "so a person takes it from here.", LAST_RESORT_LINE, STOP_NEXT, run_url, mark=SILENT,
+                     lead="**The autopilot's run ended, and its end rule could not say how.**")
 
 
 # #673: `make pre-pr`, run in full after the agent's step, did not pass:
@@ -2933,6 +3079,22 @@ def shown_tail(tail):
     return scrub(tail or "").strip("\n")[-VERIFY_CHARS:] or "(no output was kept: the run's log says why)"
 
 
+def tail_error(tail):
+    """The line of `make pre-pr`'s output a stop quotes (#1062 C5): its
+    first `##[error]` or `::error::` line, else the first that says what
+    failed (a command not found, make's `***` line, an error), else its
+    last line, as the `verify` job's log has them; "" with none. Pure."""
+    found = first_error(tail)
+    if found:
+        return found
+    lines = [l.strip() for l in str(tail or "").splitlines() if l.strip()]
+    for pattern in (r"command not found|: not found\b", r"\*\*\*|\berror\b|\bFAILED\b"):
+        for l in lines:
+            if re.search(pattern, l, re.I):
+                return l
+    return lines[-1] if lines else ""
+
+
 def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=None):
     """The comment of a `make pre-pr` that did not pass after the agent's
     step (#673): what happened, what comes next, and the output's excerpt
@@ -2958,6 +3120,16 @@ def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=No
                "A person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over.")
     mark = f"{STOP}\n{PREPR_MARK}" if verdict == ENGINE or repeated else PREPR_MARK
     mark += attempts_marker(attempts)
+    if verdict == ENGINE or repeated:
+        # #1062 C5: a stop, through stop_body: the output's first error
+        # line quoted, and one action.
+        what = missing_command(tail) if verdict == ENGINE else ""
+        action = (f"Add `{what or 'the missing command'}` to the kind's `pre-pr-tools` (kinds/<kind>/pack.yml) or to the runner's image, "
+                  "then answer here to bring it back." if verdict == ENGINE else STOP_NEXT)
+        nxt = re.sub(r" A person takes it from here \(`needs-human`\):.*$", " A person takes it from here (`needs-human`).", nxt)
+        return stop_body(f"run in full after the agent's step, so the pull request stays a draft. {nxt}\n\nWhat failed, and the last lines "
+                         f"of its output:\n\n{fence}text\n{tail}\n{fence}", tail_error(tail), action, run_url,
+                         mark=f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->", lead=f"**`make pre-pr` {how}**,")
     return (f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->\n**`make pre-pr` {how}**, run in full after the agent's step, so the pull request stays a draft. "
             f"{nxt} What it did is in [the run]({run_url}).\n\nWhat failed, and the last lines of its output:\n\n{fence}text\n{tail}\n{fence}\n\n{AI_LINE}")
 
@@ -3972,10 +4144,10 @@ def rounds_spent(max_rounds, checks=False):
     the pull request to a person: its checks still fail, or its review still
     blocks. A cap end (#696: CAP, first). Pure."""
     if checks:
-        return (f"{CAP}\nThe autopilot spent its {max_rounds} rounds and its checks still fail: a person takes it from here. "
-                f"The failed checks at its head say what is left.\n\n{AI_LINE}")
-    return (f"{CAP}\nThe autopilot spent its {max_rounds} rounds and the review still blocks: a person takes it from here. "
-            f"The review's open threads say what is left.\n\n{AI_LINE}")
+        return stop_body(f"The autopilot spent its {max_rounds} rounds and its checks still fail: a person takes it from here.", "",
+                         "Fix what the failed checks at its head say and push, or take the pull request over.", mark=CAP, lead="")
+    return stop_body(f"The autopilot spent its {max_rounds} rounds and the review still blocks: a person takes it from here.", "",
+                     "Settle the review's open threads (a fix pushed, or an answer on each), or take the pull request over.", mark=CAP, lead="")
 
 
 def conflict_note(conflicts, default, work=False):
@@ -4130,7 +4302,7 @@ def checks_stop(logs):
             return stop_comment("The review did not run at this head: the pull request spent its automatic reviews, and the review job "
                                 f"says so ({job.get('html_url') or job.get('name')}):\n\n{fenced([line])}\n\n"
                                 "Running the review again gives the same. A maintainer adds the `review:full` label for another review, "
-                                "or answers here with what to change." + also)
+                                "or answers here with what to change." + also, line)
     found = test_first_unrunnable("\n".join(text for job, text, error in logs if str(job.get("name") or "").startswith(TEST_FIRST_JOB)))
     if found:
         return unrunnable_comment(found)
@@ -6321,6 +6493,24 @@ Clamp the value in Sum::add.
           fixed_cmd(asking, "")[1], ["stop"])
     check("#696 C1 fixed spec: with a decider's answer, it writes its Spec",
           fixed_cmd(asking, "boss: in scenarios/.")[1], ["spec"])
+    sb = stop_body("It broke.", "2026-01-01T00:00:00Z ##[error]Process `x` failed ghp_" + "a" * 30, "Re-run it.", "https://r/1")
+    check("#1062 C5 stop_body: the marker, the quoted line scrubbed, one action",
+          (sb.startswith(STOP), "> Log: `2026-01-01T00:00:00Z ##[error]Process 'x' failed [redacted]`" in sb, sb.count("**Next:**"), "**Next:** Re-run it." in sb), (True, True, 1, True))
+    check("#1062 C5 stop_body: with no log line, the engine's own ::error:: line", "> Log: `::error::It broke.`" in stop_body("It broke.", "", "Take it over."), True)
+    check("#1062 C5 quoted_line: one line, cut to 300", (quoted_line("\n a\nb"), len(quoted_line("x" * 900))), ("a", 300))
+    check("#1062 C5 first_error: the first error line, or none",
+          (first_error("ok\n2026Z ##[error]one\n::error::two"), first_error("::error file=a::x"), first_error("fine\n")), ("2026Z ##[error]one", "::error file=a::x", ""))
+    check("#1062 C4 infra_failure: the runner's lines and GitHub's transient errors, not the work's",
+          (infra_failure("x\n##[error]The runner has received a shutdown signal.\ny"), infra_failure("No space left on device"),
+           infra_failure("HTTP 503 Service Unavailable"), infra_failure("##[error]Process completed with exit code 1.")),
+          ("##[error]The runner has received a shutdown signal.", "No space left on device", "HTTP 503 Service Unavailable", ""))
+    check("#1062 C4 infra_plan: two re-runs, then a stop; not the infrastructure, as before",
+          (infra_plan(1, "l"), infra_plan("2", "l"), infra_plan(3, "l"), infra_plan(1, "")), ("rerun", "rerun", "stop", ""))
+    check("#1062 C4 lost_jobs: each job with no verdict",
+          lost_jobs({"WORK_RESULT": "failure", "VERIFY_RESULT": "failure", "VERIFY_VERDICT": "fail"}), ["work"])
+    check("#1062 C4 infra_rerun_step: once the run completed",
+          [infra_rerun_step({"infra_rerun": 1}, r)[0] for r in (None, {"status": "queued"}, {"status": "completed", "conclusion": "failure"},
+                                                                 {"status": "completed", "conclusion": "success"})], ["", "", "rerun", "clear"])
     if not failed:
         print("all tests passed")
     return failed
@@ -7824,8 +8014,47 @@ def not_ready_comment(why, run_url):
             f"What it did is in [the run]({run_url}).\n\n{AI_LINE}")
 
 
-def stop_comment(why):
-    return f"{STOP}\n**The autopilot stopped here.** {why.strip()}\n\nA person takes it from here (`needs-human`): a maintainer's answer here, a hint in words, brings it back, or they take it over.\n\n{AI_LINE}"
+def stop_comment(why, log_line="", run_url=""):
+    """A stop a person answers (#1062 C5: through stop_body, with the log
+    line that caused it, or the engine's own). Pure."""
+    return stop_body(why.strip(), log_line, STOP_NEXT, run_url)
+
+
+def infra_end(repo, number, target, plan, attempt, line, run_url):
+    """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
+    `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
+    the log and the run's summary, and no `needs-human`; on `stop`, after
+    two re-runs, the stop with the log line and `needs-human`."""
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if plan == "rerun":
+        said = (f"A job of this run failed for the infrastructure (attempt {attempt}): {quoted_line(line)}. "
+                f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked (#1062).")
+        if number and run_id.isdigit():
+            set_board(repo, number, infra_rerun=int(run_id))
+    else:
+        said = (f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs: "
+                f"a person has it (#1062). {quoted_line(line)}")
+        why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
+        print(f"::error::{why}")
+        gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
+           stop_body(why, line, "Re-run the run's failed jobs once the outage ends (Re-run failed jobs on the run's page), or take it over.", run_url))
+        gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
+        if number:
+            try:
+                set_board(repo, number, infra_rerun=None)
+            except RuntimeError as err:
+                print(f"::warning::{err}")
+    print(said)
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(f"### The infrastructure failed a job\n\n{said}\n")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"verdict={'rerun' if plan == 'rerun' else 'stopped'}\n")
+    if number:
+        refresh_board(repo, number)
+    return 0 if plan == "rerun" else 1
 
 
 def main(argv):
@@ -7848,6 +8077,10 @@ def main(argv):
         # #1007: the spec job's end, on the agent's IO directory.
         if threats_left(argv[1] if len(argv) > 1 else os.environ.get(IO_ENV) or IO_DIR):
             print("The agent ended after G3 refused its Spec for its threats: the stop is queued.")
+        return 0
+    if argv[:1] == ["stop-body"]:
+        # #1062 C5: the stop's comment, from WHY, LOG_LINE, ACTION, RUN_URL.
+        print(stop_body(os.environ.get("WHY", ""), os.environ.get("LOG_LINE", ""), os.environ.get("ACTION", ""), os.environ.get("RUN_URL", "")))
         return 0
     if argv[:1] == ["scrub"]:
         with open(argv[1], encoding="utf-8", errors="replace") as fh:
@@ -8506,6 +8739,36 @@ def main(argv):
         for r, n, what in core_next(got.get("waiters") or [], got.get("started") or []):
             print(f"{r}\t{n}\t{what}")
         return 0
+    if argv[:2] == ["sweep", "infra-rerun"]:
+        # #1062 C4: issue NUMBER's run that the infrastructure failed
+        # (`infra_rerun` on its board): once it completed, its failed jobs
+        # run again, and the key goes.
+        st, intact = board_state(repo, number)
+        if not intact:
+            print(f"#{number}'s board was edited by hand: nothing re-run.")
+            return 0
+        run_id = st.get("infra_rerun")
+        run = None
+        if run_id:
+            try:
+                run = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}") or "null")
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::#{number}: run {run_id} could not be read ({str(err)[:200]}).")
+        what, why = infra_rerun_step(st, run)
+        print(f"#{number}: {why}")
+        if what == "rerun":
+            try:
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs")
+            except RuntimeError as err:
+                why = f"The infrastructure failed run {run_id}, and GitHub refused to re-run it: {str(err)[:200]}"
+                print(f"::error::{why}")
+                url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
+                gh("issue", "comment", str(number), "--repo", repo, "--body",
+                   stop_body(why, f"::error::{why}", "Re-run the run's failed jobs from its page, or take it over.", url))
+                gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
+        if what in ("rerun", "clear"):
+            set_board(repo, number, infra_rerun=None)
+        return 0
     if argv[:2] == ["sweep", "rate-limited"]:
         # An accepted issue's board on stdin (#925), its labels in LABELS
         # (comma-separated): `continue` or nothing, then a tab and why.
@@ -8673,6 +8936,7 @@ def main(argv):
             # request when it came off there and not on the issue.
             if stuck != target and stopped:
                 try:
+                    # #1062 C5: the stop already posted, its label put back.
                     gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
                 except RuntimeError as err:
                     print(f"::warning::needs-human could not go back on #{target}: {err}")
@@ -8689,6 +8953,7 @@ def main(argv):
             set_board(repo, target, "pr", **undo)
             if stopped:
                 try:
+                    # #1062 C5: the stop already posted, its label put back.
                     gh("pr", "edit", target, "--repo", repo, "--add-label", "needs-human")
                 except RuntimeError as err:
                     print(f"::warning::needs-human could not go back on #{target}: {err}")
@@ -9017,6 +9282,14 @@ def main(argv):
                 if _runs(st):
                     runs, frees = run_numbers(st)[1], free_runs(st)
         nudged = bool(pr) and nudged_before(comments)
+        # #1062 C4: a job with no verdict whose log shows the infrastructure
+        # failed is run again by the hourly sweep, twice at most, before
+        # anything is asked of a person.
+        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+        infra_line = "" if stopped or asked else infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, lost_jobs(os.environ))
+        infra = infra_plan(attempt, infra_line)
+        if infra:
+            return infra_end(repo, number, target, infra, attempt, infra_line, run_url)
         engine = held_back and prepr_verdict == ENGINE
         tail_file = os.environ.get("PREPR_TAIL", "")
         tail = open(tail_file, encoding="utf-8", errors="replace").read() if held_back and tail_file and os.path.exists(tail_file) else ""
@@ -9084,7 +9357,10 @@ def main(argv):
                              os.environ.get("FAILED", ""))
             if mode == "fix" and not os.environ.get("WHY") and not os.environ.get("FAILED"):
                 why = "The fix round pushed nothing and the agent did not say why."
-            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url))
+            # #1062 C5: the failed job's first error line, when one failed.
+            failed_job = os.environ.get("FAILED", "")
+            line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, [failed_job], first_error) if failed_job else ""
+            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line))
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #832 C1: stopped, it no longer holds the core's queue (the
@@ -9183,6 +9459,7 @@ def main(argv):
         return 0
     if argv[:1] == ["last-resort"]:
         run_url = os.environ.get("RUN_URL", "")
+        print(LAST_RESORT_LINE)
         text = last_resort_comment(run_url)
         # One comment, on the pull request or, failing that, on the issue;
         # the label is tried wherever the comment landed. Nothing here fails.

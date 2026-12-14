@@ -238,9 +238,9 @@ files:
       org: any
       repo: lower-only
       limit: above 0 and at most 200 dollars
-      read-by: [scripts/autonomy.py, scripts/autopilot.py]
-      issue: "#287"
-      says: The most one agent's run may cost.
+      read-by: [scripts/autonomy.py, scripts/autopilot.py, scripts/review-count.py]
+      issue: "#287, #1062"
+      says: The most one agent's run may cost; review-per-pr, the most all of a pull request's reviews may cost together.
     - key: claims.*
       org: any
       repo: lower-only

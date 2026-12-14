@@ -16,9 +16,22 @@ author's, and it never blocks.
                            the pull request introduced a blocker or major,
                            whatever the model said; the model's `blocking`
                            only when the findings cannot be counted
+  review-count.py mode     the scope's facts (a JSON object) on stdin: the
+                           review's mode, full, incremental, reuse,
+                           capped or over-budget (#1062)
+  review-count.py spent COST
+                           the previous review record (JSON) on stdin: the
+                           pull request's review cost so far, its `spent`
+                           plus COST (#1062 C3)
+  review-count.py circles PREVIOUS CURRENT
+                           two review records (JSON files): the repeated
+                           finding when the current review's blocking
+                           findings are the previous one's, none fixed and
+                           none new (#1062 C2); nothing otherwise
   review-count.py --test   self-test
 """
 import json
+import re
 import sys
 
 ORDER = ("blocker", "major", "minor")
@@ -42,6 +55,80 @@ def blocking(verdict):
     if isinstance(findings, list):
         return serious(findings) > 0
     return verdict.get("blocking") is not False
+
+
+def mode(s):
+    """The review's mode from the scope's facts (#1062), pure: `full` (the
+    review:full label), `reuse` (the head already has a verdict and nothing
+    was settled since), `capped` (the automatic reviews are spent), else
+    `incremental` when the range since the last review can be read, or
+    `full`. The cap holds for every pull request but the autopilot's own
+    (`own`, autopilot.py's autopilots_own) whose last review blocked: its fix
+    round's push is what that review asked for, so it is reviewed (C1).
+    A review that would run a model once the pull request's reviews cost
+    `ceiling` (`spent`, policy/autonomy.yml budgets-usd.review-per-pr) is
+    `over-budget`, whatever the label says: a person decides (C3)."""
+    last = s.get("last") or ""
+    verdict = s.get("has_verdict") is True
+    if s.get("full") is not True:
+        if last and last == s.get("head") and verdict and not s.get("settled"):
+            return "reuse"
+        if last and verdict and int(s.get("count") or 0) >= int(s.get("max") or 5):
+            if not (s.get("own") is True and s.get("blocking") is True):
+                return "capped"
+    ceiling, spent_so_far = _amount(s.get("ceiling")), _amount(s.get("spent"))
+    if ceiling > 0 and spent_so_far >= ceiling:
+        return "over-budget"
+    if s.get("full") is True:
+        return "full"
+    return "incremental" if last and s.get("incremental") is True else "full"
+
+
+def _amount(value):
+    """A number of dollars, never negative: what cannot be read is 0."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return n if n > 0 and n == n and n != float("inf") else 0.0
+
+
+def spent(previous, cost):
+    """The pull request's review cost so far (#1062 C3): the previous
+    record's `spent` plus this run's cost. A record without it (written
+    before #1062), missing or broken reads as 0; nothing negative counts.
+    Pure."""
+    before = _amount(previous.get("spent")) if isinstance(previous, dict) else 0.0
+    return round(before + _amount(cost), 6)
+
+
+def _norm(text):
+    return " ".join(re.sub(r"[^\w/.-]+", " ", str(text or "").lower()).split()).strip(" .")
+
+
+def _blockers(record):
+    findings = record.get("findings") if isinstance(record, dict) else None
+    keys = {}
+    for f in mine(findings if isinstance(findings, list) else []):
+        if f.get("severity") in ("blocker", "major"):
+            keys.setdefault((_norm(f.get("file")), _norm(f.get("rule") or f.get("title"))), f)
+    return keys
+
+
+def circles(previous, current):
+    """The repeated finding, as one line, when the current review's blocking
+    findings are exactly the previous review's (#1062 C2): the same file and
+    the same rule, or title when there is none, compared normalised; none of
+    them fixed and none new. None otherwise: progress, a new finding, or
+    nothing blocking. Pure."""
+    before, now = _blockers(previous), _blockers(current)
+    if not now or before.keys() != now.keys():
+        return None
+    f = now[sorted(now)[0]]
+    where = f.get("file") or "?"
+    if f.get("line"):
+        where = f"{where}:{f['line']}"
+    return f"`{where}`: {' '.join(str(f.get('title') or f.get('rule') or '').split())[:300]}"
 
 
 def line(findings):
@@ -85,6 +172,28 @@ def self_test():
     bcli = lambda text: _sp.run([sys.executable, _os.path.abspath(__file__), "blocking"], input=text, capture_output=True, text=True)
     check("cli blocking: not an object is an error", (bcli("[]").returncode, bcli("").returncode, bcli('{"blocking":fal').returncode), (1, 1, 1))
     check("cli blocking: prints true or false", (bcli('{"blocking":false,"findings":[{"severity":"major"}]}').stdout.strip(), bcli('{"blocking":true,"findings":[]}').stdout.strip()), ("true", "false"))
+    st = {"full": False, "last": "a", "head": "b", "has_verdict": True, "settled": 0, "count": 5, "max": 5, "incremental": True}
+    check("mode: the label asks for a full review", mode({**st, "full": True}), "full")
+    check("mode: a verdict of the head is reused", mode({**st, "head": "a"}), "reuse")
+    check("mode: a settled finding is read again", mode({**st, "head": "a", "settled": 1, "count": 1}), "incremental")
+    check("mode: a person's pull request past the cap is capped", mode({**st, "own": False, "blocking": True}), "capped")
+    check("#1062 C1 mode: the autopilot's blocked pull request is reviewed past the cap", mode({**st, "own": True, "blocking": True}), "incremental")
+    check("#1062 C1 mode: the autopilot's passed pull request is capped", mode({**st, "own": True, "blocking": False}), "capped")
+    check("mode: no range is a full review", mode({**st, "count": 1, "incremental": False}), "full")
+    check("mode: no previous review is a full review", mode({"last": "", "count": 0}), "full")
+    check("#1062 C3 mode: past the ceiling no model runs, review:full too",
+          (mode({**st, "count": 1, "spent": 20, "ceiling": 20}), mode({**st, "full": True, "spent": 21, "ceiling": 20}), mode({**st, "count": 1, "spent": 19, "ceiling": 20})),
+          ("over-budget", "over-budget", "incremental"))
+    check("#1062 C3 mode: reuse and the cap spend nothing", (mode({**st, "head": "a", "spent": 50, "ceiling": 20}), mode({**st, "spent": 50, "ceiling": 20})), ("reuse", "capped"))
+    check("#1062 C3 mode: no ceiling, no stop", mode({**st, "count": 1, "spent": 50}), "incremental")
+    check("#1062 C3 spent: the running total, never negative",
+          (spent({"spent": 1.5}, "2"), spent({"cost": "4"}, 3), spent(None, "x"), spent({"spent": -9}, "-1")), (3.5, 3.0, 0.0, 0.0))
+    fd = lambda t, file="a.py", sev="major", **m: {"severity": sev, "file": file, "title": t, **m}
+    check("#1062 C2 circles: the same findings again", circles({"findings": [fd("The X.")]}, {"findings": [fd("the  x"), fd("m", sev="minor")]}), "`a.py`: the x")
+    check("#1062 C2 circles: one fixed is progress", circles({"findings": [fd("X"), fd("Y")]}, {"findings": [fd("X")]}), None)
+    check("#1062 C2 circles: one new is not circles", circles({"findings": [fd("X")]}, {"findings": [fd("X"), fd("Z")]}), None)
+    check("#1062 C2 circles: the rule names it", circles({"findings": [fd("A", rule="r")]}, {"findings": [fd("B", rule="r")]}), "`a.py`: B")
+    check("#1062 C2 circles: nothing blocking, or no record", (circles({"findings": []}, {"findings": []}), circles(None, {"findings": [fd("X")]})), (None, None))
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 
@@ -113,6 +222,36 @@ def main(argv):
             print("review-count.py: the verdict is not a JSON object", file=sys.stderr)
             return 1
         print("true" if blocking(verdict) else "false")
+        return 0
+    if argv == ["mode"]:
+        try:
+            state = json.loads(sys.stdin.read())
+        except ValueError:
+            state = None
+        if not isinstance(state, dict):
+            print("review-count.py: the scope is not a JSON object", file=sys.stderr)
+            return 1
+        print(mode(state))
+        return 0
+    if argv[:1] == ["spent"] and len(argv) == 2:
+        try:
+            previous = json.loads(sys.stdin.read() or "null")
+        except ValueError:
+            print("review-count.py: the previous record could not be read; its total counts as 0", file=sys.stderr)
+            previous = None
+        print(spent(previous, argv[1]))
+        return 0
+    if argv[:1] == ["circles"] and len(argv) == 3:
+        records = []
+        for path in argv[1:]:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    records.append(json.load(fh))
+            except (OSError, ValueError):
+                records.append(None)
+        found = circles(*records)
+        if found:
+            print(found)
         return 0
     print(__doc__, file=sys.stderr)
     return 64
