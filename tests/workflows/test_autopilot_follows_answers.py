@@ -351,3 +351,65 @@ def test_c4_accept_with_writing_checks_spec_before_seal(tmp_path):
     for name, body in (("good", BUG + SPEC_OK), ("none", BUG)):
         ran, sealed = accept_own(tmp_path / name, body)
         assert ran.output.get("accepted") == "true" and sealed, (name, ran.stdout, ran.stderr, ran.calls)
+
+
+# --- the review's findings on #1209: the seal's time, dated answers, every seal path
+
+ISSUE_BODY = BUG + SPEC_OK
+
+
+def test_the_seal_time_survives_a_reaccept_of_the_same_prd(tmp_path):
+    """The prompt's rule names when the PRD as it stands was first sealed,
+    from the receipts: a re-acceptance of the unchanged PRD (a new seal with
+    the same hash) keeps that time, so the answers given since stay after it."""
+    seals = tmp_path / "seals"
+    (seals / "issues" / "7").mkdir(parents=True)
+    old = {"kind": "prd-seal", "issue": 7, "prd_sha256": "a" * 64, "at": "2026-12-01T10:00:00Z"}
+    first = {"kind": "prd-seal", "issue": 7, "prd_sha256": "b" * 64, "at": "2026-12-10T10:00:00Z"}
+    again = dict(first, at="2026-12-14T10:00:00Z")
+    for s in (old, first, again):
+        (seals / "issues" / "7" / f"prd-{s['at']}.json").write_text(json.dumps(s), encoding="utf-8")
+    ran = run({"run": "NUMBER=7 python3 .dx-central/scripts/receipts.py sealed-at"}, tmp_path / "w", env={"RECEIPTS_FIXTURE": str(seals)})
+    assert ran.code == 0 and ran.stdout.strip() == "2026-12-10T10:00:00Z", ran.stdout + ran.stderr
+    # The prep step reads it from there, never from the last `accepted`.
+    prep = step("autopilot.yml", "task", "prep")["run"]
+    assert "receipts.py sealed-at" in prep and "export SEALED_AT" in prep
+
+
+def test_the_specs_settled_answers_carry_their_time():
+    ap = autopilot()
+    said = [{"body": "Leave the version file out.", "createdAt": "2026-12-12T09:00:00Z", "author": {"login": "boss"}},
+            {"body": "Add it after all.", "createdAt": "2026-12-14T11:58:00Z", "author": {"login": "boss"}}]
+    text = ap.settled(said, {"boss"}, "")
+    assert "boss (2026-12-12T09:00:00Z): Leave the version file out." in text and "boss (2026-12-14T11:58:00Z): Add it after all." in text
+    prompt = ap.prompt_spec("o/r", 7, PRD, answered=text, sealed_at="2026-12-13T00:00:00Z")
+    assert "sealed (at 2026-12-13T00:00:00Z) overrides the PRD" in prompt and "(2026-12-14T11:58:00Z)" in prompt
+
+
+def test_every_seal_path_checks_the_spec_first(tmp_path):
+    """A person's `accepted` (a re-acceptance included) seals through
+    issue-accepted.yml: a Spec on the issue that fails G3 is not sealed,
+    `accepted` comes off and the issue says what G3 needs; one that passes
+    is sealed as before."""
+    gh = ('case "$*" in\n'
+          "  'api repos/o/r/issues/7/comments'*) echo '' ;;\n"
+          "  *) : ;;\n"
+          "esac\n")
+
+    def seal(name, body):
+        seals = tmp_path / name / "seals"
+        seals.mkdir(parents=True)
+        ran = run(step("issue-accepted.yml", "Seal the PRD and update the issue's board", "ready"), tmp_path / name, stubs={"gh": gh},
+                  env={"BODY_TEXT": body, "NUMBER": "7", "ACCEPTED_BY": "boss", "GH_TOKEN": "t", "ISSUE_TYPE": "Bug",
+                       "RECEIPTS_FIXTURE": str(seals), "DX_BOT_APP": "dilux-bot"})
+        return ran, sorted(p.name for p in seals.rglob("prd-*.json"))
+
+    ran, sealed = seal("bad", ISSUE_BODY.replace("- C2 → tests/test_loader.py::test_c2\n", ""))
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert sealed == [], "a Spec that fails G3 was sealed on acceptance"
+    assert ["issue", "edit", "7", "--repo", "o/r", "--remove-label", "accepted"] in ran.of("gh"), ran.calls
+    said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
+    assert "G3" in said and "no test named for C2" in said, said
+    ran, sealed = seal("good", ISSUE_BODY)
+    assert ran.code == 0 and sealed, ran.stdout + ran.stderr
+    assert not [c for c in ran.of("gh") if "--remove-label" in c and "accepted" in c], ran.calls

@@ -182,28 +182,26 @@ own_accept() {
     echo "Issue #$NUMBER: a maintainer's own Bug, but who-decides does not let @$AUTHOR accept it (exit $may_rc); it waits on those who decide."
     return 0
   fi
-  # A Spec already written is checked as G3 checks it before anything is
-  # sealed (#1202 C4): one that would stop the autopilot at its draft waits
-  # here instead, on its author, with what G3 needs. A Bug with no Spec yet
-  # goes on: the autopilot writes it.
-  local g3 errors
-  # The threat trigger too, as G3 runs it (#958): this job has no checkout
-  # of the repository, so its kind is none and the organisation's entries
-  # apply.
-  if grep -q '^### Spec: ' "$BODY"; then
-    if ! g3=$(python3 "$here/issue-schema.py" check --stage spec --type Bug --kind "" < "$BODY" 2>/dev/null); then
-      errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$g3" 2>/dev/null || echo "the check could not be read")
-      echo "accepted=false" >> "$out"
-      gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
-      gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null 2>&1 || true
-      reply="You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction. Its Spec does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so it is not sealed nor accepted yet. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` and the autopilot codes it in the organisation's runners, starting from a failing test."
-      gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
-      echo "Issue #$NUMBER: a maintainer's own Bug whose Spec fails G3 ($errors); the seal waits on its author."
-      return 0
-    fi
-  fi
   # The seal first: the gate and the autopilot read the acceptance from it.
-  if ! GH_TOKEN=${SEAL_TOKEN:-${GH_TOKEN:-}} ACCEPTED_BY=$AUTHOR ACCEPTED_HOW=own-bug python3 "$here/receipts.py" seal-prd >/dev/null; then
+  # A Spec already written passes G3 before it (#1202 C4, receipts.py
+  # seal-prd: exit 3 and its errors): one that would stop the autopilot at
+  # its draft waits here instead, on its author, with what G3 needs; a Bug
+  # with no Spec yet goes on, and the autopilot writes it. This job has no
+  # checkout of the repository: its kind is none, and the threat trigger's
+  # organisation entries apply.
+  local sealed seal_rc=0 errors
+  sealed=$(GH_TOKEN=${SEAL_TOKEN:-${GH_TOKEN:-}} ACCEPTED_BY=$AUTHOR ACCEPTED_HOW=own-bug ISSUE_TYPE=Bug KIND="" python3 "$here/receipts.py" seal-prd 2>/dev/null) || seal_rc=$?
+  if [ "$seal_rc" -eq 3 ]; then
+    errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+    echo "accepted=false" >> "$out"
+    gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
+    gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null 2>&1 || true
+    reply="You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction. Its Spec does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so it is not sealed nor accepted yet. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` and the autopilot codes it in the organisation's runners, starting from a failing test."
+    gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
+    echo "Issue #$NUMBER: a maintainer's own Bug whose Spec fails G3 ($errors); the seal waits on its author."
+    return 0
+  fi
+  if [ "$seal_rc" -ne 0 ]; then
     echo "accepted=false" >> "$out"
     echo "::warning::#$NUMBER's PRD could not be sealed; it waits for its author's \`accepted\`."
     gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction; its PRD could not be sealed now, so add \`accepted\` yourself to start the autopilot.")" >/dev/null

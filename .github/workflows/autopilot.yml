@@ -847,8 +847,15 @@ jobs:
           # so is one whose sealing failed, which then still reads unsealed.
           if [ "$v" = unsealed ] && [ "$LANE" = delegated ]; then
             POLICY_REF=$(git -C .dx-central rev-parse --short=12 HEAD)
-            NUMBER="$ISSUE" POLICY_REF="$POLICY_REF" ACCEPTED_BY="policy (lane delegated)" python3 .dx-central/scripts/receipts.py seal-prd >/dev/null \
-              || echo "::warning::Sealing the PRD of #$ISSUE failed."
+            # A Spec already on it passes G3 first (#1202, exit 3): one that
+            # fails is not sealed, and the issue says what G3 needs.
+            rc=0; sealed=$(NUMBER="$ISSUE" POLICY_REF="$POLICY_REF" ACCEPTED_BY="policy (lane delegated)" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+            if [ "$rc" -eq 3 ]; then
+              errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3 (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and the autopilot does not start. G3 needs: ${errors}. A maintainer fixes the Spec, then accepts it (\`accepted\`)." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null || true
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            [ "$rc" -eq 0 ] || echo "::warning::Sealing the PRD of #$ISSUE failed."
             v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true)
           fi
           if [ "$v" != match ]; then
@@ -1130,11 +1137,12 @@ jobs:
           # delegated sub-issue nobody labelled, #575), reads no answer, with
           # a warning: an empty `since` would hand the prompt every comment
           # of theirs, from before the acceptance too.
-          accepted_at=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accepted") | .created_at' | sort) || accepted_at=""
-          since=$(sed -n 1p <<<"$accepted_at")
-          # #1202 C1: the PRD was sealed at its last `accepted`: an answer
-          # after it overrides the PRD in the prompt, one before it does not.
-          SEALED_AT=$(tail -n 1 <<<"$accepted_at")
+          since=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accepted") | .created_at' | sort | sed -n 1p) || since=""
+          # #1202 C1: when the PRD as it stands was first sealed (the
+          # receipts' seals, so a re-acceptance of an unchanged PRD keeps
+          # it): an answer after it overrides the PRD in the prompt, one
+          # before it does not. None read, the rule names no time.
+          SEALED_AT=$(NUMBER="$NUMBER" python3 .dx-central/scripts/receipts.py sealed-at 2>/dev/null) || SEALED_AT=""
           export SEALED_AT
           [ -n "$since" ] || echo "::warning::#$NUMBER's first \`accepted\` could not be read: the agent reads no settled answer."
           # A reproduced bug's fix reads its test alone, never the report's
