@@ -217,3 +217,21 @@ def test_c3_cancelled_run_back_closes_its_callers_pr(monkeypatch, tmp_path):
             assert closed and closed[0][2] == "9" and "--delete-branch" in closed[0], f"its own callers pull request was left open: {calls}"
         else:
             assert not closed, f"another run's callers pull request was closed by this run's back: {closed}"
+
+
+def test_c4_in_progress_callers_pr_of_same_candidate_is_waited(monkeypatch):
+    monkeypatch.setenv("DX_LANE_RUN", "200")
+    monkeypatch.setenv("DX_CANDIDATE", "new")
+    rs = scenarios()
+    calls = []
+    pull = {"number": 7, "body": body("100", "new")}
+    # Another run on the same candidate, its checks pending: it merges
+    # after a poll.
+    run = fake_repo(rs, pull, calls, json.dumps([{"name": "ci", "bucket": "pending"}]),
+                    merged=lambda calls: sum(1 for c in calls if c[:2] == ("pr", "view")) > 1)
+    opened, err = move(rs, run)
+    assert not [c for c in calls if c[:2] == ("pr", "close")], "a callers pull request of a run still in progress was closed"
+    assert opened is None and err == "it opened nothing", f"it did not wait for it: {opened or err}"
+    lists = [c for c in calls if c[:2] == ("pr", "list")]
+    assert lists and "body" in lists[0][lists[0].index("--json") + 1].split(","), "it waited without reading whose pull request it is"
+    assert any(c[:2] == ("pr", "checks") for c in calls), "it waited without reading its checks"
