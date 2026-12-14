@@ -171,7 +171,8 @@ def test_a_check_that_passes_on_main_is_the_pull_requests(ap, monkeypatch):
     assert board == {} and not [c for c in calls if c[0] == "weekly-failure"]
 
 
-def test_closing_the_issue_runs_the_failed_checks_again(ap, monkeypatch):
+@pytest.mark.parametrize("refuse", [False, True])
+def test_closing_the_issue_runs_the_failed_checks_again(ap, monkeypatch, refuse):
     need(ap, "MAIN_RED_MARK", "main_red_waiting")
     mark = ap.MAIN_RED_MARK
     calls = []
@@ -191,13 +192,22 @@ def test_closing_the_issue_runs_the_failed_checks_again(ap, monkeypatch):
                                                  {"id": 6, "status": "completed", "conclusion": "success", "name": "Plugin checks"}]})
         if args[:2] == ("run", "rerun"):
             return ""
+        if args[:4] == ("api", "-X", "PUT", f"repos/{REPO}/pulls/9/update-branch"):
+            if refuse:
+                raise RuntimeError("gh: merge conflict between base and head (HTTP 422)")
+            return "{}"
         raise AssertionError(args)
 
     monkeypatch.setattr(ap, "gh", fake_gh)
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     monkeypatch.setenv("ISSUE", "12")
     assert ap.main(["main-red-closed"]) == 0
-    assert [a for a in calls if a[:2] == ("run", "rerun")] == [("run", "rerun", "5", "--failed", "--repo", REPO)]
+    updates = [a for a in calls if a[:3] == ("api", "-X", "PUT")]
+    reruns = [a for a in calls if a[:2] == ("run", "rerun")]
+    # The fix is on main: merged into the branch, every check runs on it.
+    assert updates == [("api", "-X", "PUT", f"repos/{REPO}/pulls/9/update-branch", "-f", "expected_head_sha=h9")]
+    # Only a branch that cannot be updated runs its failed runs again.
+    assert reruns == ([("run", "rerun", "5", "--failed", "--repo", REPO)] if refuse else [])
 
 
 def test_the_board_waits_on_the_issue_while_it_is_open(monkeypatch):
@@ -217,9 +227,57 @@ def test_the_board_waits_on_the_issue_while_it_is_open(monkeypatch):
 
 def test_the_close_of_the_issue_reaches_the_autopilot():
     flow = yaml.safe_load((ROOT / ".github/workflows/waiting-update.yml").read_text(encoding="utf-8"))
-    steps = flow["jobs"]["update"]["steps"]
-    rerun = [s for s in steps if "main-red-closed" in str(s.get("run"))]
-    assert len(rerun) == 1
-    assert "closed" in rerun[0]["if"] and "ci:weekly" in rerun[0]["if"]
-    token = next(s for s in steps if s.get("id") == "bot")
-    assert token["with"]["permission-actions"] == "write"
+    jobs = [j for j in flow["jobs"].values() if "main-red-closed" in " ".join(str(s.get("run")) for s in j.get("steps") or [])]
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert "closed" in job["if"] and "ci:weekly" in job["if"]
+    # Its own token: merging main into the branch needs contents write,
+    # which the board's token never gets.
+    token = next(s for s in job["steps"] if s.get("id") == "bot")
+    assert token["with"]["permission-contents"] == "write" and token["with"]["permission-actions"] == "write"
+    board = next(s for s in flow["jobs"]["update"]["steps"] if s.get("id") == "bot")
+    assert board["with"]["permission-contents"] == "read"
+
+
+def test_a_failed_check_of_the_repositorys_own_asks_main_too(monkeypatch):
+    """Plugin Check is no gate of the pipeline: where no fix round runs, the
+    board asks main-red with every failed job at the head, and waits on the
+    failure's issue when main fails it too, not on a person."""
+    waiting = load("waiting_1068_own", "waiting.py")
+    need(waiting, "main_red_own")
+    pr = {"__typename": "PullRequest", "number": 9, "url": "https://github.com/o/r/pull/9", "state": "OPEN", "isDraft": False,
+          "author": {"login": BOT}, "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
+          "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+              {"__typename": "CheckRun", "name": "Plugin Check", "conclusion": "FAILURE", "checkSuite": {"workflowRun": {"workflow": {"name": "Plugin checks"}}}}]}}}}]}}
+    monkeypatch.setattr(waiting, "BOT_LOGINS", (BOT,))
+    monkeypatch.setattr(waiting, "rerun_transient", lambda repo, item: None)
+    monkeypatch.setattr(waiting, "bug_open", lambda url: True)
+    asked = []
+    red = {}
+
+    def fake_run(argv, env=None, **kw):
+        asked.append((argv[-1], env.get("MAIN_RED_HEAD"), env.get("PR")))
+        red.update({"main_red": "https://github.com/o/r/issues/12", "main_red_head": "h"})
+        done = Done()
+        done.returncode = 0
+        return done
+
+    monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: (dict(red), True))
+    monkeypatch.setattr(waiting.subprocess, "run", fake_run)
+    put = []
+    waits = waiting.update(REPO, 9, ["boss"], read=lambda: pr, put=lambda *a: put.append(a))
+    assert asked == [("main-red", "true", "9")]
+    assert waits["url"] == "https://github.com/o/r/issues/12" and "who" not in waits
+
+
+def test_main_red_reads_every_failed_job_at_the_head_when_asked(ap, monkeypatch):
+    need(ap, "head_failed_jobs")
+    calls, board = stand_in(ap, monkeypatch, "failure")
+    own = [{"id": 3, "workflow_name": "Pull request", "name": "test-first / Test first", "conclusion": "failure",
+            "html_url": "https://github.com/o/r/actions/runs/51/job/3"}]
+    seen = []
+    monkeypatch.setattr(ap, "head_failed_jobs", lambda repo, head: seen.append(head) or own)
+    monkeypatch.setattr(ap, "failed_checks_of", lambda repo, pr: (_ for _ in ()).throw(AssertionError("the run's gates were read")))
+    monkeypatch.setenv("MAIN_RED_HEAD", "true")
+    assert ap.main(["main-red"]) == 0
+    assert seen == ["h9"] and board["main_red_head"] == "h9"

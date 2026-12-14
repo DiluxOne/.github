@@ -1,4 +1,4 @@
-# The version of every tool a check downloads, written once (#1068): the
+# The version of each tool the checks and `make pre-pr` both run, written once (#1068): the
 # shared workflows and each kind's `make pre-pr` install it from here, with
 # scripts/tool.sh, so a workstation, the autopilot and CI run the same tool.
 # A new version enters only through the pull request tool-bumps.yml opens

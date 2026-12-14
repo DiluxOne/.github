@@ -142,28 +142,47 @@ def _engine_post():
 
 def open_bumps(repo, items, run=gh):
     """For each bump with no pull request open for its branch, its branch,
-    its one commit to tools/versions.yml and its pull request. Prints what
-    it did; returns the pull requests' links."""
+    its one commit to tools/versions.yml and its pull request. A branch
+    left by a bump whose pull request closed, or whose run stopped half
+    way, is reset to main (no pull request is open for it). One bump that
+    fails is a warning; the others still open. Prints what it did; returns
+    the pull requests' links."""
     opened = []
     main = json.loads(run("api", f"repos/{repo}/git/ref/heads/main"))["object"]["sha"]
     for item in items:
-        branch = branch_of(item)
-        if json.loads(run("api", f"repos/{repo}/pulls?state=open&head={repo.split('/')[0]}:{branch}") or "[]"):
-            print(f"{branch}: its pull request is open already")
+        try:
+            url = open_bump(repo, item, main, run)
+        except RuntimeError as err:
+            print(f"::warning::{branch_of(item)}: the bump could not be opened: {str(err)[:300]}")
             continue
-        # Held to what a person's pull request is (#694): its title and branch.
-        _engine_post().refuse("pull", title_of(item), branch, body_of(item))
-        current = json.loads(run("api", f"repos/{repo}/contents/{PATH}?ref={main}"))
-        text = base64.b64decode(current["content"]).decode("utf-8")
-        new = bump(text, item["tool"], item["to"], item["sha512"])
-        run("api", "-X", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={main}")
-        run("api", "-X", "PUT", f"repos/{repo}/contents/{PATH}", "--input", "-", input_text=json.dumps({
-            "message": title_of(item), "branch": branch, "sha": current["sha"],
-            "content": base64.b64encode(new.encode("utf-8")).decode("ascii")}))
-        url = run("pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title_of(item), "--body", body_of(item)).strip()
-        print(f"{branch}: {url}")
-        opened.append(url)
+        if url:
+            opened.append(url)
     return opened
+
+
+def open_bump(repo, item, main, run=gh):
+    """One bump: its pull request's link, or None when one is open."""
+    branch = branch_of(item)
+    if json.loads(run("api", f"repos/{repo}/pulls?state=open&head={repo.split('/')[0]}:{branch}") or "[]"):
+        print(f"{branch}: its pull request is open already")
+        return None
+    # Held to what a person's pull request is (#694): its title and branch.
+    _engine_post().refuse("pull", title_of(item), branch, body_of(item))
+    current = json.loads(run("api", f"repos/{repo}/contents/{PATH}?ref={main}"))
+    text = base64.b64decode(current["content"]).decode("utf-8")
+    new = bump(text, item["tool"], item["to"], item["sha512"])
+    try:
+        run("api", "-X", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={main}")
+    except RuntimeError as err:
+        if "already exists" not in str(err):
+            raise
+        run("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{branch}", "-f", f"sha={main}", "-F", "force=true")
+    run("api", "-X", "PUT", f"repos/{repo}/contents/{PATH}", "--input", "-", input_text=json.dumps({
+        "message": title_of(item), "branch": branch, "sha": current["sha"],
+        "content": base64.b64encode(new.encode("utf-8")).decode("ascii")}))
+    url = run("pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title_of(item), "--body", body_of(item)).strip()
+    print(f"{branch}: {url}")
+    return url
 
 
 def latest_release(releases):

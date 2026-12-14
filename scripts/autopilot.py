@@ -7902,6 +7902,21 @@ def review_for_agent(repo, pr):
     return review_text(threads, comments)
 
 
+def head_failed_jobs(repo, head):
+    """Every failed job of the completed runs at commit `head` (#1068 C5):
+    the repository's own workflows' too (Plugin Check), each with its
+    workflow's name. Raises when one could not be read."""
+    runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
+    out = []
+    for r in runs:
+        if r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
+            continue
+        pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+        out += [dict(j, workflow_name=j.get("workflow_name") or r.get("name")) for page in pages for j in page.get("jobs") or []
+                if j.get("conclusion") in ("failure", "timed_out")]
+    return out
+
+
 def failed_checks_of(repo, pr):
     """The failed jobs a check round reads (#741), from the API: the jobs
     of the run that called autopilot.yml (GITHUB_RUN_ID: a reusable
@@ -8602,9 +8617,13 @@ def main(argv):
         # runs; 1 when not (today's path); 2 when it could not be read or
         # written (today's path too, with a warning).
         try:
-            failed = failed_checks_of(repo, pr)
+            # MAIN_RED_HEAD (waiting.py, a ready pull request whose failed
+            # checks no fix round runs): every failed job at its head, the
+            # repository's own checks included; else the calling run's gates.
+            head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+            failed = head_failed_jobs(repo, head) if os.environ.get("MAIN_RED_HEAD") == "true" else failed_checks_of(repo, pr)
             if not failed:
-                print("no check of the pipeline failed at its head")
+                print("no check failed at its head")
                 return 1
             default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
             sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
@@ -8623,8 +8642,8 @@ def main(argv):
             if got.returncode != 0 or not number_red.isdigit():
                 raise RuntimeError(f"the issue of the failure on {default} could not be found or opened: {(got.stderr or got.stdout).strip()[:200]}")
             url = f"https://github.com/{repo}/issues/{number_red}"
-            gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_comment(number_red, url, red)}")
-            head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+            # The board first: a comment that says no round runs is posted
+            # only once the board says so.
             with contextlib.redirect_stdout(sys.stderr):
                 set_board(repo, pr, "pr", main_red=url, main_red_head=head)
             waits = {"role": "the failure on main", "what": f"the checks that fail on {default} too are fixed there, then they run again here",
@@ -8633,6 +8652,7 @@ def main(argv):
                                capture_output=True, text=True)
             if r.returncode != 0:
                 raise RuntimeError(f"#{pr}'s board could not say it waits on {url}: {(r.stderr or r.stdout).strip()[:200]}")
+            gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_comment(number_red, url, red)}")
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"whether the checks fail on the default branch too could not be read or written ({str(err)[:300]})")
             return 2
@@ -8640,10 +8660,11 @@ def main(argv):
         return 0
     if argv[:1] == ["main-red-closed"]:
         # #1068 C5: issue ISSUE (a `ci:weekly` one) closed: the bot's open
-        # pull requests whose last dx-main-red mark names it get their
-        # failed runs at their head run again (`gh run rerun --failed`), so
-        # the autopilot resumes from the new result. Exit 0; 2 when the
-        # pull requests could not be read.
+        # pull requests whose last dx-main-red mark names it get the default
+        # branch merged in (update-branch, so every check runs on the fix),
+        # or, when that cannot be done, their failed runs at their head run
+        # again (`gh run rerun --failed`); the autopilot resumes from the new
+        # result. Exit 0; 2 when the pull requests could not be read.
         closed = os.environ.get("ISSUE", "")
         if not closed.isdigit():
             print("no issue number (ISSUE)")
@@ -8662,6 +8683,16 @@ def main(argv):
             return 2
         for n in main_red_waiting(prs, closed):
             head = next(p.get("headRefOid") for p in prs if p["number"] == n)
+            # The fix is on the default branch: merged into the branch, it
+            # makes a new head whose checks all run on it. A re-run would
+            # test the old merge commit again, so it is only the way when
+            # the branch cannot be updated (already up to date, a conflict).
+            try:
+                gh("api", "-X", "PUT", f"repos/{repo}/pulls/{n}/update-branch", "-f", f"expected_head_sha={head}")
+                print(f"#{n}: the default branch merged into it, #{closed} being closed; its checks run on the new head.")
+                continue
+            except RuntimeError as err:
+                print(f"#{n}: the branch was not updated ({str(err)[:200]}); its failed runs run again.")
             try:
                 runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
             except (RuntimeError, ValueError, KeyError) as err:

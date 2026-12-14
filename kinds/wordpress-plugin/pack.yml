@@ -50,10 +50,11 @@ pre-pr:
 # (`pre-pr: my-check`), never in dx.mk. WP-CLI is the one tools/versions.yml
 # pins (#1068, scripts/tool.sh), the very one CI's i18n jobs install, put
 # in the git directory (never in the tree) and first on PATH (a checkout of
-# the organisation older than the script keeps the system's), so no
-# repository runs an image of its own (`WP_CLI_IMAGE`): the drift check
-# reports a Makefile that still names another (scripts/pre-pr.py
-# tool_drift).
+# the organisation older than the script keeps the system's); with it the
+# last line extracts the shipped tree's strings as the pull request's i18n
+# check does, a warning failing it. No repository runs an image of its own
+# (`WP_CLI_IMAGE`): the drift check reports a Makefile that still names
+# another (scripts/pre-pr.py tool_drift).
 pre-pr-make:
   run:
     - central=${DX_CENTRAL:-.dx-central}
@@ -76,6 +77,7 @@ pre-pr-make:
     - TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run
     - tree=$(STAGE_ROOT=$(mktemp -d) bash "$central/scripts/stage-plugin.sh" "${PWD##*/}")
     - php "$central/scripts/review-rules.php" --kind wordpress-plugin --repo . --tree "$tree"
+    - 'if command -v wp >/dev/null; then out=$(wp i18n make-pot "$tree" "$tree.pot" --slug="${PWD##*/}" --domain="${PWD##*/}" 2>&1) || { printf "%s\n" "$out" >&2; exit 1; }; if printf "%s\n" "$out" | grep -E "^(Warning|Error):" >&2; then echo "pre-pr: wp i18n make-pot reported warnings, as the i18n check of the pull request does" >&2; exit 1; fi; fi'
   finally:
     - npx wp-env stop
     - bash "${DX_CENTRAL:-.dx-central}/kinds/wordpress-plugin/offline-setup.sh" restore

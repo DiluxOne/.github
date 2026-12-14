@@ -63,6 +63,11 @@ TOKENS = {
         # #1004: the view asks waiting-digest.yml of DiluxOne/.github for the
         # rewrite: dispatch there, nothing else.
         "view": {"repositories": ".github", "permissions": {"actions": "write", "metadata": "read"}},
+        # #1068 C5: a closed failure on main merges the default branch into
+        # the autopilot's pull requests that waited on it, or runs their
+        # failed checks again.
+        "main-red": {"repositories": "${{ github.event.repository.name }}",
+                     "permissions": {"contents": "write", "pull-requests": "read", "issues": "read", "actions": "write", "metadata": "read"}},
     },
     # #1177 C1: a called sweep asks autopilot-sweep.yml of DiluxOne/.github
     # to run: dispatch there, nothing else.

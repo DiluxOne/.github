@@ -653,7 +653,19 @@ def rerun_transient(repo, pr):
         pr["rerun"] = plan
 
 
-def update(repo, number, maintainers, read=None, put=None):
+def main_red_own(repo, number, run=None):
+    """#1068 C5: an autopilot pull request whose failed check no fix round
+    runs (the repository's own, Plugin Check) asks autopilot.py main-red,
+    with every failed job at its head, whether the default branch fails it
+    too; there it waits on that failure's issue, not on a person. True when
+    it does. run is for the self-test."""
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, PR=str(number), MAIN_RED_HEAD="true")
+    res = (run or subprocess.run)([sys.executable, os.path.join(HERE, "autopilot.py"), "main-red"], env=env, capture_output=True, text=True)
+    print((res.stdout or "").strip() or (res.stderr or "").strip())
+    return res.returncode == 0
+
+
+def update(repo, number, maintainers, read=None, put=None, red=None):
     """One item: whom it waits on now, handed to receipts.py waits (its
     board and one mention). A closed one waits on nobody. read and put are
     for the self-test. Returns the waits."""
@@ -665,6 +677,9 @@ def update(repo, number, maintainers, read=None, put=None):
         lane_accepted(item)
     if item and item.get("state") == "OPEN" and is_pr(item) and blocker(item) == (NOT_RERUN, MAINTAINER):
         rerun_transient(repo, item)
+        # red: the self-test's stand-in for main_red_own.
+        if not item.get("rerun") and (red or main_red_own)(repo, number):
+            item = read()
     waits = waits_of(item, maintainers) if item and item.get("state") == "OPEN" else None
     (put or receipts_waits)(repo, number, item or {}, waits)
     return waits

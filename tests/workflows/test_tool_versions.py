@@ -1,5 +1,5 @@
 """One version of each tool, the same locally and in CI (#1068 C1, C2):
-every tool a check downloads has its version written once, in
+each tool the checks and `make pre-pr` both run has its version written once, in
 tools/versions.yml; the shared workflows and each kind's `make pre-pr`
 install it from there with scripts/tool.sh, and nothing else writes it."""
 import re
@@ -36,6 +36,28 @@ def test_ci_and_make_pre_pr_install_wp_cli_from_the_same_file():
                               capture_output=True, text=True, check=True).stdout
     assert 'bash "$$central/scripts/tool.sh" wp-cli "$$dx_tools/wp"' in rendered
     assert 'export PATH="$$dx_tools:$$PATH"' in rendered
+
+
+def test_make_pre_pr_uses_that_wp_cli_as_the_i18n_check_does(tmp_path):
+    """The pinned WP-CLI is used: the last line of `make pre-pr` extracts
+    the shipped tree's strings with it, and a warning fails it, as the pull
+    request's i18n check does."""
+    import yaml
+    line = yaml.safe_load(PACK.read_text(encoding="utf-8"))["pre-pr-make"]["run"][-1]
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (tmp_path / "tree").mkdir()
+
+    def run_with(output):
+        (stub / "wp").write_text(f"#!/bin/sh\necho \"$*\" > {tmp_path}/args\nprintf '%s\\n' '{output}'\n", encoding="utf-8")
+        (stub / "wp").chmod(0o755)
+        return subprocess.run(["bash", "-c", f'tree={tmp_path}/tree; {line}'], capture_output=True, text=True,
+                              cwd=tmp_path, env={"PATH": f"{stub}:/usr/bin:/bin"})
+
+    assert run_with("Success: POT file successfully generated.").returncode == 0
+    assert (tmp_path / "args").read_text().split()[:3] == ["i18n", "make-pot", f"{tmp_path}/tree"]
+    warned = run_with("Warning: The string uses a dynamic domain.")
+    assert warned.returncode == 1 and "make-pot reported warnings" in warned.stderr
 
 
 def test_no_workflow_or_pack_writes_a_tools_version():

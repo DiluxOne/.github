@@ -65,6 +65,42 @@ def test_a_new_release_opens_one_pull_request_that_changes_the_file_alone():
     assert pr[pr.index("--title") + 1] == f"build(deps): bump wp-cli to {new_version}"
 
 
+def test_a_branch_left_behind_is_reset_and_one_failure_spares_the_others():
+    """A branch left by a closed bump, or by a run that stopped half way, is
+    reset to main; one bump that fails is a warning, the next still opens."""
+    bumps = load()
+    items = [{"tool": "wp-cli", "from": "1.0.0", "to": "9.0.0", "url": "https://x/9.0.0", "sha512": "a" * 128},
+             {"tool": "other", "from": "1.0.0", "to": "2.0.0", "url": "https://x/2.0.0", "sha512": "b" * 128}]
+    text = VERSIONS.read_text(encoding="utf-8") + "other:\n  version: 1.0.0\n  url: https://x/{version}\n  sha512: " + "c" * 128 + "\n"
+    calls = []
+
+    def gh(*args, input_text=None):
+        calls.append(args)
+        if args[1].endswith("git/ref/heads/main"):
+            return json.dumps({"object": {"sha": "f" * 40}})
+        if "pulls?state=open" in args[1]:
+            return "[]"
+        if args[0] == "api" and len(args) == 2 and "/contents/" in args[1]:
+            return json.dumps({"sha": "blob", "content": base64.b64encode(text.encode()).decode()})
+        if args[:3] == ("api", "-X", "POST") and args[3].endswith("git/refs"):
+            raise RuntimeError("gh: Reference already exists (HTTP 422)")
+        if args[0] == "pr" and "build/bump-wp-cli-9.0.0" in args:
+            raise RuntimeError("gh: GraphQL: something went wrong")
+        if args[0] == "pr":
+            return "https://github.com/DiluxOne/.github/pull/2\n"
+        return "{}"
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        opened = bumps.open_bumps("DiluxOne/.github", items, run=gh)
+    resets = [a for a in calls if a[:3] == ("api", "-X", "PATCH")]
+    assert [a[3] for a in resets] == ["repos/DiluxOne/.github/git/refs/heads/build/bump-wp-cli-9.0.0",
+                                      "repos/DiluxOne/.github/git/refs/heads/build/bump-other-2.0.0"]
+    assert all(f"sha={'f' * 40}" in a and "force=true" in a for a in resets)
+    assert opened == ["https://github.com/DiluxOne/.github/pull/2"]
+    assert "::warning::build/bump-wp-cli-9.0.0" in out.getvalue()
+
+
 def test_a_current_tool_opens_nothing():
     bumps = load()
     text = VERSIONS.read_text(encoding="utf-8")

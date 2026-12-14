@@ -55,6 +55,8 @@ def run_update(monkeypatch, log=LOG_504, attempt=1, refuse=False):
         raise AssertionError(f"unexpected gh call: {a}")
 
     monkeypatch.setattr(waiting, "gh", fake_gh)
+    # #1068: whether main fails it too is test_autopilot_main_red.py's.
+    monkeypatch.setattr(waiting, "main_red_own", lambda repo, number: False)
     put = []
     waits = waiting.update(REPO, 18, ["boss"], read=own_check_failed, put=lambda repo, number, item, w: put.append(w))
     return waiting, waits, calls
