@@ -294,7 +294,9 @@ def decide(p, results, lane_run=""):
     top (`scenario`, `run`, `title`, `body`). Pure."""
     if not p.get("release"):
         return {"do": "none", "why": p.get("why", "")}
-    failed = [r for r in results if not r.get("ok")]
+    # #1178: a quarantined scenario's failure (release-scenarios.py merge)
+    # releases all the same; act names it in a Quarantined line.
+    failed = [r for r in results if not r.get("ok") and not r.get("quarantined")]
     if not results:
         failed = [{"id": "(none ran)", "why": ["no scenario result"], "run": "", "class": "harness"}]
     if failed:
@@ -657,6 +659,18 @@ def flaky_line(results):
     return "Flaky: " + "; ".join(named)
 
 
+def quarantined_line(results):
+    """The scenarios that failed while quarantined (#1178, release-
+    scenarios.py merge): one line naming each, until when, its issue and
+    its failure, or "" when none. Pure."""
+    rows = [r for r in results if not r.get("ok") and r.get("quarantined")]
+    if not rows:
+        return ""
+    named = [f"`{r.get('id')}` (until {r.get('until')}, #{r.get('issue')}): {visible('; '.join(str(w) for w in r.get('why') or []) or 'failed')}"
+             for r in rows]
+    return "Quarantined: " + "; ".join(named)
+
+
 def untriggered(text):
     """The pairs no scenario's runs triggered (#843), as scripts/release-
     scenarios.py merge records them in its results file, or []. Pure."""
@@ -673,6 +687,9 @@ def act(p, results, repo, run=sh, sleep=time.sleep, root=".", lane_run=""):
     if flaky_line(results):
         # #843: a flaky scenario fails nothing, and the summary names it.
         d["flaky"] = flaky_line(results)
+    if quarantined_line(results):
+        # #1178: a quarantined failure fails nothing, and the summary names it.
+        d["quarantined"] = quarantined_line(results)
     if d["do"] == "bug":
         # #843: one report per scenario, or a comment on its open one.
         d["filed"], warnings = file_reports(p, d["filings"], repo, run, lane_run)
@@ -991,6 +1008,10 @@ def self_test():
     p = dict(plan(nxt, ["fix(autopilot): a stuck draft goes on (#600)"]), sha="p1")
     check("plan: a fix since the last release is a patch, not breaking", (p["release"], p["version"], p["previous"], p["major"], p["breaking"]), (True, "v7.10.1", "v7.10.0", "v7", False))
     check("plan: nothing pending, nothing released", plan(dict(nxt, pending=False, bump="none"), [])["release"], False)
+    held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
+    check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
+          (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
+          ("release", "Quarantined: `q` (until 2026-12-16, #9): slow", "bug", ""))
     check("plan: a `!` is breaking", plan(dict(nxt, bump="minor", next="7.11.0"), ["feat!: a required input"])["breaking"], True)
     check("plan: a major label is breaking", plan(dict(nxt, bump="major", next="8.0.0"), [])["breaking"], True)
 
@@ -1385,13 +1406,15 @@ def main(argv):
         print(json.dumps(d))
         if missing:
             print(f"::warning::Pairs no scenario triggered: {', '.join(missing)}", file=sys.stderr)
-        if d.get("flaky"):
-            # stdout stays the JSON the workflow reads: the Flaky line goes
-            # to the log as a warning and to the lane's summary (#843).
-            print(f"::warning::{d['flaky']}", file=sys.stderr)
-            if os.environ.get("GITHUB_STEP_SUMMARY"):
-                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-                    fh.write(f"\n{d['flaky']}\n")
+        for key in ("flaky", "quarantined"):
+            if d.get(key):
+                # stdout stays the JSON the workflow reads: the Flaky line
+                # (#843) and the Quarantined line (#1178) go to the log as a
+                # warning and to the lane's summary.
+                print(f"::warning::{d[key]}", file=sys.stderr)
+                if os.environ.get("GITHUB_STEP_SUMMARY"):
+                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                        fh.write(f"\n{d[key]}\n")
         for w in d.get("warnings", []):
             print(f"::warning::{w}", file=sys.stderr)
         if d.get("error"):

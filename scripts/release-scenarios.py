@@ -974,6 +974,9 @@ def table(results):
         if r.get("ok") and r.get("in"):
             # #929: a pass an earlier lane on the same candidate played.
             why = f" (in {r['in']})"
+        if not r.get("ok") and r.get("quarantined"):
+            # #1178: a failure the release goes on over, until its date.
+            why = f" (quarantined until {r.get('until')}, #{r.get('issue')}){why}"
         lines.append(f"| `{r['id']}` | {'pass' if r['ok'] else 'fail'}{why} | {r.get('run') or ''} |")
     return "\n".join(lines) + "\n"
 
@@ -2866,7 +2869,21 @@ def read_results(path):
     return json.loads(m.group(1)) if m else []
 
 
-def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=()):
+def quarantined_on(quarantine, today):
+    """{id: entry} of the `quarantine:` entries (#1178) in force on `today`
+    (`since <= today <= until`); an entry whose dates cannot be read is
+    in force on no day. Pure."""
+    out = {}
+    for q in quarantine or []:
+        if not isinstance(q, dict) or not q.get("id"):
+            continue
+        since, until = as_date(q.get("since")), as_date(q.get("until"))
+        if since and until and since <= today <= until:
+            out[str(q["id"])] = q
+    return out
+
+
+def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=(), quarantine=(), today=None):
     """One table of every scenario's result, from what the lane's jobs
     wrote (`files`: {"move"|"back"|<group id>: rows, or None for a file
     that is missing}) and how they ended (`jobs`: {name: result}): the
@@ -2882,7 +2899,13 @@ def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=()):
     `passed` ([{id, in}], #929): a passing row, `in` its earlier run, for
     each scenario that passed on the same candidate and has no row here;
     with them, no groups left and a skipped play job fail nothing.
+    `quarantine` (scenarios.yml's `quarantine:`, #1178): a failing row of a
+    scenario with an entry in force on `today` (the UTC date by default,
+    `quarantined_on`) stays failing and gains `quarantined: true`, its
+    `until` and its `issue`, which release-lane.py decide releases over;
+    past its `until` it is marked nothing, and filed as any failure.
     Pure."""
+    import datetime
     rows = []
     timeout = f" (its play step at {play_minutes} minutes, its job at {minutes}: timeout-minutes in release-lane.yml)" if minutes else ""
 
@@ -2960,6 +2983,11 @@ def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=()):
             fail(name, f"a play job ended in failure: a step that broke, or its play step past its timeout of {play_minutes} minutes (timeout-minutes in release-lane.yml)", "infrastructure")
         else:
             fail(name, f"the {name} job ended in {result or 'nothing'}", "harness")
+    held = quarantined_on(quarantine, today or datetime.datetime.now(datetime.timezone.utc).date())
+    for r in rows:
+        q = held.get(r["id"])
+        if q and not r["ok"]:
+            r.update(quarantined=True, until=str(as_date(q.get("until"))), issue=q.get("issue"))
     return rows
 
 
@@ -2990,14 +3018,14 @@ def latest_attempts(path):
     return {name: d for name, (_, d) in best.items()}
 
 
-def merge_dir(path, gs, jobs, run="", minutes=0, play_minutes=0, passed=()):
+def merge_dir(path, gs, jobs, run="", minutes=0, play_minutes=0, passed=(), quarantine=(), today=None):
     """`merge` of the artifacts downloaded under `path`, each in its own
     directory (`scenarios-<name>-a<N>/results.md`, the latest attempt of
     each, `latest_attempts`)."""
     files, found = {}, latest_attempts(path)
     for name in ["move", "back"] + [g["id"] for g in gs]:
         files[name] = read_results(os.path.join(found[name], "results.md")) if name in found else None
-    return merge(gs, files, jobs, run, minutes, play_minutes, passed)
+    return merge(gs, files, jobs, run, minutes, play_minutes, passed, quarantine, today)
 
 
 DEFAULTS = ("main", "master")
@@ -3312,6 +3340,7 @@ def problems(conf, root=ROOT):
 
 def self_test():
     failed = 0
+    import datetime
 
     def ungated(*a, **k):
         # coverage of made-up scenarios, which carry none of GATES (#1178).
@@ -3358,6 +3387,12 @@ def self_test():
         check("#1178 C3: a gate that is no scenario, or whose scenario says no `gate: true`, fails naming it",
               (gate_problems(q1178, ("g", "p", "gone")), gate_problems(q1178, ("g",))),
               (["gate p: its scenario says no `gate: true`", f"gate gone: no scenario of {SCENARIOS}"], []))
+        qrows = {"move": [], "back": [], "p": [{"id": "p", "ok": False, "why": ["x"], "run": ""}]}
+        qmerge = [merge([{"id": "p", "scenarios": ["p"]}], qrows, {"move": "success", "play": "failure", "back": "success"}, quarantine=[week], today=datetime.date(2026, 12, day))
+                  for day in (1, 8, 9)]
+        check("#1178 C4: merge marks a failing row quarantined from its since to its until, never past it",
+              [[(r["id"], r.get("quarantined"), r.get("until"), r.get("issue")) for r in rows if r["id"] == "p"] for rows in qmerge],
+              [[("p", True, "2026-12-08", 7)], [("p", True, "2026-12-08", 7)], [("p", None, None, None)]])
         check("#707: a transition `statically:` holds needs no scenario", ungated([{**some[0], "covers": [c for c in some[0]["covers"] if c != "next_step:draft"]}], wanted, {"next_step:draft": "autopilot.py --test"}), [])
         check("#707: `statically:` names only transitions, each with what holds it, and none a scenario covers too",
               ungated(some, wanted, {"next_step:draft": "autopilot.py --test", "next_step:gone": "x", "claim.yml:schedule": "x", "next_step:spec": " "}),
@@ -5083,7 +5118,9 @@ def main(argv):
         p.add_argument("--passed", default="")
         a = p.parse_args(argv[1:])
         jobs = dict(j.split("=", 1) if "=" in j else (j, "") for j in a.job)
-        results = merge_dir(a.dir, read_groups(a.groups), jobs, a.run, a.minutes, a.play_minutes, read_passed(a.passed) if a.passed else ())
+        # #1178: the scenarios quarantined today, from scenarios.yml.
+        quarantine = load_yaml(os.path.join(ROOT, SCENARIOS)).get("quarantine") or []
+        results = merge_dir(a.dir, read_groups(a.groups), jobs, a.run, a.minutes, a.play_minutes, read_passed(a.passed) if a.passed else (), quarantine)
         # #843: what the runs triggered, never what `covers:` says; a
         # warning that fails nothing.
         write_results(results, a.out, run_coverage(results, played(ROOT, test_pack())))

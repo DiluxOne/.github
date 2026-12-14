@@ -125,3 +125,58 @@ def test_c3_a_gate_without_gate_true_or_missing_fails_naming_it():
     assert len(got) == 1 and scen.GATES[0] in got[0]
     got = [p for p in scen.coverage(gated()[1:], set()) if p.startswith("gate ")]
     assert len(got) == 1 and scen.GATES[0] in got[0]
+
+
+# C4
+
+QGROUPS = [{"id": "flaky-one", "scenarios": ["flaky-one"]}, {"id": "steady", "scenarios": ["steady"]}]
+QFILES = {"move": [], "back": [], "steady": [{"id": "steady", "ok": True, "why": [], "run": "r1"}],
+          "flaky-one": [{"id": "flaky-one", "ok": False, "why": ["no label accepted"], "run": "r2", "class": "engine", "attempts": 3}]}
+QJOBS = {"move": "success", "play": "failure", "back": "success"}
+QUARANTINE = [{"id": "flaky-one", "issue": 1190, "since": "2026-12-10", "until": "2026-12-16"}]
+QPLAN = dict(lane.plan({"last": "7.10.0", "next": "7.10.1", "bump": "patch", "pending": True}, ["fix(autopilot): a stuck draft goes on (#600)"]), sha="p1")
+
+
+def test_c4_a_quarantined_failure_releases_and_the_summary_names_it(tmp_path, monkeypatch, capsys):
+    import datetime
+    rows = scen.merge(QGROUPS, QFILES, QJOBS, quarantine=QUARANTINE, today=datetime.date(2026, 12, 14))
+    row = next(r for r in rows if r["id"] == "flaky-one")
+    assert (row["ok"], row.get("quarantined"), row.get("until"), row.get("issue")) == (False, True, "2026-12-16", 1190)
+    assert lane.decide(QPLAN, rows)["do"] == "release"
+    line = lane.quarantined_line(rows)
+    assert line == "Quarantined: `flaky-one` (until 2026-12-16, #1190): no label accepted"
+    # act writes it to the lane's summary and as a warning (a plan with
+    # nothing to release, so no gh nor git runs).
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"release": False, "why": "nothing releasable"}))
+    results = tmp_path / "results.md"
+    results.write_text(f"<!-- dx-scenarios {json.dumps(rows)} -->\n")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert lane.main(["act", "--plan", str(plan), "--results", str(results), "--repo", "O/.github"]) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["quarantined"] == line
+    assert line in summary.read_text() and f"::warning::{line}" in out.err
+
+
+def test_c4_past_its_until_the_failure_is_filed():
+    import datetime
+    rows = scen.merge(QGROUPS, QFILES, QJOBS, quarantine=QUARANTINE, today=datetime.date(2026, 12, 17))
+    row = next(r for r in rows if r["id"] == "flaky-one")
+    assert row["ok"] is False and "quarantined" not in row
+    d = lane.decide(QPLAN, rows)
+    assert d["do"] == "bug" and [f["scenario"] for f in d["filings"]] == ["flaky-one"]
+    assert lane.quarantined_line(rows) == ""
+    # Before its since, too.
+    rows = scen.merge(QGROUPS, QFILES, QJOBS, quarantine=QUARANTINE, today=datetime.date(2026, 12, 9))
+    assert lane.decide(QPLAN, rows)["do"] == "bug"
+
+
+def test_c4_merge_dir_and_the_cli_read_the_quarantine(tmp_path):
+    import datetime
+    for name, got in QFILES.items():
+        d = tmp_path / f"scenarios-{name}"
+        d.mkdir()
+        scen.write_results(got, str(d / "results.md"), echo=False)
+    rows = scen.merge_dir(str(tmp_path), QGROUPS, QJOBS, quarantine=QUARANTINE, today=datetime.date(2026, 12, 14))
+    assert next(r for r in rows if r["id"] == "flaky-one").get("quarantined") is True
