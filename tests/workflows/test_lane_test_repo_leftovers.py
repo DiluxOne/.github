@@ -105,3 +105,91 @@ def test_c1_leftover_callers_pr_is_closed_and_replaced(monkeypatch):
         assert "<!-- dx-lane-callers: run=200 candidate=new -->" in opened, f"{why}: its own is not marked: {opened}"
         creates = [i for i, c in enumerate(calls) if c[:2] == ("pr", "create")]
         assert calls.index(closes[0]) < creates[0], why
+
+
+def caller(rs, ref="v7"):
+    """A caller of the engine (the organisation's central repository) at `ref`."""
+    return f"jobs:\n  t:\n    uses: {rs.central_of()}/.github/workflows/issue-triage.yml@{ref}\n"
+
+
+def queue_repo(rs, calls, merge_state="CLEAN", in_queue=False, files=None):
+    """A fake gh for `wait_merged`: pull request 7 open at head p1, its
+    merge state `merge_state`, in the merge queue or not, changing
+    `files` ({path: (before, after)}); merged once it is queued."""
+    files = {".github/workflows/issues.yml": (caller(rs), caller(rs, "v7-next"))} if files is None else files
+    state = {"queued": in_queue}
+
+    def run(*args, input=None):
+        calls.append(args)
+        if args[:2] == ("pr", "view"):
+            if state["queued"] and any(c[:2] == ("pr", "merge") for c in calls):
+                return json.dumps({"mergedAt": "2026-12-14T00:00:00Z", "state": "MERGED"})
+            return json.dumps({"mergedAt": None, "state": "OPEN", "headRefOid": "p1", "mergeStateStatus": merge_state})
+        if args[:2] == ("api", "graphql") and input is None:
+            return json.dumps({"data": {"repository": {"pullRequest": {"state": "OPEN", "isInMergeQueue": state["queued"]}}}})
+        if args[:2] == ("pr", "merge"):
+            state["queued"] = True
+            return ""
+        if args[:2] == ("api", "repos/o/t/pulls/7"):
+            return json.dumps({"base": {"sha": "b1"}, "head": {"sha": "p1"}})
+        if args[:3] == ("api", "--paginate", "--slurp") and args[3] == "repos/o/t/pulls/7/files":
+            return json.dumps([[{"filename": f, "status": "modified"} for f in files]])
+        if args[0] == "api" and "/contents/" in args[1]:
+            path, sha = args[1].split("/contents/", 1)[1].split("?ref=")
+            text = files[path][0 if sha == "b1" else 1]
+            return json.dumps({"content": base64.b64encode(text.encode()).decode()})
+        return "{}"
+    return run
+
+
+def wait(rs, run):
+    try:
+        rs.wait_merged("o/t", "7", "https://x/pull/7", run, lambda s: None, 1)
+    except RuntimeError as e:
+        return str(e)
+    return None
+
+
+def test_c2_clean_callers_pr_out_of_queue_is_queued():
+    rs = scenarios()
+    calls = []
+    err = wait(rs, queue_repo(rs, calls))
+    merges = [c for c in calls if c[:2] == ("pr", "merge")]
+    assert merges, f"a CLEAN callers pull request out of the queue was never queued: {err}"
+    assert "--match-head-commit" in merges[0] and merges[0][merges[0].index("--match-head-commit") + 1] == "p1", merges
+    assert len(merges) == 1 and err is None, (merges, err)
+    for why, kw in (("already in the merge queue", {"in_queue": True}),
+                    ("not CLEAN", {"merge_state": "BLOCKED"}),
+                    ("changing more than the ref", {"files": {".github/workflows/issues.yml": (caller(rs), caller(rs, "v7-next") + "# more\n")}})):
+        calls = []
+        wait(rs, queue_repo(rs, calls, **kw))
+        assert not [c for c in calls if c[:2] == ("pr", "merge")], f"{why}: queued all the same"
+
+
+def test_c2_the_opener_waits_for_a_pull_request_another_job_queued():
+    """The job that opened it finds it queued already by another job's
+    `wait_merged`: its `gh pr merge` fails, and it waits for the queue
+    instead of closing it."""
+    rs = scenarios()
+    calls = []
+
+    def run(*args, input=None):
+        calls.append(args)
+        if args[:2] == ("pr", "view"):
+            merged = sum(1 for c in calls if c[:2] == ("pr", "view")) > 1
+            return json.dumps({"mergedAt": "2026-12-14T00:00:00Z" if merged else None, "state": "OPEN", "headRefOid": "p1",
+                               "statusCheckRollup": [{"name": "ci", "status": "COMPLETED"}]})
+        if args[:2] == ("pr", "checks"):
+            return json.dumps([{"name": "ci", "bucket": "pass"}])
+        if args[:2] == ("pr", "merge"):
+            raise rs.GhError("gh pr merge", 1, "", "pull request is already queued to merge")
+        if args[:2] == ("api", "graphql"):
+            return json.dumps({"data": {"repository": {"pullRequest": {"state": "OPEN", "isInMergeQueue": True}}}})
+        return "{}"
+
+    err = None
+    try:
+        rs.merge_when_checked("o/t", "7", "https://x/pull/7", "p1", run, lambda s: None, 1)
+    except RuntimeError as e:
+        err = str(e)
+    assert err is None, err

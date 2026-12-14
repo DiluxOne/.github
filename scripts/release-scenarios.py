@@ -2032,7 +2032,7 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
     it merged. Raises, naming the pull request and the check, on a required
     check that fails or is cancelled, a pull request that closes, a head
     that moves, or `minutes` running out."""
-    waited, queued, why = 0, False, "its checks did not finish"
+    waited, sent, why = 0, False, "its checks did not finish"
     while True:
         view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state,headRefOid,statusCheckRollup") or "{}")
         if view.get("mergedAt"):
@@ -2041,7 +2041,7 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
             raise RuntimeError(f"the pull request {url} that moves them closed unmerged")
         if view.get("headRefOid") and view["headRefOid"] != head:
             raise RuntimeError(f"the pull request {url} that moves them changed head ({view['headRefOid']}, not {head})")
-        if not queued:
+        if not sent:
             required = required_checks(repo, number, run)
             bad = [c.get("name") for c in required if c.get("bucket") in ("fail", "cancel")]
             if bad:
@@ -2050,8 +2050,15 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
             pending = [c.get("name") or c.get("context") for c in rollup if (c.get("status") or c.get("state") or "").upper() not in DONE]
             pending += [c.get("name") for c in required if c.get("bucket") not in ("pass", "skipping")]
             if rollup and not pending:
-                run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
-                queued, why = True, "it did not merge from the merge queue"
+                try:
+                    run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
+                except RuntimeError:
+                    # Queued already by another job's `wait_merged` (#1201):
+                    # waited for, never closed for it.
+                    q = queued(repo, number, run)
+                    if not (q and q[1]):
+                        raise
+                sent, why = True, "it did not merge from the merge queue"
             else:
                 why = f"its check {pending[0]} did not finish" if pending else "it reported no check"
         if waited >= minutes * 60:
@@ -2099,17 +2106,47 @@ def leftovers(repo, ref, at, run=gh, central=None, base=None):
     return out
 
 
-def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20):
+def lane_change(repo, number, run=gh, central=None):
+    """What the callers pull request `number` changes other than the
+    engine's ref in the callers it changes (`not_only_ref`, read from
+    GitHub), None when nothing."""
+    pull = json.loads(run("api", f"repos/{repo}/pulls/{number}") or "{}")
+    pages = json.loads(run("api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files") or "[]")
+    files = [str(f.get("filename") or "") for page in pages for f in (page if isinstance(page, list) else [page])]
+    names = [os.path.basename(f) for f in files if os.path.dirname(f) == ".github/workflows"]
+    if not names:
+        return "it changes no caller"
+    return not_only_ref(repo, number, pull["base"]["sha"], pull["head"]["sha"], names, central or central_of(), run)
+
+
+def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20, central=None):
     """The callers pull request another job opened (#929), waited for until
-    it merged, never queued nor closed here: that job queues it. Raises,
-    naming it, when it closes unmerged or `minutes` run out."""
-    waited = 0
+    it merged, never closed here. Once it is CLEAN and out of the merge
+    queue (#1201: a queue entry dropped, or the job that opened it gone),
+    it is queued here at its head, as `merge_when_checked` does, once
+    `lane_change` finds it changes nothing but the engine's ref. Raises,
+    naming it, when it closes unmerged, changes more, or `minutes` run
+    out."""
+    waited, checked = 0, None
     while True:
-        view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state") or "{}")
+        view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state,mergeStateStatus,headRefOid") or "{}")
         if view.get("mergedAt"):
             return
         if view.get("state") == "CLOSED":
             raise RuntimeError(f"the pull request {url} that moves them, opened by another job, closed unmerged")
+        head = view.get("headRefOid")
+        if view.get("mergeStateStatus") == "CLEAN" and head:
+            q = queued(repo, number, run)
+            if q is not None and q[0] == "OPEN" and not q[1]:
+                if checked != head:
+                    differs = lane_change(repo, number, run, central)
+                    if differs:
+                        raise RuntimeError(f"the pull request {url} that moves them changes more than the engine's ref, so the lane does not merge it: {differs}")
+                    checked = head
+                try:
+                    run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
+                except RuntimeError as e:
+                    print(f"::warning::could not queue {url}, waited for all the same: {e}", file=sys.stderr)
         if waited >= minutes * 60:
             raise RuntimeError(f"the pull request {url} that moves them, opened by another job, did not merge in {minutes} minutes")
         sleep(POLL)
@@ -2244,7 +2281,7 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
             seen = None
             continue
         if opened:
-            wait_merged(repo, str(opened[0]["number"]), str(opened[0].get("url") or opened[0]["number"]), run, sleep, minutes)
+            wait_merged(repo, str(opened[0]["number"]), str(opened[0].get("url") or opened[0]["number"]), run, sleep, minutes, central)
             changes = read()
             if not changes:
                 return leftovers(repo, ref, at, run, central)
