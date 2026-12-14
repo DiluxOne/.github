@@ -95,7 +95,12 @@ def test_versions_compare_as_numbers():
 
 def test_nothing_is_closed_when_the_release_does_not_move_the_tag(tmp_path):
     f = fake()
-    f.answers["rev-parse origin/main"] = "p2\n"  # main moved since the plan: nothing released
+    # Main no longer holds the commit the scenarios tried (#1185): nothing released.
+    f.answers["rev-parse origin/main"] = "p2\n"
+
+    def not_below(argv):
+        raise RuntimeError("exit 1")
+    f.answers = {"merge-base --is-ancestor": not_below, **f.answers}
     d = lane.act(plan(), PASSED, "O/.github", run=f, sleep=lambda s: None, root=str(tmp_path), lane_run=RUN)
     assert d["do"] == "none" and closes(f) == []
 
