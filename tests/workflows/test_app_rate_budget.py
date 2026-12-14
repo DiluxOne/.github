@@ -100,3 +100,96 @@ def test_c1_drift_twice_within_an_hour_writes_nothing(tmp_path):
     assert [x.get("name") for x in past if runs(x)] == [], "past the guard, these still run"
     ctx["steps.guard.outputs.go"] = "true"
     assert all(runs(x) for x in past)
+
+
+class Out:
+    def __init__(self, stdout="", returncode=0, stderr=""):
+        self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
+
+
+def load_sync():
+    import importlib.util
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("sync_repos_1200", SYNC)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+WRITES = {"label": {"create", "edit", "delete"}, "issue": {"create", "edit", "comment", "close", "reopen"},
+          "pr": {"create", "edit", "comment", "close", "merge"}}
+FIELDS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+
+
+def is_write(args):
+    """A gh call that writes: a write verb, or an API call with a method or
+    a body (gh api posts once a field is given)."""
+    if args and args[0] in WRITES and len(args) > 1 and args[1] in WRITES[args[0]]:
+        return True
+    if args and args[0] == "api":
+        method = next((args[i + 1] for i, a in enumerate(args) if a in ("-X", "--method") and i + 1 < len(args)), None)
+        return method not in (None, "GET") or any(a in FIELDS - {"-X", "--method"} for a in args)
+    return False
+
+
+def test_c2_in_step_repository_gets_no_write(monkeypatch):
+    mod = load_sync()
+    conf = mod.load_yaml(str(ROOT / "repos.yml"))
+    block = (ROOT / "agents-block.md").read_text(encoding="utf-8")
+    labels = mod.read_labels()["labels"]
+    name = "mine"
+    repo = {"name": name, "defaultBranchRef": {"name": "main"}}
+    monkeypatch.setattr(mod, "ORG", "o")
+    monkeypatch.setattr(mod, "listed", lambda n: {} if n == name else None)
+    # Everything as this repository keeps it: its labels (GitHub gives the
+    # colour as it was written, its case aside), its shared files, the
+    # AGENTS.md block and every caller it would write.
+    have_labels = [{"name": str(l["name"]), "color": str(l["color"]).lower(), "description": str(l.get("description", ""))}
+                   for l in mod.labels_for(repo, labels)]
+    files = {p: c for p, c in (conf.get("files") or {}).items()}
+    files["AGENTS.md"] = mod.with_block("# AGENTS.md\n\nThe repository's own rules.\n", block)
+    callers = mod.new_callers({}, conf, None, "main", name=name)
+    files.update(callers)
+    calls = []
+
+    def fake(*args, check=True, input_text=None):
+        calls.append(args)
+        joined = " ".join(args)
+        if args[:2] == ("label", "list"):
+            return Out(json.dumps(have_labels))
+        if args[:3] == ("api", "--paginate", "--slurp"):
+            return Out("[[]]")
+        if args[:2] == ("pr", "list"):
+            return Out("[]")
+        if joined == f"api repos/o/{name}/contents/.github/workflows":
+            return Out(json.dumps([{"name": os.path.basename(p), "path": p} for p in callers]))
+        for p, text in files.items():
+            if args[:2] == ("api", f"repos/o/{name}/contents/{p}?ref=main") or args[:2] == ("api", f"repos/o/{name}/contents/{p}"):
+                return Out(text)
+        if is_write(args):
+            return Out("")
+        if "matching-refs/tags/v" in joined:
+            current = max(int(v) for t in mod.templates().values() for v in mod.USES_RE.findall(t[0]))
+            return Out(json.dumps([[{"ref": f"refs/tags/v{current}"}]]))
+        out = Out("", 1, "gh: Not Found (HTTP 404)")
+        if check:
+            raise RuntimeError(f"gh {joined}: {out.stderr}")
+        return out
+
+    monkeypatch.setattr(mod, "gh", fake)
+    # As the drift run syncs it: labels (and the retired ones), shared
+    # files, callers; none a dry run.
+    mod.sync_labels(repo, labels, False)
+    assert mod.retire_labels(repo, False) == 0
+    assert mod.delete_retired_labels(repo, False, run=fake) == 0
+    mod.sync_files(repo, conf, block, False)
+    verdict = mod.sync_callers(repo, conf, False)
+    assert verdict["verdict"] == "in-step", verdict
+    assert calls, "no read at all: the stand-in was not used"
+    assert [c for c in calls if is_write(c)] == [], "a repository in step got a write call"
+
+    # And one label out of step gets that one write alone.
+    have_labels[0] = dict(have_labels[0], description="something else")
+    calls.clear()
+    mod.sync_labels(repo, labels, False)
+    assert [c[:3] for c in calls if is_write(c)] == [("label", "create", have_labels[0]["name"])]

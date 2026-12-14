@@ -7,7 +7,9 @@ there. What it does not, this script brings to every repository that is not
 archived and not excluded in repos.yml:
 
   labels    labels.yml: creates each label or brings its colour and
-            description in line; never deletes one. Then (#803) the open
+            description in line, after one read of the repository's labels,
+            so only a label missing or different is written (#1200); never
+            deletes one. Then (#803) the open
             issues lose the labels retired from it: `enhancement` and `bug`
             (their Type set from them first when they have none, a Type
             already set kept) and `needs:maintainer` (moved to
@@ -524,10 +526,21 @@ def sync_labels(repo, labels, dry):
     if dry:
         print(f"  would set {len(labels)} labels")
         return
+    # Read before write (#1200): one list, then a write only for a label
+    # that is missing or differs, so a repository in step costs one call.
+    full = f"{ORG}/{repo['name']}"
+    have = {str(l["name"]).lower(): l for l in json.loads(gh("label", "list", "--repo", full, "--limit", "1000",
+                                                               "--json", "name,color,description").stdout or "[]")}
+    written = 0
     for label in labels:
         name, color, desc = str(label["name"]), str(label["color"]), str(label.get("description", ""))
-        gh("label", "create", name, "--repo", f"{ORG}/{repo['name']}", "--color", color, "--description", desc, "--force")
-    print(f"  {len(labels)} labels in step")
+        there = have.get(name.lower())
+        if there and str(there.get("name")) == name and str(there.get("color", "")).lower() == color.lower() \
+                and str(there.get("description") or "") == desc:
+            continue
+        gh("label", "create", name, "--repo", full, "--color", color, "--description", desc, "--force")
+        written += 1
+    print(f"  {len(labels)} labels in step" + (f" ({written} written)" if written else " (none written)"))
 
 
 # The reproduction's retired labels (#801) and how their meaning becomes the
