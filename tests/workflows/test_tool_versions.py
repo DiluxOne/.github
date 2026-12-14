@@ -85,3 +85,21 @@ def test_a_makefile_with_its_own_wp_cli_image_is_drift():
     assert len(drift("WP_CLI_IMAGE ?= wordpress:cli\n")) == 1
     assert len(drift("WP_CLI_IMAGE ?= wordpress:cli-3.0.1\n")) == 1
     assert drift(f"WP_CLI_IMAGE ?= wordpress:cli-{version}\n") == []
+
+
+def test_the_tools_folder_is_in_the_git_directory_or_outside_any_tree(tmp_path):
+    """make pre-pr puts WP-CLI in the git directory, never in the tree, and
+    still runs outside a git checkout (a folder of TMPDIR)."""
+    import yaml
+    line = next(l for l in yaml.safe_load(PACK.read_text(encoding="utf-8"))["pre-pr-make"]["run"] if l.startswith("dx_tools="))
+    env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path / "tmp"), "HOME": str(tmp_path)}
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    out = subprocess.run(["bash", "-e", "-c", f'{line}; printf %s "$dx_tools"'], cwd=plain, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == f"{tmp_path}/tmp/dx-pre-pr/dx-tools"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+    out = subprocess.run(["bash", "-e", "-c", f'{line}; printf %s "$dx_tools"'], cwd=repo, env=env, capture_output=True, text=True)
+    assert out.returncode == 0 and out.stdout == f"{repo}/.git/dx-tools", out.stderr
