@@ -9,6 +9,7 @@ is waited for, as before."""
 import base64
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,8 +135,9 @@ def queue_repo(rs, calls, merge_state="CLEAN", in_queue=False, files=None):
             return json.dumps({"base": {"sha": "b1"}, "head": {"sha": "p1"}})
         if args[:3] == ("api", "--paginate", "--slurp") and args[3] == "repos/o/t/pulls/7/files":
             return json.dumps([[{"filename": f, "status": "modified"} for f in files]])
-        if args[0] == "api" and "/contents/" in args[1]:
-            path, sha = args[1].split("/contents/", 1)[1].split("?ref=")
+        got = re.fullmatch(r"repos/o/t/contents/(.+)\?ref=(\w+)", args[1]) if args[0] == "api" else None
+        if got:
+            path, sha = got.groups()
             text = files[path][0 if sha == "b1" else 1]
             return json.dumps({"content": base64.b64encode(text.encode()).decode()})
         return "{}"
