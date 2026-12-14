@@ -32,11 +32,12 @@ RECEIPTS = ("if sys.argv[1] == 'verify-prd': print('match')\n"
             "elif sys.argv[1:3] == ['state', 'get'] and sys.argv[3] == 'held': print(os.environ.get('HELD') or 'null')\n")
 
 
-def may(tmp_path, issue_labels, mode="continue", held=""):
+def may(tmp_path, issue_labels, mode="continue", held="", code=0, helper_crash=False):
     """The "may" step for a continue (or a fix round) of the autopilot's
     draft #9 that closes #7, which carries ISSUE_LABELS."""
     s = next(x for x in yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text())["jobs"]["prep"]["steps"] if x.get("id") == "may")
-    files = {".dx-central/scripts/autopilot.py": HELPER.format(name="autopilot.py", body=AUTOPILOT),
+    body = AUTOPILOT.replace("cmd = sys.argv[1]\n", "cmd = sys.argv[1]\nif cmd == 'unaccepted': raise RuntimeError('down')\n") if helper_crash else AUTOPILOT
+    files = {".dx-central/scripts/autopilot.py": HELPER.format(name="autopilot.py", body=body),
              ".dx-central/scripts/autonomy.py": HELPER.format(name="autonomy.py", body="print(json.dumps({'autopilot-rounds': 3}))"),
              ".dx-central/scripts/receipts.py": HELPER.format(name="receipts.py", body=RECEIPTS)}
     gh = ('case "$*" in\n'
@@ -47,7 +48,7 @@ def may(tmp_path, issue_labels, mode="continue", held=""):
               exprs={"inputs.mode": mode, "steps.what.outputs.mode": mode, "steps.what.outputs.issue": "7",
                      "steps.what.outputs.pr": "" if mode == "start" else "9", "steps.what.outputs.round": "1", "steps.what.outputs.runs": "2"},
               env={"QUEUE": "false", "HELD": held})
-    assert ran.code == 0, ran.stdout + ran.stderr
+    assert ran.code == code, ran.stdout + ran.stderr
     return ran
 
 
@@ -77,6 +78,14 @@ def test_c1_the_hold_is_kept_on_the_issue_board(tmp_path):
     ran = may(tmp_path, [])
     sets = [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]]
     assert sets and sets[0][2].startswith("held="), ran.calls
+
+
+def test_c1_a_hold_that_cannot_be_read_stops_the_step_and_comments_nothing(tmp_path):
+    # The command crashes (a Python error exits 1 too, with no marked
+    # comment): the step fails and says nothing on the issue.
+    ran = may(tmp_path, ["autopilot:continue"], code=1, helper_crash=True)
+    assert ran.output.get("go") != "true"
+    assert not comments(ran), ran.calls
 
 
 def test_c1_a_lane_issue_is_the_lane_s_to_accept(tmp_path):

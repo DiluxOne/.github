@@ -702,7 +702,11 @@ jobs:
           if [ "$MODE" != start ] && grep -q '^def unaccepted' .dx-central/scripts/autopilot.py; then
             labels=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')
             rc=0; held=$(LABELS="$labels" NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py unaccepted) || rc=$?
-            [ "$rc" -le 1 ] || exit "$rc"
+            # Held is exit 1 with its marked comment; any other failure (a
+            # crash exits 1 too) stops the step, never read either way.
+            if [ "$rc" -ne 0 ] && [[ "$held" != "<!-- dx-autopilot-held -->"* ]]; then
+              echo "::error::Whether #$ISSUE is held could not be read (exit $rc)."; exit 1
+            fi
             if [ "$rc" -eq 1 ]; then
               echo "#$ISSUE carries no \`accepted\`: it is held, and the autopilot does not go on."
               NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "held=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
