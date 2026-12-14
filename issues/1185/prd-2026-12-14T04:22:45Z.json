@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1185,
+  "prd_sha256": "3e57f425e13bc12b75e86d9a51c5a57b7375dfe3c647b3016bfdd0d33ef127d3",
+  "prd": "### Problem\n\nA pull request waits for a person after the bot fixed it, and a release that passed every scenario waits another full run because something else merged.\n\n### Scope\n\n- The autopilot's step that applies a title or description change, and what it starts after it.\n- `release()` in scripts/release-lane.py, release-lane.yml's header and docs/workflows.md where they say main past the commit releases nothing.\n\n### Out of scope\n\n- The watch and the rollback of v7.\n- What the scenarios run.\n\n### Acceptance criteria\n\nC1: Given a fix round that changed only the pull request's title, when it ends, then Conventions runs again on the new title without a person.\nC2: Given a lane run whose scenarios passed on commit X, when main has moved to Y before the release step, then v7 moves to X (never to Y) and the next green run plans Y.\nC3: Given a lane run whose scenarios passed on commit X and main still at X, when the release step runs, then it releases X as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T04:22:45Z",
+  "policy": "DiluxOne/.github@a182f4109c0619f434bcb4826afa26807512a227",
+  "how": "own-bug"
+}
