@@ -49,7 +49,18 @@ name: Release lane
 # a new issue; so is a scenarios job that runs out
 # of time (the play step at 20 minutes, the job at 30), as
 # infrastructure's, naming the timeout (#690): only a run a person cancelled stays silent. A breaking change (`!`): the scenarios
-# run, then the release issue opens for a person. After `v7` moves, the
+# run, then the release issue opens for a person. Before `v7` moves, the
+# `callers` job (#1175) asks every adopted repository what the daily drift
+# check asks (`sync-repos.py callers --dry-run --json`, from the plan's
+# commit, so against the candidate's templates, with an installation-wide
+# App token that only reads, in no environment): one whose callers are
+# behind, or cannot be read, fails it and is named with its URL in the
+# summary, and `act` (reading its result through `env:` alone) releases
+# nothing, while the scenarios' bugs are still filed; repos.yml
+# `callers-hold-release: false` leaves a repository out, named as such, and
+# `.github`, `no-workflows` and the test repository never count. Once the
+# callers are in step, `gh run rerun --failed` runs it and `act` again.
+# After `v7` moves, the
 # watch reads every adopted repository's runs for 30 minutes (a read-only
 # token; its write token is this repository's alone) and, on the first that
 # never started or failed in one of the engine's own steps, moves `v7`
@@ -202,6 +213,71 @@ jobs:
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
           next=$(python3 scripts/release-lane.py candidate --plan "$RUNNER_TEMP/plan.json")
           echo "next=$next" >> "$GITHUB_OUTPUT"
+
+  # #1175: the question the daily drift check asks (sync-repos.py callers),
+  # read-only and against the candidate's templates (the plan's commit),
+  # before v7 may move: an adopted repository whose callers are behind, or
+  # cannot be read, fails this job, and `act` then releases nothing. It
+  # only reads and stops: an installation-wide App token that writes
+  # nothing, in no environment, and `--json` runs only with `--dry-run`.
+  callers:
+    name: Callers in step with the candidate
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      # The repositories that hold the release, as JSON, for act's why.
+      behind: ${{ steps.callers.outputs.behind }}
+    steps:
+      - name: App token (every repository's workflow files and pull requests, read only)
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-pull-requests: read
+          permission-metadata: read
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      # GitHub's API rate limit (#925): gh waits for its reset, within this
+      # job's time (scripts/gh-wait.sh), before the job's first gh.
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 30
+        run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
+
+      # Each repository's lines (never its diffs) go to this log; the
+      # summary names each one that holds with its URL and why.
+      - name: The callers of every adopted repository
+        id: callers
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/callers"
+          python3 scripts/sync-repos.py callers --dry-run --json > "$RUNNER_TEMP/callers/verdicts.json"
+          status=0
+          out=$(python3 scripts/release-lane.py callers --verdicts "$RUNNER_TEMP/callers/verdicts.json") || status=$?
+          echo "$out"
+          echo "behind=$(jq -c '.hold // []' <<<"${out:-null}")" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: callers-verdict
+          path: ${{ runner.temp }}/callers/
+          if-no-files-found: ignore
+          overwrite: true
 
   # The callers move to v7-next once, the groups of scenarios play at once
   # (one job each), and the callers come back once every group ended.
@@ -519,7 +595,9 @@ jobs:
 
   act:
     name: Release, bug or issue
-    needs: [plan, candidate, move, play, back]
+    # #1175: and the callers job, whose result only `env:` reads: anything
+    # but success releases nothing, while the scenarios' bugs are still filed.
+    needs: [plan, candidate, move, play, back, callers]
     # A job of the scenarios that failed is a bug to open, never a lane that
     # stops with none (#644): this job runs once the callers' move ended,
     # failed or not, and whatever the play and back jobs ended in. One that
@@ -596,6 +674,8 @@ jobs:
           MOVE: ${{ needs.move.result }}
           PLAY: ${{ needs.play.result }}
           BACK: ${{ needs.back.result }}
+          CALLERS: ${{ needs.callers.result }}
+          CALLERS_BEHIND: ${{ needs.callers.outputs.behind }}
           # The play job's timeout-minutes and its play step's.
           SCENARIOS_TIMEOUT: 30
           PLAY_TIMEOUT: 20
@@ -621,7 +701,8 @@ jobs:
           # Exit 1 with its JSON when v7 moved but the Release failed: the
           # outputs are written first, so the watch still runs.
           status=0
-          out=$(python3 scripts/release-lane.py act --plan "$RUNNER_TEMP/plan.json" --results "$results" --repo "$GITHUB_REPOSITORY" --run "$RUN_URL") || status=$?
+          out=$(python3 scripts/release-lane.py act --plan "$RUNNER_TEMP/plan.json" --results "$results" --repo "$GITHUB_REPOSITORY" --run "$RUN_URL" \
+            --callers "$CALLERS" --callers-behind "$CALLERS_BEHIND") || status=$?
           echo "$out"
           if [ -n "$out" ]; then
             for key in "do" version previous moved_at; do echo "$key=$(jq -r --arg k "$key" '.[$k] // ""' <<<"$out")" >> "$GITHUB_OUTPUT"; done

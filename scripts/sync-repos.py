@@ -132,6 +132,16 @@ archived and not excluded in repos.yml:
             pull request is open is skipped, and one repos.yml lists under
             `no-workflows` gets nothing, nor any call to GitHub (#681). Not in
             `all`: a template change is a pull request in every repository.
+            `callers --dry-run --json` (#1175, the release lane's question
+            before `v7` moves) writes nothing and prints no diff: one JSON
+            list on stdout, {repo, verdict, why} per repository, the verdict
+            `in-step`, `behind` (a caller out of step, its pull request still
+            open, an older major, a move that waits, what only a person can
+            bring in step; a caller of its battery held back until its root
+            is ready, #681, is not), `unknown` (a read of GitHub failed) or `skipped`
+            (`no-workflows`, this repository, one repos.yml does not list);
+            what it says of each goes to stderr, and it exits 0. `--json`
+            anywhere else is refused (exit 64).
   merge-queue  the merge queue (#451), from org.yml `merge-queue` (auto, on
             or off; auto when unset) and a repository's exception in
             repos.yml `merge-queue`: where it is on, a ruleset of the
@@ -1593,7 +1603,15 @@ CALLERS_KEEP = "ci: keep {name} in step with its template"
 CALLERS_MOVE = "ci: move {{name}} to {to}"
 
 
-def sync_callers(repo, conf, dry):
+def callers_verdict(repo, verdict, why):
+    """What sync_callers() found (#1175), as the release lane reads it:
+    `in-step`, `behind`, `unknown` (a read of GitHub failed, said by main)
+    or `skipped`, with the line it printed. Pure."""
+    print(f"  {why}")
+    return {"repo": repo["name"], "verdict": verdict, "why": why}
+
+
+def sync_callers(repo, conf, dry, diffs=True):
     """Opens an issue and a pull request that bring the repository's callers
     in step with their templates (callers_drift(), rewrite_caller()). A
     repository at an older major migrates first (docs/migrating.md), unless
@@ -1601,20 +1619,19 @@ def sync_callers(repo, conf, dry):
     to the current major in the same pull request, or nothing does while a
     caller it has cannot be brought in step (a template it has no caller
     of is said, and added by hand). DiluxOne/.github changes its own
-    callers by hand."""
+    callers by hand. Returns its verdict (callers_verdict(), #1175): every
+    exit with something out of step, or a pull request for it still open,
+    is `behind`. A dry run with `diffs` false prints no diff."""
     full = f"{ORG}/{repo['name']}"
     # One with no workflows by design gets none (#681): before any call to gh.
     if repo["name"] in (conf.get("no-workflows") or []):
-        print("  repos.yml `no-workflows`: no workflows by design; skipped")
-        return
+        return callers_verdict(repo, "skipped", "repos.yml `no-workflows`: no workflows by design; skipped")
     if repo["name"] == ".github":
-        print("  this repository's own callers change in a pull request here, by hand")
-        return
+        return callers_verdict(repo, "skipped", "this repository's own callers change in a pull request here, by hand")
     # The daily drift check runs this for every repository (#672): one not
     # adopted gets its callers with its adoption ("Adopt <repository>", #562).
     if listed(repo["name"]) is None:
-        print("  repos.yml does not list it: its callers come with its adoption (docs/adopting.md); skipped")
-        return
+        return callers_verdict(repo, "skipped", "repos.yml does not list it: its callers come with its adoption (docs/adopting.md); skipped")
     files = workflow_files(full)
     branch = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     # The callers it lacks, written whole from their templates (#552): those
@@ -1626,8 +1643,7 @@ def sync_callers(repo, conf, dry):
     if not any(CALLS_RE.search(t) for t in files.values()) and not added:
         for note in held:
             print(f"  {note}")
-        print("  calls none of the shared workflows: nothing to compare (docs/adopting.md)")
-        return
+        return callers_verdict(repo, "in-step", "calls none of the shared workflows: nothing to compare (docs/adopting.md)")
     current = current_major()
     old = old_versions(files.values(), current)
     # A major whose migration is only the callers (repos.yml, callers:
@@ -1635,8 +1651,7 @@ def sync_callers(repo, conf, dry):
     # repository's own jobs too, then the callers in step.
     movable = set((conf.get("callers") or {}).get("migrates-from") or [])
     if old and not set(old) <= movable:
-        print("  calls the shared workflows at an older major: migrate it first (docs/migrating.md)")
-        return
+        return callers_verdict(repo, "behind", "calls the shared workflows at an older major: migrate it first (docs/migrating.md)")
     moved = {p: to_major(t, old, current) for p, t in files.items()} if old else dict(files)
     major = (old, current) if old else None
     # The templates call the major they were written at; a new caller calls the current one.
@@ -1646,8 +1661,7 @@ def sync_callers(repo, conf, dry):
     shared = shared_callers([(n, d, caller_for(dict(d, _name=n), parsed_moved, False)) for n, (_, d) in templates_for(kind, conf, major).items()])
     open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
     if any(p["headRefName"].endswith("-org-workflow-callers") for p in open_prs):
-        print("  a pull request for the workflow callers is already open; skipped")
-        return
+        return callers_verdict(repo, "behind", "a pull request for the workflow callers is already open; skipped")
     owned = (conf.get("callers") or {}).get("repository-owned") or {}
     wanted, notes, stuck = {}, list(held), set()
     for name, path, found in callers_drift(moved, conf, major=major, default=branch, kind=kind):
@@ -1692,8 +1706,7 @@ def sync_callers(repo, conf, dry):
         # that caller is brought in step by hand.
         for note in notes:
             print(f"  {note}")
-        print(f"  the move to @v{current} waits: {', '.join(sorted(stuck))} must be brought in step by hand first")
-        return
+        return callers_verdict(repo, "behind", f"the move to @v{current} waits: {', '.join(sorted(stuck))} must be brought in step by hand first")
     # A file the move changed and the callers did not still goes in.
     for path, text in moved.items():
         if text != files[path] and path not in wanted:
@@ -1719,18 +1732,25 @@ def sync_callers(repo, conf, dry):
     # file stays out, the others go in.
     refused = refuse_placeholders(full, wanted, added, parsed_moved, owned, values, major, kind, conf)
     if old and refused:
-        print(f"  the move to @v{current} waits: {', '.join(refused)} must be brought in step first")
-        return
+        return callers_verdict(repo, "behind", f"the move to @v{current} waits: {', '.join(refused)} must be brought in step first")
     if not wanted:
-        print("  callers in step" if not notes and not refused else "  nothing this script can bring in step")
-        return
+        if not notes and not refused:
+            return callers_verdict(repo, "in-step", "callers in step")
+        # A caller of its battery held back until its root is ready (#681)
+        # is no caller behind: the ones it has are in step.
+        if not refused and notes == held:
+            print("  nothing this script can bring in step")
+            return {"repo": repo["name"], "verdict": "in-step", "why": f"callers in step; held back until its root is ready: {held[0]}"}
+        # Out of step in what no pull request of this script brings in.
+        first = next((n for n in notes if n not in held), None) or (notes[0] if notes else f"{', '.join(refused)} not written")
+        return dict(callers_verdict(repo, "behind", "nothing this script can bring in step"), why=f"nothing this script can bring in step: {first}")
     changed = ", ".join(wanted)
     if dry:
         import difflib
-        print(f"  would open an issue and a pull request for: {changed}")
-        for path, new in wanted.items():
+        verdict = callers_verdict(repo, "behind", f"would open an issue and a pull request for: {changed}")
+        for path, new in (wanted.items() if diffs else ()):
             sys.stdout.writelines("    " + l for l in difflib.unified_diff(files.get(path, "").splitlines(True), new.splitlines(True), path, path))
-        return
+        return verdict
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     templates_named = ", ".join(sorted({f"workflow-templates/{n}" for n, p, _ in callers_drift(moved, conf, major=major, default=branch, kind=kind) if p in wanted})) or "the templates"
     to = f"@v{current}"
@@ -1746,10 +1766,11 @@ def sync_callers(repo, conf, dry):
         open_change(repo, default, wanted, f"Move the workflow callers to {to} of the shared workflows", body,
                     "ci/{}-org-workflow-callers", f"ci: move the workflow callers to {to}", pr_body,
                     assisted_form(CALLERS_MOVE.format(to=to)), mode="callers")
-        return
-    open_change(repo, default, wanted, "Keep the workflow callers in step with the organisation's templates", body,
-                "ci/{}-org-workflow-callers", "ci: keep the workflow callers in step with the templates", pr_body,
-                assisted_form(CALLERS_KEEP), mode="callers")
+    else:
+        open_change(repo, default, wanted, "Keep the workflow callers in step with the organisation's templates", body,
+                    "ci/{}-org-workflow-callers", "ci: keep the workflow callers in step with the templates", pr_body,
+                    assisted_form(CALLERS_KEEP), mode="callers")
+    return {"repo": repo["name"], "verdict": "behind", "why": f"behind its templates in {changed}: its pull request is opened"}
 
 
 def refuse_placeholders(full, wanted, added, parsed, owned, values, major, kind=None, conf=None):
@@ -4248,7 +4269,7 @@ def daily_callers_test(check, conf):
     current = max(int(v) for t in templates().values() for v in USES_RE.findall(t[0]))
     sha = "f" * 40
 
-    def run(name, files, open_prs=()):
+    def run(name, files, open_prs=(), dry=False):
         calls = []
 
         def fake(*args, check=True, input_text=None):
@@ -4279,7 +4300,7 @@ def daily_callers_test(check, conf):
         try:
             globals().update(gh=fake, ORG="o", listed=lambda n: {} if n == "mine" else None, org_commit=lambda: (sha, None))
             with contextlib.redirect_stdout(out):
-                sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, False)
+                run.verdict = sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, dry, diffs=False)
         finally:
             globals().update(saved)
         return calls, out.getvalue()
@@ -4320,6 +4341,16 @@ def daily_callers_test(check, conf):
     calls, said = run("mine", in_step)
     check("#672 C3: a listed repository in step gets no issue, no pull request and no write",
           opened(calls) == [] and "callers in step" in said, (opened(calls), said))
+    # #1175: the verdict the release lane reads, from the same exits.
+    check("#1175: in step, its verdict says so", run.verdict == {"repo": "mine", "verdict": "in-step", "why": "callers in step"}, run.verdict)
+    calls, said = run("mine", behind, dry=True)
+    check("#1175: behind, a dry run's verdict is behind, with no write and no diff",
+          (run.verdict["verdict"], run.verdict["why"].startswith("would open an issue and a pull request for:"), opened(calls), "@@" in said)
+          == ("behind", True, [], False), (run.verdict, opened(calls), said))
+    run("mine", in_step, open_prs=["ci/9-org-workflow-callers"], dry=True)
+    check("#1175 C4: its callers pull request still open is behind", run.verdict["verdict"] == "behind", run.verdict)
+    run("other", in_step, dry=True)
+    check("#1175: one repos.yml does not list is skipped", run.verdict["verdict"] == "skipped", run.verdict)
 
 
 def drift_or_reason(repo, conf, labels, block, current=0):
@@ -5203,7 +5234,7 @@ def callers_run(conf, name, files, kind, answer, root=None):
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, False)
+            callers_run.verdict = sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, False)
     finally:
         globals().update(saved)
     return written, [a for a in calls if a[:2] == ("pr", "create")], out.getvalue()
@@ -5293,6 +5324,9 @@ def battery_ready_test(check, conf):
     written, prs, said = callers_run(slugged, name, {}, "wordpress-plugin", 404, root={"README.md": "# Mine\n"})
     check("#681 C1: sync_callers() reads the root, writes the callers every repository has, not plugin-checks-wp.yml, and says why",
           checks not in written and every <= set(written) and len(prs) == 1 and f"{checks}: not written: the repository has no readme.txt" in said, (sorted(written), said))
+    again, prs, said = callers_run(slugged, name, written, "wordpress-plugin", 404, root={"README.md": "# Mine\n"})
+    check("#1175: with those callers, its battery held back until its root is ready is in step, nothing written",
+          (callers_run.verdict["verdict"], again, prs) == ("in-step", {}, []), (callers_run.verdict, sorted(again), said))
     written, prs, said = callers_run(slugged, name, {}, "wordpress-plugin", 404)
     check("#681 C1: and writes it for a plugin that has all three", checks in written, (sorted(written), said))
     check("#681 C3: sync_callers() writes each commit with the trailers",
@@ -6200,6 +6234,12 @@ def main(argv):
         return 64
     what, rest = argv[0], argv[1:]
     dry = "--dry-run" in rest
+    # #1175: the verdicts as JSON, for the release lane, from a dry run of
+    # the callers alone, so whoever reads them can never write.
+    as_json = "--json" in rest
+    if as_json and (what != "callers" or not dry):
+        print("--json: only with `callers --dry-run`", file=sys.stderr)
+        return 64
     only = [rest[i + 1] for i, a in enumerate(rest) if a == "--repo" and i + 1 < len(rest)]
     conf = load_yaml(os.path.join(CENTRAL, "repos.yml"))
     labels = read_labels()["labels"]
@@ -6263,6 +6303,20 @@ def main(argv):
     if what == "retire-labels":
         # Each repository repos.yml lists (#801).
         repos = [r for r in repos if listed(r["name"]) is not None]
+    if as_json:
+        # stdout is the JSON alone: what each repository says goes to stderr.
+        import contextlib
+        verdicts = []
+        with contextlib.redirect_stdout(sys.stderr):
+            for repo in repos:
+                print(f"{ORG}/{repo['name']}")
+                try:
+                    verdicts.append(sync_callers(repo, conf, True, diffs=False))
+                except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+                    print(f"  failed: {exc}")
+                    verdicts.append({"repo": repo["name"], "verdict": "unknown", "why": str(exc)[:300]})
+        print(json.dumps(verdicts))
+        return 0
     for repo in repos:
         print(f"{ORG}/{repo['name']}")
         try:
