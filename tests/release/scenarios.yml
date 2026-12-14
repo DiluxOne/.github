@@ -395,6 +395,9 @@ statically:
   # #1045: the test repository's fixed change writes no workflow, and the
   # write token is minted only on a decider's command.
   next_step:wait:workflows: "scripts/autopilot.py --test: next_step's case 'a workflow patch waits for a decider (#1045)'; tests/workflows/test_autopilot_workflows_patch.py"
+  # #1179: four drops of the merge queue on one check take hours of queue
+  # runs that fail on purpose, which no scenario's time allows.
+  next_step:queue-bug: "scripts/autopilot.py --test: next_step's case 'dropped by the queue a 4th time on the same check (#1179)'; tests/workflows/test_queue_drop_bug.py"
 
 # The scenarios set aside while their flakiness is fixed (#1178): each
 # `{id, issue, since, until}`, the issue that fixes it, and dates no more

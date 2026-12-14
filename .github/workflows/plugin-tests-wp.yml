@@ -31,6 +31,18 @@ name: WordPress plugin tests (slow)
 #                        build/e2e-results). Left out, the old single job
 #                        "E2E (Playwright)": `npx playwright test` on the
 #                        development site.
+#   e2e-shards           a whole number from 1 to 8 (#1179): each E2E suite
+#                        runs in that many jobs, "E2E (<name>) shard <i>/<N>",
+#                        each its share of the suite (Playwright's --shard,
+#                        so the suite's command is Playwright's own; the
+#                        reproduction tests on shard 1), and one more job
+#                        named "E2E (<name>)", the check a ruleset requires,
+#                        passes only when every shard passed: it reads the
+#                        marker each shard uploads with its job's status on
+#                        every attempt, and fails
+#                        naming a shard that failed, was cancelled, skipped
+#                        or never ran. Left out or 1, nothing changes: the
+#                        same jobs and check names, the aggregator skipped.
 #
 # A pull request runs only what it touches when every path it touches is
 # mapped (#352, `repro.affected` in kinds/wordpress-plugin/pack.yml and the
@@ -102,6 +114,7 @@ name: WordPress plugin tests (slow)
 #         e2e-suites: >-
 #           [{"name":"single","site":"single","run":"npx playwright test"},
 #            {"name":"network","site":"network","run":"npx playwright test -c playwright.network.config.ts","results":"build/e2e-network-results"}]
+#         e2e-shards: '3'
 #         requires-plugins-from: diluxone-users=DiluxOne/diluxone-users-wordpress@main
 #       secrets:
 #         DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}   # with requires-plugins-from
@@ -127,6 +140,10 @@ on:
         default: ''
       e2e-suites:
         description: 'JSON list of end-to-end suites, {name, site (single|network), run, results?, timeout?}, one job each, named "E2E (<name>)". Empty keeps the old single "E2E (Playwright)" job.'
+        type: string
+        default: ''
+      e2e-shards:
+        description: 'The jobs each E2E suite runs in, a whole number from 1 to 8 (#1179): "E2E (<name>) shard <i>/<N>", each its Playwright --shard, and the check "E2E (<name>)" passes when every shard passed. Empty or 1: one job per suite, as before.'
         type: string
         default: ''
       requires-plugins-from:
@@ -169,6 +186,8 @@ jobs:
       code: ${{ steps.changes.outputs.code }}
       integration: ${{ steps.plan.outputs.integration }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      e2e-shards: ${{ steps.plan.outputs.e2e-shards }}
+      sharded: ${{ steps.plan.outputs.sharded }}
       php: ${{ fromJSON(steps.kind.outputs.settings || '{}').php.tools }}
       targeted: ${{ steps.targeted.outputs.plan }}
       quick: ${{ steps.targeted.outputs.quick }}
@@ -195,6 +214,7 @@ jobs:
           INTEGRATION_TARGETS: ${{ inputs.integration-targets }}
           E2E: ${{ inputs.e2e }}
           E2E_SUITES: ${{ inputs.e2e-suites }}
+          E2E_SHARDS: ${{ inputs.e2e-shards }}
         run: python3 .dx-central/scripts/test-targets.py
       # A pull request runs the reproduction tests it carries and the tests
       # its repository maps to the paths it touches (#352, `repro.affected`
@@ -657,6 +677,8 @@ jobs:
           RUN: ${{ matrix.suite.run }}
           TARGETED: ${{ needs.changes.outputs.targeted }}
           SITE: ${{ matrix.suite.site }}
+          # #1179: the shard (<i>/<N>) this job runs, empty when unsharded.
+          SHARD: ${{ matrix.suite.shard }}
         # A runner with ports of its own (the organisation's VM, one pair per
         # runner, so suites side by side never share one) states them alone;
         # the addresses every suite reads come from them: WP_BASE_URL, the
@@ -692,3 +714,66 @@ jobs:
           retention-days: 7
       - if: always() && env.GO == 'true'
         run: npx wp-env stop
+      # #1179: each shard says how it ended, for the check "E2E (<name>)"
+      # (the e2e-result job): an artifact of one line, its job's status,
+      # written whatever it is and replaced on every attempt, so an older
+      # attempt's success never stands for a shard that failed since. Only
+      # `success` passes; a shard that never ran leaves none.
+      - name: The shard's result
+        if: always() && matrix.suite.shard
+        env:
+          MARKER: ${{ matrix.suite.marker }}
+          NAME: ${{ matrix.suite.name }}
+          SHARD: ${{ matrix.suite.shard }}
+          STATUS: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dx-shard"
+          echo "$NAME $SHARD $STATUS" > "$RUNNER_TEMP/dx-shard/$MARKER"
+      - if: always() && matrix.suite.shard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.suite.marker }}
+          path: ${{ runner.temp }}/dx-shard/${{ matrix.suite.marker }}
+          retention-days: 7
+          overwrite: true
+
+  # #1179: the check "E2E (<name>)" of a suite in shards (e2e-shards), the
+  # name its ruleset requires: it passes only when every shard's marker
+  # says success (scripts/e2e-run.sh aggregate), and fails naming each
+  # shard that failed, was cancelled, skipped or never ran. Unsharded, it is
+  # skipped before its matrix expands: no check of it runs.
+  e2e-result:
+    name: ${{ matrix.suite.check }}
+    # order: after every shard, whose markers it reads (artifacts, not outputs).
+    needs: [changes, e2e]
+    if: ${{ !cancelled() && needs.changes.outputs.sharded == 'true' }}
+    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.changes.outputs.e2e-shards || '[]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
+          # The script that reads the markers alone: no configuration of the
+          # organisation is read here.
+          sparse-checkout: scripts/e2e-run.sh
+          sparse-checkout-cone-mode: false
+      # None found is no error here: the check below names the missing shards.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: e2e-shard-${{ matrix.suite.name }}-*
+          path: ${{ runner.temp }}/dx-shards
+          merge-multiple: true
+      - name: Every shard passed
+        env:
+          NAME: ${{ matrix.suite.name }}
+          SHARDS: ${{ matrix.suite.shards }}
+          DIR: ${{ runner.temp }}/dx-shards
+        run: bash .dx-central/scripts/e2e-run.sh aggregate

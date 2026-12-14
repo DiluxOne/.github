@@ -126,6 +126,12 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 | `release.defaults`: The defaults of the release's inputs. | each one's own, in `kinds/*/pack.yml` | `any` | `any` | a repository's caller inputs win | [`release-issue.py`](../scripts/release-issue.py) | #82 |
 | `release.stable`: Where the version in production is read, when it is not the last GitHub release. | each one's own, in `kinds/*/pack.yml` | `any` | `never` | where the version in production is read | [`production-version.py`](../scripts/production-version.py) | #287 |
 
+## `workflow-templates/plugin-checks-wp.yml`
+
+| Setting | Default | org | repo | Limit | Read by | Issue |
+|---|---|---|---|---|---|---|
+| `jobs.tests.with.e2e-shards`: The jobs each E2E suite runs in (Playwright's shards), set in the repository's own caller of plugin-tests-wp.yml; the check "E2E (<name>)" passes when every shard passed. | `1` | `never` | `any` | a whole number from 1 to 8; any other value fails the plan | [`test-targets.py`](../scripts/test-targets.py), [`plugin-tests-wp.yml`](../.github/workflows/plugin-tests-wp.yml) | #1179 |
+
 ## `labels.yml`
 
 | Setting | Default | org | repo | Limit | Read by | Issue |

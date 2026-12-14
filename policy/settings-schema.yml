@@ -721,6 +721,19 @@ files:
       issue: "#287"
       says: Where the version in production is read, when it is not the last GitHub release.
 
+  # A WordPress plugin's caller of the shared workflows (#1179): an input
+  # the repository passes itself in its own copy, which `sync-repos.py
+  # callers` keeps as its own (an input the template does not set).
+  workflow-templates/plugin-checks-wp.yml:
+    - key: jobs.tests.with.e2e-shards
+      default: 1
+      org: never
+      repo: any
+      limit: a whole number from 1 to 8; any other value fails the plan
+      read-by: [scripts/test-targets.py, .github/workflows/plugin-tests-wp.yml]
+      issue: "#1179"
+      says: The jobs each E2E suite runs in (Playwright's shards), set in the repository's own caller of plugin-tests-wp.yml; the check "E2E (<name>)" passes when every shard passed.
+
   # The labels of every repository (scripts/sync-repos.py): an
   # organisation's are merged with the engine's by name, list by list.
   labels.yml:

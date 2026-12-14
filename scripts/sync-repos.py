@@ -2861,7 +2861,9 @@ def own_contexts(names, spec):
     """The check names "own checks" requires: those of the pack's jobs, but
     the ones it skips, once each, sorted."""
     jobs, skip = set(spec.get("jobs") or []), set(spec.get("skip") or [])
-    picked = {n for n in names if " / " in n and n.split(" / ", 1)[0] in jobs and n.split(" / ", 1)[1] not in skip}
+    # #1179: a suite's shard is never required, its aggregator "E2E (<name>)" is.
+    picked = {n for n in names if " / " in n and n.split(" / ", 1)[0] in jobs and n.split(" / ", 1)[1] not in skip
+              and not re.search(r" shard [0-9]+/[0-9]+$", n)}
     return sorted(picked)
 
 

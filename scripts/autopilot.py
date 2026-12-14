@@ -167,6 +167,17 @@
                              the stop comment that quotes what the log says
                              or gh's error (the round stops, `needs-human`,
                              and no agent starts), 1 when not, 2 when unread
+  autopilot.py queue-step    the merge group's drop (#1179): the failed jobs
+                             of the last group PR was in, kept on its board
+                             (`queue_drops`), then next_step's answer (JSON):
+                             `queue-bug` once a check of it dropped the pull
+                             request more than QUEUE_REQUEUE_CAP times; exit
+                             1 when no check failed, 2 when unread
+  autopilot.py queue-bug     the Bug for CHECK (RUNS, its runs' links): a
+                             comment on the bot's open bug with its mark, or
+                             one new issue of Type Bug; the pull request's
+                             board then waits on it (a role, nobody
+                             mentioned); exit 2 when a read or write failed
   autopilot.py superseded    whether a newer run of the pipeline supersedes
                              the run GITHUB_RUN_ID (#820): the pull request's
                              head moved past RUN_HEAD, or its review was
@@ -1736,7 +1747,7 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
 # What next_step returns (#561): the bot's own actions, each run by
 # autopilot.yml, and the decisions only a person makes. A stuck state is
 # always a `wait` on one of these, never a label someone must add.
-BOT_ACTIONS = ("spec", "draft", "work", "merge-main", "finish", "fix", "queue")
+BOT_ACTIONS = ("spec", "draft", "work", "merge-main", "finish", "fix", "queue", "queue-bug")
 # #1045: `workflows`, a decider pushes the workflow patch the autopilot left.
 PERSON_DECISIONS = ("accept", "answer", "merge", "claim", "workflows")
 # The waits on no person, but on the bot's own work elsewhere (#563):
@@ -1997,7 +2008,8 @@ def next_step(state):
     (clean, behind, dirty, unknown), head, record, answered (a decider
     answered its stop, ready only, #1009), dequeued, queue_failed,
     checks_failed: a gate of the pipeline failed at the head, or the review
-    ended there without a verdict, #741),
+    ended there without a verdict, #741; queue_drops, the board's drops of
+    the merge queue, #1179),
     runs, cap, round, rounds. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
@@ -2084,6 +2096,13 @@ def next_step(state):
     if pr.get("dequeued"):
         if not pr.get("queue_failed"):
             return none("the merge queue dropped it with no failed check (a conflict, or a person took it out)")
+        # #1179: the same check dropped it more than QUEUE_REQUEUE_CAP times:
+        # the check is the cause, not the change. Before the rounds, so it
+        # never goes to a person first.
+        bug = queue_bug_of(pr.get("queue_drops"))
+        if bug:
+            return {"action": "queue-bug", "as": "fix", "check": bug[0], "runs": bug[1],
+                    "why": f"the merge queue dropped it on {bug[0]} more than {QUEUE_REQUEUE_CAP} times: no fix round; a bug for the check, which it waits on"}
         if rnd > rounds:
             return wait("claim", "anyone", f"the merge queue dropped it and the autopilot spent its {rounds} rounds")
         return {"action": "queue", "as": "fix", "why": "the merge queue dropped it on a failed check: one round from the failed jobs' log"}
@@ -3778,6 +3797,101 @@ def queue_log_text(pr, logs):
     return failed_log_text(f"Why the merge queue dropped #{pr}", "The checks below failed in the queue's group, which runs every suite whole.", logs)
 
 
+# A pull request the merge queue keeps dropping on the same check (#1179):
+# each drop is kept on its board (`queue_drops`, one entry per merge group,
+# the group's branch its key, so a re-run never counts one twice), and once
+# a check of the current drop failed in more than QUEUE_REQUEUE_CAP drops,
+# the cause is the check, not the change: no fix round, one Bug for the
+# check in the repository (found again by its mark among the bot's open
+# issues), and the pull request waits on that bug.
+QUEUE_REQUEUE_CAP = 3
+QUEUE_DROPS_KEPT = 20
+QUEUE_BUG_MARK = "dx-queue-bug"
+
+
+def queue_drop(group, at, jobs, runs):
+    """The drop's entry on the board (#1179): its merge group's branch, when,
+    the names of the failed (or timed out) jobs of its failed runs, sorted,
+    and those runs' links; a run whose jobs name no failed one counts under
+    its own name. `jobs`: {run id: [job]}. Pure."""
+    checks = set()
+    for r in runs:
+        failed = [j.get("name") for j in jobs.get(r.get("id")) or [] if j.get("conclusion") in ("failure", "timed_out") and j.get("name")]
+        checks |= set(failed or [r.get("name") or "workflow"])
+    return {"group": group, "at": at, "checks": sorted(str(c) for c in checks), "runs": [str(r.get("html_url") or "") for r in runs if r.get("html_url")]}
+
+
+def with_queue_drop(drops, entry):
+    """The board's drops with ENTRY: replacing the one of its group (a
+    re-run), else after the others; the last QUEUE_DROPS_KEPT. Pure."""
+    kept = [d for d in drops or [] if isinstance(d, dict) and d.get("group") != entry.get("group")]
+    return (kept + [entry])[-QUEUE_DROPS_KEPT:]
+
+
+def queue_drop_checks(drops):
+    """{check: the drops it failed in}. Pure."""
+    out = {}
+    for d in drops or []:
+        for c in set((d or {}).get("checks") or []):
+            out[c] = out.get(c, 0) + 1
+    return out
+
+
+def queue_bug_of(drops):
+    """The check of the last drop that failed in more than
+    QUEUE_REQUEUE_CAP drops, and the links of those drops' runs, newest
+    last; or None (#1179). Pure."""
+    drops = [d for d in drops or [] if isinstance(d, dict)]
+    if not drops:
+        return None
+    counts = queue_drop_checks(drops)
+    over = sorted(c for c in set(drops[-1].get("checks") or []) if counts.get(c, 0) > QUEUE_REQUEUE_CAP)
+    if not over:
+        return None
+    check = over[0]
+    runs = [u for d in drops if check in (d.get("checks") or []) for u in d.get("runs") or []]
+    return check, list(dict.fromkeys(runs))
+
+
+def queue_bug_mark(check):
+    """The hidden mark of the check's bug (#1179): its name hashed, so the
+    mark holds nothing anyone wrote. Pure."""
+    return f"<!-- {QUEUE_BUG_MARK} {hashlib.sha256(str(check).encode()).hexdigest()[:16]} -->"
+
+
+def queue_bug_find(issues, check):
+    """The open issue the bot opened for the check (its mark in the body),
+    or None. ISSUES: the bot's open ones (pull requests left out). Pure."""
+    mark = queue_bug_mark(check)
+    mine = [i for i in issues or [] if "pull_request" not in i and mark in str(i.get("body") or "")]
+    return min(mine, key=lambda i: i.get("number") or 0) if mine else None
+
+
+def queue_bug_text(repo, pr, check, runs):
+    """(title, body) of the check's Bug (#1179), in the bug form's and the
+    PRD's sections, its mark first under the first heading; names and links
+    only, never a log. Pure."""
+    name = inline_text(scrub(check), 120)
+    links = "".join(f"- {u}\n" for u in runs if str(u).startswith("https://")) or "- (none could be linked)\n"
+    title = f"The merge queue keeps dropping pull requests on {' '.join(scrub(check).split())[:120]}"
+    body = (f"### What happened?\n\n{queue_bug_mark(check)}\nThe merge queue dropped {repo}#{pr}, an autopilot pull request, on the check "
+            f"{name} more than {QUEUE_REQUEUE_CAP} times. The autopilot stops fixing the pull request for it: the cause is more likely the check "
+            f"(a flaky or broken test) than the change.\n\n### Steps to reproduce\n\nThe runs of the merge groups that failed on it:\n\n{links}"
+            f"\n### Problem\n\nThe check {name} fails in the merge queue again and again, and every autopilot pull request it drops waits on it.\n\n"
+            f"### Scope\n\n- The check {name}: its test, or what it depends on.\n\n### Out of scope\n\n- The pull requests it dropped: each is re-queued by a person once the check is fixed.\n\n"
+            f"### Acceptance criteria\n\n- C1: Given a change that does not touch what the check {name} tests, when the merge queue's group runs it, then the check passes.\n\n"
+            f"### Criticality\n\nNormal\n\n{AI_LINE}")
+    return title, body
+
+
+def queue_bug_comment(repo, pr, check, runs):
+    """The comment on the check's open bug when another drop reaches the
+    cap (#1179). Pure."""
+    links = "".join(f"- {u}\n" for u in runs if str(u).startswith("https://")) or "- (none could be linked)\n"
+    return (f"The merge queue dropped {repo}#{pr} on the check {inline_text(scrub(check), 120)} more than {QUEUE_REQUEUE_CAP} times, too. "
+            f"Its runs:\n\n{links}\n{AI_LINE}")
+
+
 # A check of the pipeline that failed at an autopilot pull request's head
 # (#741): one fix round, with the failed jobs' log, within the rounds cap.
 # The jobs the pipelines' autopilot-fix waits on, as GitHub names them in
@@ -4459,6 +4573,25 @@ A class on html.
     qlog = queue_log_text(8, [(qruns[1], "\n".join(f"line {i}" for i in range(1000)) + "\nghp_" + "a" * 30 + "\n```")])
     check("#479 C6: the agent reads the failed jobs' log: the run, its link, the end of the log, scrubbed, no fence broken",
           ("## Plugin tests (u2)" in qlog, "line 999" in qlog, "line 1\n" in qlog, "ghp_" in qlog, qlog.count("```"), len(qlog) < QUEUE_CHARS + 2000), (True, True, False, False, 2, True))
+    # #1179: the drops kept per merge group, and the check's bug.
+    qd = queue_drop("g1", "t", {2: [{"name": "tests / E2E (single)", "conclusion": "failure"}, {"name": "Lint", "conclusion": "success"}], 5: []},
+                    [{"id": 2, "name": "Plugin tests", "html_url": "u2"}, {"id": 5, "name": "Other", "html_url": "u5"}])
+    check("#1179: a drop names its failed jobs, or a run with none read by its name, and its runs",
+          (qd["checks"], qd["runs"], [d["group"] for d in with_queue_drop([{"group": "g0"}, {"group": "g1", "checks": ["x"]}], qd)]),
+          (["Other", "tests / E2E (single)"], ["u2", "u5"], ["g0", "g1"]))
+    d3 = [{"group": f"g{i}", "checks": ["a"], "runs": [f"r{i}"]} for i in range(3)]
+    check("#1179: the cap is more than 3 drops on one check of the last drop; another check's drops count apart",
+          (queue_bug_of(d3), queue_bug_of(d3 + [{"group": "g3", "checks": ["a", "b"], "runs": ["r3"]}]),
+           queue_bug_of([{"group": f"g{i}", "checks": ["a" if i % 2 else "b"]} for i in range(5)]), queue_bug_of(d3 + [{"group": "g4", "checks": ["b"]}] * 0 + [{"group": "g5", "checks": ["c"]}])),
+          (None, ("a", ["r0", "r1", "r2", "r3"]), None, None))
+    qt, qb = queue_bug_text("o/r", 9, "E2E (`x`) <b>", ["https://github.com/o/r/actions/runs/1", "javascript:x"])
+    check("#1179: the bug's text: its mark first, the check inert, the runs' links alone, the AI line",
+          (qb.startswith("### What happened?\n\n" + queue_bug_mark("E2E (`x`) <b>")), "javascript" in qb, "https://github.com/o/r/actions/runs/1" in qb, qb.endswith(AI_LINE), "`x`" in qb, qt.startswith("The merge queue keeps dropping")),
+          (True, False, True, True, False, True))
+    check("#1179: the open bug is found by its mark alone, never a pull request",
+          [(queue_bug_find(i, "a") or {}).get("number") for i in ([{"number": 3, "body": queue_bug_mark("a")}, {"number": 2, "body": queue_bug_mark("b")}],
+                                                                  [{"number": 4, "body": queue_bug_mark("a"), "pull_request": {}}], [])],
+          [3, None, None])
     pq = prompt_fix("o/r", "8", 2, 5, queue=True)
     check("#479 C6: the queue's fix round reads that log, counts as a round, and runs make pre-pr", (f"{IO_DIR}/{QUEUE_LOG}" in pq, "round 2 of 5" in pq, "make pre-pr" in pq, "review.md" in pq), (True, True, True, False))
     # #741 C1: a gate of the pipeline that failed at the head starts a
@@ -4863,6 +4996,8 @@ A class on html.
     rpr = {**dpr, "draft": False, "body": all2}
     theirs561 = {"number": 40, "author": "ana", "author_type": "User", "labels": [], "state": "OPEN", "created": "2026-11-01T10:00:00Z"}
     ns = lambda **k: next_step({**base, **k})
+    # #1179: four drops of the merge queue on the same check.
+    drops4 = [{"group": f"gh-readonly-queue/main/pr-9-{i}", "checks": ["E2E (single)"], "runs": [f"https://github.com/o/r/actions/runs/{i}"]} for i in range(4)]
     nsa = lambda **k: (lambda s: (s["action"], s.get("how") or s.get("for") or s.get("as")))(ns(**k))
     table = [
         ("closed issue", nsa(issue={"state": "CLOSED", "labels": ["accepted"]}), ("none", None)),
@@ -4888,6 +5023,7 @@ A class on html.
         ("dropped by the queue on a failed check", nsa(pr={**rpr, "dequeued": True, "queue_failed": True}), ("queue", "fix")),
         ("dropped by the queue on no check", nsa(pr={**rpr, "dequeued": True}), ("none", None)),
         ("dropped by the queue past the rounds", nsa(pr={**rpr, "dequeued": True, "queue_failed": True}, round=4), ("wait", "claim")),
+        ("dropped by the queue a 4th time on the same check (#1179)", nsa(pr={**rpr, "dequeued": True, "queue_failed": True, "queue_drops": drops4}, round=4), ("queue-bug", "fix")),
         ("ready, the review blocks at its head", nsa(pr={**rpr, "record": blk("h")}), ("fix", "fix")),
         ("ready, the review blocks past the rounds", nsa(pr={**rpr, "record": blk("h")}, round=4), ("wait", "claim")),
         ("ready, a check failed at its head", nsa(pr={**rpr, "checks_failed": True, "record": blk("old")}), ("fix", "fix")),
@@ -4907,7 +5043,8 @@ A class on html.
         {"pr": {**dpr, "workflows": {"sha256": "s", "comment": "u"}}},
         {"pr": {**dpr, "merge": "dirty"}}, {"pr": {**dpr, "body": all2}}, {"pr": {**rpr, "merge": "dirty"}}, {"pr": {**rpr, "merge": "dirty"}, "runs": 5},
         {"pr": {**rpr, "merge": "behind"}}, {"pr": {**rpr, "dequeued": True, "queue_failed": True}}, {"pr": {**rpr, "dequeued": True}},
-        {"pr": {**rpr, "dequeued": True, "queue_failed": True}, "round": 4}, {"pr": {**rpr, "record": blk("h")}}, {"pr": {**rpr, "record": blk("h")}, "round": 4},
+        {"pr": {**rpr, "dequeued": True, "queue_failed": True}, "round": 4}, {"pr": {**rpr, "dequeued": True, "queue_failed": True, "queue_drops": drops4}},
+        {"pr": {**rpr, "record": blk("h")}}, {"pr": {**rpr, "record": blk("h")}, "round": 4},
         {"pr": {**rpr, "record": {"sha": "h", "blocking": False, "findings": []}}}, {"pr": {**rpr, "record": blk("old")}},
         {"pr": {**rpr, "checks_failed": True, "record": blk("old")}}, {"pr": {**rpr, "checks_failed": True}, "round": 4})]
     check("#699 C3: a failed conventions check: the title helper's check, and the prompt says how to fix the title and the commits",
@@ -8049,6 +8186,94 @@ def main(argv):
             return 0
         print(f"#{pr} is at {sha}: its checks run again on the new title." if sha
               else f"#{pr}'s checks run on the new title without a push here (the head moved, or an edit runs them).")
+        return 0
+    if argv[:1] == ["queue-step"]:
+        # #1179: the drop of the last merge group PR was in, onto its board
+        # (`queue_drops`), then next_step's answer for it (JSON): exit 0;
+        # 1 when no check failed in that group; 2 when the runs, their jobs
+        # or the board could not be read or written (the round goes on as
+        # before).
+        try:
+            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
+            failed = queue_failed(runs, pr)
+            if not failed:
+                print(json.dumps({"action": "none", "why": "no check failed in its last merge group"}))
+                return 1
+            jobs = {}
+            for r in failed:
+                pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+                jobs[r["id"]] = [j for page in pages for j in (page.get("jobs") or [])]
+            st, intact = board_state(repo, pr, "pr")
+            if not intact:
+                raise RuntimeError(f"#{pr}'s board was edited by hand")
+            at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            kept = st.get("queue_drops")
+            bug = re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/issues/([0-9]+)", str(st.get("queue_bug") or ""))
+            if bug and json.loads(gh("api", f"repos/{repo}/issues/{bug.group(1)}") or "{}").get("state") == "closed":
+                # Its check's bug was closed (fixed): the drops count anew.
+                kept = []
+            drops = with_queue_drop(kept, queue_drop(failed[0]["head_branch"], at, jobs, failed))
+            step = next_step({"issue": {"state": "OPEN"}, "lane": "queue", "pr": {"number": pr, "author_is_bot": True, "draft": False, "merge": "clean",
+                                                                                 "dequeued": True, "queue_failed": True, "queue_drops": drops}})
+            # A drop that is not the check's bug's again: the pull request
+            # no longer waits on that bug.
+            keys = {"queue_drops": drops, **({"queue_bug": None, "queue_bug_head": None} if st.get("queue_bug") and step["action"] != "queue-bug" else {})}
+            with contextlib.redirect_stdout(sys.stderr):
+                set_board(repo, pr, "pr", **keys)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(json.dumps({"action": "unread", "why": f"the merge group's drop could not be kept ({str(err)[:200]})"}))
+            return 2
+        print(json.dumps(step))
+        return 0
+    if argv[:1] == ["queue-bug"]:
+        # #1179: the Bug for CHECK, which dropped PR more than
+        # QUEUE_REQUEUE_CAP times (RUNS, its runs' links, JSON): a comment
+        # on the bot's open bug with the check's mark, or one new issue of
+        # Type Bug; then the pull request's board waits on that bug, a role
+        # and never a person, so nobody is mentioned. Exit 0; 2 when a read
+        # or a write failed (the round goes on as before).
+        check, links = os.environ.get("CHECK") or "", []
+        try:
+            links = [str(u) for u in json.loads(os.environ.get("RUNS") or "[]")]
+            if not check or not org.BOT:
+                raise RuntimeError("no check named" if not check else "no bot login to find its open bug by")
+            pages = json.loads(gh("api", f"repos/{repo}/issues?state=open&creator={urllib.parse.quote(org.BOT)}&per_page=100", "--paginate", "--slurp") or "[]")
+            mine = [i for page in pages for i in (page if isinstance(page, list) else [page])
+                    if isinstance(i, dict) and ((i.get("user") or {}).get("login") in BOT_LOGINS)]
+            found = queue_bug_find(mine, check)
+            if found:
+                gh("api", "-X", "POST", f"repos/{repo}/issues/{found['number']}/comments", "-f", f"body={queue_bug_comment(repo, pr, check, links)}")
+                url = found.get("html_url") or f"https://github.com/{repo}/issues/{found['number']}"
+                print(f"The bug of {check} is open ({url}): commented on it.")
+            else:
+                title, body = queue_bug_text(repo, pr, check, links)
+                _load("engine_post", "engine-post.py").refuse("issue", body)
+                # Opened by the bot, it skips G1's labelling and the triage:
+                # it waits for a maintainer's acceptance from the start, so
+                # What waits lists it and its board asks for it.
+                args = ("api", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}", "-f", "labels[]=awaiting-acceptance")
+                try:
+                    url = gh(*args, "-f", "type=Bug", "--jq", ".html_url").strip()
+                except RuntimeError as err:
+                    print(f"The issue could not be opened with the Type Bug ({str(err)[:200]}): opened without it.")
+                    url = gh(*args, "--jq", ".html_url").strip()
+                print(f"Opened the bug of {check}: {url}")
+            if not url.startswith("https://github.com/"):
+                raise RuntimeError(f"no link to the bug ({url[:100]})")
+            # The head it was dropped at: a new head waits on its own
+            # checks again (waiting.py), never on this bug.
+            head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+            set_board(repo, pr, "pr", queue_bug=url, queue_bug_head=head)
+            waits = {"role": "the bug of the failing check", "what": f"the check {inline_text(scrub(check), 120)} is fixed, then the pull request is re-queued",
+                     "url": url, "step": f"queue-bug@{url}"}
+            r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"#{pr}'s board could not say it waits on the bug: {(r.stderr or r.stdout).strip()[:200]}")
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"The bug of the failing check could not be filed ({str(err)[:300]})")
+            return 2
+        print(f"#{pr} waits on {url}: no fix round, nobody mentioned.")
         return 0
     if argv[:1] == ["checks-failed"]:
         # #741: exit 0 when a gate of the pipeline failed at the head, or
