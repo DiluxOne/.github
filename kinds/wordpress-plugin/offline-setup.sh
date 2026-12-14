@@ -15,8 +15,10 @@
 # `WP_ACCESSIBLE_HOSTS` the local hosts and the hosts the repository names in
 # its .github/review-policy.yml (`test-hosts`, plain host names: a wildcard
 # or anything else is refused), and checks in each site that WordPress reads
-# the block. WordPress always reaches the site itself. `restore` deletes both
-# constants from the sites again, for an environment that outlives the run
+# the block; the same two go into the PHPUnit library's copy of the tests
+# site's config (`/wordpress-phpunit/wp-tests-config.php`, made during the
+# start), when there is one. WordPress always reaches the site itself.
+# `restore` deletes both constants from the sites and that copy again, for an environment that outlives the run
 # (`make pre-pr` on a developer's machine, whose next start must have the
 # network again); a site that is not running is left as it is. Idempotent.
 #
@@ -29,6 +31,7 @@ set -euo pipefail
 
 LOCAL=(localhost 127.0.0.1)
 SITES=(cli tests-cli)
+TESTS_CONFIG=/wordpress-phpunit/wp-tests-config.php
 
 # The repository's hosts, one per line; a host that is not a plain name
 # fails the run.
@@ -57,6 +60,13 @@ block() {
     npx wp-env run "$site" wp eval 'exit( defined( "WP_HTTP_BLOCK_EXTERNAL" ) && true === WP_HTTP_BLOCK_EXTERNAL ? 0 : 1 );' \
       || { echo "::error::offline-setup.sh: the $site site does not read WP_HTTP_BLOCK_EXTERNAL after setting it; its tests would reach the internet" >&2; return 1; }
   done
+  # wp-env copies the tests site's wp-config.php to the PHPUnit library's
+  # wp-tests-config.php during the start: a suite that boots through
+  # WP_TESTS_DIR (WP_UnitTestCase) reads that copy, so it gets the block too.
+  if npx wp-env run tests-cli test -f "$TESTS_CONFIG" >/dev/null 2>&1; then
+    npx wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant --config-file="$TESTS_CONFIG"
+    npx wp-env run tests-cli wp config set WP_ACCESSIBLE_HOSTS "$list" --type=constant --config-file="$TESTS_CONFIG"
+  fi
   echo "External HTTP blocked on both sites; reachable: $list"
 }
 
@@ -67,6 +77,9 @@ restore() {
       npx wp-env run "$site" wp config delete "$name" --type=constant >/dev/null 2>&1 || true
     done
   done
+  for name in WP_HTTP_BLOCK_EXTERNAL WP_ACCESSIBLE_HOSTS; do
+    npx wp-env run tests-cli wp config delete "$name" --type=constant --config-file="$TESTS_CONFIG" >/dev/null 2>&1 || true
+  done
 }
 
 self_test() {
@@ -75,14 +88,15 @@ self_test() {
   d=$(mktemp -d)
   mkdir -p "$d/bin" "$d/repo"
   # The stub: logs every call; `wp eval` fails when NOT_READ says WordPress
-  # does not see the constant, any call fails when DOWN says wp-env is not
-  # running.
+  # does not see the constant, `test -f` when NO_PHPUNIT says there is no
+  # PHPUnit library's config, any call when DOWN says wp-env is not running.
   cat > "$d/bin/npx" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$LOG"
 [ -z "${DOWN:-}" ] || exit 1
 case "$*" in
   *" wp eval "*) [ -z "${NOT_READ:-}" ] ;;
+  *" test -f "*) [ -z "${NO_PHPUNIT:-}" ] ;;
   *) : ;;
 esac
 STUB
@@ -96,16 +110,19 @@ STUB
 
   each block
   t "block succeeds" "$rc" 0
-  t "external HTTP blocked on both sites" "$(grep -c 'config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant' "$d/log")" 2
+  t "external HTTP blocked on both sites" "$(grep -c 'config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant$' "$d/log")" 2
+  t "and in the PHPUnit library's copy of the tests site's config" "$(grep -c '^wp-env run tests-cli wp config set WP_[A-Z_]* .* --config-file=/wordpress-phpunit/wp-tests-config.php$' "$d/log")" 2
   t "the development site" "$(grep -c '^wp-env run cli wp config set WP_HTTP_BLOCK_EXTERNAL' "$d/log")" 1
-  t "the tests site" "$(grep -c '^wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL' "$d/log")" 1
-  t "the local hosts only" "$(grep -c 'config set WP_ACCESSIBLE_HOSTS localhost,127.0.0.1 --type=constant$' "$d/log")" 2
+  t "the tests site" "$(grep -c '^wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant$' "$d/log")" 1
+  t "the local hosts only" "$(grep -c 'config set WP_ACCESSIBLE_HOSTS localhost,127.0.0.1 --type=constant' "$d/log")" 3
   t "each site checked" "$(grep -c ' wp eval ' "$d/log")" 2
   t "nothing written into the checkout" "$(find "$d/repo" -mindepth 1 | wc -l | tr -d ' ')" 0
 
   mkdir -p "$d/repo/.github"; printf 'test-hosts: [api.example.com, localhost]\n' > "$d/repo/.github/review-policy.yml"
   each block
-  t "the repository's hosts are added once" "$(grep -c 'WP_ACCESSIBLE_HOSTS localhost,127.0.0.1,api.example.com --type' "$d/log")" 2
+  t "the repository's hosts are added once" "$(grep -c 'WP_ACCESSIBLE_HOSTS localhost,127.0.0.1,api.example.com --type' "$d/log")" 3
+  NO_PHPUNIT=1 each block
+  t "no PHPUnit library: the sites alone, and it succeeds" "$rc:$(grep -c -- '--config-file' "$d/log")" "0:0"
 
   NOT_READ=1 each block
   t "a site that does not read the block fails" "$rc" 1
@@ -120,7 +137,7 @@ STUB
   t "a URL is refused" "$rc" 2
 
   each restore
-  t "restore deletes both constants from both sites" "$(grep -c 'config delete WP_[A-Z_]* --type=constant' "$d/log")" 4
+  t "restore deletes both constants from both sites and the PHPUnit copy" "$(grep -c 'config delete WP_[A-Z_]* --type=constant' "$d/log")" 6
   DOWN=1 each restore
   t "restore with no site running succeeds" "$rc" 0
 

@@ -113,5 +113,9 @@ def test_c4_tests_stay_blocked(tmp_path):
         assert f"wp-env run {site} wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant" in calls, calls
         # Every host but the local ones and `test-hosts` stays blocked.
         assert f"wp-env run {site} wp config set WP_ACCESSIBLE_HOSTS localhost,127.0.0.1,api.example.com --type=constant" in calls, calls
+    # And the PHPUnit library's copy of the tests site's config, which wp-env
+    # makes during the start, for a suite that boots through WP_TESTS_DIR.
+    copy = "--config-file=/wordpress-phpunit/wp-tests-config.php"
+    assert f"wp-env run tests-cli wp config set WP_HTTP_BLOCK_EXTERNAL true --raw --type=constant {copy}" in calls, calls
     # Nothing in the checkout carries the block into the next start.
     assert not (repo / ".wp-env.override.json").exists()
