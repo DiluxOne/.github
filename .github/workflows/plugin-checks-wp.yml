@@ -455,14 +455,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The organisation's staging script alone (scripts/stage-plugin.sh).
+      # The organisation's staging script, and WP-CLI's installer and version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: DiluxOne/.github
           ref: ${{ inputs.central-ref || job.workflow_sha }}
           path: .dx-central
           persist-credentials: false
-          sparse-checkout: scripts/stage-plugin.sh
+          sparse-checkout: |
+            scripts/stage-plugin.sh
+            scripts/tool.sh
+            tools/versions.yml
           sparse-checkout-cone-mode: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
@@ -470,14 +473,12 @@ jobs:
           coverage: none
       # setup-php's `tools: wp-cli` asks for a release asset named wp-cli.phar,
       # which wp-cli's releases do not carry (it answered 404 on 2 October 2026). The
-      # release is downloaded by name and checked against its SHA-512, the same
-      # value wp-cli publishes in wp-cli/builds (wp-cli-release.phar.sha512).
-      - name: WP-CLI 2.12.0
-        env:
-          WP_CLI_SHA512: be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832
+      # release is downloaded by name and checked against its SHA-512, both
+      # from tools/versions.yml (#1068, scripts/tool.sh), the one place its
+      # version is written: `make pre-pr` installs the same one.
+      - name: WP-CLI (tools/versions.yml)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/wp" https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar
-          echo "$WP_CLI_SHA512  $RUNNER_TEMP/wp" | sha512sum -c -
+          bash .dx-central/scripts/tool.sh wp-cli "$RUNNER_TEMP/wp"
           sudo install -m 0755 "$RUNNER_TEMP/wp" /usr/local/bin/wp
           wp --version
       - name: Build the shipped tree
@@ -512,8 +513,10 @@ jobs:
     # (docs, translations, a readme) gets the fast checks and the review.
     # A push to main runs everything unless the merge queue's run passed on
     # this very commit (#1167), or the commit is the squash merge of a
-    # pull request of this repository whose checks ran on this very tree; a
-    # weekly scheduled run covers drift. The gates below run on !cancelled()
+    # pull request of this repository whose checks ran on this very tree. The
+    # nightly run covers drift: Plugin Check every night, against today's
+    # WordPress (#1068), the rest after a merge and on Mondays (#1146,
+    # scripts/changes.sh). The gates below run on !cancelled()
     # and treat a missing answer as "run", so this job failing (or an older
     # central without the script) never skips a suite; a job skipped by
     # the answer satisfies the ruleset.
@@ -809,6 +812,8 @@ jobs:
           sparse-checkout: |
             scripts/stage-plugin.sh
             scripts/plugin-i18n.sh
+            scripts/tool.sh
+            tools/versions.yml
           sparse-checkout-cone-mode: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
@@ -816,14 +821,12 @@ jobs:
           coverage: none
       # setup-php's `tools: wp-cli` asks for a release asset named wp-cli.phar,
       # which wp-cli's releases do not carry (it answered 404 on 2 October 2026). The
-      # release is downloaded by name and checked against its SHA-512, the same
-      # value wp-cli publishes in wp-cli/builds (wp-cli-release.phar.sha512).
-      - name: WP-CLI 2.12.0
-        env:
-          WP_CLI_SHA512: be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832
+      # release is downloaded by name and checked against its SHA-512, both
+      # from tools/versions.yml (#1068, scripts/tool.sh), the one place its
+      # version is written: `make pre-pr` installs the same one.
+      - name: WP-CLI (tools/versions.yml)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/wp" https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar
-          echo "$WP_CLI_SHA512  $RUNNER_TEMP/wp" | sha512sum -c -
+          bash .dx-central/scripts/tool.sh wp-cli "$RUNNER_TEMP/wp"
           sudo install -m 0755 "$RUNNER_TEMP/wp" /usr/local/bin/wp
           wp --version
       - name: gettext

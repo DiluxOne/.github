@@ -41,9 +41,10 @@ def gate(tmp_path, round_):
     files = {
         # #741: no check of the pipeline failed (a review round), and the
         # comment at the cap is autopilot.py's own. #820: no newer run
-        # superseded this one.
+        # superseded this one. #1068: the failure is not main's too.
         ".dx-central/scripts/autopilot.py": helper("autopilot.py", {"lane": ("human-issue", 0), "checks-failed": ("", 1),
-                                                                     "superseded": ("no newer run", 1)}, real=("rounds-spent",)),
+                                                                     "superseded": ("no newer run", 1), "main-red": ("not on main", 1)},
+                                                   real=("rounds-spent",)),
         ".dx-central/scripts/receipts.py": helper("receipts.py", {"verify-prd": ("match", 0)}),
         ".dx-central/scripts/autonomy.py": helper("autonomy.py", {"policy": (json.dumps({"autopilot-rounds": rounds()}), 0)}),
     }

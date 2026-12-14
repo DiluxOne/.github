@@ -1,10 +1,17 @@
 name: Weekly failure
 
-# Called by a repository's pull-request workflow when its scheduled run fails:
-# opens one issue with the link to the run, or adds the link to the issue that
-# is already open, so a suite that breaks on a Monday is recorded where the
-# work is and nobody has to read the Actions tab. The label `ci:weekly` marks
-# the issue; closing it ends the thread and the next failure opens a new one.
+# Called by a repository's pull-request workflow when its scheduled run fails,
+# every night (#1068 C3: a check that starts failing on `main` with nothing
+# merged, a new WordPress or a tool, is found there before any pull
+# request): opens one issue with the link to the run, or adds the link to
+# the issue that is already open, so a second failing night adds to the same
+# one, recorded where the work is and nobody has to read the Actions tab.
+# The label `ci:weekly` (its name kept from the weekly run, so the open
+# issues keep their thread) marks the issue; closing it ends the thread, and
+# the next failure opens a new one. It is also the issue an autopilot pull
+# request whose check fails on `main` too waits on (`weekly-failure.sh
+# find`, scripts/autopilot.py main-red), and closing it runs their failed
+# checks again (waiting-update.yml).
 # The issue has the Type Bug (#375), set too on an open one that has none, so
 # the `fix` that closes it passes the conventions gate with nobody setting it
 # by hand; a Type a person set stays. GitHub drops, without an error, a Type

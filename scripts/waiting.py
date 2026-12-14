@@ -192,6 +192,10 @@ BOARD_EDITED = "its board edited by hand"
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
 # its board), a role: nobody is mentioned.
 QUEUE_BUG, BUG = "the bug of its failing check", "the bug of the failing check"
+# #1068 C5: one whose failed checks fail at the head of the default branch
+# too waits on the issue of that failure (autopilot.py main-red, `main_red`
+# on its board), a role too: nobody is mentioned.
+MAIN_RED, MAIN_ISSUE = "the failure on main", "the issue of the failure on main"
 
 
 def fix_check(name, repo=None):
@@ -279,6 +283,9 @@ def blocker(pr, rounds=None):
     bug = str(board.get("queue_bug") or "")
     if autopilot and not pr.get("isDraft") and bug.startswith("https://github.com/") and head and board.get("queue_bug_head") == head and bug_open(bug):
         return QUEUE_BUG, BUG
+    red = str(board.get("main_red") or "")
+    if autopilot and not pr.get("isDraft") and red.startswith("https://github.com/") and head and board.get("main_red_head") == head and bug_open(red):
+        return MAIN_RED, MAIN_ISSUE
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER
     if any("accepted" not in names(i.get("labels")) and i.get("laneAccepted") is not True for i in issues):
@@ -378,6 +385,7 @@ ACTIONS = {
     "an acceptance": "accept it (the `accepted` label) or say why not",
     "a failed check": "fix the failed check",
     QUEUE_BUG: "the check is fixed (its bug says which), then the pull request is re-queued",
+    MAIN_RED: "the checks that fail on the default branch too are fixed there (the issue says which), then they run again here on their own",
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed, which no fix round runs again: read it and decide (run it again, or take it over)",
     "a draft": "finish the draft and mark it ready",
@@ -441,6 +449,8 @@ def waits_of(item, maintainers):
     url = item.get("url") or ""
     if what == QUEUE_BUG:
         url = str(board_of(item)[0].get("queue_bug") or url)
+    if what == MAIN_RED:
+        url = str(board_of(item)[0].get("main_red") or url)
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if logins:
         out["who"] = logins
@@ -643,7 +653,19 @@ def rerun_transient(repo, pr):
         pr["rerun"] = plan
 
 
-def update(repo, number, maintainers, read=None, put=None):
+def main_red_own(repo, number, run=None):
+    """#1068 C5: an autopilot pull request whose failed check no fix round
+    runs (the repository's own, Plugin Check) asks autopilot.py main-red,
+    with every failed job at its head, whether the default branch fails it
+    too; there it waits on that failure's issue, not on a person. True when
+    it does. run is for the self-test."""
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, PR=str(number), MAIN_RED_HEAD="true")
+    res = (run or subprocess.run)([sys.executable, os.path.join(HERE, "autopilot.py"), "main-red"], env=env, capture_output=True, text=True)
+    print((res.stdout or "").strip() or (res.stderr or "").strip())
+    return res.returncode == 0
+
+
+def update(repo, number, maintainers, read=None, put=None, red=None):
     """One item: whom it waits on now, handed to receipts.py waits (its
     board and one mention). A closed one waits on nobody. read and put are
     for the self-test. Returns the waits."""
@@ -655,6 +677,9 @@ def update(repo, number, maintainers, read=None, put=None):
         lane_accepted(item)
     if item and item.get("state") == "OPEN" and is_pr(item) and blocker(item) == (NOT_RERUN, MAINTAINER):
         rerun_transient(repo, item)
+        # red: the self-test's stand-in for main_red_own.
+        if not item.get("rerun") and (red or main_red_own)(repo, number):
+            item = read()
     waits = waits_of(item, maintainers) if item and item.get("state") == "OPEN" else None
     (put or receipts_waits)(repo, number, item or {}, waits)
     return waits

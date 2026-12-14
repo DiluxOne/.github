@@ -1,0 +1,60 @@
+name: Tool bumps
+
+# Not reusable (#1068 C2). Daily, and by hand: for each tool of
+# tools/versions.yml that names its `releases`, the latest release on
+# GitHub; one newer than the file's is downloaded and its SHA-512 computed,
+# and dilux-bot opens one pull request, `build(deps): bump <tool> to
+# <version>`, that changes the tool's `version` and `sha512` in that file
+# and nothing else (scripts/tool-bumps.py, the contents API, so GitHub signs
+# the commit). Opened with the bot's token, it runs every check of this
+# repository; a person merges it (tools/** is high risk), and the next
+# release of the engine carries the new version to the shared workflows and
+# every kind's `make pre-pr`, which install it from that file
+# (scripts/tool.sh). A bump whose pull request is open is not opened again.
+# It runs this repository's own code, on main, never a fork's.
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tool-bumps
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump the tools
+    if: github.repository == 'DiluxOne/.github'
+    runs-on: ubuntu-latest # fresh: it holds the key (#287)
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # dilux-bot, for this repository alone: the branch, its commit and the
+      # pull request, which then runs every check (a token of the job's own
+      # would start none).
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: .github
+          permission-contents: write # the branch and its one commit
+          permission-pull-requests: write # the pull request
+
+      - name: The bumps due
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: python3 scripts/tool-bumps.py plan | tee "$RUNNER_TEMP/plan.json"
+
+      - name: Their pull requests
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: python3 scripts/tool-bumps.py open --plan "$RUNNER_TEMP/plan.json"
