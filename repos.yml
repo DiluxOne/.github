@@ -104,7 +104,7 @@ repos:
   diluxone-users-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 2, design-system: wordpress-admin}
   diluxone-website: {kinds: [], project: 11}
   diluxone-wp-test: {kinds: [], project: 9, repro: false, pre-pr: false}
-  sandbox-wordpress-plugin: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}]}   # a toy plugin where the workflows are proved end to end (#287)
+  sandbox-wordpress-plugin: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], callers-hold-release: false}   # a toy plugin (its callers never hold a release, #1175) where the workflows are proved end to end (#287)
   security: {kinds: [], repro: false, pre-pr: false}   # private: only the runs of security-fix.yml (#194)
 
 
