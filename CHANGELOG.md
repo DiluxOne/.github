@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.30.1](https://github.com/DiluxOne/.github/releases/tag/v7.30.1) · 2026-12-14
+
+### Fixes
+
+- the autopilot follows the answers, not stale text or synced files ([#1209](https://github.com/DiluxOne/.github/pull/1209))
+
 ## [7.30.0](https://github.com/DiluxOne/.github/releases/tag/v7.30.0) · 2026-12-14
 
 ### Features
@@ -15,6 +21,10 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 ### CI
 
 - **deps:** Bump the github-actions group across 1 directory with 2 updates ([#1199](https://github.com/DiluxOne/.github/pull/1199))
+
+### Maintenance
+
+- release v7.30.0 ([#1210](https://github.com/DiluxOne/.github/pull/1210))
 
 ## [7.29.1](https://github.com/DiluxOne/.github/releases/tag/v7.29.1) · 2026-12-14
 
