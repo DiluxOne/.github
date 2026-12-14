@@ -39,7 +39,6 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 | `repos.*.merge-queue`: A repository's exception to org.yml `merge-queue`. | org.yml `merge-queue` | `any` | `any` | `auto`, `on` or `off` | [`repos_conf.py`](../scripts/repos_conf.py), [`sync-repos.py`](../scripts/sync-repos.py) | #451 |
 | `repos.*.who-decides`: A repository's exception to org.yml `who-decides`. | org.yml `who-decides` | `any` | `any` | `codeowners`, `acceptor` or `writers` | [`repos_conf.py`](../scripts/repos_conf.py), [`deciders.py`](../scripts/deciders.py) | #588 |
 | `repos.*.pre-pr`: Whether a repository has `make pre-pr`. | `true` | `any` | `stricter` | `false` only for a repository with no `make pre-pr` by design | [`repos_conf.py`](../scripts/repos_conf.py), [`sync-repos.py`](../scripts/sync-repos.py) | #479 |
-| `repos.*.callers.e2e-shards`: The jobs each E2E suite of a WordPress plugin runs in (Playwright's shards), an input of its caller of plugin-tests-wp.yml; the check "E2E (<name>)" passes when every shard passed. | `1` | `any` | `any` | a whole number from 1 to 8; any other value fails the plan | [`test-targets.py`](../scripts/test-targets.py), [`plugin-tests-wp.yml`](../.github/workflows/plugin-tests-wp.yml) | #1179 |
 
 ## `policy/autonomy.yml`
 
@@ -126,6 +125,12 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 | `release.prepare`: The command that prepares the release pull request. | each one's own, in `kinds/*/pack.yml` | `any` | `never` | a command of the engine's scripts | [`release-issue.py`](../scripts/release-issue.py) | #82 |
 | `release.defaults`: The defaults of the release's inputs. | each one's own, in `kinds/*/pack.yml` | `any` | `any` | a repository's caller inputs win | [`release-issue.py`](../scripts/release-issue.py) | #82 |
 | `release.stable`: Where the version in production is read, when it is not the last GitHub release. | each one's own, in `kinds/*/pack.yml` | `any` | `never` | where the version in production is read | [`production-version.py`](../scripts/production-version.py) | #287 |
+
+## `workflow-templates/plugin-checks-wp.yml`
+
+| Setting | Default | org | repo | Limit | Read by | Issue |
+|---|---|---|---|---|---|---|
+| `jobs.tests.with.e2e-shards`: The jobs each E2E suite runs in (Playwright's shards), set in the repository's own caller of plugin-tests-wp.yml; the check "E2E (<name>)" passes when every shard passed. | `1` | `never` | `any` | a whole number from 1 to 8; any other value fails the plan | [`test-targets.py`](../scripts/test-targets.py), [`plugin-tests-wp.yml`](../.github/workflows/plugin-tests-wp.yml) | #1179 |
 
 ## `labels.yml`
 

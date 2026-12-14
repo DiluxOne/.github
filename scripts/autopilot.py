@@ -8123,7 +8123,7 @@ def main(argv):
                                                                                  "dequeued": True, "queue_failed": True, "queue_drops": drops}})
             # A drop that is not the check's bug's again: the pull request
             # no longer waits on that bug.
-            keys = {"queue_drops": drops, **({"queue_bug": None} if st.get("queue_bug") and step["action"] != "queue-bug" else {})}
+            keys = {"queue_drops": drops, **({"queue_bug": None, "queue_bug_head": None} if st.get("queue_bug") and step["action"] != "queue-bug" else {})}
             with contextlib.redirect_stdout(sys.stderr):
                 set_board(repo, pr, "pr", **keys)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
@@ -8154,7 +8154,10 @@ def main(argv):
             else:
                 title, body = queue_bug_text(repo, pr, check, links)
                 _load("engine_post", "engine-post.py").refuse("issue", body)
-                args = ("api", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}")
+                # Opened by the bot, it skips G1's labelling and the triage:
+                # it waits for a maintainer's acceptance from the start, so
+                # What waits lists it and its board asks for it.
+                args = ("api", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}", "-f", "labels[]=awaiting-acceptance")
                 try:
                     url = gh(*args, "-f", "type=Bug", "--jq", ".html_url").strip()
                 except RuntimeError as err:
@@ -8163,7 +8166,10 @@ def main(argv):
                 print(f"Opened the bug of {check}: {url}")
             if not url.startswith("https://github.com/"):
                 raise RuntimeError(f"no link to the bug ({url[:100]})")
-            set_board(repo, pr, "pr", queue_bug=url)
+            # The head it was dropped at: a new head waits on its own
+            # checks again (waiting.py), never on this bug.
+            head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+            set_board(repo, pr, "pr", queue_bug=url, queue_bug_head=head)
             waits = {"role": "the bug of the failing check", "what": f"the check {inline_text(scrub(check), 120)} is fixed, then the pull request is re-queued",
                      "url": url, "step": f"queue-bug@{url}"}
             r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),

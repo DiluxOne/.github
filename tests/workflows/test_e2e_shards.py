@@ -5,6 +5,7 @@ those of before; at N, each suite runs in N jobs and an aggregator named
 value outside 1 to 8 fails the plan, naming the setting. The plan runs as
 the `changes` job runs it, the marker step as written, and
 scripts/e2e-run.sh aggregate on what that step writes."""
+import importlib.util
 import json
 import os
 import re
@@ -81,10 +82,12 @@ def test_c6_a_value_outside_one_to_eight_fails_the_plan_naming_it(tmp_path, valu
     assert "e2e-shards" in stdout and "1 to 8" in stdout
 
 
-def marker(tmp_path, entry):
-    """The e2e job's marker step, run as written for ENTRY: the folder it writes."""
-    s = step("plugin-tests-wp.yml", "The shard passed", "e2e")
-    ran = run(s, tmp_path, exprs={"matrix.suite.marker": entry["marker"], "matrix.suite.name": entry["name"], "matrix.suite.shard": entry["shard"]})
+def marker(tmp_path, entry, status="success"):
+    """The e2e job's marker step, run as written for ENTRY, its job ending
+    in STATUS: the folder it writes."""
+    s = step("plugin-tests-wp.yml", "The shard's result", "e2e")
+    ran = run(s, tmp_path, exprs={"matrix.suite.marker": entry["marker"], "matrix.suite.name": entry["name"], "matrix.suite.shard": entry["shard"],
+                                  "job.status": status})
     assert ran.code == 0, ran.stderr
     return ran.temp / "dx-shard"
 
@@ -102,7 +105,7 @@ def test_c5_the_aggregator_passes_only_with_every_shard(tmp_path, left_out):
     for entry in out["e2e"]:
         if entry["name"] != "single" or entry["shard"] == f"{left_out}/3":
             continue
-        # A shard cancelled, skipped, failed or never run leaves no marker.
+        # A shard that never ran leaves no marker.
         written = marker(tmp_path / entry["marker"], entry)
         for f in written.iterdir():
             (folder / f.name).write_text(f.read_text())
@@ -114,12 +117,30 @@ def test_c5_the_aggregator_passes_only_with_every_shard(tmp_path, left_out):
         assert all(f"shard {i}/3" not in done.stdout for i in (1, 2, 3) if i != left_out)
 
 
-def test_c5_the_marker_is_only_for_a_shard_that_passed_and_found_by_its_suite():
+@pytest.mark.parametrize("status", ["failure", "cancelled"])
+def test_c5_a_shard_that_failed_or_was_cancelled_fails_the_check_even_after_an_older_success(tmp_path, status):
+    _, _, out = plan(tmp_path, E2E_SHARDS="3")
+    folder = tmp_path / "markers"
+    folder.mkdir()
+    for entry in out["e2e"]:
+        # Attempt 1: all passed; attempt 2 of shard 2 ends in STATUS and
+        # replaces its marker.
+        for f in marker(tmp_path / f"{entry['marker']}-1", entry).iterdir():
+            (folder / f.name).write_text(f.read_text())
+        if entry["shard"] == "2/3":
+            for f in marker(tmp_path / f"{entry['marker']}-2", entry, status).iterdir():
+                (folder / f.name).write_text(f.read_text())
+    done = aggregate(folder, name="playwright")
+    assert done.returncode == 1 and "shard 2/3" in done.stdout and "shard 1/3" not in done.stdout
+
+
+def test_c5_every_shard_writes_its_result_on_every_attempt_and_its_suite_finds_it():
     jobs = workflow("plugin-tests-wp.yml")["jobs"]
     steps = jobs["e2e"]["steps"]
     upload = steps[-1]
-    assert steps[-2]["name"] == "The shard passed"
-    assert steps[-2]["if"] == upload["if"] == "success() && matrix.suite.shard"
+    assert steps[-2]["name"] == "The shard's result"
+    assert steps[-2]["env"]["STATUS"] == "${{ job.status }}"
+    assert steps[-2]["if"] == upload["if"] == "always() && matrix.suite.shard"
     assert upload["uses"].startswith("actions/upload-artifact@") and upload["with"]["name"] == "${{ matrix.suite.marker }}" and upload["with"]["overwrite"] is True
     down = next(s for s in jobs["e2e-result"]["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact@"))
     assert down["with"]["pattern"] == "e2e-shard-${{ matrix.suite.name }}-*" and down["with"]["merge-multiple"] is True
@@ -134,3 +155,11 @@ def test_c5_the_marker_is_only_for_a_shard_that_passed_and_found_by_its_suite():
 def test_the_suite_gets_its_shard():
     s = step("plugin-tests-wp.yml", "Run the suite", "e2e")
     assert s["env"]["SHARD"] == "${{ matrix.suite.shard }}"
+
+
+def test_own_checks_never_require_a_shard():
+    spec = importlib.util.spec_from_file_location("sync_repos_1179", ROOT / "scripts/sync-repos.py")
+    sync = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync)
+    names = ["tests / E2E (single) shard 1/3", "tests / E2E (single) shard 2/3", "tests / E2E (single)", "tests / Integration (network)"]
+    assert sync.own_contexts(names, {"jobs": ["tests"]}) == ["tests / E2E (single)", "tests / Integration (network)"]

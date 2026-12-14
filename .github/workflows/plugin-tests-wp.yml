@@ -713,29 +713,32 @@ jobs:
           retention-days: 7
       - if: always() && env.GO == 'true'
         run: npx wp-env stop
-      # #1179: a shard that passed says so, for the check "E2E (<name>)"
-      # (the e2e-result job): an artifact of one line, replaced on a re-run.
-      # A shard that failed, was cancelled or never ran leaves none.
-      - name: The shard passed
-        if: success() && matrix.suite.shard
+      # #1179: each shard says how it ended, for the check "E2E (<name>)"
+      # (the e2e-result job): an artifact of one line, its job's status,
+      # written whatever it is and replaced on every attempt, so an older
+      # attempt's success never stands for a shard that failed since. Only
+      # `success` passes; a shard that never ran leaves none.
+      - name: The shard's result
+        if: always() && matrix.suite.shard
         env:
           MARKER: ${{ matrix.suite.marker }}
           NAME: ${{ matrix.suite.name }}
           SHARD: ${{ matrix.suite.shard }}
+          STATUS: ${{ job.status }}
         run: |
           mkdir -p "$RUNNER_TEMP/dx-shard"
-          echo "$NAME $SHARD success" > "$RUNNER_TEMP/dx-shard/$MARKER"
-      - if: success() && matrix.suite.shard
+          echo "$NAME $SHARD $STATUS" > "$RUNNER_TEMP/dx-shard/$MARKER"
+      - if: always() && matrix.suite.shard
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.suite.marker }}
           path: ${{ runner.temp }}/dx-shard/${{ matrix.suite.marker }}
-          retention-days: 1
+          retention-days: 7
           overwrite: true
 
   # #1179: the check "E2E (<name>)" of a suite in shards (e2e-shards), the
-  # name its ruleset requires: it passes only when every shard left its
-  # marker of success (scripts/e2e-run.sh aggregate), and fails naming each
+  # name its ruleset requires: it passes only when every shard's marker
+  # says success (scripts/e2e-run.sh aggregate), and fails naming each
   # shard that failed, was cancelled, skipped or never ran. Unsharded, it is
   # skipped before its matrix expands: no check of it runs.
   e2e-result:

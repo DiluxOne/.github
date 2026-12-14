@@ -257,7 +257,9 @@ def blocker(pr, rounds=None):
     # #802: a board edited by hand reads as the most restrictive state.
     if not intact or not all(ok for _, ok in boards):
         return BOARD_EDITED, MAINTAINER
-    if autopilot and not pr.get("isDraft") and str(board.get("queue_bug") or "").startswith("https://github.com/"):
+    # Only at the head the queue dropped: a new head waits on its own checks.
+    head = ((((pr.get("commits") or {}).get("nodes") or [{}])[-1] or {}).get("commit") or {}).get("oid") or ""
+    if autopilot and not pr.get("isDraft") and str(board.get("queue_bug") or "").startswith("https://github.com/") and head and board.get("queue_bug_head") == head:
         return QUEUE_BUG, BUG
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER

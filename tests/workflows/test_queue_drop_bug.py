@@ -157,6 +157,8 @@ def stand_in(ap, monkeypatch, open_issues, created="https://github.com/o/r/issue
             return "{}"
         if args[:2] == ("api", f"repos/{REPO}/issues"):
             return created + "\n"
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"headRefOid": "h9"})
         raise AssertionError(args)
 
     def fake_run(argv, **kw):
@@ -177,7 +179,8 @@ def test_c1_queue_bug_opens_one_bug_and_the_board_waits_on_it(ap, monkeypatch):
     calls, board = stand_in(ap, monkeypatch, [{"number": 3, "user": {"login": BOT}, "body": "another bug"}])
     assert ap.main(["queue-bug"]) == 0
     made = [c for c in calls if c[:2] == ("api", f"repos/{REPO}/issues")]
-    assert len(made) == 1 and "type=Bug" in made[0]
+    # Of Type Bug, and waiting for a maintainer's acceptance from the start.
+    assert len(made) == 1 and "type=Bug" in made[0] and "labels[]=awaiting-acceptance" in made[0]
     body = next(a for a in made[0] if a.startswith("body="))[5:]
     assert body.startswith("### What happened?\n\n" + ap.queue_bug_mark("tests / E2E (single)"))
     assert "tests / E2E (single)" in body and all(f"https://github.com/o/r/actions/runs/{100 + i}" in body for i in range(4))
@@ -186,7 +189,7 @@ def test_c1_queue_bug_opens_one_bug_and_the_board_waits_on_it(ap, monkeypatch):
     assert any("creator=dilux-bot%5Bbot%5D" in c[1] for c in calls if c[:1] == ("api",))
     waits = [c[2] for c in calls if c[0] == "receipts"]
     assert len(waits) == 1 and waits[0]["url"] == "https://github.com/o/r/issues/50" and "who" not in waits[0]
-    assert board == {"queue_bug": "https://github.com/o/r/issues/50"}
+    assert board == {"queue_bug": "https://github.com/o/r/issues/50", "queue_bug_head": "h9"}
     assert not [c for c in calls if c[:3] == ("api", "-X", "POST")]
 
 
@@ -199,7 +202,7 @@ def test_c2_an_open_bug_with_the_mark_gets_a_comment_and_no_new_issue(ap, monkey
     comments = [c for c in calls if c[:3] == ("api", "-X", "POST")]
     assert len(comments) == 1 and comments[0][3] == f"repos/{REPO}/issues/3/comments"
     assert "o/r#9" in comments[0][-1] and "https://github.com/o/r/actions/runs/103" in comments[0][-1]
-    assert board == {"queue_bug": "https://github.com/o/r/issues/3"}
+    assert board == {"queue_bug": "https://github.com/o/r/issues/3", "queue_bug_head": "h9"}
     assert [c[2]["url"] for c in calls if c[0] == "receipts"] == ["https://github.com/o/r/issues/3"]
 
 
@@ -257,8 +260,12 @@ def test_the_view_keeps_the_wait_on_the_bug(monkeypatch):
           "author": {"login": BOT}, "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
           "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "SUCCESS"}}}]}}
     monkeypatch.setattr(waiting, "BOT_LOGINS", (BOT,))
-    monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: ({"queue_bug": "https://github.com/o/r/issues/50"}, True))
+    bug = {"queue_bug": "https://github.com/o/r/issues/50", "queue_bug_head": "h"}
+    monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: (bug, True))
     waits = waiting.waits_of(pr, ["boss"])
     assert waits["url"] == "https://github.com/o/r/issues/50" and "who" not in waits
+    # A new head waits on its own checks again, never on the bug.
+    monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: (dict(bug, queue_bug_head="old"), True))
+    assert waiting.waits_of(pr, ["boss"])["who"] == ["boss"]
     monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: ({}, True))
     assert waiting.waits_of(pr, ["boss"])["who"] == ["boss"]

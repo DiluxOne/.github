@@ -157,7 +157,8 @@ self_test() {
 }
 
 # The check "E2E (<name>)" of a suite in shards (#1179): each shard's marker
-# holds "<name> <i>/<N> success", uploaded by the shard's job when it passed.
+# holds "<name> <i>/<N> <its job's status>", uploaded by the shard's job on
+# every attempt; only `success` passes.
 aggregate() {
   local name=${NAME:?} n=${SHARDS:?} dir=${DIR:?} i missing=()
   for ((i = 1; i <= n; i++)); do
