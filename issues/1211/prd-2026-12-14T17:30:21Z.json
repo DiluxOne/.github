@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1211,
+  "prd_sha256": "36888ecaf7de136ed3268b42dc5df082908f8f128866bfe0e8764c8fe9ffd58d",
+  "prd": "### Problem\n\nA docs change waits for, and can be thrown out by, suites it cannot affect, and every plugin whose wp-env setup downloads something (languages, a plugin from wordpress.org) cannot pass the queue at all.\n\n### Scope\n\nscripts/changes.sh, kinds/wordpress-plugin/offline-setup.sh and where it is called (.github/workflows/plugin-tests-wp.yml, scripts/repro-ways.py or the Test first ways, kinds/wordpress-plugin/pack.yml pre-pr).\n\n### Out of scope\n\nWhich suites a code change runs in the queue (#1146), and the hosts a repository may allow (`test-hosts`).\n\n### Acceptance criteria\n\n- [ ] C1: Given a merge_group run whose group changes no path in the base policy's `code` list, when What changed runs, then `code` is false and the Integration and E2E suites do not run.\n- [ ] C2: Given a merge_group run whose group changes a `code` path, when What changed runs, then `code` is true as today.\n- [ ] C3: Given a .wp-env.json whose afterStart downloads from wordpress.org, when the suites start their wp-env sites, then the afterStart succeeds and the sites are blocked from external HTTP before the first test runs.\n- [ ] C4: Given the started sites, when a test makes an external HTTP request to a host not in `test-hosts`, then it is blocked as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T17:30:21Z",
+  "policy": "DiluxOne/.github@4fa5987ff092620780c45a2a3e75185de88f6b14",
+  "how": "own-bug"
+}
