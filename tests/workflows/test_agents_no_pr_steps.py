@@ -91,3 +91,13 @@ def test_c3_docs_agents_never_holds_the_same_rule_and_links_to_the_block():
     assert "](../agents-block.md)" in bullet and "rule 11" in bullet
     # Its examples to a maintainer, like rule 7's, ask for no step of a pull request.
     assert "Approve and merge" not in docs
+
+
+def test_c4_agents_md_carries_the_block_word_for_word():
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    copied = re.search(r"(?s)<!-- dx:org:start.*?<!-- dx:org:end -->", agents)
+    assert copied, "AGENTS.md has the dx:org markers"
+    assert copied.group(0) == block().strip("\n")
+    # The copy is the block as it is now, with the new rule and its examples.
+    assert "never asks a maintainer for" in rule(copied.group(0), 11)
+    assert "Approve and merge" not in agents
