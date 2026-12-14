@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1169,
+  "prd_sha256": "574d29f371d1298cca44fa246439daa787b85ddc535a1db6993f93a1c5e5e6c9",
+  "prd": "### Problem\n\nA readme whose `== Upgrade Notice ==` comes before `== Changelog ==` cannot be released: the version and the notes are read from the wrong section.\n\n### Scope\n\n- `scripts/release-ready.sh`: `--newest` and `--notes`, scoped to `== Changelog ==`, with their tests.\n- The release job of `plugin-release-wp.yml` uses them; `docs/workflows.md`.\n\n### Out of scope\n\n- The blank lines `release-markers.sh prepare` leaves after `== Changelog ==` (cosmetic).\n\n### Acceptance criteria\n\nC1: Given an Upgrade Notice `= 2.0.0 =` before a Changelog whose newest entry is `= 3.0.0 =`, when the release reads the version, then it reads 3.0.0.\nC2: Given an Upgrade Notice `= 3.0.0 =` before the Changelog, when the release writes its notes, then they are the Changelog entry's lines alone.\nC3: Given a newest entry `= Unreleased =`, when the version is read, then it is empty.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T00:20:26Z",
+  "policy": "DiluxOne/.github@7779d92b3c79"
+}
