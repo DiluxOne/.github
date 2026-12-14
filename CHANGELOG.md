@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.29.1](https://github.com/DiluxOne/.github/releases/tag/v7.29.1) · 2026-12-14
+
+### Fixes
+
+- removing accepted does not stop the autopilot's continue ([#1194](https://github.com/DiluxOne/.github/pull/1194))
+
 ## [7.29.0](https://github.com/DiluxOne/.github/releases/tag/v7.29.0) · 2026-12-14
 
 ### Features
@@ -19,6 +25,10 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 - release scenario bug-reproduced fails ([#1141](https://github.com/DiluxOne/.github/pull/1141))
 - bot title fixes run the checks; the lane keeps green runs ([#1186](https://github.com/DiluxOne/.github/pull/1186))
+
+### Maintenance
+
+- release v7.29.0 ([#1195](https://github.com/DiluxOne/.github/pull/1195))
 
 ## [7.28.0](https://github.com/DiluxOne/.github/releases/tag/v7.28.0) · 2026-12-14
 
