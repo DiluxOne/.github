@@ -2,6 +2,13 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.28.0](https://github.com/DiluxOne/.github/releases/tag/v7.28.0) · 2026-12-14
+
+### Features
+
+- the autopilot checks its tests as Test first does ([#1155](https://github.com/DiluxOne/.github/pull/1155))
+- v7 does not move while an adopted repository's callers lag ([#1182](https://github.com/DiluxOne/.github/pull/1182))
+
 ## [7.27.0](https://github.com/DiluxOne/.github/releases/tag/v7.27.0) · 2026-12-14
 
 ### Features
@@ -20,6 +27,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.27.0 ([#1183](https://github.com/DiluxOne/.github/pull/1183))
 - **agents:** an agent never asks a maintainer for the engine's step ([#1180](https://github.com/DiluxOne/.github/pull/1180))
 
 ## [7.26.6](https://github.com/DiluxOne/.github/releases/tag/v7.26.6) · 2026-12-13
