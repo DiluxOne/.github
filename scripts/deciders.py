@@ -299,7 +299,7 @@ def split_response(text):
     return int(m.group(1)), headers, body
 
 
-def limit_reset(status, headers, stderr="", now=None):
+def limit_reset(status, headers, stderr="", now=None, reset_of=None):
     """The reset (epoch seconds) when a failed answer is GitHub's rate limit,
     else None (#1200): a 403 or 429 whose headers say no call is left or to
     retry after a while; with no headers, GitHub's rate-limit message."""
@@ -311,10 +311,9 @@ def limit_reset(status, headers, stderr="", now=None):
         if headers.get("x-ratelimit-remaining") == "0":
             reset = headers.get("x-ratelimit-reset", "")
             return int(reset) if reset.isdigit() else now + 60
-        if status == 403:
-            return None
-    if (status in (None, 403, 429)) and LIMIT_TEXT.search(stderr or ""):
-        return rate_limit_reset(now)
+    # A secondary limit leaves calls in the headers: GitHub's message says it.
+    if status in (None, 403, 429) and LIMIT_TEXT.search(stderr or ""):
+        return (reset_of or rate_limit_reset)(now)
     return None
 
 
@@ -480,6 +479,9 @@ def self_test():
           limit_reset(429, {"retry-after": "30"}, "", now=100), 130)
     check("#1200: a 403 with calls left is a denial, never the rate limit",
           limit_reset(403, {"x-ratelimit-remaining": "4999"}, "gh: Must have push access (HTTP 403)", now=1), None)
+    check("#1200: a secondary limit, calls left in its headers, is the rate limit too",
+          limit_reset(403, {"x-ratelimit-remaining": "4000"}, "gh: You have exceeded a secondary rate limit (HTTP 403)", now=100,
+                      reset_of=lambda now: now + 60), 160)
     check("#1200: a 404 is no rate limit", limit_reset(404, {"x-ratelimit-remaining": "0"}, "", now=1), None)
     check("#1200: no status line: the whole text is the body", split_response('{"a": 1}'), (None, {}, '{"a": 1}'))
 
