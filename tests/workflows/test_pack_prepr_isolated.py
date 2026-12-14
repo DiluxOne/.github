@@ -1,0 +1,94 @@
+"""#1203: the wordpress-plugin pack's `make pre-pr` runs in a mature plugin
+without touching its host: composer, php and wp in the pack's PHP image, a
+wp-env of its own on its own ports (destroyed at the end), the integration
+suite on a network as CI runs it, and the steps the repository runs itself
+left out of its dx.mk."""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+KIND = ROOT / "kinds" / "wordpress-plugin"
+PACK = KIND / "pack.yml"
+
+pytestmark = pytest.mark.skipif(not (shutil.which("make") and shutil.which("bash") and shutil.which("git") and shutil.which("jq")),
+                                reason="make, bash, git and jq run the rendered dx.mk")
+
+
+def pre_pr():
+    spec = importlib.util.spec_from_file_location("pre_pr_1203", ROOT / "scripts" / "pre-pr.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Each stub records how it was called, one JSON line: the command, its
+# arguments, the directory and the wp-env ports it saw.
+STUB = """#!/usr/bin/env bash
+python3 -c 'import json, os, sys; print(json.dumps({"cmd": sys.argv[1], "args": sys.argv[2:], "cwd": os.getcwd(),
+  "port": os.environ.get("WP_ENV_PORT", ""), "tests_port": os.environ.get("WP_ENV_TESTS_PORT", "")}))' "$(basename "$0")" "$@" >> "$DX_LOG"
+"""
+
+
+def make_pre_pr(tmp_path, policy=None, own_makefile=""):
+    """`make pre-pr` of a plugin checkout with the pack's dx.mk (the gate
+    left out, it is tested on its own), against a central whose own
+    scripts do nothing but the kind's, and with every outside command a
+    stub: what ran, each as a dict of STUB."""
+    central = tmp_path / "central"
+    (central / "scripts").mkdir(parents=True)
+    for name in ("e2e-run.sh", "unit-suite.py", "repro-ways.py", "stage-plugin.sh"):
+        (central / "scripts" / name).write_text("")
+    shutil.copy(ROOT / "scripts" / "pre-pr.py", central / "scripts" / "pre-pr.py")
+    for name in ("policy.py", "repos_conf.py"):
+        shutil.copy(ROOT / "scripts" / name, central / "scripts" / name)
+    (central / "kinds").symlink_to(ROOT / "kinds")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("docker", "composer", "php", "wp", "npm", "npx"):
+        (bin_dir / name).write_text(STUB)
+        (bin_dir / name).chmod(0o755)
+    work = tmp_path / "my-plugin"
+    work.mkdir()
+    (work / ".wp-env.json").write_text(json.dumps({"core": None, "plugins": ["."], "mappings": {"wp-content/mu-plugins/x": "./tests/mu"}}))
+    if policy is not None:
+        (work / ".github").mkdir()
+        (work / ".github" / "review-policy.yml").write_text(yaml.safe_dump(policy))
+    module = pre_pr()
+    if policy is not None:
+        dx_mk = module.render_kind("wordpress-plugin", own=module.own_steps(policy), gate=False)
+    else:
+        dx_mk = module.render(yaml.safe_load(PACK.read_text())["pre-pr-make"], gate=False)
+    (work / "dx.mk").write_text(dx_mk)
+    (work / "Makefile").write_text(own_makefile + "include dx.mk\n")
+    env = {**os.environ, "DX_CENTRAL": str(central), "DX_LOG": str(tmp_path / "log.jsonl"),
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
+    for name in ("WP_ENV_PORT", "WP_ENV_TESTS_PORT", "WP_ENV_CORE", "DX_TOOLS", "DX_RUN"):
+        env.pop(name, None)
+    subprocess.run(["git", "init", "-q", str(work)], check=True, env=env)
+    done = subprocess.run(["make", "-s", "pre-pr"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
+    log = tmp_path / "log.jsonl"
+    ran = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return done, ran, work
+
+
+def test_c1_no_php_on_the_host(tmp_path):
+    done, ran, work = make_pre_pr(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    on_host = [(r["cmd"], r["args"][:2]) for r in ran if r["cmd"] in ("composer", "php", "wp")]
+    assert on_host == [], f"composer, php or wp ran on the host: {on_host}"
+    image = yaml.safe_load(PACK.read_text())["pre-pr-make"]["image"]
+    docker = [r["args"] for r in ran if r["cmd"] == "docker"]
+    assert docker and all(a[0] == "run" and image in a for a in docker), docker
+    inside = [a[a.index(image) + 1:] for a in docker]
+    assert ["composer", "lint"] in inside and ["composer", "stan"] in inside, inside
+    assert any(a[0] == "php" and a[1].endswith("review-rules.php") for a in inside), inside
+    assert any(a[0] == "php" and a[1].endswith("/wp") and a[2:4] == ["i18n", "make-pot"] for a in inside), inside
+    # The checkout is mounted where it is, and run from there.
+    assert all(f"{work}:{work}" in a and a[a.index("-w") + 1] == str(work) for a in docker), docker

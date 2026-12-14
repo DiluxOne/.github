@@ -78,28 +78,75 @@ GATE = [
 ]
 
 
+# Where `make pre-pr` keeps the tools it installs (#1068, #1203): the git
+# directory's dx-tools (never the tree; outside a checkout, a folder of
+# TMPDIR). dx.mk exports it as DX_TOOLS for every target, the repository's
+# own too, so a target of its own finds the same tools.
+DX_TOOLS = ('DX_TOOLS ?= $(shell d=$$(git rev-parse --absolute-git-dir 2>/dev/null || echo "$${TMPDIR:-/tmp}/dx-pre-pr"); '
+            'echo "$$d/dx-tools")\nexport DX_TOOLS\n')
+
+# The commands that never run on the host (#1203) when a pack's
+# `pre-pr-make` names an `image`: each one a wrapper in $DX_TOOLS/bin, first
+# on PATH, that runs it in that image through $(DX_RUN) (`docker run --rm
+# -i` unless the person running it sets another), as the person's own user,
+# with the checkout, DX_TOOLS, the organisation's checkout and TMPDIR
+# mounted where they are, so every path a step names is the same inside.
+# WP-CLI is the phar `tool.sh` puts in DX_TOOLS, run by the image's PHP.
+IN_IMAGE = {"composer": "composer", "php": "php", "wp": 'php "$DX_TOOLS/wp"'}
+DX_RUN_SCRIPT = r"""#!/usr/bin/env bash
+# Written by `make pre-pr` (DiluxOne/.github#1203): runs a command in the pack's PHP image.
+set -euo pipefail
+mounts=() seen=" "
+for dir in "$PWD" "$DX_TOOLS" "${DX_CENTRAL_DIR:-}" "${TMPDIR:-/tmp}"; do
+  [ -n "$dir" ] && [ -d "$dir" ] || continue
+  case "$seen" in *" $dir "*) continue ;; esac
+  seen="$seen$dir " mounts+=(-v "$dir:$dir")
+done
+# shellcheck disable=SC2086 # DX_RUN is a command and its options
+exec ${DX_RUN:-docker run --rm -i} -u "$(id -u):$(id -g)" -e HOME="$DX_TOOLS/home" -e COMPOSER_HOME="$DX_TOOLS/home/composer" "${mounts[@]}" -w "$PWD" "$DX_PHP_IMAGE" "$@"
+"""
+
+
+def in_image():
+    """The script's lines that write the wrappers of IN_IMAGE and put them
+    first on PATH (#1203)."""
+    lines = ['mkdir -p "$DX_TOOLS/bin" "$DX_TOOLS/home"',
+             'DX_CENTRAL_DIR=$(cd "${DX_CENTRAL:-.dx-central}" 2>/dev/null && pwd || true)',
+             "export DX_CENTRAL_DIR",
+             "cat > \"$DX_TOOLS/bin/dx-run\" <<'DX_RUN_EOF'"] + DX_RUN_SCRIPT.rstrip("\n").split("\n") + ["DX_RUN_EOF"]
+    for name, command in IN_IMAGE.items():
+        lines.append(f"printf '%s\\n' '#!/usr/bin/env bash' 'exec \"$DX_TOOLS/bin/dx-run\" {command} \"$@\"' > \"$DX_TOOLS/bin/{name}\"")
+    lines += ['chmod 0755 "$DX_TOOLS"/bin/*', 'export PATH="$DX_TOOLS/bin:$PATH"']
+    return lines
+
+
 def render(make, gate=True):
     """The dx.mk text for a pack's `pre-pr-make` ({run: [...], finally:
-    [...]}): the security gate's lines (GATE), then its `run`; the gate
-    alone when it has none (GATE left out with GATE=False, for a test
-    of the rest). The lines run as one bash script,
+    [...], image: ...}): the security gate's lines (GATE), then its `run`;
+    the gate alone when it has none (GATE left out with GATE=False, for a
+    test of the rest). With an `image`, composer, php and wp run in it,
+    never on the host (#1203, in_image()). The lines run as one bash script,
     stopping at the first failure; `finally` after it either way, keeping
     the exit code of `run`. Make expands `$`, so each one is doubled; the
-    script travels in an exported variable, never on the command line."""
+    script travels in an exported variable, never on the command line.
+    DX_TOOLS is exported for every target."""
     make = make if isinstance(make, dict) else {}
-    run = (GATE if gate else []) + [str(x) for x in make.get("run") or []]
+    image = str(make.get("image") or "")
+    run = (GATE if gate else []) + (in_image() if image else []) + [str(x) for x in make.get("run") or []]
     after = [str(x) for x in make.get("finally") or []]
     body = []
     if after:
         body += ["dx_finally() {", "  rc=$?"] + [f"  {line} || true" for line in after] + ["  exit $rc", "}", "trap dx_finally EXIT"]
     body += run
     esc = [line.replace("$", "$$") for line in body]
+    image_vars = (f"DX_PHP_IMAGE ?= {image}\nDX_RUN ?= docker run --rm -i\nexport DX_PHP_IMAGE DX_RUN\n" if image else "")
     return ("# Managed by DiluxOne/.github (scripts/sync-repos.py pre-pr, #479): the security gate\n"
             "# (#956), then its kind's pack (kinds/<kind>/pack.yml `pre-pr-make`), when it has\n"
             "# a kind. Do not edit it here, it is rewritten.\n"
             "# `make pre-pr` is the one check before a pull request. This repository's\n"
             "# Makefile includes it, and adds its own checks as prerequisites:\n"
             "#   pre-pr: my-check\n"
+            + DX_TOOLS + image_vars +
             ".PHONY: pre-pr\n"
             "define DX_PRE_PR\n" + "\n".join(esc) + "\nendef\n"
             "export DX_PRE_PR\n"

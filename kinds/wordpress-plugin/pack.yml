@@ -57,8 +57,14 @@ pre-pr:
 # `Text Domain` header, as WP-CLI does with no --domain: the checkout's
 # folder is not the slug). No repository runs an image of its own
 # (`WP_CLI_IMAGE`): the drift check reports a Makefile that still names
-# another (scripts/pre-pr.py tool_drift).
+# another (scripts/pre-pr.py tool_drift). `image` is the PHP image that
+# composer, php and wp run in (#1203, scripts/pre-pr.py in_image): none of
+# them runs on the host, whose PHP and Composer are the person's own; the
+# official Composer image, on the latest PHP as `settings.php.tools`, with
+# the checkout, DX_TOOLS, the organisation's checkout and TMPDIR mounted
+# where they are. A person sets DX_PHP_IMAGE or DX_RUN to run another.
 pre-pr-make:
+  image: composer:2
   run:
     - central=${DX_CENTRAL:-.dx-central}
     - 'test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
