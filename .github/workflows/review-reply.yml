@@ -122,6 +122,11 @@ jobs:
   # whose prompt carries the answer. A comment on a pull request that is
   # closed or merged is no answer (#1189): closing the autopilot's pull
   # request with a comment brings nothing back.
+  # On a pull request whose workflow patch waits for `/autopilot workflows`
+  # (its board's `workflows`, #1045), an answer in words of someone who
+  # decides (no command, no @mention) leaves that wait (#1202 C3): the patch
+  # comes off its board, kept as `workflows_declined`, and the continue runs
+  # a round without it, whose prompt carries the answer.
   answer:
     name: The autopilot's answer
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
@@ -262,8 +267,12 @@ jobs:
                   *) echo "::error::Whether #$stopped is a draft could not be read, so the comment was not taken: $(head -c 200 "$RUNNER_TEMP/draft.err"). Comment again once GitHub answers."; exit 1 ;;
                 esac
               fi
-              hint=$(LABELS="$labels" AUTHOR_IS_BOT="$author_is_bot" WAITS="$waits" READY_TOP="$ready_top" python3 .dx-central/scripts/autopilot.py hint)
-              case $hint in waits|ready) ;; *) nothing ;; esac
+              # #1202 C3: a workflow patch that waits for `/autopilot
+              # workflows` (its board's `workflows`): an answer in words is
+              # no reply to the review, it leaves that wait.
+              workflows=$(ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state get workflows 2>/dev/null) || workflows=null
+              hint=$(LABELS="$labels" AUTHOR_IS_BOT="$author_is_bot" WAITS="$waits" READY_TOP="$ready_top" WORKFLOWS="$workflows" COMMAND="$command" python3 .dx-central/scripts/autopilot.py hint)
+              case $hint in waits|ready|workflows) ;; *) nothing ;; esac
             else
               hint=stop
               case ",$labels," in *,needs-human,*) ;; *) nothing ;; esac
@@ -333,6 +342,18 @@ jobs:
                 echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
                 exit 1
               fi
+            fi
+            if [ "$hint" = workflows ]; then
+              # #1202 C3: the patch stops waiting, kept on the board as
+              # declined by this answer, and the round runs without it; the
+              # answer reaches its prompt with the others. A board that
+              # cannot be written fails the job, and no label moves.
+              declined=$(jq -cn --arg by "$LOGIN" --arg at "${COMMENTED_AT:-$(date -u +%FT%TZ)}" '{by: $by, at: $at}')
+              if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set workflows= "workflows_declined=$declined" 2> "$RUNNER_TEMP/board.err"; then
+                echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
+                exit 1
+              fi
+              gh pr comment "$stopped" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The workflow patch no longer waits for \`/autopilot workflows\`: $LOGIN answered in words, so the autopilot runs a round without it, and their answer reaches the agent." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null
             fi
             if [ "$hint" = stop ]; then
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$stopped/labels/needs-human" >/dev/null

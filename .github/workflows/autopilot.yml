@@ -211,7 +211,8 @@ name: Autopilot
 # never touching .github/workflows except in the organisation's own
 # repository, #498, where a person merges them; anywhere else a change to
 # one is left as a patch on the pull request, #1045, which a decider's
-# `/autopilot workflows` pushes, issue-claim.yml), and apply each intent through the same
+# `/autopilot workflows` pushes, issue-claim.yml, but a change to a caller
+# the organisation's sync writes, dropped and said, #1202), and apply each intent through the same
 # checks a person's run uses. What the helpers check in the agent's job is
 # only feedback to the agent.
 #
@@ -2414,7 +2415,8 @@ jobs:
             fi
             # #1045: the patch on the pull request (or the one already
             # there), before the ready's push is decided: while one waits,
-            # the pull request stays a draft.
+            # the pull request stays a draft. A synced caller's change is
+            # dropped from it first, read from this checkout (#1202 C2).
             wf_state=$(PATCH="${wf_patch:-}" HEAD="$(git rev-parse "origin/$BRANCH")" python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
             core_check HEAD
             # #820: a round that ends ready pushes once, after the pull

@@ -39,7 +39,10 @@
 # (the autopilot's test-first still writes its failing test). Complete (G1,
 # scripts/issue-schema.py), and its author one `who-decides` lets add
 # `accepted` (#624, deciders.py may accepted, which the autopilot asks
-# again), it is accepted with its writing: its PRD sealed
+# again), it is accepted with its writing, once a Spec it already has
+# passes G3 (#1202 C4, issue-schema.py check --stage spec; one that fails
+# is neither sealed nor accepted: `awaiting-acceptance`, and a reply that
+# says what G3 needs; with no Spec yet, the autopilot writes it): its PRD sealed
 # on the receipts branch in its author's name (receipts.py seal-prd,
 # ACCEPTED_HOW=own-bug, with SEAL_TOKEN, which writes contents), then
 # `accepted`, and the board; the gate (issue-gate.sh) and the autopilot
@@ -178,6 +181,23 @@ own_accept() {
     gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
     echo "Issue #$NUMBER: a maintainer's own Bug, but who-decides does not let @$AUTHOR accept it (exit $may_rc); it waits on those who decide."
     return 0
+  fi
+  # A Spec already written is checked as G3 checks it before anything is
+  # sealed (#1202 C4): one that would stop the autopilot at its draft waits
+  # here instead, on its author, with what G3 needs. A Bug with no Spec yet
+  # goes on: the autopilot writes it.
+  local g3 errors
+  if grep -q '^### Spec: ' "$BODY"; then
+    if ! g3=$(python3 "$here/issue-schema.py" check --stage spec --type Bug < "$BODY" 2>/dev/null); then
+      errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$g3" 2>/dev/null || echo "the check could not be read")
+      echo "accepted=false" >> "$out"
+      gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
+      gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null 2>&1 || true
+      reply="You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction. Its Spec does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so it is not sealed nor accepted yet. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` and the autopilot codes it in the organisation's runners, starting from a failing test."
+      gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
+      echo "Issue #$NUMBER: a maintainer's own Bug whose Spec fails G3 ($errors); the seal waits on its author."
+      return 0
+    fi
   fi
   # The seal first: the gate and the autopilot read the acceptance from it.
   if ! GH_TOKEN=${SEAL_TOKEN:-${GH_TOKEN:-}} ACCEPTED_BY=$AUTHOR ACCEPTED_HOW=own-bug python3 "$here/receipts.py" seal-prd >/dev/null; then
@@ -506,6 +526,14 @@ if [ "${1:-}" = "--test" ]; then
   if grep -q "^own=false" "$outf"; then echo "ok   C2 a role that cannot be read is no maintainer's"; else echo "FAIL C2 a role that cannot be read is no maintainer's"; fail=1; fi
   HAS_TYPE=Bug PERM=maintain B=$half o
   if grep -q "^own=true" "$outf" && grep -q "^accepted=false" "$outf" && ! grep -qE -- "--add-label" "$log" && [ -z "$(ls "$seals")" ] && grep -q "issue comment 7 .*incomplete" "$log"; then echo "ok   C2 an incomplete one is not accepted, gets no triage label, and waits on its author"; else echo "FAIL C2 an incomplete one is not accepted, gets no triage label, and waits on its author:"; cat "$log" "$outf"; fail=1; fi
+  # #1202 C4: a Spec that fails G3 is neither sealed nor accepted, and the reply says what G3 needs.
+  badspec=$(mktemp); { cat "$prd"; printf '\n### Spec: approach\n\nFix it.\n\n### Spec: files\n\na.py\n\n### Spec: tests\n\n- none yet\n'; } > "$badspec"
+  HAS_TYPE=Bug PERM=maintain B=$badspec o
+  if grep -q "^own=true" "$outf" && grep -q "^accepted=false" "$outf" && [ -z "$(ls "$seals")" ] && ! grep -q -- "--add-label accepted" "$log" \
+     && grep -q "issue comment 7 .*does not pass G3.*no test named for C1" "$log"; then
+    echo "ok   #1202 C4 a Spec that fails G3: no seal, no accepted, the reply says what G3 needs"
+  else echo "FAIL #1202 C4 a Spec that fails G3: no seal, no accepted, the reply says what G3 needs:"; cat "$log" "$outf"; fail=1; fi
+  rm -f "$badspec"
   if [ "$(HAS_TYPE=Bug PERM=admin NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR=boss own_bug)" = yes ] && [ "$(HAS_TYPE=Bug PERM=write NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR=alice own_bug)" = no ] && [ "$(HAS_TYPE=Bug PERM=admin NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR='a b' own_bug)" = no ]; then echo "ok   C2 own-bug-check: yes for a maintainer's Bug only"; else echo "FAIL C2 own-bug-check: yes for a maintainer's Bug only"; fail=1; fi
   rm -f "$prd" "$half" "$decider"
   # C5 (#564): the first reply says what happens next and whom it waits on.
