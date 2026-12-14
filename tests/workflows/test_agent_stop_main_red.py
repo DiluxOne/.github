@@ -196,37 +196,72 @@ def test_c1_agent_stop_on_a_step_main_also_fails_waits_quietly(ap, monkeypatch, 
 
 
 def test_c2_closing_the_main_red_issue_resumes_the_agent_stop(ap, monkeypatch):
-    need(ap, "MAIN_RED_STOP", "main_red_stopped")
+    need(ap, "MAIN_RED_STOP", "red_closed_of")
     mark = ap.MAIN_RED_MARK
     calls = []
 
     def fake_gh(*args, **kw):
         calls.append(args)
         if args[:2] == ("pr", "list"):
-            return json.dumps([{"number": 9, "author": {"login": "app/dilux-bot"}, "headRefOid": "h9", "body": "x\n\nCloses #7.\n"},
-                               {"number": 10, "author": {"login": "app/dilux-bot"}, "headRefOid": "h10", "body": "Closes #8"}])
+            return json.dumps([{"number": 9, "author": {"login": "app/dilux-bot"}, "headRefOid": "h9"}])
         if args[1].endswith("/issues/9/comments"):
             return json.dumps([[{"user": {"login": BOT}, "body": f"{ap.STOP}\n{mark.format(number=12)}\n{ap.MAIN_RED_STOP}\nx"}]])
-        if args[1].endswith("/issues/10/comments"):
-            return json.dumps([[{"user": {"login": BOT}, "body": mark.format(number=12)}]])
         if args[:3] == ("api", "-X", "PUT"):
             return "{}"
-        if args[:2] in (("issue", "edit"), ("label", "create")):
-            return ""
         raise AssertionError(args)
 
     monkeypatch.setattr(ap, "gh", fake_gh)
-    monkeypatch.setattr(ap.subprocess, "run", lambda *a, **k: Done())
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     monkeypatch.setenv("ISSUE", "12")
     assert ap.main(["main-red-closed"]) == 0
-    # Main merged into both, as #1068 C5 does.
+    # Main merged into the stopped draft, as #1068 C5 does.
     assert ("api", "-X", "PUT", f"repos/{REPO}/pulls/9/update-branch", "-f", "expected_head_sha=h9") in calls
-    assert ("api", "-X", "PUT", f"repos/{REPO}/pulls/10/update-branch", "-f", "expected_head_sha=h10") in calls
-    # The agent's stop resumes its round: its issue continues; a pull
-    # request whose checks waited needs no continue.
-    edits = [c for c in calls if c[:2] == ("issue", "edit")]
-    assert edits == [("issue", "edit", "7", "--repo", REPO, "--add-label", "autopilot:continue")]
+
+    # The sweep, which asks for continues, continues its round once.
+    board = {"main_red": ISSUE_URL, "main_red_head": "h9", "main_red_stop": True}
+    state = {"12": "closed"}
+    seen = []
+
+    def sweep_gh(*args, **kw):
+        seen.append(args)
+        if args[:2] == ("api", f"repos/{REPO}/issues/12"):
+            return state["12"] + "\n"
+        raise AssertionError(args)
+
+    def put(repo, n, item="issue", body=None, **k):
+        seen.append(("board", repo, n, item, k))
+        for key, v in k.items():
+            board.pop(key, None) if v is None else board.update({key: v})
+
+    monkeypatch.setattr(ap, "gh", sweep_gh)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), True))
+    monkeypatch.setattr(ap, "set_board", put)
+    pr = {"number": 9, "isDraft": True, "mergeStateStatus": "BEHIND", "labels": [{"name": "autopilot"}], "headRefOid": "h10",
+          "author": {"login": "app/dilux-bot"}, "closingIssuesReferences": [{"number": 7, "url": "https://github.com/o/r/issues/7"}]}
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/central")
+
+    def sweep(pr, labels=()):
+        monkeypatch.setattr(ap.sys, "stdin", __import__("io").StringIO(json.dumps({"pr": pr, "issue_labels": list(labels)})))
+        out = __import__("io").StringIO()
+        monkeypatch.setattr(ap.sys, "stdout", out)
+        assert ap.main(["sweep"]) == 0
+        return out.getvalue().split("\t")[0]
+
+    # Its issue still open: nothing but today's update.
+    state["12"] = "open"
+    assert sweep(pr) == "update"
+    state["12"] = "closed"
+    # A continue already asked for, or a person on it: no second continue,
+    # and the key stays for later.
+    assert sweep(pr, ["autopilot:continue"]) != "continue" and sweep(dict(pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}])) != "continue"
+    assert board["main_red_stop"] is True
+    assert sweep(pr) == "continue"
+    assert ("board", REPO, 9, "pr", {"main_red_stop": None}) in seen
+    # Once: the key is off its board.
+    assert sweep(pr) == "update"
+    # Never a pull request whose checks waited (no agent stop).
+    board.update({"main_red_stop": None})
+    assert ap.sweep_step(dict(pr, isDraft=False, mergeStateStatus="CLEAN"), [], red_closed=False)[0] != "continue"
 
 
 def test_c3_agent_stop_on_a_step_main_passes_stops_for_a_person(ap, monkeypatch, tmp_path):

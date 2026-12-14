@@ -2239,7 +2239,7 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
-def sweep_step(pr, issue_labels=(), runs=0, cap=5):
+def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -2253,6 +2253,10 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5):
     author = (pr.get("author") or {}).get("login", "") if isinstance(pr.get("author"), dict) else str(pr.get("author") or "")
     if "autopilot" not in labels or author not in BOT_LOGINS:
         return "", "not an autopilot pull request"
+    if pr.get("isDraft", True) and red_closed and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
+        # #1196: the agent stopped on a failure main had too, whose issue
+        # closed (`red_closed`): its round runs again, catching up.
+        return "continue", "the agent stopped on a failure of main whose issue is closed: its round runs again"
     if pr.get("isDraft", True):
         # Only behind, with no conflicting hunk (#563 C13): GitHub's
         # update-branch merges main in, a step with no model, and no run is
@@ -4261,19 +4265,6 @@ def main_red_stop_comment(number, issue_url, jobs, line, why):
             f"request's.** {inline_text(scrub(why), 600)}\n\n`make pre-pr` failed at a step that fails at the head of the default branch too "
             f"({runs}): {quoted_line(line)}\n\nSo nobody is asked for anything here. It waits on {issue_url}, the one issue of that failure; "
             "when that issue closes the default branch is merged in here and the autopilot continues.\n\n" + AI_LINE)
-
-
-def main_red_stopped(prs, number):
-    """Of the pull requests main_red_waiting finds for issue `number`, those
-    whose last mark is an agent's stop (#1196): the autopilot continues
-    them when it closes. Pure."""
-    out = []
-    for pr in prs or []:
-        marked = [str(c.get("body") or "") for c in pr.get("comments") or []
-                  if (c.get("user") or {}).get("login") in BOT_LOGINS and MAIN_RED_RE.search(str(c.get("body") or ""))]
-        if pr.get("number") in main_red_waiting([pr], number) and MAIN_RED_STOP in marked[-1]:
-            out.append(pr["number"])
-    return out
 
 
 def superseded(run_id, run_head, pr_head, review_conclusion, newer_runs):
@@ -8350,6 +8341,34 @@ def stop_main_red(repo, number, pr, why, line, jobs, sha):
     return 0
 
 
+def red_closed_of(pr, repo, issue_labels=()):
+    """Whether a draft the agent stopped on a failure main had too (#1196:
+    `main_red_stop` on its board) waits on an issue that closed: then the
+    sweep continues it, once (the key comes off its board here). Its
+    repository from the issue it closes, else `repo`. False when it cannot
+    be told (said on stderr)."""
+    if not isinstance(pr, dict) or not pr.get("isDraft") or not str(pr.get("number") or "").isdigit() or "autopilot:continue" in issue_labels:
+        return False
+    if "needs-human" in [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]:
+        return False
+    closes = (pr.get("closingIssuesReferences") or [{}])[0] or {}
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", str(closes.get("url") or ""))
+    there = m.group(1) if m else repo
+    try:
+        board = board_state(there, pr["number"], "pr")[0]
+        red = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+)", str(board.get("main_red") or ""))
+        if board.get("main_red_stop") is not True or not red:
+            return False
+        if gh("api", f"repos/{red.group(1)}/issues/{red.group(2)}", "--jq", ".state").strip() != "closed":
+            return False
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(there, pr["number"], "pr", main_red_stop=None)
+        return True
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::{there}#{pr.get('number')}: whether it waits on a closed issue of main could not be read ({str(err)[:200]})", file=sys.stderr)
+        return False
+
+
 def finish_stop(repo, number, pr, why, prepr=None):
     """A stop (`finish stop`): a person takes it (`needs-human`); but when
     the agent's own `make pre-pr` failed (prepr, its first error line) at a
@@ -9264,7 +9283,7 @@ def main(argv):
         except ValueError as err:
             print(f"sweep needs a JSON object on stdin ({err})", file=sys.stderr)
             return 64
-        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [])
+        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []))
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["conflict-note"]:
