@@ -21,7 +21,8 @@ name: Release watch
 # while a run of this workflow is queued or in progress.
 #
 # It runs on main's own code, never a fork's: workflow_run of the lane, on
-# main, in this repository; no workflow_dispatch, so no `previous` comes
+# main or on a merge group of main (the lane the merge queue's run started
+# carries its head branch, gh-readonly-queue/main/...), in this repository; no workflow_dispatch, so no `previous` comes
 # from anyone's input. Its tokens are minted in the `release` environment,
 # which only main may use.
 
@@ -35,9 +36,14 @@ permissions: {}
 jobs:
   watch:
     name: Watch the repositories for 30 minutes
+    # A lane run started by the merge queue's run carries that run's head
+    # branch, gh-readonly-queue/main/...: it is watched as one of main's
+    # (release-lane.py WATCH_IF).
     if: >-
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.head_branch == 'main'
+      (github.event.workflow_run.head_branch == 'main' ||
+       (github.event.workflow_run.event == 'workflow_run' &&
+        startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: release

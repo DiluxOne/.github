@@ -2419,15 +2419,20 @@ def passes_of(rows, ids, url):
 
 # The events a run of the lane on main's own code comes from: a run on
 # another event or branch (a dispatch from a branch whose release-lane.yml
-# was changed) may have uploaded anything, so its passes never count.
+# was changed) may have uploaded anything, so its passes never count. A
+# workflow_run lane carries the head branch of the run that started it: the
+# one the merge queue's run started (#1178) is on gh-readonly-queue/main/...
+# and runs main's own release-lane.yml, so it counts.
 LANE_EVENTS = ("workflow_run", "workflow_dispatch")
 
 
 def main_run(r, repo, branch="main"):
-    """Whether run `r` (the API's) is the lane on `repo`'s own `branch`.
-    Pure."""
+    """Whether run `r` (the API's) is the lane on `repo`'s own `branch`, or
+    a workflow_run lane on a merge group of it. Pure."""
     head = (r.get("head_repository") or {}).get("full_name")
-    return r.get("event") in LANE_EVENTS and r.get("head_branch") == branch and head in (None, repo)
+    name = str(r.get("head_branch") or "")
+    on_branch = name == branch or (r.get("event") == "workflow_run" and name.startswith(f"gh-readonly-queue/{branch}/"))
+    return r.get("event") in LANE_EVENTS and on_branch and head in (None, repo)
 
 
 def earlier_passes(repo, sha, nxt, run_id, ids, run=gh, limit=EARLIER_RUNS):
@@ -4897,6 +4902,10 @@ def self_test():
         return ""
     check("#929 C1: earlier_passes reads main's own lane runs newest first, skips this run, another event's, branch's or repository's, and one with no artifact, and takes the first with the key",
           (earlier_passes("o/r", "S", "N", "9", ["a"], lane_gh), [a[2] for a in calls929 if a[:2] == ("run", "download")]), ([{"id": "a", "in": "u7"}], ["8", "7"]))
+    q1178 = {"event": "workflow_run", "head_branch": "gh-readonly-queue/main/pr-9-abc", "head_repository": {"full_name": "o/r"}}
+    check("#1178: the lane the merge queue's run started is main's; a dispatch from a queue branch or another queue's is not",
+          [main_run(q1178, "o/r"), main_run(dict(q1178, event="workflow_dispatch"), "o/r"), main_run(dict(q1178, head_branch="gh-readonly-queue/x/pr-1-a"), "o/r")],
+          [True, False, False])
     check("#929 C1: no key, no earlier passes", earlier_passes("o/r", "S", "", "9", ["a"], lambda *a, input=None: 1 / 0), [])
     # #929 C2: a re-run's artifacts over the first's, and its moves.
     with tempfile.TemporaryDirectory() as d929:

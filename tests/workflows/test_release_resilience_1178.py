@@ -425,3 +425,28 @@ def test_c10_the_watch_reads_its_release_from_the_artifact(tmp_path):
         except ValueError:
             raised = True
         assert raised, wrong
+
+
+def test_c10_the_watch_takes_a_lane_the_merge_queue_started():
+    # A workflow_run run carries the head branch of the run that started it:
+    # the lane planned from the merge queue is on gh-readonly-queue/main/...
+    run = {"event": "workflow_run", "head_branch": "gh-readonly-queue/main/pr-9-abc", "head_repository": {"full_name": "O/.github"}}
+    assert lane.lane_run_watched(run, "O/.github")
+    assert lane.lane_run_watched(dict(run, head_branch="main"), "O/.github")
+    assert not lane.lane_run_watched(dict(run, event="workflow_dispatch"), "O/.github")
+    assert not lane.lane_run_watched(dict(run, head_branch="feat/1-x"), "O/.github")
+    assert not lane.lane_run_watched(dict(run, head_repository={"full_name": "f/.github"}), "O/.github")
+    assert scen.main_run(run, "O/.github")
+    assert not scen.main_run(dict(run, event="workflow_dispatch"), "O/.github")
+
+
+def test_c10_check_workflow_fails_a_watch_gated_on_main_alone(tmp_path):
+    import yaml
+    watch_wf = yaml.safe_load((ROOT / ".github/workflows/release-watch.yml").read_text(encoding="utf-8"))
+    watch_wf["jobs"]["watch"]["if"] = ("github.event.workflow_run.head_repository.full_name == github.repository && "
+                                       "github.event.workflow_run.head_branch == 'main'")
+    bad_watch = tmp_path / "watch.yml"
+    bad_watch.write_text(yaml.safe_dump(watch_wf))
+    seen = []
+    lane.check_workflow(lambda name, got, want=True: seen.append((name, got == want)), watch_path=str(bad_watch))
+    assert [name for name, ok in seen if not ok] == [n for n, _ in seen if "merge queue alone (WATCH_IF)" in n]

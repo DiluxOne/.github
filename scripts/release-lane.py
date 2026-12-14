@@ -1072,6 +1072,28 @@ def _raises(fn):
 
 MOVE_GROUP = "release-lane-move"
 
+# The lane runs release-watch.yml watches (#1178): this repository's, on
+# main or on a merge group of main. A run started by workflow_run carries
+# the head branch of the run that started it, so the lane the merge queue's
+# run started is on gh-readonly-queue/main/..., and a gate on main alone
+# would watch no release planned from the merge queue. Only a workflow_run
+# lane is taken on a queue branch: a dispatch from one is not main's. The
+# watch job's `if` is this text (check_workflow), `lane_run_watched` its
+# twin, tested on each branch.
+QUEUE_PREFIX = "gh-readonly-queue/main/"
+WATCH_IF = ("github.event.workflow_run.head_repository.full_name == github.repository && "
+            "(github.event.workflow_run.head_branch == 'main' || "
+            "(github.event.workflow_run.event == 'workflow_run' && "
+            f"startsWith(github.event.workflow_run.head_branch, '{QUEUE_PREFIX}')))")
+
+
+def lane_run_watched(r, repo):
+    """Whether release-watch.yml watches the lane run `r` (the API's) of
+    `repo`: WATCH_IF in Python. Pure."""
+    head = (r.get("head_repository") or {}).get("full_name")
+    branch = str(r.get("head_branch") or "")
+    return head == repo and (branch == "main" or (r.get("event") == "workflow_run" and branch.startswith(QUEUE_PREFIX)))
+
 
 def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "release-lane.yml"),
                    watch_path=os.path.join(ROOT, ".github", "workflows", WATCH)):
@@ -1102,10 +1124,9 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     check("#1178 C10: workflow: release-watch.yml has no workflow_dispatch, and runs on the lane's completed runs alone",
           ("workflow_dispatch" in watch_on, (watch_on.get("workflow_run") or {}).get("workflows"), "inputs." in open(watch_path, encoding="utf-8").read()),
           (False, ["Release lane"], False))
-    check("#1178 workflow: the watch runs on this repository's lane of main alone, reading another run's artifact",
-          ("head_repository.full_name == github.repository" in str(wjob.get("if")), "head_branch == 'main'" in str(wjob.get("if")),
-           wjob.get("permissions"), wjob.get("environment")),
-          (True, True, {"contents": "read", "actions": "read"}, "release"))
+    check("#1178 workflow: the watch runs on this repository's lane of main or of its merge queue alone (WATCH_IF), reading another run's artifact",
+          (" ".join(str(wjob.get("if")).split()), wjob.get("permissions"), wjob.get("environment")),
+          (WATCH_IF, {"contents": "read", "actions": "read"}, "release"))
 
     def tokens(job):
         return [st.get("with") or {} for st in jobs.get(job, {}).get("steps") or [] if "create-github-app-token" in str(st.get("uses"))]
@@ -1271,6 +1292,13 @@ def self_test():
            isinstance(_raises_value(lambda: watched_release({"version": "v7.4.0", "previous": "v6.9.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})), ValueError),
            isinstance(_raises_value(lambda: watched_release({"version": "v7.4.0", "major": "v7", "moved_at": "2026-12-14T10:00:00Z"})), ValueError)),
           ("v7.3.0", True, True))
+    lane_run = {"event": "workflow_run", "head_branch": "main", "head_repository": {"full_name": "O/.github"}}
+    check("#1178: the watch takes the lane of main and of its merge queue, never another branch, a dispatch from a queue branch or a fork",
+          [lane_run_watched(dict(lane_run, **d), "O/.github") for d in
+           ({}, {"head_branch": "gh-readonly-queue/main/pr-9-abc"}, {"event": "workflow_dispatch"}, {"head_branch": "feat/1-x"},
+            {"event": "workflow_dispatch", "head_branch": "gh-readonly-queue/main/pr-9-abc"}, {"head_branch": "gh-readonly-queue/other/pr-9-abc"},
+            {"head_repository": {"full_name": "f/.github"}, "head_branch": "gh-readonly-queue/main/pr-9-abc"})],
+          [True, True, True, False, False, False, False])
     held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
     check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
           (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
