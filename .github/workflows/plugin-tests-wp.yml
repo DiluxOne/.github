@@ -63,7 +63,11 @@ name: WordPress plugin tests (slow)
 # The PHP is the pack's (kinds/wordpress-plugin/pack.yml, `settings.php.tools`,
 # #85): the sites run on it (WP_ENV_PHP_VERSION, over the `phpVersion` of
 # the repository's `.wp-env.json`, which stays what a person runs locally),
-# and so do Composer and a suite's command. The ports and the mu-plugins are
+# and so do Composer and a suite's command. The WordPress is the pack's too
+# (`settings.wordpress.core`, #1148, wp-core.sh as WP_ENV_CORE) where the
+# repository's `.wp-env.json` leaves `core` null; the weekly scheduled run
+# takes the newest instead, and its failure opens one ci:weekly issue. The
+# ports and the mu-plugins are
 # the repository's `.wp-env.json`; nothing here knows them. Each job is a fresh runner, so a
 # single-site target needs no throwaway environment of its own. On the
 # organisation's VM each runner has ports of its own (WP_ENV_PORT,
@@ -373,7 +377,8 @@ jobs:
         run: |
           [ "$RESULT" = success ] || { echo "::error::The required plugins ($(printf '%s' "$REQUIRES" | tr '\n' ' ')) could not be fetched (the Required plugins job: $RESULT; its log names the repository). The suite does not run without them."; exit 1; }
       # The organisation's checkout whenever the suite runs: its
-      # offline-setup.sh keeps the site off the internet (#1147).
+      # offline-setup.sh keeps the site off the internet (#1147), and its
+      # wp-core.sh names the WordPress the site runs (#1148).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.GO == 'true'
         with:
@@ -412,6 +417,13 @@ jobs:
           set -euo pipefail
           command -v msgfmt >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext; }
           for po in languages/*.po; do msgfmt --check -o "${po%.po}.mo" "$po"; done
+      # #1148: the organisation's fixed WordPress, unless the repository
+      # pins its own; the weekly run tries the newest.
+      - name: The WordPress the site runs
+        if: env.GO == 'true' && github.event_name != 'schedule'
+        run: |
+          core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
+          echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
       # #1147: the site never reaches the internet; the repository's
       # .github/review-policy.yml `test-hosts` are the only hosts it may.
       - name: Offline
@@ -571,6 +583,13 @@ jobs:
           set -euo pipefail
           command -v msgfmt >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext; }
           for po in languages/*.po; do msgfmt --check -o "${po%.po}.mo" "$po"; done
+      # #1148: the organisation's fixed WordPress, unless the repository
+      # pins its own; the weekly run tries the newest.
+      - name: The WordPress the site runs
+        if: env.GO == 'true' && github.event_name != 'schedule'
+        run: |
+          core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
+          echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
       # #1147: the site never reaches the internet; the repository's
       # .github/review-policy.yml `test-hosts` are the only hosts it may.
       - name: Offline

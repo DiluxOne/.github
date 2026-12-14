@@ -56,7 +56,9 @@ kinds/<kind>/
 
 A repository can add to a list in `settings` from its own policy, never
 replace a value: it adds an exception, it does not turn a gate off (nor
-choose its own PHP: `php.tools` and `php.minimum` are the pack's alone). The
+choose its own PHP: `php.tools` and `php.minimum` are the pack's alone, nor
+its WordPress, `wordpress.core`, though a plugin that pins `core` in its
+`.wp-env.json` keeps it, #1148). The
 checks read that policy from the base branch, so a pull request cannot
 exempt itself; its additions apply once it has merged.
 

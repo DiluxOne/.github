@@ -51,7 +51,7 @@ pre-pr:
 pre-pr-make:
   run:
     - central=${DX_CENTRAL:-.dx-central}
-    - test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }
+    - 'test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
     - composer install --no-interaction --prefer-dist --no-progress
     - composer lint
     - composer stan
@@ -60,6 +60,8 @@ pre-pr-make:
     - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check languages; fi
     - npm ci --no-audit --no-fund
     - bash "$central/kinds/wordpress-plugin/offline-setup.sh" apply
+    - WP_ENV_CORE=$(bash "$central/kinds/wordpress-plugin/wp-core.sh")
+    - export WP_ENV_CORE
     - npx wp-env start
     - npx wp-env run tests-cli sh -c "cd wp-content/plugins/${PWD##*/} && php vendor/bin/phpunit -c phpunit-integration.xml"
     - plan=$(git diff --name-only origin/main...HEAD | DIR=. REPO_POLICY=.github/review-policy.yml python3 "$central/scripts/repro-ways.py" affected 2>/dev/null) || plan='{"targeted":false}'
@@ -205,6 +207,14 @@ settings:
       - phpstan/phpstan
       - phpstan/extension-installer
       - szepeviktor/phpstan-wordpress
+  # The WordPress the engine's wp-env sites run (#1148, wp-core.sh): every
+  # suite, Test first's ways and `make pre-pr`, for a plugin whose
+  # .wp-env.json leaves `core` null, so a WordPress release never turns every
+  # pull request red at once. Only the maintainer raises it, on purpose; the
+  # weekly run tries the newest WordPress and opens one ci:weekly issue when
+  # it fails. A plugin that pins a core of its own keeps it.
+  wordpress:
+    core: '7.2'
   plugin-check:
     # Every warning fails, as it does for the reviewer.
     strict: true
@@ -270,7 +280,7 @@ repro:
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts
         - bash {kind}/offline-setup.sh apply
-        - npx wp-env start
+        - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
       # The site never reaches wordpress.org (#1147): the runner fetches the
       # theme the report names, and WP-CLI installs it from the file
       # (`--force`: a theme the site bundles is replaced and activated).
@@ -327,7 +337,7 @@ repro:
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro-network.config.ts playwright.dx-repro-network.config.ts
         - bash {kind}/offline-setup.sh apply
-        - npx wp-env start
+        - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
         - bash {kind}/network-setup.sh "${PWD##*/}"
       run: npx playwright test -c playwright.dx-repro-network.config.ts --project=chromium {test}
       # The repository's network setup and teardown projects call
@@ -362,7 +372,7 @@ repro:
         - cp {kind}/playwright.dx-repro-single.config.ts playwright.dx-repro-single.config.ts
         - bash {kind}/single-site-setup.sh
         - bash {kind}/offline-setup.sh apply
-        - npx wp-env start
+        - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
       run: npx playwright test -c playwright.dx-repro-single.config.ts --project=chromium {test}
       relay:
         bin: node_modules/.bin/wp-env

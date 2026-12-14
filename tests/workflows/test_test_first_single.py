@@ -22,7 +22,7 @@ def test_c1_a_single_site_spec_plans_the_single_way(fresh):
     setup = test["spec"]["setup"]
     kind = str(KIND)
     assert f"bash {kind}/single-site-setup.sh" in setup, setup
-    assert setup.index(f"bash {kind}/single-site-setup.sh") < setup.index("npx wp-env start"), setup
+    assert setup.index(f"bash {kind}/single-site-setup.sh") < setup.index(f"core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start"), setup
     # Not the repository's setup project, which prepares a network.
     assert "playwright.dx-repro-single.config.ts" in test["spec"]["run"], test["spec"]["run"]
     config = (KIND / "playwright.dx-repro-single.config.ts").read_text(encoding="utf-8")
