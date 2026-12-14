@@ -310,3 +310,46 @@ def test_c7_previous_is_the_version_tag_at_v7_not_the_last_tag(tmp_path):
     # With no v7 (or no version tag at it), the plan's.
     fake = release_run(points=())
     assert lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path))["previous"] == "v7.4.0"
+
+
+def watch_run(v7="c75", points=("v7.5.0",), refused=True):
+    """A fake run for the watch's rollback of v7.4.0 (at c74): `v7` at
+    `v7`'s commit with the tags `points` there, and a push of `v7` that its
+    lease refuses when `refused`."""
+    def push(argv):
+        if refused and any(str(a).startswith("--force-with-lease") for a in argv):
+            raise RuntimeError("! [rejected] v7 -> v7 (stale info)")
+        return ""
+    return lane.Fake({"rev-parse --verify -q refs/tags/v7.4.0^{commit}": "c74\n", "rev-parse --verify -q refs/tags/v7^{commit}": f"{v7}\n",
+                      "tag --points-at": "\n".join(points) + "\n", "push": push, "gh release view": json.dumps({"body": "notes"})})
+
+
+def test_c8_a_rollback_after_a_later_release_moved_v7_leaves_it_and_says_why(tmp_path):
+    p = {"version": "v7.4.0", "previous": "v7.3.0", "major": "v7"}
+    link = "https://github.com/O/a/actions/runs/2"
+    fake = watch_run()
+    assert lane.rollback(p, {"html_url": link}, "O/.github", run=fake, root=str(tmp_path)) is False
+    pushes = [c for c in fake.calls if "push" in c]
+    assert pushes and all("--force-with-lease=refs/tags/v7:c74" in c for c in pushes)
+    why = f"`v7` stays at v7.5.0: a later release moved it before this failure was found ({link})"
+    edit = [c for c in fake.calls if c[:3] == ("gh", "release", "edit")]
+    assert edit and why in " ".join(edit[0]) and "moved back" not in " ".join(edit[0])
+    bug = [c for c in fake.calls if c[:3] == ("gh", "api", "repos/O/.github/issues")]
+    assert bug and why in " ".join(bug[0])
+
+
+def test_c8_a_rollback_while_v7_is_still_the_watched_release_moves_it_back(tmp_path):
+    p = {"version": "v7.4.0", "previous": "v7.3.0", "major": "v7"}
+    fake = watch_run(v7="c74", points=("v7.4.0",), refused=False)
+    assert lane.rollback(p, {"html_url": "https://github.com/O/a/actions/runs/2"}, "O/.github", run=fake, root=str(tmp_path)) is True
+    assert fake.has("git", "-C", str(tmp_path), "tag", "-f", "v7", "v7.3.0^{commit}")
+    assert fake.has("git", "-C", str(tmp_path), "push", "--force-with-lease=refs/tags/v7:c74", "origin", "refs/tags/v7")
+    edit = [c for c in fake.calls if c[:3] == ("gh", "release", "edit")]
+    assert edit and "moved back to v7.3.0" in " ".join(edit[0])
+
+
+def test_c8_a_release_whose_lease_is_refused_says_v7_did_not_move(tmp_path):
+    fake = release_run(lease_refused=True)
+    out = lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path))
+    assert "did not move" in out.get("error", "") and not out.get("moved_at")
+    assert fake.has("git", "-C", str(tmp_path), "push", "--force-with-lease=refs/tags/v7:c73", "origin", "refs/tags/v7")

@@ -454,7 +454,13 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     previous, lease = at_major(major, p["previous"], run, root)
     run("git", "-C", root, "tag", version, target)
     run("git", "-C", root, "push", "origin", f"refs/tags/{version}")
-    move(major, target, run, root)
+    try:
+        move(major, target, run, root, lease)
+    except RuntimeError as err:
+        # #1178: `vN` moved since it was read (a rollback, another lane):
+        # the tag is out, `vN` stays, and nothing is watched.
+        return {"version": version, "previous": previous,
+                "error": f"{version} is tagged, but {major} did not move: it was no longer at {lease[:12] or 'nothing'} when pushed ({err})"}
     out = {"moved_at": now(), "version": version, "previous": previous}
     # From here `vN` moved: whatever fails, the watch must still run.
     try:
@@ -625,11 +631,14 @@ def at_major(major, fallback, run=sh, root="."):
     return (max(tags, key=version_key) if tags else fallback), at
 
 
-def move(major, target, run=sh, root="."):
+def move(major, target, run=sh, root=".", expect=""):
     """`vN` at `target`, lightweight: a tag with no object of its own (an
-    annotated one breaks the organisation's required workflow)."""
+    annotated one breaks the organisation's required workflow); pushed
+    with a lease (#1178): only while `vN` is still at `expect` on the
+    remote (`""`, while there is no `vN`), else a RuntimeError and nothing
+    moves."""
     run("git", "-C", root, "tag", "-f", major, f"{target}^{{commit}}")
-    run("git", "-C", root, "push", "-f", "origin", f"refs/tags/{major}")
+    run("git", "-C", root, "push", f"--force-with-lease=refs/tags/{major}:{expect}", "origin", f"refs/tags/{major}")
 
 
 def now():
@@ -911,19 +920,40 @@ def runs_since(full, since, run=sh, before=None):
 
 def rollback(p, failure, repo, run=sh, root="."):
     """`vN` back at the previous release, a bug with the run's link, and
-    the release says so."""
-    major, link = p["major"], failure.get("html_url", "")
-    move(major, p["previous"], run, root)
-    bug = rollback_bug(p, link)
+    the release says so: True. Only while `vN` still points at the watched
+    version's commit (a lease on it, #1178): when a later release moved it
+    first, `vN` stays there, and the bug and the release say why: False."""
+    major, link, version = p["major"], failure.get("html_url", ""), p["version"]
+    watched = run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{version}^{{commit}}").strip()
+    try:
+        move(major, p["previous"], run, root, watched)
+        stays = ""
+    except RuntimeError:
+        stays, at = at_major(major, "", run, root)
+        if at == watched:
+            # Still the watched release's: the push failed for another reason.
+            raise
+        stays = stays or (at[:12] or "nothing")
+    note = (f"`{major}` stays at {stays}: a later release moved it before this failure was found ({link})" if stays
+            else f"{major} moved back to {p['previous']}: this release failed in a repository ({link}).")
+    bug = rollback_bug(p, link, stays and note)
     open_bug(repo, bug["title"], bug["body"], run)
-    body = json.loads(run("gh", "release", "view", p["version"], "--repo", repo, "--json", "body") or "{}").get("body", "")
-    run("gh", "release", "edit", p["version"], "--repo", repo, "--notes",
-        f"> {major} moved back to {p['previous']}: this release failed in a repository ({link}).\n\n{body}")
+    body = json.loads(run("gh", "release", "view", version, "--repo", repo, "--json", "body") or "{}").get("body", "")
+    run("gh", "release", "edit", version, "--repo", repo, "--notes", f"> {note}\n\n{body}")
+    return not stays
 
 
-def rollback_bug(p, link):
-    """The watch's bug, in the issue schema's sections (#694). Pure."""
+def rollback_bug(p, link, stays=""):
+    """The watch's bug, in the issue schema's sections (#694); with
+    `stays` (#1178), why `vN` stays where a later release moved it. Pure."""
     major, version, previous = p["major"], p["version"], p["previous"]
+    if stays:
+        return {"title": f"fix: {version} failed in a repository after a later release moved {major}",
+                "body": bug_body(f"Within 30 minutes of `{major}` moving to {version}, a run failed on the engine: {link}\n\n{stays}.",
+                                 f"Read the run {link}: it failed in one of the engine's own steps of an engine job (scripts/release-lane.py ENGINE_STEPS), or never started.",
+                                 f"{version} fails in an adopted repository; `{major}` was not moved back, since a later release already moved it, which may carry the same failure.",
+                                 [f"The cause of the failure in {link}, in the engine, fixed with a test that would have caught it, so the next release does not fail there."],
+                                 f"Given the fix, when the next release reaches the adopted repositories, then no run fails in the engine's own steps and `{major}` stays.")}
     return {"title": f"fix: {version} failed in a repository; {major} is back at {previous}",
             "body": bug_body(f"Within 30 minutes of `{major}` moving to {version}, a run failed on the engine: {link}\n\n`{major}` points at {previous} again.",
                              f"Read the run {link}: it failed in one of the engine's own steps of an engine job (scripts/release-lane.py ENGINE_STEPS), or never started.",
@@ -953,8 +983,7 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
             print(f"::warning::the watch could not read the runs: {failed}", file=sys.stderr)
         bad = first_failure(runs, central, since, minutes, before)
         if bad:
-            rollback(p, bad, repo, run, root)
-            return bad
+            return dict(bad, rolled_back=rollback(p, bad, repo, run, root))
         if waited >= minutes * 60:
             if failed:
                 raise RuntimeError(f"the watch could not read the runs at its last poll, nothing is known of the last minutes: {failed}")
@@ -1121,6 +1150,17 @@ def self_test():
     rolled = Fake({"rev-parse --verify": "c73\n", "tag --points-at": "v7.2.9\nv7.3.0\nv7-next\n"})
     check("#1178 C7: previous is the highest vN.x.y at vN's commit (v7.3.0 after v7.4.0 rolled back), with that commit; the plan's when there is none",
           (at_major("v7", "v7.4.0", rolled), at_major("v7", "v7.4.0", Fake({"rev-parse --verify": "c73\n"}))), (("v7.3.0", "c73"), ("v7.4.0", "c73")))
+    def stale_push(argv):
+        if any(str(a).startswith("--force-with-lease") for a in argv):
+            raise RuntimeError("stale info")
+        return ""
+    later = Fake({"refs/tags/v7.4.0^{commit}": "c74\n", "refs/tags/v7^{commit}": "c75\n", "tag --points-at": "v7.5.0\n", "push": stale_push,
+                  "gh release view": json.dumps({"body": "notes"})})
+    kept = rollback({"version": "v7.4.0", "previous": "v7.3.0", "major": "v7"}, {"html_url": "L"}, "O/.github", run=later)
+    check("#1178 C8: a rollback after a later release moved v7 is refused by its lease: v7 stays, and the release and the bug say why",
+          (kept, [c for c in later.calls if "push" in c][0][3:5], all("`v7` stays at v7.5.0: a later release moved it before this failure was found (L)" in " ".join(c)
+                                                                         for c in later.calls if c[:3] in (("gh", "release", "edit"), ("gh", "api", "repos/O/.github/issues")))),
+          (False, ("push", "--force-with-lease=refs/tags/v7:c74"), True))
     held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
     check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
           (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
@@ -1207,7 +1247,7 @@ def self_test():
         check("C4: vX.Y.Z is tagged at its merge commit, lightweight", (fake.has("git", "-C", root, "tag", "v7.10.1", "abc123"), fake.has("git", "-C", root, "push", "origin", "refs/tags/v7.10.1")), (True, True))
         tags = [c for c in fake.calls if c[3:4] == ("tag",)]
         check("C4: no tag is annotated", any("-a" in c or "-m" in c or "-s" in c for c in tags), False)
-        check("C4: v7 points at it, a force push of that ref alone", (fake.has("git", "-C", root, "tag", "-f", "v7", "abc123^{commit}"), fake.has("git", "-C", root, "push", "-f", "origin", "refs/tags/v7")), (True, True))
+        check("C4: v7 points at it, a force push of that ref alone", (fake.has("git", "-C", root, "tag", "-f", "v7", "abc123^{commit}"), any(c[:4] == ("git", "-C", root, "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") and c[-1] == "refs/tags/v7" for c in fake.calls)), (True, True))
         check("C4: its GitHub Release is published", fake.has("gh", "release", "create", "v7.10.1"), True)
         check("C4: no person's step: no release issue", fake.has("gh", "issue", "create"), False)
         check("C4: what the watch needs", (d["version"], d["previous"], "error" in d), ("v7.10.1", "v7.10.0", False))
@@ -1324,7 +1364,7 @@ def self_test():
         fake = merged(**{"gh release": missing})
         d = act(p, passed, "O/.github", run=fake, sleep=lambda s: None, root=root)
         check("the Release fails after v7 moved: still a release, with its error and what the watch needs",
-              (d["do"], bool(d.get("error")), bool(d.get("moved_at")), fake.has("git", "-C", root, "push", "-f", "origin", "refs/tags/v7")), ("release", True, True, True))
+              (d["do"], bool(d.get("error")), bool(d.get("moved_at")), any(c[:4] == ("git", "-C", root, "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") and c[-1] == "refs/tags/v7" for c in fake.calls)), ("release", True, True, True))
         # C5: one scenario fails.
         fake = Fake()
         failing = passed[:1] + [{"id": "spec-to-draft", "ok": False, "why": ["no label autopilot"], "run": "https://github.com/o/t/actions/runs/9"}]
@@ -1394,7 +1434,7 @@ def self_test():
         check("C6: the watch reads only the adopted repositories", (bool(reader.named("repos/O/a/")), bool(reader.named("repos/O/b/"))), (True, False))
         check("C6: the other repositories are only read, with the read token; every write is this repository's",
               (all(c[:2] == ("gh", "api") and "-X" not in c for c in reader.calls), all("repos/O/a" not in " ".join(c) for c in fake.calls)), (True, True))
-        check("C6: v7 points at the previous release again", (fake.has("git", "-C", root, "tag", "-f", "v7", "v7.10.0^{commit}"), fake.has("git", "-C", root, "push", "-f", "origin", "refs/tags/v7")), (True, True))
+        check("C6: v7 points at the previous release again", (fake.has("git", "-C", root, "tag", "-f", "v7", "v7.10.0^{commit}"), any(c[:4] == ("git", "-C", root, "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") and c[-1] == "refs/tags/v7" for c in fake.calls)), (True, True))
         made = [c for c in fake.calls if c[:3] == ("gh", "api", "repos/O/.github/issues")]
         check("C6: a bug with the run's link, of Type Bug", bool(made) and "https://github.com/O/a/actions/runs/2" in " ".join(made[0]) and "type=Bug" in made[0], True)
         edit = [c for c in fake.calls if c[:3] == ("gh", "release", "edit")]
@@ -1556,7 +1596,7 @@ def main(argv):
             return sh(*argv, input=input, env=read_env)
         bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), a.since,
                     minutes=a.minutes, every=a.every, read=read)
-        print(json.dumps({"rolled_back": bool(bad), "run": (bad or {}).get("html_url", "")}))
+        print(json.dumps({"rolled_back": bool(bad and bad.get("rolled_back")), "run": (bad or {}).get("html_url", "")}))
         return 0
     return 64
 
