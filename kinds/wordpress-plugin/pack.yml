@@ -34,7 +34,7 @@ pre-pr:
   - the review rules (scripts/review-rules.php with this pack's rules.yml)
 
 # How it runs them (`pre-pr-make`) is what runs on a workstation: Plugin
-# Check, the unit tests on the oldest PHP and the network suites stay the
+# Check, the unit tests on the oldest PHP and the E2E network suite stay the
 # pull request's and the queue's. `scripts/sync-repos.py pre-pr` writes these lines into
 # the repository's dx.mk, the `pre-pr` target its Makefile includes (#479,
 # scripts/pre-pr.py render). `run` is bash, one command a line, from the
@@ -63,7 +63,10 @@ pre-pr:
 # DX_PRE_PR_PORT and the next, by default two above WP_ENV_PORT (8890 and
 # 8891 beside wp-env's 8888 and 8889; on the organisation's runners, in the
 # slot's own range), which WP_BASE_URL and WP_NETWORK_URL name as CI's do;
-# destroyed at the end, never only stopped. No repository runs an image of its own
+# destroyed at the end, never only stopped. The integration suite runs on a
+# network, as plugin-tests-wp.yml's integration job does: the tests site
+# made a subdirectory network with the plugin network-activated
+# (network-setup.sh, the browser-network way's too). No repository runs an image of its own
 # (`WP_CLI_IMAGE`): the drift check reports a Makefile that still names
 # another (scripts/pre-pr.py tool_drift). `image` is the PHP image that
 # composer, php and wp run in (#1203, scripts/pre-pr.py in_image): none of
@@ -94,6 +97,7 @@ pre-pr-make:
     - python3 "$central/scripts/pre-pr.py" wp-env build/pre-pr
     - slug=${PWD##*/}
     - (cd build/pre-pr && npx wp-env start)
+    - (cd build/pre-pr && bash "$central/kinds/wordpress-plugin/network-setup.sh" "$slug")
     - (cd build/pre-pr && npx wp-env run tests-cli sh -c "cd wp-content/plugins/$slug && php vendor/bin/phpunit -c phpunit-integration.xml")
     - plan=$(git diff --name-only origin/main...HEAD | DIR=. REPO_POLICY=.github/review-policy.yml python3 "$central/scripts/repro-ways.py" affected 2>/dev/null) || plan='{"targeted":false}'
     - TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run

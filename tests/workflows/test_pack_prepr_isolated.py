@@ -131,3 +131,17 @@ def test_c2_destroyed_even_when_a_step_fails(tmp_path):
     assert done.returncode != 0
     calls = wp_env_calls(ran)
     assert calls and calls[-1]["args"][:3] == ["wp-env", "destroy", "--force"] and calls[-1]["cwd"] == str(work / "build" / "pre-pr"), calls
+
+
+def test_c3_integration_on_a_network(tmp_path):
+    done, ran, work = make_pre_pr(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = [c["args"] for c in wp_env_calls(ran)]
+    suite = [i for i, a in enumerate(calls) if "phpunit-integration.xml" in " ".join(a)]
+    assert len(suite) == 1, calls
+    # Before it, the tests site is a network with the plugin network-activated,
+    # as plugin-tests-wp.yml's integration job does (network-setup.sh).
+    before = calls[:suite[0]]
+    assert ["wp-env", "run", "tests-cli", "wp", "core", "is-installed", "--network"] in before, before
+    assert ["wp-env", "run", "tests-cli", "wp", "plugin", "activate", work.name, "--network"] in before, before
+    assert calls.index(["wp-env", "start"]) < before.index(["wp-env", "run", "tests-cli", "wp", "plugin", "activate", work.name, "--network"])
