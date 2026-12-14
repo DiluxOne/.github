@@ -115,13 +115,13 @@ def test_c3_the_eight_gates_carry_gate_true_in_the_real_file():
                                "high-risk-waits", "review-changes-asked", "caller-permission-585", "release-issue"}
     by_id = {s["id"]: s for s in real_conf()["scenarios"]}
     assert all(by_id[sid].get("gate") is True for sid in scen.GATES)
-    assert [p for p in scen.coverage(real_conf()["scenarios"], set(), quarantine=[]) if "gate" in p] == []
+    assert [p for p in scen.coverage(real_conf()["scenarios"], set(), quarantine=[]) if p.startswith("gate ")] == []
 
 
 def test_c3_a_gate_without_gate_true_or_missing_fails_naming_it():
     scenarios = gated()
     scenarios[0] = {k: v for k, v in scenarios[0].items() if k != "gate"}
-    got = [p for p in scen.coverage(scenarios, set()) if "gate" in p]
+    got = [p for p in scen.coverage(scenarios, set()) if p.startswith("gate ")]
     assert len(got) == 1 and scen.GATES[0] in got[0]
-    got = [p for p in scen.coverage(gated()[1:], set()) if "gate" in p]
+    got = [p for p in scen.coverage(gated()[1:], set()) if p.startswith("gate ")]
     assert len(got) == 1 and scen.GATES[0] in got[0]

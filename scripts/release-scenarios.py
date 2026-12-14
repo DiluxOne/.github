@@ -440,14 +440,23 @@ def quarantine_problems(scenarios, quarantine):
     return out
 
 
-def coverage(scenarios, wanted, statically=None, quarantine=None):
+def gate_problems(scenarios, gates=GATES):
+    """Each id of `gates` (GATES, #1178) that is no scenario, or a
+    scenario without `gate: true`. Pure."""
+    by_id = {s.get("id"): s for s in scenarios}
+    return [f"gate {g}: no scenario of {SCENARIOS}" if g not in by_id else f"gate {g}: its scenario says no `gate: true`"
+            for g in gates if g not in by_id or by_id[g].get("gate") is not True]
+
+
+def coverage(scenarios, wanted, statically=None, quarantine=None, gates=GATES):
     """What has no scenario, and what a scenario covers that is not wanted:
     ["... has no scenario"]. `statically` (the file's `statically:`, #707)
     names each transition (or step of the flow, #699) no scenario can cause
     in the test repository, with what holds it instead: it is covered by
     that, never by a scenario as well, and must be a transition or a flow
     with its reason. `quarantine` (the file's `quarantine:`, #1178) is
-    checked by `quarantine_problems`. Pure."""
+    checked by `quarantine_problems`, and each of `gates` must be a
+    scenario with `gate: true` (`gate_problems`). Pure."""
     covered, out, seen = set(), [], set()
     statically = statically or {}
     for w, why in sorted(statically.items()):
@@ -474,7 +483,7 @@ def coverage(scenarios, wanted, statically=None, quarantine=None):
     for w in sorted(wanted - covered - set(statically)):
         kind = "the flow" if w.startswith("flow:") else "the transition" if w.startswith(("next_step:", "sweep_step:")) else "the pair"
         out.append(f"{kind} {w} has no scenario in {SCENARIOS}")
-    return out + quarantine_problems(scenarios, quarantine if quarantine is not None else [])
+    return out + gate_problems(scenarios, gates) + quarantine_problems(scenarios, quarantine if quarantine is not None else [])
 
 
 # The labels a person may add or remove in a scenario that plays a step of
@@ -3303,6 +3312,10 @@ def problems(conf, root=ROOT):
 
 def self_test():
     failed = 0
+
+    def ungated(*a, **k):
+        # coverage of made-up scenarios, which carry none of GATES (#1178).
+        return coverage(*a, gates=(), **k)
     NONE = "saw labels none; the bot's newest comment: none"
 
     def check(name, got, want=True):
@@ -3327,13 +3340,13 @@ def self_test():
         check("pairs: each job's workflow with the events that reach it", pairs(root), {"triage.yml:issues", "claim.yml:issues", "claim.yml:schedule"})
         check("transitions: from autopilot.py's tuples", transitions(root), {"next_step:spec", "next_step:draft", "next_step:wait:accept", "next_step:merge-main:clean", "sweep_step:update"})
         some = [{"id": "s1", "covers": ["triage.yml:issues", "claim.yml:issues", "claim.yml:schedule", "next_step:spec", "next_step:wait:accept", "next_step:merge-main:clean", "sweep_step:update"], "opens": {"issue": {}}, "expect": {"labels": ["x"]}}]
-        got = coverage(some, wanted)
+        got = ungated(some, wanted)
         check("C2: a transition with no scenario fails, named", got, [f"the transition next_step:draft has no scenario in {SCENARIOS}"])
         some[0]["covers"].remove("claim.yml:schedule")
         some[0]["covers"].append("next_step:draft")
-        check("C2: a pair with no scenario fails, named", coverage(some, wanted), [f"the pair claim.yml:schedule has no scenario in {SCENARIOS}"])
+        check("C2: a pair with no scenario fails, named", ungated(some, wanted), [f"the pair claim.yml:schedule has no scenario in {SCENARIOS}"])
         some[0]["covers"] += ["claim.yml:schedule", "gone.yml:push"]
-        check("C2: a scenario covering what nothing wires is named", coverage(some, wanted), ["scenario s1: covers gone.yml:push, which no caller wires and no transition is"])
+        check("C2: a scenario covering what nothing wires is named", ungated(some, wanted), ["scenario s1: covers gone.yml:push, which no caller wires and no transition is"])
         some[0]["covers"].remove("gone.yml:push")
         q1178 = [{"id": "g", "gate": True}, {"id": "p"}]
         week = {"id": "p", "issue": 7, "since": "2026-12-01", "until": "2026-12-08"}
@@ -3342,16 +3355,19 @@ def self_test():
                quarantine_problems(q1178, [dict(week, until="2026-12-09")]), quarantine_problems(q1178, [week]), quarantine_problems(q1178, [dict(week, id="gone")])),
               (["quarantine: g is a gate (`gate: true`): a release never goes without it"], ["quarantine: p names no issue (a number) that fixes its flakiness"],
                ["quarantine: p is quarantined past 7 days (2026-12-01 to 2026-12-09)"], [], [f"quarantine: gone is no scenario of {SCENARIOS}"]))
-        check("#707: a transition `statically:` holds needs no scenario", coverage([{**some[0], "covers": [c for c in some[0]["covers"] if c != "next_step:draft"]}], wanted, {"next_step:draft": "autopilot.py --test"}), [])
+        check("#1178 C3: a gate that is no scenario, or whose scenario says no `gate: true`, fails naming it",
+              (gate_problems(q1178, ("g", "p", "gone")), gate_problems(q1178, ("g",))),
+              (["gate p: its scenario says no `gate: true`", f"gate gone: no scenario of {SCENARIOS}"], []))
+        check("#707: a transition `statically:` holds needs no scenario", ungated([{**some[0], "covers": [c for c in some[0]["covers"] if c != "next_step:draft"]}], wanted, {"next_step:draft": "autopilot.py --test"}), [])
         check("#707: `statically:` names only transitions, each with what holds it, and none a scenario covers too",
-              coverage(some, wanted, {"next_step:draft": "autopilot.py --test", "next_step:gone": "x", "claim.yml:schedule": "x", "next_step:spec": " "}),
+              ungated(some, wanted, {"next_step:draft": "autopilot.py --test", "next_step:gone": "x", "claim.yml:schedule": "x", "next_step:spec": " "}),
               ["statically: claim.yml:schedule is no transition of the state machine", "statically: next_step:gone is no transition of the state machine",
                "statically: next_step:spec says no test that holds it", "scenario s1: covers next_step:spec, which `statically:` says no scenario can cause",
                "scenario s1: covers next_step:draft, which `statically:` says no scenario can cause",
                "scenario s1: covers claim.yml:schedule, which `statically:` says no scenario can cause"])
         fork = wanted | {"issue-claim.yml:workflow_run", "fork-pull-request.yml:pull_request"}
         check("#1043: `statically:` holds the pairs only a fork causes, and no other pair",
-              coverage([{**some[0], "covers": [c for c in some[0]["covers"] if c not in ("next_step:draft", "claim.yml:schedule")]}], fork,
+              ungated([{**some[0], "covers": [c for c in some[0]["covers"] if c not in ("next_step:draft", "claim.yml:schedule")]}], fork,
                        {"next_step:draft": "x", "issue-claim.yml:workflow_run": "t", "fork-pull-request.yml:pull_request": "t", "claim.yml:schedule": "x"}),
               ["statically: claim.yml:schedule is no transition of the state machine"])
     import importlib.util
@@ -4749,7 +4765,7 @@ def self_test():
     wanted699 = {"flow:a", "flow:b", "next_step:spec"}
     s699 = {"id": "p", "covers": ["flow:a", "next_step:spec"], "opens": {"issue": {}}, "expect": {"hands": ["accepted"]}}
     check("#699 C7: a flow with no scenario fails, named; `statically:` may hold a flow, with its test",
-          (coverage([s699], wanted699), coverage([s699], wanted699, {"flow:b": "x.py --test"}), coverage([s699], wanted699, {"flow:c": "x"})),
+          (ungated([s699], wanted699), ungated([s699], wanted699, {"flow:b": "x.py --test"}), ungated([s699], wanted699, {"flow:c": "x"})),
           ([f"the flow flow:b has no scenario in {SCENARIOS}"], [], ["statically: flow:c is no transition of the state machine", f"the flow flow:b has no scenario in {SCENARIOS}"]))
     check("#699 C7: a scenario of the flow says its `hands`, names only the acceptance, and moves no other label",
           hands_problems([{"id": "n", "covers": ["flow:a"], "expect": {}}, {"id": "w", "covers": ["flow:a"], "expect": {"hands": ["needs-human"]}},
