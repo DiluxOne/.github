@@ -187,8 +187,11 @@ own_accept() {
   # here instead, on its author, with what G3 needs. A Bug with no Spec yet
   # goes on: the autopilot writes it.
   local g3 errors
+  # The threat trigger too, as G3 runs it (#958): this job has no checkout
+  # of the repository, so its kind is none and the organisation's entries
+  # apply.
   if grep -q '^### Spec: ' "$BODY"; then
-    if ! g3=$(python3 "$here/issue-schema.py" check --stage spec --type Bug < "$BODY" 2>/dev/null); then
+    if ! g3=$(python3 "$here/issue-schema.py" check --stage spec --type Bug --kind "" < "$BODY" 2>/dev/null); then
       errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$g3" 2>/dev/null || echo "the check could not be read")
       echo "accepted=false" >> "$out"
       gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true

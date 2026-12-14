@@ -54,6 +54,9 @@ def test_c1_prompt_puts_answers_after_prd_with_override():
     assert "overrides the PRD" in work, "no rule says the later answer overrides the PRD"
     assert work.index("</prd>") < work.index("overrides the PRD") < work.index(ANSWER)
     assert work.count(ANSWER) == 1
+    # The rule names when the PRD was sealed: an answer before it does not override it.
+    sealed = ap.prompt_work("o/r", "7", "8", "feat/7-x", PRD, [("C1", "x", None)], False, answered=documents, sealed_at="2026-12-14T10:00:00Z")
+    assert "sealed (at 2026-12-14T10:00:00Z) overrides the PRD" in sealed and "before the seal does not override it" in sealed
     # No answer, no rule.
     assert "overrides the PRD" not in ap.prompt_work("o/r", "7", "8", "feat/7-x", PRD, [("C1", "x", None)], False)
     # The Spec's prompt: what they settled since the acceptance, after the
@@ -88,14 +91,18 @@ def repository(tmp_path):
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "chore: base")
     base = git(repo, "rev-parse", "HEAD").strip()
-    with open(repo / ".github/workflows/plugin-checks.yml", "a", encoding="utf-8") as fh:
-        fh.write("# the agent's line: TOOL_VERSIONS=tool-versions.env\n")
+    # The agent's change takes the caller out of step: the sync would write over it.
+    (repo / ".github/workflows/plugin-checks.yml").write_text(synced.replace("plugin-tests-wp.yml@v7", "plugin-tests-wp.yml@main"), encoding="utf-8")
     (repo / ".github/workflows/mine.yml").write_text("on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 2\n", encoding="utf-8")
     git(repo, "commit", "-q", "-am", "ci: the versions (C1)")
     both = git(repo, "diff", "--binary", "--no-renames", f"{base}..HEAD", "--", ".github/workflows/")
     only = git(repo, "diff", "--binary", "--no-renames", f"{base}..HEAD", "--", ".github/workflows/plugin-checks.yml")
+    # An input the repository owns (repos.yml `repository-owned`): the sync keeps it.
+    (repo / ".github/workflows/plugin-checks.yml").write_text(synced.replace("slug: my-plugin", "slug: mine"), encoding="utf-8")
+    owned = git(repo, "diff", "--binary", "--no-renames", "HEAD~1", "--", ".github/workflows/plugin-checks.yml")
+    git(repo, "checkout", "-q", "--", ".")
     git(repo, "checkout", "-q", base)
-    return repo, both, only
+    return repo, both, only, owned
 
 
 class World:
@@ -158,7 +165,7 @@ class World:
 
 
 def test_c2_synced_caller_change_is_dropped(tmp_path, monkeypatch, capsys):
-    repo, both, only = repository(tmp_path)
+    repo, both, only, owned = repository(tmp_path)
     # A patch with the synced caller and a workflow of the repository's own:
     # only the own one waits for `/autopilot workflows`.
     (tmp_path / "both").mkdir()
@@ -179,6 +186,12 @@ def test_c2_synced_caller_change_is_dropped(tmp_path, monkeypatch, capsys):
     assert w.marked() == [] and "workflows" not in w.board(), "a pull request waits on /autopilot workflows for a synced caller"
     assert any("plugin-checks.yml" in b and "dropped" in b for b in w.posted), w.posted
     assert "needs-human" not in w.labels
+    # A change the sync keeps is no synced change: it waits as any other.
+    (tmp_path / "owned").mkdir()
+    w = World(tmp_path / "owned", monkeypatch, repo)
+    assert w.patch(owned) == 0
+    [marked] = w.marked()
+    assert "plugin-checks.yml" in marked and not any("dropped" in b for b in w.posted), w.posted
 
 
 # --- C3 ----------------------------------------------------------------------
@@ -192,7 +205,7 @@ ENTRY = {"sha256": "5" * 64, "comment": f"{PR_URL}#issuecomment-1", "id": 1, "he
 WAITS = {"role": "a maintainer", "what": "comment /autopilot workflows on the pull request to push its workflow patch"}
 
 
-def answer_on_workflows_wait(tmp_path, body):
+def answer_on_workflows_wait(tmp_path, body, ready=False, in_thread=False):
     """review-reply.yml's answer step as written, gh stood in: a decider
     comments BODY on draft pull request #9 (closing #7, opened by dilux-bot,
     labelled `autopilot`), whose board's workflow patch waits."""
@@ -203,8 +216,8 @@ def answer_on_workflows_wait(tmp_path, body):
           "  *closingIssuesReferences*) echo 7 ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
           "  'pr view 9 '*'--json state --jq'*) echo OPEN ;;\n"
-          "  'pr view 9 '*'--json isDraft,state'*) echo 'OPEN true' ;;\n"
-          "  'pr view 9 '*'--json isDraft'*) echo true ;;\n"
+          f"  'pr view 9 '*'--json isDraft,state'*) echo 'OPEN {str(not ready).lower()}' ;;\n"
+          f"  'pr view 9 '*'--json isDraft'*) echo {str(not ready).lower()} ;;\n"
           "  'pr view 9 '*'--json labels'*) echo autopilot ;;\n"
           f"  'pr view 9 '*'--json author'*) echo '{BOT_REST}' ;;\n"
           '  *"/events"*|*"/comments"*)\n'
@@ -225,7 +238,7 @@ def answer_on_workflows_wait(tmp_path, body):
             f"import runpy\nsys.path.insert(0, {str(scripts)!r})\nrunpy.run_path({str(scripts / 'autopilot.py')!r}, run_name='__main__')")),
     }
     ran = run(step("review-reply.yml", "back", "answer"), tmp_path, stubs={"gh": gh}, files=files, central=False,
-              env={"DX_BOT_LOGIN": BOT_REST, "LOGIN": "boss", "NUMBER": "9", "IS_PR": "true", "IN_THREAD": "false",
+              env={"DX_BOT_LOGIN": BOT_REST, "LOGIN": "boss", "NUMBER": "9", "IS_PR": "true", "IN_THREAD": str(in_thread).lower(),
                    "COMMENT_BODY": body, "COMMENTED_AT": "2026-12-14T11:58:00Z"})
     assert ran.code == 0, ran.stdout + ran.stderr
     return ran
@@ -238,6 +251,13 @@ def test_c3_words_answer_leaves_workflows_wait(tmp_path):
     # A round runs: dilux-bot's continue on the issue, and no person's label.
     assert ["gh", "issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"] in ran.calls, ran.calls
     assert not [c for c in ran.calls if any("needs-human" in str(a) for a in c)], ran.calls
+    # On a ready pull request the round is a fix round: its board carries the answer.
+    ran = answer_on_workflows_wait(tmp_path / "ready", "Leave it out.", ready=True)
+    sets = [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]]
+    assert any("workflows=" in c[5:] for c in sets) and any(a.startswith("answered_stop=") for c in sets for a in c[5:]), ran.calls
+    # A reply in a review thread is no words answer to the patch.
+    ran = answer_on_workflows_wait(tmp_path / "thread", "Why this line?", in_thread=True)
+    assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
     # `/autopilot workflows` is the command's (issue-claim.yml), never a words answer.
     ran = answer_on_workflows_wait(tmp_path / "command", "/autopilot workflows")
     assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
@@ -316,6 +336,10 @@ def test_c4_accept_with_writing_checks_spec_before_seal(tmp_path):
     assert not [c for c in ran.of("gh") if c[:2] == ["issue", "edit"] and "accepted" in c], ran.calls
     said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
     assert "G3" in said and "no test named for C2" in said, said
+    # G3's threat trigger too: a Spec that touches a workflow needs its threats.
+    ran, sealed = accept_own(tmp_path / "threats", BUG + SPEC_OK.replace("src/loader.py", ".github/workflows/ci.yml"))
+    assert ran.output.get("accepted") == "false" and sealed == [], ran.calls
+    assert any("Spec: threats" in " ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"]), ran.calls
     # A Spec that passes G3, or none yet (the autopilot writes it), is
     # accepted with its writing and sealed, as before.
     for name, body in (("good", BUG + SPEC_OK), ("none", BUG)):

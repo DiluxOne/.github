@@ -1130,7 +1130,12 @@ jobs:
           # delegated sub-issue nobody labelled, #575), reads no answer, with
           # a warning: an empty `since` would hand the prompt every comment
           # of theirs, from before the acceptance too.
-          since=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accepted") | .created_at' | sort | sed -n 1p) || since=""
+          accepted_at=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accepted") | .created_at' | sort) || accepted_at=""
+          since=$(sed -n 1p <<<"$accepted_at")
+          # #1202 C1: the PRD was sealed at its last `accepted`: an answer
+          # after it overrides the PRD in the prompt, one before it does not.
+          SEALED_AT=$(tail -n 1 <<<"$accepted_at")
+          export SEALED_AT
           [ -n "$since" ] || echo "::warning::#$NUMBER's first \`accepted\` could not be read: the agent reads no settled answer."
           # A reproduced bug's fix reads its test alone, never the report's
           # conversation (#84).
