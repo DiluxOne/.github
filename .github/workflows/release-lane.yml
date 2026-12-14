@@ -344,11 +344,11 @@ jobs:
     runs-on: ubuntu-latest
     # Past it GitHub cancels the job, not the run: the decision still reads
     # it as a timeout and opens its bug (#690). The play step stops first
-    # (its own timeout-minutes, above every scenario's limit of 15 minutes
-    # or less: release-scenarios.py plan, #694), leaving ten minutes for
-    # the results to be uploaded. The act step's SCENARIOS_TIMEOUT and
+    # (its own timeout-minutes, above ATTEMPTS (3, #1178) attempts of a
+    # scenario's limit of 15 minutes or less: release-scenarios.py plan,
+    # #694), leaving ten minutes for the results to be uploaded. The act step's SCENARIOS_TIMEOUT and
     # PLAY_TIMEOUT name these two numbers in the bug.
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment: release
     permissions:
       contents: read
@@ -410,7 +410,7 @@ jobs:
       # The test identity's token alone: the App token above is never here.
       - name: Play the group's scenarios at v7-next
         id: play
-        timeout-minutes: 20
+        timeout-minutes: 50
         env:
           GH_TOKEN: ${{ secrets.DX_TEST_TOKEN }}
           # The test identity's token that may fork the test repository,
@@ -425,7 +425,7 @@ jobs:
           # step's timeout: it stops, writes its results and exits first, and
           # a retry that does not fit in it is not played.
           status=0
-          python3 scripts/release-scenarios.py play --repo "$OWNER/$TEST_REPO" --ref v7-next --group "$GROUP" --out "$RUNNER_TEMP/results.md" --minutes 17 || status=$?
+          python3 scripts/release-scenarios.py play --repo "$OWNER/$TEST_REPO" --ref v7-next --group "$GROUP" --out "$RUNNER_TEMP/results.md" --minutes 47 || status=$?
           # A failing row fails the job, once its results are uploaded
           # (#929): `gh run rerun --failed` then replays this group. The
           # decision is still the act job's, which reads the group's row.
@@ -596,8 +596,8 @@ jobs:
           PLAY: ${{ needs.play.result }}
           BACK: ${{ needs.back.result }}
           # The play job's timeout-minutes and its play step's.
-          SCENARIOS_TIMEOUT: 30
-          PLAY_TIMEOUT: 20
+          SCENARIOS_TIMEOUT: 60
+          PLAY_TIMEOUT: 50
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
           DX_BOT_ID: ${{ vars.DX_BOT_ID }}

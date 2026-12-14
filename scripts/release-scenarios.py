@@ -140,7 +140,7 @@ after GitHub's back-off within the scenario's limit, then named.
         ref, each one first deleting its leftover `scenario/<id>` branch
         and closing the issues and pull requests an earlier run of it left
         (the `dx-scenario: <id>` mark first in every body it opens), and
-        again after (#694); a scenario that failed is played once more
+        again after (#694); a scenario that failed is played again, ATTEMPTS times at most
         (#843, `retried`) within what is left of N minutes, the player's
         own deadline below the play step's timeout (#878), less the first
         attempt's own time (RETRY_ALLOWANCE minutes at least) and a poll,
@@ -753,7 +753,7 @@ POLL = 75
 RATE_LIMIT = 5000
 # A scenario's limit, in minutes: its own `minutes`, or LIMIT; none past
 # MAX_LIMIT, which the play step's timeout-minutes in release-lane.yml
-# (20) stays above.
+# (50, #1178) stays above.
 LIMIT, MAX_LIMIT = 10, 15
 RUNNING = ("queued", "in_progress", "waiting", "requested", "pending")
 
@@ -818,15 +818,20 @@ def poll_budget(scenarios):
     or a re-run, `heads`: its view, the runs of its head and the runs; one
     more for an `expect` with `bot_labeled`, whose label events are read
     each poll once the rest holds, #699), every POLL seconds. Pure."""
-    def calls(s):
-        wants = [s.get("expect") or {}] + [st.get("until") or {} for st in s.get("steps") or [] if isinstance(st, dict)]
-        n = 3 if "pull" in (s.get("opens") or {}) and any(heads(w) for w in wants) else 2
-        return n + (1 if "bot_labeled" in (s.get("expect") or {}) else 0)
-    return sum(calls(s) * 3600 // POLL for s in scenarios)
+    return sum(poll_calls(s) * 3600 // POLL for s in scenarios)
 
 
-# The attempts a scenario can take in a play step (#843: one retry).
-ATTEMPTS = 2
+def poll_calls(s):
+    """The `gh` calls one poll of the scenario `s` makes (`poll_budget`).
+    Pure."""
+    wants = [s.get("expect") or {}] + [st.get("until") or {} for st in s.get("steps") or [] if isinstance(st, dict)]
+    n = 3 if "pull" in (s.get("opens") or {}) and any(heads(w) for w in wants) else 2
+    return n + (1 if "bot_labeled" in (s.get("expect") or {}) else 0)
+
+
+# The attempts a scenario can take in a play step (#843: one retry; #1178:
+# two, a flaky scenario often fails twice before it passes).
+ATTEMPTS = 3
 
 
 def setup_calls(s, bodies=None):
@@ -864,9 +869,12 @@ def setup_calls(s, bodies=None):
 
 def call_budget(scenarios, bodies=None):
     """The `gh` calls an hour every scenario played at once makes (#878):
-    its polls (`poll_budget`) and, for each of its ATTEMPTS, its setup and
-    cleanup (`setup_calls`). Pure."""
-    return poll_budget(scenarios) + sum(ATTEMPTS * setup_calls(s, bodies) for s in scenarios)
+    its polls and, for each of its ATTEMPTS, its setup and cleanup
+    (`setup_calls`). A scenario polls only while an attempt plays, so
+    (#1178) for its ATTEMPTS times its limit at most, an hour at most:
+    every attempt of every scenario, its polls and its setup, within one
+    hour. Pure."""
+    return sum(poll_calls(s) * min(60, ATTEMPTS * limit(s)) * 60 // POLL + ATTEMPTS * setup_calls(s, bodies) for s in scenarios)
 
 
 def timing(scenarios, bodies=None):
@@ -2574,43 +2582,53 @@ NOT_RETRIED = "not retried: no time left in the play step"
 
 
 def retried(s, attempt, minutes, deadline=None, clock=None, slept=None):
-    """The scenario `s` played by `attempt(minutes)`, and once more when it
-    failed (#843): the retry is limited to `min(limit(s), minutes)` and,
-    with a `deadline` (the player's end, on `clock`), to what is left of it
-    less (#878) an allowance for what is not its polls, the first
-    attempt's own time (its time on `clock` but what it slept, `slept`
-    the seconds slept so far), RETRY_ALLOWANCE minutes at least, and one
-    POLL its last poll may overrun by; with less than a minute it is not
-    played, and the row says so. The row gains
-    `attempts` (1 or 2) and, after a retry, `first_why` (the first
-    attempt's why); `flaky: true` when the retry passed, which makes it
-    `ok` with no `class`; failing on both, it keeps the first failure's
-    `class`."""
+    """The scenario `s` played by `attempt(minutes)`, and again while it
+    fails, ATTEMPTS times at most (#843, #1178): each attempt after the
+    first is limited to `min(limit(s), minutes)` and, with a `deadline`
+    (the player's end, on `clock`), to what is left of it less (#878) an
+    allowance for what is not its polls, the attempt before's own time (its
+    time on `clock` but what it slept, `slept` the seconds slept so far),
+    RETRY_ALLOWANCE minutes at least, and one POLL its last poll may
+    overrun by; with less than a minute it is not played, and the row says
+    so. The row gains `attempts` (1 to ATTEMPTS) and, after a retry,
+    `first_why` (the first attempt's why); `flaky: true` when a retry
+    passed, which makes it `ok` with no `class`; failing on every attempt,
+    it keeps the first failure's `class`."""
     clock = clock or time.monotonic
     began, napped = (clock(), slept() if slept else 0) if deadline is not None else (0, 0)
     first = attempt(minutes)
     if first.get("ok"):
         return dict(first, attempts=1)
-    budget = min(minutes, limit(s))
-    if deadline is not None:
-        now = clock()
-        own = (now - began) - ((slept() - napped) if slept else 0)
-        allowance = max(RETRY_ALLOWANCE * 60, own) + POLL
-        budget = min(budget, (deadline - now - allowance) / 60)
-    if budget < 1:
-        return dict(first, attempts=1, why=list(first.get("why") or []) + [NOT_RETRIED])
-    second = attempt(budget)
-    out = dict(second, attempts=2, first_why=list(first.get("why") or []))
-    if "triggered" in first or "triggered" in second:
-        # #843: what either attempt's runs triggered.
-        out["triggered"] = sorted(set(first.get("triggered") or []) | set(second.get("triggered") or []))
-    # #843: the row's class comes from both attempts: passing on its retry
-    # it is flaky and no failure's; failing on both, the first failure's.
+    rows = [first]
+    while len(rows) < ATTEMPTS:
+        budget = min(minutes, limit(s))
+        if deadline is not None:
+            now, nap = clock(), (slept() if slept else 0)
+            own = (now - began) - (nap - napped)
+            allowance = max(RETRY_ALLOWANCE * 60, own) + POLL
+            budget = min(budget, (deadline - now - allowance) / 60)
+            began, napped = now, nap
+        if budget < 1:
+            if len(rows) == 1:
+                return dict(first, attempts=1, why=list(first.get("why") or []) + [NOT_RETRIED])
+            break
+        rows.append(attempt(budget))
+        if rows[-1].get("ok"):
+            break
+    last = rows[-1]
+    out = dict(last, attempts=len(rows), first_why=list(first.get("why") or []))
+    if any("triggered" in r for r in rows):
+        # #843: what any attempt's runs triggered.
+        out["triggered"] = sorted({p for r in rows for p in r.get("triggered") or []})
+    # #843: the row's class comes from every attempt: passing on a retry
+    # it is flaky and no failure's; failing on each, the first failure's.
     out.pop("class", None)
-    if second.get("ok"):
+    if last.get("ok"):
         out["flaky"] = True
-    elif first.get("class") or second.get("class"):
-        out["class"] = first.get("class") or second.get("class")
+    else:
+        cls = next((r["class"] for r in rows if r.get("class")), None)
+        if cls:
+            out["class"] = cls
     return out
 
 
@@ -2632,7 +2650,7 @@ def play_group(conf, gid, repo, ref, run=None, sleep=None, minutes=20, run_id=No
     ambient GH_TOKEN, `gh` when `run` is None): their rows, or one failing
     row when `gid` is no group. `minutes` is the player's own deadline, on
     `clock` (#878: below the play step's timeout, which release-lane.yml
-    passes as `--minutes`): a scenario that failed is played once more
+    passes as `--minutes`): a scenario that failed is played again (ATTEMPTS times at most)
     within what is left of it (`retried`), and a transient `gh` error is
     retried within it (`patient`). `record`, when given, is called with
     the rows so far before the first attempt and after each, a scenario
@@ -2731,7 +2749,7 @@ def run_all(conf, repo, ref, only=(), run=gh, sleep=time.sleep, minutes=20, cent
     try:
         for s in conf.get("scenarios") or []:
             if not only or s["id"] in only:
-                # #843: a failure is played once more (`retried`).
+                # #843: a failure is played again (`retried`).
                 results.append(retried(s, lambda m, s=s: play(s, repo, ref, bodies, run, sleep, m, types=conf.get("types") or {}, run_id=run_id), minutes))
     finally:
         if moved_out is None:
@@ -3333,8 +3351,8 @@ def self_test():
            [st for s in real["scenarios"] for st in s.get("steps") or [] if "wait" in st]), ([], {75}, True, True, []))
     check("#726 #878: the real plan, every scenario polling at once with its setup, cleanup and retry, stays under the test identity's rate limit; a plan of many scenarios is refused",
           (call_budget(real["scenarios"], real["bodies"]) < RATE_LIMIT, poll_budget([{"opens": {"issue": {}}}, {"opens": {"pull": {}}, "expect": {"check": {"c": "success"}}}]),
-           timing([{"id": f"s{i}", "opens": {"pull": {}}, "expect": {"check": {"c": "success"}}} for i in range(30)])),
-          (True, 240, ["the plan's 30 scenarios call GitHub 5760 times an hour, polling every 75 seconds, with their setup, cleanup and retry, past the test identity's 5000"]))
+           timing([{"id": f"s{i}", "opens": {"pull": {}}, "expect": {"check": {"c": "success"}}} for i in range(40)])),
+          (True, 240, ["the plan's 40 scenarios call GitHub 5760 times an hour, polling every 75 seconds, with their setup, cleanup and retry, past the test identity's 5000"]))
     check("#878: a scenario's setup calls: its clear twice, its issue and its cleanup, its pull request, its steps, a land on main",
           [setup_calls(s) for s in ({"id": "i", "opens": {"issue": {}}}, {"id": "p", "opens": {"pull": {}}},
                                     {"id": "p", "opens": {"pull": {}}, "steps": [{"comment": "x"}, {"until": {"labels": ["y"]}}, {"push": "conflict"}]})],
@@ -3436,8 +3454,8 @@ def self_test():
           (got["ok"], got["why"], [c for c in forked if c[:2] == ("repo", "fork")]), (False, [FORK_NEEDS], []))
     lane = load_yaml(os.path.join(ROOT, ".github", "workflows", "release-lane.yml"))["jobs"]
     pstep = next(st for st in lane["play"]["steps"] if st.get("id") == "play")
-    check("C9: the limits the 20-minute run relies on: every scenario at once, each under the play step's 20 minutes, polled every 75 seconds",
-          ("max-parallel" in (lane["play"].get("strategy") or {}), max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 20, POLL,
+    check("C9 #1178: the limits the run relies on: every scenario at once, its ATTEMPTS attempts under the play step's 50 minutes, polled every 75 seconds",
+          ("max-parallel" in (lane["play"].get("strategy") or {}), ATTEMPTS * max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 50, POLL,
            pstep["env"].get(FORK_SECRET)), (False, True, 75, "${{ secrets.DX_TEST_FORK_TOKEN }}"))
     titles = []
 
@@ -3627,9 +3645,9 @@ def self_test():
                           {"id": "b", "covers": [], "opens": {"issue": {"title": "t"}}, "expect": {"labels": ["accepted"]}}], "bodies": {"b": "body"}}
     res = run_all(scen, "o/t", "v7-next", run=fake, sleep=lambda s: None, minutes=3, central="O/.github")
     check("run: a scenario whose expect holds passes, one whose does not fails, named", [(r["id"], r["ok"], r["why"]) for r in res], [("a", True, []), ("b", False, ["no label accepted", "saw labels awaiting-acceptance; the bot's newest comment: none"])])
-    # #843: b failed, so it played twice: its issues of both attempts too.
-    check("run: its issues are closed and locked after it", sum(1 for c in calls if c[:2] in (("issue", "close"), ("issue", "lock"))), 6)
-    check("#843 run: a scenario that failed is played once more, one that passed once", [(r["id"], r.get("attempts"), r.get("flaky")) for r in res], [("a", 1, None), ("b", 2, None)])
+    # #843 #1178: b failed, so it played three times: its issues of every attempt too.
+    check("run: its issues are closed and locked after it", sum(1 for c in calls if c[:2] in (("issue", "close"), ("issue", "lock"))), 8)
+    check("#843 #1178 run: a scenario that failed is played again, ATTEMPTS times at most, one that passed once", [(r["id"], r.get("attempts"), r.get("flaky")) for r in res], [("a", 1, None), ("b", 3, None)])
     check("#843 class: an `expect` that does not hold is the engine's", [r.get("class") for r in res], [None, "engine"])
     waits = {"id": "w", "opens": {"issue": {"title": "t", "body": "b"}}, "steps": [{"wait": 5}], "expect": {"labels": ["x"]}}
     check("#843 class: the player's own exception (a fixed wait) is the harness's",
@@ -3659,15 +3677,21 @@ def self_test():
     again = retried({"id": "c", "minutes": 15}, lambda m: tried.append(m) or {"id": "c", "ok": len(tried) > 1, "why": [] if len(tried) > 1 else ["fast"], "run": ""}, 20, 20 * 60, lambda: next(clock), lambda: next(naps))
     check("#843 #878 retry: the retry has what the player has left less RETRY_ALLOWANCE (the first attempt took 1 minute of its own) and a poll, at most the scenario's limit; passing, it is ok and flaky",
           (tried, again["ok"], again.get("flaky"), again["first_why"], table([again]).count("pass (flaky: fast)")), ([20, 10.75], True, True, ["fast"], 1))
-    clock, naps = iter([0, 9 * 60]), iter([0, 3 * 60])
+    clock, naps = iter([0, 9 * 60, 19 * 60]), iter([0, 3 * 60, 18 * 60])
     tried = []
     retried({"id": "c", "minutes": 15}, lambda m: tried.append(m) or {"id": "c", "ok": False, "why": ["slow"], "run": ""}, 20, 20 * 60, lambda: next(clock), lambda: next(naps))
     check("#878 retry: a first attempt whose own time (its setup and cleanup) passes RETRY_ALLOWANCE leaves the retry that much more",
           tried, [20, 20 - 9 - 6 - POLL / 60])
-    # #843: a retried row's class comes from both attempts.
-    both = iter([{"id": "k", "ok": False, "why": ["slow"], "run": "", "class": "infrastructure"}, {"id": "k", "ok": False, "why": ["no"], "run": "", "class": "engine"}])
-    check("#843 retry: failing on both attempts, the row keeps the first failure's class",
-          retried({"id": "k"}, lambda m: next(both), 20).get("class"), "infrastructure")
+    # #843 #1178: a retried row's class comes from every attempt.
+    both = iter([{"id": "k", "ok": False, "why": ["slow"], "run": "", "class": "infrastructure"}, {"id": "k", "ok": False, "why": ["no"], "run": "", "class": "engine"},
+                 {"id": "k", "ok": False, "why": ["no"], "run": "", "class": "harness"}])
+    thrice = retried({"id": "k"}, lambda m: next(both), 20)
+    check("#843 #1178 retry: failing on its ATTEMPTS attempts, the row keeps the first failure's class",
+          (thrice.get("class"), thrice["attempts"], ATTEMPTS), ("infrastructure", 3, 3))
+    third = iter([{"id": "k", "ok": False, "why": ["a"], "run": ""}, {"id": "k", "ok": False, "why": ["b"], "run": ""}, {"id": "k", "ok": True, "why": [], "run": ""}])
+    got = retried({"id": "k"}, lambda m: next(third), 20)
+    check("#1178 retry: failing twice and passing on its third attempt, the row is ok and flaky, with attempts 3 and the first failure's why",
+          (got["ok"], got.get("flaky"), got["attempts"], got["first_why"]), (True, True, 3, ["a"]))
     healed = iter([{"id": "k", "ok": False, "why": ["slow"], "run": "", "class": "engine"}, {"id": "k", "ok": True, "why": [], "run": "", "class": "harness"}])
     got = retried({"id": "k"}, lambda m: next(healed), 20)
     check("#843 retry: passing on its retry, the row is flaky and carries no failure's class",
