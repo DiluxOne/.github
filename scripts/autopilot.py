@@ -8118,7 +8118,12 @@ def main(argv):
             if not intact:
                 raise RuntimeError(f"#{pr}'s board was edited by hand")
             at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            drops = with_queue_drop(st.get("queue_drops"), queue_drop(failed[0]["head_branch"], at, jobs, failed))
+            kept = st.get("queue_drops")
+            bug = re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/issues/([0-9]+)", str(st.get("queue_bug") or ""))
+            if bug and json.loads(gh("api", f"repos/{repo}/issues/{bug.group(1)}") or "{}").get("state") == "closed":
+                # Its check's bug was closed (fixed): the drops count anew.
+                kept = []
+            drops = with_queue_drop(kept, queue_drop(failed[0]["head_branch"], at, jobs, failed))
             step = next_step({"issue": {"state": "OPEN"}, "lane": "queue", "pr": {"number": pr, "author_is_bot": True, "draft": False, "merge": "clean",
                                                                                  "dequeued": True, "queue_failed": True, "queue_drops": drops}})
             # A drop that is not the check's bug's again: the pull request

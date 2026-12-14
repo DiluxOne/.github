@@ -28,10 +28,11 @@ Check names:
 With E2E_SHARDS at N from 2 to 8, each suite is N entries of `e2e`, named
 "E2E (<name>) shard <i>/<N>", with `shard` "<i>/<N>" (scripts/e2e-run.sh
 passes it to Playwright as --shard), their own `artifact` and the `marker`
-artifact a shard that passed uploads. Two more outputs: `e2e-shards`, one
+artifact each shard uploads. Two more outputs: `e2e-shards`, one
 {check, name, shards} per suite, the aggregator job that keeps the check
-"E2E (<name>)" a ruleset requires and passes only when every shard left its
-marker; and `sharded`, true then. Off, `e2e-shards` is [] and `sharded`
+"E2E (<name>)" a ruleset requires and passes only when every shard's marker
+(its job's status, written on every attempt) says success; and `sharded`,
+true then. Off, `e2e-shards` is [] and `sharded`
 false: the jobs and their names are the same as before.
 
 An E2E suite's `site` is where the plugin is activated before `run`: `single`

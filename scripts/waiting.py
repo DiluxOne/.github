@@ -243,6 +243,22 @@ def rounds_spent(labels, state=None):
     return max(old, on_board if isinstance(on_board, int) else 0)
 
 
+_BUGS = {}
+
+
+def bug_open(url):
+    """Whether the issue at URL (https://github.com/<o>/<r>/issues/<n>) is
+    open (#1179), read once per run; one that cannot be read is not, so the
+    pull request waits on a person rather than on a bug nobody checked."""
+    if url not in _BUGS:
+        m = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+)", url)
+        try:
+            _BUGS[url] = bool(m) and gh("api", f"repos/{m.group(1)}/issues/{m.group(2)}", "--jq", ".state").strip() == "open"
+        except RuntimeError:
+            _BUGS[url] = False
+    return _BUGS[url]
+
+
 def blocker(pr, rounds=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None). Pure but for that."""
@@ -257,9 +273,11 @@ def blocker(pr, rounds=None):
     # #802: a board edited by hand reads as the most restrictive state.
     if not intact or not all(ok for _, ok in boards):
         return BOARD_EDITED, MAINTAINER
-    # Only at the head the queue dropped: a new head waits on its own checks.
+    # Only at the head the queue dropped, and while the bug is open: a new
+    # head waits on its own checks, a closed bug on whoever re-queues it.
     head = ((((pr.get("commits") or {}).get("nodes") or [{}])[-1] or {}).get("commit") or {}).get("oid") or ""
-    if autopilot and not pr.get("isDraft") and str(board.get("queue_bug") or "").startswith("https://github.com/") and head and board.get("queue_bug_head") == head:
+    bug = str(board.get("queue_bug") or "")
+    if autopilot and not pr.get("isDraft") and bug.startswith("https://github.com/") and head and board.get("queue_bug_head") == head and bug_open(bug):
         return QUEUE_BUG, BUG
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER

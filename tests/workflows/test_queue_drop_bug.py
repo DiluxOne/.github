@@ -260,6 +260,8 @@ def test_the_view_keeps_the_wait_on_the_bug(monkeypatch):
           "author": {"login": BOT}, "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
           "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "SUCCESS"}}}]}}
     monkeypatch.setattr(waiting, "BOT_LOGINS", (BOT,))
+    opened = {"https://github.com/o/r/issues/50": True}
+    monkeypatch.setattr(waiting, "bug_open", lambda url: opened[url])
     bug = {"queue_bug": "https://github.com/o/r/issues/50", "queue_bug_head": "h"}
     monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: (bug, True))
     waits = waiting.waits_of(pr, ["boss"])
@@ -267,5 +269,34 @@ def test_the_view_keeps_the_wait_on_the_bug(monkeypatch):
     # A new head waits on its own checks again, never on the bug.
     monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: (dict(bug, queue_bug_head="old"), True))
     assert waiting.waits_of(pr, ["boss"])["who"] == ["boss"]
+    # A closed bug: whoever re-queues it, never the closed bug.
+    monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: (bug, True))
+    opened["https://github.com/o/r/issues/50"] = False
+    assert waiting.waits_of(pr, ["boss"])["who"] == ["boss"]
     monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: ({}, True))
     assert waiting.waits_of(pr, ["boss"])["who"] == ["boss"]
+
+
+def test_a_closed_bug_counts_the_drops_anew(ap, monkeypatch):
+    runs = [{"id": 7, "name": "Plugin checks", "html_url": "https://github.com/o/r/actions/runs/7", "conclusion": "failure",
+             "head_branch": "gh-readonly-queue/main/pr-9-abc", "created_at": "2026-12-14T10:00:00Z"}]
+    board = {"queue_drops": [drop(i, ["x"]) for i in range(4)], "queue_bug": "https://github.com/o/r/issues/50", "queue_bug_head": "h"}
+    written = {}
+
+    def fake_gh(*args, **kw):
+        if "merge_group" in args[1]:
+            return json.dumps({"workflow_runs": runs})
+        if args[1] == "repos/o/r/issues/50":
+            return json.dumps({"state": state})
+        return json.dumps([{"jobs": [{"name": "x", "conclusion": "failure"}]}])
+
+    monkeypatch.setattr(ap, "gh", fake_gh)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (board, True))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: written.update(k))
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("PR", "9")
+    state = "open"
+    assert ap.main(["queue-step"]) == 0 and len(written["queue_drops"]) == 5 and "queue_bug" not in written
+    state = "closed"
+    assert ap.main(["queue-step"]) == 0
+    assert len(written["queue_drops"]) == 1 and written["queue_bug"] is None
