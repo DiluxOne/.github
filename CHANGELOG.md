@@ -2,11 +2,35 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.27.0](https://github.com/DiluxOne/.github/releases/tag/v7.27.0) · 2026-12-14
+
+### Features
+
+- the development build publishes while the release rehearses ([#1165](https://github.com/DiluxOne/.github/pull/1165))
+
+### Fixes
+
+- a fork's run cannot roll back the release ([#1173](https://github.com/DiluxOne/.github/pull/1173))
+- the release reads its version from the changelog alone ([#1170](https://github.com/DiluxOne/.github/pull/1170))
+- a push to main reruns what the merge queue tested ([#1168](https://github.com/DiluxOne/.github/pull/1168))
+
+### CI
+
+- the autopilot's agent gets 120 minutes, not 75 ([#1166](https://github.com/DiluxOne/.github/pull/1166))
+
+### Maintenance
+
+- **agents:** an agent never asks a maintainer for the engine's step ([#1180](https://github.com/DiluxOne/.github/pull/1180))
+
 ## [7.26.6](https://github.com/DiluxOne/.github/releases/tag/v7.26.6) · 2026-12-13
 
 ### Fixes
 
 - a PRD edited after acceptance drops its old Spec ([#1160](https://github.com/DiluxOne/.github/pull/1160))
+
+### Maintenance
+
+- release v7.26.6 ([#1161](https://github.com/DiluxOne/.github/pull/1161))
 
 ## [7.26.5](https://github.com/DiluxOne/.github/releases/tag/v7.26.5) · 2026-12-13
 
