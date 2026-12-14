@@ -40,15 +40,19 @@ name: WordPress plugin tests (slow)
 # runs none; an npm script runs whole), and the reproduction tests it
 # carries (tests/e2e/repro/) on the single site, in chromium
 # (scripts/e2e-run.sh). A change that touches a path nothing maps, a push to
-# main and the weekly run get every suite whole.
+# main, the release and the nightly run get every suite whole.
 #
-# Where the repository has a merge queue (DX_MERGE_QUEUE on, #451), the two
-# levels (#479): a pull request runs, in each E2E suite, the specs its change
-# touches (repro.affected), its reproduction tests and the smoke set
+# Where the repository has a merge queue (DX_MERGE_QUEUE on, #451), the
+# levels (#479, #1146, scripts/test-level.py): a pull request runs, in each
+# E2E suite, the specs its change touches (repro.affected, which the kind's
+# pack maps by convention), its reproduction tests and the smoke set
 # (`repro.smoke`, the pack's and the repository's), whether every path it
 # touches is mapped or not, and no suite when there are none; its
-# integration suites wait for the queue. The queue's group runs every suite
-# whole.
+# integration suites wait for the queue. The queue's group runs the same
+# specs when every path is mapped and every suite when one is not, and the
+# integration suites whole. The whole regression runs once: on the release
+# (the change that moves the kind's release marker, `Stable tag:`) and on
+# the nightly run, whose failure opens one issue and blocks nothing.
 #
 # A suite whose command is Playwright's own runs with one retry (#479,
 # scripts/e2e-run.sh): a test that fails and then passes on its retry is
@@ -164,6 +168,7 @@ jobs:
       php: ${{ fromJSON(steps.kind.outputs.settings || '{}').php.tools }}
       targeted: ${{ steps.targeted.outputs.plan }}
       quick: ${{ steps.targeted.outputs.quick }}
+      e2e-level: ${{ steps.level.outputs.e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,23 +195,25 @@ jobs:
       # A pull request runs the reproduction tests it carries and the tests
       # its repository maps to the paths it touches (#352, `repro.affected`
       # in its kind's pack and its .github/review-policy.yml), not the whole
-      # end-to-end suite: that is for a push to main and the weekly run. A
+      # end-to-end suite: that is for the release and the nightly run. A
       # repository that maps nothing, or a change that touches nothing
       # mapped, runs the whole suite as before. The map is the base branch's
       # (HEAD^1 of the merge commit), as scripts/changes.sh reads the policy:
-      # a pull request cannot narrow its own required run.
+      # a pull request cannot narrow its own required run, and so are the
+      # specs a convention names (BASE_REF, #1146).
       # Where the repository has a merge queue (#479), a pull request runs
       # only the mapped tests, its reproduction tests and the smoke set
-      # (`repro.smoke`), and the queue's group runs every suite whole:
-      # `quick` says whether there is any of them to run.
+      # (`repro.smoke`): `quick` says whether there is any of them to run.
+      # The queue's group runs the same map (#1146): every suite only when a
+      # path it touches is mapped to none (scripts/test-level.py).
       - name: The tests this pull request runs
         id: targeted
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           CENTRAL: .dx-central
         run: |
           git show HEAD^1:.github/review-policy.yml > "$RUNNER_TEMP/base-policy.yml" 2>/dev/null || : > "$RUNNER_TEMP/base-policy.yml"
-          plan=$(git diff --name-only HEAD^1 HEAD 2>/dev/null | DIR=. REPO_POLICY="$RUNNER_TEMP/base-policy.yml" python3 .dx-central/scripts/repro-ways.py affected 2>/dev/null) || plan='{"targeted":false}'
+          plan=$(git diff --name-only HEAD^1 HEAD 2>/dev/null | DIR=. BASE_REF=HEAD^1 REPO_POLICY="$RUNNER_TEMP/base-policy.yml" python3 .dx-central/scripts/repro-ways.py affected 2>/dev/null) || plan='{"targeted":false}'
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
           quick=$(jq -r 'if (((.tests // []) + (.smoke // []) + (.repro // [])) | length) > 0 then "true" else "false" end' <<<"$plan" 2>/dev/null) || quick=false
           echo "quick=$quick" >> "$GITHUB_OUTPUT"
@@ -228,6 +235,18 @@ jobs:
           DEFAULT_POLICY: .dx-central/policy/review-policy.default.yml
           EVENT: ${{ github.event_name }}
         run: bash .dx-central/scripts/kind.sh
+      # #1146: how much of the regression this run holds. The whole of it
+      # runs on the release (the change that moves the kind's release marker)
+      # and on the nightly run; a pull request and the queue's group run what
+      # the change maps to. No answer keeps each suite's older rule.
+      - name: How much runs (scripts/test-level.py)
+        id: level
+        if: ${{ !cancelled() }}
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE: ${{ vars.DX_MERGE_QUEUE }}
+          SETTINGS: ${{ steps.kind.outputs.settings }}
+        run: test ! -f .dx-central/scripts/test-level.py || python3 .dx-central/scripts/test-level.py
 
   required-plugins:
     name: Required plugins (from the organisation)
@@ -444,12 +463,15 @@ jobs:
         # no check a ruleset requires, so the pull request stays blocked).
         suite: ${{ fromJSON(needs.changes.outputs.e2e || '[{"check":"No test plan (What changed failed)","enabled":false,"timeout":5,"noplan":true}]') }}
     env:
-      # Two levels (#451, #479): where the repository has a merge queue, a
-      # pull request runs the specs its change touches (repro.affected), its
-      # reproduction tests and the smoke set (repro.smoke), nothing when
-      # there are none; the queue's group runs every suite whole.
-      GO: ${{ matrix.suite.enabled && needs.changes.outputs.code != 'false' && !(github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && needs.changes.outputs.quick != 'true') }}
-      LEVEL: ${{ github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '' }}
+      # The levels (#479, #1146, scripts/test-level.py): where the
+      # repository has a merge queue, a pull request runs the specs its change
+      # touches (repro.affected), its reproduction tests and the smoke set
+      # (repro.smoke), nothing when there are none; the merge's gate (the
+      # queue's group, or the pull request without a queue) the same, or
+      # every suite when a path it touches is mapped to none; the release
+      # and the nightly run, every suite whole.
+      GO: ${{ matrix.suite.enabled && needs.changes.outputs.code != 'false' && !((needs.changes.outputs.e2e-level || (github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '')) == 'pr' && needs.changes.outputs.quick != 'true') }}
+      LEVEL: ${{ needs.changes.outputs.e2e-level || (github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '') }}
       # The site's PHP, the pack's, over the repository's .wp-env.json.
       WP_ENV_PHP_VERSION: ${{ needs.changes.outputs.php }}
     steps:
@@ -611,9 +633,11 @@ jobs:
         # neither port is set and each repository keeps its own defaults.
         # scripts/e2e-run.sh runs every suite (an older central without it:
         # the command as it is). A targeted pull request (#352) runs only
-        # what it touches, and one where the queue runs every suite (LEVEL
-        # pr, #479) the mapped tests and the smoke set; anything else runs
-        # the suite whole, with one retry where the command is Playwright's.
+        # what it touches, and one where the queue is the merge's gate (LEVEL
+        # pr, #479) the mapped tests and the smoke set; the gate itself
+        # (LEVEL queue, #1146) the same when every path is mapped; anything
+        # else runs the suite whole, with one retry where the command is
+        # Playwright's.
         run: |
           [ -z "${WP_ENV_PORT:-}" ] || export WP_BASE_URL="http://localhost:$WP_ENV_PORT"
           [ -z "${WP_ENV_TESTS_PORT:-}" ] || export WP_NETWORK_URL="http://localhost:$WP_ENV_TESTS_PORT"

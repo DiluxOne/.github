@@ -604,7 +604,7 @@ files:
       org: any
       repo: add-only
       limit: a repository adds exceptions with `kind-settings`, never turns a gate off
-      read-by: [scripts/policy.py]
+      read-by: [scripts/policy.py, scripts/test-level.py]
       issue: "#191"
       says: The kind's settings for its checks.
     - key: autopilot
