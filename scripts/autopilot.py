@@ -8655,8 +8655,8 @@ def main(argv):
         if core_wait and pr:
             # #1177 C6: a draft that waits on the core after the agent's
             # work: its question or stop, or a `make pre-pr` that did not
-            # pass (CORE_PREPR, `verify`'s verdict: the held-back `ready`
-            # wrote no `prepr`), ends the run as it would anyway (the next round checks
+            # pass (CORE_PREPR, `verify`'s verdict; the held `ready` wrote
+            # it as `prepr` too, CORE_HELD), ends the run as it would anyway (the next round checks
             # the core again), never hidden behind the wait.
             said = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "comments") or "{}").get("comments") or []
             started_at = os.environ.get("STARTED", "")
