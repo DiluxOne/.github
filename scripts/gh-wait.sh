@@ -150,21 +150,21 @@ def core(text):
     return res if isinstance(res, dict) else {}
 calls = int(os.environ["CALLS"] or 0)
 now, start = core(os.environ["NOW"]), core(os.environ["START"])
-out = [f"GitHub API: this job ran {calls} calls through gh."]
+out = ["GitHub API: this job ran %d calls through gh." % calls]
 c, g = now.get("core") or {}, now.get("graphql") or {}
 if "remaining" in c:
     reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(c.get("reset") or 0)))
-    left = f"The App'"'"'s budget left: core {c["remaining"]} of {c.get("limit", "?")} (resets {reset})"
+    left = "The App\x27s budget left: core %s of %s (resets %s)" % (c.get("remaining"), c.get("limit", "?"), reset)
     if "remaining" in g:
-        left += f", GraphQL {g["remaining"]} of {g.get("limit", "?")}"
+        left += ", GraphQL %s of %s" % (g.get("remaining"), g.get("limit", "?"))
     out.append(left + ".")
     s = start.get("core") or {}
     if "remaining" in s and int(s.get("reset") or 0) == int(c.get("reset") or 0):
-        out.append(f"{int(s["remaining"]) - int(c["remaining"])} of the App'"'"'s budget spent since this job started (other jobs of the App included).")
+        out.append("%d of the App\x27s budget spent since this job started (other jobs of the App included)." % (int(s.get("remaining")) - int(c.get("remaining"))))
     elif "remaining" in s:
         out.append("The budget reset since this job started.")
 else:
-    out.append("The App'"'"'s budget left: unknown (the rate limit could not be read at the end).")
+    out.append("The App\x27s budget left: unknown (the rate limit could not be read at the end).")
 print(" ".join(out))
 ' 2>/dev/null) || line="GitHub API: this job ran ${calls:-0} calls through gh."
   echo "$line"
@@ -285,6 +285,9 @@ FAKE
   check "$(PATH="$t/bin:$PATH" real_gh)" "$t/bin/gh" "the real gh is the next one on PATH"
   mkdir -p "$t/wrap" && cp "$SELF" "$t/wrap/gh"
   check "$(PATH="$t/wrap:$t/bin:$PATH" real_gh)" "$t/bin/gh" "never this wrapper"
+  mkdir -p "$t/state" && printf .. > "$t/state/calls"
+  rc=0; out=$(PATH="$t/bin:$PATH" T="$t" RESET=1900000000 DX_RATE_STATE="$t/state" GITHUB_STEP_SUMMARY="$t/summary" bash "$SELF" --spent) || rc=$?
+  case $(cat "$t/summary" 2>/dev/null) in *"ran 2 calls through gh. The App's budget left: core 0 of ?"*) check "$rc" 0 "--spent: the calls and the budget left, in the summary" ;; *) check "$rc $out" "0 …ran 2 calls…" "--spent: the calls and the budget left, in the summary" ;; esac
   rc=0; reads_stdin api x -F "body=@-" || rc=1; check "$rc" 0 "body=@- reads stdin"
   rc=0; reads_stdin pr view 1 || rc=1; check "$rc" 1 "pr view reads none"
   [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
