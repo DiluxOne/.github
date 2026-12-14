@@ -101,6 +101,21 @@ if [ "${EVENT:-}" = "push" ] && [ -n "${HEAD_SHA:-}" ] && [ -n "${GH_TOKEN:-}" ]
   exit 0
 fi
 
+# The nightly run (#1146) runs the whole regression only on a day something
+# reached the default branch: when its head is older than a day, last
+# night's run already ran on it. Once a week (Monday, UTC) it runs anyway,
+# for the drift outside the repository (dependencies, the WordPress the
+# tests pin). A date that cannot be read runs everything.
+if [ "${EVENT:-}" = "schedule" ]; then
+  committed=$(git log -1 --format=%ct HEAD 2>/dev/null || true)
+  now=${DX_NOW:-$(date +%s)}
+  weekday=$(date -u -d "@$now" +%u)
+  if [ -n "$committed" ] && [ "$weekday" != 1 ] && [ $((now - committed)) -gt 86400 ]; then
+    tested "nothing reached the default branch since last night's run, which ran on this commit"
+    exit 0
+  fi
+fi
+
 if [ "${EVENT:-}" != "pull_request" ]; then
   everything "a ${EVENT:-?} run"
   exit 0
