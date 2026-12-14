@@ -450,7 +450,24 @@ jobs:
           printf '%s' "$BODY_TEXT" > "$RUNNER_TEMP/body.md"
           # An old needs-triage goes (#803: nothing sets it any more).
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label needs-triage >/dev/null 2>&1 || true
-          BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py seal-prd
+          # A Spec already on the issue passes G3 before the seal (#1202,
+          # receipts.py seal-prd exits 3 with its errors): one that fails is
+          # neither sealed nor accepted, as a maintainer's own Bug (C4):
+          # `accepted` comes off, `awaiting-acceptance` goes on, and one
+          # comment says what G3 needs. Its kind is none here (no checkout
+          # of the repository): the threat trigger's organisation entries apply.
+          rc=0; sealed=$(BODY="$RUNNER_TEMP/body.md" KIND="" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label accepted >/dev/null 2>&1 || true
+            gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and \`accepted\` came off. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` again." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null
+            echo "#$NUMBER's Spec fails G3 ($errors): not sealed."
+            exit 0
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          echo "$sealed"
           board=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py board)
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-board -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$board" >/dev/null

@@ -38,7 +38,7 @@ def test_a_stop_and_a_wait_on_the_autopilot_keep_their_meaning():
 
 def test_the_workflow_takes_the_ready_hint_into_a_fix_round():
     assert 'READY_TOP="$ready_top"' in WORKFLOW, "review-reply.yml never says the pull request is ready"
-    assert "case $hint in waits|ready) ;; *) nothing ;; esac" in WORKFLOW, "a ready hint is still dropped"
+    assert "case $hint in waits|ready|workflows) ;; *) nothing ;; esac" in WORKFLOW, "a ready hint is still dropped"
     assert 'if [ "$hint" = ready ]; then\n              draft=false' in WORKFLOW, "a ready hint does not reach the fix round's board"
 
 
