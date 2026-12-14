@@ -45,6 +45,7 @@ labels:
 - {name: autopilot, color: "1D76DB", description: "Opened by the autopilot from an accepted issue"}
 - {name: "autopilot:continue", color: "1D76DB", description: "On an issue: the autopilot continues its draft pull request, or starts it"}
 - {name: needs-human, color: "D93F0B", description: "The autopilot handed this over to a person"}
+- {name: expedite, color: "B60205", description: "A decider puts this issue first in its repository's core queue"}
 
 # One issue per run of the bots' recurring work (scripts/run-issue.sh, #188):
 # closed when the run needed no one, open with needs-human when it did.

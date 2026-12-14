@@ -64,6 +64,11 @@ TOKENS = {
         # rewrite: dispatch there, nothing else.
         "view": {"repositories": ".github", "permissions": {"actions": "write", "metadata": "read"}},
     },
+    # #1177 C1: a called sweep asks autopilot-sweep.yml of DiluxOne/.github
+    # to run: dispatch there, nothing else.
+    "autopilot-sweep.yml": {
+        "dispatch": {"repositories": ".github", "permissions": {"actions": "write", "metadata": "read"}},
+    },
 }
 APP_TOKEN = "actions/create-github-app-token@"
 
