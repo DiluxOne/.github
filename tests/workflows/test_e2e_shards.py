@@ -31,6 +31,14 @@ def plan(tmp_path, **env):
     return proc.returncode, proc.stdout, {k: json.loads(v) for k, v in outputs.items()}
 
 
+def need_shards():
+    """The change is there: at the base, an assertion that says so, never
+    a KeyError."""
+    wf = workflow("plugin-tests-wp.yml")
+    assert "e2e-shards" in wf.get("on", wf.get(True))["workflow_call"]["inputs"], "no input e2e-shards"
+    assert "e2e-result" in wf["jobs"], "no job e2e-result"
+
+
 # Today's plan, entry for entry: what a ruleset requires and each job reads.
 BEFORE_LEGACY = [{"check": "E2E (Playwright)", "name": "playwright", "site": "single", "run": "npx playwright test", "results": "build/e2e-results",
                   "artifact": "playwright-results", "timeout": 25, "enabled": True}]
@@ -43,6 +51,7 @@ BEFORE_SUITES = [{"check": "E2E (single)", "name": "single", "site": "single", "
 @pytest.mark.parametrize("shards", [None, "", "1"])
 @pytest.mark.parametrize("suites,before", [(None, BEFORE_LEGACY), (SUITES, BEFORE_SUITES)])
 def test_c4_unset_or_one_is_the_plan_of_before(tmp_path, shards, suites, before):
+    need_shards()
     env = {k: v for k, v in (("E2E_SHARDS", shards), ("E2E_SUITES", suites)) if v is not None}
     code, _, out = plan(tmp_path, **env)
     assert code == 0
@@ -52,6 +61,7 @@ def test_c4_unset_or_one_is_the_plan_of_before(tmp_path, shards, suites, before)
 
 
 def test_c4_the_jobs_keep_their_names_and_the_aggregator_is_skipped_unsharded():
+    need_shards()
     jobs = workflow("plugin-tests-wp.yml")["jobs"]
     assert jobs["e2e"]["name"] == "${{ matrix.suite.check }}"
     assert "needs.changes.outputs.e2e ||" in jobs["e2e"]["strategy"]["matrix"]["suite"]
@@ -68,6 +78,7 @@ def test_c4_the_jobs_keep_their_names_and_the_aggregator_is_skipped_unsharded():
 
 
 def test_three_shards_plan_three_jobs_per_suite_and_one_aggregator(tmp_path):
+    need_shards()
     code, _, out = plan(tmp_path, E2E_SHARDS="3", E2E_SUITES=SUITES)
     assert code == 0 and out["sharded"] is True
     assert [e["check"] for e in out["e2e"]] == [f"E2E ({n}) shard {i}/3" for n in ("single", "network") for i in (1, 2, 3)]
@@ -77,6 +88,7 @@ def test_three_shards_plan_three_jobs_per_suite_and_one_aggregator(tmp_path):
 
 @pytest.mark.parametrize("value", ["0", "9", "-1", "3.5", "two"])
 def test_c6_a_value_outside_one_to_eight_fails_the_plan_naming_it(tmp_path, value):
+    need_shards()
     code, stdout, out = plan(tmp_path, E2E_SHARDS=value)
     assert code != 0 and not out
     assert "e2e-shards" in stdout and "1 to 8" in stdout
@@ -99,6 +111,7 @@ def aggregate(folder, name="single", shards=3):
 
 @pytest.mark.parametrize("left_out", [None, 1, 2, 3])
 def test_c5_the_aggregator_passes_only_with_every_shard(tmp_path, left_out):
+    need_shards()
     _, _, out = plan(tmp_path, E2E_SHARDS="3", E2E_SUITES=SUITES)
     folder = tmp_path / "markers"
     folder.mkdir()
@@ -119,6 +132,7 @@ def test_c5_the_aggregator_passes_only_with_every_shard(tmp_path, left_out):
 
 @pytest.mark.parametrize("status", ["failure", "cancelled"])
 def test_c5_a_shard_that_failed_or_was_cancelled_fails_the_check_even_after_an_older_success(tmp_path, status):
+    need_shards()
     _, _, out = plan(tmp_path, E2E_SHARDS="3")
     folder = tmp_path / "markers"
     folder.mkdir()
@@ -135,6 +149,7 @@ def test_c5_a_shard_that_failed_or_was_cancelled_fails_the_check_even_after_an_o
 
 
 def test_c5_every_shard_writes_its_result_on_every_attempt_and_its_suite_finds_it():
+    need_shards()
     jobs = workflow("plugin-tests-wp.yml")["jobs"]
     steps = jobs["e2e"]["steps"]
     upload = steps[-1]
@@ -153,6 +168,7 @@ def test_c5_every_shard_writes_its_result_on_every_attempt_and_its_suite_finds_i
 
 
 def test_the_suite_gets_its_shard():
+    need_shards()
     s = step("plugin-tests-wp.yml", "Run the suite", "e2e")
     assert s["env"]["SHARD"] == "${{ matrix.suite.shard }}"
 

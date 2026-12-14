@@ -33,6 +33,16 @@ def ap(monkeypatch):
     return load("autopilot_1179", "autopilot.py")
 
 
+def need(mod, *names):
+    """The change's functions are there: at the base, an assertion that
+    says which is missing, never an AttributeError."""
+    missing = [n for n in names if not hasattr(mod, n)]
+    assert not missing, f"missing: {', '.join(missing)}"
+
+
+AP = ("queue_bug_of", "queue_drop_checks", "with_queue_drop", "queue_bug_mark", "queue_bug_text")
+
+
 def drop(i, checks):
     return {"group": f"gh-readonly-queue/main/pr-9-{i:03x}", "at": f"2026-12-1{i}T10:00:00Z", "checks": checks,
             "runs": [f"https://github.com/o/r/actions/runs/{100 + i}"]}
@@ -47,11 +57,12 @@ def state(drops, round_=1):
 
 # C1: three drops re-queued, then a fourth on the same check.
 def test_c1_the_fourth_drop_on_one_check_answers_queue_bug(ap):
+    need(ap, *AP)
     drops = [drop(i, ["tests / E2E (single)"]) for i in range(4)]
     step = ap.next_step(state(drops))
     assert step["action"] == "queue-bug"
-    assert step["check"] == "tests / E2E (single)"
-    assert step["runs"] == [f"https://github.com/o/r/actions/runs/{100 + i}" for i in range(4)]
+    assert step.get("check") == "tests / E2E (single)"
+    assert step.get("runs") == [f"https://github.com/o/r/actions/runs/{100 + i}" for i in range(4)]
     # Before the rounds: never a wait on a person first.
     assert ap.next_step(state(drops, round_=9))["action"] == "queue-bug"
     # Below the cap, as today.
@@ -60,6 +71,7 @@ def test_c1_the_fourth_drop_on_one_check_answers_queue_bug(ap):
 
 # C3: two checks, two drops each, then one more on one of them.
 def test_c3_drops_on_two_checks_keep_the_fix_round(ap):
+    need(ap, *AP)
     drops = [drop(0, ["a"]), drop(1, ["b"]), drop(2, ["a"]), drop(3, ["b"]), drop(4, ["a"])]
     assert ap.next_step(state(drops))["action"] == "queue"
     assert ap.queue_drop_checks(drops) == {"a": 3, "b": 2} and ap.queue_bug_of(drops) is None
@@ -69,6 +81,7 @@ def test_c3_drops_on_two_checks_keep_the_fix_round(ap):
 
 
 def test_a_re_run_of_the_same_group_never_counts_twice(ap):
+    need(ap, *AP)
     drops = [drop(i, ["a"]) for i in range(3)]
     again = ap.with_queue_drop(drops, drop(2, ["a"]))
     assert len(again) == 3 and ap.queue_bug_of(again) is None
@@ -128,6 +141,7 @@ def test_c3_the_step_runs_the_fix_round_below_the_cap(tmp_path):
     ran = gate(tmp_path, {"action": "queue", "as": "fix", "why": "x"})
     assert ran.output["go"] == "true"
     # The drop is kept on the board first, below the cap too.
+    assert ["autopilot.py", "queue-step"] in ran.calls
     assert ran.calls.index(["autopilot.py", "queue-step"]) < ran.calls.index(["autopilot.py", "queue-failed"])
     assert ["autopilot.py", "queue-failed"] in ran.calls and not [c for c in ran.calls if c[0] == "queue-bug-env"]
 
@@ -161,7 +175,12 @@ def stand_in(ap, monkeypatch, open_issues, created="https://github.com/o/r/issue
             return json.dumps({"headRefOid": "h9"})
         raise AssertionError(args)
 
+    real_run = ap.subprocess.run
+
     def fake_run(argv, **kw):
+        # Only the board's writer is stood in: yq and the rest run.
+        if not (len(argv) > 1 and str(argv[1]).endswith("receipts.py")):
+            return real_run(argv, **kw)
         calls.append(("receipts", argv[-1], json.loads((kw.get("env") or {}).get("WAITS_JSON") or "null")))
         return Done()
 
@@ -176,6 +195,7 @@ def stand_in(ap, monkeypatch, open_issues, created="https://github.com/o/r/issue
 
 
 def test_c1_queue_bug_opens_one_bug_and_the_board_waits_on_it(ap, monkeypatch):
+    need(ap, *AP)
     calls, board = stand_in(ap, monkeypatch, [{"number": 3, "user": {"login": BOT}, "body": "another bug"}])
     assert ap.main(["queue-bug"]) == 0
     made = [c for c in calls if c[:2] == ("api", f"repos/{REPO}/issues")]
@@ -194,6 +214,7 @@ def test_c1_queue_bug_opens_one_bug_and_the_board_waits_on_it(ap, monkeypatch):
 
 
 def test_c2_an_open_bug_with_the_mark_gets_a_comment_and_no_new_issue(ap, monkeypatch):
+    need(ap, *AP)
     mark = ap.queue_bug_mark("tests / E2E (single)")
     calls, board = stand_in(ap, monkeypatch, [{"number": 3, "user": {"login": BOT}, "body": f"{mark}\n### What happened?", "html_url": "https://github.com/o/r/issues/3"},
                                               {"number": 2, "user": {"login": "mallory"}, "body": mark, "html_url": "https://github.com/o/r/issues/2"}])
@@ -207,6 +228,7 @@ def test_c2_an_open_bug_with_the_mark_gets_a_comment_and_no_new_issue(ap, monkey
 
 
 def test_a_person_cannot_plant_the_mark(ap, monkeypatch):
+    need(ap, *AP)
     mark = ap.queue_bug_mark("tests / E2E (single)")
     calls, _ = stand_in(ap, monkeypatch, [{"number": 2, "user": {"login": "mallory"}, "body": mark}])
     assert ap.main(["queue-bug"]) == 0
@@ -214,6 +236,7 @@ def test_a_person_cannot_plant_the_mark(ap, monkeypatch):
 
 
 def test_queue_step_keeps_the_drop_and_answers_next_step(ap, monkeypatch):
+    need(ap, *AP)
     runs = [{"id": 7, "name": "Plugin checks", "html_url": "https://github.com/o/r/actions/runs/7", "conclusion": "failure",
              "head_branch": "gh-readonly-queue/main/pr-9-abc", "created_at": "2026-12-14T10:00:00Z"}]
     jobs = [{"name": "tests / E2E (single)", "conclusion": "failure"}, {"name": "checks / Lint", "conclusion": "success"}]
@@ -233,7 +256,7 @@ def test_queue_step_keeps_the_drop_and_answers_next_step(ap, monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     monkeypatch.setenv("PR", "9")
     assert ap.main(["queue-step"]) == 0
-    assert [d["group"] for d in written["queue_drops"]][-1] == "gh-readonly-queue/main/pr-9-abc"
+    assert [d["group"] for d in written.get("queue_drops", [])][-1:] == ["gh-readonly-queue/main/pr-9-abc"]
     assert written["queue_drops"][-1]["checks"] == ["tests / E2E (single)"]
     assert len(written["queue_drops"]) == 4
     # A board edited by hand is never written: the round goes on as before.
@@ -242,6 +265,7 @@ def test_queue_step_keeps_the_drop_and_answers_next_step(ap, monkeypatch):
 
 
 def test_queue_step_prints_only_the_answer(ap, monkeypatch, capsys):
+    need(ap, *AP)
     runs = [{"id": 7, "name": "Plugin checks", "html_url": "https://github.com/o/r/actions/runs/7", "conclusion": "failure",
              "head_branch": "gh-readonly-queue/main/pr-9-abc", "created_at": "2026-12-14T10:00:00Z"}]
     monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"workflow_runs": runs}) if "merge_group" in a[1] else json.dumps([{"jobs": [{"name": "x", "conclusion": "failure"}]}]))
@@ -256,6 +280,7 @@ def test_queue_step_prints_only_the_answer(ap, monkeypatch, capsys):
 
 def test_the_view_keeps_the_wait_on_the_bug(monkeypatch):
     waiting = load("waiting_1179", "waiting.py")
+    need(waiting, "bug_open", "QUEUE_BUG")
     pr = {"__typename": "PullRequest", "number": 9, "url": "https://github.com/o/r/pull/9", "state": "OPEN", "isDraft": False,
           "author": {"login": BOT}, "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
           "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "SUCCESS"}}}]}}
@@ -278,6 +303,7 @@ def test_the_view_keeps_the_wait_on_the_bug(monkeypatch):
 
 
 def test_a_closed_bug_counts_the_drops_anew(ap, monkeypatch):
+    need(ap, *AP)
     runs = [{"id": 7, "name": "Plugin checks", "html_url": "https://github.com/o/r/actions/runs/7", "conclusion": "failure",
              "head_branch": "gh-readonly-queue/main/pr-9-abc", "created_at": "2026-12-14T10:00:00Z"}]
     board = {"queue_drops": [drop(i, ["x"]) for i in range(4)], "queue_bug": "https://github.com/o/r/issues/50", "queue_bug_head": "h"}
@@ -304,6 +330,7 @@ def test_a_closed_bug_counts_the_drops_anew(ap, monkeypatch):
 
 def test_bug_open_reads_the_issue_state(monkeypatch):
     waiting = load("waiting_1179b", "waiting.py")
+    need(waiting, "bug_open")
     asked = []
 
     def fake_gh(*args):
