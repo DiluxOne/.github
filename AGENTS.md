@@ -91,6 +91,14 @@ step-by-step flow with its commands is in
    `- @login: co-author|suggested|reported (<link>)` per line); the merge
    writes their trailers, and a maintainer corrects the list with
    `/coauthor @login` and `/uncoauthor @login`.
+11. **Never ask a maintainer for the engine's step.** An agent never asks
+   a maintainer for a step of a pull request (approve it, merge it, re-run
+   its checks, mark it ready), for a flow label (`autopilot:continue`,
+   `needs-human`, `autopilot:*`) or for a decision already taken (an issue
+   already accepted, an answer already given): the engine takes those
+   steps on its own. When the flow stalls, report it as a gap of the
+   engine, in one issue in DiluxOne/.github with the full URL of the
+   stalled item, never as a manual step for a person.
 <!-- dx:org:end -->
 
 Rules for any coding agent working in `DiluxOne/.github`.
