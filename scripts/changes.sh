@@ -40,7 +40,8 @@ tested() {
 # API that does not answer, runs everything.
 # With the merge queue (#1167) the commit pushed to main is the very commit
 # the queue's `merge_group` run tested: GitHub fast-forwards main to it. Its
-# check suites on that commit, made on a `gh-readonly-queue/` branch, are the
+# check suites on that commit, made by GitHub Actions on a `gh-readonly-queue/`
+# branch (a branch only the merge queue creates), are the
 # proof: there must be at least one, every one of them completed, and every
 # check run in them passed. The exact commit, never a tree; anything less,
 # or an API that does not answer, falls through to the pull request's checks
@@ -49,7 +50,7 @@ queue_tested() {
   local suites ids id runs bad total=0
   # shellcheck disable=SC2016 # jq variables, not shell ones.
   suites=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-suites?per_page=100" --paginate 2>/dev/null \
-            | jq -s '[.[].check_suites[] | select((.head_branch // "") | startswith("gh-readonly-queue/"))]' 2>/dev/null || echo "")
+            | jq -s '[.[].check_suites[] | select(((.head_branch // "") | startswith("gh-readonly-queue/")) and (.app.slug // "") == "github-actions")]' 2>/dev/null || echo "")
   [ -n "$suites" ] && [ "$(jq length <<<"$suites")" -gt 0 ] || return 1
   [ -z "$(jq -r '.[] | select(.status != "completed") | .id' <<<"$suites")" ] || return 1
   ids=$(jq -r '.[].id' <<<"$suites")

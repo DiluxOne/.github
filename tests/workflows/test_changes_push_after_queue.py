@@ -38,8 +38,8 @@ def run(tmp_path, data):
     return out.read_text(), done.stdout
 
 
-def suite(i, branch, status="completed"):
-    return {"id": i, "head_branch": branch, "status": status}
+def suite(i, branch, status="completed", app="github-actions"):
+    return {"id": i, "head_branch": branch, "status": status, "app": {"slug": app}}
 
 
 def runs(*conclusions):
@@ -81,4 +81,13 @@ def test_c4_a_queue_run_still_going_or_unreadable_runs_everything(tmp_path):
 
 def test_c5_an_api_that_does_not_answer_runs_everything(tmp_path):
     out, said = run(tmp_path, {})
+    assert "code=true" in out, said
+
+
+def test_c6_a_suite_of_another_app_on_a_queue_branch_proves_nothing(tmp_path):
+    out, said = run(tmp_path, {
+        f"commits/{SHA}/check-suites": {"check_suites": [suite(1, "gh-readonly-queue/main/pr-1-a", app="some-app")]},
+        "check-suites/1/check-runs": runs("success"),
+        f"commits/{SHA}/pulls": [],
+    })
     assert "code=true" in out, said
