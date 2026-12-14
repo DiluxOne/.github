@@ -2341,7 +2341,8 @@ jobs:
           [ "$core_checked" = true ] || core_check "origin/$BRANCH"
           if [ "$wf_state" = waiting ] || [ -n "$core" ]; then
             [ "$wf_state" != waiting ] || echo "#$PR's workflow patch waits for /autopilot workflows: it stays a draft."
-            python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe,ready
+            held=false; [ -z "$core" ] || held=true
+            CORE_HELD=$held python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe,ready
           elif grep -q '^def describe_body' .dx-central/scripts/autopilot.py; then
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe
           else

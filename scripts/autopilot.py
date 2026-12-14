@@ -7217,6 +7217,14 @@ def apply_outbox(path, repo, number, pr, kinds=None, skip=False, later=False):
     unless `later` applies them); with `skip`, all but those (applied
     before). Returns how many failed."""
     intents, rejected = read_outbox(path)
+    if kinds and skip and "ready" in kinds and os.environ.get("CORE_HELD") == "true":
+        # #1177 C6: a `ready` held back for the core (CORE_HELD) still says
+        # when `make pre-pr` did not pass after the agent's step, so the end
+        # rule runs its fix round instead of waiting on the core.
+        verdict = verdict_of(os.environ.get("PREPR"))
+        if any(it["kind"] == "ready" and not ready_goes(it, verdict) for it in intents) and os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(f"prepr={verdict or 'lost'}\n")
     if kinds and skip:
         intents = [it for it in intents if it["kind"] not in kinds]
     elif kinds:

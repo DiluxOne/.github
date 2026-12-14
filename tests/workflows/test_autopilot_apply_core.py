@@ -248,3 +248,24 @@ def test_c6_the_sweep_never_counts_the_issues_own_draft_as_another(tmp_path):
     env.pop("PR", None)
     done = subprocess.run(["python3", REAL, "core-wait"], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stdout.strip() == "", done.stdout + done.stderr
+
+
+def test_c6_a_failed_make_pre_pr_on_a_draft_held_on_the_core_still_gets_its_fix_round(tmp_path):
+    """The `ready` held back for the core still says that `make pre-pr`
+    failed after the agent's step (`prepr`), so the end rule runs its free
+    fix round instead of a silent end."""
+    out = tmp_path / "out"
+    out.write_text("")
+    box = tmp_path / "outbox.jsonl"
+    box.write_text(json.dumps({"kind": "ready", "text": "How I tested it: make pre-pr.", "deferred": True}) + "\n")
+    env = dict(os.environ, GITHUB_REPOSITORY="o/r", NUMBER="9", PR="20", PREPR="fail", CORE_HELD="true", GITHUB_OUTPUT=str(out))
+    done = subprocess.run(["python3", REAL, "apply", str(box), "-describe,ready"], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "prepr=fail" in out.read_text()
+    # Not held for the core (a workflow patch waits), it says nothing, as before.
+    out.write_text("")
+    env["CORE_HELD"] = "false"
+    subprocess.run(["python3", REAL, "apply", str(box), "-describe,ready"], env=env, capture_output=True, text=True, timeout=60)
+    assert "prepr=" not in out.read_text()
+    run = steps.step("autopilot.yml", "applied", job="apply")["run"]
+    assert 'CORE_HELD=$held python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe,ready' in run
