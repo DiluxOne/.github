@@ -128,7 +128,11 @@ until_reset() {
 note_start() {
   [ -n "${DX_RATE_STATE:-}" ] && [ ! -s "$DX_RATE_STATE/start" ] || return 0
   mkdir -p "$DX_RATE_STATE" 2>/dev/null || return 0
-  "$1" api rate_limit > "$DX_RATE_STATE/start.tmp" 2>/dev/null && mv "$DX_RATE_STATE/start.tmp" "$DX_RATE_STATE/start" || rm -f "$DX_RATE_STATE/start.tmp"
+  if "$1" api rate_limit > "$DX_RATE_STATE/start.tmp" 2>/dev/null; then
+    mv "$DX_RATE_STATE/start.tmp" "$DX_RATE_STATE/start" 2>/dev/null || true
+  else
+    rm -f "$DX_RATE_STATE/start.tmp"
+  fi
 }
 
 # The job's spend line (#1200), to its summary.
