@@ -150,6 +150,8 @@ def same_candidate(root, major, tree, run=sh):
 # How long a lane on the merge queue's run waits for main to be its commit
 # (#1178), and how often it looks.
 QUEUE_WAIT, QUEUE_EVERY = 5, 30
+# The states of a run not finished yet (`gh run list`'s `status`).
+LANE_RUNNING = ("queued", "in_progress", "waiting", "requested", "pending")
 
 
 def lane_title(event, sha):
@@ -166,7 +168,10 @@ def planned(event, head_sha, main_sha, siblings):
     dispatch (no event) plans main. A `merge_group` run plans its commit
     once main is it, so the lane need not wait for the push run of main.
     A `push` run plans nothing when main moved past it (its own run plans
-    it). Pure."""
+    it), or when the lane of the merge group of the same commit (in
+    `siblings`, this workflow's runs as `gh run list` gives them, by
+    `lane_title`) is running or succeeded; it plans when that lane failed
+    or was cancelled, or when there is none. Pure."""
     if not event:
         return {"mode": "plan", "why": "a dispatch plans main"}
     if event == "merge_group":
@@ -176,7 +181,15 @@ def planned(event, head_sha, main_sha, siblings):
     if event == "push":
         if main_sha != head_sha:
             return {"mode": "none", "why": "main is past the green run's commit; its own run plans it"}
-        return {"mode": "plan", "why": f"main is {head_sha[:12]}, the commit the push run passed"}
+        for s in siblings or []:
+            if s.get("displayTitle") != lane_title("merge_group", head_sha):
+                continue
+            where = s.get("url") or f"run {s.get('databaseId')}"
+            if s.get("status") in LANE_RUNNING:
+                return {"mode": "none", "why": f"the merge queue's lane of {head_sha[:12]} is running ({where}): it plans this commit"}
+            if s.get("status") == "completed" and s.get("conclusion") == "success":
+                return {"mode": "none", "why": f"the merge queue's lane of {head_sha[:12]} succeeded ({where}): it planned this commit"}
+        return {"mode": "plan", "why": f"main is {head_sha[:12]}, the commit the push run passed, and no lane of its merge group ran it to success"}
     return {"mode": "none", "why": f"a run on {event} plans nothing"}
 
 
@@ -188,7 +201,13 @@ def plan_target(event, head_sha, repo, run=sh, sleep=time.sleep, root=".", run_i
     while True:
         run("git", "-C", root, "fetch", "-q", "origin", "main")
         main_sha = run("git", "-C", root, "rev-parse", "origin/main").strip()
-        d = dict(planned(event, head_sha, main_sha, []), sha=head_sha or main_sha)
+        siblings = []
+        if event == "push":
+            # This lane's runs but its own (#1178): its merge group's sibling.
+            listed = json.loads(run("gh", "run", "list", "--repo", repo, "--workflow", "release-lane.yml", "--limit", "100",
+                                    "--json", "displayTitle,status,conclusion,databaseId,url") or "[]")
+            siblings = [s for s in listed if str(s.get("databaseId")) != str(run_id)]
+        d = dict(planned(event, head_sha, main_sha, siblings), sha=head_sha or main_sha)
         if d["mode"] != "wait":
             return d
         if waited >= minutes * 60:
@@ -1070,6 +1089,11 @@ def self_test():
     stale = plan_target("merge_group", h1178, "O/.github", run=lambda *a, input=None: o1178 if "rev-parse" in a else "", sleep=naps.append)
     check("#1178 C5: the merge queue's run plans its commit once main is it, and nothing after 5 minutes of another",
           (got["mode"], got["sha"], stale["mode"], sum(naps)), ("plan", h1178, "none", 30 + 5 * 60))
+    sib = {"displayTitle": f"Release lane: merge_group {h1178}", "status": "in_progress", "conclusion": "", "databaseId": 7, "url": "u7"}
+    check("#1178 C6: a push run plans nothing while its merge group's lane runs or succeeded, and plans when it failed or there is none",
+          [planned("push", h1178, h1178, s)["mode"] for s in ([sib], [dict(sib, status="completed", conclusion="success")],
+                                                              [dict(sib, status="completed", conclusion="failure")], [])],
+          ["none", "none", "plan", "plan"])
     held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
     check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
           (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
