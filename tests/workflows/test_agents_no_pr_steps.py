@@ -53,8 +53,7 @@ def examples(seven):
     """Rule 7's examples to a maintainer: the quoted actions in the
     parentheses before "never "the issue needs accepting" alone", not its
     fork half, which says what someone from a fork cannot do."""
-    head = seven.split('never "the issue needs accepting" alone')[0]
-    found = re.search(r"\(([^()]*)\),?\s*$", head)
+    found = re.search(r'\(("[^()]*")\),?\s*never "the issue needs accepting" alone', seven)
     assert found, "rule 7 has its examples"
     return re.findall(r'"([^"]+)"', found.group(1))
 
