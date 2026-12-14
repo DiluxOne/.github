@@ -18,7 +18,7 @@ def plan(paths, tmp_path):
     out = subprocess.run(["python3", str(ROOT / "scripts/repro-ways.py"), "affected"], input="\n".join(paths), text=True,
                          capture_output=True, cwd=tmp_path, env=dict(os.environ, DIR=str(tmp_path), REPO_POLICY=str(policy)))
     assert out.returncode == 0, out.stderr
-    got = json.loads(out.stdout.strip().splitlines()[-1].split("=", 1)[1] if out.stdout.startswith("plan=") else out.stdout)
+    got = json.loads(out.stdout)
     got["smoke"] = [SMOKE]
     return got
 
