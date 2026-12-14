@@ -263,3 +263,50 @@ def test_c5_c6_the_lane_runs_on_the_merge_queues_run_and_names_its_sibling():
     assert "merge_group" in plan["if"] and plan["permissions"].get("actions") == "read"
     step = next(s for s in plan["steps"] if s.get("id") == "plan")
     assert "--event" in step["run"] and "--head-sha" in step["run"]
+
+
+# C7, C8, C9: `previous` from the tags, the lease, the watch's check.
+
+PLAN74 = dict(lane.plan({"last": "7.4.0", "next": "7.5.0", "bump": "minor", "pending": True}, ["feat: a greeting (#601)"]), sha="p1")
+
+
+def release_run(v7="c73", points=("v7.3.0", "v7.2.9", "v7-next"), watches=(), lease_refused=False):
+    """A fake run for release(): main at the planned commit p1, a release
+    pull request that merges as abc123 onto p1, `v7` at `v7`'s commit with
+    the tags `points` there, release-watch.yml's runs `watches`, and a push
+    of `v7` that a lease refuses when `lease_refused`."""
+    fake = lane.Fake()
+
+    def view(argv):
+        if fake.has("gh", "pr", "merge"):
+            return json.dumps({"mergedAt": "2026-12-14T10:00:00Z", "mergeCommit": {"oid": "abc123"}, "state": "MERGED", "headRefOid": "h1"})
+        return json.dumps({"mergedAt": None, "state": "OPEN", "headRefOid": "h1", "mergeStateStatus": "CLEAN",
+                           "statusCheckRollup": [{"name": "ci", "status": "COMPLETED"}]})
+
+    def release_view(argv):
+        raise RuntimeError("release not found")
+
+    def push(argv):
+        if lease_refused and any(str(a).startswith("--force-with-lease") for a in argv):
+            raise RuntimeError("! [rejected] v7 (stale info)")
+        return ""
+    fake.answers = {"rev-parse origin/main": "p1\n", "rev-parse abc123^": "p1\n",
+                    "rev-parse --verify -q refs/tags/v7^{commit}": f"{v7}\n",
+                    "tag --points-at": "\n".join(points) + "\n",
+                    "gh run list": json.dumps(list(watches)),
+                    "gh pr list": "[]",
+                    "gh pr create": "https://github.com/O/.github/pull/700\n",
+                    "gh pr view": view, "gh pr checks": json.dumps([{"name": "ci", "bucket": "pass"}]),
+                    "diff --name-only": "CHANGELOG.md\n", "push": push,
+                    "changelog.py build": "# Changelog\n", "changelog.py notes": "notes\n", "gh release view": release_view}
+    return fake
+
+
+def test_c7_previous_is_the_version_tag_at_v7_not_the_last_tag(tmp_path):
+    fake = release_run()
+    out = lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path))
+    assert PLAN74["previous"] == "v7.4.0"
+    assert (out["version"], out["previous"]) == ("v7.5.0", "v7.3.0")
+    # With no v7 (or no version tag at it), the plan's.
+    fake = release_run(points=())
+    assert lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path))["previous"] == "v7.4.0"

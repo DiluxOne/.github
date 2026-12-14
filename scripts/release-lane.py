@@ -449,10 +449,13 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
             raise RuntimeError(f"the release pull request #{number} merged onto {parent[:12]}, not {planned[:12]}, the commit the scenarios tried, "
                                f"and {'it changed ' + ', '.join(changed) if changed != ['CHANGELOG.md'] else 'that commit is not below it'}: nothing tagged, {major} did not move")
         target = planned
+    # #1178: `previous` is the release `vN` points at now (after a
+    # rollback, not the last vX.Y.Z), and its commit the lease of the move.
+    previous, lease = at_major(major, p["previous"], run, root)
     run("git", "-C", root, "tag", version, target)
     run("git", "-C", root, "push", "origin", f"refs/tags/{version}")
     move(major, target, run, root)
-    out = {"moved_at": now(), "version": version, "previous": p["previous"]}
+    out = {"moved_at": now(), "version": version, "previous": previous}
     # From here `vN` moved: whatever fails, the watch must still run.
     try:
         notes = run("python3", os.path.join(HERE, "changelog.py"), "notes", version)
@@ -599,6 +602,27 @@ def publish(version, notes, repo, run=sh):
         except RuntimeError:
             pass
     run(*edit)
+
+
+def version_key(tag):
+    """(N, x, y) of `vN.x.y`. Pure."""
+    return tuple(int(n) for n in tag[1:].split("."))
+
+
+def at_major(major, fallback, run=sh, root="."):
+    """(previous, commit) of `vN` on the remote (#1178): the highest
+    `vN.x.y` tag at `vN`'s commit and that commit, or (`fallback`, "") when
+    `vN` does not exist; (`fallback`, commit) when no such tag is there."""
+    run("git", "-C", root, "fetch", "-q", "--force", "--tags", "origin")
+    try:
+        at = run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{major}^{{commit}}").strip()
+    except RuntimeError:
+        return fallback, ""
+    if not at:
+        return fallback, ""
+    tags = [t for t in run("git", "-C", root, "tag", "--points-at", at, "-l", f"{major}.*.*").split()
+            if re.fullmatch(rf"{re.escape(major)}\.\d+\.\d+", t)]
+    return (max(tags, key=version_key) if tags else fallback), at
 
 
 def move(major, target, run=sh, root="."):
@@ -1094,6 +1118,9 @@ def self_test():
           [planned("push", h1178, h1178, s)["mode"] for s in ([sib], [dict(sib, status="completed", conclusion="success")],
                                                               [dict(sib, status="completed", conclusion="failure")], [])],
           ["none", "none", "plan", "plan"])
+    rolled = Fake({"rev-parse --verify": "c73\n", "tag --points-at": "v7.2.9\nv7.3.0\nv7-next\n"})
+    check("#1178 C7: previous is the highest vN.x.y at vN's commit (v7.3.0 after v7.4.0 rolled back), with that commit; the plan's when there is none",
+          (at_major("v7", "v7.4.0", rolled), at_major("v7", "v7.4.0", Fake({"rev-parse --verify": "c73\n"}))), (("v7.3.0", "c73"), ("v7.4.0", "c73")))
     held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
     check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
           (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),
