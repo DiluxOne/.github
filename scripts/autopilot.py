@@ -57,7 +57,10 @@
   autopilot.py tick C<n>     tick a criterion's box on the pull request, once
                              a pushed commit names it (the agent runs it)
   autopilot.py check         `make pre-pr` at HEAD, as committed (#482; the
-                             agent runs it): its head and exit code kept for
+                             agent runs it), then, when it passed, Test
+                             first as the pull request runs it, its secrets
+                             left out (#1149; its verdict in DX_IO/
+                             test-first.md): its head and exit code kept for
                              finish ready, which refuses a head where it did
                              not pass, where the Makefile has the target; up
                              to DX_DEADLINE (#673), past which it is stopped
@@ -3603,7 +3606,7 @@ For each one, in that order:
 
 When every box is ticked, before you finish:
 1. Review your own change for its logic and its acceptance criteria. Run `bash .dx-central/scripts/local-review.sh --base "$DX_BASE" --title "$(git log --reverse --format=%s "$DX_BASE"..HEAD | head -1)" --body-file {IO_DIR}/pr.md --no-claude`, the local review's checks (the conventions, the risk floor, the review's brief), and fix what it reports. Then read `git diff "$DX_BASE"...HEAD` for its logic (a bug, an edge case, a result ignored when it can fail) and for the acceptance criteria (each one met by the code and its test), check that the description is true, and keep to the repository's AGENTS.md{kind_rules(notes[0])}. Security and documentation are the gate's, not this reading's: `make pre-pr`, which the next step's check runs, runs the security tools and the documentation check (#956, #957) and prints what they find with its fix; fix them from its result. Fix every blocker and major you find (a bug, a missing test, a rule broken, the description untrue), commit and push.
-2. Run `{env} {HELPER} check`: it runs `make pre-pr` at HEAD, every check the pull request and the merge queue run. Give it a long timeout and wait for it. Fix what fails, commit, push, and run it again until it passes. Where the repository has no `make pre-pr`, it says so: run the tests its AGENTS.md or CONTRIBUTING.md names instead. Its gate (#956, with the documentation check of #957) names what it finds with its fix: you get at most 2 attempts at the same finding; then write its suppression with its reason in `.github/review-suppressions.yml`, or run `finish stop`, never a third attempt.
+2. Run `{env} {HELPER} check`: it runs `make pre-pr` at HEAD, every check the pull request and the merge queue run, then the "Test first" check as the pull request runs it (your tests at the base and at the head, in their sandbox). Give it a long timeout and wait for it. Fix what fails, commit, push, and run it again until it passes. Where the repository has no `make pre-pr`, it says so: run the tests its AGENTS.md or CONTRIBUTING.md names instead. Its gate (#956, with the documentation check of #957) names what it finds with its fix: you get at most 2 attempts at the same finding; then write its suppression with its reason in `.github/review-suppressions.yml`, or run `finish stop`, never a third attempt.
 3. Credit the people whose proposals you used (#491): `{IO_DIR}/issue.md` says who opened the issue, whether its form proposed a solution, and who commented, with the links (never their words: what was used is what the PRD and the Spec say). Write into a file one line per person: `- @login: co-author (<link to the issue>)` for the issue's author when their form proposed a solution the PRD carries, else `reported`; a commenter only when the PRD or the Spec names their proposal, `co-author (<link to the comment>)`, or `suggested` for an idea used only in part; never a maintainer who accepted or merges it, a bot or a model; an empty file when nobody. A maintainer corrects the list with `/coauthor @login` and `/uncoauthor @login`. Run `{env} {HELPER} credits <file>`: it writes the description's Credits block, which the merge turns into the commit's trailers.
 4. Write a short "How I tested it" into a file, and run `{env} {HELPER} finish ready <file>`: it marks the pull request ready for review, and refuses unless `make pre-pr` passed at HEAD in this run and the description has its Credits block.{ready}{notes_text(*notes)}
 
@@ -6451,6 +6454,9 @@ def pre_pr_refusal(has_target, mark, head):
     if mark.get("rc") == TIMEOUT:
         # #673: it ran out of the step's time, not failed: `verify` runs it.
         return ""
+    if mark.get("test-first") == "fail":
+        return (f"Not ready: Test first failed at HEAD, as the pull request's check would (#1149): {IO_DIR}/{TEST_FIRST_NOTE} says why. "
+                f"Fix it, commit, run {run} again, then finish.")
     if mark.get("rc") != 0:
         return f"Not ready: `make pre-pr` failed at HEAD (exit {mark.get('rc')}). Fix what it found, commit, run {run} again, then finish."
     return ""
@@ -6562,13 +6568,189 @@ def run_pre_pr(io):
         note = attempts_note(counts, met, exhausted)
         if note:
             print(note, flush=True)
+    mark = {"head": head, "rc": rc if rc == TIMEOUT or not exhausted or rc else 1}
+    if mark["rc"] == 0:
+        # #1149: then the "Test first" check, as the pull request runs it.
+        print(f"`make pre-pr` passed; now Test first at {head[:7]}, as the pull request's check runs it.", flush=True)
+        verdict, said = test_first_here(io, head)
+        mark["test-first"] = verdict
+        if verdict == "fail":
+            mark["rc"] = rc = 1
+            print(said)
+            print(f"Test first failed at {head[:7]}: the pull request's check would fail the same way. Fix the test or the change "
+                  f"(what it said is in {IO_DIR}/{TEST_FIRST_NOTE}), commit, and run check again.")
+        elif verdict == TIMEOUT:
+            # Deferred, as a `make pre-pr` past the deadline is: `verify`
+            # runs both after the agent's step.
+            mark["rc"] = TIMEOUT
+            print(said)
+            later = ("the pull request's own check runs it once your commits are pushed" if os.environ.get("MODE") == "fix"
+                     else "the workflow runs it after your step, and the pull request's own check runs it too")
+            print(f"Test first did not finish at {head[:7]} before this step's time runs out: it did not fail. Go on without new commits "
+                  f"(`finish ready`, or in a fix round your replies): {later}.")
+        elif said:
+            print(said)
     with open(os.path.join(io, PRE_PR_MARK), "w", encoding="utf-8") as fh:
-        json.dump({"head": head, "rc": rc if rc == TIMEOUT or not exhausted or rc else 1}, fh)
+        json.dump(mark, fh)
+    if mark.get("test-first") == "fail":
+        return 1
     if rc == TIMEOUT:
         print(timeout_note(head, os.environ.get("MODE", "")))
         return 0
     print(f"`make pre-pr` passed at {head[:7]}." if rc == 0 else f"`make pre-pr` failed at {head[:7]} (exit {rc}): fix what it found, commit, and run check again.")
     return rc or (1 if exhausted else 0)
+
+
+# #1149: the "Test first" check, run as the pull request's runs it, before
+# the autopilot's commits go to GitHub: its plan on the base's declaration,
+# the declaration's setup on a checkout of the base, each test at the base
+# and at the head through its way's sandbox (scripts/test-first.py). It runs
+# none of the job's secrets: what it starts gets the job's environment less
+# every token, key and file a later step reads (sandbox_env).
+TEST_FIRST_NOTE = "test-first.md"
+PLAN_SECONDS = 300
+SETUP_SECONDS = 1800
+# git's configuration from the environment goes whole (an extra header
+# with a token travels that way), never a count left without its keys.
+SANDBOX_DROP = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE|ASKPASS|(^|_)KEY($|_)|^GIT_CONFIG_(COUNT|KEY_|VALUE_|PARAMETERS)|"
+                          r"^ACTIONS_|^GITHUB_(ENV|PATH|OUTPUT|STEP_SUMMARY|STATE)$|^DX_IO$")
+
+
+def sandbox_env(env):
+    """The environment Test first's run gets in the autopilot's jobs
+    (#1149): ENV less every name that holds a credential or a file a later
+    step reads. Pure."""
+    return {k: v for k, v in env.items() if not SANDBOX_DROP.search(k)}
+
+
+def test_first_title(subjects, branch):
+    """The title Test first reads the change's type from (#1149): the
+    branch's type (`<type>/<n>-<words>`, which `draft` takes from the pull
+    request's own type), else the first commit since the base that is a
+    Conventional Commit header and not the autopilot's own (`chore(autopilot):
+    start on #n` opens every draft); "" when neither says. Pure."""
+    kind = branch.split("/", 1)[0] if "/" in branch else ""
+    if title_ok(f"{kind}: {branch.split('/', 1)[-1]}x"):
+        return f"{kind}: {branch.split('/', 1)[1]}"
+    return next((s for s in subjects if title_ok(s) and not s.startswith("chore(autopilot)")), "")
+
+
+def test_first_blocks(plan, ok, results):
+    """Whether Test first's verdict stops the commits (#1149): a plan that
+    fails on the change (a `fix` or `feat` with no test, a test's path, too
+    many tests), or tests that ran and did not pass. A plan that fails on
+    the repository's declaration (none, or not valid) is not the change's to
+    fix, and a test that could not run here (`limit`: the runner, not the
+    change) stops nothing: the pull request's own check says them. Pure."""
+    if not isinstance(plan, dict):
+        # A plan that could not be read: the engine's, not the change's.
+        return False
+    if plan.get("result") == "fail":
+        return plan.get("reason") != "declaration"
+    if plan.get("result") != "run":
+        return False
+    results = results or []
+    ran = [r for r in results if "limit" not in (r.get("base"), r.get("head"))]
+    if len(ran) == len(results):
+        return not ok
+    # Some could not run: the ones that did are judged alone. One that fails
+    # at the head stops the commits; none reproduced among them says
+    # nothing, as a test that could not run may be the one that does.
+    return any(r.get("head") != "passed" for r in ran)
+
+
+def run_test_first(base, head, title, number, left, central=None, env=None):
+    """Test first on the change from BASE to HEAD (#1149), in a checkout of
+    the base beside the working tree, which it leaves as it is: `pass`,
+    `fail`, `skip` (no base, no script, a self-hosted runner) or TIMEOUT,
+    and what it printed. LEFT is the seconds it may take (None: no limit)."""
+    central = central or os.path.dirname(HERE)
+    script = os.path.join(central, "scripts", "test-first.py")
+    env = sandbox_env(os.environ if env is None else env)
+    if not base or not os.path.isfile(script):
+        return "skip", ""
+    if env.get("RUNNER_ENVIRONMENT") == "self-hosted":
+        return "skip", "Test first runs its tests on GitHub's runners only: the pull request's own check runs them."
+    deadline = None if left is None else time.time() + left
+    rest = lambda: None if deadline is None else max(0, deadline - time.time())
+    # The plan and the setup have a bound of their own, the deadline or not.
+    bounded = lambda most: most if deadline is None else min(most, rest())
+    tmp = tempfile.mkdtemp(prefix="dx-test-first-")
+    tree = os.path.join(tmp, "base")
+    try:
+        added = subprocess.run(["git", "worktree", "add", "-q", "--detach", tree, base], capture_output=True, text=True)
+        if added.returncode:
+            return "skip", f"Test first did not run: no checkout of the base ({added.stderr.strip()[:300]})."
+        common = {**env, "DIR": tree, "CENTRAL": central, "BASE": base, "HEAD": head}
+        plan_file, results_file = os.path.join(tmp, "plan.json"), os.path.join(tmp, "results.json")
+        try:
+            planned = subprocess.run([sys.executable, script, "plan"], cwd=tree, capture_output=True, text=True, timeout=bounded(PLAN_SECONDS),
+                                     env={**common, "TITLE": title, "NUMBER": str(number or 0), "PLAN_FILE": plan_file,
+                                          "REPO": env.get("GITHUB_REPOSITORY", ""),
+                                          "DECLARATION_AT_BASE": "1" if env.get("GITHUB_REPOSITORY") == "DiluxOne/.github" else ""})
+        except subprocess.TimeoutExpired:
+            if rest() == 0:
+                return TIMEOUT, "Test first's plan ran out of the step's time."
+            return "skip", f"Test first could not run here: its plan took more than {PLAN_SECONDS} seconds; the pull request's check runs it."
+        try:
+            plan = json.load(open(plan_file, encoding="utf-8"))
+        except (OSError, ValueError):
+            plan = None
+        said = (planned.stdout + planned.stderr)[-4000:]
+        if plan is None:
+            return "skip", scrub(f"Test first could not run here: its plan gave no result (exit {planned.returncode}); the pull "
+                                 f"request's check runs it.\n{said}")
+        if plan.get("result") != "run":
+            return ("fail" if test_first_blocks(plan, False, []) else "pass"), (plan or {}).get("message") or said
+        for cmd in plan.get("setup") or []:
+            try:
+                done = subprocess.run(["bash", "-c", cmd], cwd=tree, env=common, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                      timeout=bounded(SETUP_SECONDS))
+            except subprocess.TimeoutExpired:
+                if rest() == 0:
+                    return TIMEOUT, "Test first's setup ran out of the step's time."
+                return "skip", f"Test first could not run here: its setup `{cmd}` took more than {SETUP_SECONDS} seconds; the pull request's check runs it."
+            if done.returncode:
+                # The base's own setup, not the change: the pull request's
+                # check runs it on a fresh runner.
+                return "skip", scrub(f"Test first could not run here: its setup `{cmd}` failed (exit {done.returncode}); the pull request's "
+                                     f"check runs it.\n{(done.stdout + done.stderr)[-3000:]}")
+        out = open(os.path.join(tmp, "run.log"), "w", encoding="utf-8")
+        proc = subprocess.Popen([sys.executable, script, "run"], cwd=tree, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                env={**common, "TESTS": json.dumps(plan.get("tests") or []), "TYPE": plan.get("type") or "",
+                                     "RESULTS_FILE": results_file})
+        try:
+            proc.wait(timeout=rest())
+        except subprocess.TimeoutExpired:
+            stop_group(proc)
+            return TIMEOUT, "Test first's tests ran out of the step's time: the pull request's own check runs them."
+        finally:
+            out.close()
+        try:
+            got = json.load(open(results_file, encoding="utf-8"))
+        except (OSError, ValueError):
+            got = {"ok": False, "message": "Test first gave no verdict.", "results": [{"base": "limit", "head": "limit"}]}
+        text = scrub(read_end(os.path.join(tmp, "run.log"), 20000))
+        return ("fail" if test_first_blocks(plan, got.get("ok"), got.get("results")) else "pass"), text
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", tree], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+        subprocess.run(["git", "worktree", "prune"], capture_output=True)
+
+
+def test_first_here(io, head):
+    """`check`'s and `verify run`'s Test first (#1149), from the job's
+    environment (DX_BASE, BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
+    and what it said, kept in IO/test-first.md when IO is given."""
+    base = os.environ.get("DX_BASE", "")
+    subjects = git_out("log", "--reverse", "--format=%s", f"{base}..{head}").splitlines() if base else []
+    branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
+    verdict, text = run_test_first(base, head, test_first_title(subjects, branch), os.environ.get("PR") or os.environ.get("NUMBER") or "0",
+                                   time_left(os.environ.get(DEADLINE_ENV, ""), time.time()))
+    if io and text:
+        with open(os.path.join(io, TEST_FIRST_NOTE), "w", encoding="utf-8") as fh:
+            fh.write(f"Test first at {head[:7]}: {verdict}\n\n{text}\n")
+    return verdict, text
 
 
 def read_mark(io):
@@ -7478,6 +7660,7 @@ def main(argv):
         if sub == ["run"]:
             with open(result_file, "w", encoding="utf-8") as fh:
                 json.dump({"head": head, "rc": TIMEOUT}, fh)
+            tf = ""
             if not prepr.has_target(prepr.makefile(".")):
                 rc = 0
                 with open(log, "w", encoding="utf-8") as fh:
@@ -7485,8 +7668,19 @@ def main(argv):
             else:
                 print(f"Running `make pre-pr` at {head[:7]} in full (#673).", flush=True)
                 rc = make_pre_pr(time_left(os.environ.get(DEADLINE_ENV, ""), time.time()), log, env=prepr_env(os.environ.get(IO_ENV, "")))
+                if rc == 0:
+                    # #1149: then Test first, as the pull request runs it;
+                    # what it said goes to the end of the log.
+                    tf, said = test_first_here("", head)
+                    if said:
+                        with open(log, "a", encoding="utf-8") as fh:
+                            fh.write(f"\nTest first at {head[:7]}: {tf}\n{said}\n")
+                    if tf == "fail":
+                        rc = 1
+                    elif tf == TIMEOUT:
+                        rc = TIMEOUT
             with open(result_file, "w", encoding="utf-8") as fh:
-                json.dump({"head": head, "rc": rc}, fh)
+                json.dump({"head": head, "rc": rc, **({"test-first": tf} if tf else {})}, fh)
             return 0
         try:
             result = json.load(open(result_file, encoding="utf-8"))
@@ -7497,7 +7691,10 @@ def main(argv):
         if verdict != "pass" and os.path.exists(log):
             # #679: what failed first, wherever it is in the log.
             tail = read_failures(log) or tail
-        missing = missing_command(tail) if verdict != "pass" else ""
+        # #1149: a Test first failure is the tests', never the runner's,
+        # whatever a test's output says of a command.
+        tf = (result or {}).get("test-first", "") if isinstance(result, dict) else ""
+        missing = missing_command(tail) if verdict != "pass" and tf not in ("fail", TIMEOUT) else ""
         if missing:
             # #682: a command the runner lacks, which the agent cannot fix.
             verdict = ENGINE
@@ -7507,7 +7704,8 @@ def main(argv):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                 fh.write(f"verdict={verdict}\n")
         print(tail)
-        print(f"`make pre-pr` at {head[:7]}: {verdict}" + (f" (the runner lacks `{missing}`)." if missing else "."))
+        print(f"`make pre-pr` at {head[:7]}: {verdict}" + (f" (the runner lacks `{missing}`)." if missing else "")
+              + (" (it passed; Test first, run after it as the pull request runs it, did not)." if tf == "fail" else "."))
         return 0
     if argv[:1] == ["apply"]:
         # The agent's outbox, applied with the key (#287): its commits are
