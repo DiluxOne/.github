@@ -17,7 +17,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "release-lane.py"
 FLOW = ROOT / ".github" / "workflows" / "release-lane.yml"
-REPO = "dilux-agentic-workflow"
+REPO = "diluxone-mail-wordpress"
 URL = f"https://github.com/DiluxOne/{REPO}"
 
 
