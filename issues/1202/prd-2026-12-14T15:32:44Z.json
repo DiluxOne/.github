@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1202,
+  "prd_sha256": "829f737646491ce1f04ae3979d8d7ddcf3c7adae4a4356a6dc429e76bd234718",
+  "prd": "### Problem\n\nThe autopilot does work the maintainer said not to do, or stops for a person who already answered.\n\n### Scope\n\nThe autopilot's prompt (answers after PRD), its workflow-patch path, the seal of an issue accepted with its writing.\n\n### Out of scope\n\nRe-sealing old PRDs. Changing who may answer.\n\n### Acceptance criteria\n\n- [ ] C1: Given an issue whose PRD names a file and a later maintainer answer saying not to add it, when the agent runs, then its prompt carries that answer after the PRD with the override rule.\n- [ ] C2: Given an agent diff that touches a caller the organisation's sync writes, when the autopilot prepares the pull request, then that file's change is dropped and the pull request does not wait on `/autopilot workflows`.\n- [ ] C3: Given a pull request waiting on `/autopilot workflows` and a maintainer's answer in words, when the answer job runs, then a round runs without the workflow patch.\n- [ ] C4: Given a maintainer's issue accepted with its writing whose Spec fails `--stage spec`, when it is sealed, then the seal waits and the issue says what G3 needs.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T15:32:44Z",
+  "policy": "DiluxOne/.github@792a0c246458978fcca2559098d0550c0264b51f",
+  "how": "own-bug"
+}
