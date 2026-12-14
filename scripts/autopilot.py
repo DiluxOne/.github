@@ -311,6 +311,23 @@ def person_accepted(issue, label="accepted"):
     return bool(event) and event.get("__typename") == "LabeledEvent" and (event.get("actor") or {}).get("__typename") == "User"
 
 
+HELD_MARK = "<!-- dx-autopilot-held -->"
+
+
+def unaccepted(labels, number, pr=""):
+    """The issue's comment when removing `accepted` holds it (#1189), "" when
+    it may go on: an issue that carries neither `accepted` nor a lane's
+    `lane:` label (a lane's own issue is the policy's to accept, which
+    `autopilot.py lane` checks) is held, and adding `accepted` again resumes
+    it. Pure."""
+    names = [str(n) for n in labels or []]
+    if "accepted" in names or any(n.startswith("lane:") for n in names):
+        return ""
+    where = f"its pull request #{pr}" if pr else "it"
+    return (f"{HELD_MARK}\nThe autopilot did not go on with #{number}: it carries no `accepted`, so it is held. "
+            f"Nothing runs on {where} until a maintainer adds `accepted` again, which resumes it from where it stopped.\n\n{AI_LINE}")
+
+
 def which_lane(policy, issue, run, repository, autopilot_var, own_bug=False, own_why=""):
     """(lane, why): the lane the autopilot works the issue under. A lane's
     own issue (its `lane:` label, its origin checked against GitHub by
@@ -6460,6 +6477,9 @@ Clamp the value in Sum::add.
     pr696 = {"number": 9, "labels": ["autopilot", "needs-human"], "comments": [stop696, board696]}
     check("#696 C1 reaccepted: the draft's stop: needs-human comes off it, and it names the pull request to continue",
           reaccept_cmd(["accepted"], [g2], [pr696]), (0, "9", ["repos/o/r/issues/9/labels/needs-human"]))
+    check("#1189 C1 unaccepted: an issue without `accepted` is held, one with it or a lane's own issue is not",
+          (unaccepted(["autopilot:continue"], 7, "9").startswith(HELD_MARK), "#9" in unaccepted([], 7, "9"),
+           unaccepted(["accepted"], 7, "9"), unaccepted(["lane:bugfix-reproduced"], 7, "")), (True, True, "", ""))
     check("#696 C1 reaccepted: a person's pull request, or a closed one, is left alone",
           (reaccept_cmd(["accepted"], [], [{**pr696, "labels": ["needs-human"]}]), reaccept_cmd(["accepted"], [], [{**pr696, "state": "CLOSED"}])),
           ((0, "", []), (0, "", [])))
@@ -8468,6 +8488,15 @@ def main(argv):
         rec = adopted_record(issue_comments(repo, number))
         if rec:
             print(json.dumps({**rec, "trailer": co_author(rec)}))
+        return 0
+    if argv[:1] == ["unaccepted"]:
+        # #1189: removing `accepted` holds the issue. LABELS, the issue's
+        # labels joined by commas: exit 1 with the issue's comment on
+        # stdout when it is held, 0 when it may go on.
+        said = unaccepted([l for l in os.environ.get("LABELS", "").split(",") if l], number, pr)
+        if said:
+            print(said)
+            return 1
         return 0
     if argv[:1] == ["holder"]:
         # Whether a person holds the issue (#488): exit 0 when nobody does,
