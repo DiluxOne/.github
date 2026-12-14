@@ -386,13 +386,68 @@ def flows(conf):
     return {f"flow:{k}" for k in (conf.get("flows") or {})}
 
 
-def coverage(scenarios, wanted, statically=None):
+# The scenarios a release never goes without (#1178): each carries
+# `gate: true` in scenarios.yml, and no `quarantine:` entry may name a
+# scenario that does. The tag is the gate; GATES is its floor.
+GATES = ("fork-without-secrets", "prd-edited-after-acceptance", "claim-and-release", "bug-by-person-merges",
+         "high-risk-waits", "review-changes-asked", "caller-permission-585", "release-issue")
+# The longest a scenario stays quarantined (#1178), in days from its `since`.
+QUARANTINE_DAYS = 7
+
+
+def as_date(value):
+    """The date `value` names (a date, as YAML reads one, or its ISO
+    text), or None. Pure."""
+    import datetime
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    try:
+        return datetime.date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def quarantine_problems(scenarios, quarantine):
+    """What is wrong with the file's `quarantine:` (#1178): each entry is
+    `{id, issue, since, until}`, a scenario set aside while its flakiness is
+    fixed; it fails naming an entry that names no scenario, a scenario with
+    `gate: true`, no issue (a number), a `since` or an `until` that is no
+    date, or an `until` before its `since` or more than QUARANTINE_DAYS
+    after it. Pure."""
+    out, by_id = [], {s.get("id"): s for s in scenarios}
+    if not isinstance(quarantine, list):
+        return [f"quarantine: is a list of {{id, issue, since, until}}, not {type(quarantine).__name__}"]
+    for q in quarantine:
+        if not isinstance(q, dict):
+            out.append(f"quarantine: {q!r} is no {{id, issue, since, until}}")
+            continue
+        sid = q.get("id")
+        since, until = as_date(q.get("since")), as_date(q.get("until"))
+        if sid not in by_id:
+            out.append(f"quarantine: {sid} is no scenario of {SCENARIOS}")
+        elif by_id[sid].get("gate") is True:
+            out.append(f"quarantine: {sid} is a gate (`gate: true`): a release never goes without it")
+        elif isinstance(q.get("issue"), bool) or not isinstance(q.get("issue"), int):
+            out.append(f"quarantine: {sid} names no issue (a number) that fixes its flakiness")
+        elif since is None or until is None:
+            out.append(f"quarantine: {sid}'s since and until are not both dates (YYYY-MM-DD)")
+        elif until < since:
+            out.append(f"quarantine: {sid}'s until ({until}) is before its since ({since})")
+        elif (until - since).days > QUARANTINE_DAYS:
+            out.append(f"quarantine: {sid} is quarantined past {QUARANTINE_DAYS} days ({since} to {until})")
+    return out
+
+
+def coverage(scenarios, wanted, statically=None, quarantine=None):
     """What has no scenario, and what a scenario covers that is not wanted:
     ["... has no scenario"]. `statically` (the file's `statically:`, #707)
     names each transition (or step of the flow, #699) no scenario can cause
     in the test repository, with what holds it instead: it is covered by
     that, never by a scenario as well, and must be a transition or a flow
-    with its reason. Pure."""
+    with its reason. `quarantine` (the file's `quarantine:`, #1178) is
+    checked by `quarantine_problems`. Pure."""
     covered, out, seen = set(), [], set()
     statically = statically or {}
     for w, why in sorted(statically.items()):
@@ -419,7 +474,7 @@ def coverage(scenarios, wanted, statically=None):
     for w in sorted(wanted - covered - set(statically)):
         kind = "the flow" if w.startswith("flow:") else "the transition" if w.startswith(("next_step:", "sweep_step:")) else "the pair"
         out.append(f"{kind} {w} has no scenario in {SCENARIOS}")
-    return out
+    return out + quarantine_problems(scenarios, quarantine if quarantine is not None else [])
 
 
 # The labels a person may add or remove in a scenario that plays a step of
@@ -3231,7 +3286,7 @@ def problems(conf, root=ROOT):
     paths that names no scenario that exists (`paths`, #696)."""
     pack = test_pack(root)
     scenarios = conf.get("scenarios") or []
-    return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {})
+    return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {}, conf.get("quarantine") or [])
             + hands_problems(scenarios)
             + preconditions(scenarios, conf.get("bodies") or {}, pack, dispatchable(root, pack), schema_passes(root), conf.get("types") or {},
                             test_repro(root))
@@ -3280,6 +3335,13 @@ def self_test():
         some[0]["covers"] += ["claim.yml:schedule", "gone.yml:push"]
         check("C2: a scenario covering what nothing wires is named", coverage(some, wanted), ["scenario s1: covers gone.yml:push, which no caller wires and no transition is"])
         some[0]["covers"].remove("gone.yml:push")
+        q1178 = [{"id": "g", "gate": True}, {"id": "p"}]
+        week = {"id": "p", "issue": 7, "since": "2026-12-01", "until": "2026-12-08"}
+        check("#1178 C2: a quarantine of a gate, with no issue, or past seven days fails naming it; a week of a plain scenario with its issue passes",
+              (quarantine_problems(q1178, [dict(week, id="g")]), quarantine_problems(q1178, [{k: v for k, v in week.items() if k != "issue"}]),
+               quarantine_problems(q1178, [dict(week, until="2026-12-09")]), quarantine_problems(q1178, [week]), quarantine_problems(q1178, [dict(week, id="gone")])),
+              (["quarantine: g is a gate (`gate: true`): a release never goes without it"], ["quarantine: p names no issue (a number) that fixes its flakiness"],
+               ["quarantine: p is quarantined past 7 days (2026-12-01 to 2026-12-09)"], [], [f"quarantine: gone is no scenario of {SCENARIOS}"]))
         check("#707: a transition `statically:` holds needs no scenario", coverage([{**some[0], "covers": [c for c in some[0]["covers"] if c != "next_step:draft"]}], wanted, {"next_step:draft": "autopilot.py --test"}), [])
         check("#707: `statically:` names only transitions, each with what holds it, and none a scenario covers too",
               coverage(some, wanted, {"next_step:draft": "autopilot.py --test", "next_step:gone": "x", "claim.yml:schedule": "x", "next_step:spec": " "}),

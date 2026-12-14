@@ -396,6 +396,15 @@ statically:
   # write token is minted only on a decider's command.
   next_step:wait:workflows: "scripts/autopilot.py --test: next_step's case 'a workflow patch waits for a decider (#1045)'; tests/workflows/test_autopilot_workflows_patch.py"
 
+# The scenarios set aside while their flakiness is fixed (#1178): each
+# `{id, issue, since, until}`, the issue that fixes it, and dates no more
+# than seven days apart. A quarantined scenario still plays; from `since`
+# to `until` its failure releases all the same, named in the lane's
+# summary as Quarantined, and past `until` it is filed as any failure.
+# `release-scenarios.py coverage` fails for an entry of a scenario with
+# `gate: true` (never one of GATES), with no issue, or past seven days.
+quarantine: []
+
 scenarios:
   # Issues, before acceptance.
   - id: issue-complete

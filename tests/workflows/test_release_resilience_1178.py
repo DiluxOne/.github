@@ -63,3 +63,65 @@ def test_c1_a_scenario_that_fails_three_times_keeps_its_first_failures_class():
 
 def test_c1_three_attempts():
     assert scen.ATTEMPTS == 3
+
+
+# C2, C3: the gates and the quarantine, in `coverage`.
+
+def real_conf():
+    return scen.load_yaml(ROOT / "tests/release/scenarios.yml")
+
+
+def gated(ids=None):
+    """Scenarios of the ids (GATES by default), each with `gate: true`."""
+    return [{"id": sid, "gate": True, "opens": {"issue": {}}, "expect": {"labels": ["x"]}} for sid in (ids or scen.GATES)]
+
+
+def quarantined_problems(scenarios, quarantine):
+    return [p for p in scen.coverage(scenarios, set(), quarantine=quarantine) if "quarantine" in p]
+
+
+PLAIN = {"id": "plain", "opens": {"issue": {}}, "expect": {"labels": ["x"]}}
+
+
+def test_c2_a_quarantine_of_a_gate_fails_naming_it():
+    got = quarantined_problems(gated() + [PLAIN], [{"id": "release-issue", "issue": 7, "since": "2026-12-01", "until": "2026-12-05"}])
+    assert len(got) == 1 and "release-issue" in got[0] and "gate" in got[0]
+
+
+def test_c2_a_quarantine_with_no_issue_or_past_seven_days_fails():
+    ok = {"id": "plain", "issue": 7, "since": "2026-12-01", "until": "2026-12-08"}
+    assert quarantined_problems(gated() + [PLAIN], [ok]) == []
+    no_issue = {k: v for k, v in ok.items() if k != "issue"}
+    got = quarantined_problems(gated() + [PLAIN], [no_issue])
+    assert len(got) == 1 and "plain" in got[0] and "issue" in got[0]
+    got = quarantined_problems(gated() + [PLAIN], [dict(ok, until="2026-12-09")])
+    assert len(got) == 1 and "plain" in got[0] and "7 days" in got[0]
+    # A date YAML reads as a date, as the real file gives it.
+    import datetime
+    assert quarantined_problems(gated() + [PLAIN], [dict(ok, since=datetime.date(2026, 12, 1), until=datetime.date(2026, 12, 3))]) == []
+    for wrong in (dict(ok, until="2026-11-30"), dict(ok, since="soon"), dict(ok, id="gone"), dict(ok, issue="seven")):
+        assert len(quarantined_problems(gated() + [PLAIN], [wrong])) == 1, wrong
+
+
+def test_c2_the_real_file_has_an_empty_quarantine():
+    conf = real_conf()
+    assert "quarantine" in conf and conf["quarantine"] == []
+
+
+# C3
+
+def test_c3_the_eight_gates_carry_gate_true_in_the_real_file():
+    assert set(scen.GATES) == {"fork-without-secrets", "prd-edited-after-acceptance", "claim-and-release", "bug-by-person-merges",
+                               "high-risk-waits", "review-changes-asked", "caller-permission-585", "release-issue"}
+    by_id = {s["id"]: s for s in real_conf()["scenarios"]}
+    assert all(by_id[sid].get("gate") is True for sid in scen.GATES)
+    assert [p for p in scen.coverage(real_conf()["scenarios"], set(), quarantine=[]) if "gate" in p] == []
+
+
+def test_c3_a_gate_without_gate_true_or_missing_fails_naming_it():
+    scenarios = gated()
+    scenarios[0] = {k: v for k, v in scenarios[0].items() if k != "gate"}
+    got = [p for p in scen.coverage(scenarios, set()) if "gate" in p]
+    assert len(got) == 1 and scen.GATES[0] in got[0]
+    got = [p for p in scen.coverage(gated()[1:], set()) if "gate" in p]
+    assert len(got) == 1 and scen.GATES[0] in got[0]
