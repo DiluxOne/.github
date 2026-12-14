@@ -281,7 +281,7 @@ jobs:
                 3) workflows=null ;;
                 *) echo "::error::#$stopped's board could not be read, so whether its workflow patch waits is unknown and the comment was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Comment again once GitHub answers."; exit 1 ;;
               esac
-              not_words=$command; [ "$IN_THREAD" != true ] || not_words=true
+              not_words=$command; [ "$IN_THREAD" != true ] && [ "$IS_PR" = true ] || not_words=true
               hint=$(LABELS="$labels" AUTHOR_IS_BOT="$author_is_bot" WAITS="$waits" READY_TOP="$ready_top" WORKFLOWS="$workflows" COMMAND="$not_words" python3 .dx-central/scripts/autopilot.py hint)
               case $hint in waits|ready|workflows) ;; *) nothing ;; esac
             else

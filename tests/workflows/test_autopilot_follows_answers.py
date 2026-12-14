@@ -205,7 +205,7 @@ ENTRY = {"sha256": "5" * 64, "comment": f"{PR_URL}#issuecomment-1", "id": 1, "he
 WAITS = {"role": "a maintainer", "what": "comment /autopilot workflows on the pull request to push its workflow patch"}
 
 
-def answer_on_workflows_wait(tmp_path, body, ready=False, in_thread=False):
+def answer_on_workflows_wait(tmp_path, body, ready=False, in_thread=False, is_pr=True):
     """review-reply.yml's answer step as written, gh stood in: a decider
     comments BODY on draft pull request #9 (closing #7, opened by dilux-bot,
     labelled `autopilot`), whose board's workflow patch waits."""
@@ -214,6 +214,8 @@ def answer_on_workflows_wait(tmp_path, body, ready=False, in_thread=False):
     (tmp_path / "events.json").write_text("[]")
     gh = ('case "$*" in\n'
           "  *closingIssuesReferences*) echo 7 ;;\n"
+          "  *closedByPullRequestsReferences*) echo 9 ;;\n"
+          "  'pr view 9 '*'--json state,labels'*) echo true ;;\n"
           "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
           "  'pr view 9 '*'--json state --jq'*) echo OPEN ;;\n"
           f"  'pr view 9 '*'--json isDraft,state'*) echo 'OPEN {str(not ready).lower()}' ;;\n"
@@ -238,7 +240,7 @@ def answer_on_workflows_wait(tmp_path, body, ready=False, in_thread=False):
             f"import runpy\nsys.path.insert(0, {str(scripts)!r})\nrunpy.run_path({str(scripts / 'autopilot.py')!r}, run_name='__main__')")),
     }
     ran = run(step("review-reply.yml", "back", "answer"), tmp_path, stubs={"gh": gh}, files=files, central=False,
-              env={"DX_BOT_LOGIN": BOT_REST, "LOGIN": "boss", "NUMBER": "9", "IS_PR": "true", "IN_THREAD": str(in_thread).lower(),
+              env={"DX_BOT_LOGIN": BOT_REST, "LOGIN": "boss", "NUMBER": "9", "IS_PR": str(is_pr).lower(), "IN_THREAD": str(in_thread).lower(),
                    "COMMENT_BODY": body, "COMMENTED_AT": "2026-12-14T11:58:00Z"})
     assert ran.code == 0, ran.stdout + ran.stderr
     return ran
@@ -258,6 +260,10 @@ def test_c3_words_answer_leaves_workflows_wait(tmp_path):
     # A reply in a review thread is no words answer to the patch.
     ran = answer_on_workflows_wait(tmp_path / "thread", "Why this line?", in_thread=True)
     assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
+    # A comment on the issue is no words answer to the pull request's patch.
+    ran = answer_on_workflows_wait(tmp_path / "issue", "Leave it out.", ready=True, is_pr=False)
+    assert ["autopilot.py", "hint"] in ran.calls, ran.calls
+    assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"] and any("workflows" in a for a in c[5:])], ran.calls
     # `/autopilot workflows` is the command's (issue-claim.yml), never a words answer.
     ran = answer_on_workflows_wait(tmp_path / "command", "/autopilot workflows")
     assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls

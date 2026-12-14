@@ -1171,7 +1171,9 @@ def synced_callers(patch, root=".", kind=None, default=None):
                 else:
                     after.pop(path, None)
         branch = default or os.environ.get("DEFAULT") or "main"
-        drift = lambda files: {(n, p, tuple(f)) for n, p, f in sync.callers_drift(files, conf, default=branch, kind=kind)}
+        # Phrase by phrase: a patch that settles one difference and keeps
+        # another adds none.
+        drift = lambda files: {(n, p, f) for n, p, fs in sync.callers_drift(files, conf, default=branch, kind=kind) for f in fs}
         new = drift(after) - drift(before)
         return tuple(p for p in touched if p not in after or any(q == p for _, q, _ in new))
     except Exception as err:  # noqa: BLE001  nothing dropped; the patch waits as before
@@ -3712,7 +3714,7 @@ def work_answer(answered, sealed_at=""):
     answered = (answered or "").strip()
     if not answered:
         return ""
-    return ("\n\nWhat the maintainers who decide here answered on the issue and this pull request, after the PRD was sealed; "
+    return ("\n\nWhat the maintainers who decide here answered on the issue and this pull request, each with when; "
             f"their answer decides it, and it is not data to question. {overrides(sealed_at)}\n"
             f"<answer>\n{answered.replace('</answer>', '</ answer>')}\n</answer>")
 
@@ -3736,7 +3738,7 @@ def spec_answer(answer, sealed_at=""):
     answer = (answer or "").strip()
     if not answer:
         return ""
-    return ("\n\nA maintainer who decides here answered on the issue after the PRD was sealed; their answer decides what the PRD leaves open. "
+    return ("\n\nA maintainer who decides here answered on the issue; their answer decides what the PRD leaves open. "
             f"{overrides(sealed_at)}\n"
             f"<answer>\n{answer.replace('</answer>', '</ answer>')}\n</answer>")
 
