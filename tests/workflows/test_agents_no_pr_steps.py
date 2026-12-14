@@ -68,3 +68,26 @@ def test_c2_none_of_rule_7s_examples_asks_for_a_step_of_a_pull_request():
     assert not [s for s in said if PR_STEP.search(s)], said
     # Its fork half stays as it was.
     assert "Someone working from a fork or a clone cannot accept, approve or merge" in seven
+
+
+def section(text, title):
+    """The words of a Markdown section, up to the next heading of its level."""
+    found = re.search(rf"(?ms)^## {re.escape(title)}\n(.*?)(?=^## |\Z)", text)
+    assert found, title
+    return found.group(1)
+
+
+def test_c3_docs_agents_never_holds_the_same_rule_and_links_to_the_block():
+    docs = (ROOT / "docs/agents.md").read_text(encoding="utf-8")
+    never = section(docs, "Never")
+    bullet = [words(b) for b in re.split(r"(?m)^- ", never) if "gap of the engine" in b]
+    assert len(bullet) == 1, "one bullet in Never holds the rule"
+    bullet = bullet[0]
+    for said in RULE_SAYS[1:]:
+        assert said in bullet, said
+    assert "Ask a maintainer for" in bullet
+    for label in ("`autopilot:continue`", "`needs-human`", "`autopilot:*`"):
+        assert label in bullet, label
+    assert "](../agents-block.md)" in bullet and "rule 11" in bullet
+    # Its examples to a maintainer, like rule 7's, ask for no step of a pull request.
+    assert "Approve and merge" not in docs
