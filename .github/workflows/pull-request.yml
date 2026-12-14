@@ -163,6 +163,9 @@ jobs:
       - run: bash scripts/issue-gate.sh --test
       - run: bash scripts/issue-assignee.sh --test
       - run: bash scripts/weekly-failure.sh --test
+      - run: bash scripts/tool.sh --test
+      - run: python3 scripts/tool-bumps.py --test
+      - run: python3 scripts/wordpress-release.py --test
       - run: bash scripts/config-overlay.sh --test
       - run: python3 scripts/settings.py --test
       - run: python3 scripts/settings.py org-free

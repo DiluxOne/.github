@@ -1,0 +1,62 @@
+"""One version of each tool, the same locally and in CI (#1068 C1, C2):
+every tool a check downloads has its version written once, in
+tools/versions.yml; the shared workflows and each kind's `make pre-pr`
+install it from there with scripts/tool.sh, and nothing else writes it."""
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+VERSIONS = ROOT / "tools" / "versions.yml"
+TOOL = ROOT / "scripts" / "tool.sh"
+CHECKS = ROOT / ".github" / "workflows" / "plugin-checks-wp.yml"
+PACK = ROOT / "kinds" / "wordpress-plugin" / "pack.yml"
+
+# What writes a tool's version or its download, anywhere but the file.
+PINNED = (re.compile(r"wp-cli-\d+\.\d+"), re.compile(r"wp-cli/releases/download/v\d"),
+          re.compile(r"\b[0-9a-f]{128}\b"), re.compile(r"wordpress:cli(?:-[\d.]+)?\b"))
+
+
+def version_of(tool):
+    assert VERSIONS.exists() and TOOL.exists(), "no tools/versions.yml and scripts/tool.sh"
+    out = subprocess.run(["bash", str(TOOL), "version", tool], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def test_ci_and_make_pre_pr_install_wp_cli_from_the_same_file():
+    version = version_of("wp-cli")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+    checks = CHECKS.read_text(encoding="utf-8")
+    # Both i18n jobs install it with the script, from a checkout that has it.
+    assert checks.count('bash .dx-central/scripts/tool.sh wp-cli "$RUNNER_TEMP/wp"') == 2
+    assert checks.count("            scripts/tool.sh\n            tools/versions.yml\n") == 2
+    # make pre-pr, as dx.mk renders it, installs the same one first on PATH.
+    rendered = subprocess.run(["python3", str(ROOT / "scripts" / "pre-pr.py"), "render", "wordpress-plugin"],
+                              capture_output=True, text=True, check=True).stdout
+    assert 'bash "$$central/scripts/tool.sh" wp-cli "$$dx_tools/wp"' in rendered
+    assert 'export PATH="$$dx_tools:$$PATH"' in rendered
+
+
+def test_no_workflow_or_pack_writes_a_tools_version():
+    """Nothing else changes the version: no workflow, workflow template or
+    pack holds a WP-CLI version, its download or a checksum of its own."""
+    version_of("wp-cli")
+    files = (list((ROOT / ".github" / "workflows").glob("*.yml")) + list((ROOT / "workflow-templates").glob("*.yml"))
+             + list((ROOT / "kinds").glob("*/pack.yml")))
+    found = [(f.name, p.pattern) for f in files for p in PINNED if p.search(f.read_text(encoding="utf-8"))]
+    assert found == [], found
+
+
+def test_a_makefile_with_its_own_wp_cli_image_is_drift():
+    """The drift check reports a Makefile that runs another WP-CLI (Offload
+    and Users ran the unpinned `wordpress:cli`, 3.0.1 when CI pinned 2.12.0)."""
+    version = version_of("wp-cli")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pre_pr_1068", ROOT / "scripts" / "pre-pr.py")
+    pre_pr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pre_pr)
+    drift = getattr(pre_pr, "tool_drift", lambda text: [])
+    assert len(drift("WP_CLI_IMAGE ?= wordpress:cli\n")) == 1
+    assert len(drift("WP_CLI_IMAGE ?= wordpress:cli-3.0.1\n")) == 1
+    assert drift(f"WP_CLI_IMAGE ?= wordpress:cli-{version}\n") == []

@@ -10,7 +10,10 @@ name: What waits (update)
 # open thread, a person's merge; for an outside contributor their answer or
 # their claimed work; a failed check of the repository's own whose job log
 # shows a transient GitHub error, an HTTP 5xx or a time-out, is run again
-# once first, and waits on the checks, #928 C3), on its board, the one bot
+# once first, and waits on the checks, #928 C3; the failure on the default
+# branch an autopilot pull request waits on, #1068 C5, whose closed
+# `ci:weekly` issue runs the failed checks of those pull requests again),
+# on its board, the one bot
 # comment of the issue or the pull request, which mentions that person once
 # per waiting step
 # (scripts/receipts.py waits); then the "What waits" issue of DiluxOne/.github,
@@ -92,7 +95,7 @@ jobs:
           permission-checks: read # the heads' checks, for a failed one
           permission-contents: read # the seals, for the board
           permission-statuses: read # the heads' commit statuses, in statusCheckRollup (#641)
-          permission-actions: write # a failed check's job log, and its one rerun on a transient error (#928 C3)
+          permission-actions: write # a failed check's job log, its one rerun on a transient error (#928 C3), and the reruns once a failure on main is closed (#1068)
           permission-metadata: read
       - name: The organisation's scripts
         env:
@@ -106,6 +109,16 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           NUMBER: ${{ inputs.pull-request || github.event.issue.number || github.event.pull_request.number }}
         run: python3 .dx-central/scripts/waiting.py update
+      # #1068 C5: the issue of a failure on the default branch closed: the
+      # autopilot's pull requests that waited on it run their failed checks
+      # again (`gh run rerun --failed`), and the autopilot resumes from the
+      # new result. Only the bot's own, which carry its mark.
+      - name: The pull requests that waited on this failure on main
+        if: github.event_name == 'issues' && github.event.action == 'closed' && contains(github.event.issue.labels.*.name, 'ci:weekly')
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: python3 .dx-central/scripts/autopilot.py main-red-closed
 
   view:
     name: The "What waits" view

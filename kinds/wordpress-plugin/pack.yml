@@ -47,11 +47,19 @@ pre-pr:
 # checkout (`dx check` sets it; the autopilot's is .dx-central, the
 # default). The lines run as one script, so a variable set on one is there on
 # the next. A repository adds its own steps as prerequisites in its Makefile
-# (`pre-pr: my-check`), never in dx.mk.
+# (`pre-pr: my-check`), never in dx.mk. WP-CLI is the one tools/versions.yml
+# pins (#1068, scripts/tool.sh), the very one CI's i18n jobs install, put
+# in the git directory (never in the tree) and first on PATH (a checkout of
+# the organisation older than the script keeps the system's), so no
+# repository runs an image of its own (`WP_CLI_IMAGE`): the drift check
+# reports a Makefile that still names another (scripts/pre-pr.py
+# tool_drift).
 pre-pr-make:
   run:
     - central=${DX_CENTRAL:-.dx-central}
     - 'test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
+    - dx_tools="$(cd "$(git rev-parse --git-dir)" && pwd)/dx-tools"
+    - if [ -f "$central/scripts/tool.sh" ]; then bash "$central/scripts/tool.sh" wp-cli "$dx_tools/wp"; export PATH="$dx_tools:$PATH"; fi
     - composer install --no-interaction --prefer-dist --no-progress
     - composer lint
     - composer stan

@@ -192,6 +192,10 @@ BOARD_EDITED = "its board edited by hand"
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
 # its board), a role: nobody is mentioned.
 QUEUE_BUG, BUG = "the bug of its failing check", "the bug of the failing check"
+# #1068 C5: one whose failed checks fail at the head of the default branch
+# too waits on the issue of that failure (autopilot.py main-red, `main_red`
+# on its board), a role too: nobody is mentioned.
+MAIN_RED, MAIN_ISSUE = "the failure on main", "the issue of the failure on main"
 
 
 def fix_check(name, repo=None):
@@ -279,6 +283,9 @@ def blocker(pr, rounds=None):
     bug = str(board.get("queue_bug") or "")
     if autopilot and not pr.get("isDraft") and bug.startswith("https://github.com/") and head and board.get("queue_bug_head") == head and bug_open(bug):
         return QUEUE_BUG, BUG
+    red = str(board.get("main_red") or "")
+    if autopilot and not pr.get("isDraft") and red.startswith("https://github.com/") and head and board.get("main_red_head") == head and bug_open(red):
+        return MAIN_RED, MAIN_ISSUE
     if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER
     if any("accepted" not in names(i.get("labels")) and i.get("laneAccepted") is not True for i in issues):
@@ -378,6 +385,7 @@ ACTIONS = {
     "an acceptance": "accept it (the `accepted` label) or say why not",
     "a failed check": "fix the failed check",
     QUEUE_BUG: "the check is fixed (its bug says which), then the pull request is re-queued",
+    MAIN_RED: "the checks that fail on the default branch too are fixed there (the issue says which), then they run again here on their own",
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed, which no fix round runs again: read it and decide (run it again, or take it over)",
     "a draft": "finish the draft and mark it ready",
@@ -441,6 +449,8 @@ def waits_of(item, maintainers):
     url = item.get("url") or ""
     if what == QUEUE_BUG:
         url = str(board_of(item)[0].get("queue_bug") or url)
+    if what == MAIN_RED:
+        url = str(board_of(item)[0].get("main_red") or url)
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if logins:
         out["who"] = logins

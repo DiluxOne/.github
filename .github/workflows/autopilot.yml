@@ -181,6 +181,12 @@ name: Autopilot
 #                   review that spent its automatic reviews (its line
 #                   quoted, for `review:full`) and failed checks none of
 #                   whose logs could be read (gh's errors quoted, #1056).
+#                   Failed checks that fail at the head of the default
+#                   branch too (#1068 C5, `autopilot.py main-red`) run no
+#                   round and add no `needs-human`, even past the cap: the
+#                   pull request waits on the one `ci:weekly` issue of that
+#                   failure (opened when there is none), marked on it, and
+#                   its failed checks run again when that issue closes.
 #                   A run a newer one superseded (the pull request's head
 #                   moved past what it checked, or its review was cancelled
 #                   by a newer run, #820, `autopilot.py superseded`) runs no
@@ -889,6 +895,23 @@ jobs:
               if [ "$rc" -eq 0 ]; then
                 echo "#$PR waits for the newer run's review: $why"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
               fi
+            fi
+            # #1068 C5: failed checks that fail at the head of the default
+            # branch too (the same workflow and job, its latest run there)
+            # are not the change's: no round, no agent, no `needs-human`,
+            # nobody mentioned, and before the rounds cap so it never hands
+            # the pull request to a person for them. It waits on the one
+            # `ci:weekly` issue of that failure (`autopilot.py main-red`,
+            # weekly-failure.sh find, opened when there is none), and its
+            # failed checks run again when that issue closes
+            # (waiting-update.yml, `autopilot.py main-red-closed`). A read
+            # that fails (exit 2) goes on as before.
+            if [ "${QUEUE:-}" != true ]; then
+              rc=0; red=$(python3 .dx-central/scripts/autopilot.py main-red) || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                echo "$red"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+              [ "$rc" -ne 2 ] || echo "::warning::Whether the failed checks fail on the default branch too could not be read, so the round goes on as before: $red"
             fi
             # #1179: the drop is kept on the pull request's board
             # (`autopilot.py queue-step`), before the rounds: a check that

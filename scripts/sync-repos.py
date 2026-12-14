@@ -184,7 +184,9 @@ archived and not excluded in repos.yml:
             `pre-pr` target, the one check before a pull request (#479,
             scripts/pre-pr.py); not one repos.yml says has none by design
             (`pre-pr: {NAME: false}`), and every one whose dx.mk differs
-            from its pack's (`sync-repos.py pre-pr`). And (#562) every
+            from its pack's (`sync-repos.py pre-pr`), or whose Makefile sets
+            the image of a tool tools/versions.yml pins to another version
+            (#1068, `WP_CLI_IMAGE`: scripts/pre-pr.py tool_drift). And (#562) every
             repository of the organisation repos.yml does not list, an
             adopted one whose custom property, code security configuration
             or Project is missing, a caller still holding a template's
@@ -3684,6 +3686,8 @@ def drift(repo, conf, labels, block, current=0):
         if gap:
             found.append(gap)
         pre_pr = _script("pre_pr", "pre-pr.py")
+        # #1068: a tool's image of its own, not tools/versions.yml's version.
+        found.extend(pre_pr.tool_drift(have_makefile))
         fragment = pre_pr.render_kind(repo_kind(full, default))
         if fragment is not None:
             out = gh("api", f"repos/{full}/contents/{pre_pr.FRAGMENT}?ref={default}", "-H", "Accept: application/vnd.github.raw", check=False)
@@ -4559,6 +4563,11 @@ def dependabot_test(check, conf, labels, block):
               (pre_pr_lines["with"], exempt), ([], []))
         check("#479 C1: drift() lists a plugin whose dx.mk is missing, the pack's `make pre-pr`",
               any("`dx.mk` is missing" in l for l in pre_pr_lines["with"]), pre_pr_lines["with"])
+        state["makefile"] = ".PHONY: pre-pr\npre-pr: check\nWP_CLI_IMAGE ?= wordpress:cli\n"
+        cli_lines = [l for l in drift(repo, conf, [], block) if "WP_CLI_IMAGE" in l]
+        state["makefile"] = None
+        check("#1068: drift() lists a Makefile that runs an unpinned wordpress:cli, not tools/versions.yml's WP-CLI",
+              len(cli_lines) == 1 and "tools/versions.yml" in cli_lines[0], cli_lines)
         # #479 C1: `sync-repos.py pre-pr` writes the pack's `make pre-pr`.
         pre_pr_mod = _script("pre_pr", "pre-pr.py")
         fragment = pre_pr_mod.render_kind("wordpress-plugin")

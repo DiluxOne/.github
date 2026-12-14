@@ -105,13 +105,19 @@ fi
 # reached the default branch: when its head is older than a day, last
 # night's run already ran on it. Once a week (Monday, UTC) it runs anyway,
 # for the drift outside the repository (dependencies, the WordPress the
-# tests pin). A date that cannot be read runs everything.
+# tests pin). The checks that read the world outside every day (#1068 C3):
+# Plugin Check, against today's WordPress, runs every night all the same,
+# so a new WordPress release is found on `main` (its one `ci:weekly`
+# issue) before any pull request; only the slow suites wait. A date that
+# cannot be read runs everything.
 if [ "${EVENT:-}" = "schedule" ]; then
   committed=$(git log -1 --format=%ct HEAD 2>/dev/null || true)
   now=${DX_NOW:-$(date +%s)}
   weekday=$(date -u -d "@$now" +%u)
   if [ -n "$committed" ] && [ "$weekday" != 1 ] && [ $((now - committed)) -gt 86400 ]; then
-    tested "nothing reached the default branch since last night's run, which ran on this commit"
+    echo "code=false" >> "$GITHUB_OUTPUT"
+    echo "plugin_check=true" >> "$GITHUB_OUTPUT"
+    echo "nothing reached the default branch since last night's run, which ran on this commit: Plugin Check runs, for the drift outside; the slow suites do not run again"
     exit 0
   fi
 fi

@@ -4114,6 +4114,62 @@ def checks_failed(jobs, comments, head, bot=None):
     return failed
 
 
+# #1068 C5: a check that fails on the branch and at the head of the default
+# branch too is not the pull request's: no round, no `needs-human`; the
+# pull request waits on the one issue of the failure on `main` (the
+# `ci:weekly` issue, scripts/weekly-failure.sh find), marked on it with
+# this, and its failed checks run again when that issue closes.
+MAIN_RED_MARK = "<!-- dx-main-red: #{number} -->"
+MAIN_RED_RE = re.compile(r"<!-- dx-main-red: #(\d+) -->")
+
+
+def main_red(failed, main_jobs):
+    """The jobs at the head of the default branch that fail as the pull
+    request's `failed` do (#1068 C5): each failed job matched on its
+    workflow's name and its own, against the latest run of that job there
+    (`main_jobs`, the jobs API's, of every run on that commit). Every failed
+    job must have failed there too, else [] (one of them is the pull
+    request's own): today's path. Pure."""
+    latest = {}
+    for j in main_jobs or []:
+        key = (j.get("workflow_name"), j.get("name"))
+        if key[0] and key[1] and j.get("status") == "completed" and j.get("conclusion") not in ("skipped", "cancelled", None) \
+                and int(j.get("id") or 0) >= int((latest.get(key) or {}).get("id") or 0):
+            latest[key] = j
+    found = []
+    for j in failed or []:
+        there = latest.get((j.get("workflow_name"), j.get("name")))
+        if not there or there.get("conclusion") not in ("failure", "timed_out"):
+            return []
+        found.append(there)
+    return found
+
+
+def main_red_comment(number, issue_url, jobs):
+    """The pull request's comment when its checks fail at the head of the
+    default branch too (#1068 C5): its mark, the issue it waits on and the
+    runs there. Pure."""
+    runs = ", ".join(f"[{inline_text(scrub(str(j.get('name') or '')), 120)}]({j.get('html_url')})" for j in jobs
+                     if str(j.get("html_url") or "").startswith("https://github.com/"))
+    return (f"{MAIN_RED_MARK.format(number=number)}\n**These checks fail at the head of the default branch too** ({runs}), so the "
+            f"failure is not this pull request's: no fix round runs and nobody is asked for anything here. It waits on {issue_url}, "
+            "the one issue of that failure, and its failed checks run again on their own when that issue closes.\n\n" + AI_LINE)
+
+
+def main_red_waiting(prs, number):
+    """The open pull requests (with their comments, as the REST API gives
+    them) whose last dx-main-red mark of the bot names issue `number`: those
+    whose failed checks run again when it closes (#1068 C5). Pure."""
+    out = []
+    for pr in prs or []:
+        marks = [int(m.group(1)) for c in pr.get("comments") or []
+                 if (c.get("user") or {}).get("login") in BOT_LOGINS
+                 for m in [MAIN_RED_RE.search(str(c.get("body") or ""))] if m]
+        if marks and marks[-1] == int(number):
+            out.append(pr["number"])
+    return out
+
+
 def superseded(run_id, run_head, pr_head, review_conclusion, newer_runs):
     """Why a newer run of the pipeline supersedes the run `run_id` (#820),
     or "" when nothing does: the pull request's head moved past the commit
@@ -4764,6 +4820,25 @@ A class on html.
           [(queue_bug_find(i, "a") or {}).get("number") for i in ([{"number": 3, "body": queue_bug_mark("a")}, {"number": 2, "body": queue_bug_mark("b")}],
                                                                   [{"number": 4, "body": queue_bug_mark("a"), "pull_request": {}}], [])],
           [3, None, None])
+    # #1068 C5: a failed check that fails at the head of main too.
+    fj = [{"workflow_name": "Pull request", "name": "test-first / Test first", "conclusion": "failure"}]
+    mj = lambda c, i=1: {"workflow_name": "Pull request", "name": "test-first / Test first", "status": "completed", "conclusion": c, "id": i,
+                         "html_url": f"https://github.com/o/r/actions/runs/{i}/job/{i}"}
+    check("#1068 C5: a check that fails at main's head too is main's; one that passes there, or is not there, is the pull request's",
+          ([j["id"] for j in main_red(fj, [mj("failure")])], main_red(fj, [mj("success")]), main_red(fj, []),
+           main_red(fj, [{**mj("failure"), "workflow_name": "Other"}]), main_red(fj + [{"workflow_name": "W", "name": "x"}], [mj("failure")])),
+          ([1], [], [], [], []))
+    check("#1068 C5: main's latest run of the job decides, skipped ones aside",
+          ([j["id"] for j in main_red(fj, [mj("success", 1), mj("failure", 2), mj("skipped", 3)])], main_red(fj, [mj("failure", 1), mj("success", 2)])), ([2], []))
+    mc = main_red_comment("12", "https://github.com/o/r/issues/12", [mj("failure", 5)])
+    check("#1068 C5: the comment carries its mark and the issue, asks nobody, and adds no label",
+          (mc.startswith(MAIN_RED_MARK.format(number=12)), "https://github.com/o/r/issues/12" in mc, "@" in mc, "needs-human" in mc, mc.endswith(AI_LINE)),
+          (True, True, False, False, True))
+    bot = {"login": BOT_LOGINS[0]}
+    check("#1068 C5: the pull requests whose last mark names the closed issue, the bot's marks only",
+          main_red_waiting([{"number": 1, "comments": [{"user": bot, "body": MAIN_RED_MARK.format(number=12)}]},
+                            {"number": 2, "comments": [{"user": bot, "body": MAIN_RED_MARK.format(number=12)}, {"user": bot, "body": MAIN_RED_MARK.format(number=13)}]},
+                            {"number": 3, "comments": [{"user": {"login": "someone"}, "body": MAIN_RED_MARK.format(number=12)}]}, {"number": 4}], 12), [1])
     pq = prompt_fix("o/r", "8", 2, 5, queue=True)
     check("#479 C6: the queue's fix round reads that log, counts as a round, and runs make pre-pr", (f"{IO_DIR}/{QUEUE_LOG}" in pq, "round 2 of 5" in pq, "make pre-pr" in pq, "review.md" in pq), (True, True, True, False))
     # #741 C1: a gate of the pipeline that failed at the head starts a
@@ -8519,6 +8594,87 @@ def main(argv):
             return 2
         print(", ".join(f"{j.get('name')} ({j.get('html_url')})" for j in failed) or "no check of the pipeline failed at its head")
         return 0 if failed else 1
+    if argv[:1] == ["main-red"]:
+        # #1068 C5: exit 0 when every failed check of the calling run fails
+        # at the head of the default branch too: the pull request waits on
+        # the one issue of that failure (weekly-failure.sh find, opened when
+        # there is none), with a marked comment and its board, and no round
+        # runs; 1 when not (today's path); 2 when it could not be read or
+        # written (today's path too, with a warning).
+        try:
+            failed = failed_checks_of(repo, pr)
+            if not failed:
+                print("no check of the pipeline failed at its head")
+                return 1
+            default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
+            sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
+            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"))["workflow_runs"]
+            jobs = []
+            for r in runs:
+                pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+                jobs += [dict(j, workflow_name=j.get("workflow_name") or r.get("name")) for page in pages for j in page.get("jobs") or []]
+            red = main_red(failed, jobs)
+            if not red:
+                print(f"the failed checks do not all fail at the head of {default} ({sha[:7]})")
+                return 1
+            env = dict(os.environ, RUN_URL=str(red[0].get("html_url") or "").split("/job/")[0], SHA=sha)
+            got = subprocess.run(["bash", os.path.join(HERE, "weekly-failure.sh"), "find"], env=env, capture_output=True, text=True)
+            number_red = got.stdout.strip()
+            if got.returncode != 0 or not number_red.isdigit():
+                raise RuntimeError(f"the issue of the failure on {default} could not be found or opened: {(got.stderr or got.stdout).strip()[:200]}")
+            url = f"https://github.com/{repo}/issues/{number_red}"
+            gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_comment(number_red, url, red)}")
+            head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+            with contextlib.redirect_stdout(sys.stderr):
+                set_board(repo, pr, "pr", main_red=url, main_red_head=head)
+            waits = {"role": "the failure on main", "what": f"the checks that fail on {default} too are fixed there, then they run again here",
+                     "url": url, "step": f"main-red@{url}"}
+            r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"#{pr}'s board could not say it waits on {url}: {(r.stderr or r.stdout).strip()[:200]}")
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"whether the checks fail on the default branch too could not be read or written ({str(err)[:300]})")
+            return 2
+        print(f"#{pr}'s failed checks fail at the head of {default} too: it waits on {url}, no round, nobody mentioned.")
+        return 0
+    if argv[:1] == ["main-red-closed"]:
+        # #1068 C5: issue ISSUE (a `ci:weekly` one) closed: the bot's open
+        # pull requests whose last dx-main-red mark names it get their
+        # failed runs at their head run again (`gh run rerun --failed`), so
+        # the autopilot resumes from the new result. Exit 0; 2 when the
+        # pull requests could not be read.
+        closed = os.environ.get("ISSUE", "")
+        if not closed.isdigit():
+            print("no issue number (ISSUE)")
+            return 2
+        try:
+            listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,author,headRefOid", "--limit", "200"))
+            prs = []
+            for p in listed:
+                # Only the bot's own pull requests, which carry its mark.
+                if (p.get("author") or {}).get("login") not in BOT_LOGINS:
+                    continue
+                pages = json.loads(gh("api", f"repos/{repo}/issues/{p['number']}/comments", "--paginate", "--slurp") or "[]")
+                prs.append(dict(p, comments=[c for page in pages for c in page]))
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"the open pull requests could not be read ({str(err)[:200]})")
+            return 2
+        for n in main_red_waiting(prs, closed):
+            head = next(p.get("headRefOid") for p in prs if p["number"] == n)
+            try:
+                runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
+            except (RuntimeError, ValueError, KeyError) as err:
+                print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]})")
+                continue
+            for r in runs:
+                if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
+                    try:
+                        gh("run", "rerun", str(r["id"]), "--failed", "--repo", repo)
+                        print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, #{closed} being closed.")
+                    except RuntimeError as err:
+                        print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
+        return 0
     if argv[:1] == ["checks-stop"]:
         # #1047, #1056: exit 0, printing the stop comment, when the failed
         # checks at the head leave nothing in the change to fix (a test that

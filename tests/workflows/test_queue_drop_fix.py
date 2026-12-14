@@ -80,6 +80,8 @@ HELPERS = {
                      # #1179: below the cap, next_step's answer is the round.
                      "elif cmd == 'queue-step': print(json.dumps({'action': 'queue', 'as': 'fix'})); sys.exit(0 if os.environ['FAILED'] == 'true' else 1)\n"
                      "elif cmd == 'superseded': sys.exit(1)\n"
+                     # #1068: the failure is not main's too.
+                     "elif cmd == 'main-red': sys.exit(1)\n"
                      "elif cmd == 'rounds-spent': print('The rounds are spent.')\n"),
     "autonomy.py": "print(json.dumps({'autopilot-rounds': 5}))",
     "receipts.py": "print('match' if sys.argv[1] == 'verify-prd' else '')",

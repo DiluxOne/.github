@@ -233,6 +233,39 @@ def tools(directory, have=None):
     return out
 
 
+# The tools a check downloads, each at the one version written in
+# tools/versions.yml (#1068, scripts/tool.sh): `make pre-pr` installs them
+# from there, so a Makefile that names its own image of one runs another
+# version than CI. Each entry: the tool, the Makefile variable that names
+# its image, and the image's tag for a version.
+TOOLS_FILE = os.path.join(CENTRAL, "tools", "versions.yml")
+TOOL_IMAGES = (("wp-cli", "WP_CLI_IMAGE", "wordpress:cli-{version}"),)
+
+
+def tool_versions(path=None):
+    """{tool: version} from tools/versions.yml. Pure but for the read."""
+    data = policy.load_yaml(path or TOOLS_FILE)
+    return {str(k): str((v or {}).get("version") or "") for k, v in (data if isinstance(data, dict) else {}).items() if isinstance(v, dict)}
+
+
+def tool_drift(text, versions=None):
+    """What the drift check says of a Makefile (its text, None for none)
+    that sets the image of a tool tools/versions.yml pins to another tag
+    than that version's (#1068): one line each, [] when none. Pure but for
+    reading the versions when `versions` is None."""
+    if not text:
+        return []
+    versions = tool_versions() if versions is None else versions
+    out = []
+    for tool, var, image in TOOL_IMAGES:
+        want = image.format(version=versions.get(tool, ""))
+        for m in re.finditer(rf"^[ \t]*(?:override[ \t]+)?{var}[ \t]*[?:+]?=[ \t]*(\S*)", text, re.M):
+            if versions.get(tool) and m.group(1) != want:
+                out.append(f"its Makefile sets `{var}` to `{m.group(1) or '(empty)'}`, not the {tool} {versions[tool]} that tools/versions.yml "
+                           f"pins (DiluxOne/.github#1068): `make pre-pr` and CI run that one; drop the variable, or set it to `{want}`")
+    return out
+
+
 def required(name, org_conf, repos_conf):
     """`required`, `optional` or `exempt` for repository NAME."""
     if entries.value(repos_conf or {}, name, "pre-pr") is False:
@@ -409,6 +442,14 @@ def self_test():
         with open(os.path.join(d, ".github", "review-policy.yml"), "w") as fh:
             fh.write("kind: no-such-kind\n")
         check("C1 a kind with no pack needs none", tools(d, have=lambda c: None), [])
+    v = {"wp-cli": "2.12.0"}
+    check("#1068 an unpinned wordpress:cli image is drift, and says the version",
+          [("`wordpress:cli`" in l, "2.12.0" in l, "`wordpress:cli-2.12.0`" in l) for l in tool_drift("WP_CLI_IMAGE ?= wordpress:cli\n", v)], [(True, True, True)])
+    check("#1068 so is another version, := and override alike",
+          (len(tool_drift("WP_CLI_IMAGE   ?= wordpress:cli-3.0.1\n", v)), len(tool_drift("override WP_CLI_IMAGE := wordpress:cli\n", v))), (1, 1))
+    check("#1068 the pinned version, a use of the variable and no Makefile are not",
+          (tool_drift("WP_CLI_IMAGE ?= wordpress:cli-2.12.0\n", v), tool_drift("WP_CLI := $(DOCKER_RUN) $(WP_CLI_IMAGE)\n", v), tool_drift(None, v)), ([], [], []))
+    check("#1068 the versions come from tools/versions.yml", tool_versions().get("wp-cli", "") != "", True)
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 
