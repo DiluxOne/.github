@@ -363,6 +363,14 @@ files:
       read-by: [scripts/docs-check.py]
       issue: "#957"
       says: The docs the documentation check asks to change with a path of the repository.
+    - key: test-hosts
+      default: []
+      org: never
+      repo: any
+      limit: "plain host names (no wildcard, scheme or port); the local hosts are always there"
+      read-by: [kinds/wordpress-plugin/offline-setup.sh]
+      issue: "#1147"
+      says: The hosts a plugin's tests may reach; every other outgoing request of WordPress is blocked.
     - key: trusted-authors
       org: any
       repo: any
