@@ -64,10 +64,12 @@ The verdict:
                          (1: read kinds/ and repos.yml at BASE in DIR too,
                          the organisation's own repository): result=pass|
                          fail|run, type, message, tests (JSON), setup
-                         (JSON), to $GITHUB_OUTPUT too; exit 1 on fail
+                         (JSON), to $GITHUB_OUTPUT too; exit 1 on fail;
+                         PLAN_FILE (#1149): the plan as JSON there too
   test-first.py run      TESTS (plan's JSON), TYPE, BASE, HEAD, DIR,
                          CENTRAL: each test at the base and at the head,
-                         then the verdict; exit 1 when it fails
+                         then the verdict; exit 1 when it fails;
+                         RESULTS_FILE (#1149): {ok, message, results} there
   test-first.py verdict  TYPE, RESULTS (JSON [{test, base, head}]): the
                          verdict alone; exit 1 when it fails
   test-first.py --test   self-test
@@ -301,7 +303,9 @@ def missing_message(kind_of_pr, decl):
 
 def plan(root, central, title, base, head, name, number, at_base=False):
     """What the check does for the pull request: {result: pass|fail|run,
-    type, message, tests: [{test, way, sandbox, spec}], setup: [commands]}."""
+    type, message, tests: [{test, way, sandbox, spec}], setup: [commands]},
+    and, when it fails, its reason (#1149): `declaration` (the repository's,
+    none or not valid), `no-test`, `path` or `too-many` (the change's)."""
     kind_of_pr, bang = pr_type(title)
     out = {"result": "pass", "type": kind_of_pr, "message": "", "tests": [], "setup": []}
     if kind_of_pr not in TESTED:
@@ -312,22 +316,27 @@ def plan(root, central, title, base, head, name, number, at_base=False):
     kind, decl, repro = declaration(root, central, name, base, at_base)
     out["result"] = "fail"
     if decl is None:
+        out["reason"] = "declaration"
         out["message"] = (f"Test first: this repository declares no `{KEY}:`, so the check cannot tell its tests from its other "
                           f"files, and a {kind_of_pr} pull request needs a test that fails before the change; to {HOW}.")
         return out
     bad = problems(decl, repro["ways"])
     if bad:
+        out["reason"] = "declaration"
         out["message"] = f"Test first: the repository's `{KEY}:` is not valid ({'; '.join(bad)}); to fix it, {HOW}."
         return out
     tests = tests_of(decl, changed(root, base, head))
     if not tests:
+        out["reason"] = "no-test"
         out["message"] = missing_message(kind_of_pr, decl)
         return out
     unsafe = [p for p, _ in tests if not SAFE_PATH.fullmatch(p) or ".." in p.split("/")]
     if unsafe:
+        out["reason"] = "path"
         out["message"] = f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it."
         return out
     if len(tests) > MAX_TESTS:
+        out["reason"] = "too-many"
         out["message"] = (f"Test first: this pull request adds or changes {len(tests)} tests, more than the {MAX_TESTS} the check "
                           "runs at the base and at the head: split it.")
         return out
@@ -595,6 +604,10 @@ def main():
         p = plan(root, central, os.environ.get("TITLE") or "", os.environ.get("BASE") or "HEAD^1", os.environ.get("HEAD") or "HEAD",
                  name, os.environ.get("NUMBER") or "0", os.environ.get("DECLARATION_AT_BASE") == "1")
         summary(p["message"])
+        if os.environ.get("PLAN_FILE"):
+            # #1149: the plan whole, for the autopilot's own run of the check.
+            with open(os.environ["PLAN_FILE"], "w", encoding="utf-8") as fh:
+                json.dump(p, fh)
         emit({"result": p["result"], "type": p["type"], "message": p["message"],
               "tests": json.dumps(p["tests"], separators=(",", ":")), "setup": json.dumps(p["setup"], separators=(",", ":"))})
         if p["result"] == "fail":
@@ -605,6 +618,10 @@ def main():
         tests = json.loads(os.environ.get("TESTS") or "[]")
         ok, message, results = run(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1", os.environ.get("HEAD") or "HEAD")
         print(summary(message, results))
+        if os.environ.get("RESULTS_FILE"):
+            # #1149: the verdict and each test's outcomes, for the autopilot.
+            with open(os.environ["RESULTS_FILE"], "w", encoding="utf-8") as fh:
+                json.dump({"ok": ok, "message": message, "results": results}, fh)
         if not ok:
             print(f"::error::{message}")
         return 0 if ok else 1
