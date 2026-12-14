@@ -211,7 +211,8 @@ name: Autopilot
 # never touching .github/workflows except in the organisation's own
 # repository, #498, where a person merges them; anywhere else a change to
 # one is left as a patch on the pull request, #1045, which a decider's
-# `/autopilot workflows` pushes, issue-claim.yml), and apply each intent through the same
+# `/autopilot workflows` pushes, issue-claim.yml, but a change to a caller
+# the organisation's sync writes, dropped and said, #1202), and apply each intent through the same
 # checks a person's run uses. What the helpers check in the agent's job is
 # only feedback to the agent.
 #
@@ -846,8 +847,15 @@ jobs:
           # so is one whose sealing failed, which then still reads unsealed.
           if [ "$v" = unsealed ] && [ "$LANE" = delegated ]; then
             POLICY_REF=$(git -C .dx-central rev-parse --short=12 HEAD)
-            NUMBER="$ISSUE" POLICY_REF="$POLICY_REF" ACCEPTED_BY="policy (lane delegated)" python3 .dx-central/scripts/receipts.py seal-prd >/dev/null \
-              || echo "::warning::Sealing the PRD of #$ISSUE failed."
+            # A Spec already on it passes G3 first (#1202, exit 3): one that
+            # fails is not sealed, and the issue says what G3 needs.
+            rc=0; sealed=$(NUMBER="$ISSUE" POLICY_REF="$POLICY_REF" ACCEPTED_BY="policy (lane delegated)" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+            if [ "$rc" -eq 3 ]; then
+              errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3 (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and the autopilot does not start. G3 needs: ${errors}. A maintainer fixes the Spec, then accepts it (\`accepted\`)." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null || true
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            [ "$rc" -eq 0 ] || echo "::warning::Sealing the PRD of #$ISSUE failed."
             v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true)
           fi
           if [ "$v" != match ]; then
@@ -1130,6 +1138,12 @@ jobs:
           # a warning: an empty `since` would hand the prompt every comment
           # of theirs, from before the acceptance too.
           since=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accepted") | .created_at' | sort | sed -n 1p) || since=""
+          # #1202 C1: when the PRD as it stands was first sealed (the
+          # receipts' seals, so a re-acceptance of an unchanged PRD keeps
+          # it): an answer after it overrides the PRD in the prompt, one
+          # before it does not. None read, the rule names no time.
+          SEALED_AT=$(NUMBER="$NUMBER" python3 .dx-central/scripts/receipts.py sealed-at 2>/dev/null) || SEALED_AT=""
+          export SEALED_AT
           [ -n "$since" ] || echo "::warning::#$NUMBER's first \`accepted\` could not be read: the agent reads no settled answer."
           # A reproduced bug's fix reads its test alone, never the report's
           # conversation (#84).
@@ -1648,6 +1662,26 @@ jobs:
           # Most repositories' `make pre-pr` never asks, so a failure warns.
           python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$DEFAULT" --save-pulls "$DX_IO/pulls.json" \
             || { rm -f "$DX_IO/pulls.json"; echo "::warning::The pull requests could not be saved for next-version.py: a make pre-pr that runs it will fail."; }
+          # #1202 C1: the first work round reads what those who decide
+          # answered on the issue, right after the PRD, as a continue does
+          # (`answers`, as `<answers>` documents within a bound), with when
+          # the PRD as it stands was first sealed (`receipts.py sealed-at`).
+          # A read that fails reads no answer, with a warning; never a
+          # reproduced bug's (#84), which reads its test alone.
+          export ANSWERS="$RUNNER_TEMP/answer-documents.md"
+          : > "$ANSWERS"
+          SEALED_AT=$(python3 .dx-central/scripts/receipts.py sealed-at 2>/dev/null) || SEALED_AT=""
+          export SEALED_AT
+          if [ "$LANE" != bugfix-reproduced ]; then
+            if gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/comments.json"; then
+              jq -r '.[].author.login' "$RUNNER_TEMP/comments.json" | sort -u \
+                | python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/deciders.txt" || : > "$RUNNER_TEMP/deciders.txt"
+              COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" DOCUMENTS=true python3 .dx-central/scripts/autopilot.py answers > "$ANSWERS" \
+                || { : > "$ANSWERS"; echo "::warning::#$NUMBER's answers could not be read: the work reads none."; }
+            else
+              echo "::warning::#$NUMBER's comments could not be read: the work reads no answer."
+            fi
+          fi
           python3 .dx-central/scripts/autopilot.py prompt work > "$DX_IO/prompt.md"
 
       - name: Hand it to the agent
@@ -2414,7 +2448,8 @@ jobs:
             fi
             # #1045: the patch on the pull request (or the one already
             # there), before the ready's push is decided: while one waits,
-            # the pull request stays a draft.
+            # the pull request stays a draft. A synced caller's change is
+            # dropped from it first, read from this checkout (#1202 C2).
             wf_state=$(PATCH="${wf_patch:-}" HEAD="$(git rev-parse "origin/$BRANCH")" python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
             core_check HEAD
             # #820: a round that ends ready pushes once, after the pull

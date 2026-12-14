@@ -8,7 +8,17 @@ nobody delete or rewrite. A GitHub App's commits made through the API are
 signed by GitHub and show as Verified.
 
   receipts.py seal-prd     on acceptance: the PRD's SHA-256 and its text (#588),
-                           who accepted, when (issues/<n>/prd-<UTC>.json)
+                           who accepted, when (issues/<n>/prd-<UTC>.json). A
+                           Spec already on the body must pass G3 first
+                           (#1202, issue-schema.py check --stage spec, the
+                           Type from ISSUE_TYPE or GitHub, the kind from KIND):
+                           one that fails is not sealed, exit 3, its errors
+                           as JSON on stdout; a check that cannot run, exit 2
+  receipts.py sealed-at    when the PRD as it stands was first sealed (#1202):
+                           the oldest of the last seals that share its hash,
+                           so a re-acceptance of an unchanged PRD keeps it;
+                           exit 1, printing nothing, when never sealed, 2
+                           when the seals could not be read
   receipts.py seal-spec    at G3, when the autopilot wrote the Spec: its SHA-256
                            (issues/<n>/spec-<UTC>.json)
   receipts.py verify-spec  the Spec now against its seal: exit 0 only on "match"
@@ -1088,6 +1098,49 @@ def run_url():
     return None
 
 
+def sealed_since(seals):
+    """When the PRD the last of SEALS (oldest first) sealed was first sealed
+    (#1202): the oldest seal of the run of last seals with its hash, so a
+    re-acceptance of an unchanged PRD keeps the first time. None when none.
+    Pure."""
+    seals = [x for x in seals or [] if isinstance(x, dict)]
+    if not seals:
+        return None
+    want, at = seals[-1].get("prd_sha256"), seals[-1].get("at")
+    for x in reversed(seals):
+        if x.get("prd_sha256") != want:
+            break
+        at = x.get("at") or at
+    return at
+
+
+def spec_refusal(body, issue_type=None, kind=""):
+    """G3 on a Spec already on BODY, before its PRD is sealed (#1202): None
+    when it has none or it passes, else issue-schema.py check's result
+    (its `errors`). The threat trigger with KIND's entries and the
+    organisation's ("" for these alone). Pure but for the policy files."""
+    if not any(h.startswith("Spec: ") for h, _ in schema_mod.parse(body)[0]):
+        return None
+    # A trigger that cannot be read raises: the check did not run, which is
+    # no G3 failure of the Spec (seal-prd exits 2, never 3).
+    threats = schema_mod.spec_threats(body, kind or "")
+    result = schema_mod.check(body, "spec", issue_type=issue_type or None, threats=threats)
+    return None if result["ok"] else result
+
+
+def issue_type(repo, number):
+    """The issue's Type: ISSUE_TYPE when given, else GitHub's; None when it
+    cannot be read (the Type's own sections are then asked of none)."""
+    if "ISSUE_TYPE" in os.environ:
+        return os.environ["ISSUE_TYPE"] or None
+    if os.environ.get("RECEIPTS_FIXTURE"):
+        return None
+    try:
+        return (gh(f"repos/{repo}/issues/{number}").get("type") or {}).get("name") or None
+    except RuntimeError:
+        return None
+
+
 def last_seal(repo, number):
     seals = [n for n in list_dir(repo, f"issues/{number}") if n.startswith("prd-")]
     return read(repo, f"issues/{number}/{seals[-1]}") if seals else None
@@ -1570,6 +1623,29 @@ Normal
               ("./.github/workflows/waiting-update.yml", True, True))
     except ImportError:
         print("skip the workflow's wiring (no PyYAML here)")
+    # #1202: the seal's time survives a re-acceptance of the same PRD; a
+    # Spec that fails G3 is refused before any seal.
+    check("#1202 sealed_since: the first of the last seals with the same PRD",
+          (sealed_since([{"prd_sha256": "a", "at": "1"}, {"prd_sha256": "b", "at": "2"}, {"prd_sha256": "b", "at": "3"}]),
+           sealed_since([{"prd_sha256": "a", "at": "1"}]), sealed_since([])), ("2", "1", None))
+    prd1202 = ("### Problem\n\nx\n\n### Scope\n\n- y\n\n### Out of scope\n\n- n\n\n### Acceptance criteria\n\n"
+               "- C1: Given a, when b, then c.\n- C2: Given d, when e, then f.\n\n### Criticality\n\nNormal\n")
+    spec1202 = "\n### Spec: approach\n\nA.\n\n### Spec: files\n\na.py\n\n### Spec: tests\n\n- C1 → t1\n"
+    check("#1202 spec_refusal: none without a Spec or with one that passes; a Spec that names no test for C2 is refused",
+          (spec_refusal(prd1202, "Bug"), spec_refusal(prd1202 + spec1202 + "- C2 → t2\n", "Bug"),
+           "no test named for C2" in "; ".join((spec_refusal(prd1202 + spec1202, "Bug") or {}).get("errors") or [])), (None, None, True))
+    with tempfile.TemporaryDirectory() as d1202:
+        bf = os.path.join(d1202, "body.md")
+        with open(bf, "w", encoding="utf-8") as fh:
+            fh.write(prd1202 + spec1202)
+        r1202 = subprocess.run([sys.executable, os.path.abspath(__file__), "seal-prd"], capture_output=True, text=True,
+                               env=dict(os.environ, RECEIPTS_FIXTURE=d1202, GITHUB_REPOSITORY="o/r", NUMBER="7", BODY=bf, ISSUE_TYPE="Bug"))
+        check("#1202 seal-prd: a Spec that fails G3 exits 3, says why, and seals nothing",
+              (r1202.returncode, "no test named for C2" in r1202.stdout, os.path.isdir(os.path.join(d1202, "issues"))), (3, True, False))
+        c1202 = subprocess.run([sys.executable, os.path.abspath(__file__), "seal-prd"], capture_output=True, text=True,
+                               env=dict(os.environ, RECEIPTS_FIXTURE=d1202, GITHUB_REPOSITORY="o/r", NUMBER="7", BODY=bf, ISSUE_TYPE="Bug", KIND="no-such-kind"))
+        check("#1202 seal-prd: a check that cannot run exits 2, seals nothing and is no G3 verdict",
+              (c1202.returncode, c1202.stdout, os.path.isdir(os.path.join(d1202, "issues"))), (2, "", False))
     if not failed:
         print("all tests passed")
     return failed
@@ -1584,6 +1660,15 @@ def main(argv):
     body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
     policy_ref = os.environ.get("POLICY_REF")
     if mode == "seal-prd":
+        try:
+            refused = spec_refusal(body, issue_type(repo, number), os.environ.get("KIND", ""))
+        except Exception as e:  # noqa: BLE001 — the check did not run: no seal, and no G3 verdict either
+            print(f"error: the Spec could not be checked against G3: {e}", file=sys.stderr)
+            return 2
+        if refused:
+            print(json.dumps(refused))
+            print(f"#{number}'s Spec does not pass G3: its PRD is not sealed.", file=sys.stderr)
+            return 3
         at = now()
         s = seal(number, body, os.environ.get("ACCEPTED_BY", "?"), policy_ref, at, os.environ.get("ACCEPTED_HOW") or None)
         write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD")
@@ -1630,6 +1715,15 @@ def main(argv):
         if text:
             print(text)
         return 0 if text else 1
+    if mode == "sealed-at":
+        try:
+            at = sealed_since(decisions(repo, f"issues/{number}", "prd-"))
+        except Exception as e:  # noqa: BLE001 — unknown, never "not sealed"
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        if at:
+            print(at)
+        return 0 if at else 1
     if mode == "own-bug":
         try:
             last = last_seal(repo, number)
