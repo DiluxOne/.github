@@ -223,6 +223,11 @@ name: Autopilot
 # and the run says so (verdict `held`). Started by issue-claim.yml after a
 # maintainer's `/adopt`, the draft's branch starts at the adopted head they
 # read, and every commit pushed carries `Co-authored-by` for its author.
+# A maintainer holds it by removing `accepted` (#1189, scripts/autopilot.py
+# unaccepted): a continue or a fix round on an issue a person accepted that
+# no longer carries it ends in `prep` before the agent, with one comment on
+# the issue and `held` on its board; adding `accepted` again resumes it (the
+# start adds the continue it refused). A lane's own issue is the lane's.
 # A fix already on its way (#807, scripts/autopilot.py taken, on a start
 # only): dilux-bot's open "The bug reproduced from #N" issue of the
 # `bugfix-reproduced` lane, or an open pull request that closes the issue,
@@ -686,6 +691,34 @@ jobs:
         run: |
           set -euo pipefail
           export BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
+          # Removing `accepted` holds the issue (#1189, autopilot.py
+          # unaccepted, which reads the issue): a continue or a fix round on
+          # an issue that no longer carries it ends here, before the agent,
+          # with one comment on the issue; `held` on its board, so adding
+          # `accepted` again resumes it (below, on the start that label
+          # runs). A lane's own issue (its `lane:` label, or a sub-issue,
+          # the delegated lane's by its parent) is the lane's to accept,
+          # below. A start came from the label itself. A read that fails
+          # stops the step: it is never read as accepted. Scripts older
+          # than it go on as before.
+          if [ "$MODE" != start ] && grep -q '^def unaccepted' .dx-central/scripts/autopilot.py; then
+            rc=0; held=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py unaccepted) || rc=$?
+            # Held is exit 1 with its marked comment; any other failure (a
+            # crash exits 1 too) stops the step, never read either way.
+            if [ "$rc" -ne 0 ] && [[ "$held" != "<!-- dx-autopilot-held -->"* ]]; then
+              echo "::error::Whether #$ISSUE is held could not be read (exit $rc): $held"; exit 1
+            fi
+            if [ "$rc" -eq 1 ]; then
+              echo "#$ISSUE carries no \`accepted\`: it is held, and the autopilot does not go on."
+              # One comment per hold: a continue refused again on an issue
+              # its board already says is held adds none.
+              was=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get held 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+              NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "held=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
+                || echo "::warning::#$ISSUE's board: its hold could not be noted, so adding \`accepted\` again will not resume it by itself."
+              [ -n "$was" ] || gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$held" >/dev/null || true
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
           # A person holds it (#488): claimed, kept as a good first issue,
           # assigned to a person, or closed by a person's pull request
           # opened before the autopilot's (GitHub's link). The autopilot
@@ -837,6 +870,23 @@ jobs:
               gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
               gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
               echo "#$ISSUE was accepted again after the autopilot stopped on #$back: it continues there."
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          # A new acceptance after a hold (#1189: `held` on the issue's
+          # board, written above when a continue or a fix round met it
+          # without `accepted`): the hold is spent and the bot adds the
+          # continue it refused, which goes on with the open autopilot
+          # pull request, or starts the issue with none. A board that
+          # cannot be read is no hold: the start goes on as before.
+          if [ "$MODE" = start ] && [ "$AS" = start ] && [ "$LANE" = human-issue ]; then
+            was=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get held 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+            if [ -n "$was" ]; then
+              NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set held= >/dev/null \
+                || echo "::warning::#$ISSUE's board: its hold could not be cleared."
+              gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+              gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
+              echo "#$ISSUE was accepted again after its hold ($was): the autopilot resumes it."
               echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
