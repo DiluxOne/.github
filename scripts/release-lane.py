@@ -401,6 +401,11 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     head = run("git", "-C", root, "rev-parse", "origin/main").strip()
     if head != planned:
         return {"do": "none", "why": f"main moved past {planned[:12]}, the commit the scenarios tried: its own green run plans it again"}
+    # #1178: a watch of the last release still running may move `vN` back:
+    # this lane moves nothing, and the next one releases this commit.
+    watching = watch_running(repo, run)
+    if watching:
+        return {"do": "none", "why": f"a watch of the last release is running ({watching}): {major} moves after it; the next lane releases this commit"}
     pr = release_pull(p)
     engine_post().refuse("pull", pr["title"], pr["branch"], pr["body"])
     branch = pr["branch"]
@@ -469,6 +474,17 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     except RuntimeError as err:
         out["error"] = f"{major} moved to {version}, but its Release could not be published: {err}"
     return out
+
+
+WATCH = "release-watch.yml"
+
+
+def watch_running(repo, run=sh):
+    """The URL of a run of release-watch.yml (#1178) queued, waiting or in
+    progress, or ""."""
+    runs = json.loads(run("gh", "run", "list", "--repo", repo, "--workflow", WATCH, "--limit", "20", "--json", "status,databaseId,url") or "[]")
+    busy = [r for r in runs if r.get("status") in LANE_RUNNING]
+    return (busy[0].get("url") or f"run {busy[0].get('databaseId')}") if busy else ""
 
 
 def lane_logins():
@@ -1161,6 +1177,11 @@ def self_test():
           (kept, [c for c in later.calls if "push" in c][0][3:5], all("`v7` stays at v7.5.0: a later release moved it before this failure was found (L)" in " ".join(c)
                                                                          for c in later.calls if c[:3] in (("gh", "release", "edit"), ("gh", "api", "repos/O/.github/issues")))),
           (False, ("push", "--force-with-lease=refs/tags/v7:c74"), True))
+    busy = Fake({"gh run list": json.dumps([{"status": "in_progress", "databaseId": 9, "url": "W"}]), "rev-parse origin/main": "p1\n"})
+    held_back = release(p, "O/.github", run=busy, sleep=lambda s: None, minutes=1, root=".")
+    check("#1178 C9: a watch running holds the move: nothing pushed, and it says why",
+          (held_back["do"], "a watch of the last release is running (W)" in held_back["why"], [c for c in busy.calls if "push" in c or c[:3] == ("gh", "pr", "create")]),
+          ("none", True, []))
     held = {"id": "q", "ok": False, "why": ["slow"], "run": "", "quarantined": True, "until": "2026-12-16", "issue": 9}
     check("#1178 C4: a quarantined failure releases, named in a Quarantined line; one with no quarantine is filed",
           (decide(p, [held])["do"], quarantined_line([held]), decide(p, [dict(held, quarantined=False)])["do"], quarantined_line([dict(held, ok=True)])),

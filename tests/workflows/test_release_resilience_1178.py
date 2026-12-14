@@ -353,3 +353,18 @@ def test_c8_a_release_whose_lease_is_refused_says_v7_did_not_move(tmp_path):
     out = lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path))
     assert "did not move" in out.get("error", "") and not out.get("moved_at")
     assert fake.has("git", "-C", str(tmp_path), "push", "--force-with-lease=refs/tags/v7:c73", "origin", "refs/tags/v7")
+
+
+def test_c9_a_running_watch_holds_the_move_and_says_why(tmp_path):
+    for status in ("in_progress", "queued", "waiting"):
+        fake = release_run(watches=[{"status": status, "conclusion": "", "databaseId": 9, "url": "https://github.com/O/.github/actions/runs/9"}])
+        out = lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path))
+        assert out["do"] == "none" and "a watch of the last release is running (https://github.com/O/.github/actions/runs/9)" in out["why"]
+        assert "v7 moves after it" in out["why"] and "the next lane releases this commit" in out["why"]
+        listed = [c for c in fake.calls if c[:3] == ("gh", "run", "list")]
+        assert listed and "release-watch.yml" in listed[0]
+        assert not [c for c in fake.calls if "push" in c or c[:3] in (("gh", "pr", "create"), ("gh", "pr", "merge"))]
+        assert not [c for c in fake.calls if c[1:2] and str(c[1]).endswith("api-commit.py")]
+    # A finished watch holds nothing.
+    fake = release_run(watches=[{"status": "completed", "conclusion": "success", "databaseId": 9, "url": "u"}])
+    assert lane.release(PLAN74, "O/.github", run=fake, sleep=lambda s: None, minutes=1, root=str(tmp_path)).get("moved_at")
