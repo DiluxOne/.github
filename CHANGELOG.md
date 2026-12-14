@@ -2,12 +2,34 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.29.0](https://github.com/DiluxOne/.github/releases/tag/v7.29.0) · 2026-12-14
+
+### Features
+
+- outside drift never stops a pull request it did not cause ([#1193](https://github.com/DiluxOne/.github/pull/1193))
+- the autopilot stops for a person only when a person must decide ([#1106](https://github.com/DiluxOne/.github/pull/1106))
+- a pull request the queue keeps dropping opens a bug, not a wait ([#1187](https://github.com/DiluxOne/.github/pull/1187))
+- the release lane retries flaky scenarios and stops waiting ([#1181](https://github.com/DiluxOne/.github/pull/1181))
+- the autopilot restarts on events and the core lock is shorter ([#1188](https://github.com/DiluxOne/.github/pull/1188))
+- the tests run on a fixed WordPress, raised on purpose ([#1154](https://github.com/DiluxOne/.github/pull/1154))
+- a plugin's tests never reach the internet ([#1153](https://github.com/DiluxOne/.github/pull/1153))
+- a pull request runs the tests its change can break ([#1159](https://github.com/DiluxOne/.github/pull/1159))
+
+### Fixes
+
+- release scenario bug-reproduced fails ([#1141](https://github.com/DiluxOne/.github/pull/1141))
+- bot title fixes run the checks; the lane keeps green runs ([#1186](https://github.com/DiluxOne/.github/pull/1186))
+
 ## [7.28.0](https://github.com/DiluxOne/.github/releases/tag/v7.28.0) · 2026-12-14
 
 ### Features
 
 - the autopilot checks its tests as Test first does ([#1155](https://github.com/DiluxOne/.github/pull/1155))
 - v7 does not move while an adopted repository's callers lag ([#1182](https://github.com/DiluxOne/.github/pull/1182))
+
+### Maintenance
+
+- release v7.28.0 ([#1184](https://github.com/DiluxOne/.github/pull/1184))
 
 ## [7.27.0](https://github.com/DiluxOne/.github/releases/tag/v7.27.0) · 2026-12-14
 
