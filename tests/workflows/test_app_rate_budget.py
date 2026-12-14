@@ -113,6 +113,14 @@ def test_c1_drift_twice_within_an_hour_writes_nothing(tmp_path):
     ctx["steps.guard.outputs.go"] = "true"
     assert all(runs(x) for x in past)
 
+    # Only a run that synced keeps its end (#1205): a dispatch off main, or
+    # one without the App's sync token, never delays the next run on main.
+    for kept in (steps[stamp], save):
+        assert evaluate(kept["if"], ctx), kept.get("name")
+        for nothing in ({"github.ref": "refs/heads/other", "steps.sync.outputs.token": ""},
+                        {"steps.sync.outputs.token": ""}):
+            assert not evaluate(kept["if"], {**ctx, **nothing}), (kept.get("name"), nothing)
+
 
 class Out:
     def __init__(self, stdout="", returncode=0, stderr=""):
@@ -255,8 +263,9 @@ def test_c3_app_job_summary_names_spent_and_left(tmp_path):
     # As the runner does: the job's later steps see what --install wrote.
     env.update(dict(l.split("=", 1) for l in gh_env.read_text().splitlines()))
     env["PATH"] = f"{gh_path.read_text().strip()}:{env['PATH']}"
-    # The job's steps: three calls of its own; meanwhile another job of the
-    # same App spends 100 of the shared budget.
+    # The job's steps: three calls of its own, with the App's token;
+    # meanwhile another job of the same App spends 100 of the shared budget.
+    env["GH_TOKEN"] = "app-token"
     for _ in range(3):
         ran = subprocess.run(["gh", "issue", "view", "1"], capture_output=True, text=True, env=env, timeout=30)
         assert (ran.returncode, ran.stdout) == (0, "ok\n"), ran.stderr
@@ -267,7 +276,18 @@ def test_c3_app_job_summary_names_spent_and_left(tmp_path):
     text = summary.read_text() if summary.exists() else ""
     assert "3 calls" in text, text
     assert "3897 of 5000" in text, text
-    assert "103 of the App's budget spent since this job started" in text, text
+    assert "103 of the App's budget spent since this job first called with this token" in text, text
+    assert "app-token" not in "".join(p.read_text() for p in temp.rglob("*") if p.is_file())
+
+    # A spend line read with another token (#1205: github.token, say) is
+    # never compared with the App token's start: it says it cannot tell.
+    summary.unlink()
+    ran = subprocess.run(["gh", "--spent"], capture_output=True, text=True, timeout=30,
+                         env={**env, "GH_TOKEN": "github-token"})
+    assert ran.returncode == 0, ran.stderr
+    text = summary.read_text()
+    assert "spent since" not in text and "reset since" not in text, text
+    assert "What it spent: unknown" in text, text
 
     # A summary is written even when the budget cannot be read at the end.
     summary.unlink()

@@ -37,7 +37,7 @@ name: Repositories in step
 # updated when something does, closed when nothing does.
 #
 # At most once an hour (#1200): the whole engine shares one App budget, so
-# a run dispatched less than an hour after the last one finished reads and
+# a run dispatched less than an hour after the last one that synced reads and
 # writes nothing and says when the next may run (scripts/sync-repos.py
 # guard, the last run's end kept in the Actions cache). The daily schedule
 # always goes (#1205).
@@ -222,17 +222,19 @@ jobs:
             echo "Opened $url."
           fi
 
-      # This run's end, for the guard of the next (#1200): a run that went,
-      # whatever its steps did.
+      # This run's end, for the guard of the next (#1200): a run that went
+      # and synced, whatever the sync did. A run that synced nothing (a
+      # dispatch off main, no App token) keeps no end, and never delays
+      # the next run on main (#1205).
       - name: Note this run's end
         id: stamp
-        if: always() && steps.guard.outputs.go == 'true'
+        if: always() && steps.guard.outputs.go == 'true' && steps.sync.outputs.token != ''
         run: |
           mkdir -p "$RUNNER_TEMP/drift-guard"
           python3 scripts/sync-repos.py guard --file "$RUNNER_TEMP/drift-guard/last-run" --stamp
 
       - name: Keep it for the next run
-        if: always() && steps.guard.outputs.go == 'true'
+        if: always() && steps.guard.outputs.go == 'true' && steps.sync.outputs.token != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/drift-guard

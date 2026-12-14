@@ -34,12 +34,15 @@
 #       that writes the board waits there for a fresh limit. A RESET that is
 #       not a number is an error.
 #       Each call it runs is counted in DX_RATE_STATE (#1200), and before
-#       the first one it reads `gh api rate_limit` (free) as the job's start.
+#       the first one with each token it reads `gh api rate_limit` (free)
+#       as that token's start, kept under a digest of the token.
 #   gh-wait.sh --spent            the job's last step (#1200, `if: always()`):
 #       reads `gh api rate_limit` again and writes to the job's summary the
 #       calls this job ran through gh, the App's budget left (core and
-#       GraphQL, with the reset) and what was spent of it since the job
-#       started (other jobs of the App included: the budget is shared).
+#       GraphQL, with the reset) and what was spent of it since the job's
+#       first call with the same token (other jobs of the App included: the
+#       budget is shared; a start read with another token, github.token's,
+#       is never compared with it, #1205).
 #       A budget it cannot read is said so; it always exits 0.
 #   gh-wait.sh --install MINUTES  copies itself to $RUNNER_TEMP/dx-gh/gh
 #       (outside the workspace, so a later checkout cannot remove it), puts
@@ -124,23 +127,36 @@ until_reset() {
   fi
 }
 
-# The job's start (#1200): the budget before its first call, read once.
+# Which token a reading belongs to (#1205): a digest of it, never the
+# token. A job can call with github.token first and an App token later;
+# their budgets are not the same, so a start is kept per token.
+token_key() {
+  local t=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+  { printf %s "$t" | sha256sum 2>/dev/null || printf %s "$t" | shasum -a 256 2>/dev/null; } | cut -c1-16
+}
+
+# The job's start (#1200): the budget before its first call with this
+# token, read once per token.
 note_start() {
-  [ -n "${DX_RATE_STATE:-}" ] && [ ! -s "$DX_RATE_STATE/start" ] || return 0
+  local key start
+  [ -n "${DX_RATE_STATE:-}" ] || return 0
+  key=$(token_key); start="$DX_RATE_STATE/start-${key:-none}"
+  [ ! -s "$start" ] || return 0
   mkdir -p "$DX_RATE_STATE" 2>/dev/null || return 0
-  if "$1" api rate_limit > "$DX_RATE_STATE/start.tmp" 2>/dev/null; then
-    mv "$DX_RATE_STATE/start.tmp" "$DX_RATE_STATE/start" 2>/dev/null || true
+  if "$1" api rate_limit > "$start.tmp" 2>/dev/null; then
+    mv "$start.tmp" "$start" 2>/dev/null || true
   else
-    rm -f "$DX_RATE_STATE/start.tmp"
+    rm -f "$start.tmp"
   fi
 }
 
 # The job's spend line (#1200), to its summary.
 spent() {
-  local gh state=${DX_RATE_STATE:-} now="" calls=0 line
+  local gh state=${DX_RATE_STATE:-} now="" calls=0 line key
+  key=$(token_key)
   if [ -n "$state" ] && [ -f "$state/calls" ]; then calls=$(wc -c < "$state/calls" | tr -dc 0-9); fi
   if gh=$(real_gh); then now=$("$gh" api rate_limit 2>/dev/null) || now=""; fi
-  line=$(CALLS="${calls:-0}" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start" 2>/dev/null)" python3 -c '
+  line=$(CALLS="${calls:-0}" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start-${key:-none}" 2>/dev/null)" python3 -c '
 import json, os, time
 def core(text):
     try:
@@ -160,9 +176,11 @@ if "remaining" in c:
     out.append(left + ".")
     s = start.get("core") or {}
     if "remaining" in s and int(s.get("reset") or 0) == int(c.get("reset") or 0):
-        out.append("%d of the App\x27s budget spent since this job started (other jobs of the App included)." % (int(s.get("remaining")) - int(c.get("remaining"))))
+        out.append("%d of the App\x27s budget spent since this job first called with this token (other jobs of the App included)." % (int(s.get("remaining")) - int(c.get("remaining"))))
     elif "remaining" in s:
-        out.append("The budget reset since this job started.")
+        out.append("The budget reset since this job first called with this token.")
+    else:
+        out.append("What it spent: unknown (no call of this job used this token).")
 else:
     out.append("The App\x27s budget left: unknown (the rate limit could not be read at the end).")
 print(" ".join(out))
