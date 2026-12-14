@@ -8344,9 +8344,11 @@ def stop_main_red(repo, number, pr, why, line, jobs, sha):
 def red_closed_of(pr, repo, issue_labels=()):
     """Whether a draft the agent stopped on a failure main had too (#1196:
     `main_red_stop` on its board) waits on an issue that closed: then the
-    sweep continues it, once (the key comes off its board here). Its
-    repository from the issue it closes, else `repo`. False when it cannot
-    be told (said on stderr)."""
+    sweep continues it, once. It only reads: the continue it leads to may
+    still fail, and the next sweep then asks again; the key comes off when
+    the run the continue starts counts itself (`count`). Its repository
+    from the issue it closes, else `repo`. False when it cannot be told
+    (said on stderr)."""
     if not isinstance(pr, dict) or not pr.get("isDraft") or not str(pr.get("number") or "").isdigit() or "autopilot:continue" in issue_labels:
         return False
     if "needs-human" in [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]:
@@ -8359,11 +8361,7 @@ def red_closed_of(pr, repo, issue_labels=()):
         red = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+)", str(board.get("main_red") or ""))
         if board.get("main_red_stop") is not True or not red:
             return False
-        if gh("api", f"repos/{red.group(1)}/issues/{red.group(2)}", "--jq", ".state").strip() != "closed":
-            return False
-        with contextlib.redirect_stdout(sys.stderr):
-            set_board(there, pr["number"], "pr", main_red_stop=None)
-        return True
+        return gh("api", f"repos/{red.group(1)}/issues/{red.group(2)}", "--jq", ".state").strip() == "closed"
     except (RuntimeError, ValueError, KeyError, TypeError) as err:
         print(f"::warning::{there}#{pr.get('number')}: whether it waits on a closed issue of main could not be read ({str(err)[:200]})", file=sys.stderr)
         return False
@@ -9073,7 +9071,10 @@ def main(argv):
             print(f"#{pr}'s board's state was edited by hand: the run is not counted on it.", file=sys.stderr)
             return 3
         entry = run_entry(int(os.environ.get("RUNS") or 1), flags.get("answered"), flags.get("catchup"))
-        set_board(repo, pr, "pr", runs=with_run(mine, entry))
+        # #1196: the run a continue started after the agent's stop on a
+        # failure of main: that stop is taken up, the sweep asks no more.
+        resumed = {"main_red_stop": None} if os.environ.get("MODE") == "continue" and mine.get("main_red_stop") else {}
+        set_board(repo, pr, "pr", runs=with_run(mine, entry), **resumed)
         if flags:
             set_board(repo, number, **{k: None for k in flags})
         print(f"Run {entry['n']}" + (" is free: " + " and ".join(flags) if flags else " counts"))

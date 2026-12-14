@@ -257,7 +257,21 @@ def test_c2_closing_the_main_red_issue_resumes_the_agent_stop(ap, monkeypatch):
     assert sweep(pr, ["autopilot:continue"]) != "continue" and sweep(dict(pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}])) != "continue"
     assert board["main_red_stop"] is True
     assert sweep(pr) == "continue"
-    assert ("board", REPO, 9, "pr", {"main_red_stop": None}) in seen
+    # The sweep only reads: its continue may still fail (no catch-up
+    # written, the label not added), and then the next sweep asks again.
+    assert board["main_red_stop"] is True and not [s for s in seen if s[0] == "board"]
+    assert sweep(pr) == "continue"
+    # The continue asked for (the label on its issue): no second one.
+    assert sweep(pr, ["autopilot:continue"]) != "continue"
+    # The run the continue starts counts itself: only then the key comes off.
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("PR", "9")
+    monkeypatch.setenv("NUMBER", "7")
+    monkeypatch.setenv("MODE", "continue")
+    monkeypatch.setenv("RUNS", "2")
+    monkeypatch.setattr(ap.sys, "stdout", __import__("io").StringIO())
+    assert ap.main(["count"]) == 0
+    assert "main_red_stop" not in board and board["main_red"] == ISSUE_URL and board["runs"]
     # Once: the key is off its board.
     assert sweep(pr) == "update"
     # Never a pull request whose checks waited (no agent stop).
