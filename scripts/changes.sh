@@ -38,7 +38,37 @@ tested() {
 # its head's tree must equal this commit's tree, and every check on that
 # head must have passed. Then nothing needs to run again. Any doubt, or an
 # API that does not answer, runs everything.
+# With the merge queue (#1167) the commit pushed to main is the very commit
+# the queue's `merge_group` run tested: GitHub fast-forwards main to it. Its
+# check suites on that commit, made by GitHub Actions on a `gh-readonly-queue/`
+# branch (a branch only the merge queue creates), are the
+# proof: there must be at least one, every one of them completed, and every
+# check run in them passed. The exact commit, never a tree; anything less,
+# or an API that does not answer, falls through to the pull request's checks
+# below and then to running everything.
+queue_tested() {
+  local suites ids id runs bad total=0
+  # shellcheck disable=SC2016 # jq variables, not shell ones.
+  suites=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-suites?per_page=100" --paginate 2>/dev/null \
+            | jq -s '[.[].check_suites[] | select(((.head_branch // "") | startswith("gh-readonly-queue/")) and (.app.slug // "") == "github-actions")]' 2>/dev/null || echo "")
+  [ -n "$suites" ] && [ "$(jq length <<<"$suites")" -gt 0 ] || return 1
+  [ -z "$(jq -r '.[] | select(.status != "completed") | .id' <<<"$suites")" ] || return 1
+  ids=$(jq -r '.[].id' <<<"$suites")
+  for id in $ids; do
+    runs=$(gh api "repos/$GITHUB_REPOSITORY/check-suites/$id/check-runs?per_page=100" --paginate 2>/dev/null | jq -s '[.[].check_runs[]]' 2>/dev/null || echo "")
+    [ -n "$runs" ] || return 1
+    bad=$(jq -r '[.[] | select(.status != "completed" or (.conclusion | IN("success", "skipped", "neutral") | not))] | length' <<<"$runs")
+    [ "$bad" = 0 ] || return 1
+    total=$((total + $(jq length <<<"$runs")))
+  done
+  [ "$total" -gt 0 ]
+}
+
 if [ "${EVENT:-}" = "push" ] && [ -n "${HEAD_SHA:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
+  if queue_tested; then
+    tested "this commit is the one the merge queue's run tested, and every check of that run passed"
+    exit 0
+  fi
   # shellcheck disable=SC2016 # jq variables, not shell ones.
   pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" 2>/dev/null \
         | jq -r --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
