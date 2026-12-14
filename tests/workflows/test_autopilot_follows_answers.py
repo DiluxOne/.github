@@ -1,0 +1,323 @@
+"""#1202: the autopilot follows the answers, not stale text or synced files.
+
+C1: the agent's prompt carries what the maintainers who decide answered on
+the issue and its pull request right after the PRD, with the rule that a
+later answer overrides the PRD where they differ (it was the other way
+round: "the PRD wins").
+C2: a change the agent makes to a caller the organisation's sync writes
+(sync-repos.py callers: each template's caller in the repository) is
+dropped from the workflow patch with a note, so the pull request never
+waits on `/autopilot workflows` for it.
+C3: on a pull request whose workflow patch waits on `/autopilot workflows`,
+an answer in words of someone who decides leaves that wait: review-reply.yml's
+answer job drops the patch from the board and the autopilot runs a round
+without it.
+C4: a maintainer's own Bug accepted with its writing is checked as G3
+checks it (`issue-schema.py check --stage spec`) before its PRD is sealed:
+a Spec that fails is not sealed nor accepted, and the issue says what G3
+needs."""
+import importlib.util
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from steps import run, step
+
+ROOT = Path(__file__).resolve().parents[2]
+BOT = "app/dilux-bot"
+BOT_REST = "dilux-bot[bot]"
+PR_URL = "https://github.com/o/r/pull/8"
+
+
+def autopilot():
+    spec = importlib.util.spec_from_file_location("autopilot_1202", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --- C1 ----------------------------------------------------------------------
+
+PRD = ("### Problem\n\nThe tool versions drift.\n\n### Scope\n\n- Add `tool-versions.env` with the versions.\n\n"
+       "### Acceptance criteria\n\n- C1: Given the checks, when they run, then they use one version.\n")
+ANSWER = "No version file: leave tool-versions.env out, the central solution reads the versions."
+
+
+def test_c1_prompt_puts_answers_after_prd_with_override():
+    ap = autopilot()
+    documents = f'<answers>\n<document author="boss" at="2026-12-14T11:58:00Z">\n{ANSWER}\n</document>\n</answers>'
+    work = ap.prompt_work("o/r", "7", "8", "feat/7-x", PRD, [("C1", "they use one version", None)], False, answered=documents)
+    # Right after the PRD, before the work's steps, with the override rule
+    # between the PRD and the answer.
+    assert work.index("</prd>") < work.index(ANSWER) < work.index("The criteria left"), "the answer does not follow the PRD"
+    assert "overrides the PRD" in work, "no rule says the later answer overrides the PRD"
+    assert work.index("</prd>") < work.index("overrides the PRD") < work.index(ANSWER)
+    assert work.count(ANSWER) == 1
+    # No answer, no rule.
+    assert "overrides the PRD" not in ap.prompt_work("o/r", "7", "8", "feat/7-x", PRD, [("C1", "x", None)], False)
+    # The Spec's prompt: what they settled since the acceptance, after the
+    # PRD, overriding it; never "the PRD wins".
+    # An answer on the issue before the pull request exists (#924) too.
+    for spec in (ap.prompt_spec("o/r", 7, PRD, answered=f"boss: {ANSWER}"), ap.prompt_spec("o/r", 7, PRD, answer=f"boss: {ANSWER}")):
+        assert "overrides the PRD" in spec and "the PRD wins" not in spec
+        assert spec.index("</prd>") < spec.index("overrides the PRD") < spec.index(ANSWER)
+
+
+# --- C2 ----------------------------------------------------------------------
+
+def git(cwd, *args):
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def repository(tmp_path):
+    """A plugin's checkout whose `.github/workflows/plugin-checks.yml` is the
+    caller of workflow-templates/plugin-checks-wp.yml, which the
+    organisation's sync writes, beside a workflow of its own."""
+    repo = tmp_path / "repo"
+    (repo / ".github/workflows").mkdir(parents=True)
+    (repo / ".github/review-policy.yml").write_text("kind: wordpress-plugin\n", encoding="utf-8")
+    synced = (ROOT / "workflow-templates/plugin-checks-wp.yml").read_text(encoding="utf-8")
+    (repo / ".github/workflows/plugin-checks.yml").write_text(synced, encoding="utf-8")
+    (repo / ".github/workflows/mine.yml").write_text("on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 1\n", encoding="utf-8")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "chore: base")
+    base = git(repo, "rev-parse", "HEAD").strip()
+    with open(repo / ".github/workflows/plugin-checks.yml", "a", encoding="utf-8") as fh:
+        fh.write("# the agent's line: TOOL_VERSIONS=tool-versions.env\n")
+    (repo / ".github/workflows/mine.yml").write_text("on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 2\n", encoding="utf-8")
+    git(repo, "commit", "-q", "-am", "ci: the versions (C1)")
+    both = git(repo, "diff", "--binary", "--no-renames", f"{base}..HEAD", "--", ".github/workflows/")
+    only = git(repo, "diff", "--binary", "--no-renames", f"{base}..HEAD", "--", ".github/workflows/plugin-checks.yml")
+    git(repo, "checkout", "-q", base)
+    return repo, both, only
+
+
+class World:
+    """Pull request #8 of o/r, the autopilot's draft for issue #7, gh stood
+    in, its board in RECEIPTS_FIXTURE; the checkout is the current directory."""
+
+    def __init__(self, tmp_path, monkeypatch, repo):
+        self.fx = tmp_path / "fx"
+        self.fx.mkdir()
+        self.tmp, self.posted, self.comments, self.labels = tmp_path, [], [], []
+        monkeypatch.chdir(repo)
+        for k, v in {"RECEIPTS_FIXTURE": str(self.fx), "GITHUB_REPOSITORY": "o/r", "DX_BOT_APP": "dilux-bot",
+                     "DX_BOT_LOGIN": BOT_REST, "PR": "8", "NUMBER": "7"}.items():
+            monkeypatch.setenv(k, v)
+        for k in ("DX_IO", "REPO_AUTONOMY", "GITHUB_OUTPUT"):
+            monkeypatch.delenv(k, raising=False)
+        self.ap = ap = autopilot()
+        pr = {"number": 8, "url": PR_URL, "state": "OPEN", "isCrossRepository": False, "headRefName": "feat/7-x",
+              "author": {"login": BOT}, "labels": [{"name": "autopilot"}], "closingIssuesReferences": [{"number": 7}]}
+
+        def fake_gh(*args, input_text=None):
+            if args[:4] == ("api", "-X", "POST", "repos/o/r/issues/8/comments"):
+                body = json.loads(input_text)["body"]
+                n = 1000 + len(self.comments)
+                c = {"id": n, "html_url": f"{PR_URL}#issuecomment-{n}", "user": {"login": BOT_REST}, "body": body,
+                     "created_at": "2026-12-14T12:00:00Z", "updated_at": "2026-12-14T12:00:00Z"}
+                self.comments.append(c)
+                self.posted.append(body)
+                return json.dumps(c)
+            if args[:2] == ("api", "repos/o/r/issues/8/comments"):
+                return json.dumps([self.comments])
+            if args[:2] == ("pr", "view"):
+                return json.dumps(pr)
+            if args[:2] in (("pr", "comment"), ("issue", "comment")):
+                self.posted.append(args[args.index("--body") + 1])
+                return ""
+            if args[:2] in (("pr", "edit"), ("issue", "edit")) and "--add-label" in args:
+                self.labels.append(args[args.index("--add-label") + 1])
+            return ""
+
+        monkeypatch.setattr(ap, "gh", fake_gh)
+        monkeypatch.setattr(ap, "refresh_board", lambda repo, number: None)
+        self.monkeypatch = monkeypatch
+
+    def patch(self, text):
+        path = self.tmp / "workflows.patch"
+        path.write_text(text, encoding="utf-8")
+        self.monkeypatch.setenv("PATCH", str(path))
+        self.monkeypatch.setenv("HEAD", "a" * 40)
+        return self.ap.main(["workflows-patch"])
+
+    def marked(self):
+        return [c["body"] for c in self.comments if c["body"].startswith("<!-- dx-autopilot-workflows v1 ")]
+
+    def board(self):
+        path = self.fx / "comments" / "8" / "board.md"
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        m = re.search(r"<!-- dx-state v1 (.*?) -->", text, re.S)
+        return json.loads(m.group(1)) if m else {}
+
+
+def test_c2_synced_caller_change_is_dropped(tmp_path, monkeypatch, capsys):
+    repo, both, only = repository(tmp_path)
+    # A patch with the synced caller and a workflow of the repository's own:
+    # only the own one waits for `/autopilot workflows`.
+    (tmp_path / "both").mkdir()
+    w = World(tmp_path / "both", monkeypatch, repo)
+    assert w.patch(both) == 0
+    [marked] = w.marked()
+    assert ".github/workflows/mine.yml" in marked, marked
+    assert "plugin-checks.yml" not in marked, "the synced caller's change still waits for /autopilot workflows"
+    # The drop is said on the pull request, naming the file.
+    notes = [b for b in w.posted if "plugin-checks.yml" in b and not b.startswith("<!-- dx-autopilot-workflows v1 ")]
+    assert notes and "dropped" in notes[0] and "workflow-templates" in notes[0], w.posted
+    # A patch that is the synced caller alone: nothing waits.
+    capsys.readouterr()
+    (tmp_path / "only").mkdir()
+    w = World(tmp_path / "only", monkeypatch, repo)
+    assert w.patch(only) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "none"
+    assert w.marked() == [] and "workflows" not in w.board(), "a pull request waits on /autopilot workflows for a synced caller"
+    assert any("plugin-checks.yml" in b and "dropped" in b for b in w.posted), w.posted
+    assert "needs-human" not in w.labels
+
+
+# --- C3 ----------------------------------------------------------------------
+
+HELPER = """import json, os, sys
+with open(os.environ["DX_CALLS"], "a") as f:
+    f.write(json.dumps([{name!r}, *([os.environ.get("ITEM", ""), os.environ.get("NUMBER", "")] if {name!r} == "receipts.py" else []), *sys.argv[1:]]) + "\\n")
+{body}
+"""
+ENTRY = {"sha256": "5" * 64, "comment": f"{PR_URL}#issuecomment-1", "id": 1, "head": "a" * 40}
+WAITS = {"role": "a maintainer", "what": "comment /autopilot workflows on the pull request to push its workflow patch"}
+
+
+def answer_on_workflows_wait(tmp_path, body):
+    """review-reply.yml's answer step as written, gh stood in: a decider
+    comments BODY on draft pull request #9 (closing #7, opened by dilux-bot,
+    labelled `autopilot`), whose board's workflow patch waits."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "comments.json").write_text("[]")
+    (tmp_path / "events.json").write_text("[]")
+    gh = ('case "$*" in\n'
+          "  *closingIssuesReferences*) echo 7 ;;\n"
+          "  *'--json labels --jq [.labels[].name] | index'*) echo false ;;\n"
+          "  'pr view 9 '*'--json state --jq'*) echo OPEN ;;\n"
+          "  'pr view 9 '*'--json isDraft,state'*) echo 'OPEN true' ;;\n"
+          "  'pr view 9 '*'--json isDraft'*) echo true ;;\n"
+          "  'pr view 9 '*'--json labels'*) echo autopilot ;;\n"
+          f"  'pr view 9 '*'--json author'*) echo '{BOT_REST}' ;;\n"
+          '  *"/events"*|*"/comments"*)\n'
+          '    f=events; case "$*" in *"/comments"*) f=comments ;; esac\n'
+          '    while [ $# -gt 0 ]; do [ "$1" = --jq ] && { shift; q=$1; }; shift; done\n'
+          f'    jq -r "$q" "{tmp_path}/$f.json" ;;\n'
+          "esac\n")
+    scripts = ROOT / "scripts"
+    board = {"waits": WAITS, "workflows": ENTRY}
+    files = {
+        ".dx-central/scripts/deciders.py": HELPER.format(name="deciders.py", body="print('decides')"),
+        ".dx-central/scripts/receipts.py": HELPER.format(name="receipts.py", body=(
+            f"board = {json.dumps(board)!r}\n"
+            "board = json.loads(board)\n"
+            "if sys.argv[1:3] == ['state', 'get']:\n"
+            "    print(json.dumps(board.get(sys.argv[3])) if os.environ.get('ITEM') == 'pr' else 'null')")),
+        ".dx-central/scripts/autopilot.py": HELPER.format(name="autopilot.py", body=(
+            f"import runpy\nsys.path.insert(0, {str(scripts)!r})\nrunpy.run_path({str(scripts / 'autopilot.py')!r}, run_name='__main__')")),
+    }
+    ran = run(step("review-reply.yml", "back", "answer"), tmp_path, stubs={"gh": gh}, files=files, central=False,
+              env={"DX_BOT_LOGIN": BOT_REST, "LOGIN": "boss", "NUMBER": "9", "IS_PR": "true", "IN_THREAD": "false",
+                   "COMMENT_BODY": body, "COMMENTED_AT": "2026-12-14T11:58:00Z"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    return ran
+
+
+def test_c3_words_answer_leaves_workflows_wait(tmp_path):
+    ran = answer_on_workflows_wait(tmp_path / "words", "Leave it out: no version file, and no change to plugin-checks.yml.")
+    sets = [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]]
+    assert any("workflows=" in c[5:] for c in sets), f"the workflow patch still waits: {ran.calls}"
+    # A round runs: dilux-bot's continue on the issue, and no person's label.
+    assert ["gh", "issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"] in ran.calls, ran.calls
+    assert not [c for c in ran.calls if any("needs-human" in str(a) for a in c)], ran.calls
+    # `/autopilot workflows` is the command's (issue-claim.yml), never a words answer.
+    ran = answer_on_workflows_wait(tmp_path / "command", "/autopilot workflows")
+    assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
+    assert not [c for c in ran.calls if "autopilot:continue" in c], ran.calls
+
+
+# --- C4 ----------------------------------------------------------------------
+
+BUG = """### Problem
+
+It breaks.
+
+### Scope
+
+- Fix it.
+
+### Out of scope
+
+- Nothing.
+
+### Acceptance criteria
+
+- C1: Given a page, when it loads, then it does not break.
+- C2: Given a form, when it is sent, then it is kept.
+
+### Criticality
+
+Normal
+"""
+SPEC_OK = """
+### Spec: approach
+
+Fix the loader.
+
+### Spec: files
+
+src/loader.py
+
+### Spec: tests
+
+- C1 → tests/test_loader.py::test_c1
+- C2 → tests/test_loader.py::test_c2
+"""
+SPEC_BAD = SPEC_OK.replace("- C2 → tests/test_loader.py::test_c2\n", "")
+
+
+def accept_own(tmp_path, body):
+    """triage-act.sh own-bug, as issue-triage.yml's `own` job runs it, for a
+    Bug its admin author wrote with BODY; gh and who-decides stood in, the
+    seal in RECEIPTS_FIXTURE."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    seals = tmp_path / "seals"
+    seals.mkdir()
+    (tmp_path / "body.md").write_text(body, encoding="utf-8")
+    decider = tmp_path / "deciders.py"
+    decider.write_text("import sys\nprint('ok')\nsys.exit(0)\n", encoding="utf-8")
+    gh = ('case "$*" in\n'
+          "  'api repos/o/r/issues/7 --jq'*) echo Bug ;;\n"
+          "  'api repos/o/r/collaborators/boss/permission'*) echo admin ;;\n"
+          "  *) : ;;\n"
+          "esac\n")
+    own = {"run": 'BODY="$BODY_FILE" bash .dx-central/scripts/triage-act.sh own-bug'}
+    ran = run(own, tmp_path, stubs={"gh": gh},
+              env={"BODY_FILE": str(tmp_path / "body.md"), "AUTHOR": "boss", "NUMBER": "7", "GH_TOKEN": "t",
+                   "DECIDERS_PY": str(decider), "RECEIPTS_FIXTURE": str(seals), "AUTOPILOT_JSON": "null", "LABELS_JSON": "[]", "HELD": ""})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    sealed = sorted(p.name for p in seals.rglob("prd-*.json"))
+    return ran, sealed
+
+
+def test_c4_accept_with_writing_checks_spec_before_seal(tmp_path):
+    ran, sealed = accept_own(tmp_path / "bad", BUG + SPEC_BAD)
+    assert ran.output.get("own") == "true"
+    assert ran.output.get("accepted") == "false", "a Spec that fails G3 was accepted with its writing"
+    assert sealed == [], "a Spec that fails G3 was sealed"
+    assert not [c for c in ran.of("gh") if c[:2] == ["issue", "edit"] and "accepted" in c], ran.calls
+    said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
+    assert "G3" in said and "no test named for C2" in said, said
+    # A Spec that passes G3, or none yet (the autopilot writes it), is
+    # accepted with its writing and sealed, as before.
+    for name, body in (("good", BUG + SPEC_OK), ("none", BUG)):
+        ran, sealed = accept_own(tmp_path / name, body)
+        assert ran.output.get("accepted") == "true" and sealed, (name, ran.stdout, ran.stderr, ran.calls)
