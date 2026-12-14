@@ -270,7 +270,7 @@ def self_test():
             engine = [s for s in ours if "repository: DiluxOne/.github" in s or "config-overlay.sh" in s or "offline-setup.sh" in s or "wp-core.sh" in s]
             ifs = [[line for line in s.split("\n") if line.strip().startswith("if:")] for s in ours if s not in engine]
             ok = ok and len(ifs) == 3 and all(i and guard in i[0] for i in ifs)
-            ok = ok and all("if: env.GO == 'true'" in s for s in engine) and len(engine) == 3
+            ok = ok and all("if: env.GO == 'true'" in s for s in engine) and len(engine) == 4
     except (ValueError, IndexError):
         ok = False
     print(("ok   " if ok else "FAIL ") + "C2 (#148): every required-plugins step of the suites, and its job, runs only with requires-plugins-from")
