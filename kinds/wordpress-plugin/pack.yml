@@ -43,7 +43,11 @@ pre-pr:
 # plugin-checks-wp.yml calls; the unit tests are the kind's declared unit
 # suite (`unit:` below, scripts/unit-suite.py), as its unit job runs them. The E2E specs are those repro.affected maps for
 # the branch's changes against origin/main (scripts/e2e-run.sh), every suite
-# when it touches a path nothing maps; DX_CENTRAL is the organisation's
+# when it touches a path nothing maps. The sites are cut off from the
+# internet by a must-use plugin mounted before `npx wp-env start` and closed
+# after it, whose afterStart keeps the network for WP-CLI, before the first
+# test; the checkout is put back after its wp-env is destroyed (offline-setup.sh,
+# #1147, #1211). DX_CENTRAL is the organisation's
 # checkout (`dx check` sets it; the autopilot's is .dx-central, the
 # default). The lines run as one script, so a variable set on one is there on
 # the next. A repository adds its own steps as prerequisites in its Makefile
@@ -105,6 +109,7 @@ pre-pr-make:
     - export WP_ENV_PORT WP_ENV_TESTS_PORT WP_BASE_URL="http://localhost:$WP_ENV_PORT" WP_NETWORK_URL="http://localhost:$WP_ENV_TESTS_PORT"
     - slug=${PWD##*/}
     - (cd build/pre-pr && npx wp-env start)
+    - (export DX_OFFLINE_DIR="$PWD/build/dx-offline"; cd build/pre-pr && bash "$central/kinds/wordpress-plugin/offline-setup.sh" block)
     - targets=$(python3 "$central/scripts/pre-pr.py" integration-targets)
     - 'for site in $targets; do if [ "$site" = network ]; then (cd build/pre-pr && bash "$central/kinds/wordpress-plugin/network-setup.sh" "$slug"); fi; echo "pre-pr: integration suite, $site"; (cd build/pre-pr && npx wp-env run tests-cli sh -c "cd wp-content/plugins/$slug && php vendor/bin/phpunit -c phpunit-integration.xml"); done'
     - plan=$(git diff --name-only origin/main...HEAD | DIR=. REPO_POLICY=.github/review-policy.yml python3 "$central/scripts/repro-ways.py" affected 2>/dev/null) || plan='{"targeted":false}'
@@ -339,6 +344,7 @@ repro:
         - cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts
         - bash {kind}/offline-setup.sh apply
         - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
+        - bash {kind}/offline-setup.sh block
       # The site never reaches wordpress.org (#1147): the runner fetches the
       # theme the report names, and WP-CLI installs it from the file
       # (`--force`: a theme the site bundles is replaced and activated).
@@ -396,6 +402,7 @@ repro:
         - cp {kind}/playwright.dx-repro-network.config.ts playwright.dx-repro-network.config.ts
         - bash {kind}/offline-setup.sh apply
         - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
+        - bash {kind}/offline-setup.sh block
         - bash {kind}/network-setup.sh "${PWD##*/}"
       run: npx playwright test -c playwright.dx-repro-network.config.ts --project=chromium {test}
       # The repository's network setup and teardown projects call
@@ -431,6 +438,7 @@ repro:
         - bash {kind}/single-site-setup.sh
         - bash {kind}/offline-setup.sh apply
         - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
+        - bash {kind}/offline-setup.sh block
       run: npx playwright test -c playwright.dx-repro-single.config.ts --project=chromium {test}
       relay:
         bin: node_modules/.bin/wp-env

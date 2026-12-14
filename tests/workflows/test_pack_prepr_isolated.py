@@ -138,12 +138,19 @@ def test_c2_maintainer_env_untouched_own_ports_destroyed(tmp_path):
     # The checkout's own config, its paths read from build/pre-pr: the plugin
     # is mounted under the checkout's folder name, its mappings kept.
     assert config["plugins"] == ["../.."], config
-    assert config["mappings"] == {"wp-content/mu-plugins/x": "../../tests/mu"}, config
+    assert config["mappings"]["wp-content/mu-plugins/x"] == "../../tests/mu", config
+    # The offline block, which `apply` mounts through the override, is there too (#1211).
+    assert config["mappings"]["wp-content/mu-plugins/dx-offline.php"] == "../../build/dx-offline/dx-offline.php", config
     assert (work / ".wp-env.json").read_text() == json.dumps({"core": None, "plugins": ["."], "mappings": {"wp-content/mu-plugins/x": "./tests/mu"}})
     # Destroyed at the end, never only stopped, and its config removed.
     assert calls[0]["args"][:2] == ["wp-env", "start"] and calls[-1]["args"][:3] == ["wp-env", "destroy", "--force"], calls
     assert not [c for c in calls if c["args"][:2] == ["wp-env", "stop"]], calls
     assert not own.exists()
+    # The offline block is closed on the pre-pr's sites, from its folder,
+    # after the start and before the first test (#1211).
+    block = [i for i, c in enumerate(calls) if "wp eval" in " ".join(c["args"])]
+    suite = next(i for i, c in enumerate(calls) if "phpunit-integration.xml" in " ".join(c["args"]))
+    assert block and all(calls[i]["cwd"] == str(own) for i in block) and 0 < block[0] < suite, calls
 
 
 def test_c2_ports_clear_of_the_ones_the_checkout_names(tmp_path):
