@@ -380,6 +380,13 @@ jobs:
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: python3 .dx-central/scripts/autopilot.py dispatch-sweep || echo "::warning::The sweep could not be asked for; the hourly one sees this."
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+
   # The others' opinions (#287), on their own: a summary waiting here never
   # holds a maintainer's answer, and a newer comment's run replaces a
   # pending one, which summarises every comment again anyway.
@@ -496,6 +503,13 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$RUNNER_TEMP/others.md" >/dev/null
           fi
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+
   # Who is credited (#491): a maintainer's `/coauthor @login` or
   # `/uncoauthor @login` edits the pull request's Credits block. Editing the
   # description runs auto-merge again, which writes the body anew.
@@ -575,6 +589,13 @@ jobs:
             "$LOGIN" "$said" > "$RUNNER_TEMP/said.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/said.md" >/dev/null
           echo "$said"
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
 
   reply:
     name: Claude reply

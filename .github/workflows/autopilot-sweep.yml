@@ -627,3 +627,10 @@ jobs:
           [ -z "$failed" ] || echo "::error::the missed start could not be asked for on$failed."
           [ -z "$short" ] || echo "::error::${short#; }."
           [ -z "$failed$short" ] || exit 1
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent

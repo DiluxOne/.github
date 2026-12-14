@@ -33,11 +33,20 @@
 #       DX_RATE_SLACK, at most DX_RATE_UNTIL_MAX seconds (4500): the job
 #       that writes the board waits there for a fresh limit. A RESET that is
 #       not a number is an error.
+#       Each call it runs is counted in DX_RATE_STATE (#1200), and before
+#       the first one it reads `gh api rate_limit` (free) as the job's start.
+#   gh-wait.sh --spent            the job's last step (#1200, `if: always()`):
+#       reads `gh api rate_limit` again and writes to the job's summary the
+#       calls this job ran through gh, the App's budget left (core and
+#       GraphQL, with the reset) and what was spent of it since the job
+#       started (other jobs of the App included: the budget is shared).
+#       A budget it cannot read is said so; it always exits 0.
 #   gh-wait.sh --install MINUTES  copies itself to $RUNNER_TEMP/dx-gh/gh
 #       (outside the workspace, so a later checkout cannot remove it), puts
 #       that directory on $GITHUB_PATH and writes DX_RATE_DEADLINE (now +
-#       MINUTES less 3 minutes) and DX_RATE_NOTE ($RUNNER_TEMP/dx-gh/
-#       rate-limited) to $GITHUB_ENV.
+#       MINUTES less 3 minutes), DX_RATE_NOTE ($RUNNER_TEMP/dx-gh/
+#       rate-limited) and DX_RATE_STATE ($RUNNER_TEMP/dx-gh/state) to
+#       $GITHUB_ENV.
 #   gh-wait.sh --test             its own checks, with a fake gh.
 set -uo pipefail
 
@@ -115,6 +124,50 @@ until_reset() {
   fi
 }
 
+# The job's start (#1200): the budget before its first call, read once.
+note_start() {
+  [ -n "${DX_RATE_STATE:-}" ] && [ ! -s "$DX_RATE_STATE/start" ] || return 0
+  mkdir -p "$DX_RATE_STATE" 2>/dev/null || return 0
+  "$1" api rate_limit > "$DX_RATE_STATE/start.tmp" 2>/dev/null && mv "$DX_RATE_STATE/start.tmp" "$DX_RATE_STATE/start" || rm -f "$DX_RATE_STATE/start.tmp"
+}
+
+# The job's spend line (#1200), to its summary.
+spent() {
+  local gh state=${DX_RATE_STATE:-} now="" calls=0 line
+  if [ -n "$state" ] && [ -f "$state/calls" ]; then calls=$(wc -c < "$state/calls" | tr -dc 0-9); fi
+  if gh=$(real_gh); then now=$("$gh" api rate_limit 2>/dev/null) || now=""; fi
+  line=$(CALLS="${calls:-0}" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start" 2>/dev/null)" python3 -c '
+import json, os, time
+def core(text):
+    try:
+        res = json.loads(text or "").get("resources") or {}
+    except ValueError:
+        return {}
+    return res if isinstance(res, dict) else {}
+calls = int(os.environ["CALLS"] or 0)
+now, start = core(os.environ["NOW"]), core(os.environ["START"])
+out = [f"GitHub API: this job ran {calls} calls through gh."]
+c, g = now.get("core") or {}, now.get("graphql") or {}
+if "remaining" in c:
+    reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(c.get("reset") or 0)))
+    left = f"The App'"'"'s budget left: core {c["remaining"]} of {c.get("limit", "?")} (resets {reset})"
+    if "remaining" in g:
+        left += f", GraphQL {g["remaining"]} of {g.get("limit", "?")}"
+    out.append(left + ".")
+    s = start.get("core") or {}
+    if "remaining" in s and int(s.get("reset") or 0) == int(c.get("reset") or 0):
+        out.append(f"{int(s["remaining"]) - int(c["remaining"])} of the App'"'"'s budget spent since this job started (other jobs of the App included).")
+    elif "remaining" in s:
+        out.append("The budget reset since this job started.")
+else:
+    out.append("The App'"'"'s budget left: unknown (the rate limit could not be read at the end).")
+print(" ".join(out))
+' 2>/dev/null) || line="GitHub API: this job ran ${calls:-0} calls through gh."
+  echo "$line"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true; fi
+  return 0
+}
+
 run() {
   local gh rc kind reset wait now deadline tries=0
   gh=$(real_gh) || { echo "gh-wait.sh: no gh on PATH but this wrapper." >&2; exit 127; }
@@ -123,8 +176,10 @@ run() {
   local tmp=$TMP_DIR
   local feed=/dev/stdin
   if reads_stdin "$@"; then cat > "$tmp/in"; feed="$tmp/in"; fi
+  note_start "$gh"
   while :; do
     rc=0
+    [ -z "${DX_RATE_STATE:-}" ] || printf . >> "$DX_RATE_STATE/calls" 2>/dev/null || true
     if [ "$feed" = /dev/stdin ]; then "$gh" "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?
     else "$gh" "$@" < "$feed" > "$tmp/out" 2> "$tmp/err" || rc=$?
     fi
@@ -161,7 +216,9 @@ install() {
   {
     echo "DX_RATE_DEADLINE=$(( $(date +%s) + minutes * 60 - 180 ))"
     echo "DX_RATE_NOTE=$dir/rate-limited"
+    echo "DX_RATE_STATE=$dir/state"
   } >> "$GITHUB_ENV"
+  mkdir -p "$dir/state"
   echo "gh waits on the API's rate limit in this job, until $(iso $(( $(date +%s) + minutes * 60 - 180 )))."
 }
 
@@ -170,7 +227,7 @@ self_test() {
   # The job's own note and deadline are never the self-test's (#962): a case
   # that gives up would write the job's note, and the job would believe the
   # API's rate limit spent.
-  unset DX_RATE_NOTE DX_RATE_DEADLINE
+  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE
   TMP_DIR=$(mktemp -d)
   trap 'rm -rf "$TMP_DIR"' EXIT
   t=$TMP_DIR
@@ -233,6 +290,7 @@ FAKE
 case "${1:-}" in
   --install) shift; install "$@" ;;
   --until) shift; until_reset "$@" ;;
+  --spent) spent ;;
   --test) self_test ;;
   *) run "$@"; exit $? ;;
 esac

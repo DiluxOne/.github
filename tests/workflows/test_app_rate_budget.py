@@ -92,7 +92,9 @@ def test_c1_drift_twice_within_an_hour_writes_nothing(tmp_path):
 
     ctx = {"steps.guard.outputs.go": "false", "github.ref": "refs/heads/main",
            "steps.sync.outputs.token": "t", "steps.callers.outputs.token": "t"}
-    past = steps[at + 1:]
+    # But the spend line, which reads only the budget (a call GitHub does
+    # not count) and writes only the job's summary.
+    past = [x for x in steps[at + 1:] if "--spent" not in str(x.get("run", ""))]
 
     def runs(x):
         return "if" not in x or evaluate(x["if"], ctx)
@@ -193,3 +195,88 @@ def test_c2_in_step_repository_gets_no_write(monkeypatch):
     calls.clear()
     mod.sync_labels(repo, labels, False)
     assert [c[:3] for c in calls if is_write(c)] == [("label", "create", have_labels[0]["name"])]
+
+
+WRAPPER = ROOT / "scripts" / "gh-wait.sh"
+# The fake gh behind the wrapper: `api rate_limit` gives what $DX_LEFT
+# holds (the core calls left), and every other call takes one off it.
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+left = os.environ["DX_LEFT"]
+n = int(open(left).read())
+if sys.argv[1:3] == ["api", "rate_limit"]:
+    print(json.dumps({"resources": {"core": {"limit": 5000, "used": 5000 - n, "remaining": n, "reset": 1900000000},
+                                    "graphql": {"limit": 5000, "used": 10, "remaining": 4990, "reset": 1900000000}}}))
+    sys.exit(0)
+open(left, "w").write(str(n - 1))
+print("ok")
+"""
+
+
+def app_token_jobs():
+    """[(workflow, job, steps)] of every job that holds an App token and
+    puts the waiting gh on its PATH, and the drift check's."""
+    out = []
+    for path in sorted(FLOWS.glob("*.yml")):
+        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in (wf.get("jobs") or {}).items():
+            steps = job.get("steps") or []
+            app = any(str(s.get("uses", "")).startswith("actions/create-github-app-token@") for s in steps)
+            waits = any("gh-wait.sh --install" in str(s.get("run", "")) for s in steps)
+            if app and (waits or path.name == "org-drift.yml"):
+                out.append((path.name, name, steps))
+    return out
+
+
+def test_c3_app_job_summary_names_spent_and_left(tmp_path):
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "gh").write_text(FAKE_GH)
+    (fake / "gh").chmod(0o755)
+    left = tmp_path / "left"
+    left.write_text("4000")
+    temp, gh_path, gh_env, summary = tmp_path / "temp", tmp_path / "path", tmp_path / "env", tmp_path / "summary"
+    temp.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DX_RATE", "GITHUB_"))}
+    env.update({"PATH": f"{fake}:{os.environ['PATH']}", "DX_LEFT": str(left), "RUNNER_TEMP": str(temp),
+                "GITHUB_PATH": str(gh_path), "GITHUB_ENV": str(gh_env), "GITHUB_STEP_SUMMARY": str(summary)})
+    ran = subprocess.run(["bash", str(WRAPPER), "--install", "15"], capture_output=True, text=True, env=env, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    # As the runner does: the job's later steps see what --install wrote.
+    env.update(dict(l.split("=", 1) for l in gh_env.read_text().splitlines()))
+    env["PATH"] = f"{gh_path.read_text().strip()}:{env['PATH']}"
+    # The job's steps: three calls of its own; meanwhile another job of the
+    # same App spends 100 of the shared budget.
+    for _ in range(3):
+        ran = subprocess.run(["gh", "issue", "view", "1"], capture_output=True, text=True, env=env, timeout=30)
+        assert (ran.returncode, ran.stdout) == (0, "ok\n"), ran.stderr
+    left.write_text(str(int(left.read_text()) - 100))
+    # Its last step.
+    ran = subprocess.run(["gh", "--spent"], capture_output=True, text=True, env=env, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    text = summary.read_text() if summary.exists() else ""
+    assert "3 calls" in text, text
+    assert "3897 of 5000" in text, text
+    assert "103 of the App's budget spent since this job started" in text, text
+
+    # A summary is written even when the budget cannot be read at the end.
+    summary.unlink()
+    env["DX_LEFT"] = str(tmp_path / "gone")
+    ran = subprocess.run(["gh", "--spent"], capture_output=True, text=True, env=env, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    assert "3 calls" in summary.read_text()
+
+    # Every App-token job ends with that step, whatever its steps did, with
+    # an App token to read the budget by; and the drift check waits too.
+    jobs = app_token_jobs()
+    assert any(w == "org-drift.yml" for w, _, _ in jobs)
+    for wf, name, steps in jobs:
+        assert any("gh-wait.sh --install" in str(s.get("run", "")) for s in steps), f"{wf} {name}: no waiting gh"
+        # The last that calls the API; after it only the rate limit's note
+        # (#925), read from a file.
+        tail = [s for s in steps if s.get("id") != "rate"]
+        assert all(s.get("id") == "rate" for s in steps[len(tail):]), f"{wf} {name}"
+        last = tail[-1]
+        assert "--spent" in str(last.get("run", "")), f"{wf} {name}: its summary names no spend"
+        assert last.get("if") == "always()", f"{wf} {name}"
+        assert "outputs.token" in str((last.get("env") or {}).get("GH_TOKEN", "")), f"{wf} {name}"

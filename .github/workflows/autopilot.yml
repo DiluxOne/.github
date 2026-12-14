@@ -1279,6 +1279,13 @@ jobs:
           overwrite: true
           retention-days: 3
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
       # for the `rate-limited` job.
@@ -1659,6 +1666,13 @@ jobs:
           include-hidden-files: true
           overwrite: true
           retention-days: 3
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
@@ -2591,6 +2605,13 @@ jobs:
             python3 .dx-central/scripts/model-cache.py summary --title "The autopilot's cost" --started "$STARTED" "${args[@]}" >> "$GITHUB_STEP_SUMMARY" || true
           fi
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
       # for the `rate-limited` job.
@@ -2662,3 +2683,10 @@ jobs:
           NUMBER: ${{ needs.prep.outputs.issue || inputs.issue }}
           AT: ${{ steps.reset.outputs.at }}
         run: python3 .dx-central/scripts/receipts.py state set "rate_limited=$AT"
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent

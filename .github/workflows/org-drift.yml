@@ -64,6 +64,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # GitHub's API rate limit (#925, #1200): gh waits for its reset,
+      # within this job's time, and counts what the job spends.
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 30
+        run: bash scripts/gh-wait.sh --install "$TIMEOUT"
+
       # The hourly guard (#1200): the whole engine shares one App budget,
       # and a run spends a large part of it. A run dispatched less than an
       # hour after the last one finished reads and writes nothing, and says
@@ -226,3 +233,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/drift-guard
           key: org-drift-guard-${{ github.run_id }}
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.read.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent

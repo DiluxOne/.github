@@ -1536,3 +1536,10 @@ jobs:
           [ -z "$VERIFY_EXECUTION_FILE" ] || args+=(--log "Verify=$VERIFY_EXECUTION_FILE")
           [ "$REUSED" != true ] || args+=(--reused)
           python3 .dx-central/scripts/model-cache.py summary --title "The review's cost" --started "${DX_STARTED:-}" "${args[@]}" >> "$GITHUB_STEP_SUMMARY" || true
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
