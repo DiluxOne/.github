@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1196,
+  "prd_sha256": "67a8fe3997a50d90d978ce9191bd8f586a21307afd77083bfc972a09f57561cc",
+  "prd": "### Problem\n\nA failure the pull request did not cause still pulls a maintainer in, which is exactly what #1068 removed for the pull request's checks.\n\n### Scope\n\nThe autopilot's stop path after the agent's step (`finish stop` with a failed `make pre-pr`), its board and its waiting state.\n\n### Out of scope\n\nFixing the failing step on main itself (each repository's own issue). Changing which checks `make pre-pr` runs.\n\n### Acceptance criteria\n\n- [ ] C1: Given an agent step that ends in a stop with `make pre-pr` failed at a step that also fails on main's head, when the autopilot handles the stop, then it adds no `needs-human`, mentions no one, and the board names the `ci:weekly` issue it waits on.\n- [ ] C2: Given a pull request waiting as in C1, when its `ci:weekly` issue closes, then it resumes as #1068 C5 resumes one (main merged in, the round runs again).\n- [ ] C3: Given an agent stop whose failed `make pre-pr` step passes on main's head, when the autopilot handles the stop, then it stops for a person as today.\n- [ ] C4: Given an agent stop with no run of that step on main's head to compare, when the autopilot handles the stop, then it stops for a person as today and the board says it could not compare.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-14T11:42:57Z",
+  "policy": "DiluxOne/.github@6a3252d41e29ca5a6bbc0b90b7fe34d1b6a87e53",
+  "how": "own-bug"
+}
