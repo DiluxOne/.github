@@ -31,7 +31,7 @@ def test_accepted_is_guarded_before_the_check_the_assignee_and_the_seal(tmp_path
     assert guard < names.index("check") and guard < names.index("Assign it to whoever accepted it")
     # A decider passes: nothing is written, and the steps after it run.
     ok = run_guard(tmp_path / "ok", 0)
-    assert ok.code == 0 and ok.output == {} and ok.calls == []
+    assert ok.code == 0 and ok.output == {"passed": "true"} and ok.calls == []
     # It asks deciders.py whether the sender may accept.
     assert "not a decider: may accepted eve" in ok.stdout
     # Anyone else (1), or a decider that could not be told (2): refused, the
@@ -46,7 +46,9 @@ def test_accepted_is_guarded_before_the_check_the_assignee_and_the_seal(tmp_path
         assert ("not a decider: may accepted eve" in comment[-1]) == (rc == 1)
     # The check and the assignee run only when the guard did not refuse.
     monkeypatch.setitem(steps.FUNCS, "hashFiles", lambda *paths: "abc")
-    event = {"github.event.action": "labeled", "steps.bot.outputs.token": "t"}
+    event = {"github.event.action": "labeled", "steps.bot.outputs.token": "t",
+             # No rate limit met (#1200): the first read answered.
+             "steps.guard.outputs.reset": "", "steps.guard-after.outputs.passed": ""}
     for s in ready:
         if s.get("id") == "check" or s.get("name", "").startswith("Assign it"):
             assert steps.evaluate(s["if"], dict(event, **{"steps.guard.outputs.refused": ""})) is True, s.get("name")

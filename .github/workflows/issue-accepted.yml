@@ -15,7 +15,9 @@ name: Issue accepted
 # the code owners of what it touches, whoever accepted it last, or every
 # writer; each with write access): anyone else's `accepted` comes off at
 # once, with a comment that names who may add it, and nothing is checked,
-# sealed nor started. The same acceptance checks the issue's PRD against
+# sealed nor started. A read of who may accept that meets GitHub's API
+# rate limit is no answer (#1200): the label stays, the job waits for the
+# reset and reads again with a fresh token. The same acceptance checks the issue's PRD against
 # the issue schema (gate G1, policy/issue-schema.yml) and says on the issue
 # whether it is ready.
 # The check runs before the decision too (#353):
@@ -187,7 +189,9 @@ jobs:
   ready:
     name: Issue ready (G1)
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    # Five minutes, but a read of who may accept that met GitHub's API rate
+    # limit waits for its reset, 75 minutes at most (#1200).
+    timeout-minutes: 85
     # Whether the acceptance stands, for the Project (#372): read by the
     # `project` job, which sets Accepted only when it is true.
     outputs:
@@ -262,7 +266,75 @@ jobs:
           set -euo pipefail
           rc=0; why=$(python3 .dx-central/scripts/deciders.py may accepted "$SENDER") || rc=$?
           echo "$why"
-          [ "$rc" != 0 ] || exit 0
+          if [ "$rc" = 0 ]; then echo "passed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Exit 3 is GitHub's API rate limit (#1200): no answer about anyone,
+          # so the label stays. The first read says when to read again; the
+          # read after the reset, still limited, checks and seals nothing.
+          if [ "$rc" = 3 ]; then
+            reset=$(printf '%s\n' "$why" | sed -n 's/^rate_limited=\([0-9]\{1,12\}\)$/\1/p' | tail -1)
+            if [ "${AFTER:-}" != true ] && [ -n "$reset" ]; then
+              echo "reset=$reset" >> "$GITHUB_OUTPUT"
+              echo "GitHub's API rate limit is spent: \`$LABEL\` stays, and who may add it is read again after the reset."
+              exit 0
+            fi
+            echo "refused=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::GitHub's API rate limit is still spent: \`$LABEL\` stays, and nothing is checked nor sealed; add it again in a while."
+            exit 0
+          fi
+          # Exit 2 is "could not tell": refused too, never taken for yes.
+          echo "refused=true" >> "$GITHUB_OUTPUT"
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
+          [ "$rc" = 1 ] || why="Who may add it could not be read now; add it again in a while, or ask a maintainer."
+          # shellcheck disable=SC2016 # Markdown's backticks, not a command.
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**Not accepted:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LABEL" "$why")" >/dev/null
+      # The rate limit's reset (#1200): the job waits for it (75 minutes
+      # at most, gh-wait.sh --until), takes a fresh App token, the first
+      # one's hour may be over, and reads who may add the label again.
+      - name: Wait for the rate limit's reset
+        if: steps.guard.outputs.reset != ''
+        env:
+          RESET: ${{ steps.guard.outputs.reset }}
+        run: bash .dx-central/scripts/gh-wait.sh --until "$RESET"
+      - name: App token (after the reset)
+        id: bot-after
+        if: steps.guard.outputs.reset != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-contents: write # the receipts branch
+          permission-pull-requests: read # the change's files, for who decides (#588)
+      - name: Who may add the label, after the reset
+        id: guard-after
+        if: steps.guard.outputs.reset != '' && steps.bot-after.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.bot-after.outputs.token }}
+          AFTER: 'true'
+          NUMBER: ${{ github.event.issue.number }}
+          LABEL: ${{ inputs.label }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          set -euo pipefail
+          rc=0; why=$(python3 .dx-central/scripts/deciders.py may accepted "$SENDER") || rc=$?
+          echo "$why"
+          if [ "$rc" = 0 ]; then echo "passed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Exit 3 is GitHub's API rate limit (#1200): no answer about anyone,
+          # so the label stays. The first read says when to read again; the
+          # read after the reset, still limited, checks and seals nothing.
+          if [ "$rc" = 3 ]; then
+            reset=$(printf '%s\n' "$why" | sed -n 's/^rate_limited=\([0-9]\{1,12\}\)$/\1/p' | tail -1)
+            if [ "${AFTER:-}" != true ] && [ -n "$reset" ]; then
+              echo "reset=$reset" >> "$GITHUB_OUTPUT"
+              echo "GitHub's API rate limit is spent: \`$LABEL\` stays, and who may add it is read again after the reset."
+              exit 0
+            fi
+            echo "refused=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::GitHub's API rate limit is still spent: \`$LABEL\` stays, and nothing is checked nor sealed; add it again in a while."
+            exit 0
+          fi
           # Exit 2 is "could not tell": refused too, never taken for yes.
           echo "refused=true" >> "$GITHUB_OUTPUT"
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
@@ -275,11 +347,11 @@ jobs:
       # member's pull request that closes it later takes it over
       # (pull-request-assignee.yml).
       - name: Assign it to whoever accepted it
-        if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.guard.outputs.refused != 'true' && hashFiles('.dx-central/scripts/issue-assignee.sh') != ''
+        if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.guard.outputs.refused != 'true' && (steps.guard.outputs.reset == '' || steps.guard-after.outputs.passed == 'true') && hashFiles('.dx-central/scripts/issue-assignee.sh') != ''
         # Never in the way of the check and the seal that follow.
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
           NUMBER: ${{ github.event.issue.number }}
           SENDER: ${{ github.event.sender.login }}
           SENDER_TYPE: ${{ github.event.sender.type }}
@@ -292,9 +364,9 @@ jobs:
       # `awaiting-acceptance` or `incomplete` and `accepted` is not touched.
       - name: Check the PRD and say so on the issue
         id: check
-        if: steps.guard.outputs.refused != 'true'
+        if: steps.guard.outputs.refused != 'true' && (steps.guard.outputs.reset == '' || steps.guard-after.outputs.passed == 'true')
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
           BODY: ${{ github.event.issue.body }}
           NUMBER: ${{ github.event.issue.number }}
           LABEL: ${{ inputs.label }}
@@ -402,7 +474,7 @@ jobs:
       - name: Seal the PRD and update the issue's board
         if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.check.outputs.ready == 'true'
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
           BODY_TEXT: ${{ github.event.issue.body }}
           NUMBER: ${{ github.event.issue.number }}
           ACCEPTED_BY: ${{ github.event.sender.login }}

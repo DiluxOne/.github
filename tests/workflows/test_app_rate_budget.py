@@ -280,3 +280,104 @@ def test_c3_app_job_summary_names_spent_and_left(tmp_path):
         assert "--spent" in str(last.get("run", "")), f"{wf} {name}: its summary names no spend"
         assert last.get("if") == "always()", f"{wf} {name}"
         assert "outputs.token" in str((last.get("env") or {}).get("GH_TOKEN", "")), f"{wf} {name}"
+
+
+DECIDERS = ROOT / "scripts" / "deciders.py"
+# The fake gh for deciders.py: the permission read answers as $ANSWER says
+# (`limited`: a 403 with the rate-limit headers; `denied`: a 403 without
+# them; `ok`: write access), with its headers as `gh api -i` prints them.
+FAKE_PERMISSION = r"""#!/usr/bin/env python3
+import json, os, sys
+args = [a for a in sys.argv[1:] if a not in ("-i", "--include")]
+if args[:2] == ["api", "rate_limit"]:
+    print(json.dumps({"resources": {"core": {"limit": 5000, "remaining": 0, "reset": int(os.environ["RESET"])}}}))
+    sys.exit(0)
+if args[0] == "api" and args[1].endswith("/permission"):
+    answer = os.environ["ANSWER"]
+    if answer == "limited":
+        print("HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: " + os.environ["RESET"] + "\r\n\r\n"
+              + '{"message": "API rate limit exceeded for installation ID 1."}')
+        print("gh: API rate limit exceeded for installation ID 1. (HTTP 403)", file=sys.stderr)
+        sys.exit(1)
+    if answer == "denied":
+        print('HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4999\r\n\r\n{"message": "Must have push access to view collaborator permission."}')
+        print("gh: Must have push access to view collaborator permission. (HTTP 403)", file=sys.stderr)
+        sys.exit(1)
+    print('HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4999\r\n\r\n{"permission": "write", "role_name": "write"}')
+    sys.exit(0)
+print("gh: Not Found (HTTP 404)", file=sys.stderr)
+sys.exit(1)
+"""
+
+
+def may(tmp_path, answer, reset):
+    bin_ = tmp_path / "permbin"
+    bin_.mkdir(exist_ok=True)
+    (bin_ / "gh").write_text(FAKE_PERMISSION)
+    (bin_ / "gh").chmod(0o755)
+    org_yml = tmp_path / "org.yml"
+    org_yml.write_text("who-decides: writers\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "DX_", "DECIDERS_"))}
+    env.update({"PATH": f"{bin_}:{os.environ['PATH']}", "ANSWER": answer, "RESET": str(reset),
+                "GITHUB_REPOSITORY": "o/r", "NUMBER": "7", "DX_ORG_YML": str(org_yml)})
+    return subprocess.run([sys.executable, str(DECIDERS), "may", "accepted", "eve"], capture_output=True, text=True, env=env, timeout=60)
+
+
+def test_c4_rate_limited_deciders_read_keeps_accepted(tmp_path, monkeypatch):
+    import steps
+    reset = int(time.time()) + 1200
+    # deciders.py tells the rate limit (a 403 whose headers say no call is
+    # left) from a denial, and from a decider.
+    limited = may(tmp_path, "limited", reset)
+    assert limited.returncode == 3, limited.stdout + limited.stderr
+    assert limited.stdout.strip().splitlines()[-1] == f"rate_limited={reset}"
+    denied = may(tmp_path, "denied", reset)
+    assert denied.returncode == 1, denied.stdout + denied.stderr
+    assert may(tmp_path, "ok", reset).returncode == 0
+
+    # The guard: on the rate limit the label stays (no call at all), and it
+    # says when to read again.
+    ready = steps.workflow("issue-accepted.yml")["jobs"]["ready"]
+    where = {x.get("id"): x for x in ready["steps"] if x.get("id")}
+
+    def guard(key, rc, out, name):
+        decider = f"import sys\nprint({out!r})\nsys.exit({rc})\n"
+        return steps.run(where[key], tmp_path / name, central=False, stubs={"gh": ""},
+                         files={".dx-central/scripts/deciders.py": decider},
+                         exprs={"inputs.label": "accepted", "github.event.issue.number": "7", "github.event.sender.login": "eve"})
+
+    first = guard("guard", 3, f"rate_limited={reset}", "first")
+    assert first.code == 0, first.stdout + first.stderr
+    assert first.calls == [], "the label was touched on a rate limit"
+    assert first.output == {"reset": str(reset)}
+
+    # After the reset: it waits for it, with a fresh App token, and reads again.
+    assert "guard-after" in where, "nothing reads who may add it again after the reset"
+    wait = next(x for x in ready["steps"] if "--until" in str(x.get("run", "")))
+    names = [x.get("id") or x.get("name") for x in ready["steps"]]
+    assert names.index("guard") < names.index(wait.get("id") or wait.get("name")) < names.index("bot-after") < names.index("guard-after")
+    assert where["bot-after"]["uses"].startswith("actions/create-github-app-token@")
+    assert "steps.bot-after.outputs.token" in where["guard-after"]["env"]["GH_TOKEN"]
+    assert int(ready["timeout-minutes"]) * 60 > 4500, "the job ends before the longest wait"
+    ctx = {"steps.guard.outputs.reset": str(reset), "steps.bot-after.outputs.token": "t", "github.event.action": "labeled",
+           "steps.bot.outputs.token": "t"}
+    for x in (wait, where["bot-after"], where["guard-after"]):
+        assert steps.evaluate(x["if"], ctx) is True
+        assert steps.evaluate(x["if"], dict(ctx, **{"steps.guard.outputs.reset": ""})) is False
+
+    # A decider after the reset: the check runs. Still limited: the label
+    # stays and nothing is checked nor sealed. Anyone else: it comes off.
+    passed = guard("guard-after", 0, "eve may", "after-ok")
+    assert (passed.code, passed.calls, passed.output) == (0, [], {"passed": "true"})
+    still = guard("guard-after", 3, f"rate_limited={reset}", "after-limited")
+    assert (still.code, still.calls, still.output) == (0, [], {"refused": "true"})
+    no = guard("guard-after", 1, "eve may not", "after-no")
+    assert no.output == {"refused": "true"} and no.of("gh")[0][-2:] == ["--remove-label", "accepted"]
+
+    monkeypatch.setitem(steps.FUNCS, "hashFiles", lambda *paths: "abc")
+    base = dict(ctx, **{"steps.guard.outputs.refused": "", "steps.guard-after.outputs.refused": "", "steps.guard-after.outputs.passed": ""})
+    for x in ready["steps"]:
+        if x.get("id") == "check" or x.get("name", "").startswith("Assign it"):
+            assert steps.evaluate(x["if"], base) is False, f"{x.get('name')} runs before who may add it is known"
+            assert steps.evaluate(x["if"], dict(base, **{"steps.guard-after.outputs.passed": "true"})) is True, x.get("name")
+            assert steps.evaluate(x["if"], dict(base, **{"steps.guard.outputs.reset": ""})) is True, x.get("name")
