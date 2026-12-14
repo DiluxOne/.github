@@ -2,11 +2,29 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.30.0](https://github.com/DiluxOne/.github/releases/tag/v7.30.0) · 2026-12-14
+
+### Features
+
+- an agent stop on a step main also fails waits, not a person ([#1198](https://github.com/DiluxOne/.github/pull/1198))
+
+### Fixes
+
+- the release lane clears its own leftovers in the test repository ([#1204](https://github.com/DiluxOne/.github/pull/1204))
+
+### CI
+
+- **deps:** Bump the github-actions group across 1 directory with 2 updates ([#1199](https://github.com/DiluxOne/.github/pull/1199))
+
 ## [7.29.1](https://github.com/DiluxOne/.github/releases/tag/v7.29.1) · 2026-12-14
 
 ### Fixes
 
 - removing accepted does not stop the autopilot's continue ([#1194](https://github.com/DiluxOne/.github/pull/1194))
+
+### Maintenance
+
+- release v7.29.1 ([#1197](https://github.com/DiluxOne/.github/pull/1197))
 
 ## [7.29.0](https://github.com/DiluxOne/.github/releases/tag/v7.29.0) · 2026-12-14
 
