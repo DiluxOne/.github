@@ -8380,6 +8380,10 @@ def finish_stop(repo, number, pr, why, prepr=None):
             verdict, got, sha = main_head_compare(repo, prepr)
             if verdict == "red":
                 return stop_main_red(repo, number, pr, why, prepr, got, sha)
+            if verdict == "green":
+                # #1196 C3: main passes that step, so the failure is the
+                # pull request's: a person has it, as before.
+                print(f"The failed `make pre-pr` step passes at the head of the default branch ({sha[:7]}): a person takes it.")
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"::warning::The stop could not be compared with the default branch ({str(err)[:300]}): a person takes it.")
     if pr:
