@@ -36,12 +36,13 @@ python3 -c 'import json, os, sys; print(json.dumps({"cmd": sys.argv[1], "args": 
 """
 
 
-def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None):
+def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None, relative=False):
     """`make pre-pr` of a plugin checkout with the pack's dx.mk (the gate
     left out, it is tested on its own), against a central whose own
     scripts do nothing but the kind's, and with every outside command a
     stub: what ran, each as a dict of STUB. FAIL_ON: a text that fails
-    the docker command that holds it."""
+    the docker command that holds it. RELATIVE: DX_CENTRAL given from the
+    checkout, as its default (.dx-central) is."""
     central = tmp_path / "central"
     (central / "scripts").mkdir(parents=True)
     for name in ("e2e-run.sh", "unit-suite.py", "repro-ways.py", "stage-plugin.sh"):
@@ -68,7 +69,7 @@ def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None):
         dx_mk = module.render(yaml.safe_load(PACK.read_text())["pre-pr-make"], gate=False)
     (work / "dx.mk").write_text(dx_mk)
     (work / "Makefile").write_text(own_makefile + "include dx.mk\n")
-    env = {**os.environ, "DX_CENTRAL": str(central), "DX_LOG": str(tmp_path / "log.jsonl"),
+    env = {**os.environ, "DX_CENTRAL": os.path.relpath(central, work) if relative else str(central), "DX_LOG": str(tmp_path / "log.jsonl"),
            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
     for name in ("WP_ENV_PORT", "WP_ENV_TESTS_PORT", "WP_ENV_CORE", "DX_TOOLS", "DX_RUN"):
         env.pop(name, None)
@@ -180,3 +181,12 @@ def test_c4_declared_own_steps_skipped_and_dx_tools_exported(tmp_path):
     got = subprocess.run(["bash", "-e", "-c", f'{line}; printf %s "$dx_tools"'], cwd=work, capture_output=True, text=True,
                          env={"PATH": os.environ["PATH"], "DX_TOOLS": str(tmp_path / "elsewhere")})
     assert got.stdout == str(tmp_path / "elsewhere"), got.stderr
+
+
+def test_c3_a_relative_central_reaches_the_network_setup(tmp_path):
+    # DX_CENTRAL's default is relative to the checkout (.dx-central); the
+    # steps that run from build/pre-pr still find its scripts.
+    done, ran, work = make_pre_pr(tmp_path, relative=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = [c["args"] for c in wp_env_calls(ran)]
+    assert ["wp-env", "run", "tests-cli", "wp", "plugin", "activate", work.name, "--network"] in calls, calls

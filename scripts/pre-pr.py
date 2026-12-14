@@ -118,7 +118,7 @@ def in_image():
     """The script's lines that write the wrappers of IN_IMAGE and put them
     first on PATH (#1203)."""
     lines = ['mkdir -p "$DX_TOOLS/bin" "$DX_TOOLS/home"',
-             'DX_CENTRAL_DIR=$(cd "${DX_CENTRAL:-.dx-central}" 2>/dev/null && pwd || true)',
+             'DX_CENTRAL_DIR=$(cd "${DX_CENTRAL:-.dx-central}" 2>/dev/null && pwd -P || true)',
              "export DX_CENTRAL_DIR",
              "cat > \"$DX_TOOLS/bin/dx-run\" <<'DX_RUN_EOF'"] + DX_RUN_SCRIPT.rstrip("\n").split("\n") + ["DX_RUN_EOF"]
     for name, command in IN_IMAGE.items():

@@ -79,6 +79,7 @@ pre-pr-make:
   run:
     - central=${DX_CENTRAL:-.dx-central}
     - 'test -f "$central/scripts/pre-pr.py" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
+    - central=$(cd "$central" && pwd -P)
     - dx_tools=${DX_TOOLS:-"$(git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/dx-pre-pr")/dx-tools"}
     - if [ -f "$central/scripts/tool.sh" ]; then bash "$central/scripts/tool.sh" wp-cli "$dx_tools/wp"; export PATH="$dx_tools:$PATH"; fi
     - composer install --no-interaction --prefer-dist --no-progress
