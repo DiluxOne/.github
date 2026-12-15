@@ -17,7 +17,9 @@ name: Issue accepted
 # once, with a comment that names who may add it, and nothing is checked,
 # sealed nor started. A read of who may accept that meets GitHub's API
 # rate limit is no answer (#1200): the label stays, the job waits for the
-# reset and reads again with a fresh token. The same acceptance checks the issue's PRD against
+# reset (75 minutes at most, holding the issue's concurrency group, so
+# another event on that issue queues behind it) and reads again with a
+# fresh token. The same acceptance checks the issue's PRD against
 # the issue schema (gate G1, policy/issue-schema.yml) and says on the issue
 # whether it is ready.
 # The check runs before the decision too (#353):
