@@ -459,3 +459,55 @@ def test_c4_rate_limited_deciders_read_keeps_accepted(tmp_path, monkeypatch):
             assert steps.evaluate(x["if"], base) is False, f"{x.get('name')} runs before who may add it is known"
             assert steps.evaluate(x["if"], dict(base, **{"steps.guard-after.outputs.passed": "true"})) is True, x.get("name")
             assert steps.evaluate(x["if"], dict(base, **{"steps.guard.outputs.reset": ""})) is True, x.get("name")
+
+
+def test_c4_triage_never_takes_a_rate_limit_for_a_denial(tmp_path):
+    """issue-triage.yml's `steer` (#1205): a read of who may add
+    `autopilot:continue` or `expedite` that meets the rate limit keeps the
+    label, waits for the reset and reads again, as issue-accepted.yml does."""
+    import steps
+    reset = int(time.time()) + 1200
+    job = steps.workflow("issue-triage.yml")["jobs"]["steer"]
+    where = {x.get("id"): x for x in job["steps"] if x.get("id")}
+    files = {".dx-central/scripts/steer-guard.sh": (ROOT / "scripts" / "steer-guard.sh").read_text()}
+
+    def steer(key, label, rc, out, name, labels=None):
+        decider = f"import sys\nprint({out!r})\nsys.exit({rc})\n"
+        gh = f"case \"$*\" in *labels*) printf '%s\\n' {(labels or label)!r} | tr ',' '\\n' ;; esac"
+        return steps.run(where[key], tmp_path / name, central=False, stubs={"gh": gh},
+                         files={**files, ".dx-central/scripts/deciders.py": decider},
+                         exprs={"github.event.label.name": label, "github.event.issue.number": "7",
+                                "github.event.sender.login": "eve"})
+
+    def writes(ran):
+        return [c for c in ran.of("gh") if c[:2] != ["api", "repos/o/r/issues/7/labels"]]
+
+    for label in ("autopilot:continue", "expedite"):
+        first = steer("may", label, 3, f"rate_limited={reset}", f"first-{label}")
+        assert first.code == 0, first.stdout + first.stderr
+        assert first.calls == [], f"{label} was touched on a rate limit: {first.calls}"
+        assert first.output == {"ok": "false", "reset": str(reset)}
+    # A real denial still takes it off.
+    no = steer("may", "autopilot:continue", 1, "eve may not", "no")
+    assert writes(no)[0][-2:] == ["--remove-label", "autopilot:continue"]
+
+    # The wait, a fresh token and the read after it; the job outlasts the wait.
+    assert "may-after" in where, "nothing reads who may add it again after the reset"
+    wait = next(x for x in job["steps"] if "--until" in str(x.get("run", "")))
+    ids = [x.get("id") or x.get("name") for x in job["steps"]]
+    assert ids.index("may") < ids.index(wait.get("name")) < ids.index("bot-after") < ids.index("may-after")
+    assert "steps.bot-after.outputs.token" in where["may-after"]["env"]["GH_TOKEN"]
+    assert int(job["timeout-minutes"]) * 60 > 4500, "the job ends before the longest wait"
+    for x in (wait, where["bot-after"], where["may-after"]):
+        assert steps.evaluate(x["if"], {"steps.may.outputs.reset": str(reset)}) is True
+        assert steps.evaluate(x["if"], {"steps.may.outputs.reset": ""}) is False
+    assert where["may"]["run"].strip() == where["may-after"]["run"].strip() == "bash .dx-central/scripts/steer-guard.sh"
+
+    passed = steer("may-after", "autopilot:continue", 0, "eve may", "after-ok")
+    assert (passed.code, writes(passed), passed.output) == (0, [], {"ok": "true", "sweep": "true"})
+    still = steer("may-after", "autopilot:continue", 3, f"rate_limited={reset}", "after-limited")
+    assert (still.code, writes(still), still.output) == (0, [], {"ok": "false"})
+    held = steer("may-after", "autopilot:continue", 0, "eve may", "after-held", labels="bug")
+    assert (held.code, writes(held), held.output) == (0, [], {"ok": "false"})
+    # The job's verdict is the read after the reset when there was one.
+    assert "steps.may-after.outputs.ok" in job["outputs"]["ok"]

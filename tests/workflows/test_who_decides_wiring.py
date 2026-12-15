@@ -63,8 +63,10 @@ def test_accepted_is_guarded_before_the_check_the_assignee_and_the_seal(tmp_path
 def test_continue_is_guarded_before_the_autopilot_starts():
     jobs = workflow("issue-triage.yml")["jobs"]
     steer, ap = jobs["steer"], jobs["autopilot"]
-    run = next(s for s in steer["steps"] if s.get("id") == "may")["run"]
-    assert 'deciders.py may "$action" "$SENDER"' in run
+    # The decision is scripts/steer-guard.sh, for both reads (#1205).
+    assert next(s for s in steer["steps"] if s.get("id") == "may")["run"].strip() == "bash .dx-central/scripts/steer-guard.sh"
+    run = (ROOT / "scripts" / "steer-guard.sh").read_text(encoding="utf-8")
+    assert '/scripts/deciders.py" may "$action" "$SENDER"' in run
     assert '--remove-label "$LABEL"' in run and "gh issue comment" in run
     cond = " ".join(steer["if"].split())
     assert "github.event.label.name == 'autopilot:continue'" in cond and "github.event.label.name == 'accepted'" in cond
