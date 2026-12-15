@@ -58,9 +58,8 @@ def test_c1_translations_step_checks_the_catalogue(tmp_path):
 
 
 def script(own):
-    """The bash script of the pack's dx.mk (the gate left out), $ undoubled."""
-    text = pre_pr().render(make(), gate=False, own=own)
-    return text.split("define DX_PRE_PR\n", 1)[1].split("\nendef\n", 1)[0].replace("$$", "$")
+    """The pack's dx.mk (the gate left out), $ undoubled."""
+    return pre_pr().render(make(), gate=False, own=own).replace("$$", "$")
 
 
 WP_ENV = ("npm ci", "offline-setup", "wp-env start", "wp-env destroy")
