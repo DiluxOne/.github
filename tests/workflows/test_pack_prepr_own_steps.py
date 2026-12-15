@@ -72,3 +72,16 @@ def test_c2_no_wp_env_when_integration_and_e2e_are_own():
     # The other steps stay.
     for text in ("composer lint", 'unit-suite.py" run', 'plugin-i18n.sh" check', "review-rules.php", "i18n make-pot"):
         assert text in lean, text
+
+
+def test_c3_wp_env_kept_without_own_steps():
+    wp_env = (make().get("needed-by") or {}).get("wp-env") or {}
+    named = [str(x) for x in (wp_env.get("run") or []) + (wp_env.get("finally") or [])]
+    assert named, "the pack names its wp-env setup and teardown in `needed-by`"
+    for own in ([], ["e2e"], ["integration"], ["lint", "unit"]):
+        full = script(own)
+        assert [text for text in WP_ENV if text not in full] == [], own
+        assert [text for text in named if text not in full] == [], own
+    # With no `pre-pr-own`, every line of the pack is there, as before #1226.
+    full = script([])
+    assert [line for line in make()["run"] + make()["finally"] if str(line) not in full] == []
