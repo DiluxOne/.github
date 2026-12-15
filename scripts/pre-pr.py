@@ -26,8 +26,10 @@ What it must cover is data: a kind's pack says it (kinds/<kind>/pack.yml
                                none by design)
   pre-pr.py check NAME [DIR]   for the conventions check: exit 1 when NAME
                                must have one (`required`) and DIR has none
-  pre-pr.py render [KIND]      the dx.mk of a repository of KIND, from its
-                               pack's `pre-pr-make`, after the security
+  pre-pr.py render [KIND [DIR]] the dx.mk of a repository of KIND, from its
+                               pack's `pre-pr-make` (less the steps DIR's
+                               .github/review-policy.yml `pre-pr-own` says
+                               it runs itself, #1203), after the security
                                gate's lines (#956), every kind's; with no
                                KIND, that of a repository of no kind, the
                                gate alone (nothing, exit 1, for a KIND with
@@ -37,6 +39,16 @@ What it must cover is data: a kind's pack says it (kinds/<kind>/pack.yml
                                `pre-pr-tools`, the package of each command
                                not on PATH, one per line (none for a
                                repository of no kind)
+  pre-pr.py wp-env [DIR]       writes the pre-pr's own wp-env config (#1203)
+                               into DIR (build/pre-pr): the checkout's
+                               .wp-env.json and its override, its paths
+                               read from DIR, on ports of its own, which
+                               it prints ("PORT TESTS_PORT")
+  pre-pr.py integration-targets [DIR]
+                               where the integration suite runs, as the
+                               checkout's caller of plugin-tests-wp.yml
+                               says (#1203): "single", "network" or both,
+                               single first; nothing when it is off
   pre-pr.py --test             self-test
 """
 import json
@@ -78,28 +90,115 @@ GATE = [
 ]
 
 
-def render(make, gate=True):
+# Where `make pre-pr` keeps the tools it installs (#1068, #1203): the git
+# directory's dx-tools (never the tree; outside a checkout, a folder of
+# TMPDIR). dx.mk exports it as DX_TOOLS for every target, the repository's
+# own too, so a target of its own finds the same tools.
+DX_TOOLS = ('DX_TOOLS ?= $(shell d=$$(git rev-parse --absolute-git-dir 2>/dev/null || echo "$${TMPDIR:-/tmp}/dx-pre-pr"); '
+            'echo "$$d/dx-tools")\nexport DX_TOOLS\n')
+
+# The commands that never run on the host (#1203) when a pack's
+# `pre-pr-make` names an `image`: each one a wrapper in $DX_TOOLS/bin, first
+# on PATH, that runs it in that image through $(DX_RUN) (`docker run --rm
+# -i` unless the person running it sets another), as the person's own user,
+# with the checkout, DX_TOOLS, the organisation's checkout and TMPDIR
+# mounted where they are, so every path a step names is the same inside.
+# WP-CLI is the phar `tool.sh` puts in DX_TOOLS, run by the image's PHP.
+IN_IMAGE = {"composer": "composer", "php": "php", "wp": 'php "$DX_TOOLS/wp"'}
+DX_RUN_SCRIPT = r"""#!/usr/bin/env bash
+# Written by `make pre-pr` (DiluxOne/.github#1203): runs a command in the pack's PHP image.
+set -euo pipefail
+mounts=() seen=" "
+for dir in "$PWD" "$DX_TOOLS" "${DX_CENTRAL_DIR:-}" "${TMPDIR:-/tmp}"; do
+  [ -n "$dir" ] && [ -d "$dir" ] || continue
+  case "$seen" in *" $dir "*) continue ;; esac
+  seen="$seen$dir " mounts+=(-v "$dir:$dir")
+done
+# shellcheck disable=SC2086 # DX_RUN is a command and its options
+exec ${DX_RUN:-docker run --rm -i} -u "$(id -u):$(id -g)" -e HOME="$DX_TOOLS/home" -e COMPOSER_HOME="$DX_TOOLS/home/composer" "${mounts[@]}" -w "$PWD" "$DX_PHP_IMAGE" "$@"
+"""
+
+
+def in_image():
+    """The script's lines that write the wrappers of IN_IMAGE and put them
+    first on PATH (#1203)."""
+    lines = ['mkdir -p "$DX_TOOLS/bin" "$DX_TOOLS/home"',
+             'DX_CENTRAL_DIR=$(cd "${DX_CENTRAL:-.dx-central}" 2>/dev/null && pwd -P || true)',
+             "export DX_CENTRAL_DIR",
+             "cat > \"$DX_TOOLS/bin/dx-run\" <<'DX_RUN_EOF'"] + DX_RUN_SCRIPT.rstrip("\n").split("\n") + ["DX_RUN_EOF"]
+    for name, command in IN_IMAGE.items():
+        lines.append(f"printf '%s\\n' '#!/usr/bin/env bash' 'exec \"$DX_TOOLS/bin/dx-run\" {command} \"$@\"' > \"$DX_TOOLS/bin/{name}\"")
+    lines += ['chmod 0755 "$DX_TOOLS"/bin/*', 'export PATH="$DX_TOOLS/bin:$PATH"']
+    return lines
+
+
+def own_steps(conf):
+    """The steps of its pack a repository runs itself (#1203), from its
+    .github/review-policy.yml (a dict, its text, or None): `pre-pr-own`,
+    a list of names. Raises ValueError on one that is not a list of
+    names, or on a text that is not YAML. Pure."""
+    if isinstance(conf, str):
+        import yaml
+        try:
+            conf = yaml.safe_load(conf)
+        except yaml.YAMLError as e:
+            raise ValueError(f"its .github/review-policy.yml is not YAML: {e}") from None
+    own = (conf if isinstance(conf, dict) else {}).get("pre-pr-own") or []
+    if not isinstance(own, list) or not all(isinstance(x, str) and x for x in own):
+        raise ValueError("`pre-pr-own` is a list of the names of the pack's `pre-pr-make` steps")
+    return [str(x) for x in own]
+
+
+def skipped(make, own):
+    """The `run` lines of a pack's `pre-pr-make` that the steps OWN name
+    (#1203, its `steps`: each entry a text that exactly one line holds).
+    Raises ValueError on a step the pack does not have, or an entry that
+    does not name exactly one line. Pure."""
+    steps = make.get("steps") if isinstance(make.get("steps"), dict) else {}
+    run = [str(x) for x in make.get("run") or []]
+    out = set()
+    for name in own:
+        if name not in steps:
+            have = ", ".join(steps) or "none"
+            raise ValueError(f"`pre-pr-own` names `{name}`, which is no step of the pack's `pre-pr-make` (its steps: {have})")
+        for text in steps[name] or []:
+            lines = [i for i, line in enumerate(run) if str(text) in line]
+            if len(lines) != 1:
+                raise ValueError(f"the pack's step `{name}` names `{text}`, which {len(lines)} lines of `run` hold, not one")
+            out.add(lines[0])
+    return out
+
+
+def render(make, gate=True, own=()):
     """The dx.mk text for a pack's `pre-pr-make` ({run: [...], finally:
-    [...]}): the security gate's lines (GATE), then its `run`; the gate
-    alone when it has none (GATE left out with GATE=False, for a test
-    of the rest). The lines run as one bash script,
+    [...], image: ...}): the security gate's lines (GATE), then its `run`;
+    the gate alone when it has none (GATE left out with GATE=False, for a
+    test of the rest), less the lines of the steps OWN names, which the
+    repository runs itself (#1203, skipped()). With an `image`, composer, php and wp run in it,
+    never on the host (#1203, in_image()). The lines run as one bash script,
     stopping at the first failure; `finally` after it either way, keeping
     the exit code of `run`. Make expands `$`, so each one is doubled; the
-    script travels in an exported variable, never on the command line."""
+    script travels in an exported variable, never on the command line.
+    DX_TOOLS is exported for every target."""
     make = make if isinstance(make, dict) else {}
-    run = (GATE if gate else []) + [str(x) for x in make.get("run") or []]
+    image = str(make.get("image") or "")
+    drop = skipped(make, own)
+    lines = [str(x) for i, x in enumerate(make.get("run") or []) if i not in drop]
+    run = (GATE if gate else []) + (in_image() if image else []) + lines
     after = [str(x) for x in make.get("finally") or []]
     body = []
     if after:
         body += ["dx_finally() {", "  rc=$?"] + [f"  {line} || true" for line in after] + ["  exit $rc", "}", "trap dx_finally EXIT"]
     body += run
     esc = [line.replace("$", "$$") for line in body]
+    image_vars = (f"DX_PHP_IMAGE ?= {image}\nDX_RUN ?= docker run --rm -i\nexport DX_PHP_IMAGE DX_RUN\n" if image else "")
     return ("# Managed by DiluxOne/.github (scripts/sync-repos.py pre-pr, #479): the security gate\n"
             "# (#956), then its kind's pack (kinds/<kind>/pack.yml `pre-pr-make`), when it has\n"
             "# a kind. Do not edit it here, it is rewritten.\n"
             "# `make pre-pr` is the one check before a pull request. This repository's\n"
             "# Makefile includes it, and adds its own checks as prerequisites:\n"
             "#   pre-pr: my-check\n"
+            + DX_TOOLS + image_vars +
             ".PHONY: pre-pr\n"
             "define DX_PRE_PR\n" + "\n".join(esc) + "\nendef\n"
             "export DX_PRE_PR\n"
@@ -107,14 +206,186 @@ def render(make, gate=True):
             "\t@bash -euo pipefail -c \"$$DX_PRE_PR\"\n")
 
 
-def render_kind(kind):
-    """render() for a kind's pack; the gate alone for no kind (#956); None
-    for a kind with no pack."""
+# The pre-pr's own wp-env (#1203): its config in a folder of its own
+# (build/pre-pr), so wp-env, which names an environment after its config's
+# path, never touches the one the checkout's .wp-env.json runs (`make env`),
+# on ports of its own, and destroyed at the end.
+WP_ENV_DIR = "build/pre-pr"
+WP_ENV_LISTS = ("plugins", "themes")
+# Where a wp-env environment runs when its config names no port.
+WP_ENV_DEFAULT_PORTS = (8888, 8889)
+
+
+def is_port_key(key):
+    """A wp-env key that names a port: port, testsPort, mysqlPort,
+    phpmyadminPort... (any env entry's too)."""
+    return isinstance(key, str) and key.lower().endswith("port")
+
+
+def taken_ports(conf, environ=None):
+    """The ports the checkout's own environment may hold (#1203): wp-env's
+    defaults, WP_ENV_PORT and WP_ENV_TESTS_PORT, and every port its config
+    (CONF, override laid over it) names, at the root or in an `env` entry.
+    Pure."""
+    environ = os.environ if environ is None else environ
+    out = set(WP_ENV_DEFAULT_PORTS)
+    for name in ("WP_ENV_PORT", "WP_ENV_TESTS_PORT"):
+        if str(environ.get(name, "")).isdigit():
+            out.add(int(environ[name]))
+    entries = [conf] + list((conf.get("env") or {}).values() if isinstance(conf.get("env"), dict) else [])
+    for entry in entries:
+        if isinstance(entry, dict):
+            out.update(int(v) for k, v in entry.items() if is_port_key(k) and str(v).isdigit())
+    return out
+
+
+def port_free(port):
+    """Whether nothing listens on PORT of this machine."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def pre_pr_ports(conf, environ=None, free=port_free):
+    """The pre-pr's two ports (#1203): DX_PRE_PR_PORT and the next, when a
+    person sets it; otherwise the first two free ones (FREE) after every
+    port the checkout's environment may hold (taken_ports), so a running
+    `make env`, the checkout's or another plugin's, keeps its own."""
+    environ = os.environ if environ is None else environ
+    given = str(environ.get("DX_PRE_PR_PORT", ""))
+    if given:
+        if not given.isdigit():
+            raise ValueError(f"DX_PRE_PR_PORT is a port, not {given!r}")
+        return int(given), int(given) + 1
+    first = max(taken_ports(conf, environ)) + 1
+    for port in range(first, min(first + 200, 65535)):
+        if free(port) and free(port + 1):
+            return port, port + 1
+    raise ValueError(f"no two free ports from {first}: set DX_PRE_PR_PORT")
+
+
+def merged_config(base, over):
+    """OVER laid over BASE as wp-env lays .wp-env.override.json over
+    .wp-env.json: `config`, `mappings` and `lifecycleScripts` merged, each
+    `env` entry merged the same way, any other key replaced. Pure."""
+    out = dict(base)
+    for key, value in over.items():
+        if key in ("config", "mappings", "lifecycleScripts") and isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = {**out[key], **value}
+        elif key == "env" and isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = {name: merged_config(out[key].get(name) or {}, v or {}) for name, v in value.items()} | \
+                       {name: v for name, v in out[key].items() if name not in value}
+        else:
+            out[key] = value
+    return out
+
+
+def wp_env_config(own, override, port, tests_port, back="../.."):
+    """The pre-pr's .wp-env.json (#1203): the checkout's (OWN, {} for none:
+    the checkout as the one plugin) with its .wp-env.override.json laid
+    over it (merged_config), every local path ("." and what starts with
+    "./" or "../") read from the folder it is written in (BACK the
+    checkout from there), and PORT and TESTS_PORT its ports, every other port it names dropped (the
+    checkout's environment holds those). Pure."""
+    def local(value):
+        if isinstance(value, str) and (value == "." or value.startswith(("./", "../")) or value == ".."):
+            return os.path.normpath(os.path.join(back, value))
+        return value
+
+    def rebased(conf):
+        conf = dict(conf)
+        if "core" in conf:
+            conf["core"] = local(conf["core"])
+        for key in WP_ENV_LISTS:
+            if isinstance(conf.get(key), list):
+                conf[key] = [local(x) for x in conf[key]]
+        if isinstance(conf.get("mappings"), dict):
+            conf["mappings"] = {k: local(v) for k, v in conf["mappings"].items()}
+        return {k: v for k, v in conf.items() if not is_port_key(k)}
+
+    own = own if isinstance(own, dict) and own else {"plugins": ["."]}
+    conf = rebased(merged_config(own, override if isinstance(override, dict) else {}))
+    if isinstance(conf.get("env"), dict):
+        conf["env"] = {name: rebased(e) if isinstance(e, dict) else e for name, e in conf["env"].items()}
+    conf["port"], conf["testsPort"] = int(port), int(tests_port)
+    return conf
+
+
+def write_wp_env(directory=WP_ENV_DIR):
+    """Writes the pre-pr's .wp-env.json into DIRECTORY, from the checkout's
+    (the current directory), on the ports pre_pr_ports() picks, and
+    returns them."""
+    def read(name):
+        if not os.path.isfile(name):
+            return {}
+        with open(name, encoding="utf-8") as fh:
+            return json.load(fh)
+    own, override = read(".wp-env.json"), read(".wp-env.override.json")
+    port, tests_port = pre_pr_ports(merged_config(own if isinstance(own, dict) else {}, override if isinstance(override, dict) else {}))
+    conf = wp_env_config(own, override, port, tests_port, back=os.path.relpath(".", directory))
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, ".wp-env.json"), "w", encoding="utf-8") as fh:
+        json.dump(conf, fh, indent=2)
+        fh.write("\n")
+    return port, tests_port
+
+
+# The reusable workflow whose integration job the pack's pre-pr mirrors.
+TESTS_WORKFLOW = "plugin-tests-wp.yml"
+
+
+def integration_targets(directory="."):
+    """Where the integration suite runs (#1203), as the checkout's caller of
+    plugin-tests-wp.yml says, read with the plan CI reads
+    (scripts/test-targets.py integration): its `integration-targets`, or
+    the network unless `multisite` is false; none when `integration` is
+    false. Single first, the network converting the tests site for good.
+    A caller with no such job: the workflow's defaults (the network). An
+    input given as an expression counts as left out."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("test_targets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-targets.py"))
+    targets = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(targets)
+    given = {}
+    folder = os.path.join(directory, ".github", "workflows")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith((".yml", ".yaml")):
+            continue
+        data = policy.load_yaml(os.path.join(folder, name)) or {}
+        for job in (data.get("jobs") or {}).values() if isinstance(data, dict) else []:
+            if isinstance(job, dict) and str(job.get("uses") or "").split("@")[0].endswith("/" + TESTS_WORKFLOW):
+                given = job.get("with") if isinstance(job.get("with"), dict) else {}
+                break
+        if given:
+            break
+
+    def value(key):
+        v = given.get(key)
+        if v is None or "${{" in str(v):
+            return ""
+        return json.dumps(v) if isinstance(v, list) else str(v).lower() if isinstance(v, bool) else str(v)
+    env = {"INTEGRATION": value("integration"), "MULTISITE": value("multisite"), "INTEGRATION_TARGETS": value("integration-targets")}
+    try:
+        plan = targets.integration(env)
+    except targets.InputError as e:
+        raise ValueError(f"its caller of {TESTS_WORKFLOW}: {e}") from None
+    sites = {t["site"] for t in plan if t.get("enabled")}
+    return [site for site in ("single", "network") if site in sites]
+
+
+def render_kind(kind, own=(), gate=True):
+    """render() for a kind's pack, less the steps OWN names (#1203); the
+    gate alone for no kind (#956); None for a kind with no pack."""
     if not kind:
-        return render({})
+        return render({}, gate=gate)
     if not os.path.isfile(policy.pack_path(str(kind))):
         return None
-    return render(policy.load_yaml(policy.pack_path(str(kind))).get("pre-pr-make"))
+    return render(policy.load_yaml(policy.pack_path(str(kind))).get("pre-pr-make"), gate=gate, own=own)
 
 
 def with_include(text):
@@ -142,12 +413,13 @@ def own_recipe(text):
     return False
 
 
-def wanted(kind, have_fragment, have_makefile, name="Makefile"):
+def wanted(kind, have_fragment, have_makefile, name="Makefile", own=()):
     """The files a repository of KIND needs for its `make pre-pr`, {path:
     text}, given its dx.mk and its Makefile (text, None for none; `name` the
-    one make picks). Empty for a kind with no pack, or one in step; a
-    repository of no kind gets the gate's (#956)."""
-    fragment = render_kind(kind)
+    one make picks) and the steps it runs itself (OWN, #1203). Empty for a
+    kind with no pack, or one in step; a repository of no kind gets the
+    gate's (#956)."""
+    fragment = render_kind(kind, own=own)
     if fragment is None:
         return {}
     out = {}
@@ -442,6 +714,58 @@ def self_test():
         with open(os.path.join(d, ".github", "review-policy.yml"), "w") as fh:
             fh.write("kind: no-such-kind\n")
         check("C1 a kind with no pack needs none", tools(d, have=lambda c: None), [])
+    # #1203 C2: the pre-pr's own wp-env config.
+    conf = wp_env_config({"plugins": [".", "./vendor/x", "https://x.zip", "akismet"], "themes": ["/abs/t"], "core": None,
+                          "mappings": {"a": "./m"}, "config": {"A": 1}, "env": {"tests": {"port": 1, "mappings": {"b": "../o"}}}},
+                         {"config": {"B": 2}, "env": {"tests": {"config": {"C": 3}}}}, "8890", "8891")
+    check("#1203 C2 local paths are read from build/pre-pr, others kept",
+          (conf["plugins"], conf["themes"], conf["core"], conf["mappings"], conf["env"]["tests"]["mappings"]),
+          (["../..", "../../vendor/x", "https://x.zip", "akismet"], ["/abs/t"], None, {"a": "../../m"}, {"b": "../../../o"}))
+    check("#1203 C2 the override is laid over it, config merged", (conf["config"], conf["env"]["tests"]["config"]), ({"A": 1, "B": 2}, {"C": 3}))
+    check("#1203 C2 its own ports, an env entry's dropped", (conf["port"], conf["testsPort"], "port" in conf["env"]["tests"]), (8890, 8891, False))
+    check("#1203 C2 no config: the checkout is the plugin", wp_env_config({}, {}, 1, 2), {"plugins": ["../.."], "port": 1, "testsPort": 2})
+    life = wp_env_config({"lifecycleScripts": {"afterStart": "npx wp-env run cli wp x"}}, {"lifecycleScripts": {"afterDestroy": "y"}}, 1, 2)
+    check("#1203 C2 lifecycle scripts merged as wp-env does, kept as they are (run from build/pre-pr, so wp-env run reaches the pre-pr's)",
+          life["lifecycleScripts"], {"afterStart": "npx wp-env run cli wp x", "afterDestroy": "y"})
+    check("#1203 C2 every other port the checkout names is dropped",
+          wp_env_config({"mysqlPort": 3306, "env": {"tests": {"phpmyadminPort": 9000, "port": 1}}}, {}, 5, 6),
+          {"env": {"tests": {}}, "port": 5, "testsPort": 6})
+    anything = lambda port: True  # noqa: E731
+    check("#1203 C2 the default ports: past wp-env's", pre_pr_ports({}, {}, anything), (8890, 8891))
+    check("#1203 C2 past the ones the checkout's config and WP_ENV_PORT name",
+          (pre_pr_ports({"port": 8890, "testsPort": 8891}, {}, anything), pre_pr_ports({}, {"WP_ENV_PORT": "9100", "WP_ENV_TESTS_PORT": "9101"}, anything)),
+          ((8892, 8893), (9102, 9103)))
+    check("#1203 C2 past the ones another plugin's make env holds", pre_pr_ports({}, {}, lambda port: port not in (8890, 8892)), (8893, 8894))
+    check("#1203 C2 DX_PRE_PR_PORT decides", pre_pr_ports({"port": 9999}, {"DX_PRE_PR_PORT": "7000"}), (7000, 7001))
+    with tempfile.TemporaryDirectory() as d:
+        check("#1203 C3 no caller: the network, the workflow's default", integration_targets(d), ["network"])
+        os.makedirs(os.path.join(d, ".github", "workflows"))
+        for given, want in (({"integration-targets": '["network","single"]'}, ["single", "network"]),
+                            ({"multisite": False}, ["single"]), ({"integration": False}, []),
+                            ({"multisite": "${{ inputs.m }}"}, ["network"])):
+            with open(os.path.join(d, ".github", "workflows", "t.yml"), "w") as fh:
+                json.dump({"jobs": {"t": {"uses": "DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7", "with": given}}}, fh)
+            check(f"#1203 C3 the caller's {given} runs it on {want}", integration_targets(d), want)
+    try:
+        own_steps("pre-pr-own: [lint\n")
+        check("#1203 C4 a policy that is not YAML is refused as a ValueError", "passed", "raised")
+    except ValueError:
+        check("#1203 C4 a policy that is not YAML is refused as a ValueError", "raised", "raised")
+    # #1203 C4: the steps a repository runs itself.
+    wp_make = policy.load_yaml(policy.pack_path("wordpress-plugin")).get("pre-pr-make")
+    check("#1203 C4 every step of the pack names exactly one line", len(skipped(wp_make, list(wp_make.get("steps") or {}))),
+          sum(len(v) for v in (wp_make.get("steps") or {}).values()))
+    lean = render(wp_make, gate=False, own=["lint", "e2e"])
+    check("#1203 C4 the steps it runs itself are left out, the others kept",
+          ("composer lint" in lean, "e2e-run.sh\" run" in lean, "composer stan" in lean), (False, False, True))
+    for bad in (["lnit"], "lint", [1]):
+        try:
+            render(wp_make, own=own_steps({"pre-pr-own": bad}))
+            check(f"#1203 C4 `pre-pr-own: {bad!r}` is refused", "passed", "raised")
+        except ValueError:
+            check(f"#1203 C4 `pre-pr-own: {bad!r}` is refused", "raised", "raised")
+    check("#1203 C4 its policy's text or none", (own_steps("kind: x\npre-pr-own: [lint]\n"), own_steps(None), own_steps({})), (["lint"], [], []))
+    check("#1203 C4 every dx.mk exports DX_TOOLS", all("export DX_TOOLS\n" in render_kind(k) for k in (None, "wordpress-plugin", "engine-test")), True)
     v = {"wp-cli": "2.12.0"}
     check("#1068 an unpinned wordpress:cli image is drift, and says the version",
           [("`wordpress:cli`" in l, "2.12.0" in l, "`wordpress:cli-2.12.0`" in l) for l in tool_drift("WP_CLI_IMAGE ?= wordpress:cli\n", v)], [(True, True, True)])
@@ -481,11 +805,30 @@ def main(argv):
         for package in tools(argv[1] if len(argv) == 2 else "."):
             print(package)
         return 0
-    if argv[:1] == ["render"] and len(argv) <= 2:
+    if argv[:1] == ["wp-env"] and len(argv) <= 2:
+        try:
+            print(*write_wp_env(argv[1] if len(argv) == 2 else WP_ENV_DIR))
+        except (ValueError, OSError) as e:
+            print(f"pre-pr: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if argv[:1] == ["integration-targets"] and len(argv) <= 2:
+        try:
+            print(" ".join(integration_targets(argv[1] if len(argv) == 2 else ".")))
+        except ValueError as e:
+            print(f"pre-pr: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if argv[:1] == ["render"] and len(argv) <= 3:
         if len(argv) == 1:
             sys.stdout.write(render_kind(None))
             return 0
-        text = render_kind(argv[1])
+        try:
+            own = own_steps(policy.load_yaml(os.path.join(argv[2], ".github", "review-policy.yml"))) if len(argv) == 3 else []
+            text = render_kind(argv[1], own=own)
+        except ValueError as e:
+            print(f"pre-pr: {e}", file=sys.stderr)
+            return 1
         if text is None:
             print(f"The {argv[1]} kind has no pack.", file=sys.stderr)
             return 1

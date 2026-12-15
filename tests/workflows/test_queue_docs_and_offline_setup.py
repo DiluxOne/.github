@@ -149,7 +149,8 @@ def test_c3_after_start_runs_online_then_blocked(tmp_path):
         assert not any("offline-setup.sh" in x and not x.rstrip().endswith(" apply") for x in lines[:start]), name
         assert any("offline-setup.sh" in x and x.rstrip().endswith(" apply") for x in lines[:start]), name
         # And closed after it, before the first test.
-        assert any("offline-setup.sh" in x and x.rstrip().endswith(" block") for x in lines[start + 1:]), name
+        # (The pre-pr's runs it in a subshell, from its own wp-env's folder, #1203.)
+        assert any("offline-setup.sh" in x and x.rstrip().rstrip(")").endswith(" block") for x in lines[start + 1:]), name
     repo = tmp_path / "repo"
     repo.mkdir()
     assert offline(repo, "apply").returncode == 0

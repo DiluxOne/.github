@@ -363,6 +363,14 @@ files:
       read-by: [scripts/docs-check.py]
       issue: "#957"
       says: The docs the documentation check asks to change with a path of the repository.
+    - key: pre-pr-own
+      default: []
+      org: never
+      repo: any
+      limit: "names of its kind's `pre-pr-make` steps; the pull request and the merge queue still run every check"
+      read-by: [scripts/pre-pr.py, scripts/sync-repos.py]
+      issue: "#1203"
+      says: The steps of its kind's `make pre-pr` a repository runs itself, as prerequisites of its own; its dx.mk leaves them out.
     - key: test-hosts
       default: []
       org: never

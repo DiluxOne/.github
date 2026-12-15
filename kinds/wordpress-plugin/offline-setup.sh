@@ -37,7 +37,9 @@
 set -euo pipefail
 
 FILE=.wp-env.override.json
-DIR=build/dx-offline
+# The folder `apply` fills; `block` may run from another folder (the pre-pr's
+# own wp-env, #1203), which DX_OFFLINE_DIR then names.
+DIR=${DX_OFFLINE_DIR:-build/dx-offline}
 WAS=$DIR/was.json
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LOCAL=(localhost 127.0.0.1)

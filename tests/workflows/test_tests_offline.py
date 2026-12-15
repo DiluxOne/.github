@@ -49,7 +49,8 @@ def test_c1_every_wp_env_the_engine_starts_is_offline():
         assert central and central[0].get("if") == "env.GO == 'true'", job.get("name")
     finally_ = [str(x) for x in PACK["pre-pr-make"]["finally"]]
     restore = next(i for i, x in enumerate(finally_) if "offline-setup.sh" in x and "restore" in x)
-    assert restore > next(i for i, x in enumerate(finally_) if "wp-env stop" in x)
+    # After the pre-pr's own wp-env is destroyed (#1203).
+    assert restore > next(i for i, x in enumerate(finally_) if "wp-env destroy" in x)
 
 
 def test_c1_a_reproductions_theme_is_installed_from_a_file_the_runner_fetched():
