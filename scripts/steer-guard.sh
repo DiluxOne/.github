@@ -20,15 +20,30 @@
 # rate limit (#1200): no answer about anyone, never a denial, so the label
 # stays. The first read says when to read again; the read after the reset
 # (AFTER=true) first reads the label (taken off during the wait, nothing
-# goes on), and, still limited, keeps it and lets nothing go on.
+# goes on), and, still limited, takes it off as unverified, with a comment
+# that asks to put it back (fail closed: the sweep never acts on a label
+# nobody verified). UNVERIFIED=true does that alone, for a job that got no
+# token after the reset.
 #
 # Environment: GITHUB_REPOSITORY, GITHUB_OUTPUT, GH_TOKEN, NUMBER, LABEL,
 # SENDER; AFTER=true for the read after the reset. DX_CENTRAL is where
 # deciders.py is (.dx-central by default).
 set -euo pipefail
 
+# Fail closed (#1205): a label whose adder could not be verified, even
+# after the reset, comes off, so the sweep never acts on it; the comment
+# says it could not be verified, never that it was refused.
+unverified() {
+  echo "ok=false" >> "$GITHUB_OUTPUT"
+  gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
+  # shellcheck disable=SC2016 # Markdown's backticks, not a command.
+  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '`%s` was taken off for now: GitHub'"'"'s API rate limit left no way to verify who may add it. Nothing was refused; put it back in a while.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LABEL")" >/dev/null
+  echo "::warning::\`$LABEL\` could not be verified after the rate limit's reset: taken off, to be put back."
+}
+
 steer() {
   local rc=0 why action first others n title reset labels
+  if [ "${UNVERIFIED:-}" = true ]; then unverified; return 0; fi
   case $LABEL in accepted|expedite) action="accepted" ;; *) action="continue" ;; esac
   if [ "${AFTER:-}" = true ]; then
     labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --jq '.[].name') || labels=""
@@ -41,13 +56,12 @@ steer() {
   why=$(python3 "${DX_CENTRAL:-.dx-central}/scripts/deciders.py" may "$action" "$SENDER") || rc=$?
   echo "$why"
   if [ "$rc" = 3 ]; then
-    echo "ok=false" >> "$GITHUB_OUTPUT"
     reset=$(printf '%s\n' "$why" | sed -n 's/^rate_limited=\([0-9]\{1,12\}\)$/\1/p' | tail -1)
     if [ "${AFTER:-}" != true ] && [ -n "$reset" ]; then
-      echo "reset=$reset" >> "$GITHUB_OUTPUT"
+      { echo "ok=false"; echo "reset=$reset"; } >> "$GITHUB_OUTPUT"
       echo "GitHub's API rate limit is spent: \`$LABEL\` stays, and who may add it is read again after the reset."
     else
-      echo "::warning::GitHub's API rate limit is still spent: \`$LABEL\` stays, and nothing goes on from it now; add it again in a while."
+      unverified
     fi
     return 0
   fi
@@ -105,7 +119,7 @@ PY
     local name=$1 lbl=$2 rc=$3 say=$4 after=$5 labels=$6 want=$7 calls=$8 got n
     : > "$dir/out"; : > "$dir/calls"
     ( PATH="$dir/bin:$PATH" CALLS="$dir/calls" GITHUB_OUTPUT="$dir/out" GITHUB_REPOSITORY=o/r NUMBER=7 LABEL=$lbl SENDER=eve \
-      DX_CENTRAL="$dir/c" RC=$rc SAY=$say AFTER=$after LABELS=$labels LABELS_FAIL=${FAIL:-} OTHERS=${OTHERS:-} steer ) > /dev/null
+      DX_CENTRAL="$dir/c" RC=$rc SAY=$say AFTER=$after LABELS=$labels LABELS_FAIL=${FAIL:-} OTHERS=${OTHERS:-} UNVERIFIED=${UNVERIFIED:-} steer ) > /dev/null
     got=$(tr '\n' ' ' < "$dir/out"); n=$(grep -c . "$dir/calls" || true)
     if [ "$got" != "$want" ] || [ "$n" != "$calls" ]; then
       echo "FAIL $name: output '$got' (want '$want'), $n gh calls (want $calls)"; fail=1
@@ -116,10 +130,11 @@ PY
   case_ "could not tell: the continue comes off" autopilot:continue 2 "?" "" "" "ok=false " 2
   case_ "the rate limit keeps the continue and waits" autopilot:continue 3 "rate_limited=1700000000" "" "" "ok=false reset=1700000000 " 0
   case_ "the rate limit keeps an expedite" expedite 3 "rate_limited=1700000000" "" "" "ok=false reset=1700000000 " 0
-  case_ "a rate limit with no reset keeps it" autopilot:continue 3 "limited" "" "" "ok=false " 0
   case_ "an accepted refused is issue-accepted.yml's" accepted 1 "eve may not" "" "" "ok=false " 0
   case_ "after the reset, a decider's continue goes" autopilot:continue 0 "eve may" true "autopilot:continue" "ok=true sweep=true " 1
-  case_ "after the reset, still limited, it stays" autopilot:continue 3 "rate_limited=1700000000" true "autopilot:continue" "ok=false " 1
+  case_ "after the reset, still limited, it comes off unverified" autopilot:continue 3 "rate_limited=1700000000" true "autopilot:continue" "ok=false " 3
+  case_ "a rate limit with no reset comes off unverified" autopilot:continue 3 "limited" "" "" "ok=false " 2
+  UNVERIFIED=true case_ "no token after the reset: it comes off unverified" expedite 0 "eve may" "" "" "ok=false " 2
   case_ "after the reset, may not" autopilot:continue 1 "eve may not" true "autopilot:continue" "ok=false " 3
   case_ "taken off during the wait: nothing goes on" autopilot:continue 0 "eve may" true "bug" "ok=false " 1
   OTHERS=3,7 case_ "a second expedite comes off" expedite 0 "eve may" "" "" "ok=false " 3

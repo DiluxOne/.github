@@ -498,15 +498,34 @@ def test_c4_triage_never_takes_a_rate_limit_for_a_denial(tmp_path):
     assert ids.index("may") < ids.index(wait.get("name")) < ids.index("bot-after") < ids.index("may-after")
     assert "steps.bot-after.outputs.token" in where["may-after"]["env"]["GH_TOKEN"]
     assert int(job["timeout-minutes"]) * 60 > 4500, "the job ends before the longest wait"
+    tctx = {"steps.may.outputs.reset": str(reset), "steps.bot-after.outputs.token": "t"}
     for x in (wait, where["bot-after"], where["may-after"]):
-        assert steps.evaluate(x["if"], {"steps.may.outputs.reset": str(reset)}) is True
-        assert steps.evaluate(x["if"], {"steps.may.outputs.reset": ""}) is False
+        assert steps.evaluate(x["if"], tctx) is True
+        assert steps.evaluate(x["if"], dict(tctx, **{"steps.may.outputs.reset": ""})) is False
     assert where["may"]["run"].strip() == where["may-after"]["run"].strip() == "bash .dx-central/scripts/steer-guard.sh"
 
     passed = steer("may-after", "autopilot:continue", 0, "eve may", "after-ok")
     assert (passed.code, writes(passed), passed.output) == (0, [], {"ok": "true", "sweep": "true"})
+    # Still limited after the reset: fail closed (#1205). The label comes
+    # off as unverified, so the sweep never acts on it, with a comment that
+    # asks to put it back and never reads as a denial.
     still = steer("may-after", "autopilot:continue", 3, f"rate_limited={reset}", "after-limited")
-    assert (still.code, writes(still), still.output) == (0, [], {"ok": "false"})
+    assert (still.code, still.output) == (0, {"ok": "false"}), still.stdout + still.stderr
+    assert writes(still)[0][-2:] == ["--remove-label", "autopilot:continue"], still.calls
+    said = [c[c.index("--body") + 1] for c in writes(still) if c[:2] == ["issue", "comment"]]
+    assert len(said) == 1 and "no way to verify" in said[0] and "put it back" in said[0], said
+    assert "Nothing was refused" in said[0] and "may not" not in said[0] and "does not continue" not in said[0], said
+
+    # No token after the reset: the same, with the first token, and the job fails.
+    lost = where.get("after-lost")
+    assert lost is not None, "a failed second token is said nowhere"
+    assert steps.evaluate(lost["if"], dict(tctx, **{"steps.bot-after.outputs.token": ""})) is True
+    assert steps.evaluate(lost["if"], tctx) is False
+    assert steps.evaluate(where["may-after"]["if"], dict(tctx, **{"steps.bot-after.outputs.token": ""})) is False
+    gone = steps.run(lost, tmp_path / "lost", central=False, stubs={"gh": ""}, files=files,
+                     exprs={"github.event.label.name": "expedite", "github.event.issue.number": "7", "github.event.sender.login": "eve"})
+    assert gone.code != 0 and "::error" in gone.stdout, gone.stdout + gone.stderr
+    assert writes(gone)[0][-2:] == ["--remove-label", "expedite"], gone.calls
     held = steer("may-after", "autopilot:continue", 0, "eve may", "after-held", labels="bug")
     assert (held.code, writes(held), held.output) == (0, [], {"ok": "false"})
     # The job's verdict is the read after the reset when there was one.

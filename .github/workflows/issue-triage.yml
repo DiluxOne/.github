@@ -1053,7 +1053,8 @@ jobs:
   # repository alone that may only dispatch): an answer that frees a wait
   # is seen within minutes, not the hour. A read of who may add it that
   # meets GitHub's API rate limit is no denial (#1200): the label stays, the
-  # job waits for the reset and reads again (scripts/steer-guard.sh).
+  # job waits for the reset and reads again (scripts/steer-guard.sh); still
+  # limited, or with no token, the label comes off as unverified (fail closed).
   steer:
     name: Who may steer the autopilot
     if: >-
@@ -1105,6 +1106,7 @@ jobs:
       - name: App token (after the reset)
         id: bot-after
         if: steps.may.outputs.reset != ''
+        continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
@@ -1113,9 +1115,25 @@ jobs:
           permission-contents: read # CODEOWNERS and the seal
           permission-issues: write
           permission-pull-requests: read
+      # No token after the reset (#1205): fail closed. The label comes off
+      # as unverified, with the first token if it still works, so the sweep
+      # never acts on it, and the job fails, never a quiet green run.
+      - name: No App token after the reset
+        id: after-lost
+        if: steps.may.outputs.reset != '' && steps.bot-after.outputs.token == ''
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          UNVERIFIED: 'true'
+          NUMBER: ${{ github.event.issue.number }}
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          bash .dx-central/scripts/steer-guard.sh || echo "::error::\`$LABEL\` could not be taken off either: take it off, or verify who added it."
+          echo "::error::No App token after GitHub's API rate limit reset: \`$LABEL\` was not verified."
+          exit 1
       - name: Who may add the label, after the reset
         id: may-after
-        if: steps.may.outputs.reset != ''
+        if: steps.may.outputs.reset != '' && steps.bot-after.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.bot-after.outputs.token }}
           AFTER: 'true'
