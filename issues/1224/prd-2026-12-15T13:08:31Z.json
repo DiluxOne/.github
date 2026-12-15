@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1224,
+  "prd_sha256": "f764c66fddaa7d73487974f68bc54efe07ae4718588d5f1d72d5a92d41d3ce16",
+  "prd": "### Problem\n\nA repository with a differently cased E2E folder gets its maintainer's environment touched by the pre-pr, the very thing #1203 forbids.\n\n### Scope\n\nkinds/wordpress-plugin/pack.yml (the E2E step of `pre-pr-make`).\n\n### Out of scope\n\nHow the pack runs E2E when no spec calls `wp-env run`.\n\n### Acceptance criteria\n\n- [ ] C1: Given specs under `tests/E2E/` whose helper calls `wp-env run`, when the pack's E2E step runs, then it leaves E2E to the pull request with its notice.\n- [ ] C2: Given specs under `tests/e2e/` that never call `wp-env run`, when the pack's E2E step runs, then it runs them as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-15T13:08:31Z",
+  "policy": "DiluxOne/.github@3e26e7e67c79ab1916ff3556158933354f219f65",
+  "how": "own-bug"
+}
