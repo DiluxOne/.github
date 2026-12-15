@@ -423,7 +423,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # The others' opinions (#287), on their own: a summary waiting here never
   # holds a maintainer's answer, and a newer comment's run replaces a
@@ -546,7 +552,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # Who is credited (#491): a maintainer's `/coauthor @login` or
   # `/uncoauthor @login` edits the pull request's Credits block. Editing the
@@ -633,7 +645,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   reply:
     name: Claude reply

@@ -52,3 +52,8 @@ suppressions:
     file: scripts/autopilot.py
     fingerprint: be6058e66bd3
     reason: "A self-test case: it runs the apply job's own guard, cut from autopilot.yml, under bash with a stand-in python3 and a fixed environment, as the #498 check it replaces did."
+  # #1200: the drift guard's self-test runs this very script.
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/sync-repos.py
+    fingerprint: c59bec666a9f
+    reason: "A self-test case: it runs sync-repos.py itself (sys.executable and this file's path) as a fixed argv list with no shell, on a temporary guard file, to check that the daily schedule is never skipped."

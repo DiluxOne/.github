@@ -1298,7 +1298,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
@@ -1706,7 +1712,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
@@ -2644,8 +2656,14 @@ jobs:
       - name: The API calls it spent
         if: always()
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+          GH_TOKEN: ${{ steps.bot-end.outputs.token || steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
@@ -2724,4 +2742,10 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi

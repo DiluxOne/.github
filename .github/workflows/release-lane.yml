@@ -240,7 +240,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # #1175: the question the daily drift check asks (sync-repos.py callers),
   # read-only and against the candidate's templates (the plan's commit),
@@ -312,7 +318,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # The callers move to v7-next once, the groups of scenarios play at once
   # (one job each), and the callers come back once every group ended.
@@ -453,7 +465,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   play:
     name: Scenarios ${{ matrix.group.id }}
@@ -650,7 +668,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.back.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   act:
     name: Release, bug or issue
@@ -805,4 +829,10 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: test ! -x "$RUNNER_TEMP/dx-gh/gh" || "$RUNNER_TEMP/dx-gh/gh" --spent
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi

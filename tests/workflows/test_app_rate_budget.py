@@ -310,6 +310,30 @@ def test_c3_app_job_summary_names_spent_and_left(tmp_path):
         assert "--spent" in str(last.get("run", "")), f"{wf} {name}: its summary names no spend"
         assert last.get("if") == "always()", f"{wf} {name}"
         assert "outputs.token" in str((last.get("env") or {}).get("GH_TOKEN", "")), f"{wf} {name}"
+        spent_step_is_safe(tmp_path / wf / name, last)
+
+
+# A waiting gh released before #1200 knows no --spent and passes it on to
+# the real gh, which fails "unknown flag" (#1205): a stand-in of it.
+OLD_WRAPPER = '#!/bin/sh\necho "gh $*" >> "$RUNNER_TEMP/old-calls"\necho "unknown flag: $1" >&2\nexit 1\n'
+
+
+def spent_step_is_safe(where, last):
+    """The spend line is a report: run as the runner does, it skips an
+    older waiting gh (or none), and a failing one never fails the job."""
+    for case, body in (("none", None), ("older", OLD_WRAPPER),
+                       ("failing", "#!/bin/sh\n# knows --spent\necho broken >&2\nexit 1\n")):
+        temp = where / case / "temp"
+        if body is not None:
+            (temp / "dx-gh").mkdir(parents=True)
+            (temp / "dx-gh" / "gh").write_text(body)
+            (temp / "dx-gh" / "gh").chmod(0o755)
+        ran = steps_run(last, where / case, exprs={"steps.bot.outputs.token": "t"})
+        assert ran.code == 0, (str(where), case, ran.stdout + ran.stderr)
+        if case == "older":
+            assert not (temp / "old-calls").exists(), (str(where), "an older waiting gh was given --spent")
+        if case == "failing":
+            assert "::notice::" in ran.stdout, (str(where), ran.stdout)
 
 
 DECIDERS = ROOT / "scripts" / "deciders.py"
