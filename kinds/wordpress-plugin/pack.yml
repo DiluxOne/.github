@@ -134,6 +134,29 @@ pre-pr-make:
     e2e: ['repro-ways.py" affected', 'e2e-run.sh" run']
     review-rules: [review-rules.php]
     i18n: [i18n make-pot]
+  # The lines that only some steps need (#1226): each entry names the
+  # steps (`steps`) and the texts of its lines in `run` and `finally`,
+  # each held by exactly one line. When every one of its steps is in
+  # `pre-pr-own`, dx.mk leaves its lines out too: a repository that runs
+  # its integration and E2E suites itself starts no wp-env.
+  needed-by:
+    wp-env:
+      steps: [integration, e2e]
+      run:
+        - npm ci
+        - 'offline-setup.sh" apply'
+        - WP_ENV_CORE=$(
+        - export WP_ENV_CORE
+        - 'pre-pr.py" wp-env'
+        - read -r WP_ENV_PORT
+        - export WP_ENV_PORT
+        - slug=${PWD##*/}
+        - wp-env start
+        - 'offline-setup.sh" block'
+      finally:
+        - wp-env destroy
+        - rm -rf build/pre-pr
+        - 'offline-setup.sh" restore'
 
 # What a GitHub-hosted runner carries that this kind's checks never use
 # (#1138, scripts/runner-room.sh): the autopilot removes it before `make
