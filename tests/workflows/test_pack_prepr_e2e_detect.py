@@ -31,3 +31,16 @@ def test_c1_capitalised_e2e_dir_with_wp_env_run_is_left_to_the_pr(tmp_path):
     assert e2e_ran(ran) == [], ran
     assert NOTICE in done.stderr, done.stderr
 
+
+def test_c2_specs_without_wp_env_run_still_run(tmp_path):
+    # Specs under tests/e2e/ (and a config of their own) that never call
+    # `wp-env run`: the pre-pr runs them on its own wp-env, as before.
+    files = {
+        "tests/e2e/specs/settings.spec.ts": "test('home', async ({ page }) => { await page.goto('/'); });\n",
+        "tests/e2e/helpers/site.ts": "export const base = process.env.WP_BASE_URL;\n",
+        "playwright.e2e.config.ts": "export default { testDir: 'tests/e2e' };\n",
+    }
+    done, ran, work = make_pre_pr(tmp_path, files=files)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(e2e_ran(ran)) == 1, ran
+    assert NOTICE not in done.stderr, done.stderr
