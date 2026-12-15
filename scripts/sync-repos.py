@@ -7,7 +7,9 @@ there. What it does not, this script brings to every repository that is not
 archived and not excluded in repos.yml:
 
   labels    labels.yml: creates each label or brings its colour and
-            description in line; never deletes one. Then (#803) the open
+            description in line, after one read of the repository's labels,
+            so only a label missing or different is written (#1200); never
+            deletes one. Then (#803) the open
             issues lose the labels retired from it: `enhancement` and `bug`
             (their Type set from them first when they have none, a Type
             already set kept) and `needs:maintainer` (moved to
@@ -220,10 +222,21 @@ archived and not excluded in repos.yml:
             which a person accepts. Needs gettext (msgcat) where it runs.
             Not in `all`.
 
+  guard     the drift check's hourly guard (#1200): org-drift.yml runs it
+            first, with the file its cache keeps from the last run. Given
+            the time the last run finished (epoch seconds in --file), less
+            than an hour ago, it writes `go=false` and `next=<time>` to
+            $GITHUB_OUTPUT and says when the next may run, so the run reads
+            and writes nothing; else `go=true`. A file missing, or not a
+            time, never stops the sync: the guard only delays one within
+            the hour. `--stamp` writes the time now into --file, at the
+            run's end. It calls no API.
+
   sync-repos.py <labels|settings|security|rulesets|files|dependabot|pre-pr|own-checks|merge-queue|callers|project|i18n|all> [--repo NAME ...] [--dry-run]
   sync-repos.py retire-labels [--repo NAME ...] [--dry-run]
   sync-repos.py adopt --repo NAME [--dry-run]
   sync-repos.py pending
+  sync-repos.py guard --file FILE [--stamp]
   sync-repos.py check [--repo NAME ...] [--report FILE]
   sync-repos.py --test
 
@@ -513,10 +526,21 @@ def sync_labels(repo, labels, dry):
     if dry:
         print(f"  would set {len(labels)} labels")
         return
+    # Read before write (#1200): one list, then a write only for a label
+    # that is missing or differs, so a repository in step costs one call.
+    full = f"{ORG}/{repo['name']}"
+    have = {str(l["name"]).lower(): l for l in json.loads(gh("label", "list", "--repo", full, "--limit", "1000",
+                                                               "--json", "name,color,description").stdout or "[]")}
+    written = 0
     for label in labels:
         name, color, desc = str(label["name"]), str(label["color"]), str(label.get("description", ""))
-        gh("label", "create", name, "--repo", f"{ORG}/{repo['name']}", "--color", color, "--description", desc, "--force")
-    print(f"  {len(labels)} labels in step")
+        there = have.get(name.lower())
+        if there and str(there.get("name")) == name and str(there.get("color", "")).lower() == color.lower() \
+                and str(there.get("description") or "") == desc:
+            continue
+        gh("label", "create", name, "--repo", full, "--color", color, "--description", desc, "--force")
+        written += 1
+    print(f"  {len(labels)} labels in step" + (f" ({written} written)" if written else " (none written)"))
 
 
 # The reproduction's retired labels (#801) and how their meaning becomes the
@@ -5739,6 +5763,21 @@ def self_test():
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": {detail}"))
         failed += 0 if ok else 1
 
+    # #1200 C1: the drift check's hourly guard only delays a run.
+    import tempfile
+    with tempfile.TemporaryDirectory() as gdir:
+        gfile = os.path.join(gdir, "last")
+        check("#1200: no last run, it goes", drift_guard(gfile, now=1000) == (True, None))
+        drift_guard(gfile, stamp=True, now=1000)
+        check("#1200: within the hour, it waits until the hour is out", drift_guard(gfile, now=1500) == (False, 4600))
+        check("#1200: an hour after, it goes", drift_guard(gfile, now=4600) == (True, None))
+        open(gfile, "w").write("soon")
+        check("#1200: a file that is not a time never stops it", drift_guard(gfile, now=1500) == (True, None))
+        drift_guard(gfile, stamp=True)
+        ran = subprocess.run([sys.executable, os.path.abspath(__file__), "guard", "--file", gfile, "--event", "schedule"],
+                             capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"})
+        check("#1205: the daily schedule is never skipped", ran.returncode == 0 and "this one goes" in ran.stdout, ran.stdout + ran.stderr)
+
     # C8 (#563): the test repository is no product, and its identity
     # accepts nowhere else.
     packs = {"engine-test": {"publishes": "never"}, "wordpress-plugin": {"release": {}}}
@@ -6288,9 +6327,67 @@ MODES = ("labels", "settings", "security", "rulesets", "files", "dependabot", "p
          "all", "adopt", "pending", "check", "retire-labels")
 
 
+GUARD_SECONDS = 3600
+
+
+def iso_utc(epoch):
+    import time
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def drift_guard(path, stamp=False, now=None):
+    """The drift check's hourly guard (#1200): (go, the time the next may
+    run, or None). With stamp, it writes now as the last run's end."""
+    import time
+    now = int(time.time()) if now is None else now
+    if stamp:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"{now}\n")
+        return True, None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            last = int(fh.read().strip())
+    except (OSError, ValueError):
+        return True, None
+    if 0 <= now - last < GUARD_SECONDS:
+        return False, last + GUARD_SECONDS
+    return True, None
+
+
+def guard_main(rest):
+    path = next((rest[i + 1] for i, a in enumerate(rest) if a == "--file" and i + 1 < len(rest)), None)
+    if not path:
+        print("guard: --file FILE", file=sys.stderr)
+        return 64
+    if "--stamp" in rest:
+        drift_guard(path, stamp=True)
+        print(f"This run's end noted: the next may run from {iso_utc(int(open(path).read()) + GUARD_SECONDS)}.")
+        return 0
+    event = next((rest[i + 1] for i, a in enumerate(rest) if a == "--event" and i + 1 < len(rest)), "")
+    # The daily schedule always goes (#1205): only a dispatched run waits
+    # for the hour, so a dispatch just before it never costs a day's run.
+    go, at = (True, None) if event == "schedule" else drift_guard(path)
+    lines = [f"go={'true' if go else 'false'}"] + ([f"next={iso_utc(at)}"] if at else [])
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    if go:
+        print("No drift run finished within the hour: this one goes.")
+    else:
+        msg = (f"A drift run finished less than an hour ago: this one reads and writes nothing; "
+               f"the next may run from {iso_utc(at)}.")
+        print(msg)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                fh.write(msg + "\n")
+    return 0
+
+
 def main(argv):
     if argv == ["--test"]:
         return self_test()
+    if argv and argv[0] == "guard":
+        return guard_main(argv[1:])
     if not argv or argv[0] not in MODES:
         print(__doc__)
         return 64

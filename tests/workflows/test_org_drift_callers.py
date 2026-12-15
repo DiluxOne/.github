@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[2]
 FLOWS = ROOT / ".github" / "workflows"
 STEPS = yaml.safe_load((FLOWS / "org-drift.yml").read_text(encoding="utf-8"))["jobs"]["drift"]["steps"]
 MAIN = "github.ref == 'refs/heads/main'"
+# The hourly guard (#1200) comes first in every step past it.
+GO = "steps.guard.outputs.go == 'true'"
 
 
 def named(name):
@@ -23,10 +25,10 @@ def token_of(step):
 def test_the_callers_run_on_main_only_with_a_token_that_writes_workflows_before_compare():
     sync = next(s for s in STEPS if "sync-repos.py callers" in (s.get("run") or ""))
     assert sync["run"].strip() == "python3 scripts/sync-repos.py callers"
-    assert sync["if"].startswith(MAIN)
+    assert sync["if"].startswith(f"{GO} && {MAIN}")
     assert sync.get("continue-on-error") is True
     token = next(s for s in STEPS if s.get("id") == token_of(sync))
-    assert token["if"] == MAIN
+    assert token["if"] == f"{GO} && {MAIN}"
     assert token.get("continue-on-error") is True
     assert token["with"]["permission-workflows"] == "write"
     for perm in ("contents", "issues", "pull-requests"):

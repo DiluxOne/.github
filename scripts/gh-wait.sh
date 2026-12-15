@@ -33,11 +33,23 @@
 #       DX_RATE_SLACK, at most DX_RATE_UNTIL_MAX seconds (4500): the job
 #       that writes the board waits there for a fresh limit. A RESET that is
 #       not a number is an error.
+#       Each call it runs is counted in DX_RATE_STATE (#1200), and before
+#       the first one with each token it reads `gh api rate_limit` (free)
+#       as that token's start, kept under a digest of the token.
+#   gh-wait.sh --spent            the job's last step (#1200, `if: always()`):
+#       reads `gh api rate_limit` again and writes to the job's summary the
+#       calls this job ran through gh, the App's budget left (core and
+#       GraphQL, with the reset) and what was spent of it since the job's
+#       first call with the same token (other jobs of the App included: the
+#       budget is shared; a start read with another token, github.token's,
+#       is never compared with it, #1205).
+#       A budget it cannot read is said so; it always exits 0.
 #   gh-wait.sh --install MINUTES  copies itself to $RUNNER_TEMP/dx-gh/gh
 #       (outside the workspace, so a later checkout cannot remove it), puts
 #       that directory on $GITHUB_PATH and writes DX_RATE_DEADLINE (now +
-#       MINUTES less 3 minutes) and DX_RATE_NOTE ($RUNNER_TEMP/dx-gh/
-#       rate-limited) to $GITHUB_ENV.
+#       MINUTES less 3 minutes), DX_RATE_NOTE ($RUNNER_TEMP/dx-gh/
+#       rate-limited) and DX_RATE_STATE ($RUNNER_TEMP/dx-gh/state) to
+#       $GITHUB_ENV.
 #   gh-wait.sh --test             its own checks, with a fake gh.
 set -uo pipefail
 
@@ -115,6 +127,69 @@ until_reset() {
   fi
 }
 
+# Which token a reading belongs to (#1205): a digest of it, never the
+# token. A job can call with github.token first and an App token later;
+# their budgets are not the same, so a start is kept per token.
+token_key() {
+  local t=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+  { printf %s "$t" | sha256sum 2>/dev/null || printf %s "$t" | shasum -a 256 2>/dev/null; } | cut -c1-16
+}
+
+# The job's start (#1200): the budget before its first call with this
+# token, read once per token.
+note_start() {
+  local key start
+  [ -n "${DX_RATE_STATE:-}" ] || return 0
+  key=$(token_key); start="$DX_RATE_STATE/start-${key:-none}"
+  [ ! -s "$start" ] || return 0
+  mkdir -p "$DX_RATE_STATE" 2>/dev/null || return 0
+  if "$1" api rate_limit > "$start.tmp" 2>/dev/null; then
+    mv "$start.tmp" "$start" 2>/dev/null || true
+  else
+    rm -f "$start.tmp"
+  fi
+}
+
+# The job's spend line (#1200), to its summary.
+spent() {
+  local gh state=${DX_RATE_STATE:-} now="" calls=0 line key
+  key=$(token_key)
+  if [ -n "$state" ] && [ -f "$state/calls" ]; then calls=$(wc -c < "$state/calls" | tr -dc 0-9); fi
+  if gh=$(real_gh); then now=$("$gh" api rate_limit 2>/dev/null) || now=""; fi
+  line=$(CALLS="${calls:-0}" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start-${key:-none}" 2>/dev/null)" python3 -c '
+import json, os, time
+def core(text):
+    try:
+        res = json.loads(text or "").get("resources") or {}
+    except ValueError:
+        return {}
+    return res if isinstance(res, dict) else {}
+calls = int(os.environ["CALLS"] or 0)
+now, start = core(os.environ["NOW"]), core(os.environ["START"])
+out = ["GitHub API: this job ran %d calls through gh." % calls]
+c, g = now.get("core") or {}, now.get("graphql") or {}
+if "remaining" in c:
+    reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(c.get("reset") or 0)))
+    left = "The App\x27s budget left: core %s of %s (resets %s)" % (c.get("remaining"), c.get("limit", "?"), reset)
+    if "remaining" in g:
+        left += ", GraphQL %s of %s" % (g.get("remaining"), g.get("limit", "?"))
+    out.append(left + ".")
+    s = start.get("core") or {}
+    if "remaining" in s and int(s.get("reset") or 0) == int(c.get("reset") or 0):
+        out.append("%d of the App\x27s budget spent since this job first called with this token (other jobs of the App included)." % (int(s.get("remaining")) - int(c.get("remaining"))))
+    elif "remaining" in s:
+        out.append("The budget reset since this job first called with this token.")
+    else:
+        out.append("What it spent: unknown (no call of this job used this token).")
+else:
+    out.append("The App\x27s budget left: unknown (the rate limit could not be read at the end).")
+print(" ".join(out))
+' 2>/dev/null) || line="GitHub API: this job ran ${calls:-0} calls through gh."
+  echo "$line"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true; fi
+  return 0
+}
+
 run() {
   local gh rc kind reset wait now deadline tries=0
   gh=$(real_gh) || { echo "gh-wait.sh: no gh on PATH but this wrapper." >&2; exit 127; }
@@ -123,8 +198,10 @@ run() {
   local tmp=$TMP_DIR
   local feed=/dev/stdin
   if reads_stdin "$@"; then cat > "$tmp/in"; feed="$tmp/in"; fi
+  note_start "$gh"
   while :; do
     rc=0
+    [ -z "${DX_RATE_STATE:-}" ] || printf . >> "$DX_RATE_STATE/calls" 2>/dev/null || true
     if [ "$feed" = /dev/stdin ]; then "$gh" "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?
     else "$gh" "$@" < "$feed" > "$tmp/out" 2> "$tmp/err" || rc=$?
     fi
@@ -161,7 +238,9 @@ install() {
   {
     echo "DX_RATE_DEADLINE=$(( $(date +%s) + minutes * 60 - 180 ))"
     echo "DX_RATE_NOTE=$dir/rate-limited"
+    echo "DX_RATE_STATE=$dir/state"
   } >> "$GITHUB_ENV"
+  mkdir -p "$dir/state"
   echo "gh waits on the API's rate limit in this job, until $(iso $(( $(date +%s) + minutes * 60 - 180 )))."
 }
 
@@ -170,7 +249,7 @@ self_test() {
   # The job's own note and deadline are never the self-test's (#962): a case
   # that gives up would write the job's note, and the job would believe the
   # API's rate limit spent.
-  unset DX_RATE_NOTE DX_RATE_DEADLINE
+  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE
   TMP_DIR=$(mktemp -d)
   trap 'rm -rf "$TMP_DIR"' EXIT
   t=$TMP_DIR
@@ -224,6 +303,9 @@ FAKE
   check "$(PATH="$t/bin:$PATH" real_gh)" "$t/bin/gh" "the real gh is the next one on PATH"
   mkdir -p "$t/wrap" && cp "$SELF" "$t/wrap/gh"
   check "$(PATH="$t/wrap:$t/bin:$PATH" real_gh)" "$t/bin/gh" "never this wrapper"
+  mkdir -p "$t/state" && printf .. > "$t/state/calls"
+  rc=0; out=$(PATH="$t/bin:$PATH" T="$t" RESET=1900000000 DX_RATE_STATE="$t/state" GITHUB_STEP_SUMMARY="$t/summary" bash "$SELF" --spent) || rc=$?
+  case $(cat "$t/summary" 2>/dev/null) in *"ran 2 calls through gh. The App's budget left: core 0 of ?"*) check "$rc" 0 "--spent: the calls and the budget left, in the summary" ;; *) check "$rc $out" "0 …ran 2 calls…" "--spent: the calls and the budget left, in the summary" ;; esac
   rc=0; reads_stdin api x -F "body=@-" || rc=1; check "$rc" 0 "body=@- reads stdin"
   rc=0; reads_stdin pr view 1 || rc=1; check "$rc" 1 "pr view reads none"
   [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
@@ -233,6 +315,7 @@ FAKE
 case "${1:-}" in
   --install) shift; install "$@" ;;
   --until) shift; until_reset "$@" ;;
+  --spent) spent ;;
   --test) self_test ;;
   *) run "$@"; exit $? ;;
 esac

@@ -26,6 +26,12 @@ sys.exit(rc)
 """
 
 
+def central_files():
+    """The step's script (#1200: scripts/steer-guard.sh) and the stand-in deciders.py."""
+    return {".dx-central/scripts/deciders.py": DECIDERS,
+            ".dx-central/scripts/steer-guard.sh": (ROOT / "scripts" / "steer-guard.sh").read_text(encoding="utf-8")}
+
+
 def steered(tmp_path, decides, others="", label="expedite"):
     """steer's step on #7 labelled LABEL by `someone`; OTHERS is what
     `gh issue list --label expedite` prints (numbers, one per line)."""
@@ -33,7 +39,7 @@ def steered(tmp_path, decides, others="", label="expedite"):
           f'  "issue list"*) printf "{others}" ;;\n'
           "esac\n")
     s = steps.step("issue-triage.yml", "may", job="steer")
-    return steps.run(s, tmp_path, central=False, files={".dx-central/scripts/deciders.py": DECIDERS}, stubs={"gh": gh},
+    return steps.run(s, tmp_path, central=False, files=central_files(), stubs={"gh": gh},
                      env={"GH_TOKEN": "t", "NUMBER": "7", "LABEL": label, "SENDER": "someone", "DECIDES": str(decides)})
 
 
@@ -89,7 +95,7 @@ def test_c10_the_first_expedite_of_a_decider_stays_and_asks_for_the_sweep(tmp_pa
 def test_c10_an_unreadable_list_keeps_no_expedite(tmp_path):
     gh = 'case "$*" in\n  "issue list"*) exit 1 ;;\nesac\n'
     s = steps.step("issue-triage.yml", "may", job="steer")
-    ran = steps.run(s, tmp_path, central=False, files={".dx-central/scripts/deciders.py": DECIDERS}, stubs={"gh": gh},
+    ran = steps.run(s, tmp_path, central=False, files=central_files(), stubs={"gh": gh},
                     env={"GH_TOKEN": "t", "NUMBER": "7", "LABEL": "expedite", "SENDER": "someone", "DECIDES": "0"})
     assert ran.code == 0, ran.stdout + ran.stderr
     assert removed(ran) and "sweep" not in ran.output

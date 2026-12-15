@@ -235,6 +235,19 @@ jobs:
           next=$(python3 scripts/release-lane.py candidate --plan "$RUNNER_TEMP/plan.json")
           echo "next=$next" >> "$GITHUB_OUTPUT"
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   # #1175: the question the daily drift check asks (sync-repos.py callers),
   # read-only and against the candidate's templates (the plan's commit),
   # before v7 may move: an adopted repository whose callers are behind, or
@@ -299,6 +312,19 @@ jobs:
           path: ${{ runner.temp }}/callers/
           if-no-files-found: ignore
           overwrite: true
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # The callers move to v7-next once, the groups of scenarios play at once
   # (one job each), and the callers come back once every group ended.
@@ -433,6 +459,19 @@ jobs:
           name: scenarios-move-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/move/
           if-no-files-found: warn
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   play:
     name: Scenarios ${{ matrix.group.id }}
@@ -624,6 +663,19 @@ jobs:
           path: ${{ runner.temp }}/back/results.md
           if-no-files-found: error
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.back.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   act:
     name: Release, bug or issue
     # #1175: and the callers job, whose result only `env:` reads: anything
@@ -771,3 +823,16 @@ jobs:
           path: ${{ runner.temp }}/lane/
           if-no-files-found: ignore
           overwrite: true
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
