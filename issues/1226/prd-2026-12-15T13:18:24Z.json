@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1226,
+  "prd_sha256": "28edb8123c39fff853496731dd9a83dbc2893615081cb3ff0861b488e1a5dfa9",
+  "prd": "### Problem\n\nThe translations check of the pre-pr passes without checking, and a repository that runs its own suites pays minutes for an environment nobody uses.\n\n### Scope\n\nkinds/wordpress-plugin/pack.yml (`pre-pr-make`), scripts/pre-pr.py (render).\n\n### Out of scope\n\nThe E2E detection (#1224).\n\n### Acceptance criteria\n\n- [ ] C1: Given a plugin whose `languages/` catalogue is out of form, when the pack's translations step runs, then it fails as the pull request's i18n check does.\n- [ ] C2: Given `pre-pr-own: [integration, e2e]`, when dx.mk is rendered, then it holds no npm ci, offline-setup, wp-env start or wp-env destroy line.\n- [ ] C3: Given a repository with no `pre-pr-own`, when dx.mk is rendered, then the wp-env setup and teardown are there as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-15T13:18:24Z",
+  "policy": "DiluxOne/.github@3e26e7e67c79ab1916ff3556158933354f219f65",
+  "how": "own-bug"
+}
