@@ -1263,7 +1263,14 @@ def sync_files(repo, conf, block, dry, part="files"):
         names = root_names(full, default)
         name = next((n for n in pre_pr.MAKEFILES if n in names), "Makefile")
         have = read(name) if name in names else None
-        wanted = pre_pr.wanted(repo_kind(full, default), read(pre_pr.FRAGMENT), have, name)
+        # The steps it runs itself (#1203), from its own review policy; one
+        # that names no step of its pack leaves its dx.mk as it is, saying so.
+        try:
+            wanted = pre_pr.wanted(repo_kind(full, default), read(pre_pr.FRAGMENT), have, name,
+                                   own=pre_pr.own_steps(read(".github/review-policy.yml")))
+        except ValueError as e:
+            print(f"  ::warning::{full}: dx.mk left as it is: {e}")
+            return
         conflict = pre_pr.own_recipe(have)
     elif part == "dependabot":
         _, dependabot = dependabot_wanted(repo, conf, default)
@@ -3731,7 +3738,12 @@ def drift(repo, conf, labels, block, current=0):
         pre_pr = _script("pre_pr", "pre-pr.py")
         # #1068: a tool's image of its own, not tools/versions.yml's version.
         found.extend(pre_pr.tool_drift(have_makefile))
-        fragment = pre_pr.render_kind(repo_kind(full, default))
+        # #1203: less the steps its review policy says it runs itself.
+        try:
+            fragment = pre_pr.render_kind(repo_kind(full, default), own=pre_pr.own_steps(policy))
+        except ValueError as e:
+            found.append(f"its .github/review-policy.yml `pre-pr-own` is refused: {e}")
+            fragment = None
         if fragment is not None:
             out = gh("api", f"repos/{full}/contents/{pre_pr.FRAGMENT}?ref={default}", "-H", "Accept: application/vnd.github.raw", check=False)
             if out.returncode != 0 and "404" not in out.stderr:
