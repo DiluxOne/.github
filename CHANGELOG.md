@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.30.3](https://github.com/DiluxOne/.github/releases/tag/v7.30.3) · 2026-12-15
+
+### Fixes
+
+- the pack's pre-pr runs isolated, so any plugin can adopt it ([#1206](https://github.com/DiluxOne/.github/pull/1206))
+
 ## [7.30.2](https://github.com/DiluxOne/.github/releases/tag/v7.30.2) · 2026-12-14
 
 ### Fixes
 
 - the queue skips slow suites for docs, wp-env blocks after start ([#1212](https://github.com/DiluxOne/.github/pull/1212))
+
+### Maintenance
+
+- release v7.30.2 ([#1214](https://github.com/DiluxOne/.github/pull/1214))
 
 ## [7.30.1](https://github.com/DiluxOne/.github/releases/tag/v7.30.1) · 2026-12-14
 
