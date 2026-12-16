@@ -283,6 +283,20 @@ def tests_of(decl, paths):
     return out
 
 
+def test_side(decl, path):
+    """Whether PATH is on the tests' side (#1264): a test, a not-test (a
+    fixture, an expected output), or a file under the literal folder a
+    test's glob starts with (`tests/` for `tests/unit/**/test_*.py`), such
+    as a suite the check does not run itself. Only the tests' globs give a
+    folder: a not-test's (`scripts/fixtures/**`) would make its code a test.
+    Pure."""
+    tests = [g for e in decl["tests"] for g in e["paths"]]
+    if any(glob_match(path, g) for g in tests + list(decl["not-tests"])):
+        return True
+    roots = {g.split("/", 1)[0] for g in tests if "/" in g and not any(c in g.split("/", 1)[0] for c in "*?[")}
+    return path.split("/", 1)[0] in roots
+
+
 def spec_of(way, path, number, central, kind):
     """The way, filled for the test at PATH, as scripts/repro-run.sh takes
     it: its `test` is PATH; `{n}` the pull request's number. No `case` (it
@@ -325,7 +339,12 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         out["reason"] = "declaration"
         out["message"] = f"Test first: the repository's `{KEY}:` is not valid ({'; '.join(bad)}); to fix it, {HOW}."
         return out
-    tests = tests_of(decl, changed(root, base, head))
+    files = changed(root, base, head)
+    # A change to tests alone (#1264: a flaky test's fix) has no behaviour of
+    # the code to reproduce: its tests run at the head only, and must pass.
+    if files and all(test_side(decl, f) for f in files):
+        out["type"] = TESTS_ALONE
+    tests = tests_of(decl, files)
     if not tests:
         out["reason"] = "no-test"
         out["message"] = missing_message(kind_of_pr, decl)
@@ -353,6 +372,9 @@ def plan(root, central, title, base, head, name, number, at_base=False):
     return out
 
 
+TESTS_ALONE = "tests"  # the type a change to tests alone is judged as (#1264)
+
+
 def verdict(kind_of_pr, results):
     """(passed, message) from each test's outcome at the base and at the
     head ({test, base, head}, each one of OUTCOMES)."""
@@ -375,6 +397,9 @@ def verdict(kind_of_pr, results):
     failing = [r for r in results if r["head"] != "passed"]
     if failing:
         return False, f"Test first: {names(failing)} does not pass at the head ({', '.join(r['head'] for r in failing)}): the change must make every test it carries pass."
+    if kind_of_pr == TESTS_ALONE:
+        return True, (f"Test first: this pull request changes tests alone, so nothing can fail before it: "
+                      f"{names(results)} pass at the head.")
     if kind_of_pr == "fix":
         proving = [r for r in results if r["base"] == "reproduced"]
         if not proving:

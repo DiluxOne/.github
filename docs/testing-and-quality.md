@@ -11,6 +11,7 @@ How a change proves what it does, in every DiluxOne repository. The rule is [tes
 | `docs`, `style`, `ci`, `chore`, or any type but `fix` and `feat` | Passes, running nothing: "a `<type>` pull request alters no behaviour the check tests: no test is run". |
 | `fix` or `feat` (with a `!` too) in a repository that declares no `test-first:` | Fails, saying how to declare it; the daily drift check lists the repository. |
 | `fix` or `feat` that adds or changes no test | Fails: "A test that fails before the change is missing", with where its tests go. A release scenario, a fixture or an expected output is never a test. |
+| A pull request of any type whose files are all on the tests' side (a declared test, a not-test, or a file under the literal folder a test's glob starts with, #1264), such as a flaky test's fix | Judged as type `tests`: its tests run and must pass at the head; nothing has to fail at the base. With no declared test among them, it fails as a missing test. |
 | A test that does not pass at the head | Fails, naming it. |
 | `fix` whose tests all pass at the base, or only break there (an import error) | Fails: "The test does not show the bug", naming it. A fix's test fails on an assertion at the base. |
 | `feat` whose tests all pass at the base, or only break there (an import error, a missing file) | Fails as a missing test: the test tests nothing the feature adds. A feature's test asserts on what it runs (a script's exit code and output, a function's result), so it fails an assertion at the base, the same as a fix's (#845). |
