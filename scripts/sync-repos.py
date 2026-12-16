@@ -1260,6 +1260,11 @@ def sync_files(repo, conf, block, dry, part="files"):
     the Dependabot file (part "dependabot"), each in its own issue and pull
     request."""
     full = f"{ORG}/{repo['name']}"
+    if part == "pre-pr" and repos_conf.value(conf, repo["name"], "pre-pr") is False:
+        # repos.yml `pre-pr: false` (#1238): the repository runs no make
+        # pre-pr of the organisation's, so nothing is opened there.
+        print("  pre-pr: false in repos.yml: no dx.mk; skipped")
+        return
     suffix = {"files": "-org-shared-files", "dependabot": "-org-dependabot", "pre-pr": "-org-pre-pr"}[part]
     what = {"files": "shared files", "dependabot": "Dependabot file", "pre-pr": "make pre-pr"}[part]
     open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
@@ -5796,6 +5801,18 @@ def self_test():
         nonlocal failed
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": {detail}"))
         failed += 0 if ok else 1
+
+    # #1238: a repository with `pre-pr: false` gets no dx.mk pull request:
+    # sync_files returns before it reads anything of it.
+    real_gh, calls = globals()["gh"], []
+    globals()["gh"] = lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(AssertionError("gh called"))
+    try:
+        sync_files({"name": "t"}, {"repos": {"t": {"pre-pr": False}}}, "", False, part="pre-pr")
+        check("#1238 pre-pr: false opens nothing", calls == [], calls)
+    except AssertionError as e:
+        check("#1238 pre-pr: false opens nothing", False, str(e))
+    finally:
+        globals()["gh"] = real_gh
 
     # #1200 C1: the drift check's hourly guard only delays a run.
     import tempfile
