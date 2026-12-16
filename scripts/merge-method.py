@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""How the auto-merge merges a pull request (#1267): the merge method read
+from GitHub, never left out, and the merge itself.
+
+  merge-method.py method   the method for the base branch BASE_REF of
+                           GITHUB_REPOSITORY, one line: `--squash`,
+                           `--merge` or `--rebase`, `queue` where a merge
+                           queue holds it; exit 1 with why when it cannot
+                           be read (never a guess)
+  merge-method.py merge    auto-merge turned on for pull request PR at
+                           HEAD with BODY as its commit body:
+                           `gh pr merge PR --auto [METHOD]
+                           --match-head-commit HEAD --body BODY`
+  merge-method.py --test   self-test, without the network
+
+The method, the first that applies:
+
+  - the base branch's rules (repos/{repo}/rules/branches/{base}) have a
+    `merge_queue` rule: the queue's own method holds (GitHub refuses one
+    given beside it), so no flag is passed;
+  - they have `pull_request` rules naming `allowed_merge_methods`: what
+    all of them allow, squash first, then merge, then rebase;
+  - otherwise the repository's settings (`allow_squash_merge`,
+    `allow_merge_commit`, `allow_rebase_merge`), in the same order.
+
+A read that fails, rules that allow nothing in common, or settings that
+allow none or cannot be told: the method is unknown, with why.
+
+Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BASE_REF (the base
+branch's name), PR, HEAD, BODY.
+"""
+import json
+import os
+import subprocess
+import sys
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ORDER = ("squash", "merge", "rebase")
+SETTING = {"squash": "allow_squash_merge", "merge": "allow_merge_commit", "rebase": "allow_rebase_merge"}
+QUEUE = "queue"
+
+
+def first_line(text, limit=200):
+    """One line of `text`, cut to `limit` characters. Pure."""
+    line = next((l.strip() for l in (text or "").splitlines() if l.strip()), "")
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+def choose(rules, settings):
+    """(method, why): method one of ORDER or QUEUE, or None with why when
+    it cannot be told. `rules` the base branch's rules (a list of dicts),
+    `settings` the repository's (a dict, or None when not read). Pure."""
+    rules = [r for r in rules or [] if isinstance(r, dict)]
+    if any(r.get("type") == "merge_queue" for r in rules):
+        return QUEUE, "the base branch has a merge queue"
+    allowed = None
+    for r in rules:
+        if r.get("type") != "pull_request":
+            continue
+        methods = (r.get("parameters") or {}).get("allowed_merge_methods")
+        if not isinstance(methods, list):
+            continue
+        these = {str(m) for m in methods}
+        allowed = these if allowed is None else allowed & these
+    if allowed is not None:
+        for m in ORDER:
+            if m in allowed:
+                return m, "the base branch's rules allow it"
+        return None, "the base branch's rules allow no merge method in common"
+    if not isinstance(settings, dict):
+        return None, "the repository's settings could not be read"
+    told = [settings.get(SETTING[m]) for m in ORDER]
+    if all(v is None for v in told):
+        return None, "the repository's settings do not say which merge methods they allow"
+    for m in ORDER:
+        if settings.get(SETTING[m]) is True:
+            return m, "the repository's settings allow it"
+    return None, "the repository's settings allow no merge method"
+
+
+def gh(*args):
+    """(returncode, stdout, stderr) of `gh` with those arguments."""
+    r = subprocess.run(["gh", *args], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+def method(repo, base):
+    """(method, why) for the base branch `base` of `repo`, read from
+    GitHub; method None when it cannot be told."""
+    if not repo or not base:
+        return None, "the repository or its base branch is not known"
+    rc, out, err = gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(base, safe='')}?per_page=100", "--paginate", "--jq", ".[]")
+    if rc != 0:
+        return None, f"the base branch's rules could not be read ({first_line(err) or f'gh exit {rc}'})"
+    try:
+        rules = [json.loads(l) for l in out.splitlines() if l.strip()]
+    except ValueError:
+        return None, "the base branch's rules could not be read (not JSON)"
+    found, why = choose(rules, {})
+    if found or any(r.get("type") == "pull_request" and isinstance((r.get("parameters") or {}).get("allowed_merge_methods"), list)
+                    for r in rules if isinstance(r, dict)):
+        return found, why
+    rc, out, err = gh("api", f"repos/{repo}")
+    if rc != 0:
+        return None, f"the repository's settings could not be read ({first_line(err) or f'gh exit {rc}'})"
+    try:
+        settings = json.loads(out)
+    except ValueError:
+        return None, "the repository's settings could not be read (not JSON)"
+    return choose(rules, settings)
+
+
+def merge_argv(pr, repo, found, head, body):
+    """gh's arguments to turn auto-merge on. Pure."""
+    flag = [] if found == QUEUE else [f"--{found}"]
+    return ["pr", "merge", str(pr), "--repo", repo, "--auto", *flag, "--match-head-commit", head, "--body", body]
+
+
+def merge():
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    pr, head, body = os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("BODY", "")
+    found, why = method(repo, os.environ.get("BASE_REF", ""))
+    if not found:
+        print(f"::error::#{pr}: the merge method could not be read ({why}); auto-merge is not turned on.")
+        return 1
+    rc, out, err = gh(*merge_argv(pr, repo, found, head, body))
+    if rc != 0:
+        print(f"::error::#{pr}: the merge failed: {first_line(err or out) or f'gh exit {rc}'}")
+        return 1
+    print(f"#{pr}: auto-merge on ({'the merge queue' if found == QUEUE else '--' + found}: {why}).")
+    return 0
+
+
+def self_test():
+    failed = 0
+
+    def check(name, got, want):
+        nonlocal failed
+        if got == want:
+            print(f"ok   {name}")
+        else:
+            print(f"FAIL {name}: got {got!r}, want {want!r}")
+            failed = 1
+
+    def offline(*args):
+        raise AssertionError(f"the self-test called gh {' '.join(args[:2])}")
+    globals()["gh"] = offline
+    pr_rule = lambda *m: {"type": "pull_request", "parameters": {"allowed_merge_methods": list(m)}}  # noqa: E731
+    check("a merge queue holds the method", choose([{"type": "merge_queue"}, pr_rule("squash")], None)[0], QUEUE)
+    check("a ruleset that allows only squash: squash", choose([pr_rule("squash")], None)[0], "squash")
+    check("a ruleset that allows only rebase: rebase", choose([pr_rule("rebase")], None)[0], "rebase")
+    check("squash first when it is allowed", choose([pr_rule("merge", "squash", "rebase")], None)[0], "squash")
+    check("several rulesets: what all allow", choose([pr_rule("squash", "merge"), pr_rule("merge")], None)[0], "merge")
+    check("rulesets with nothing in common: unknown", choose([pr_rule("squash"), pr_rule("rebase")], None)[0], None)
+    check("a pull_request rule without methods: the settings", choose([{"type": "pull_request", "parameters": {}}],
+                                                                     {"allow_squash_merge": False, "allow_merge_commit": True})[0], "merge")
+    check("no rule, settings squash first", choose([], {"allow_squash_merge": True, "allow_merge_commit": True})[0], "squash")
+    check("no rule, settings unread: unknown", choose([], None)[0], None)
+    check("no rule, settings that say nothing: unknown", choose([], {"name": "r"})[0], None)
+    check("no rule, settings that allow none: unknown",
+          choose([], {"allow_squash_merge": False, "allow_merge_commit": False, "allow_rebase_merge": False})[0], None)
+    check("the queue passes no flag", merge_argv(12, "o/r", QUEUE, "abc", "b"),
+          ["pr", "merge", "12", "--repo", "o/r", "--auto", "--match-head-commit", "abc", "--body", "b"])
+    check("squash passes --squash", merge_argv(12, "o/r", "squash", "abc", "b")[6], "--squash")
+    check("no base branch: unknown, nothing read", method("o/r", "")[0], None)
+    check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
+    return failed
+
+
+def main(argv):
+    mode = argv[0] if argv else ""
+    if mode == "--test":
+        return self_test()
+    if mode == "method":
+        found, why = method(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("BASE_REF", ""))
+        if not found:
+            print(why, file=sys.stderr)
+            return 1
+        print(found if found == QUEUE else f"--{found}")
+        return 0
+    if mode == "merge":
+        return merge()
+    print(__doc__, file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

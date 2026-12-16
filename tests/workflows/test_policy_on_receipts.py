@@ -93,6 +93,7 @@ GH = """case "$*" in
   "api repos/o/r/actions/runs"*) echo '{"workflow_runs": []}' ;;
   "api repos/o/r/commits/"*) echo '{"check_runs": []}' ;;
   "api repos/o/r/rules/"*) echo '[]' ;;
+  "api repos/o/r") echo '{"allow_squash_merge": true}' ;;
   *) ;;
 esac"""
 
@@ -126,6 +127,8 @@ def decide(tmp_path, name, fake):
     # The release's proof says whether a version was released (#1150) with
     # the real script, as the step's full central checkout has it.
     shutil.copy(ROOT / "scripts/changelog-fragments.sh", central / "changelog-fragments.sh")
+    # #1267: the merge itself, the real script, through the stubbed gh.
+    shutil.copy(ROOT / "scripts/merge-method.py", central / "merge-method.py")
     s = steps_lib.step("auto-merge.yml", name, job="decide")
     return steps_lib.run(s, tmp_path, env=dict(ENV, FAKE=json.dumps(fake)), stubs={"gh": GH, "git": GIT, "yq": "echo '?'"})
 

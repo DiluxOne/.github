@@ -87,10 +87,12 @@ def test_the_queue_runs_every_suite_whole():
 
 
 def test_the_bot_queues_where_there_is_a_queue_and_squashes_elsewhere():
+    # #1267: the method is read from the base branch's rules, not from
+    # DX_MERGE_QUEUE (tests/workflows/test_merge_method.py).
     text = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
-    assert workflow("auto-merge.yml")["env"]["METHOD"] == "${{ vars.DX_MERGE_QUEUE != 'on' && '--squash' || '' }}"
+    assert "METHOD" not in (workflow("auto-merge.yml").get("env") or {})
     assert "--auto --squash" not in text
-    assert text.count('--auto ${METHOD:+"$METHOD"}') == 5
+    assert text.count('merge-method.py" merge') == 5
 
 
 def test_the_plugin_template_runs_in_a_merge_group():

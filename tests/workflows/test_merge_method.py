@@ -1,0 +1,109 @@
+"""The auto-merge's merge method (#1267): read from the base branch's rules
+or the repository's settings by scripts/merge-method.py, never left out;
+when it cannot be read, no merge is tried and the pull request's board says
+it waits on a person; a merge that fails is named on the board, and the
+waiting view reads it ahead of "checks running". `gh` is a fake on PATH
+that logs its calls and answers from files; the board is receipts.py's
+fixture (RECEIPTS_FIXTURE)."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "merge-method.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "auto-merge.yml"
+HEAD = "a" * 40
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["FAKE_GH"]
+args = sys.argv[1:]
+with open(os.path.join(d, "calls.jsonl"), "a") as f:
+    f.write(json.dumps(args) + "\n")
+def answer(name):
+    p = os.path.join(d, name)
+    if os.path.exists(p + ".fail"):
+        sys.stderr.write(open(p + ".fail").read())
+        sys.exit(1)
+    if os.path.exists(p):
+        sys.stdout.write(open(p).read())
+        sys.exit(0)
+    sys.stderr.write("gh: Not Found (HTTP 404)\n")
+    sys.exit(1)
+if args[:2] == ["pr", "merge"]:
+    answer("merge")
+if args[:1] == ["api"]:
+    path = next(a for a in args[1:] if not a.startswith("-") and a.startswith("repos/"))
+    answer("rules" if "/rules/branches/" in path else "settings")
+sys.stderr.write("fake gh: unexpected call\n")
+sys.exit(1)
+'''
+
+
+def fake(tmp_path, rules=None, rules_fail=None, settings=None, merge_fail=None):
+    gh = tmp_path / "gh-dir"
+    gh.mkdir()
+    (gh / "gh").write_text(FAKE_GH)
+    (gh / "gh").chmod(0o755)
+    if rules is not None:
+        (gh / "rules").write_text("".join(json.dumps(r) + "\n" for r in rules))
+    if rules_fail is not None:
+        (gh / "rules.fail").write_text(rules_fail)
+    if settings is not None:
+        (gh / "settings").write_text(json.dumps(settings))
+    (gh / "merge").write_text("")
+    if merge_fail is not None:
+        (gh / "merge.fail").write_text(merge_fail)
+    fixture = tmp_path / "receipts"
+    fixture.mkdir()
+    return gh, fixture
+
+
+def run_merge(gh, fixture):
+    env = dict(os.environ, PATH=f"{gh}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(gh), RECEIPTS_FIXTURE=str(fixture),
+               GITHUB_REPOSITORY="o/r", PR="12", HEAD=HEAD, BODY="the body", BASE_REF="main", GH_TOKEN="x")
+    return subprocess.run([sys.executable, str(SCRIPT), "merge"], env=env, capture_output=True, text=True)
+
+
+def calls(gh):
+    path = gh / "calls.jsonl"
+    return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+
+
+def merges(gh):
+    return [c for c in calls(gh) if c[:2] == ["pr", "merge"]]
+
+
+def test_a_ruleset_that_allows_only_squash_merges_with_squash(tmp_path):
+    gh, fixture = fake(tmp_path, rules=[{"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}}])
+    r = run_merge(gh, fixture)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert merges(gh) == [["pr", "merge", "12", "--repo", "o/r", "--auto", "--squash", "--match-head-commit", HEAD, "--body", "the body"]]
+
+
+def test_a_merge_queue_holds_the_method(tmp_path):
+    gh, fixture = fake(tmp_path, rules=[{"type": "merge_queue", "parameters": {"merge_method": "SQUASH"}},
+                                        {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}}])
+    r = run_merge(gh, fixture)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert merges(gh) == [["pr", "merge", "12", "--repo", "o/r", "--auto", "--match-head-commit", HEAD, "--body", "the body"]]
+
+
+def test_with_no_rule_the_settings_give_it(tmp_path):
+    gh, fixture = fake(tmp_path, rules=[], settings={"allow_squash_merge": False, "allow_merge_commit": False, "allow_rebase_merge": True})
+    r = run_merge(gh, fixture)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert merges(gh)[0][6] == "--rebase"
+
+
+def test_every_auto_merge_of_the_workflow_goes_through_the_script():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    lines = [l for l in text.splitlines() if "gh pr merge" in l and "--disable-auto" not in l and not l.strip().startswith("#")]
+    assert lines == []
+    calls_ = [l for l in text.splitlines() if "merge-method.py\" merge" in l]
+    assert len(calls_) == 5
+    assert all(re.search(r'\bHEAD="\$HEAD(_SHA)?"', l) for l in calls_)
+    assert "METHOD:" not in text

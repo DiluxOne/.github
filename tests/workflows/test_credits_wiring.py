@@ -20,7 +20,9 @@ def steps(name, job):
 
 
 def merges(run):
-    return [l.strip() for l in run.split("\n") if re.search(r"gh pr merge .*--body", l)]
+    # #1267: every auto-merge goes through scripts/merge-method.py, which
+    # passes BODY to `gh pr merge --body`.
+    return [l.strip() for l in run.split("\n") if re.search(r"gh pr merge .*--body|merge-method\.py\" merge", l)]
 
 
 def test_every_auto_merge_path_passes_the_credits_body():
@@ -33,7 +35,7 @@ def test_every_auto_merge_path_passes_the_credits_body():
         run = step.get("run", "")
         for line in merges(run):
             seen += 1
-            assert '--body "$body"' in line, (step.get("name"), line)
+            assert 'BODY="$body"' in line, (step.get("name"), line)
             before = run[: run.index(line)]
             assert before.rfind(CREDITS) > before.rfind("body=$(gh "), step.get("name")
             assert CREDITS in before, step.get("name")
@@ -48,7 +50,7 @@ def test_the_usual_decision_has_the_central_scripts_and_disables_first():
     assert step["env"]["CENTRAL_REF"] == "${{ inputs.central-ref || job.workflow_sha }}"
     # Off before the body is read: a read that fails leaves nothing set to
     # merge with an old body.
-    assert run.index("--disable-auto") < run.index(CREDITS) < run.index("--auto ${METHOD")
+    assert run.index("--disable-auto") < run.index(CREDITS) < run.index('merge-method.py" merge')
     assert run.index('fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF"') < run.index(CREDITS)
 
 
