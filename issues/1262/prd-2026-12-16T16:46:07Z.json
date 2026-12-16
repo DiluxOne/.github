@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1262,
+  "prd_sha256": "a94e501abd05467a7b5d7e95fd07033e46d3ffad25e72bfe694f6023b8bc928b",
+  "prd": "### Problem\n\n`scripts/repro-run.sh` runs a way's setup steps in a `while read` loop fed by jq, and each step (`bash -c \"$cmd\"`) inherits that loop's standard input. A step that reads stdin swallows the steps after it: in the `browser-network` way, `offline-setup.sh block` is followed by `network-setup.sh`, and `block` runs `npx wp-env run`, which reads stdin through docker compose, so the network is never made and every spec of `tests/e2e/network/` in Test first ends \"could not run\" (DiluxOne/diluxone-users-wordpress#313 and #315). Found by the autopilot on #313 and confirmed by the Users session.\n\n### Scope\n\nEach setup step (and the theme step) runs with stdin from /dev/null.\n\n### Out of scope\n\nTest first's log length (#1260).\n\n### Acceptance criteria\n\n- C1: Given a way whose setup step reads its standard input, when repro-run.sh runs the way, then the setup steps after it still run.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T16:46:07Z",
+  "policy": "DiluxOne/.github@e8cee1fe2ad679ce181eed0e00c53c1346ae1054",
+  "how": "own-bug"
+}
