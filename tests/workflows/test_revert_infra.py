@@ -87,3 +87,13 @@ def test_c1_registry_rate_limit_is_not_reverted(monkeypatch, tmp_path):
     plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_429)
     assert [p["kind"] for p in plan] == ["rerun"]
     assert "re-run planned" in report and "auth.docker.io" in report and "revert planned" not in report
+
+
+def test_c2_a_real_red_is_still_reverted(monkeypatch, tmp_path):
+    mod = load()
+    # A test that fails is the change's: no infrastructure line in its log.
+    assert mod.autopilot.infra_failure(LOG_RED) == ""
+    assert mod.assess(run(2), PR, [JOB], CHECKS, infra="")[0] == "revert"
+    plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_RED)
+    assert [p["kind"] for p in plan] == ["revert"]
+    assert "revert planned" in report
