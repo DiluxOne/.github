@@ -8,7 +8,23 @@ import importlib.util
 import json
 from pathlib import Path
 
-from steps import ROOT, run, step, workflow
+from steps import ROOT, run
+from steps import step as _step
+from steps import workflow as _workflow
+
+
+def _exists(name):
+    assert (ROOT / ".github" / "workflows" / name).exists(), f"{name} does not exist"
+
+
+def workflow(name):
+    _exists(name)
+    return _workflow(name)
+
+
+def step(name, *args, **kwargs):
+    _exists(name)
+    return _step(name, *args, **kwargs)
 
 WF = "fork-run-approval.yml"
 
