@@ -10,7 +10,8 @@ name: WordPress plugin checks (fast)
 # design system repos.yml gives the repository (stylelint, from the system's
 # rules.yml: scripts/design-lint.py), readme/version alignment, the
 # changelog fragments (changelog.d/<issue>.md, never readme.txt's changelog
-# by hand: scripts/changelog-fragments.sh, #452), and the version markers
+# by hand: scripts/changelog-fragments.sh, #452; by hand before the first
+# version, #1150), and the version markers
 # against what was released (scripts/release-markers.sh). Opt-in:
 # the shipped translations complete, CodeQL, and a required plugin that
 # wordpress.org does not have yet, from the organisation (Plugin Check
@@ -952,6 +953,21 @@ jobs:
           fi
           grep -qE "^=\s*${stable}\s*=" readme.txt || { echo "::error file=readme.txt::No '= ${stable} =' changelog entry."; exit 1; }
           echo "readme.txt OK: Stable tag $stable, Version $version."
+      - name: Whether a version was released (#1150)
+        # Before a plugin's first version (no X.Y.Z tag) its changelog is
+        # readme.txt's, written by hand: the steps below read FIRST_VERSION.
+        # Tags that cannot be read count as released, the check as before.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if names=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[].name'); then
+            first=$(printf '%s\n' "$names" | bash .dx-central/scripts/changelog-fragments.sh first-version)
+          else
+            echo "::warning::The repository's tags could not be read: the changelog is checked as for a released plugin."; first=false
+          fi
+          echo "FIRST_VERSION=$first" >> "$GITHUB_ENV"
+          echo "No version released yet: $first."
       - name: Changelog fragments
         # A change's changelog lines are its own file, changelog.d/<issue>.md
         # (#452, scripts/changelog-fragments.sh), so two pull requests never
