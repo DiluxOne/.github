@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1255,
+  "prd_sha256": "93f457f12d6195e8c1defa3cc25ce94ee05f9ad0ada33c432e81d906e65c002a",
+  "prd": "### Problem\n\nThe pre-pr sync writes `dx.mk` at the root of every repository of a kind with a pack, but nothing adds it to the repository's `.distignore`, so a WordPress plugin's zip (the checkout minus `.distignore`, plugin-release-wp.yml) ships it. No adopted plugin lists it today (Offload, Comments, Help, Support, Commerce, Slider, Multisite User Sync, Mail, Users); the review of DiluxOne/diluxone-users-wordpress#304 caught it.\n\n### Scope\n\n`scripts/pre-pr.py wanted` also returns the repository's `.distignore` with a `dx.mk` line added when the repository has a `.distignore` that does not list it, so the sync's pull request carries both.\n\n### Out of scope\n\nRepositories without a `.distignore`; the rest of `.distignore`.\n\n### Acceptance criteria\n\n- C1: Given a repository with a `.distignore` that does not list `dx.mk`, when the pre-pr sync computes what it writes, then the result includes `.distignore` with a `dx.mk` line added and every other line kept.\n- C2: Given a `.distignore` that already lists `dx.mk` (or `/dx.mk`), when the sync computes what it writes, then `.distignore` is not in the result.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T12:31:02Z",
+  "policy": "DiluxOne/.github@ad84f46726de"
+}
