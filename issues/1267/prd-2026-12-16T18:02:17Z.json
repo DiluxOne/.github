@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1267,
+  "prd_sha256": "80211b339d7db1f8b09fa12539b45cdb3664dfe405ed3367d14b5f20d2901f9a",
+  "prd": "### Problem\n\nWhen the engine cannot read the merge method it should use, it calls `gh pr merge` with no method, which always fails outside a terminal, and the board is left saying the checks are running, so no one is told the merge failed.\n\n### Scope\n\n- The merge method comes from the repository's ruleset or settings; when it cannot be read, the job says so and asks a person on the board instead of calling `gh pr merge` without one.\n- The decode that fails with \"base64: error: invalid input\" is found and fixed.\n- A failed merge updates the board with what failed.\n\n### Out of scope\n\n- Changing which pull requests auto-merge.\n\n### Acceptance criteria\n\n- C1: Given a repository whose ruleset allows only squash, when the auto-merge decides to merge, then it calls `gh pr merge --squash` and the pull request merges.\n- C2: Given the merge method cannot be read, when the decision runs, then it does not call `gh pr merge` and the board says the merge waits on a person and why.\n- C3: Given `gh pr merge` fails, when the job ends, then the board names the failure instead of \"checks running\".\n- C4: Given the engine's test suite, when it runs, then each criterion is covered by a test that fails without the fix.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T18:02:17Z",
+  "policy": "DiluxOne/.github@d76c3b731bbd3429d9a17c29264c80a9395a42a3",
+  "how": "own-bug"
+}
