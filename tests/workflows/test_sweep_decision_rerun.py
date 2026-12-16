@@ -82,7 +82,7 @@ def test_the_decision_job_of_the_heads_last_pipeline_run():
 class World:
     """o/r with its open pull request #8 at HEAD: gh stood in, logging the calls."""
 
-    def __init__(self, tmp_path, monkeypatch, node, board=None, run_status="completed"):
+    def __init__(self, tmp_path, monkeypatch, node, board=None, run_status="completed", refuse=False):
         fx = tmp_path / "fx"
         fx.mkdir()
         for k, v in (("RECEIPTS_FIXTURE", str(fx)), ("GITHUB_REPOSITORY", "o/r"), ("DX_BOT_APP", "dilux-bot"),
@@ -104,6 +104,8 @@ class World:
                 return json.dumps({"workflow_runs": [{"id": 55, "status": run_status, "head_sha": HEAD}]})
             if a[:1] == ["api"] and a[1].startswith("repos/o/r/actions/runs/55/jobs"):
                 return json.dumps({"jobs": [{"id": 900, "name": "Pipeline / Auto-merge / Auto-merge decision"}]})
+            if refuse and a[:3] == ["api", "-X", "POST"]:
+                raise RuntimeError("HTTP 403: Unable to retry this workflow run because it was created over a month ago")
             return ""
 
         monkeypatch.setattr(ap, "gh", fake_gh)
@@ -122,6 +124,16 @@ def test_the_sweep_reruns_the_decision_job_and_records_the_head(tmp_path, monkey
     w.calls.clear()
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
     assert not w.reran(), w.calls
+
+
+def test_a_rerun_github_refuses_is_tried_once_and_fails_nothing(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(), refuse=True)
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    st, _ = w.ap.board_state("o/r", 8, "pr")
+    assert st.get("decision_rerun_head") == HEAD
+    w.calls.clear()
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert not w.reran(), "not asked again every hour"
 
 
 def test_a_run_still_going_is_left_to_the_next_sweep(tmp_path, monkeypatch):

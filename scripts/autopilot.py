@@ -1655,11 +1655,12 @@ def sweep_decision_rerun(repo, latest_ref):
         run_id, job_id = found
         try:
             gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
+            print(f"#{n}: the decision of run {run_id} runs again.")
         except RuntimeError as err:
-            print(f"::warning::#{n}: the decision of run {run_id} could not be re-run ({str(err)[:200]}); the next sweep tries again.")
-            failed.append(n)
-            continue
-        print(f"#{n}: the decision of run {run_id} runs again.")
+            # Refused (a run too old to re-run, say): tried once for this
+            # head and release all the same, so the sweep never asks again
+            # every hour; the board still says what waits.
+            print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}); a person or a new push decides it.")
         try:
             set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None)
         except RuntimeError as err:
