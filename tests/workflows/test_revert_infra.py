@@ -97,3 +97,17 @@ def test_c2_a_real_red_is_still_reverted(monkeypatch, tmp_path):
     plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_RED)
     assert [p["kind"] for p in plan] == ["revert"]
     assert "revert planned" in report
+
+
+def test_c3_infrastructure_after_the_last_rerun_is_reported(monkeypatch, tmp_path):
+    mod = load()
+    assert mod.autopilot.infra_failure(LOG_429) == DOCKER_429.strip()
+    # Attempt 3: the last re-run allowed (autopilot.infra_plan) still shows the registry.
+    action, why = mod.assess(run(3), PR, [JOB], CHECKS, infra=DOCKER_429)
+    assert action == "none"
+    assert "auth.docker.io" in why and "after the last re-run allowed" in why
+    plan, report = scan(monkeypatch, tmp_path, mod, 3, LOG_429)
+    assert plan == []
+    line = next(l for l in report.splitlines() if "Plugin checks" in l)
+    assert "left alone" in line and "auth.docker.io" in line and "actions/runs/49895320958" in line
+    assert "revert planned" not in report
