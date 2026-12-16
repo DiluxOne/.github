@@ -244,7 +244,9 @@ act() {
   # read: the labels and the layer follow the Type it keeps, the record
   # still says what was read. The triage's `bug` output (repro-trigger.sh
   # bug) still reads the category, so no reproduction starts on its own;
-  # the reply says a maintainer starts it with repro:run.
+  # the reply says a maintainer starts it with repro:run. An issue opened as
+  # a Task, Feature or Docs never starts one from the triage, whatever the
+  # category (#1058): repro-trigger.sh reads its Type from ISSUE_TYPE.
   case $category in
     bug_unconfirmed|needs_info) kind=Bug;;
     # In a private repository the issue is the report (#194): a Bug.

@@ -533,6 +533,10 @@ jobs:
           PAID: ${{ steps.brief.outputs.paid }}
           OUT: ${{ steps.claude.outputs.structured_output || steps.reuse.outputs.answer || steps.fixedtri.outputs.answer }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          # The Type the issue was opened with: a Task, Feature or Docs one
+          # never starts a reproduction from here (#1058); none keeps the
+          # category's answer.
+          ISSUE_TYPE: ${{ github.event.issue.type.name }}
         run: |
           set -euo pipefail
           # Only values from the schema's enums, a boolean and a small issue
