@@ -7,6 +7,7 @@ as before. Runs `assess`, and `scan` with the network stood in."""
 import importlib.util
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCKER_429 = ("2026-12-10T09:14:03.1234567Z Error response from daemon: failed to fetch oauth token: unexpected status "
@@ -46,7 +47,7 @@ def scan(monkeypatch, tmp_path, mod, attempt, log):
         path = args[1] if len(args) > 1 else ""
         if path.endswith("/actions/jobs/901/logs"):
             return log
-        if "/attempts/" in path and path.split("?")[0].endswith("/jobs"):
+        if "/attempts/" in path and urlsplit(path).path.endswith("/jobs"):
             jq = args[args.index("--jq") + 1] if "--jq" in args else ""
             if "@json" in jq:
                 return "\n".join(json.dumps([j["id"], j["name"]]) for j in jobs if j["conclusion"] == "failure") + "\n"
