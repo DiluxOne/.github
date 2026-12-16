@@ -2,6 +2,28 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.34.0](https://github.com/DiluxOne/.github/releases/tag/v7.34.0) · 2026-12-16
+
+### Features
+
+- the AI approves an outside contribution's runs when it matches ([#1240](https://github.com/DiluxOne/.github/pull/1240))
+
+### Fixes
+
+- wp-env sites keep mu-plugins writable for a plugin's tests ([#1249](https://github.com/DiluxOne/.github/pull/1249))
+- the Dependabot sync writes ignore entries as block YAML ([#1247](https://github.com/DiluxOne/.github/pull/1247))
+- the bug reproduced from #1058 ([#1243](https://github.com/DiluxOne/.github/pull/1243))
+- the sync opens no dx.mk where repos.yml says pre-pr: false ([#1239](https://github.com/DiluxOne/.github/pull/1239))
+- two plugins keep their PHPUnit cap through the Dependabot sync ([#1242](https://github.com/DiluxOne/.github/pull/1242))
+
+### CI
+
+- **deps:** Bump softprops/action-gh-release from 3.0.5 to 3.0.6 ([#1251](https://github.com/DiluxOne/.github/pull/1251))
+
+### Maintenance
+
+- release v7.33.0 ([#1245](https://github.com/DiluxOne/.github/pull/1245))
+
 ## [7.33.0](https://github.com/DiluxOne/.github/releases/tag/v7.33.0) · 2026-12-16
 
 ### Features
