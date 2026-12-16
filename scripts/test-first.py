@@ -458,7 +458,7 @@ def run_one(root, central, test, ref, test_ref, out_dir, support=()):
         env.pop("THEME", None)
         cmd = ["bash", os.path.join(central, "scripts", "repro-run.sh"), "run-ref", ref, test["test"], out_dir]
     got = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
-    sys.stderr.write(got.stdout[-4000:] + got.stderr[-2000:])
+    sys.stderr.write(got.stdout + got.stderr)  # the whole run, setup groups included (#1260)
     found = outcome_of(got.stdout)
     return found if found in OUTCOMES else "limit"
 
