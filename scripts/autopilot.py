@@ -6095,7 +6095,7 @@ Clamp the value in Sum::add.
     cdec = lambda f, widening=(), risk="high", body=spec, labels=(): decide(cpol, body, risk, "high", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts", f],
                                                                          head + [f], "", widening=list(widening), issue_labels=list(labels))
     check("#1229 C1 decide: the engine's scripts/ or kinds/, green and widening nothing, merges within constitution-merge (high)",
-          (cdec("scripts/autopilot.py")[0], cdec("kinds/wordpress-plugin/pack.yml")[0]), (True, True))
+          (cdec("scripts/waiting.py")[0], cdec("kinds/wordpress-plugin/pack.yml")[0]), (True, True))
     check("#1229 C1 decide: still not while the review blocks", decide(cpol, spec, "low", "low", "true", "true", ["header.php", "tests/e2e/toggle.spec.ts", "scripts/x.py"],
                                                                        head + ["scripts/x.py"], "", widening=[])[0], False)
     check("#1229 C2 decide: a person-only path is a person's, and the reason names it",

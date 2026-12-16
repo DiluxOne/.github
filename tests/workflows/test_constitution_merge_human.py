@@ -28,7 +28,7 @@ HERE = autonomy.merge(ORG, {}, CENTRAL)
 
 def test_c1_engine_code_merges_when_green_and_widening_nothing():
     for lane in ("human-issue", "delegated"):
-        may, caps = autonomy.constitution_merge(HERE, lane, ["scripts/autopilot.py", "kinds/wordpress-plugin/pack.yml"], [])
+        may, caps = autonomy.constitution_merge(HERE, lane, ["scripts/waiting.py", "kinds/wordpress-plugin/pack.yml"], [])
         assert may, caps
         assert caps == {"max-risk": "high", "max-complexity": "high"}
 
@@ -60,7 +60,9 @@ def test_c4_critical_or_security_is_a_persons():
 CONTROL_SCRIPTS = ["autonomy.py", "no-widening.py", "policy.py", "test-first.py", "release-gate.py", "security-gate.py",
                    "issue-gate.sh", "issue-schema.py", "conventions.sh", "deciders.py", "accept-guard.sh", "steer-guard.sh",
                    "receipts.py", "engine-post.py", "api-commit.py", "impact.py", "repro-run.sh", "repro-sandbox.sh",
-                   "repro-trigger.sh", "security-patch.py", "agent-keys.py", "agent-manifests.py"]
+                   "repro-trigger.sh", "security-patch.py", "agent-keys.py", "agent-manifests.py",
+                   "autopilot.py", "revert.py", "release-issue.py", "release-lane.py", "release-scenarios.py",
+                   "policy-receipts.py", "carry-lock.py", "app-token.sh", "fork-pr.py", "claim.py", "credits.py"]
 
 
 def test_the_scripts_that_enforce_a_control_are_person_only():

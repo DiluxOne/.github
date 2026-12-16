@@ -161,6 +161,20 @@ person-only:
   - "scripts/security-patch*"
   - "scripts/agent-keys.py"
   - "scripts/agent-manifests.py"
+  # G7 and G8 themselves, the release's proof and lane (the net every
+  # engine change crosses before v7 moves), the tokens, forks, claims and
+  # credits (#1233's review).
+  - "scripts/autopilot.py"
+  - "scripts/revert.py"
+  - "scripts/release-issue.py"
+  - "scripts/release-lane.py"
+  - "scripts/release-scenarios.py"
+  - "scripts/policy-receipts.py"
+  - "scripts/carry-lock.py"
+  - "scripts/app-token.sh"
+  - "scripts/fork-pr.py"
+  - "scripts/claim.py"
+  - "scripts/credits.py"
   - "AGENTS.md"
   - "CLAUDE.md"
   - "docs/model.md"
