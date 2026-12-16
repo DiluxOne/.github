@@ -152,3 +152,29 @@ def test_the_waiting_board_is_written_after_the_merge_decision():
         job = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))["jobs"]["waiting"]
         assert "auto-merge" in job["needs"] and "review" in job["needs"], name
         assert job["if"].startswith("always()"), name
+
+
+def test_a_merge_that_fails_is_named_on_the_board_instead_of_checks_running(tmp_path, monkeypatch):
+    gh, fixture = fake(tmp_path, rules=[{"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}}],
+                       merge_fail="GraphQL: Merge method merge commits are not allowed on this repository (enablePullRequestAutoMerge)\nmore\n")
+    r = run_merge(gh, fixture)
+    assert r.returncode != 0
+    assert len(merges(gh)) == 1
+    state = board(fixture)
+    assert state.get("merge_failed_head") == HEAD
+    assert state.get("merge_failed") == "the merge failed: GraphQL: Merge method merge commits are not allowed on this repository (enablePullRequestAutoMerge)"
+    assert "::error::" in r.stdout
+    waiting = load_waiting(monkeypatch, state)
+    assert waiting.blocker(pending_pr()) == (state["merge_failed"], waiting.MAINTAINER)
+    assert waiting.blocker(pending_pr(head="b" * 40)) == ("checks running", waiting.CHECKS)
+
+
+def test_a_merge_that_succeeds_clears_the_failure(tmp_path):
+    gh, fixture = fake(tmp_path, rules=[{"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}}],
+                       merge_fail="gh: Something went wrong\n")
+    assert run_merge(gh, fixture).returncode != 0
+    assert board(fixture).get("merge_failed")
+    (gh / "merge.fail").unlink()
+    assert run_merge(gh, fixture).returncode == 0
+    state = board(fixture)
+    assert "merge_failed" not in state and "merge_failed_head" not in state

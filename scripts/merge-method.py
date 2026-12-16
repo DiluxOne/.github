@@ -146,10 +146,27 @@ def merge():
         return failed(repo, pr, head, f"the merge waits on a person: the merge method could not be read ({why})")
     rc, out, err = gh(*merge_argv(pr, repo, found, head, body))
     if rc != 0:
-        print(f"::error::#{pr}: the merge failed: {first_line(err or out) or f'gh exit {rc}'}")
-        return 1
+        text = f"the merge failed: {first_line(err or out) or f'gh exit {rc}'}"
+        print(f"::error::#{pr}: {text}")
+        return failed(repo, pr, head, text)
     print(f"#{pr}: auto-merge on ({'the merge queue' if found == QUEUE else '--' + found}: {why}).")
+    # A failure an earlier run wrote is cleared; the board is written only
+    # when there is one, and a clear that fails only warns: the merge is on,
+    # and waiting.py reads the failure at its own head only.
+    if board_has_failure(repo, pr):
+        ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=")
+        if not ok:
+            print(f"::warning::#{pr}'s earlier merge failure could not be cleared from its board ({said}).")
     return 0
+
+
+def board_has_failure(repo, pr):
+    """Whether the pull request's board holds `merge_failed`; a board that
+    cannot be read counts as holding it, so the clear is tried."""
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
+    env.pop("BODY", None)
+    r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", "merge_failed"], env=env, capture_output=True, text=True)
+    return r.returncode != 0 or r.stdout.strip() not in ("", "null")
 
 
 def self_test():
