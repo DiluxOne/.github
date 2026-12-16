@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1231,
+  "prd_sha256": "fa03d90ee4d1440f7baac813e77f56eceea18eacdaa9a15ad23c52066640c956",
+  "prd": "### Problem\n\nA lane's issue that waits on the core waits forever, with no message and nobody to answer, so the bug fixes that need no person stop.\n\n### Scope\n\n.github/workflows/autopilot-sweep.yml (the core waiters' search), its header, docs/workflows.md, a test.\n\n### Out of scope\n\nSub-issues of an accepted decision (`delegated`), recognised by their parent and not by a label.\n\n### Acceptance criteria\n\n- [ ] C1: Given an open `lane:bugfix-reproduced` issue with no `accepted` label whose board says `core_wait`, when the sweep searches the core's waiters, then it is among them.\n- [ ] C2: Given the policy's lanes, when the sweep searches, then it searches `accepted` and the label of each lane that accepts by policy, and none of a lane a person accepts.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T03:18:35Z",
+  "policy": "DiluxOne/.github@69f58e2dab52"
+}
