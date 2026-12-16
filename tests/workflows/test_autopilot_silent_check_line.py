@@ -88,3 +88,12 @@ def test_no_check_quotes_as_before(tmp_path, monkeypatch):
     body, line = end(tmp_path, monkeypatch, check=None, mark=False)
     assert line.startswith("::error::") and "last failing check" not in body
 
+
+
+def test_the_workflow_keeps_the_check_scrubbed_and_gives_the_end_its_path():
+    wf = (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+    keep = wf.index("cp .dx-io/check.log .dx-out/check.log")
+    assert "autopilot.py scrub .dx-out/check.log || rm -f .dx-out/check.log" in wf[keep:keep + 300]
+    assert "cp .dx-io/pre-pr.json .dx-out/" in wf
+    end = wf.index("python3 .dx-central/scripts/autopilot.py end\n")
+    assert "CHECK_LOG: .dx-out/check.log" in wf[wf.rindex("- name: The end rule", 0, end):end]
