@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.32.0](https://github.com/DiluxOne/.github/releases/tag/v7.32.0) · 2026-12-16
+
+### Features
+
+- an engine change a person accepted merges on its own when green ([#1233](https://github.com/DiluxOne/.github/pull/1233))
+
 ## [7.31.0](https://github.com/DiluxOne/.github/releases/tag/v7.31.0) · 2026-12-16
 
 ### Features
@@ -20,6 +26,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.31.0 ([#1235](https://github.com/DiluxOne/.github/pull/1235))
 - keep the organisation's make pre-pr in step ([#1223](https://github.com/DiluxOne/.github/pull/1223))
 - release v7.30.5 ([#1234](https://github.com/DiluxOne/.github/pull/1234))
 - **deps:** Bump anthropics/claude-code-action from 1.0.296 to 1.0.298 ([#1221](https://github.com/DiluxOne/.github/pull/1221))
