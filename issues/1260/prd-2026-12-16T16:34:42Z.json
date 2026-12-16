@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1260,
+  "prd_sha256": "b13c33536a260f4d2ff17096ece7c45411302cc22ce33f040cb7a894eb76be02",
+  "prd": "### Problem\n\n`scripts/test-first.py` writes only the last 4000 characters of what a way's run printed (`run_one`), so on a browser test the setup's lines (each command in its group, with the tail of its output) are cut before the job log, and a run that \"could not run\" cannot be read. On DiluxOne/diluxone-users-wordpress#315 the network spec `tests/e2e/network/admin-fresh-install.spec.ts` (way `browser-network`) found a single site at the base and at the head (\"This is not a multisite installation\") although `network-setup.sh` checks the conversion before the test starts; the log shows nothing of that setup, so the cause cannot be told.\n\n### Scope\n\n`run_one` writes the whole of the run's output (stdout, then stderr) to the job log. The way's setup groups stay where repro-run.sh puts them, so the log stays readable.\n\n### Out of scope\n\nThe network failure on DiluxOne/diluxone-users-wordpress#315 itself: fixed once this log shows its cause, in its own change.\n\n### Acceptance criteria\n\n- C1: Given a way's run that prints more than 4000 characters, when `run_one` runs it, then everything it printed, its first line included, reaches the job log.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T16:34:42Z",
+  "policy": "DiluxOne/.github@e8cee1fe2ad679ce181eed0e00c53c1346ae1054",
+  "how": "own-bug"
+}
