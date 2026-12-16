@@ -140,7 +140,7 @@ def test_c2_maintainer_env_untouched_own_ports_destroyed(tmp_path):
     assert config["plugins"] == ["../.."], config
     assert config["mappings"]["wp-content/mu-plugins/x"] == "../../tests/mu", config
     # The offline block, which `apply` mounts through the override, is there too (#1211).
-    assert config["mappings"]["wp-content/mu-plugins/dx-offline.php"] == "../../build/dx-offline/dx-offline.php", config
+    assert config["mappings"]["wp-content/mu-plugins"] == "../../build/dx-offline/mu-plugins", config
     assert (work / ".wp-env.json").read_text() == json.dumps({"core": None, "plugins": ["."], "mappings": {"wp-content/mu-plugins/x": "./tests/mu"}})
     # Destroyed at the end, never only stopped, and its config removed.
     assert calls[0]["args"][:2] == ["wp-env", "start"] and calls[-1]["args"][:3] == ["wp-env", "destroy", "--force"], calls

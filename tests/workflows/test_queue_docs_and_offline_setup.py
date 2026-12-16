@@ -116,7 +116,7 @@ def requests(tmp_path, repo, cli, *urls):
     link = content / "dx-offline"
     if not link.exists():
         link.symlink_to(repo / "build" / "dx-offline" / "state")
-    done = subprocess.run(["php", str(harness), str(content), "1" if cli else "0", str(repo / "build" / "dx-offline" / "dx-offline.php"), *urls],
+    done = subprocess.run(["php", str(harness), str(content), "1" if cli else "0", str(repo / "build" / "dx-offline" / "mu-plugins" / "dx-offline.php"), *urls],
                           capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout)

@@ -17,7 +17,8 @@
 # keeps the network.
 #
 #   offline-setup.sh apply     from the checkout, before `npx wp-env start`:
-#                              mounts the plugin and its folder
+#                              mounts the plugin (in build/dx-offline/mu-plugins/,
+#                              as wp-content/mu-plugins, #1248) and its folder
 #                              (build/dx-offline/) through .wp-env.override.json,
 #                              keeping every key the repository's own override
 #                              has, with the hosts and the `setup` marker
@@ -77,17 +78,26 @@ apply() {
     # starts again from the repository's own override.
     was=$(jq 'if . == null then {} else . end' "$WAS")
   fi
-  cp "$HERE/offline-mu-plugin.php" "$DIR/dx-offline.php"
+  mkdir -p "$DIR/mu-plugins"
+  cp "$HERE/offline-mu-plugin.php" "$DIR/mu-plugins/dx-offline.php"
   printf '%s\n' "$list" | awk 'NF' > "$DIR/state/hosts"
   : > "$DIR/state/setup"
-  jq --arg plugin "./$DIR/dx-offline.php" --arg state "./$DIR/state" \
-    '.mappings = ((.mappings // {}) + {"wp-content/mu-plugins/dx-offline.php": $plugin, "wp-content/dx-offline": $state})' <<<"$was" > "$FILE.dx"
+  # wp-content/mu-plugins is a folder of the run, the runner's own, so the
+  # cli container can still write a test's must-use plugins there; a mount
+  # of the file alone has Docker create the folder as root (#1248). A
+  # repository that maps the folder itself keeps it, the plugin mounted in.
+  own=$(jq -r '(.mappings // {}) | has("wp-content/mu-plugins")' <<<"$was")
+  if [ "$own" != true ] && [ -f .wp-env.json ]; then
+    own=$(jq -r '(.mappings // {}) | has("wp-content/mu-plugins")' .wp-env.json 2>/dev/null || echo false)
+  fi
+  jq --arg dir "./$DIR/mu-plugins" --arg state "./$DIR/state" --argjson own "$own" \
+    '.mappings = ((.mappings // {}) + (if $own then {"wp-content/mu-plugins/dx-offline.php": ($dir + "/dx-offline.php")} else {"wp-content/mu-plugins": $dir} end) + {"wp-content/dx-offline": $state})' <<<"$was" > "$FILE.dx"
   mv "$FILE.dx" "$FILE"
 }
 
 block() {
   local list want site
-  [ -f "$DIR/state/hosts" ] && [ -f "$DIR/dx-offline.php" ] \
+  [ -f "$DIR/state/hosts" ] && [ -f "$DIR/mu-plugins/dx-offline.php" ] \
     || { echo "::error::offline-setup.sh: block without apply: run \`offline-setup.sh apply\` before \`npx wp-env start\`" >&2; return 2; }
   rm -f "$DIR/state/setup"
   # The hosts the plugin must allow: the local ones, the repository's, and the
@@ -140,9 +150,9 @@ STUB
 
   each apply
   t "apply succeeds" "$rc" 0
-  t "the must-use plugin mounted" "$(o '.mappings["wp-content/mu-plugins/dx-offline.php"]')" "./$DIR/dx-offline.php"
+  t "the must-use plugins' folder mounted" "$(o '.mappings["wp-content/mu-plugins"]')" "./$DIR/mu-plugins"
   t "its folder mounted" "$(o '.mappings["wp-content/dx-offline"]')" "./$DIR/state"
-  t "the plugin is the kind's" "$(cmp -s "$HERE/offline-mu-plugin.php" "$d/repo/$DIR/dx-offline.php" && echo same)" same
+  t "the plugin is the kind's" "$(cmp -s "$HERE/offline-mu-plugin.php" "$d/repo/$DIR/mu-plugins/dx-offline.php" && echo same)" same
   t "no repository host" "$(wc -c < "$d/repo/$DIR/state/hosts" | tr -d ' ')" 0
   t "WP-CLI keeps the network for the start" "$([ -f "$d/repo/$DIR/state/setup" ] && echo yes)" yes
   t "no site touched before the start" "$(wc -l < "$d/log" | tr -d ' ')" 0

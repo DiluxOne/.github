@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 KIND = ROOT / "kinds" / "wordpress-plugin"
 SCRIPT = KIND / "offline-setup.sh"
 PACK = yaml.safe_load((KIND / "pack.yml").read_text(encoding="utf-8"))
-MOUNT = {"wp-content/mu-plugins/dx-offline.php": "./build/dx-offline/dx-offline.php",
+MOUNT = {"wp-content/mu-plugins": "./build/dx-offline/mu-plugins",
          "wp-content/dx-offline": "./build/dx-offline/state"}
 
 
@@ -33,7 +33,7 @@ def test_c1_the_block_is_mounted_with_the_local_hosts_only(tmp_path):
     assert done.returncode == 0, done.stderr
     assert json.loads((tmp_path / ".wp-env.override.json").read_text()) == {"mappings": MOUNT}
     assert (tmp_path / "build/dx-offline/state/hosts").read_text() == ""
-    assert (tmp_path / "build/dx-offline/dx-offline.php").read_bytes() == (KIND / "offline-mu-plugin.php").read_bytes()
+    assert (tmp_path / "build/dx-offline/mu-plugins/dx-offline.php").read_bytes() == (KIND / "offline-mu-plugin.php").read_bytes()
 
 
 def test_c1_every_wp_env_the_engine_starts_is_offline():
