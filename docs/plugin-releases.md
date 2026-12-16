@@ -21,3 +21,7 @@ Production may run a development build for a while, as long as it got there thro
 ### Saying where it was tried
 
 The Release form (`Release X.Y.Z`) has an optional field, **Tried on (WordPress plugins)**: the site and the development build (`X.Y.Z-dev.N`) the maintainer tried, one per line. When it is filled in, the plugin's release notes quote it (`scripts/release-issue.py tried-on`, read only for a kind whose pack says `release: tried-on: true`). It never holds a release: the approval is still the person's acceptance of the issue, and any other kind ignores the field.
+
+## After a release
+
+Publishing a plugin opens nothing in the sites' repositories: no issue or pull request "update <plugin> to X.Y.Z" is opened in them on its own (the maintainer dropped it from #1128 on 2026-12-16). Each site's local environment updates to the published version the way that site's repository installs anything, as step 3 above says.
