@@ -33,6 +33,11 @@ What is red, and when it is reverted (assess):
   - the first attempt failed: its failed jobs are re-run once. A re-run that
     passes is flaky, said in the report, and nothing is reverted; one that
     fails again holds, and the merge is reverted;
+  - unless a failed job's log of that attempt shows the infrastructure (a
+    registry's rate limit or refusal, a runner lost: autopilot.infra_failure,
+    #1272): then nothing is reverted, the failed jobs run again on a later
+    sweep while autopilot.infra_plan allows it (to attempt 3), and then the
+    report names the run and the line for a person;
   - never a revert's own merge, never twice (the `reverted` label, or the
     Bug issue that names the commit), never with DX_AUTOPILOT=off or the
     autopilot off in the policy (the repository's .github/autonomy.yml can

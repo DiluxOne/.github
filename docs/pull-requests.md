@@ -213,8 +213,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    It reads where the red began: the first run of a workflow on the default
    branch that failed after a green one, on the merge commit of a pull
    request whose head passed the same jobs. Its failed jobs run again once:
-   green, and the run says it was flaky and nothing is reverted; red again,
-   and dilux-bot opens a Bug issue linking the merge, the failing run and the
+   green, and the run says it was flaky and nothing is reverted; red again
+   with a failed job's log that shows the infrastructure (a registry's rate
+   limit, a runner lost: the autopilot's own reading, #1272), and nothing is
+   reverted: the failed jobs run again on a later sweep, and after the last
+   re-run allowed the report names the run and the line for a person; red
+   again otherwise, and dilux-bot opens a Bug issue linking the merge, the failing run and the
    original pull request, a pull request `revert: <original title>` that
    closes it, labels the original `reverted` and reopens its issues (the
    cause is theirs to fix). The revert goes through the same checks and
