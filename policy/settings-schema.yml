@@ -255,7 +255,15 @@ files:
       limit: "`policy/**` and `rules/**` are always protected"
       read-by: [scripts/autonomy.py, scripts/no-widening.py]
       issue: "#78, #187, #561"
-      says: "The protected paths, always accepted and merged by a person. The organisation's list holds in its own repository; in any other, G7 protects its workflows, its own policy files and the paths its own file declares here."
+      says: "The protected paths. The organisation's list holds in its own repository, where a person's accepted issue merges them on its own when green, widening nothing and outside person-only (#1229); in any other, G7 protects its workflows, its own policy files and the paths its own file declares here, always merged by a person."
+    - key: person-only
+      merge: add-only
+      org: add-only
+      repo: add-only
+      limit: "`policy/**`, `rules/**` and `review-profiles/**` are always there"
+      read-by: [scripts/autonomy.py, scripts/no-widening.py]
+      issue: "#1229"
+      says: "What defines the controls themselves (the policies, the review, the gates, the workflows): always merged by a person, even a person's accepted issue in the organisation's own repository, where the rest of the constitution merges on its own when green and widening nothing."
     - key: person-merges
       merge: add-only
       org: add-only
@@ -346,10 +354,10 @@ files:
     - key: lanes.*.constitution-merge
       org: any
       repo: never
-      limit: only the bugfix-reproduced lane, and only a fix that widens nothing (scripts/no-widening.py)
+      limit: only the bugfix-reproduced, human-issue and delegated lanes, and only a change that widens nothing (scripts/no-widening.py); a person's lane only in the organisation's own repository and never with a person-only path
       read-by: [scripts/autonomy.py]
-      issue: "#397"
-      says: The caps within which a reproduced bug's fix in a protected path merges on its own.
+      issue: "#397, #1229"
+      says: The caps within which a reproduced bug's fix, or a person's accepted issue in the organisation's own repository, merges on its own in a protected path.
 
   # The review policy (scripts/policy.py): a repository's
   # .github/review-policy.yml is laid over it, lists added, values replaced,
