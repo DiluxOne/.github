@@ -1681,7 +1681,7 @@ def self_test():
     here_pol, there_pol = merge(org, {}, central), merge(org, {}, "o/product")
     for lane in PERSON_LANES:
         check(f"#1229 C1 {lane}: scripts/ or kinds/ in the organisation's own repository, widening nothing, within constitution-merge",
-              (constitution_merge(here_pol, lane, ["scripts/autopilot.py", "kinds/wordpress-plugin/pack.yml"], []),),
+              (constitution_merge(here_pol, lane, ["scripts/waiting.py", "kinds/wordpress-plugin/pack.yml"], []),),
               ((True, org["lanes"][lane]["constitution-merge"]),))
         check(f"#1229 C2 {lane}: a person-only path is a person's, named",
               [constitution_merge(here_pol, lane, [f], [])[0] for f in ("policy/autonomy.yml", "review-profiles/general.md", "rules/test-first.md",
