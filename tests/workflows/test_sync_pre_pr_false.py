@@ -17,8 +17,11 @@ def sync():
 
 
 def test_c1_pre_pr_false_reads_and_opens_nothing(capsys):
-    mod, calls = sync(), []
-    mod.gh = lambda *a, **k: calls.append(a)
+    mod = sync()
+
+    def gh(*args, **kwargs):
+        raise AssertionError(f"it read GitHub: gh {' '.join(args)}")
+
+    mod.gh = gh
     mod.sync_files({"name": "t"}, {"repos": {"t": {"pre-pr": False}}}, "", False, part="pre-pr")
-    assert calls == []
     assert "pre-pr: false" in capsys.readouterr().out
