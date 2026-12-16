@@ -107,3 +107,16 @@ def test_the_pack_names_its_block():
     assert pack.get("readme-block"), "the pack names no readme-block"
     text = (ROOT / "kinds" / "wordpress-plugin" / pack["readme-block"]).read_text(encoding="utf-8")
     assert text.startswith(START) and text.rstrip().endswith(END)
+
+
+def test_the_block_has_no_relative_link():
+    """The block is checked by the docs' link check here, in DiluxOne/.github,
+    where a link relative to the plugin's repository (`../../releases/...`)
+    names no file and fails it: every link it holds is absolute."""
+    import re
+
+    sync = load()
+    pack = sync.pack_of("wordpress-plugin") or {}
+    text = (ROOT / "kinds" / "wordpress-plugin" / pack["readme-block"]).read_text(encoding="utf-8")
+    relative = [t for t in re.findall(r"\]\(([^)]+)\)", text) if not re.match(r"https?://", t)]
+    assert not relative, relative
