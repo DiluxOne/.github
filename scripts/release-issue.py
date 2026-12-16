@@ -28,6 +28,11 @@ counts, read from the issue's timeline, never from its text.
                             or confirm (confirm while DX_AUTOPILOT is off),
                             which the release job reads before it waits for
                             a plan's decision on the receipts (#804)
+  release-issue.py tried-on FILE
+                            the release notes' quoted "Tried on" lines, from
+                            FILE (verify's answer), for a kind whose pack says
+                            `release: tried-on: true` (#1128); nothing for any
+                            other kind, or when the field is empty; exit 0
   release-issue.py --test   self-test
 
 Environment:
@@ -36,6 +41,8 @@ Environment:
           checkout, default .), CENTRAL (the checkout of DiluxOne/.github,
           default this script's repository), CENTRAL_PATH (how the command
           names CENTRAL, default CENTRAL)
+  tried-on: ROOT (the repository's checkout, default .), CENTRAL (the
+          checkout of DiluxOne/.github, default this script's repository)
   verify: VERSION, LABEL (the accepting label, default accepted),
           GITHUB_REPOSITORY, GH_TOKEN (issues: read); RELEASE_ISSUES_JSON, a
           file holding the GraphQL answer, replaces the call, and
@@ -207,6 +214,7 @@ QUERY = """query($owner: String!, $name: String!, $label: String!) {
       nodes {
         number
         title
+        body
         state
         stateReason
         labels(first: 50) { nodes { name } }
@@ -359,9 +367,48 @@ def verify(answer, version, label="accepted", role_of=None, mode=None, plan_hold
                 whys.append(f"#{node.get('number')} was accepted by {by}, whose role here is {shown(role)}: only a person with the admin or maintain role approves a release; one of them accepts it again (remove and add `{label}`)")
                 continue
             return {"ok": True, "version": version, "issue": node.get("number"), "by": by, "at": at,
+                    "tried_on": tried_on_of(node.get("body")),
                     "why": f"issue #{node.get('number')} `{wanted}`, accepted by {by} ({role}) at {at}"}
         whys.append(why)
     return {"ok": False, "version": version, "why": f"no issue `{wanted}` is accepted by a person: " + "; ".join(whys)}
+
+
+# The Release form's optional "Tried on (WordPress plugins)" (#1128): the
+# site and the X.Y.Z-dev.N the maintainer tried. Read only by a kind whose
+# pack says `release: tried-on: true`, quoted in the release notes, and
+# never part of the approval: verify returns it beside the verdict, and
+# nothing reads it to decide.
+TRIED_ON_ID = "tried-on"
+TRIED_ON_HEADING = next((s.get("heading") for s in (schema.schema().get("release") or {}).get("sections") or []
+                         if s.get("id") == TRIED_ON_ID), None) or "Tried on (WordPress plugins)"
+NO_RESPONSE = "_No response_"
+
+
+def tried_on_of(body):
+    """The text of the release issue's "Tried on" section, or None when it
+    has none, an empty one or the form's `_No response_`."""
+    try:
+        sections, _ = schema.parse(body if isinstance(body, str) else "")
+    except Exception:  # noqa: BLE001  a body that cannot be read says nothing
+        return None
+    for heading, text in sections:
+        if heading == TRIED_ON_HEADING:
+            text = (text or "").strip()
+            return text if text and text != NO_RESPONSE else None
+    return None
+
+
+def tried_on_notes(result, release):
+    """The release notes' quoted "Tried on" lines, from verify's answer, for
+    a kind whose `release:` says `tried-on: true`; "" otherwise (pure)."""
+    if not isinstance(release, dict) or release.get("tried-on") is not True:
+        return ""
+    text = result.get("tried_on") if isinstance(result, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    lines = [l.rstrip() for l in text.replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")]
+    quoted = "\n".join(("> " + l) if l else ">" for l in lines)
+    return f"\n**Tried on** (the development build the maintainer tried before publishing):\n\n{quoted}\n"
 
 
 def fetch(repo, label):
@@ -425,6 +472,22 @@ def main(argv):
                           os.environ.get("CENTRAL_PATH") or central)
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 1
+    if argv[:1] == ["tried-on"]:
+        # Never fails the release: a file that cannot be read quotes nothing.
+        result = None
+        if len(argv) > 1:
+            try:
+                with open(argv[1], encoding="utf-8") as fh:
+                    result = json.load(fh)
+            except (OSError, ValueError):
+                result = None
+        central = os.environ.get("CENTRAL") or os.path.join(HERE, "..")
+        try:
+            release = pack_release(central, kind_of(os.environ.get("ROOT", ".")))
+        except Exception:  # noqa: BLE001  an unreadable pack quotes nothing
+            release = None
+        sys.stdout.write(tried_on_notes(result, release))
+        return 0
     if argv[:1] == ["planned-mode"]:
         print(planned_mode())
         return 0
@@ -487,6 +550,15 @@ def self_test():
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": got {got!r}, want {want!r}"))
 
     check("the version from the title", version_of("Release 1.2.0"), "1.2.0")
+    # #1128: the Release form's "Tried on", quoted in the notes, never a verdict.
+    body = f"### Notes\n\n_No response_\n\n### {TRIED_ON_HEADING}\n\nsite.example local, 1.2.0-dev.4\n"
+    check("#1128: tried on, from the form's section", tried_on_of(body), "site.example local, 1.2.0-dev.4")
+    check("#1128: the form's 'No response' is none", tried_on_of(f"### {TRIED_ON_HEADING}\n\n_No response_\n"), None)
+    check("#1128: no section, no body: none", (tried_on_of("### Notes\n\nx\n"), tried_on_of(None)), (None, None))
+    notes = tried_on_notes({"tried_on": "a\n\nb"}, {"tried-on": True})
+    check("#1128: every line quoted, for a kind that reads it", ("> a\n>\n> b\n" in notes, "Tried on" in notes), (True, True))
+    check("#1128: nothing for a kind that does not read it", (tried_on_notes({"tried_on": "a"}, {}), tried_on_notes({"tried_on": "a"}, None)), ("", ""))
+    check("#1128: nothing when the field is empty or the answer unreadable", (tried_on_notes({"tried_on": None}, {"tried-on": True}), tried_on_notes(None, {"tried-on": True})), ("", ""))
     check("the title, with spaces around", version_of("  Release 1.2.0 "), "1.2.0")
     check("not a version: two numbers", version_of("Release 1.2"), None)
     check("not a version: a suffix", version_of("Release 1.2.0-beta"), None)

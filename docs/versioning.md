@@ -1,6 +1,6 @@
 # Versioning the engine
 
-What a version of this repository means for whoever calls its workflows, and how one is made. The products' own versions (a plugin's `X.Y.Z`, decided by the labels of what merged) are in [CONTRIBUTING.md](../CONTRIBUTING.md#how-a-change-becomes-a-version); this page is about the engine: the reusable workflows, the scripts and policy they run, the kinds and the workflow templates.
+What a version of this repository means for whoever calls its workflows, and how one is made. The products' own versions (a plugin's `X.Y.Z`, decided by the labels of what merged) are in [CONTRIBUTING.md](../CONTRIBUTING.md#how-a-change-becomes-a-version), and how their development builds are tried before a release in [plugin-releases.md](plugin-releases.md); this page is about the engine: the reusable workflows, the scripts and policy they run, the kinds and the workflow templates.
 
 ## What each part of a version means
 

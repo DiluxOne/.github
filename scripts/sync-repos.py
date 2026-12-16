@@ -51,8 +51,12 @@ archived and not excluded in repos.yml:
             org rulesets cover the repositories by the property.
   project   the repository linked to its Project (its entry's `project`);
             said when it has none.
-  files     repos.yml `files` (CODEOWNERS) and the opening block of
-            AGENTS.md (agents-block.md, between its dx:org markers). These
+  files     repos.yml `files` (CODEOWNERS), the opening block of
+            AGENTS.md (agents-block.md, between its dx:org markers) and, in
+            a public repository (its visibility on GitHub) whose kind's pack
+            names a `readme-block`, that block at the end of its README.md,
+            between its dx:dev-build markers (#1128; never a README.md
+            created). These
             never go straight to main: for a repository whose files differ,
             it opens an issue (Type Task, its body a PRD that passes G1,
             #432) and a pull request that closes it.
@@ -260,6 +264,9 @@ ORG = os.environ.get("DX_ORG", org.ORG)
 CENTRAL = os.path.join(HERE, "..")
 START = "<!-- dx:org:start"
 END = "<!-- dx:org:end -->"
+# The block of a public repository's README.md whose pack names one (#1128).
+README_START = "<!-- dx:dev-build:start"
+README_END = "<!-- dx:dev-build:end -->"
 # The autonomy policy's lane for what this script opens (policy/autonomy.yml).
 LANE = "org-sync"
 # What a sync reads from this checkout: a local change to any of them is not
@@ -295,22 +302,36 @@ def repositories(only, exclude):
     return [r for r in rows if r["name"] not in exclude and not r["isFork"] and (not only or r["name"] in only)]
 
 
-def with_block(agents, block):
-    """AGENTS.md with the organisation's block: replaced between its markers,
-    or put right after the first heading when it has none."""
+def with_block(agents, block, start=START, end=END, name="AGENTS.md", marker="dx:org", at_end=False):
+    """A file (AGENTS.md by default) with a block kept in step: replaced
+    between its markers (START and END, the dx:org block's, by default), or,
+    when it has none, put right after the first heading (at its end, with
+    AT_END)."""
     block = block.rstrip("\n") + "\n"
-    if agents.count(START) > 1 or agents.count(END) > 1 or (START in agents) != (END in agents) \
-            or (START in agents and agents.index(END) < agents.index(START)):
-        raise ValueError("AGENTS.md has a broken dx:org block (a marker missing, repeated or out of order); fix it by hand")
-    if START in agents and END in agents:
-        before = agents[: agents.index(START)]
-        after = agents[agents.index(END) + len(END):]
+    if agents.count(start) > 1 or agents.count(end) > 1 or (start in agents) != (end in agents) \
+            or (start in agents and agents.index(end) < agents.index(start)):
+        raise ValueError(f"{name} has a broken {marker} block (a marker missing, repeated or out of order); fix it by hand")
+    if start in agents and end in agents:
+        before = agents[: agents.index(start)]
+        after = agents[agents.index(end) + len(end):]
         return before + block.rstrip("\n") + after
+    if at_end:
+        return agents.rstrip("\n") + "\n\n" + block
     lines = agents.splitlines(keepends=True)
     for i, line in enumerate(lines):
         if line.startswith("# "):
             return "".join(lines[: i + 1]) + "\n" + block + "".join(lines[i + 1:])
     return block + "\n" + agents
+
+
+def readme_block(kind):
+    """The block the kind's pack names (`readme-block`, #1128) for a public
+    repository's README.md, or None when it names none."""
+    name = pack_of(kind).get("readme-block") if kind else None
+    if not name:
+        return None
+    with open(os.path.join(CENTRAL, "kinds", kind, name), encoding="utf-8") as fh:
+        return fh.read()
 
 
 def read_labels(path=None):
@@ -1234,7 +1255,8 @@ def adopt(repo, conf, labels, block, every, dry):
 
 
 def sync_files(repo, conf, block, dry, part="files"):
-    """The shared files (part "files": CODEOWNERS, the AGENTS.md block) or
+    """The shared files (part "files": CODEOWNERS, the AGENTS.md block, and
+    a public repository's README.md block when its pack names one) or
     the Dependabot file (part "dependabot"), each in its own issue and pull
     request."""
     full = f"{ORG}/{repo['name']}"
@@ -1285,6 +1307,18 @@ def sync_files(repo, conf, block, dry, part="files"):
             print("  no AGENTS.md: the organisation's block waits until the repository has one")
         elif with_block(agents, block) != agents:
             wanted["AGENTS.md"] = with_block(agents, block)
+        # A public repository whose kind's pack names a README block: its
+        # README.md says where its development build is (#1128). Its
+        # visibility is GitHub's (`gh repo list`), never a list.
+        readme = readme_block(repo_kind(full, default)) if repo.get("visibility") == "PUBLIC" else None
+        if readme is not None:
+            have = read("README.md")
+            if have is None:
+                print("  no README.md: the development build's block waits until the repository has one")
+            else:
+                got = with_block(have, readme, README_START, README_END, "README.md", "dx:dev-build", at_end=True)
+                if got != have:
+                    wanted["README.md"] = got
     if not wanted:
         print(f"  {'files' if part == 'files' else what} in step")
         return
@@ -5833,6 +5867,18 @@ def self_test():
             check(f"a broken block fails: {name}", False, "no error")
         except ValueError:
             check(f"a broken block fails: {name}", True)
+    # #1128: the README block, at the end of a README with none, its own error.
+    rb = f"{README_START} (x) -->\nBUILD\n{README_END}\n"
+    readme = with_block("# P\n\nIntro.\n", rb, README_START, README_END, "README.md", "dx:dev-build", at_end=True)
+    check("#1128: the README block goes at the end, once", readme == "# P\n\nIntro.\n\n" + rb
+          and with_block(readme, rb, README_START, README_END, "README.md", "dx:dev-build", at_end=True) == readme, readme)
+    try:
+        with_block(readme + readme, rb, README_START, README_END, "README.md", "dx:dev-build")
+        check("#1128: a broken README block fails, naming README.md", False, "no error")
+    except ValueError as exc:
+        check("#1128: a broken README block fails, naming README.md", "README.md has a broken dx:dev-build block" in str(exc), str(exc))
+    check("#1128: the wordpress-plugin pack names its README block, another kind none",
+          (readme_block("wordpress-plugin") or "").startswith(README_START) and readme_block("engine-test") is None and readme_block(None) is None, "")
     labels = read_labels()["labels"]
     names = [str(l["name"]) for l in labels]
     check("labels.yml: every label has a name, a colour and no repeat", all(re.fullmatch(r"[0-9A-F]{6}", str(l["color"])) for l in labels) and len(names) == len(set(names)), names)

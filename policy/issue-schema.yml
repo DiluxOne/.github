@@ -145,3 +145,10 @@ release:
       heading: Notes
       description: Optional. Anything the person who accepts it should know (a date it must wait for, a version it follows). What the version brings is in the changelog, written as the changes merged.
       required: false
+    # #1128: read only by a kind whose pack says `release: tried-on: true`
+    # (scripts/release-issue.py tried-on), quoted in the release notes when
+    # present; it never holds a release.
+    - id: tried-on
+      heading: Tried on (WordPress plugins)
+      description: Optional, and read only for a WordPress plugin. The site and the development build (`X.Y.Z-dev.N`) the maintainer tried before publishing, one per line (docs/plugin-releases.md). Quoted in the release notes; it never holds a release, and any other kind ignores it.
+      required: false

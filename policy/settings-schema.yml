@@ -694,6 +694,13 @@ files:
       read-by: [scripts/test-first.py, scripts/sync-repos.py, scripts/autopilot.py]
       issue: "#734, #842"
       says: Where the kind's tests are, which reproduction way runs each, which required check runs them (`check`, for gate G7), and what is never a test, for the "Test first" check.
+    - key: readme-block
+      org: any
+      repo: never
+      limit: a file of the pack, between dx:dev-build markers; written only to a public repository that has a README.md
+      read-by: [scripts/sync-repos.py]
+      issue: "#1128"
+      says: The block the files sync keeps at the end of a public repository's README.md (where its development build is and how to install it).
     - key: release.publishes-to
       org: any
       repo: never
@@ -736,6 +743,13 @@ files:
       read-by: [scripts/production-version.py]
       issue: "#287"
       says: Where the version in production is read, when it is not the last GitHub release.
+    - key: release.tried-on
+      org: any
+      repo: never
+      limit: "`true` or absent; never holds a release"
+      read-by: [scripts/release-issue.py]
+      issue: "#1128"
+      says: Whether the release notes quote the Release form's "Tried on (WordPress plugins)".
 
   # A WordPress plugin's caller of the shared workflows (#1179): an input
   # the repository passes itself in its own copy, which `sync-repos.py
