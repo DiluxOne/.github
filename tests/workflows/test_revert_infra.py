@@ -93,7 +93,8 @@ def test_c2_a_real_red_is_still_reverted(monkeypatch, tmp_path):
     mod = load()
     # A test that fails is the change's: no infrastructure line in its log.
     assert mod.autopilot.infra_failure(LOG_RED) == ""
-    assert mod.assess(run(2), PR, [JOB], CHECKS, infra="")[0] == "revert"
+    # As before: the call the scan made before #1272, and the scan that now reads the log.
+    assert mod.assess(run(2), PR, [JOB], CHECKS)[0] == "revert"
     plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_RED)
     assert [p["kind"] for p in plan] == ["revert"]
     assert "revert planned" in report
