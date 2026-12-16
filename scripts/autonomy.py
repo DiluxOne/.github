@@ -177,6 +177,13 @@ def merge(org, repo, where=""):
     extra = [p for p in (repo.get("constitution") or []) if isinstance(p, str)]
     out["constitution"] = list(org.get("constitution") or []) + [p for p in extra if p not in (org.get("constitution") or [])]
     out["protected"] = protected_paths(org.get("constitution"), extra, where)
+    # #1229: what is always a person's, whatever the lane; a repository adds
+    # to it, never takes a path away. `engine`: the organisation's own
+    # repository, named (an unnamed one fails closed), where a person's
+    # accepted issue may merge a protected path outside it.
+    more = [p for p in (repo.get("person-only") or []) if isinstance(p, str) and p]
+    out["person-only"] = list(org.get("person-only") or []) + [p for p in more if p not in (org.get("person-only") or [])]
+    out["engine"] = bool(where) and where == CENTRAL
     # How the autopilot settles a choice (#247): `guided` asks a maintainer,
     # `full` decides and logs it. A repository may choose up to the
     # organisation's ceiling; guided is always allowed (it is stricter).
@@ -248,7 +255,7 @@ def merge(org, repo, where=""):
     return out
 
 
-TOP_KEYS = {"claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-merges", "planned-release", "security-patch", "lanes"}
+TOP_KEYS = {"claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes"}
 BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
 MODES = ("guided", "full")
@@ -256,13 +263,21 @@ MODES = ("guided", "full")
 # policy/settings-schema.yml says it (#568, its `repo:`); any other key is
 # never a repository's. The self-test holds the two together.
 REPO_RULES = {"autopilot": "stricter", "autopilot-mode": "up-to-ceiling", "budgets-usd.*": "lower-only",
-              "claims.*": "lower-only", "constitution": "add-only", "person-merges": "add-only",
+              "claims.*": "lower-only", "constitution": "add-only", "person-only": "add-only", "person-merges": "add-only",
               "lanes.*.enabled": "stricter", "lanes.*.accept": "stricter", "lanes.*.repositories": "stricter",
               "lanes.*.merge": "up-to-ceiling"}
 LANE_KEYS = {"description", "accept", "type", "origin", "repositories", "evidence", "merge", "ceiling", "constitution-merge", "enabled"}
-# The one lane whose fix may merge in a protected path, and only when it
-# widens nothing (#397, constitution_merge()).
+# The reproduced bug's lane, whose fix may merge in a protected path
+# anywhere, and only when it widens nothing (#397, constitution_merge()).
 CONSTITUTION_LANE = "bugfix-reproduced"
+# The lanes of an issue a person accepted (#1229): in the organisation's
+# own repository only, a protected path outside `person-only` merges when
+# the change widens nothing.
+PERSON_LANES = ("human-issue", "delegated")
+# Every lane that may have `constitution-merge`.
+CONSTITUTION_LANES = (CONSTITUTION_LANE,) + PERSON_LANES
+# What `person-only` always holds.
+PERSON_ONLY_ALWAYS = ("policy/**", "rules/**", "review-profiles/**")
 
 
 def problems(policy):
@@ -290,6 +305,13 @@ def problems(policy):
         for path in ("policy/**", "rules/**"):
             if path not in constitution:
                 out.append(f"constitution: {path} is always protected")
+    po = policy.get("person-only")
+    if not isinstance(po, list) or not all(isinstance(p, str) and p for p in po):
+        out.append("person-only: a list of paths")
+    else:
+        for path in PERSON_ONLY_ALWAYS:
+            if path not in po:
+                out.append(f"person-only: {path} is always there")
     am = policy.get("autopilot-mode", {"default": "guided", "ceiling": "guided"})
     if not isinstance(am, dict) or am.get("default") not in MODES or am.get("ceiling", am.get("default")) not in MODES:
         out.append("autopilot-mode: default and ceiling, each guided or full")
@@ -327,8 +349,8 @@ def problems(policy):
             out.append(f"lanes.{name}.repositories: a list of names, or [\"*\"]")
         if lane.get("accept") == "policy" and not isinstance(lane.get("origin"), dict):
             out.append(f"lanes.{name}.origin: a lane that accepts by policy names who opens its issues")
-        if "constitution-merge" in lane and name != CONSTITUTION_LANE:
-            out.append(f"lanes.{name}.constitution-merge: only the {CONSTITUTION_LANE} lane may merge in a protected path")
+        if "constitution-merge" in lane and name not in CONSTITUTION_LANES:
+            out.append(f"lanes.{name}.constitution-merge: only the {', '.join(CONSTITUTION_LANES)} lanes may merge in a protected path")
         for part in ("merge", "ceiling", "constitution-merge"):
             if part not in lane:
                 if part == "merge":
@@ -360,14 +382,25 @@ def constitution_merge(policy, lane_name, protected, widening):
     """(may it merge, the caps or why not) for a pull request of LANE_NAME
     that touches the protected paths PROTECTED (the golden rule, #397).
     Nothing protected: the lane's own `merge`. Otherwise only a lane with
-    `constitution-merge`, and only when WIDENING (scripts/no-widening.py's
+    `constitution-merge` (a person's issue, #1229, only in the
+    organisation's own repository, `engine`, and never with a `person-only`
+    path), and only when WIDENING (scripts/no-widening.py's
     lines, ["unknown"] when it could not tell) is empty: a change that widens
     a permission, a lane or a limit is always a person's. Pure."""
     lane = (policy.get("lanes") or {}).get(lane_name) or {}
     if not protected:
         return True, lane.get("merge") or {}
     shown = ", ".join(protected[:3])
-    caps = lane.get("constitution-merge") if lane_name == CONSTITUTION_LANE else None
+    caps = lane.get("constitution-merge") if lane_name in CONSTITUTION_LANES else None
+    if caps and lane_name in PERSON_LANES:
+        # #1229: a person's accepted issue, only in the organisation's own
+        # repository, and never a path that defines the controls.
+        if not policy.get("engine"):
+            caps = None
+        else:
+            held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in policy.get("person-only") or PERSON_ONLY_ALWAYS)]
+            if held:
+                return False, f"it touches what defines the controls ({', '.join(held[:3])}): a person merges it"
     if not caps:
         return False, f"it touches rules that govern autonomy ({shown}): a person merges it"
     if widening:
@@ -1630,13 +1663,49 @@ def self_test():
           constitution_merge(org, CONSTITUTION_LANE, ["scripts/x.py"], []), (True, org["lanes"][CONSTITUTION_LANE]["constitution-merge"]))
     check("golden rule: nothing protected, the lane's own merge caps", constitution_merge(org, CONSTITUTION_LANE, [], []), (True, org["lanes"][CONSTITUTION_LANE]["merge"]))
     check("golden rule: no other lane may have constitution-merge",
-          problems({**org, "lanes": {**org["lanes"], "human-issue": {**org["lanes"]["human-issue"], "constitution-merge": {"max-risk": "high", "max-complexity": "high"}}}}),
-          ["lanes.human-issue.constitution-merge: only the bugfix-reproduced lane may merge in a protected path"])
+          problems({**org, "lanes": {**org["lanes"], "platform": {**org["lanes"]["platform"], "constitution-merge": {"max-risk": "high", "max-complexity": "high"}}}}),
+          ["lanes.platform.constitution-merge: only the bugfix-reproduced, human-issue, delegated lanes may merge in a protected path"])
     check("golden rule: a repository cannot set constitution-merge",
           merge(org, {"lanes": {CONSTITUTION_LANE: {"constitution-merge": {"max-risk": "high", "max-complexity": "high"}}}})["lanes"][CONSTITUTION_LANE]["constitution-merge"],
           org["lanes"][CONSTITUTION_LANE]["constitution-merge"])
     check("golden rule: a repository cannot give constitution-merge to another lane",
-          "constitution-merge" in merge(org, {"lanes": {"human-issue": {"constitution-merge": {"max-risk": "high", "max-complexity": "high"}}}})["lanes"]["human-issue"], False)
+          "constitution-merge" in merge(org, {"lanes": {"platform": {"constitution-merge": {"max-risk": "high", "max-complexity": "high"}}}})["lanes"]["platform"], False)
+    check("#1229 C5 a repository cannot raise a person's lane's constitution-merge",
+          merge({**org, "lanes": {**org["lanes"], "human-issue": {**org["lanes"]["human-issue"], "constitution-merge": {"max-risk": "medium", "max-complexity": "low"}}}},
+                {"lanes": {"human-issue": {"constitution-merge": {"max-risk": "high", "max-complexity": "high"}}}})["lanes"]["human-issue"]["constitution-merge"],
+          {"max-risk": "medium", "max-complexity": "low"})
+
+    # #1229: a person's accepted issue in the organisation's own repository
+    # merges a protected path outside person-only, widening nothing.
+    central = sys.modules["org"].CENTRAL
+    here_pol, there_pol = merge(org, {}, central), merge(org, {}, "o/product")
+    for lane in PERSON_LANES:
+        check(f"#1229 C1 {lane}: scripts/ or kinds/ in the organisation's own repository, widening nothing, within constitution-merge",
+              (constitution_merge(here_pol, lane, ["scripts/waiting.py", "kinds/wordpress-plugin/pack.yml"], []),),
+              ((True, org["lanes"][lane]["constitution-merge"]),))
+        check(f"#1229 C2 {lane}: a person-only path is a person's, named",
+              [constitution_merge(here_pol, lane, [f], [])[0] for f in ("policy/autonomy.yml", "review-profiles/general.md", "rules/test-first.md",
+                                                                       ".github/workflows/claude-review.yml", "scripts/autonomy.py", "scripts/review-type.sh",
+                                                                       "kinds/wordpress-plugin/rules.yml", "AGENTS.md")],
+              [False] * 8)
+        check(f"#1229 C2 {lane}: the reason names the path",
+              "scripts/no-widening.py" in constitution_merge(here_pol, lane, ["scripts/x.py", "scripts/no-widening.py"], [])[1], True)
+        check(f"#1229 C3 {lane}: a widening, or not knowing, is a person's",
+              (constitution_merge(here_pol, lane, ["scripts/x.py"], ["x.yml: job a gets contents it did not have"])[0],
+               constitution_merge(here_pol, lane, ["scripts/x.py"], ["unknown"])[0]), (False, False))
+        check(f"#1229 {lane}: nothing changes in any other repository, or an unnamed one",
+              (constitution_merge(there_pol, lane, [".github/autonomy.yml"], [])[0], constitution_merge(merge(org, {}), lane, ["scripts/x.py"], [])[0]),
+              (False, False))
+    check("#1229 C5 person-only always holds policy/**, rules/** and review-profiles/**",
+          problems({**org, "person-only": ["scripts/x.py"]}),
+          ["person-only: policy/** is always there", "person-only: rules/** is always there", "person-only: review-profiles/** is always there"])
+    check("#1229 C5 a repository adds to person-only, never takes one away",
+          (merge(org, {"person-only": ["scripts/x.py"]}, central)["person-only"] == org["person-only"] + ["scripts/x.py"],
+           merge(org, {"person-only": []}, central)["person-only"] == org["person-only"]), (True, True))
+    check("#1229 C5 a repository's added person-only path holds",
+          constitution_merge(merge(org, {"person-only": ["scripts/x.py"]}, central), "human-issue", ["scripts/x.py"], [])[0], False)
+    check("#1229 the reproduced bug's lane keeps its rule: a person-only path, widening nothing",
+          constitution_merge(here_pol, CONSTITUTION_LANE, ["policy/autonomy.yml"], [])[0], True)
 
     # The golden rule: every protected path is high risk, so it never merges on its own.
     default = load(os.path.join(HERE, "..", "policy", "review-policy.default.yml"))

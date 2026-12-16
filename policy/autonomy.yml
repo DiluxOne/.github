@@ -9,17 +9,27 @@
 # to. Anything else that would widen it is ignored, with a warning.
 # `autonomy.py check` holds this file to its schema in CI.
 #
-# The golden rule: this file, the gates and the workflows that apply them
-# (`constitution` below) are always accepted and merged by a person.
+# The golden rule: what defines the controls themselves (`person-only`
+# below: this file and the other policies, the review, its rules and
+# profiles, the gates and the workflows that apply them) is always merged by
+# a person. The rest of the engine (`constitution`) is protected too: an
+# issue a person accepted for this repository (lanes `human-issue` and
+# `delegated`, #1229) merges there on its own only within its
+# `constitution-merge`, when the review does not block and finds every
+# criterion met, and the change widens no permission, secret, lane or limit
+# (scripts/no-widening.py). The release lane's scenarios, not a person's
+# stamp, are what hold such a change before v7 moves. In any other
+# repository nothing changes: its protected paths stay a person's.
 # The list holds in this repository, where those paths are the engine; in
 # any other, G7 protects its workflows, its own policy files and the paths
 # its own .github/autonomy.yml adds here, so a product's scripts/ is
 # ordinary code there (#561, scripts/autonomy.py protected_paths).
 # Autonomy cannot widen itself. Every path here is also high risk in the
-# review policy (this repository's or the default), so the auto-merge
-# decision never merges them; scripts/autonomy.py's self-test fails if one is
-# not, or if any lane could merge a change that widens autonomy. Two narrow
-# exceptions. A reported bug the reproduction confirmed (the
+# review policy (this repository's or the default), so the review's own
+# auto-merge never merges them; scripts/autonomy.py's self-test fails if one
+# is not, or if any lane could merge a change that widens autonomy or
+# touches a `person-only` path (but the reproduced bug's, below). Besides
+# the person's issue above, two narrow exceptions. A reported bug the reproduction confirmed (the
 # `bugfix-reproduced` lane, `constitution-merge`, #397) is accepted by
 # policy wherever it is, and its fix merges on its own in these paths only
 # when it widens no permission, lane or limit: no lane added or opened up,
@@ -99,6 +109,75 @@ constitution:
   - "rules/**"
   - "docs/model.md"
   # Who the organisation and its App are (#191).
+  - "org.yml"
+
+# What defines the controls themselves (#1229): a change to one of these
+# paths is always merged by a person, whatever the lane, even a person's
+# accepted issue in this repository. The policies, the review (its
+# workflows, profiles, rules, suppressions and the scripts that rate and
+# verify it), the gates (G3 to G8) and what decides a merge, the rules and
+# the model every agent reads, and the workflows, where permissions and
+# secrets live (the autopilot cannot push them anyway). A repository's own
+# file may add paths, never remove one; `policy/**`, `rules/**` and
+# `review-profiles/**` are always here. The reproduced bug's lane keeps its
+# own rule (`constitution-merge` with no-widening, #397).
+person-only:
+  - "policy/**"
+  - "rules/**"
+  - "review-profiles/**"
+  - ".github/workflows/**"
+  - ".github/review-policy.yml"
+  - ".github/review-suppressions.yml"
+  - ".github/CODEOWNERS"
+  - "kinds/*/review-profile.md"
+  - "kinds/*/rules.yml"
+  - "kinds/*/surface.yml"
+  - "kinds/*/suppressions.md"
+  - "scripts/autonomy.py"
+  - "scripts/no-widening.py"
+  - "scripts/policy.py"
+  - "scripts/surface.py"
+  - "scripts/test-first.py"
+  - "scripts/release-gate.py"
+  - "scripts/security-gate.py"
+  - "scripts/issue-gate.sh"
+  - "scripts/issue-schema.py"
+  - "scripts/conventions.sh"
+  - "scripts/caller-contract.py"
+  - "scripts/fixed-review.py"
+  - "scripts/review-*"
+  # The scripts that enforce a control a workflow applies (#1233's review):
+  # who decides, the guards on accept and steer, the receipts and seals,
+  # the bot's posts and commits, the impact a review reads, the
+  # reproduction, the security patch, the agents' keys and manifests.
+  - "scripts/deciders.py"
+  - "scripts/accept-guard.sh"
+  - "scripts/steer-guard.sh"
+  - "scripts/receipts.py"
+  - "scripts/engine-post.py"
+  - "scripts/api-commit.py"
+  - "scripts/impact.py"
+  - "scripts/repro-*"
+  - "scripts/security-patch*"
+  - "scripts/agent-keys.py"
+  - "scripts/agent-manifests.py"
+  # G7 and G8 themselves, the release's proof and lane (the net every
+  # engine change crosses before v7 moves), the tokens, forks, claims and
+  # credits (#1233's review).
+  - "scripts/autopilot.py"
+  - "scripts/revert.py"
+  - "scripts/release-issue.py"
+  - "scripts/release-lane.py"
+  - "scripts/release-scenarios.py"
+  - "scripts/policy-receipts.py"
+  - "scripts/carry-lock.py"
+  - "scripts/app-token.sh"
+  - "scripts/fork-pr.py"
+  - "scripts/claim.py"
+  - "scripts/credits.py"
+  - "AGENTS.md"
+  - "CLAUDE.md"
+  - "docs/model.md"
   - "org.yml"
 
 # How the autopilot settles a choice the PRD and the Spec leave open, when
@@ -187,13 +266,14 @@ lanes:
   # #397); G7 merges only a pull request that carries it with the SHA-256
   # the PRD sealed (#84), and for another way's test only once it passed
   # there again, at the head.
-  # constitution-merge (#397): the one exception to the golden rule. A fix
-  # in a protected path merges on its own within these caps, and only when
-  # it widens no permission, lane or limit (scripts/no-widening.py, from git
+  # constitution-merge (#397): a fix in a protected path, a person-only
+  # one included, merges on its own within these caps, and only when it
+  # widens no permission, lane or limit (scripts/no-widening.py, from git
   # alone: base against head); otherwise a person merges it. `high`
   # because the review's floor for every protected path is high whatever
-  # the change: the check, not the rating, is what holds it. Only this lane
-  # may have it (scripts/autonomy.py), and a repository cannot set it.
+  # the change: the check, not the rating, is what holds it. Only this lane,
+  # human-issue and delegated may have it (scripts/autonomy.py), and a
+  # repository cannot set it.
   bugfix-reproduced:
     description: A reported bug that the reproduction confirmed with a failing test.
     accept: policy
@@ -210,14 +290,20 @@ lanes:
   # Trust that remains (stated, not hidden): the autopilot acts with
   # dilux-bot's token, the same App that writes the receipts branch, so a
   # misled agent could write a seal; an App of its own for receipts is the
-  # next step. What it can never do is merge a protected path or a Critical
-  # issue, nor merge while the review blocks.
+  # next step. What it can never do is merge a person-only path, a change
+  # that widens autonomy, a protected path outside DiluxOne/.github or a
+  # Critical issue, nor merge while the review blocks.
   human-issue:
-    description: An issue a person accepted, worked by the autopilot (#83) to a merged pull request unless it is marked Critical or touches the protected paths.
+    description: An issue a person accepted, worked by the autopilot (#83) to a merged pull request unless it is marked Critical, touches a person-only path or widens autonomy, or touches a protected path outside DiluxOne/.github.
     accept: human
     repositories: ["*"]
     merge: {max-risk: medium, max-complexity: high}
     ceiling: {max-risk: high, max-complexity: high}
+    # #1229: in DiluxOne/.github only, a protected path outside `person-only`
+    # merges within these caps when the change widens nothing. `high`
+    # because the review's floor for every protected path is high whatever
+    # the change: the checks, not the rating, are what hold it.
+    constitution-merge: {max-risk: high, max-complexity: high}
 
   # An organisation decision carried out in each repository (#179, #189): a
   # native sub-issue of an issue a person accepted is accepted by policy, so
@@ -244,6 +330,8 @@ lanes:
     evidence: The parent's acceptance by a person, read from its history, and the sub-issue's link to it.
     merge: {max-risk: medium, max-complexity: high}
     ceiling: {max-risk: high, max-complexity: high}
+    # #1229: as human-issue, in DiluxOne/.github only.
+    constitution-merge: {max-risk: high, max-complexity: high}
 
   # Mechanical sync pull requests (#155): the Task issue and the pull request
   # scripts/sync-repos.py opens in a repository (`files`, `callers`,

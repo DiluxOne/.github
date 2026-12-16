@@ -52,7 +52,9 @@ name: Auto-merge
 # PRD says it was written (scripts/repro-run.sh run-ref, at the head), and
 # only `passed` merges, said by that job and read again from its JUnit
 # report by the decision, which runs nothing of the repository's; a unit test runs in the pull request's unit suite,
-# as before. A protected path merges only in that lane, within its
+# as before. A protected path merges only in that lane, or (#1229) in this
+# organisation's own repository for an issue a person accepted (`human-issue`,
+# `delegated`) when it touches no `person-only` path, within the lane's
 # `constitution-merge`, and only when the change widens no permission, lane
 # or limit (scripts/no-widening.py, merge base against head, #397);
 # anything it widens or cannot tell, a person merges.
@@ -414,15 +416,18 @@ jobs:
               fi
             fi
           fi
-          # The golden rule's one exception (#397): a reproduced bug's fix in
-          # a protected path merges only if it widens no permission, lane or
-          # limit, read from git (scripts/no-widening.py, merge base against
-          # head); not knowing counts as widening.
+          # The golden rule's exceptions (#397, #1229): a reproduced bug's
+          # fix, or a person's accepted issue in this organisation's own
+          # repository, in a protected path merges only if it widens no
+          # permission, lane or limit, read from git (scripts/no-widening.py,
+          # merge base against head, given the lane: for a person's issue
+          # only a person-only path counts as code); not knowing counts as
+          # widening.
           echo unknown > "$RUNNER_TEMP/widening"
-          if [ "$LANE" = bugfix-reproduced ]; then
+          if [ "$LANE" = bugfix-reproduced ] || [ "$LANE" = human-issue ] || [ "$LANE" = delegated ]; then
             if [ -d "$RUNNER_TEMP/repo/.git" ] || git clone -q --filter=blob:none --no-checkout "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/repo"; then
               if git -C "$RUNNER_TEMP/repo" fetch -q origin "$BASE" "$HEAD"; then
-                rc=0; (cd "$RUNNER_TEMP/repo" && python3 "$RUNNER_TEMP/central/scripts/no-widening.py" check "$BASE" "$HEAD") > "$RUNNER_TEMP/widening" || rc=$?
+                rc=0; (cd "$RUNNER_TEMP/repo" && python3 "$RUNNER_TEMP/central/scripts/no-widening.py" check "$BASE" "$HEAD" "$LANE") > "$RUNNER_TEMP/widening" || rc=$?
                 case $rc in
                   0) : > "$RUNNER_TEMP/widening" ;;
                   1) [ -s "$RUNNER_TEMP/widening" ] || echo unknown > "$RUNNER_TEMP/widening" ;;
