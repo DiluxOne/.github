@@ -34,7 +34,7 @@ pre-pr:
   - the review rules (scripts/review-rules.php with this pack's rules.yml)
 
 # How it runs them (`pre-pr-make`) is what runs on a workstation: Plugin
-# Check, the unit tests on the oldest PHP and the network suites stay the
+# Check, the unit tests on the oldest PHP and the E2E network suite stay the
 # pull request's and the queue's. `scripts/sync-repos.py pre-pr` writes these lines into
 # the repository's dx.mk, the `pre-pr` target its Makefile includes (#479,
 # scripts/pre-pr.py render). `run` is bash, one command a line, from the
@@ -43,30 +43,121 @@ pre-pr:
 # plugin-checks-wp.yml calls; the unit tests are the kind's declared unit
 # suite (`unit:` below, scripts/unit-suite.py), as its unit job runs them. The E2E specs are those repro.affected maps for
 # the branch's changes against origin/main (scripts/e2e-run.sh), every suite
-# when it touches a path nothing maps; DX_CENTRAL is the organisation's
+# when it touches a path nothing maps. The sites are cut off from the
+# internet by a must-use plugin mounted before `npx wp-env start` and closed
+# after it, whose afterStart keeps the network for WP-CLI, before the first
+# test; the checkout is put back after its wp-env is destroyed (offline-setup.sh,
+# #1147, #1211). DX_CENTRAL is the organisation's
 # checkout (`dx check` sets it; the autopilot's is .dx-central, the
 # default). The lines run as one script, so a variable set on one is there on
 # the next. A repository adds its own steps as prerequisites in its Makefile
-# (`pre-pr: my-check`), never in dx.mk.
+# (`pre-pr: my-check`), never in dx.mk. WP-CLI is the one tools/versions.yml
+# pins (#1068, scripts/tool.sh), the very one CI's i18n jobs install, put
+# in the git directory (never in the tree; outside a checkout, a folder
+# of TMPDIR) and first on PATH (a checkout of
+# the organisation older than the script keeps the system's); with it the
+# last line extracts the shipped tree's strings as the pull request's i18n
+# check does, a warning failing it (its text domain read from the plugin's
+# `Text Domain` header, as WP-CLI does with no --domain: the checkout's
+# folder is not the slug). The sites are the pre-pr's own (#1203): its
+# wp-env config in build/pre-pr (scripts/pre-pr.py wp-env: the checkout's
+# .wp-env.json and its override, its paths read from there; its lifecycle
+# scripts run from there, as wp-env runs them, so their `wp-env run` reaches
+# the pre-pr's environment), so wp-env, which names an environment after its config's path,
+# never touches the one the checkout's config runs (`make env`); on ports of
+# its own, DX_PRE_PR_PORT and the next, by default the first two free ones after every port
+# the checkout's environment may hold (wp-env's 8888 and 8889, WP_ENV_PORT,
+# WP_ENV_TESTS_PORT and the ports its config names), which WP_BASE_URL and
+# WP_NETWORK_URL name as CI's do; destroyed and removed at the end, never
+# only stopped. The integration suite runs where plugin-tests-wp.yml's
+# integration jobs run it, read from the checkout's caller of that workflow
+# (scripts/pre-pr.py integration-targets: `integration-targets`, or the
+# network unless `multisite` is false): the single site first, then the
+# tests site made a subdirectory network with the plugin network-activated
+# (network-setup.sh, the browser-network way's too). E2E runs from the
+# checkout, where Playwright's configuration is; a script anywhere under
+# tests/ (tests/E2E/ too, #1224) or a playwright*.config.* that calls
+# `wp-env run` itself would reach the checkout's own
+# environment, so then E2E is left to the pull request, saying so, and the
+# repository that wants it locally names `e2e` in `pre-pr-own`. No repository runs an image of its own
+# (`WP_CLI_IMAGE`): the drift check reports a Makefile that still names
+# another (scripts/pre-pr.py tool_drift). `image` is the PHP image that
+# composer, php and wp run in (#1203, scripts/pre-pr.py in_image): none of
+# them runs on the host, whose PHP and Composer are the person's own; the
+# official Composer image, on the latest PHP as `settings.php.tools`, with
+# the checkout, DX_TOOLS, the organisation's checkout and TMPDIR mounted
+# where they are. A person sets DX_PHP_IMAGE or DX_RUN to run another.
 pre-pr-make:
+  image: composer:2
   run:
     - central=${DX_CENTRAL:-.dx-central}
-    - test -f "$central/scripts/e2e-run.sh" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }
+    - 'test -f "$central/scripts/pre-pr.py" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
+    - central=$(cd "$central" && pwd -P)
+    - dx_tools=${DX_TOOLS:-"$(git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/dx-pre-pr")/dx-tools"}
+    - 'if [ -f "$central/scripts/tool.sh" ]; then bash "$central/scripts/tool.sh" wp-cli "$dx_tools/wp"; case ":$PATH:" in *":$dx_tools/bin:"*) ;; *) export PATH="$dx_tools:$PATH" ;; esac; fi'
     - composer install --no-interaction --prefer-dist --no-progress
     - composer lint
     - composer stan
     - composer psalm:taint
     - KIND=wordpress-plugin python3 "$central/scripts/unit-suite.py" run
-    - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check languages; fi
+    - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check .; fi
     - npm ci --no-audit --no-fund
-    - npx wp-env start
-    - npx wp-env run tests-cli sh -c "cd wp-content/plugins/${PWD##*/} && php vendor/bin/phpunit -c phpunit-integration.xml"
+    - bash "$central/kinds/wordpress-plugin/offline-setup.sh" apply
+    - WP_ENV_CORE=$(bash "$central/kinds/wordpress-plugin/wp-core.sh")
+    - export WP_ENV_CORE
+    - ports=$(python3 "$central/scripts/pre-pr.py" wp-env build/pre-pr)
+    - read -r WP_ENV_PORT WP_ENV_TESTS_PORT <<< "$ports"
+    - export WP_ENV_PORT WP_ENV_TESTS_PORT WP_BASE_URL="http://localhost:$WP_ENV_PORT" WP_NETWORK_URL="http://localhost:$WP_ENV_TESTS_PORT"
+    - slug=${PWD##*/}
+    - (cd build/pre-pr && npx wp-env start)
+    - (export DX_OFFLINE_DIR="$PWD/build/dx-offline"; cd build/pre-pr && bash "$central/kinds/wordpress-plugin/offline-setup.sh" block)
+    - targets=$(python3 "$central/scripts/pre-pr.py" integration-targets)
+    - 'for site in $targets; do if [ "$site" = network ]; then (cd build/pre-pr && bash "$central/kinds/wordpress-plugin/network-setup.sh" "$slug"); fi; echo "pre-pr: integration suite, $site"; (cd build/pre-pr && npx wp-env run tests-cli sh -c "cd wp-content/plugins/$slug && php vendor/bin/phpunit -c phpunit-integration.xml"); done'
     - plan=$(git diff --name-only origin/main...HEAD | DIR=. REPO_POLICY=.github/review-policy.yml python3 "$central/scripts/repro-ways.py" affected 2>/dev/null) || plan='{"targeted":false}'
-    - TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run
+    - 'if grep -rqsE --include="*.[cm]js" --include="*.js" --include="*.ts" "wp-env.{0,4}run" tests playwright*.config.*; then echo "pre-pr: E2E left to the pull request: its specs call wp-env run from the checkout, which reaches the checkout''s own environment (make env), not the pre-pr''s; name e2e in pre-pr-own to run them yourself" >&2; else TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run; fi'
     - tree=$(STAGE_ROOT=$(mktemp -d) bash "$central/scripts/stage-plugin.sh" "${PWD##*/}")
     - php "$central/scripts/review-rules.php" --kind wordpress-plugin --repo . --tree "$tree"
+    - 'if command -v wp >/dev/null; then out=$(wp i18n make-pot "$tree" "$tree.pot" 2>&1) || { printf "%s\n" "$out" >&2; exit 1; }; if printf "%s\n" "$out" | grep -E "^(Warning|Error):" >&2; then echo "pre-pr: wp i18n make-pot reported warnings, as the i18n check of the pull request does" >&2; exit 1; fi; fi'
   finally:
-    - npx wp-env stop
+    - (cd build/pre-pr && npx wp-env destroy --force)
+    - rm -rf build/pre-pr
+    - bash "${DX_CENTRAL:-.dx-central}/kinds/wordpress-plugin/offline-setup.sh" restore
+  # The steps a repository may run itself (#1203): it names them in its
+  # .github/review-policy.yml (`pre-pr-own: [lint, e2e]`), runs them as
+  # prerequisites of its own (`pre-pr: my-lint`), and its dx.mk leaves out
+  # their lines. Each entry is a text that exactly one line of `run` holds.
+  steps:
+    lint: [composer lint]
+    analysis: [composer stan, "composer psalm:taint"]
+    unit: ['unit-suite.py" run']
+    translations: ['plugin-i18n.sh" check']
+    integration: ['pre-pr.py" integration-targets', phpunit-integration.xml]
+    e2e: ['repro-ways.py" affected', 'e2e-run.sh" run']
+    review-rules: [review-rules.php]
+    i18n: [i18n make-pot]
+  # The lines that only some steps need (#1226): each entry names the
+  # steps (`steps`) and the texts of its lines in `run` and `finally`,
+  # each held by exactly one line. When every one of its steps is in
+  # `pre-pr-own`, dx.mk leaves its lines out too: a repository that runs
+  # its integration and E2E suites itself starts no wp-env.
+  needed-by:
+    wp-env:
+      steps: [integration, e2e]
+      run:
+        - npm ci
+        - 'offline-setup.sh" apply'
+        - WP_ENV_CORE=$(
+        - export WP_ENV_CORE
+        - 'pre-pr.py" wp-env'
+        - read -r WP_ENV_PORT
+        - export WP_ENV_PORT
+        - slug=${PWD##*/}
+        - wp-env start
+        - 'offline-setup.sh" block'
+      finally:
+        - wp-env destroy
+        - rm -rf build/pre-pr
+        - 'offline-setup.sh" restore'
 
 # What a GitHub-hosted runner carries that this kind's checks never use
 # (#1138, scripts/runner-room.sh): the autopilot removes it before `make
@@ -166,6 +257,13 @@ adapters:
 # own policy (`kind-settings:`), never replace a value: it adds an
 # exception, it does not turn a gate off (scripts/policy.py).
 settings:
+  # The line only the release's pull request changes (#1146,
+  # scripts/test-level.py, scripts/release-markers.sh): that pull request
+  # and its merge queue group run the whole regression; every other one runs
+  # what its change can break.
+  release-marker:
+    file: readme.txt
+    line: '^Stable tag:'
   # The PHP of the checks (scripts/php-versions.py, DiluxOne/.github#85).
   # Strings, so 8.10 never reads as 8.1. A repository cannot change either.
   php:
@@ -196,6 +294,14 @@ settings:
       - phpstan/phpstan
       - phpstan/extension-installer
       - szepeviktor/phpstan-wordpress
+  # The WordPress the engine's wp-env sites run (#1148, wp-core.sh): every
+  # suite, Test first's ways and `make pre-pr`, for a plugin whose
+  # .wp-env.json leaves `core` null, so a WordPress release never turns every
+  # pull request red at once. Only the maintainer raises it, on purpose; the
+  # weekly run tries the newest WordPress and opens one ci:weekly issue when
+  # it fails. A plugin that pins a core of its own keeps it.
+  wordpress:
+    core: '7.2'
   plugin-check:
     # Every warning fails, as it does for the reviewer.
     strict: true
@@ -260,8 +366,13 @@ repro:
         - npm ci --no-audit --no-fund
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts
-        - npx wp-env start
-      theme: npx wp-env run cli wp theme install {theme} --activate
+        - bash {kind}/offline-setup.sh apply
+        - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
+        - bash {kind}/offline-setup.sh block
+      # The site never reaches wordpress.org (#1147): the runner fetches the
+      # theme the report names, and WP-CLI installs it from the file
+      # (`--force`: a theme the site bundles is replaced and activated).
+      theme: mkdir -p build && curl -fsSL --max-time 120 -o build/dx-theme.zip "https://downloads.wordpress.org/theme/{theme}.latest-stable.zip" && npx wp-env run cli wp theme install "wp-content/plugins/${PWD##*/}/build/dx-theme.zip" --force --activate
       run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
       # A repository's global setup and teardown call `npx wp-env run cli
       # wp ...` while the test runs, which the confined run cannot: the
@@ -313,7 +424,9 @@ repro:
         - npm ci --no-audit --no-fund
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro-network.config.ts playwright.dx-repro-network.config.ts
-        - npx wp-env start
+        - bash {kind}/offline-setup.sh apply
+        - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
+        - bash {kind}/offline-setup.sh block
         - bash {kind}/network-setup.sh "${PWD##*/}"
       run: npx playwright test -c playwright.dx-repro-network.config.ts --project=chromium {test}
       # The repository's network setup and teardown projects call
@@ -347,7 +460,9 @@ repro:
         - npx playwright install --with-deps chromium
         - cp {kind}/playwright.dx-repro-single.config.ts playwright.dx-repro-single.config.ts
         - bash {kind}/single-site-setup.sh
-        - npx wp-env start
+        - bash {kind}/offline-setup.sh apply
+        - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
+        - bash {kind}/offline-setup.sh block
       run: npx playwright test -c playwright.dx-repro-single.config.ts --project=chromium {test}
       relay:
         bin: node_modules/.bin/wp-env
@@ -355,19 +470,49 @@ repro:
       junit: build/dx-repro-junit.xml
       teardown: npx wp-env stop
       minutes: 20
-  # A repository maps its paths to the tests that cover them, and a pull
-  # request then runs only those, when every path it touches is mapped:
+  # Which end-to-end specs a change can break, so a pull request and the
+  # merge queue run those and not every suite (#352, #1146,
+  # scripts/test-level.py): when every path a change touches is mapped,
+  # only its tests run; a path nothing maps runs every suite at the merge.
+  # The convention below maps a plugin without a word from it: what no
+  # end-to-end test covers, to none; a spec, to itself; a source file, to
+  # the specs named after it (`{stem}`: includes/class-account-closing.php
+  # and src/AccountClosing.php run tests/e2e/**/*account-closing*.spec.ts),
+  # and when none is, to every suite. A repository adds its own entries:
   #   affected:
   #     - paths: ["assets/**/*.css", "templates/**"]
   #       tests: [tests/e2e/specs/front-layout.spec.ts]
-  # What no end-to-end test covers, mapped to none.
   affected:
-    - paths: [readme.txt, "*.md", "docs/**", "languages/**", ".wordpress-org/**"]
+    - paths:
+        - "readme.txt"
+        - "*.md"
+        - "docs/**"
+        - "languages/**"
+        - ".wordpress-org/**"
+        - "changelog.d/**"
+        - ".github/**"
+        - "tests/Unit/**"
+        - "tests/unit/**"
+        - "tests/Integration/**"
+        - "tests/integration/**"
+        - "tests/phpunit/**"
+        - "phpunit*.xml*"
+        - "phpcs.xml*"
+        - ".phpcs.xml*"
+        - "phpstan*.neon*"
+        - "psalm.xml*"
+        - ".editorconfig"
+        - ".gitignore"
+        - ".gitattributes"
+        - ".distignore"
       tests: []
-  # Where the repository has a merge queue, whose group runs every suite
-  # whole, a pull request runs the mapped tests and these (#479,
-  # scripts/e2e-run.sh LEVEL=pr): a few specs that prove the plugin still
-  # loads, the repository's own (`smoke: [tests/e2e/specs/smoke.spec.ts]`).
+    - paths: ["tests/e2e/**/*.spec.ts", "tests/E2E/**/*.spec.ts"]
+      tests: ["{path}"]
+    - paths: ["includes/**", "src/**", "inc/**", "admin/**", "public/**", "templates/**", "assets/**", "blocks/**"]
+      tests: ["tests/e2e/**/*{stem}*.spec.ts", "tests/E2E/**/*{stem}*.spec.ts"]
+  # Beside the mapped specs, a pull request runs these (#479,
+  # scripts/e2e-run.sh): a few specs that prove the plugin still loads, the
+  # repository's own (`smoke: [tests/e2e/specs/smoke.spec.ts]`).
   smoke: []
 
 # The "Test first" check (#734, scripts/test-first.py, kinds/README.md): a
@@ -378,7 +523,8 @@ repro:
 # tests/e2e/network through the browser-network way, on a subdirectory
 # network with the plugin network-activated (#1032), and one under
 # tests/e2e/single through the browser-single way, on a single site
-# whatever the repository's wp-env says (#1132). A fixture or a
+# whatever the repository's wp-env says (#1132), the browser on wp-env's
+# tests site, the one `tests-cli` changes (#1144). A fixture or a
 # screenshot is never a test.
 test-first:
   setup:

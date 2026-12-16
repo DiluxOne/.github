@@ -1,6 +1,7 @@
 """The release lane's wiring (#644): the callers tokens read the test
 repository's checks and the workflow runs behind them, and a failed scenario
 reaches the job that opens its bug instead of stopping the lane."""
+import importlib.util
 import json
 from pathlib import Path
 
@@ -9,6 +10,9 @@ import yaml
 from steps import run, step
 
 ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("release_scenarios_wiring", ROOT / "scripts/release-scenarios.py")
+scen = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(scen)
 
 
 def jobs():
@@ -29,13 +33,14 @@ def test_the_callers_tokens_may_read_the_checks_workflow_runs():
 
 def test_the_scenarios_have_time_and_the_play_step_stops_first():
     play = jobs()["play"]
-    # Half an hour for each play job, and its play step stops before it, so
-    # the results are still uploaded (#690); the step outlasts every
-    # scenario's limit (#694: 15 minutes or less, release-scenarios.py plan).
-    assert play["timeout-minutes"] == 30
+    # An hour for each play job, and its play step stops before it, so the
+    # results are still uploaded (#690); the step outlasts every attempt
+    # (#1178: ATTEMPTS) of the longest scenario's limit (#694: MAX_LIMIT,
+    # release-scenarios.py plan).
+    assert play["timeout-minutes"] == 60
     step = next(s for s in play["steps"] if s.get("id") == "play")
     assert step["name"] == "Play the group's scenarios at v7-next"
-    assert 15 < step["timeout-minutes"] == 20 < play["timeout-minutes"]
+    assert scen.ATTEMPTS * scen.MAX_LIMIT < step["timeout-minutes"] == 50 < play["timeout-minutes"]
     # The bug names the numbers the workflow uses, never others.
     env = next(s for s in jobs()["act"]["steps"] if s.get("id") == "act")["env"]
     assert int(env["SCENARIOS_TIMEOUT"]) == play["timeout-minutes"]
@@ -155,10 +160,10 @@ def test_a_timed_out_play_job_reaches_the_decision(tmp_path):
     # A play job cancelled at its timeout, with no results: a bug.
     d = run_act_step(tmp_path / "a", dict(done, PLAY="cancelled"), dict(every, serial=None))
     assert d["do"] == "bug" and "actions/runs/1" in d["body"]
-    assert d["scenario"] == "serial" and "its play step at 20 minutes, its job at 30" in d["body"]
+    assert d["scenario"] == "serial" and "its play step at 50 minutes, its job at 60" in d["body"]
     # Cancelled after every row it wrote passed: still a bug, never a release.
     d = run_act_step(tmp_path / "b", dict(done, PLAY="cancelled"), every)
-    assert d["do"] == "bug" and d["scenario"] == "play" and "timeout of 30 minutes and was cancelled" in d["body"]
+    assert d["do"] == "bug" and d["scenario"] == "play" and "timeout of 60 minutes and was cancelled" in d["body"]
     # A play step stopped at its own timeout: the job failed, the bug says so.
     d = run_act_step(tmp_path / "c", dict(done, PLAY="failure"), every)
-    assert d["do"] == "bug" and "its play step past its timeout of 20 minutes" in d["body"]
+    assert d["do"] == "bug" and "its play step past its timeout of 50 minutes" in d["body"]

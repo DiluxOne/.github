@@ -91,11 +91,12 @@ jobs:
       - name: Lint workflows
         run: |
           bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-          # job.workflow_sha (the commit of the workflow that defines the
-          # job, which the central scripts run at, #287) is documented by
-          # GitHub but not known to actionlint 1.7.12 yet: that one error is
-          # ignored until a release knows it.
-          ./actionlint -color -ignore 'property "workflow_sha" is not defined in object type'
+          # job.workflow_sha and job.workflow_ref (the commit and the ref of
+          # the workflow that defines the job: the central scripts run at the
+          # first, #287, and the sweep is dispatched at the second, #1177) are
+          # documented by GitHub but not known to actionlint 1.7.12 yet: that
+          # one error is ignored until a release knows them.
+          ./actionlint -color -ignore 'property "workflow_(sha|ref)" is not defined in object type'
       - name: Every shared job picks its runner, but those that stay on GitHub's
         # The private repositories' jobs run on the organisation's VM through
         # DX_RUNNER_HEAVY (runner-vm.yml), all with the one expression of
@@ -153,6 +154,8 @@ jobs:
       - run: bash scripts/release-markers.sh --test
       - run: bash scripts/changelog-fragments.sh --test
       - run: bash scripts/gh-wait.sh --test
+      - run: bash scripts/accept-guard.sh --test
+      - run: bash scripts/steer-guard.sh --test
       - run: bash scripts/runner-room.sh --test
       # A plugin's translations in the form that merges (#452): msgcat and msgfmt.
       - run: command -v msgcat >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext; }
@@ -162,6 +165,9 @@ jobs:
       - run: bash scripts/issue-gate.sh --test
       - run: bash scripts/issue-assignee.sh --test
       - run: bash scripts/weekly-failure.sh --test
+      - run: bash scripts/tool.sh --test
+      - run: python3 scripts/tool-bumps.py --test
+      - run: python3 scripts/wordpress-release.py --test
       - run: bash scripts/config-overlay.sh --test
       - run: python3 scripts/settings.py --test
       - run: python3 scripts/settings.py org-free
@@ -183,6 +189,8 @@ jobs:
       - run: bash scripts/repro-run.sh --test
       - run: bash kinds/wordpress-plugin/network-setup.sh --test
       - run: bash kinds/wordpress-plugin/single-site-setup.sh --test
+      - run: bash kinds/wordpress-plugin/offline-setup.sh --test
+      - run: bash kinds/wordpress-plugin/wp-core.sh --test
       - run: python3 kinds/wordpress-plugin/wp-env-relay.py --test
       - run: python3 scripts/test-first.py --test
       # A test cuts a workflow's text between two literals (#845): it tests
@@ -214,6 +222,7 @@ jobs:
       - run: python3 scripts/agent-manifests.py --test
       - run: python3 scripts/test-targets.py --test
       - run: python3 scripts/php-versions.py --test
+      - run: python3 scripts/test-level.py --test
       - run: python3 scripts/setup-php-timeouts.py --test
       - run: python3 scripts/autonomy.py --test
       - run: python3 scripts/autonomy.py check

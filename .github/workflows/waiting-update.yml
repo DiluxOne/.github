@@ -10,7 +10,12 @@ name: What waits (update)
 # open thread, a person's merge; for an outside contributor their answer or
 # their claimed work; a failed check of the repository's own whose job log
 # shows a transient GitHub error, an HTTP 5xx or a time-out, is run again
-# once first, and waits on the checks, #928 C3), on its board, the one bot
+# once first, and waits on the checks, #928 C3; the failure on the default
+# branch an autopilot pull request waits on, #1068 C5, asked of
+# autopilot.py main-red when a check no fix round runs failed, and whose
+# closed `ci:weekly` issue merges the default branch into those pull
+# requests, with a token of its own that may write their contents),
+# on its board, the one bot
 # comment of the issue or the pull request, which mentions that person once
 # per waiting step
 # (scripts/receipts.py waits); then the "What waits" issue of DiluxOne/.github,
@@ -147,3 +152,42 @@ jobs:
           else
             echo "::warning::Could not dispatch waiting-digest.yml: the daily sweep rewrites the view."
           fi
+
+  # #1068 C5: the issue of a failure on the default branch closed: the
+  # autopilot's pull requests that waited on it get the default branch
+  # merged in (update-branch), so every check runs on the fix, or, when
+  # that cannot be done, their failed checks run again (`gh run rerun
+  # --failed`); the autopilot resumes from the new result. Only the bot's
+  # own, which carry its mark. A job of its own: its token may write the
+  # branches' contents, which the board's never gets.
+  main-red:
+    name: The pull requests that waited on a failure on main
+    if: github.event_name == 'issues' && github.event.action == 'closed' && contains(github.event.issue.labels.*.name, 'ci:weekly')
+    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write # merge the default branch into the pull request's branch (update-branch)
+          permission-pull-requests: write # update-branch answers 403 without it; and the bot's open pull requests
+          permission-issues: read # the marks, in their comments
+          permission-actions: write # the failed runs, run again when the branch cannot be updated
+          permission-metadata: read
+      - name: The organisation's scripts
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+      - name: Merge the default branch into them, or run their failed checks again
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: python3 .dx-central/scripts/autopilot.py main-red-closed

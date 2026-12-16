@@ -47,7 +47,10 @@ name: Autopilot
 #                   every box ticked and still a draft, only runs the checks
 #                   and finishes), up to `autopilot-runs` runs per issue (5);
 #                   a run an answer to its question started, or whose
-#                   runner was lost, is free and does not count (#479), and
+#                   runner was lost, is free and does not count (#479; one
+#                   whose job's log shows the infrastructure failed is
+#                   re-run by the hourly sweep, twice at most, before
+#                   `needs-human`, #1062 C4), and
 #                   so is one whose `make pre-pr` failed after the agent's
 #                   step (#673), or whose commits `apply` refused because
 #                   they do not build on the branch as GitHub has it (#856:
@@ -110,13 +113,21 @@ name: Autopilot
 # security and documentation are the gate's, `make pre-pr`'s result, not
 # the model's to read again), fixing every blocker and major,
 # and runs `autopilot.py check`, which runs `make pre-pr` at HEAD (every
-# check the pull request and the merge queue run, #479): `finish ready`
-# refuses a head where it did not pass in this run, where the Makefile has
-# the target. A check longer than the agent's step (#673) is stopped at the
+# check the pull request and the merge queue run, #479), then, once it
+# passed, the "Test first" check as the pull request runs it (#1149,
+# scripts/test-first.py: the plan, the declaration's setup on a checkout of
+# the base, each test at the base and at the head in its way's sandbox,
+# with the job's environment less every token, key and file a later step
+# reads; on a self-hosted runner, where the sandboxes refuse to run, it is
+# left to the pull request): `finish ready` refuses a head where either did
+# not pass in this run, where the Makefile has the target; a test that
+# could not run there, or a declaration missing or not valid, stops
+# nothing: the pull request's check says them. A check longer than the agent's step (#673) is stopped at the
 # step's deadline (DX_DEADLINE: its start plus its limit, less 10 minutes),
 # and `finish ready` is deferred: the `verify` job, with no key, runs `make
-# pre-pr` once, whole, at the head the agent left (up to 350 minutes), and
-# `apply` marks the pull request ready only on its pass. When the agent's own
+# pre-pr` once, whole, at the head the agent left (up to 350 minutes),
+# then Test first as `check` does (#1149), and `apply` marks the pull
+# request ready only on their pass. When the agent's own
 # check passed at that head, `verify` is skipped. On a failure or a time-out
 # the pull request stays a draft: dilux-bot comments what failed (make's
 # failure lines and those before them, wherever they are in the log, #679)
@@ -149,6 +160,13 @@ name: Autopilot
 #                   dropped: one round, within the same cap, only when a
 #                   check failed in its last merge group, from the failed
 #                   jobs' log (`autopilot.py queue-failed`, .dx-io/queue.md).
+#                   Each drop is kept on the pull request's board first
+#                   (#1179, `autopilot.py queue-step`, `queue_drops`): once
+#                   a check of the drop dropped it more than 3 times, no
+#                   round runs, nor any agent, and no `needs-human`: one Bug
+#                   for the check opens in the repository, or its open one
+#                   gets a comment (`autopilot.py queue-bug`), and the
+#                   board says the pull request waits on that bug.
 #                   Called too when a gate of the pipeline or "Test
 #                   first" (#972) failed at the head, or the review ended
 #                   without a verdict (#741): a
@@ -163,6 +181,13 @@ name: Autopilot
 #                   review that spent its automatic reviews (its line
 #                   quoted, for `review:full`) and failed checks none of
 #                   whose logs could be read (gh's errors quoted, #1056).
+#                   Failed checks that fail at the head of the default
+#                   branch too (#1068 C5, `autopilot.py main-red`) run no
+#                   round and add no `needs-human`, even past the cap: the
+#                   pull request waits on the one `ci:weekly` issue of that
+#                   failure (opened when there is none), marked on it, and
+#                   the default branch is merged into it when that issue
+#                   closes, so its checks run on the fix.
 #                   A run a newer one superseded (the pull request's head
 #                   moved past what it checked, or its review was cancelled
 #                   by a newer run, #820, `autopilot.py superseded`) runs no
@@ -186,7 +211,8 @@ name: Autopilot
 # never touching .github/workflows except in the organisation's own
 # repository, #498, where a person merges them; anywhere else a change to
 # one is left as a patch on the pull request, #1045, which a decider's
-# `/autopilot workflows` pushes, issue-claim.yml), and apply each intent through the same
+# `/autopilot workflows` pushes, issue-claim.yml, but a change to a caller
+# the organisation's sync writes, dropped and said, #1202), and apply each intent through the same
 # checks a person's run uses. What the helpers check in the agent's job is
 # only feedback to the agent.
 #
@@ -198,6 +224,11 @@ name: Autopilot
 # and the run says so (verdict `held`). Started by issue-claim.yml after a
 # maintainer's `/adopt`, the draft's branch starts at the adopted head they
 # read, and every commit pushed carries `Co-authored-by` for its author.
+# A maintainer holds it by removing `accepted` (#1189, scripts/autopilot.py
+# unaccepted): a continue or a fix round on an issue a person accepted that
+# no longer carries it ends in `prep` before the agent, with one comment on
+# the issue and `held` on its board; adding `accepted` again resumes it (the
+# start adds the continue it refused). A lane's own issue is the lane's.
 # A fix already on its way (#807, scripts/autopilot.py taken, on a start
 # only): dilux-bot's open "The bug reproduced from #N" issue of the
 # `bugfix-reproduced` lane, or an open pull request that closes the issue,
@@ -661,6 +692,34 @@ jobs:
         run: |
           set -euo pipefail
           export BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
+          # Removing `accepted` holds the issue (#1189, autopilot.py
+          # unaccepted, which reads the issue): a continue or a fix round on
+          # an issue that no longer carries it ends here, before the agent,
+          # with one comment on the issue; `held` on its board, so adding
+          # `accepted` again resumes it (below, on the start that label
+          # runs). A lane's own issue (its `lane:` label, or a sub-issue,
+          # the delegated lane's by its parent) is the lane's to accept,
+          # below. A start came from the label itself. A read that fails
+          # stops the step: it is never read as accepted. Scripts older
+          # than it go on as before.
+          if [ "$MODE" != start ] && grep -q '^def unaccepted' .dx-central/scripts/autopilot.py; then
+            rc=0; held=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py unaccepted) || rc=$?
+            # Held is exit 1 with its marked comment; any other failure (a
+            # crash exits 1 too) stops the step, never read either way.
+            if [ "$rc" -ne 0 ] && [[ "$held" != "<!-- dx-autopilot-held -->"* ]]; then
+              echo "::error::Whether #$ISSUE is held could not be read (exit $rc): $held"; exit 1
+            fi
+            if [ "$rc" -eq 1 ]; then
+              echo "#$ISSUE carries no \`accepted\`: it is held, and the autopilot does not go on."
+              # One comment per hold: a continue refused again on an issue
+              # its board already says is held adds none.
+              was=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get held 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+              NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "held=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
+                || echo "::warning::#$ISSUE's board: its hold could not be noted, so adding \`accepted\` again will not resume it by itself."
+              [ -n "$was" ] || gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$held" >/dev/null || true
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
           # A person holds it (#488): claimed, kept as a good first issue,
           # assigned to a person, or closed by a person's pull request
           # opened before the autopilot's (GitHub's link). The autopilot
@@ -788,8 +847,15 @@ jobs:
           # so is one whose sealing failed, which then still reads unsealed.
           if [ "$v" = unsealed ] && [ "$LANE" = delegated ]; then
             POLICY_REF=$(git -C .dx-central rev-parse --short=12 HEAD)
-            NUMBER="$ISSUE" POLICY_REF="$POLICY_REF" ACCEPTED_BY="policy (lane delegated)" python3 .dx-central/scripts/receipts.py seal-prd >/dev/null \
-              || echo "::warning::Sealing the PRD of #$ISSUE failed."
+            # A Spec already on it passes G3 first (#1202, exit 3): one that
+            # fails is not sealed, and the issue says what G3 needs.
+            rc=0; sealed=$(NUMBER="$ISSUE" POLICY_REF="$POLICY_REF" ACCEPTED_BY="policy (lane delegated)" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+            if [ "$rc" -eq 3 ]; then
+              errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3 (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and the autopilot does not start. G3 needs: ${errors}. A maintainer fixes the Spec, then accepts it (\`accepted\`)." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null || true
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            [ "$rc" -eq 0 ] || echo "::warning::Sealing the PRD of #$ISSUE failed."
             v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true)
           fi
           if [ "$v" != match ]; then
@@ -812,6 +878,23 @@ jobs:
               gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
               gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
               echo "#$ISSUE was accepted again after the autopilot stopped on #$back: it continues there."
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          # A new acceptance after a hold (#1189: `held` on the issue's
+          # board, written above when a continue or a fix round met it
+          # without `accepted`): the hold is spent and the bot adds the
+          # continue it refused, which goes on with the open autopilot
+          # pull request, or starts the issue with none. A board that
+          # cannot be read is no hold: the start goes on as before.
+          if [ "$MODE" = start ] && [ "$AS" = start ] && [ "$LANE" = human-issue ]; then
+            was=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get held 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+            if [ -n "$was" ]; then
+              NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set held= >/dev/null \
+                || echo "::warning::#$ISSUE's board: its hold could not be cleared."
+              gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+              gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
+              echo "#$ISSUE was accepted again after its hold ($was): the autopilot resumes it."
               echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
@@ -841,7 +924,8 @@ jobs:
               # hides an older stop from review-reply.yml's answer; scripts
               # older than it (`central-ref`) write the same words unmarked.
               if [[ "$why" == *"cap is"* ]]; then
-                cap=$(python3 .dx-central/scripts/autopilot.py cap-comment "$why" 2>/dev/null) && [[ "$cap" == "<!-- dx-autopilot-cap -->"* ]] \
+                # #1062 C5: its stderr is the `::error::` line the comment quotes, in the log.
+                cap=$(python3 .dx-central/scripts/autopilot.py cap-comment "$why") && [[ "$cap" == "<!-- dx-autopilot-cap -->"* ]] \
                   || cap="The autopilot does not continue: $why. A person takes it from here.
 
           🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
@@ -869,6 +953,42 @@ jobs:
               rc=0; why=$(python3 .dx-central/scripts/autopilot.py superseded) || rc=$?
               if [ "$rc" -eq 0 ]; then
                 echo "#$PR waits for the newer run's review: $why"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+            fi
+            # #1068 C5: failed checks that fail at the head of the default
+            # branch too (the same workflow and job, its latest run there)
+            # are not the change's: no round, no agent, no `needs-human`,
+            # nobody mentioned, and before the rounds cap so it never hands
+            # the pull request to a person for them. It waits on the one
+            # `ci:weekly` issue of that failure (`autopilot.py main-red`,
+            # weekly-failure.sh find, opened when there is none), and the
+            # default branch is merged into it when that issue closes
+            # (waiting-update.yml, `autopilot.py main-red-closed`). A read
+            # that fails (exit 2) goes on as before.
+            if [ "${QUEUE:-}" != true ]; then
+              rc=0; red=$(python3 .dx-central/scripts/autopilot.py main-red) || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                echo "$red"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+              [ "$rc" -ne 2 ] || echo "::warning::Whether the failed checks fail on the default branch too could not be read, so the round goes on as before: $red"
+            fi
+            # #1179: the drop is kept on the pull request's board
+            # (`autopilot.py queue-step`), before the rounds: a check that
+            # dropped it more than 3 times is the cause, not the change. No
+            # round, no agent, no `needs-human`, nobody mentioned: one Bug
+            # for the check (`autopilot.py queue-bug`), which it waits on.
+            # Anything that cannot be read or written goes on as before;
+            # an older central without them answers neither.
+            if [ "${QUEUE:-}" = true ]; then
+              rc=0; step=$(python3 .dx-central/scripts/autopilot.py queue-step 2>/dev/null) || rc=$?
+              if [ "$rc" -eq 0 ] && [ "$(jq -r '.action // empty' <<<"$step" 2>/dev/null)" = queue-bug ]; then
+                rc=0; filed=$(CHECK=$(jq -r '.check' <<<"$step") RUNS=$(jq -c '.runs // []' <<<"$step") python3 .dx-central/scripts/autopilot.py queue-bug) || rc=$?
+                if [ "$rc" -eq 0 ]; then
+                  echo "$filed"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+                fi
+                echo "::warning::The bug of the failing check could not be filed, so the round goes on as before: $filed"
+              elif [ "$rc" -eq 2 ]; then
+                echo "::warning::The merge queue's drop could not be kept on the board, so the round goes on as before: $step"
               fi
             fi
             max=$(python3 .dx-central/scripts/autonomy.py policy | jq -r '."autopilot-rounds" // 3')
@@ -1018,6 +1138,12 @@ jobs:
           # a warning: an empty `since` would hand the prompt every comment
           # of theirs, from before the acceptance too.
           since=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accepted") | .created_at' | sort | sed -n 1p) || since=""
+          # #1202 C1: when the PRD as it stands was first sealed (the
+          # receipts' seals, so a re-acceptance of an unchanged PRD keeps
+          # it): an answer after it overrides the PRD in the prompt, one
+          # before it does not. None read, the rule names no time.
+          SEALED_AT=$(NUMBER="$NUMBER" python3 .dx-central/scripts/receipts.py sealed-at 2>/dev/null) || SEALED_AT=""
+          export SEALED_AT
           [ -n "$since" ] || echo "::warning::#$NUMBER's first \`accepted\` could not be read: the agent reads no settled answer."
           # A reproduced bug's fix reads its test alone, never the report's
           # conversation (#84).
@@ -1166,6 +1292,19 @@ jobs:
           include-hidden-files: true
           overwrite: true
           retention-days: 3
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
@@ -1507,10 +1646,11 @@ jobs:
           PR="$pr" MODE=start RUNS=1 python3 .dx-central/scripts/autopilot.py count
           { echo "pr=$pr"; echo "branch=$branch"; } >> "$GITHUB_OUTPUT"
           # #832 C1: its draft open, its pull request now holds the core, so
-          # its start no longer holds the sweep's queue (6 hours at most).
+          # its start no longer holds the sweep's queue (else 90 minutes once
+          # no run of it is in progress, #1177).
           if [ "$(python3 .dx-central/scripts/receipts.py state get core_started 2>/dev/null || echo null)" != null ]; then
             python3 .dx-central/scripts/receipts.py state set core_started= >/dev/null \
-              || echo "::warning::#$NUMBER: its start on the core could not come off its board; the sweep lets it go within 6 hours."
+              || echo "::warning::#$NUMBER: its start on the core could not come off its board; the sweep lets it go 90 minutes after it started, once no run is in progress."
           fi
           AUTOPILOT_RUN="$RUN_URL" python3 .dx-central/scripts/autopilot.py board
           echo "Draft pull request #$pr opened for #$NUMBER: $url"
@@ -1535,6 +1675,26 @@ jobs:
           # Most repositories' `make pre-pr` never asks, so a failure warns.
           python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$DEFAULT" --save-pulls "$DX_IO/pulls.json" \
             || { rm -f "$DX_IO/pulls.json"; echo "::warning::The pull requests could not be saved for next-version.py: a make pre-pr that runs it will fail."; }
+          # #1202 C1: the first work round reads what those who decide
+          # answered on the issue, right after the PRD, as a continue does
+          # (`answers`, as `<answers>` documents within a bound), with when
+          # the PRD as it stands was first sealed (`receipts.py sealed-at`).
+          # A read that fails reads no answer, with a warning; never a
+          # reproduced bug's (#84), which reads its test alone.
+          export ANSWERS="$RUNNER_TEMP/answer-documents.md"
+          : > "$ANSWERS"
+          SEALED_AT=$(python3 .dx-central/scripts/receipts.py sealed-at 2>/dev/null) || SEALED_AT=""
+          export SEALED_AT
+          if [ "$LANE" != bugfix-reproduced ]; then
+            if gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/comments.json"; then
+              jq -r '.[].author.login' "$RUNNER_TEMP/comments.json" | sort -u \
+                | python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/deciders.txt" || : > "$RUNNER_TEMP/deciders.txt"
+              COMMENTS="$RUNNER_TEMP/comments.json" DECIDERS="$RUNNER_TEMP/deciders.txt" DOCUMENTS=true python3 .dx-central/scripts/autopilot.py answers > "$ANSWERS" \
+                || { : > "$ANSWERS"; echo "::warning::#$NUMBER's answers could not be read: the work reads none."; }
+            else
+              echo "::warning::#$NUMBER's comments could not be read: the work reads no answer."
+            fi
+          fi
           python3 .dx-central/scripts/autopilot.py prompt work > "$DX_IO/prompt.md"
 
       - name: Hand it to the agent
@@ -1546,6 +1706,19 @@ jobs:
           include-hidden-files: true
           overwrite: true
           retention-days: 3
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),
@@ -1563,7 +1736,7 @@ jobs:
     needs: [where, prep, draft]
     if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && (needs.prep.outputs.mode != 'start' || needs.draft.outputs.pr != '') }}
     runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    timeout-minutes: 135
     # It reads the repository and writes nothing; the pull requests
     # next-version.py lists in `make pre-pr` come from prep or draft, in
     # .dx-io/pulls.json (#585), so no caller grants more than it reads.
@@ -1620,7 +1793,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 90
+          TIMEOUT: 135
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1686,7 +1859,7 @@ jobs:
           # (timeout-minutes of "Claude works") less a margin of 10 minutes,
           # for the credits and the finish. `check` stops `make pre-pr` there.
           # #924 C2: with it, a short pointer to .dx-io/prompt.md, never its text.
-          { echo "deadline=$(( $(date +%s) + (75 - 10) * 60 ))"
+          { echo "deadline=$(( $(date +%s) + (120 - 10) * 60 ))"
             echo "prompt=Your task is in the file $GITHUB_WORKSPACE/.dx-io/prompt.md: read it whole, every line, before anything else, and follow it."; } >> "$GITHUB_OUTPUT"
 
       # The test repository's fixed change (#563): each unticked criterion's
@@ -1706,7 +1879,7 @@ jobs:
         id: work
         if: needs.prep.outputs.fixed != 'true'
         # Under the job's timeout: what it committed still goes on.
-        timeout-minutes: 75
+        timeout-minutes: 120
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           DX_IO: ${{ github.workspace }}/.dx-io
@@ -1734,7 +1907,7 @@ jobs:
           # may run as long as the step does; `make pre-pr`, up to the
           # deadline above, then whole in `verify` (#673).
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
-          BASH_MAX_TIMEOUT_MS: "4500000"
+          BASH_MAX_TIMEOUT_MS: "7200000"
           BASH_DEFAULT_TIMEOUT_MS: "600000"
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -2197,6 +2370,27 @@ jobs:
               || echo "::warning::The description was not rewritten (the log says why)."
           }
           described=false
+          # #1177 C6: on a draft whose diff (the branch's files against the
+          # default branch) touches the engine's core, that diff is checked
+          # with the Spec's files (autopilot.py core-diff): when they touch a
+          # part of the core that another, older open autopilot pull request
+          # already changes, the commits are pushed but it stays a draft, and
+          # the end rule writes `core_wait` naming that one (the sweep
+          # continues it once that one merges or closes); the diff's core
+          # files the Spec does not list go on the board (`core_files`) and
+          # in the comment. A check that cannot be read keeps it a draft too.
+          core=""; core_checked=false
+          core_check() {
+            core_checked=true
+            local files
+            if files=$(git diff --name-only "origin/$DEFAULT...$1") && core=$(FILES="$files" python3 .dx-central/scripts/autopilot.py core-diff); then
+              [ -z "$core" ] || echo "#$PR's diff touches the core #$core already changes: it stays a draft."
+            else
+              core=unread
+              echo "core_unread=true" >> "$GITHUB_OUTPUT"
+              echo "::warning::Whether #$PR's diff touches a core another autopilot pull request changes could not be read: it stays a draft."
+            fi
+          }
           if [ -f .dx-out/work.bundle ]; then
             git fetch -q .dx-out/work.bundle HEAD
             new=$(git rev-parse FETCH_HEAD)
@@ -2280,13 +2474,15 @@ jobs:
             fi
             # #1045: the patch on the pull request (or the one already
             # there), before the ready's push is decided: while one waits,
-            # the pull request stays a draft.
+            # the pull request stays a draft. A synced caller's change is
+            # dropped from it first, read from this checkout (#1202 C2).
             wf_state=$(PATCH="${wf_patch:-}" HEAD="$(git rev-parse "origin/$BRANCH")" python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
+            core_check HEAD
             # #820: a round that ends ready pushes once, after the pull
             # request is marked ready: `finish ready` (in `apply` below)
             # pushes these commits with the empty ready commit on top, so one
             # review run starts. Otherwise they are pushed here, once.
-            if [ "$wf_state" != waiting ] && python3 .dx-central/scripts/autopilot.py ready-goes .dx-out/outbox.jsonl; then
+            if [ "$wf_state" != waiting ] && [ -z "$core" ] && python3 .dx-central/scripts/autopilot.py ready-goes .dx-out/outbox.jsonl; then
               echo "The agent's commits go in one push with the ready commit."
             else
               python3 .dx-central/scripts/autopilot.py push
@@ -2307,14 +2503,32 @@ jobs:
           # #1045: a round with no commits still waits on a patch already
           # on the board; while one waits, the agent's `ready` is not applied.
           [ -n "${wf_state:-}" ] || wf_state=$(python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
-          if [ "$wf_state" = waiting ]; then
-            echo "#$PR's workflow patch waits for /autopilot workflows: it stays a draft."
-            python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe,ready
+          [ "$core_checked" = true ] || core_check "origin/$BRANCH"
+          if [ "$wf_state" = waiting ] || [ -n "$core" ]; then
+            [ "$wf_state" != waiting ] || echo "#$PR's workflow patch waits for /autopilot workflows: it stays a draft."
+            held=false; [ -z "$core" ] || held=true
+            CORE_HELD=$held python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe,ready
           elif grep -q '^def describe_body' .dx-central/scripts/autopilot.py; then
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe
           else
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl
           fi
+
+      # #1185 C1: a fix round that set the title and pushed nothing leaves
+      # the red Conventions of the run it is part of on the old title: the
+      # organisation's required workflow runs on a push, never on an edit,
+      # and that run, still in progress, cannot be re-run from here. One
+      # empty commit through the API (signed, as #269's ready push) starts
+      # the pipeline again, which reads the title as it is now (#832). Not
+      # where an edit runs the pipeline (this repository, the test
+      # repository); a warning, never a failure, so the end rule runs.
+      - name: The checks again on the new title
+        if: always() && steps.applied.outputs.retitled == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
+          HEAD_BEFORE: ${{ needs.prep.outputs.head }}
+        run: python3 .dx-central/scripts/autopilot.py checks-again
 
       # A fresh token for the verdict, however long the rest took.
       - name: App token for the end
@@ -2329,7 +2543,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
           permission-checks: read
-          permission-actions: read
+          permission-actions: read # the run's failed jobs and their logs (#1062 C4)
 
       - name: The end rule
         id: end
@@ -2351,6 +2565,14 @@ jobs:
           # runner, and the run does not count.
           WORK_RESULT: ${{ needs.work.result }}
           AGENT_OUTCOME: ${{ needs.work.outputs.outcome }}
+          # #1062 C4: the Spec's and `make pre-pr`'s jobs, read the same way:
+          # one that failed with no verdict has its log read, and an
+          # infrastructure failure is re-run by the hourly sweep, twice at
+          # most (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT), before needs-human.
+          SPEC_RESULT: ${{ needs.spec.result }}
+          SPEC_AGENT: ${{ needs.spec.outputs.outcome }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          VERIFY_VERDICT: ${{ needs.verify.outputs.verdict }}
           # A Spec already on the issue is not written again (#535): no
           # outcome to report.
           SPEC_OUTCOME: ${{ needs.prep.outputs.spec != 'present' && (needs.spec.outputs.outcome || needs.spec.result) || '' }}
@@ -2358,8 +2580,14 @@ jobs:
           # A job that failed is reported as itself (#561), not as silence.
           FAILED: ${{ needs.spec.result == 'failure' && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '') && 'work' || '' }}
           HELD: ${{ needs.draft.outputs.held || steps.applied.outputs.held }}
-          # #563: it waits for another pull request on the core.
-          CORE: ${{ needs.draft.outputs.core }}
+          # #563: it waits for another pull request on the core; #1177 C6:
+          # so does a draft whose diff touches a core another one changes,
+          # naming the core files its Spec does not list.
+          CORE: ${{ needs.draft.outputs.core || steps.applied.outputs.core }}
+          CORE_FILES: ${{ steps.applied.outputs.core_files }}
+          # `verify`'s verdict, as `applied` reads it: a `make pre-pr` that
+          # did not pass ends the run as it would, never behind a core wait.
+          CORE_PREPR: ${{ needs.verify.result != 'skipped' && (needs.verify.outputs.verdict || 'lost') || '' }}
           WORK_LOG: .dx-out/transcript/2-work.json
           # #673: `apply` kept `ready` back on `verify`'s verdict: a comment
           # with the output's tail, the run free, and a fix round.
@@ -2376,7 +2604,8 @@ jobs:
           # not: a draft with every box ticked that is green there, the end
           # marks ready itself. Compared by tree with the pull request's
           # head, since the push makes the commits again (new SHAs).
-          PREPR_PASSED: ${{ (needs.work.outputs.checked == 'true' || needs.verify.outputs.verdict == 'pass') && needs.work.outputs.head || '' }}
+          # #1177 C6: never while the core check could not be read.
+          PREPR_PASSED: ${{ steps.applied.outputs.core_unread != 'true' && (needs.work.outputs.checked == 'true' || needs.verify.outputs.verdict == 'pass') && needs.work.outputs.head || '' }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
         run: |
@@ -2421,6 +2650,19 @@ jobs:
               [ -f "$f" ] && args+=(--log "$(basename "$f" .json)=$f")
             done
             python3 .dx-central/scripts/model-cache.py summary --title "The autopilot's cost" --started "$STARTED" "${args[@]}" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot-end.outputs.token || steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
           fi
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
@@ -2494,3 +2736,16 @@ jobs:
           NUMBER: ${{ needs.prep.outputs.issue || inputs.issue }}
           AT: ${{ steps.reset.outputs.at }}
         run: python3 .dx-central/scripts/receipts.py state set "rate_limited=$AT"
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi

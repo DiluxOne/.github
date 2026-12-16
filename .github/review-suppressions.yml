@@ -2,6 +2,20 @@
 # rules this repository accepts, each with its reason: {rule, file,
 # fingerprint, reason}. An entry with no reason suppresses nothing.
 suppressions:
+  # #1178: the release lane's watch, moved out of release-lane.yml into a
+  # workflow of its own with the same tokens and checkout it had there.
+  - rule: zizmor.dangerous-triggers
+    file: .github/workflows/release-watch.yml
+    fingerprint: 09103dea8ecd
+    reason: "workflow_run of the Release lane on main in this repository alone (its if: checks head_repository and head_branch); it checks out main, never a fork's code, and reads only the lane run's lane-release artifact, which release-lane.py watched_release checks before anything moves."
+  - rule: zizmor.github-app
+    file: .github/workflows/release-watch.yml
+    fingerprint: 8e2816791b61
+    reason: "The watch's read token spans the installation on purpose, to read every adopted repository's runs, and asks only for actions, metadata and custom properties read (release-lane.py check_workflow holds that it only reads); its write token is this repository's alone. The same tokens the lane's watch job had."
+  - rule: zizmor.artipacked
+    file: .github/workflows/release-watch.yml
+    fingerprint: 35358f83c086
+    reason: "The watch's checkout keeps its token because a rollback pushes the vN tag with it; the job uploads no artifact, so the persisted credentials never leave the runner."
   # #1043: a fork's pull request reaches the claim and the board through
   # GitHub's two-step pattern. issues-fork.yml runs on workflow_run from the
   # default branch, checks out nothing of the pull request, and reads its
@@ -38,3 +52,8 @@ suppressions:
     file: scripts/autopilot.py
     fingerprint: be6058e66bd3
     reason: "A self-test case: it runs the apply job's own guard, cut from autopilot.yml, under bash with a stand-in python3 and a fixed environment, as the #498 check it replaces did."
+  # #1200: the drift guard's self-test runs this very script.
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/sync-repos.py
+    fingerprint: c59bec666a9f
+    reason: "A self-test case: it runs sync-repos.py itself (sys.executable and this file's path) as a fixed argv list with no shell, on a temporary guard file, to check that the daily schedule is never skipped."

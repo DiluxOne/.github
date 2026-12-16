@@ -18,9 +18,22 @@ order or the run.
                        the old behaviour, one job named "E2E (Playwright)" that
                        runs `npx playwright test` on a single site
 
+  E2E_SHARDS           a whole number from 1 to 8 (#1179, the input
+                       e2e-shards); empty or 1: each suite one job, as before
+
 Check names:
   integration targets  "Integration (single site)", "Integration (network)"
   E2E suites           "E2E (<name>)"
+
+With E2E_SHARDS at N from 2 to 8, each suite is N entries of `e2e`, named
+"E2E (<name>) shard <i>/<N>", with `shard` "<i>/<N>" (scripts/e2e-run.sh
+passes it to Playwright as --shard), their own `artifact` and the `marker`
+artifact each shard uploads. Two more outputs: `e2e-shards`, one
+{check, name, shards} per suite, the aggregator job that keeps the check
+"E2E (<name>)" a ruleset requires and passes only when every shard's marker
+(its job's status, written on every attempt) says success; and `sharded`,
+true then. Off, `e2e-shards` is [] and `sharded`
+false: the jobs and their names are the same as before.
 
 An E2E suite's `site` is where the plugin is activated before `run`: `single`
 is the wp-env development site; `network` is the wp-env tests site turned into
@@ -56,6 +69,7 @@ LEGACY_INTEGRATION = "Integration tests (wp-env)"
 LEGACY_E2E = "E2E (Playwright)"
 INTEGRATION_TIMEOUT = 40
 E2E_TIMEOUT = 25
+SHARDS_MAX = 8
 
 
 class InputError(Exception):
@@ -147,8 +161,28 @@ def e2e(env):
     return out
 
 
+def shards(env):
+    """The shards of each E2E suite (#1179): 1 when E2E_SHARDS is unset or
+    empty; a whole number from 1 to SHARDS_MAX, else an InputError naming
+    the setting and its range."""
+    value = env.get("E2E_SHARDS")
+    if value in (None, ""):
+        return 1
+    text = str(value).strip()
+    if not re.fullmatch(r"[0-9]{1,2}", text) or not 1 <= int(text) <= SHARDS_MAX:
+        raise InputError(f"e2e-shards is a whole number from 1 to {SHARDS_MAX} (the jobs each E2E suite runs in): '{value}' is not.")
+    return int(text)
+
+
 def plan(env):
-    return {"integration": integration(env), "e2e": e2e(env)}
+    n = shards(env)
+    suites = e2e(env)
+    out = {"integration": integration(env), "e2e": suites, "e2e-shards": [], "sharded": n > 1}
+    if n > 1:
+        out["e2e"] = [dict(s, check=f"{s['check']} shard {i}/{n}", shard=f"{i}/{n}", artifact=f"{s['artifact']}-{i}", marker=f"e2e-shard-{s['name']}-{i}")
+                      for s in suites for i in range(1, n + 1)]
+        out["e2e-shards"] = [{"check": s["check"], "name": s["name"], "shards": n} for s in suites]
+    return out
 
 
 def main():
@@ -161,7 +195,7 @@ def main():
         for key, value in result.items():
             fh.write(f"{key}={json.dumps(value, separators=(',', ':'))}\n")
     for key, value in result.items():
-        print(f"{key}: " + (", ".join(v["check"] for v in value) or "none"))
+        print(f"{key}: " + ((", ".join(v["check"] for v in value) or "none") if isinstance(value, list) else json.dumps(value)))
     return 0
 
 
@@ -190,6 +224,13 @@ def self_test():
         ("an integration timeout too long", {"INTEGRATION_TARGETS": '[{"name":"network","timeout":600}]'}, "from 5 to 120"),
         ("an integration timeout too short", {"INTEGRATION_TARGETS": '[{"name":"network","timeout":2}]'}, "from 5 to 120"),
         ("an integration timeout that is not whole minutes", {"INTEGRATION_TARGETS": '[{"name":"network","timeout":"40"}]'}, "whole minutes"),
+        # #1179: E2E suites in shards.
+        ("one shard is the plan as before", {"E2E_SHARDS": "1", "E2E_SUITES": '[{"name":"a","site":"single","run":"npx playwright test"}]'}, {"e2e": ["E2E (a)"], "e2e-shards": []}),
+        ("two suites in three shards each, and their aggregators", {"E2E_SHARDS": "3", "E2E_SUITES": '[{"name":"a","site":"single","run":"x"},{"name":"b","site":"network","run":"y"}]'},
+         {"e2e": [f"E2E ({s}) shard {i}/3" for s in "ab" for i in (1, 2, 3)], "e2e-shards": ["E2E (a)", "E2E (b)"]}),
+        ("no shard", {"E2E_SHARDS": "0"}, "from 1 to 8"),
+        ("nine shards", {"E2E_SHARDS": "9"}, "e2e-shards is a whole number from 1 to 8"),
+        ("shards that are not a number", {"E2E_SHARDS": "two"}, "from 1 to 8"),
     ]
     failed = 0
     for name, env, want in cases:
@@ -198,7 +239,7 @@ def self_test():
             if isinstance(want, str):
                 ok, detail = False, f"no error, got {got}"
             else:
-                checks = {k: [v["check"] for v in got[k]] for k in got}
+                checks = {k: [v["check"] for v in got[k]] for k in want}
                 ok = all(checks[k] == v for k, v in want.items())
                 detail = checks
         except InputError as err:
@@ -218,6 +259,11 @@ def self_test():
         print("FAIL the old E2E job keeps its artifact and results folder")
     else:
         print("ok   the old E2E job keeps its artifact and results folder")
+    three = plan({"E2E_SHARDS": "3"})
+    ok = (three["sharded"], [(s["shard"], s["artifact"], s["marker"]) for s in three["e2e"]], plan({})["sharded"], "shard" in plan({})["e2e"][0]) == (
+        True, [(f"{i}/3", f"playwright-results-{i}", f"e2e-shard-playwright-{i}") for i in (1, 2, 3)], False, False)
+    print(("ok   " if ok else "FAIL ") + "#1179: each shard has its shard, its artifact and its marker; off, none")
+    failed += 0 if ok else 1
     # C1 (#127): names only, and the old single job, each get the default timeout.
     by_name = plan({"INTEGRATION_TARGETS": '["single","network"]'})["integration"]
     if [t["timeout"] for t in by_name] != [INTEGRATION_TIMEOUT, INTEGRATION_TIMEOUT] or plan({})["integration"][0]["timeout"] != INTEGRATION_TIMEOUT:
@@ -262,12 +308,16 @@ def self_test():
             # request (#352), when the checkout is there for that too.
             ours = [s for s in steps if ("required-plugins" in s or ".dx-central" in s) and not s.startswith(("name: Run the suite", "name: The flaky tests"))]
             # #479: every E2E run reads the engine (scripts/e2e-run.sh, the
-            # retry and the flaky tests), so there its checkout and its
-            # configuration run with the suite; the rest stays guarded.
-            engine = [s for s in ours if name == "e2e" and ("repository: DiluxOne/.github" in s or "config-overlay.sh" in s)]
+            # retry and the flaky tests), and every suite keeps its site
+            # offline with the engine's offline-setup.sh (#1147, mounted before
+            # the start and closed after it, #1211) and runs the
+            # organisation's fixed WordPress with its wp-core.sh (#1148):
+            # there the engine's checkout, its configuration and those steps
+            # run with the suite; the required plugins' steps stay guarded.
+            engine = [s for s in ours if "repository: DiluxOne/.github" in s or "config-overlay.sh" in s or "offline-setup.sh" in s or "wp-core.sh" in s]
             ifs = [[line for line in s.split("\n") if line.strip().startswith("if:")] for s in ours if s not in engine]
-            ok = ok and len(ours) == 5 and all(i and guard in i[0] for i in ifs)
-            ok = ok and all("if: env.GO == 'true'" in s for s in engine) and len(engine) == (2 if name == "e2e" else 0)
+            ok = ok and len(ifs) == 3 and all(i and guard in i[0] for i in ifs)
+            ok = ok and all("if: env.GO == 'true'" in s for s in engine) and len(engine) == 5
     except (ValueError, IndexError):
         ok = False
     print(("ok   " if ok else "FAIL ") + "C2 (#148): every required-plugins step of the suites, and its job, runs only with requires-plugins-from")

@@ -140,7 +140,7 @@ after GitHub's back-off within the scenario's limit, then named.
         ref, each one first deleting its leftover `scenario/<id>` branch
         and closing the issues and pull requests an earlier run of it left
         (the `dx-scenario: <id>` mark first in every body it opens), and
-        again after (#694); a scenario that failed is played once more
+        again after (#694); a scenario that failed is played again, ATTEMPTS times at most
         (#843, `retried`) within what is left of N minutes, the player's
         own deadline below the play step's timeout (#878), less the first
         attempt's own time (RETRY_ALLOWANCE minutes at least) and a poll,
@@ -201,7 +201,9 @@ after GitHub's back-off within the scenario's limit, then named.
         or killed while pointing: could not tell, never "nothing moved");
         exits 1 when a row of FILE fails. With --moved-dir, every
         attempt's record under DIR (#929, `read_moved_dir`), each caller
-        put back as the earliest attempt that recorded it found it
+        put back as the earliest attempt that recorded it found it. First,
+        the callers pull request this run (DX_LANE_RUN) left open on
+        `ci/callers-<ref>` is closed with its branch (#1201, `close_own`)
   release-scenarios.py --test
 """
 import ast
@@ -386,13 +388,77 @@ def flows(conf):
     return {f"flow:{k}" for k in (conf.get("flows") or {})}
 
 
-def coverage(scenarios, wanted, statically=None):
+# The scenarios a release never goes without (#1178): each carries
+# `gate: true` in scenarios.yml, and no `quarantine:` entry may name a
+# scenario that does. The tag is the gate; GATES is its floor.
+GATES = ("fork-without-secrets", "prd-edited-after-acceptance", "claim-and-release", "bug-by-person-merges",
+         "high-risk-waits", "review-changes-asked", "caller-permission-585", "release-issue")
+# The longest a scenario stays quarantined (#1178), in days from its `since`.
+QUARANTINE_DAYS = 7
+
+
+def as_date(value):
+    """The date `value` names (a date, as YAML reads one, or its ISO
+    text), or None. Pure."""
+    import datetime
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    try:
+        return datetime.date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def quarantine_problems(scenarios, quarantine):
+    """What is wrong with the file's `quarantine:` (#1178): each entry is
+    `{id, issue, since, until}`, a scenario set aside while its flakiness is
+    fixed; it fails naming an entry that names no scenario, a scenario with
+    `gate: true`, no issue (a number), a `since` or an `until` that is no
+    date, or an `until` before its `since` or more than QUARANTINE_DAYS
+    after it. Pure."""
+    out, by_id = [], {s.get("id"): s for s in scenarios}
+    if not isinstance(quarantine, list):
+        return [f"quarantine: is a list of {{id, issue, since, until}}, not {type(quarantine).__name__}"]
+    for q in quarantine:
+        if not isinstance(q, dict):
+            out.append(f"quarantine: {q!r} is no {{id, issue, since, until}}")
+            continue
+        sid = q.get("id")
+        since, until = as_date(q.get("since")), as_date(q.get("until"))
+        if sid not in by_id:
+            out.append(f"quarantine: {sid} is no scenario of {SCENARIOS}")
+        elif by_id[sid].get("gate") is True:
+            out.append(f"quarantine: {sid} is a gate (`gate: true`): a release never goes without it")
+        elif isinstance(q.get("issue"), bool) or not isinstance(q.get("issue"), int):
+            out.append(f"quarantine: {sid} names no issue (a number) that fixes its flakiness")
+        elif since is None or until is None:
+            out.append(f"quarantine: {sid}'s since and until are not both dates (YYYY-MM-DD)")
+        elif until < since:
+            out.append(f"quarantine: {sid}'s until ({until}) is before its since ({since})")
+        elif (until - since).days > QUARANTINE_DAYS:
+            out.append(f"quarantine: {sid} is quarantined past {QUARANTINE_DAYS} days ({since} to {until})")
+    return out
+
+
+def gate_problems(scenarios, gates=GATES):
+    """Each id of `gates` (GATES, #1178) that is no scenario, or a
+    scenario without `gate: true`. Pure."""
+    by_id = {s.get("id"): s for s in scenarios}
+    return [f"gate {g}: no scenario of {SCENARIOS}" if g not in by_id else f"gate {g}: its scenario says no `gate: true`"
+            for g in gates if g not in by_id or by_id[g].get("gate") is not True]
+
+
+def coverage(scenarios, wanted, statically=None, quarantine=None, gates=GATES):
     """What has no scenario, and what a scenario covers that is not wanted:
     ["... has no scenario"]. `statically` (the file's `statically:`, #707)
     names each transition (or step of the flow, #699) no scenario can cause
     in the test repository, with what holds it instead: it is covered by
     that, never by a scenario as well, and must be a transition or a flow
-    with its reason. Pure."""
+    with its reason. `quarantine` (the file's `quarantine:`, #1178) is
+    checked by `quarantine_problems`, and each of `gates` must be a
+    scenario with `gate: true` (`gate_problems`). Pure."""
     covered, out, seen = set(), [], set()
     statically = statically or {}
     for w, why in sorted(statically.items()):
@@ -419,7 +485,7 @@ def coverage(scenarios, wanted, statically=None):
     for w in sorted(wanted - covered - set(statically)):
         kind = "the flow" if w.startswith("flow:") else "the transition" if w.startswith(("next_step:", "sweep_step:")) else "the pair"
         out.append(f"{kind} {w} has no scenario in {SCENARIOS}")
-    return out
+    return out + gate_problems(scenarios, gates) + quarantine_problems(scenarios, quarantine if quarantine is not None else [])
 
 
 # The labels a person may add or remove in a scenario that plays a step of
@@ -753,7 +819,7 @@ POLL = 75
 RATE_LIMIT = 5000
 # A scenario's limit, in minutes: its own `minutes`, or LIMIT; none past
 # MAX_LIMIT, which the play step's timeout-minutes in release-lane.yml
-# (20) stays above.
+# (50, #1178) stays above.
 LIMIT, MAX_LIMIT = 10, 15
 RUNNING = ("queued", "in_progress", "waiting", "requested", "pending")
 
@@ -818,15 +884,20 @@ def poll_budget(scenarios):
     or a re-run, `heads`: its view, the runs of its head and the runs; one
     more for an `expect` with `bot_labeled`, whose label events are read
     each poll once the rest holds, #699), every POLL seconds. Pure."""
-    def calls(s):
-        wants = [s.get("expect") or {}] + [st.get("until") or {} for st in s.get("steps") or [] if isinstance(st, dict)]
-        n = 3 if "pull" in (s.get("opens") or {}) and any(heads(w) for w in wants) else 2
-        return n + (1 if "bot_labeled" in (s.get("expect") or {}) else 0)
-    return sum(calls(s) * 3600 // POLL for s in scenarios)
+    return sum(poll_calls(s) * 3600 // POLL for s in scenarios)
 
 
-# The attempts a scenario can take in a play step (#843: one retry).
-ATTEMPTS = 2
+def poll_calls(s):
+    """The `gh` calls one poll of the scenario `s` makes (`poll_budget`).
+    Pure."""
+    wants = [s.get("expect") or {}] + [st.get("until") or {} for st in s.get("steps") or [] if isinstance(st, dict)]
+    n = 3 if "pull" in (s.get("opens") or {}) and any(heads(w) for w in wants) else 2
+    return n + (1 if "bot_labeled" in (s.get("expect") or {}) else 0)
+
+
+# The attempts a scenario can take in a play step (#843: one retry; #1178:
+# two, a flaky scenario often fails twice before it passes).
+ATTEMPTS = 3
 
 
 def setup_calls(s, bodies=None):
@@ -864,9 +935,12 @@ def setup_calls(s, bodies=None):
 
 def call_budget(scenarios, bodies=None):
     """The `gh` calls an hour every scenario played at once makes (#878):
-    its polls (`poll_budget`) and, for each of its ATTEMPTS, its setup and
-    cleanup (`setup_calls`). Pure."""
-    return poll_budget(scenarios) + sum(ATTEMPTS * setup_calls(s, bodies) for s in scenarios)
+    its polls and, for each of its ATTEMPTS, its setup and cleanup
+    (`setup_calls`). A scenario polls only while an attempt plays, so
+    (#1178) for its ATTEMPTS times its limit at most, an hour at most:
+    every attempt of every scenario, its polls and its setup, within one
+    hour. Pure."""
+    return sum(poll_calls(s) * min(60, ATTEMPTS * limit(s)) * 60 // POLL + ATTEMPTS * setup_calls(s, bodies) for s in scenarios)
 
 
 def timing(scenarios, bodies=None):
@@ -902,6 +976,9 @@ def table(results):
         if r.get("ok") and r.get("in"):
             # #929: a pass an earlier lane on the same candidate played.
             why = f" (in {r['in']})"
+        if not r.get("ok") and r.get("quarantined"):
+            # #1178: a failure the release goes on over, until its date.
+            why = f" (quarantined until {r.get('until')}, #{r.get('issue')}){why}"
         lines.append(f"| `{r['id']}` | {'pass' if r['ok'] else 'fail'}{why} | {r.get('run') or ''} |")
     return "\n".join(lines) + "\n"
 
@@ -1957,7 +2034,7 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
     it merged. Raises, naming the pull request and the check, on a required
     check that fails or is cancelled, a pull request that closes, a head
     that moves, or `minutes` running out."""
-    waited, queued, why = 0, False, "its checks did not finish"
+    waited, sent, why = 0, False, "its checks did not finish"
     while True:
         view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state,headRefOid,statusCheckRollup") or "{}")
         if view.get("mergedAt"):
@@ -1966,7 +2043,7 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
             raise RuntimeError(f"the pull request {url} that moves them closed unmerged")
         if view.get("headRefOid") and view["headRefOid"] != head:
             raise RuntimeError(f"the pull request {url} that moves them changed head ({view['headRefOid']}, not {head})")
-        if not queued:
+        if not sent:
             required = required_checks(repo, number, run)
             bad = [c.get("name") for c in required if c.get("bucket") in ("fail", "cancel")]
             if bad:
@@ -1975,8 +2052,15 @@ def merge_when_checked(repo, number, url, head, run=gh, sleep=time.sleep, minute
             pending = [c.get("name") or c.get("context") for c in rollup if (c.get("status") or c.get("state") or "").upper() not in DONE]
             pending += [c.get("name") for c in required if c.get("bucket") not in ("pass", "skipping")]
             if rollup and not pending:
-                run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
-                queued, why = True, "it did not merge from the merge queue"
+                try:
+                    run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
+                except RuntimeError:
+                    # Queued already by another job's `wait_merged` (#1201):
+                    # waited for, never closed for it.
+                    q = queued(repo, number, run)
+                    if not (q and q[1]):
+                        raise
+                sent, why = True, "it did not merge from the merge queue"
             else:
                 why = f"its check {pending[0]} did not finish" if pending else "it reported no check"
         if waited >= minutes * 60:
@@ -2024,17 +2108,47 @@ def leftovers(repo, ref, at, run=gh, central=None, base=None):
     return out
 
 
-def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20):
+def lane_change(repo, number, run=gh, central=None):
+    """What the callers pull request `number` changes other than the
+    engine's ref in the callers it changes (`not_only_ref`, read from
+    GitHub), None when nothing."""
+    pull = json.loads(run("api", f"repos/{repo}/pulls/{number}") or "{}")
+    pages = json.loads(run("api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files") or "[]")
+    files = [str(f.get("filename") or "") for page in pages for f in (page if isinstance(page, list) else [page])]
+    names = [os.path.basename(f) for f in files if os.path.dirname(f) == ".github/workflows"]
+    if not names:
+        return "it changes no caller"
+    return not_only_ref(repo, number, pull["base"]["sha"], pull["head"]["sha"], names, central or central_of(), run)
+
+
+def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20, central=None):
     """The callers pull request another job opened (#929), waited for until
-    it merged, never queued nor closed here: that job queues it. Raises,
-    naming it, when it closes unmerged or `minutes` run out."""
-    waited = 0
+    it merged, never closed here. Once it is CLEAN and out of the merge
+    queue (#1201: a queue entry dropped, or the job that opened it gone),
+    it is queued here at its head, as `merge_when_checked` does, once
+    `lane_change` finds it changes nothing but the engine's ref. Raises,
+    naming it, when it closes unmerged, changes more, or `minutes` run
+    out."""
+    waited, checked = 0, None
     while True:
-        view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state") or "{}")
+        view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "mergedAt,state,mergeStateStatus,headRefOid") or "{}")
         if view.get("mergedAt"):
             return
         if view.get("state") == "CLOSED":
             raise RuntimeError(f"the pull request {url} that moves them, opened by another job, closed unmerged")
+        head = view.get("headRefOid")
+        if view.get("mergeStateStatus") == "CLEAN" and head:
+            q = queued(repo, number, run)
+            if q is not None and q[0] == "OPEN" and not q[1]:
+                if checked != head:
+                    differs = lane_change(repo, number, run, central)
+                    if differs:
+                        raise RuntimeError(f"the pull request {url} that moves them changes more than the engine's ref, so the lane does not merge it: {differs}")
+                    checked = head
+                try:
+                    run("pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
+                except RuntimeError as e:
+                    print(f"::warning::could not queue {url}, waited for all the same: {e}", file=sys.stderr)
         if waited >= minutes * 60:
             raise RuntimeError(f"the pull request {url} that moves them, opened by another job, did not merge in {minutes} minutes")
         sleep(POLL)
@@ -2044,9 +2158,52 @@ def wait_merged(repo, number, url, run=gh, sleep=time.sleep, minutes=20):
 # How many polls a callers branch with no pull request and the same head is
 # another job's before it is a leftover to delete (#929).
 STALE = 2
+# The mark the lane's callers pull request carries in its body (#1201): the
+# run that opened it and the candidate (`v7-next`'s sha) it was opened for.
+CALLERS_MARK = re.compile(r"<!-- dx-lane-callers: run=(\S+) candidate=(\S+) -->")
 
 
-def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, minutes=20):
+def lane_run(env=None):
+    """This lane run and its candidate (#1201), from DX_LANE_RUN and
+    DX_CANDIDATE, which release-lane.yml sets on the steps that move the
+    callers: {run, candidate}, each "" when unknown."""
+    env = os.environ if env is None else env
+    return {"run": str(env.get("DX_LANE_RUN") or ""), "candidate": str(env.get("DX_CANDIDATE") or "")}
+
+
+def callers_mark(lane):
+    """The mark of `lane`'s callers pull request (#1201). Pure."""
+    return f"<!-- dx-lane-callers: run={lane.get('run') or '-'} candidate={lane.get('candidate') or '-'} -->"
+
+
+def mark_of(body):
+    """The {run, candidate} a callers pull request's body names (#1201),
+    each "" when it names none. Pure."""
+    m = CALLERS_MARK.search(str(body or ""))
+    got = (m.group(1), m.group(2)) if m else ("-", "-")
+    return {"run": "" if got[0] == "-" else got[0], "candidate": "" if got[1] == "-" else got[1]}
+
+
+def leftover_pull(repo, number, lane, run=gh, body=None):
+    """Why the open callers pull request `number` is a leftover of another
+    run (#1201), else None (a run still in progress on it: waited for): it
+    names neither this run nor this candidate (`lane`, when known), or one
+    of its required checks failed or was cancelled."""
+    if lane.get("run") or lane.get("candidate"):
+        if body is None:
+            view = json.loads(run("pr", "view", number, "--repo", repo, "--json", "body") or "{}")
+            body = view.get("body") if isinstance(view, dict) else ""
+        theirs = mark_of(body)
+        same = (lane.get("run") and theirs["run"] == lane["run"]) or (lane.get("candidate") and theirs["candidate"] == lane["candidate"])
+        if not same:
+            return f"it was opened for {'the candidate ' + theirs['candidate'] if theirs['candidate'] else 'no candidate it names'}, not {lane.get('candidate') or 'this run'}"
+    bad = [c.get("name") for c in required_checks(repo, number, run) if isinstance(c, dict) and c.get("bucket") in ("fail", "cancel")]
+    if bad:
+        return f"its required check {bad[0]} failed"
+    return None
+
+
+def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, minutes=20, lane=None):
     """The test repository's callers at `ref` (`v7-next` while the lane
     tries a candidate, `v7` once the installer plays them), so what plays
     is that ref's engine; with `back` ({name: text}), those callers put back
@@ -2064,8 +2221,12 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     for `STALE` polls is a leftover, deleted and made anew. Every caller it finds already at `ref` is
     returned too, with the text it had before the lane's pull request that
     moved it there (#929, `leftovers`), so `back` puts back the ref from
-    before any lane."""
+    before any lane. An open pull request another run left (#1201,
+    `leftover_pull`: it names neither this run nor this candidate, `lane`,
+    by default `lane_run()`, or a required check of it failed) is closed
+    with its branch, and the lane opens its own, marked `callers_mark`."""
     import base64
+    lane = lane_run() if lane is None else lane
     if central is None:
         sys.path.insert(0, HERE)
         import org
@@ -2105,11 +2266,24 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     # pull request soon open: waited for, never a second) or a leftover of
     # a run that died. A branch is deleted only once it is stale: no pull
     # request and the same head for `STALE` polls.
-    seen, waited, total = None, 0, 0
+    seen, waited, total, closed = None, 0, 0, set()
     while True:
-        opened = json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url") or "[]")
+        opened = [p for p in json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url,body") or "[]")
+                  if str(p.get("number")) not in closed]
+        stale = leftover_pull(repo, str(opened[0]["number"]), lane, run, opened[0].get("body")) if opened else None
+        if stale:
+            # Another run's (#1201): closed with its branch, and the lane
+            # opens its own instead of waiting for nothing.
+            print(f"::notice::closing {opened[0].get('url') or opened[0]['number']}, a callers pull request another run left: {stale}", file=sys.stderr)
+            try:
+                run("pr", "close", str(opened[0]["number"]), "--repo", repo, "--delete-branch")
+            except RuntimeError as e:
+                raise RuntimeError(f"the pull request {opened[0].get('url') or opened[0]['number']} another run left ({stale}) could not be closed: {e}")
+            closed.add(str(opened[0]["number"]))
+            seen = None
+            continue
         if opened:
-            wait_merged(repo, str(opened[0]["number"]), str(opened[0].get("url") or opened[0]["number"]), run, sleep, minutes)
+            wait_merged(repo, str(opened[0]["number"]), str(opened[0].get("url") or opened[0]["number"]), run, sleep, minutes, central)
             changes = read()
             if not changes:
                 return leftovers(repo, ref, at, run, central)
@@ -2146,7 +2320,7 @@ def point_callers(repo, ref, run=gh, central=None, back=None, sleep=time.sleep, 
     # The head it created the branch at (#1112): never that branch read back.
     commit_files(repo, branch, {f".github/workflows/{name}": new for name, _, new in changes}, title, run, head=head)
     url = run("pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body-file", "-",
-              input=f"The release lane's scenarios (scripts/release-scenarios.py): {title[4:]}.\n").strip()
+              input=f"The release lane's scenarios (scripts/release-scenarios.py): {title[4:]}.\n\n{callers_mark(lane)}\n").strip()
     number = url.rstrip("/").rsplit("/", 1)[-1]
     try:
         pull = json.loads(run("api", f"repos/{repo}/pulls/{number}") or "{}")
@@ -2191,6 +2365,26 @@ def put_back(repo, ref, moved, callers=gh, central=None, sleep=time.sleep, minut
         point_callers(repo, ref, callers, central, back={m["name"]: m["before"] for m in moved}, sleep=sleep, minutes=minutes)
     except (RuntimeError, ValueError) as e:
         return [{"id": "callers", "ok": False, "why": [f"the callers were not put back from {ref}: {e}"], "run": "", "class": "harness"}]
+    return []
+
+
+def close_own(repo, ref, lane, run=gh):
+    """The callers pull request this run (`lane`'s `run`) left open on
+    `ci/callers-<ref>` (#1201: a run cancelled while it waited for it)
+    closed with its branch: [] once it is, or when there is none or the
+    run is unknown, else one failing `callers` row that says why. Another
+    run's is left to that run's `move` (`leftover_pull`)."""
+    if not lane.get("run"):
+        return []
+    branch = f"ci/callers-{ref}"
+    try:
+        opened = json.loads(run("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,url,body") or "[]")
+        for p in opened:
+            if mark_of(p.get("body"))["run"] == lane["run"]:
+                run("pr", "close", str(p["number"]), "--repo", repo, "--delete-branch")
+                print(f"::notice::closed {p.get('url') or p['number']}, the callers pull request this run left open", file=sys.stderr)
+    except (RuntimeError, ValueError) as e:
+        return [{"id": "callers", "ok": False, "why": [f"the callers pull request this run opened on {branch} may be left open: {e}"], "run": "", "class": "harness"}]
     return []
 
 
@@ -2344,15 +2538,20 @@ def passes_of(rows, ids, url):
 
 # The events a run of the lane on main's own code comes from: a run on
 # another event or branch (a dispatch from a branch whose release-lane.yml
-# was changed) may have uploaded anything, so its passes never count.
+# was changed) may have uploaded anything, so its passes never count. A
+# workflow_run lane carries the head branch of the run that started it: the
+# one the merge queue's run started (#1178) is on gh-readonly-queue/main/...
+# and runs main's own release-lane.yml, so it counts.
 LANE_EVENTS = ("workflow_run", "workflow_dispatch")
 
 
 def main_run(r, repo, branch="main"):
-    """Whether run `r` (the API's) is the lane on `repo`'s own `branch`.
-    Pure."""
+    """Whether run `r` (the API's) is the lane on `repo`'s own `branch`, or
+    a workflow_run lane on a merge group of it. Pure."""
     head = (r.get("head_repository") or {}).get("full_name")
-    return r.get("event") in LANE_EVENTS and r.get("head_branch") == branch and head in (None, repo)
+    name = str(r.get("head_branch") or "")
+    on_branch = name == branch or (r.get("event") == "workflow_run" and name.startswith(f"gh-readonly-queue/{branch}/"))
+    return r.get("event") in LANE_EVENTS and on_branch and head in (None, repo)
 
 
 def earlier_passes(repo, sha, nxt, run_id, ids, run=gh, limit=EARLIER_RUNS):
@@ -2574,43 +2773,53 @@ NOT_RETRIED = "not retried: no time left in the play step"
 
 
 def retried(s, attempt, minutes, deadline=None, clock=None, slept=None):
-    """The scenario `s` played by `attempt(minutes)`, and once more when it
-    failed (#843): the retry is limited to `min(limit(s), minutes)` and,
-    with a `deadline` (the player's end, on `clock`), to what is left of it
-    less (#878) an allowance for what is not its polls, the first
-    attempt's own time (its time on `clock` but what it slept, `slept`
-    the seconds slept so far), RETRY_ALLOWANCE minutes at least, and one
-    POLL its last poll may overrun by; with less than a minute it is not
-    played, and the row says so. The row gains
-    `attempts` (1 or 2) and, after a retry, `first_why` (the first
-    attempt's why); `flaky: true` when the retry passed, which makes it
-    `ok` with no `class`; failing on both, it keeps the first failure's
-    `class`."""
+    """The scenario `s` played by `attempt(minutes)`, and again while it
+    fails, ATTEMPTS times at most (#843, #1178): each attempt after the
+    first is limited to `min(limit(s), minutes)` and, with a `deadline`
+    (the player's end, on `clock`), to what is left of it less (#878) an
+    allowance for what is not its polls, the attempt before's own time (its
+    time on `clock` but what it slept, `slept` the seconds slept so far),
+    RETRY_ALLOWANCE minutes at least, and one POLL its last poll may
+    overrun by; with less than a minute it is not played, and the row says
+    so. The row gains `attempts` (1 to ATTEMPTS) and, after a retry,
+    `first_why` (the first attempt's why); `flaky: true` when a retry
+    passed, which makes it `ok` with no `class`; failing on every attempt,
+    it keeps the first failure's `class`."""
     clock = clock or time.monotonic
     began, napped = (clock(), slept() if slept else 0) if deadline is not None else (0, 0)
     first = attempt(minutes)
     if first.get("ok"):
         return dict(first, attempts=1)
-    budget = min(minutes, limit(s))
-    if deadline is not None:
-        now = clock()
-        own = (now - began) - ((slept() - napped) if slept else 0)
-        allowance = max(RETRY_ALLOWANCE * 60, own) + POLL
-        budget = min(budget, (deadline - now - allowance) / 60)
-    if budget < 1:
-        return dict(first, attempts=1, why=list(first.get("why") or []) + [NOT_RETRIED])
-    second = attempt(budget)
-    out = dict(second, attempts=2, first_why=list(first.get("why") or []))
-    if "triggered" in first or "triggered" in second:
-        # #843: what either attempt's runs triggered.
-        out["triggered"] = sorted(set(first.get("triggered") or []) | set(second.get("triggered") or []))
-    # #843: the row's class comes from both attempts: passing on its retry
-    # it is flaky and no failure's; failing on both, the first failure's.
+    rows = [first]
+    while len(rows) < ATTEMPTS:
+        budget = min(minutes, limit(s))
+        if deadline is not None:
+            now, nap = clock(), (slept() if slept else 0)
+            own = (now - began) - (nap - napped)
+            allowance = max(RETRY_ALLOWANCE * 60, own) + POLL
+            budget = min(budget, (deadline - now - allowance) / 60)
+            began, napped = now, nap
+        if budget < 1:
+            if len(rows) == 1:
+                return dict(first, attempts=1, why=list(first.get("why") or []) + [NOT_RETRIED])
+            break
+        rows.append(attempt(budget))
+        if rows[-1].get("ok"):
+            break
+    last = rows[-1]
+    out = dict(last, attempts=len(rows), first_why=list(first.get("why") or []))
+    if any("triggered" in r for r in rows):
+        # #843: what any attempt's runs triggered.
+        out["triggered"] = sorted({p for r in rows for p in r.get("triggered") or []})
+    # #843: the row's class comes from every attempt: passing on a retry
+    # it is flaky and no failure's; failing on each, the first failure's.
     out.pop("class", None)
-    if second.get("ok"):
+    if last.get("ok"):
         out["flaky"] = True
-    elif first.get("class") or second.get("class"):
-        out["class"] = first.get("class") or second.get("class")
+    else:
+        cls = next((r["class"] for r in rows if r.get("class")), None)
+        if cls:
+            out["class"] = cls
     return out
 
 
@@ -2632,7 +2841,7 @@ def play_group(conf, gid, repo, ref, run=None, sleep=None, minutes=20, run_id=No
     ambient GH_TOKEN, `gh` when `run` is None): their rows, or one failing
     row when `gid` is no group. `minutes` is the player's own deadline, on
     `clock` (#878: below the play step's timeout, which release-lane.yml
-    passes as `--minutes`): a scenario that failed is played once more
+    passes as `--minutes`): a scenario that failed is played again (ATTEMPTS times at most)
     within what is left of it (`retried`), and a transient `gh` error is
     retried within it (`patient`). `record`, when given, is called with
     the rows so far before the first attempt and after each, a scenario
@@ -2731,7 +2940,7 @@ def run_all(conf, repo, ref, only=(), run=gh, sleep=time.sleep, minutes=20, cent
     try:
         for s in conf.get("scenarios") or []:
             if not only or s["id"] in only:
-                # #843: a failure is played once more (`retried`).
+                # #843: a failure is played again (`retried`).
                 results.append(retried(s, lambda m, s=s: play(s, repo, ref, bodies, run, sleep, m, types=conf.get("types") or {}, run_id=run_id), minutes))
     finally:
         if moved_out is None:
@@ -2784,7 +2993,21 @@ def read_results(path):
     return json.loads(m.group(1)) if m else []
 
 
-def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=()):
+def quarantined_on(quarantine, today):
+    """{id: entry} of the `quarantine:` entries (#1178) in force on `today`
+    (`since <= today <= until`); an entry whose dates cannot be read is
+    in force on no day. Pure."""
+    out = {}
+    for q in quarantine or []:
+        if not isinstance(q, dict) or not q.get("id"):
+            continue
+        since, until = as_date(q.get("since")), as_date(q.get("until"))
+        if since and until and since <= today <= until:
+            out[str(q["id"])] = q
+    return out
+
+
+def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=(), quarantine=(), today=None):
     """One table of every scenario's result, from what the lane's jobs
     wrote (`files`: {"move"|"back"|<group id>: rows, or None for a file
     that is missing}) and how they ended (`jobs`: {name: result}): the
@@ -2800,7 +3023,13 @@ def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=()):
     `passed` ([{id, in}], #929): a passing row, `in` its earlier run, for
     each scenario that passed on the same candidate and has no row here;
     with them, no groups left and a skipped play job fail nothing.
+    `quarantine` (scenarios.yml's `quarantine:`, #1178): a failing row of a
+    scenario with an entry in force on `today` (the UTC date by default,
+    `quarantined_on`) stays failing and gains `quarantined: true`, its
+    `until` and its `issue`, which release-lane.py decide releases over;
+    past its `until` it is marked nothing, and filed as any failure.
     Pure."""
+    import datetime
     rows = []
     timeout = f" (its play step at {play_minutes} minutes, its job at {minutes}: timeout-minutes in release-lane.yml)" if minutes else ""
 
@@ -2878,6 +3107,11 @@ def merge(gs, files, jobs, run="", minutes=0, play_minutes=0, passed=()):
             fail(name, f"a play job ended in failure: a step that broke, or its play step past its timeout of {play_minutes} minutes (timeout-minutes in release-lane.yml)", "infrastructure")
         else:
             fail(name, f"the {name} job ended in {result or 'nothing'}", "harness")
+    held = quarantined_on(quarantine, today or datetime.datetime.now(datetime.timezone.utc).date())
+    for r in rows:
+        q = held.get(r["id"])
+        if q and not r["ok"]:
+            r.update(quarantined=True, until=str(as_date(q.get("until"))), issue=q.get("issue"))
     return rows
 
 
@@ -2908,14 +3142,14 @@ def latest_attempts(path):
     return {name: d for name, (_, d) in best.items()}
 
 
-def merge_dir(path, gs, jobs, run="", minutes=0, play_minutes=0, passed=()):
+def merge_dir(path, gs, jobs, run="", minutes=0, play_minutes=0, passed=(), quarantine=(), today=None):
     """`merge` of the artifacts downloaded under `path`, each in its own
     directory (`scenarios-<name>-a<N>/results.md`, the latest attempt of
     each, `latest_attempts`)."""
     files, found = {}, latest_attempts(path)
     for name in ["move", "back"] + [g["id"] for g in gs]:
         files[name] = read_results(os.path.join(found[name], "results.md")) if name in found else None
-    return merge(gs, files, jobs, run, minutes, play_minutes, passed)
+    return merge(gs, files, jobs, run, minutes, play_minutes, passed, quarantine, today)
 
 
 DEFAULTS = ("main", "master")
@@ -3213,7 +3447,7 @@ def problems(conf, root=ROOT):
     paths that names no scenario that exists (`paths`, #696)."""
     pack = test_pack(root)
     scenarios = conf.get("scenarios") or []
-    return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {})
+    return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {}, conf.get("quarantine") or [])
             + hands_problems(scenarios)
             + preconditions(scenarios, conf.get("bodies") or {}, pack, dispatchable(root, pack), schema_passes(root), conf.get("types") or {},
                             test_repro(root))
@@ -3230,6 +3464,11 @@ def problems(conf, root=ROOT):
 
 def self_test():
     failed = 0
+    import datetime
+
+    def ungated(*a, **k):
+        # coverage of made-up scenarios, which carry none of GATES (#1178).
+        return coverage(*a, gates=(), **k)
     NONE = "saw labels none; the bot's newest comment: none"
 
     def check(name, got, want=True):
@@ -3254,24 +3493,40 @@ def self_test():
         check("pairs: each job's workflow with the events that reach it", pairs(root), {"triage.yml:issues", "claim.yml:issues", "claim.yml:schedule"})
         check("transitions: from autopilot.py's tuples", transitions(root), {"next_step:spec", "next_step:draft", "next_step:wait:accept", "next_step:merge-main:clean", "sweep_step:update"})
         some = [{"id": "s1", "covers": ["triage.yml:issues", "claim.yml:issues", "claim.yml:schedule", "next_step:spec", "next_step:wait:accept", "next_step:merge-main:clean", "sweep_step:update"], "opens": {"issue": {}}, "expect": {"labels": ["x"]}}]
-        got = coverage(some, wanted)
+        got = ungated(some, wanted)
         check("C2: a transition with no scenario fails, named", got, [f"the transition next_step:draft has no scenario in {SCENARIOS}"])
         some[0]["covers"].remove("claim.yml:schedule")
         some[0]["covers"].append("next_step:draft")
-        check("C2: a pair with no scenario fails, named", coverage(some, wanted), [f"the pair claim.yml:schedule has no scenario in {SCENARIOS}"])
+        check("C2: a pair with no scenario fails, named", ungated(some, wanted), [f"the pair claim.yml:schedule has no scenario in {SCENARIOS}"])
         some[0]["covers"] += ["claim.yml:schedule", "gone.yml:push"]
-        check("C2: a scenario covering what nothing wires is named", coverage(some, wanted), ["scenario s1: covers gone.yml:push, which no caller wires and no transition is"])
+        check("C2: a scenario covering what nothing wires is named", ungated(some, wanted), ["scenario s1: covers gone.yml:push, which no caller wires and no transition is"])
         some[0]["covers"].remove("gone.yml:push")
-        check("#707: a transition `statically:` holds needs no scenario", coverage([{**some[0], "covers": [c for c in some[0]["covers"] if c != "next_step:draft"]}], wanted, {"next_step:draft": "autopilot.py --test"}), [])
+        q1178 = [{"id": "g", "gate": True}, {"id": "p"}]
+        week = {"id": "p", "issue": 7, "since": "2026-12-01", "until": "2026-12-08"}
+        check("#1178 C2: a quarantine of a gate, with no issue, or past seven days fails naming it; a week of a plain scenario with its issue passes",
+              (quarantine_problems(q1178, [dict(week, id="g")]), quarantine_problems(q1178, [{k: v for k, v in week.items() if k != "issue"}]),
+               quarantine_problems(q1178, [dict(week, until="2026-12-09")]), quarantine_problems(q1178, [week]), quarantine_problems(q1178, [dict(week, id="gone")])),
+              (["quarantine: g is a gate (`gate: true`): a release never goes without it"], ["quarantine: p names no issue (a number) that fixes its flakiness"],
+               ["quarantine: p is quarantined past 7 days (2026-12-01 to 2026-12-09)"], [], [f"quarantine: gone is no scenario of {SCENARIOS}"]))
+        check("#1178 C3: a gate that is no scenario, or whose scenario says no `gate: true`, fails naming it",
+              (gate_problems(q1178, ("g", "p", "gone")), gate_problems(q1178, ("g",))),
+              (["gate p: its scenario says no `gate: true`", f"gate gone: no scenario of {SCENARIOS}"], []))
+        qrows = {"move": [], "back": [], "p": [{"id": "p", "ok": False, "why": ["x"], "run": ""}]}
+        qmerge = [merge([{"id": "p", "scenarios": ["p"]}], qrows, {"move": "success", "play": "failure", "back": "success"}, quarantine=[week], today=datetime.date(2026, 12, day))
+                  for day in (1, 8, 9)]
+        check("#1178 C4: merge marks a failing row quarantined from its since to its until, never past it",
+              [[(r["id"], r.get("quarantined"), r.get("until"), r.get("issue")) for r in rows if r["id"] == "p"] for rows in qmerge],
+              [[("p", True, "2026-12-08", 7)], [("p", True, "2026-12-08", 7)], [("p", None, None, None)]])
+        check("#707: a transition `statically:` holds needs no scenario", ungated([{**some[0], "covers": [c for c in some[0]["covers"] if c != "next_step:draft"]}], wanted, {"next_step:draft": "autopilot.py --test"}), [])
         check("#707: `statically:` names only transitions, each with what holds it, and none a scenario covers too",
-              coverage(some, wanted, {"next_step:draft": "autopilot.py --test", "next_step:gone": "x", "claim.yml:schedule": "x", "next_step:spec": " "}),
+              ungated(some, wanted, {"next_step:draft": "autopilot.py --test", "next_step:gone": "x", "claim.yml:schedule": "x", "next_step:spec": " "}),
               ["statically: claim.yml:schedule is no transition of the state machine", "statically: next_step:gone is no transition of the state machine",
                "statically: next_step:spec says no test that holds it", "scenario s1: covers next_step:spec, which `statically:` says no scenario can cause",
                "scenario s1: covers next_step:draft, which `statically:` says no scenario can cause",
                "scenario s1: covers claim.yml:schedule, which `statically:` says no scenario can cause"])
         fork = wanted | {"issue-claim.yml:workflow_run", "fork-pull-request.yml:pull_request"}
         check("#1043: `statically:` holds the pairs only a fork causes, and no other pair",
-              coverage([{**some[0], "covers": [c for c in some[0]["covers"] if c not in ("next_step:draft", "claim.yml:schedule")]}], fork,
+              ungated([{**some[0], "covers": [c for c in some[0]["covers"] if c not in ("next_step:draft", "claim.yml:schedule")]}], fork,
                        {"next_step:draft": "x", "issue-claim.yml:workflow_run": "t", "fork-pull-request.yml:pull_request": "t", "claim.yml:schedule": "x"}),
               ["statically: claim.yml:schedule is no transition of the state machine"])
     import importlib.util
@@ -3333,8 +3588,8 @@ def self_test():
            [st for s in real["scenarios"] for st in s.get("steps") or [] if "wait" in st]), ([], {75}, True, True, []))
     check("#726 #878: the real plan, every scenario polling at once with its setup, cleanup and retry, stays under the test identity's rate limit; a plan of many scenarios is refused",
           (call_budget(real["scenarios"], real["bodies"]) < RATE_LIMIT, poll_budget([{"opens": {"issue": {}}}, {"opens": {"pull": {}}, "expect": {"check": {"c": "success"}}}]),
-           timing([{"id": f"s{i}", "opens": {"pull": {}}, "expect": {"check": {"c": "success"}}} for i in range(30)])),
-          (True, 240, ["the plan's 30 scenarios call GitHub 5760 times an hour, polling every 75 seconds, with their setup, cleanup and retry, past the test identity's 5000"]))
+           timing([{"id": f"s{i}", "opens": {"pull": {}}, "expect": {"check": {"c": "success"}}} for i in range(40)])),
+          (True, 240, ["the plan's 40 scenarios call GitHub 5760 times an hour, polling every 75 seconds, with their setup, cleanup and retry, past the test identity's 5000"]))
     check("#878: a scenario's setup calls: its clear twice, its issue and its cleanup, its pull request, its steps, a land on main",
           [setup_calls(s) for s in ({"id": "i", "opens": {"issue": {}}}, {"id": "p", "opens": {"pull": {}}},
                                     {"id": "p", "opens": {"pull": {}}, "steps": [{"comment": "x"}, {"until": {"labels": ["y"]}}, {"push": "conflict"}]})],
@@ -3436,8 +3691,8 @@ def self_test():
           (got["ok"], got["why"], [c for c in forked if c[:2] == ("repo", "fork")]), (False, [FORK_NEEDS], []))
     lane = load_yaml(os.path.join(ROOT, ".github", "workflows", "release-lane.yml"))["jobs"]
     pstep = next(st for st in lane["play"]["steps"] if st.get("id") == "play")
-    check("C9: the limits the 20-minute run relies on: every scenario at once, each under the play step's 20 minutes, polled every 75 seconds",
-          ("max-parallel" in (lane["play"].get("strategy") or {}), max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 20, POLL,
+    check("C9 #1178: the limits the run relies on: every scenario at once, its ATTEMPTS attempts under the play step's 50 minutes, polled every 75 seconds",
+          ("max-parallel" in (lane["play"].get("strategy") or {}), ATTEMPTS * max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 50, POLL,
            pstep["env"].get(FORK_SECRET)), (False, True, 75, "${{ secrets.DX_TEST_FORK_TOKEN }}"))
     titles = []
 
@@ -3627,9 +3882,9 @@ def self_test():
                           {"id": "b", "covers": [], "opens": {"issue": {"title": "t"}}, "expect": {"labels": ["accepted"]}}], "bodies": {"b": "body"}}
     res = run_all(scen, "o/t", "v7-next", run=fake, sleep=lambda s: None, minutes=3, central="O/.github")
     check("run: a scenario whose expect holds passes, one whose does not fails, named", [(r["id"], r["ok"], r["why"]) for r in res], [("a", True, []), ("b", False, ["no label accepted", "saw labels awaiting-acceptance; the bot's newest comment: none"])])
-    # #843: b failed, so it played twice: its issues of both attempts too.
-    check("run: its issues are closed and locked after it", sum(1 for c in calls if c[:2] in (("issue", "close"), ("issue", "lock"))), 6)
-    check("#843 run: a scenario that failed is played once more, one that passed once", [(r["id"], r.get("attempts"), r.get("flaky")) for r in res], [("a", 1, None), ("b", 2, None)])
+    # #843 #1178: b failed, so it played three times: its issues of every attempt too.
+    check("run: its issues are closed and locked after it", sum(1 for c in calls if c[:2] in (("issue", "close"), ("issue", "lock"))), 8)
+    check("#843 #1178 run: a scenario that failed is played again, ATTEMPTS times at most, one that passed once", [(r["id"], r.get("attempts"), r.get("flaky")) for r in res], [("a", 1, None), ("b", 3, None)])
     check("#843 class: an `expect` that does not hold is the engine's", [r.get("class") for r in res], [None, "engine"])
     waits = {"id": "w", "opens": {"issue": {"title": "t", "body": "b"}}, "steps": [{"wait": 5}], "expect": {"labels": ["x"]}}
     check("#843 class: the player's own exception (a fixed wait) is the harness's",
@@ -3659,15 +3914,21 @@ def self_test():
     again = retried({"id": "c", "minutes": 15}, lambda m: tried.append(m) or {"id": "c", "ok": len(tried) > 1, "why": [] if len(tried) > 1 else ["fast"], "run": ""}, 20, 20 * 60, lambda: next(clock), lambda: next(naps))
     check("#843 #878 retry: the retry has what the player has left less RETRY_ALLOWANCE (the first attempt took 1 minute of its own) and a poll, at most the scenario's limit; passing, it is ok and flaky",
           (tried, again["ok"], again.get("flaky"), again["first_why"], table([again]).count("pass (flaky: fast)")), ([20, 10.75], True, True, ["fast"], 1))
-    clock, naps = iter([0, 9 * 60]), iter([0, 3 * 60])
+    clock, naps = iter([0, 9 * 60, 19 * 60]), iter([0, 3 * 60, 18 * 60])
     tried = []
     retried({"id": "c", "minutes": 15}, lambda m: tried.append(m) or {"id": "c", "ok": False, "why": ["slow"], "run": ""}, 20, 20 * 60, lambda: next(clock), lambda: next(naps))
     check("#878 retry: a first attempt whose own time (its setup and cleanup) passes RETRY_ALLOWANCE leaves the retry that much more",
           tried, [20, 20 - 9 - 6 - POLL / 60])
-    # #843: a retried row's class comes from both attempts.
-    both = iter([{"id": "k", "ok": False, "why": ["slow"], "run": "", "class": "infrastructure"}, {"id": "k", "ok": False, "why": ["no"], "run": "", "class": "engine"}])
-    check("#843 retry: failing on both attempts, the row keeps the first failure's class",
-          retried({"id": "k"}, lambda m: next(both), 20).get("class"), "infrastructure")
+    # #843 #1178: a retried row's class comes from every attempt.
+    both = iter([{"id": "k", "ok": False, "why": ["slow"], "run": "", "class": "infrastructure"}, {"id": "k", "ok": False, "why": ["no"], "run": "", "class": "engine"},
+                 {"id": "k", "ok": False, "why": ["no"], "run": "", "class": "harness"}])
+    thrice = retried({"id": "k"}, lambda m: next(both), 20)
+    check("#843 #1178 retry: failing on its ATTEMPTS attempts, the row keeps the first failure's class",
+          (thrice.get("class"), thrice["attempts"], ATTEMPTS), ("infrastructure", 3, 3))
+    third = iter([{"id": "k", "ok": False, "why": ["a"], "run": ""}, {"id": "k", "ok": False, "why": ["b"], "run": ""}, {"id": "k", "ok": True, "why": [], "run": ""}])
+    got = retried({"id": "k"}, lambda m: next(third), 20)
+    check("#1178 retry: failing twice and passing on its third attempt, the row is ok and flaky, with attempts 3 and the first failure's why",
+          (got["ok"], got.get("flaky"), got["attempts"], got["first_why"]), (True, True, 3, ["a"]))
     healed = iter([{"id": "k", "ok": False, "why": ["slow"], "run": "", "class": "engine"}, {"id": "k", "ok": True, "why": [], "run": "", "class": "harness"}])
     got = retried({"id": "k"}, lambda m: next(healed), 20)
     check("#843 retry: passing on its retry, the row is flaky and carries no failure's class",
@@ -4663,7 +4924,7 @@ def self_test():
     wanted699 = {"flow:a", "flow:b", "next_step:spec"}
     s699 = {"id": "p", "covers": ["flow:a", "next_step:spec"], "opens": {"issue": {}}, "expect": {"hands": ["accepted"]}}
     check("#699 C7: a flow with no scenario fails, named; `statically:` may hold a flow, with its test",
-          (coverage([s699], wanted699), coverage([s699], wanted699, {"flow:b": "x.py --test"}), coverage([s699], wanted699, {"flow:c": "x"})),
+          (ungated([s699], wanted699), ungated([s699], wanted699, {"flow:b": "x.py --test"}), ungated([s699], wanted699, {"flow:c": "x"})),
           ([f"the flow flow:b has no scenario in {SCENARIOS}"], [], ["statically: flow:c is no transition of the state machine", f"the flow flow:b has no scenario in {SCENARIOS}"]))
     check("#699 C7: a scenario of the flow says its `hands`, names only the acceptance, and moves no other label",
           hands_problems([{"id": "n", "covers": ["flow:a"], "expect": {}}, {"id": "w", "covers": ["flow:a"], "expect": {"hands": ["needs-human"]}},
@@ -4760,6 +5021,10 @@ def self_test():
         return ""
     check("#929 C1: earlier_passes reads main's own lane runs newest first, skips this run, another event's, branch's or repository's, and one with no artifact, and takes the first with the key",
           (earlier_passes("o/r", "S", "N", "9", ["a"], lane_gh), [a[2] for a in calls929 if a[:2] == ("run", "download")]), ([{"id": "a", "in": "u7"}], ["8", "7"]))
+    q1178 = {"event": "workflow_run", "head_branch": "gh-readonly-queue/main/pr-9-abc", "head_repository": {"full_name": "o/r"}}
+    check("#1178: the lane the merge queue's run started is main's; a dispatch from a queue branch or another queue's is not",
+          [main_run(q1178, "o/r"), main_run(dict(q1178, event="workflow_dispatch"), "o/r"), main_run(dict(q1178, head_branch="gh-readonly-queue/x/pr-1-a"), "o/r")],
+          [True, False, False])
     check("#929 C1: no key, no earlier passes", earlier_passes("o/r", "S", "", "9", ["a"], lambda *a, input=None: 1 / 0), [])
     # #929 C2: a re-run's artifacts over the first's, and its moves.
     with tempfile.TemporaryDirectory() as d929:
@@ -4981,7 +5246,9 @@ def main(argv):
         p.add_argument("--passed", default="")
         a = p.parse_args(argv[1:])
         jobs = dict(j.split("=", 1) if "=" in j else (j, "") for j in a.job)
-        results = merge_dir(a.dir, read_groups(a.groups), jobs, a.run, a.minutes, a.play_minutes, read_passed(a.passed) if a.passed else ())
+        # #1178: the scenarios quarantined today, from scenarios.yml.
+        quarantine = load_yaml(os.path.join(ROOT, SCENARIOS)).get("quarantine") or []
+        results = merge_dir(a.dir, read_groups(a.groups), jobs, a.run, a.minutes, a.play_minutes, read_passed(a.passed) if a.passed else (), quarantine)
         # #843: what the runs triggered, never what `covers:` says; a
         # warning that fails nothing.
         write_results(results, a.out, run_coverage(results, played(ROOT, test_pack())))
@@ -4998,7 +5265,10 @@ def main(argv):
         p.add_argument("--minutes", type=int, default=20)
         a = p.parse_args(argv[1:])
         moved, unread = read_moved_dir(a.moved_dir, a.ref) if a.moved_dir else read_moved(a.moved, a.ref)
-        results = (read_results(a.out) if a.out else []) + unread + put_back(a.repo, a.ref, moved, callers_gh(), minutes=a.minutes)
+        # #1201: this run's callers pull request, left open by a move
+        # cancelled while it waited, closed first.
+        own = close_own(a.repo, a.ref, lane_run(), callers_gh())
+        results = (read_results(a.out) if a.out else []) + unread + own + put_back(a.repo, a.ref, moved, callers_gh(), minutes=a.minutes)
         write_results(results, a.out)
         return 0 if all(r["ok"] for r in results) else 1
     print(__doc__, file=sys.stderr)

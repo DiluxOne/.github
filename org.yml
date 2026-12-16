@@ -76,7 +76,9 @@ test-repo: diluxone-test
 # The engine's core (#563, #568, scripts/org.py core), globs: while an open
 # autopilot pull request touches one of these files, the autopilot starts no
 # other issue whose Spec touches one, and says on it which pull request it
-# waits for (scripts/autopilot.py next_step, wait `core`).
+# waits for (scripts/autopilot.py next_step, wait `core`); nor, once its
+# draft is open, does a diff that touches one (#1177 C6). The release lane's
+# files are core too (#1177 C7).
 core:
   - scripts/autopilot.py
   - scripts/sync-repos.py
@@ -88,6 +90,9 @@ core:
   - .github/workflows/issues.yml
   - .github/workflows/issue-triage.yml
   - .github/workflows/org-pull-request.yml
+  - .github/workflows/release-lane.yml
+  - scripts/release-lane.py
+  - scripts/release-scenarios.py
   - policy/settings-schema.yml
 # The custom property of the organisation that says a repository is adopted
 # (#562, scripts/sync-repos.py rulesets): `true` on every repository

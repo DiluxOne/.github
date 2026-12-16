@@ -41,7 +41,11 @@ closes the issue); DX_TEST_LOGIN (the test identity, its token's owner,
 it). DX_ORG_YML and DX_REPOS_YML stand in for org.yml and
 repos.yml, and DECIDERS_FIXTURE (a JSON file: roles, codeowners, files,
 acceptor) for GitHub, in the self-test. Exit 2 when what decides could not
-be read: the caller refuses, never takes it for yes.
+be read: the caller refuses, never takes it for yes. Exit 3 when a read
+got GitHub's API rate limit (#1200: a 403 or 429 whose headers say no call
+is left, or to retry after a while; a 403 without them is a denial), with
+`rate_limited=<reset, epoch seconds>` as its last line: no answer about
+anyone, so the caller keeps the label and reads again after the reset.
 """
 import base64
 import json
@@ -268,11 +272,87 @@ def kinds_of(repo):
     return [k.get("kind") for k in entry.get("kinds") or [] if isinstance(k, dict)]
 
 
+class RateLimited(RuntimeError):
+    """GitHub's API rate limit answered, not GitHub (#1200): no answer about
+    anyone. RESET is when it resets (epoch seconds)."""
+
+    def __init__(self, reset, text=""):
+        super().__init__(text or f"GitHub's API rate limit is spent until {reset}")
+        self.reset = int(reset)
+
+
+LIMIT_TEXT = re.compile(r"API rate limit (?:already )?exceeded|secondary rate limit|abuse detection|HTTP 429", re.I)
+
+
+def split_response(text):
+    """(status, {header: value}, body) of `gh api -i`'s output; (None, {},
+    TEXT) when it holds no status line."""
+    m = re.match(r"HTTP/[0-9.]+ (\d{3})[^\n]*\n", text or "")
+    if not m:
+        return None, {}, text or ""
+    head, _, body = text[m.end():].replace("\r\n", "\n").partition("\n\n")
+    headers = {}
+    for line in head.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            headers[key.strip().lower()] = value.strip()
+    return int(m.group(1)), headers, body
+
+
+def limit_reset(status, headers, stderr="", now=None, reset_of=None):
+    """The reset (epoch seconds) when a failed answer is GitHub's rate limit,
+    else None (#1200): a 403 or 429 whose headers say no call is left or to
+    retry after a while; with no headers, GitHub's rate-limit message."""
+    import time
+    now = int(time.time()) if now is None else now
+    if status in (403, 429) and headers:
+        if headers.get("retry-after", "").isdigit():
+            return now + int(headers["retry-after"])
+        if headers.get("x-ratelimit-remaining") == "0":
+            reset = headers.get("x-ratelimit-reset", "")
+            return int(reset) if reset.isdigit() else now + 60
+    # A secondary limit leaves calls in the headers: GitHub's message says it.
+    if status in (None, 403, 429) and LIMIT_TEXT.search(stderr or ""):
+        return (reset_of or rate_limit_reset)(now)
+    return None
+
+
+def rate_limit_reset(now):
+    """The latest reset among the spent resources (`gh api rate_limit`, which
+    the limit does not count), else a minute from NOW."""
+    try:
+        res = json.loads(subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True).stdout or "{}").get("resources") or {}
+        resets = [int(r.get("reset") or 0) for r in res.values() if isinstance(r, dict) and r.get("remaining") == 0]
+    except (ValueError, OSError, AttributeError):
+        resets = []
+    return max(resets) if resets else now + 60
+
+
 def _gh(*args):
     out = subprocess.run(["gh", *args], capture_output=True, text=True)
     if out.returncode != 0:
+        status, headers, _ = split_response(out.stdout)
+        reset = limit_reset(status, headers, out.stderr)
+        if reset is not None:
+            raise RateLimited(reset, out.stderr.strip()[:300])
         raise RuntimeError(out.stderr.strip()[:300])
     return out.stdout
+
+
+def _api_role(repo, login):
+    """LOGIN's role on REPO, read with the response's headers (`gh api -i`):
+    a rate limit raises RateLimited; any other failure is no role."""
+    out = subprocess.run(["gh", "api", "-i", f"repos/{repo}/collaborators/{login}/permission"], capture_output=True, text=True)
+    status, headers, body = split_response(out.stdout)
+    if out.returncode != 0:
+        reset = limit_reset(status, headers, out.stderr)
+        if reset is not None:
+            raise RateLimited(reset, out.stderr.strip()[:300])
+        return "none"
+    try:
+        return str(json.loads(body or "{}").get("role_name") or "none")
+    except ValueError:
+        return "none"
 
 
 class Live:
@@ -294,10 +374,7 @@ class Live:
             if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?", login or ""):
                 self._roles[login] = "none"
             else:
-                try:
-                    self._roles[login] = _gh("api", f"repos/{self.repo}/collaborators/{login}/permission", "--jq", ".role_name").strip() or "none"
-                except RuntimeError:
-                    self._roles[login] = "none"
+                self._roles[login] = _api_role(self.repo, login)
         return self._roles[login]
 
     def codeowners(self):
@@ -393,6 +470,20 @@ def self_test():
         nonlocal failed
         print(("ok   " if got == want else "FAIL ") + name + ("" if got == want else f": got {got!r}, want {want!r}"))
         failed |= got != want
+
+    # #1200: GitHub's rate limit is told from a denial by the answer's headers.
+    st, hd, body = split_response("HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n\r\n{}")
+    check("#1200: a 403 whose headers say no call is left is the rate limit, its reset from them",
+          (st, hd.get("x-ratelimit-remaining"), body, limit_reset(st, hd, "", now=1)), (403, "0", "{}", 1900000000))
+    check("#1200: a 429 with retry-after is the rate limit, that many seconds on",
+          limit_reset(429, {"retry-after": "30"}, "", now=100), 130)
+    check("#1200: a 403 with calls left is a denial, never the rate limit",
+          limit_reset(403, {"x-ratelimit-remaining": "4999"}, "gh: Must have push access (HTTP 403)", now=1), None)
+    check("#1200: a secondary limit, calls left in its headers, is the rate limit too",
+          limit_reset(403, {"x-ratelimit-remaining": "4000"}, "gh: You have exceeded a secondary rate limit (HTTP 403)", now=100,
+                      reset_of=lambda now: now + 60), 160)
+    check("#1200: a 404 is no rate limit", limit_reset(404, {"x-ratelimit-remaining": "0"}, "", now=1), None)
+    check("#1200: no status line: the whole text is the body", split_response('{"a": 1}'), (None, {}, '{"a": 1}'))
 
     fix = os.path.join(HERE, "fixtures", "deciders")
     owners = open(os.path.join(fix, "CODEOWNERS"), encoding="utf-8").read()
@@ -615,6 +706,12 @@ def main(argv):
                     if not test_identity_refused(login, identity, kinds) and decide(value, action, login, live.role(login), codeowners, files, acceptor)["ok"]:
                         print(login)
                 return 0
+        except RateLimited as err:
+            # No answer about anyone (#1200): the caller keeps the label and
+            # asks again after the reset; its last line is the reset.
+            print(f"::warning::Who decides could not be read: GitHub's API rate limit is spent: {str(err)[:200]}", file=sys.stderr)
+            print(f"rate_limited={err.reset}")
+            return 3
         except (RuntimeError, OSError, ValueError, KeyError) as err:
             print(f"::error::Who decides could not be read: {str(err)[:300]}")
             return 2

@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# The weekly full run failed (weekly-failure.yml): record it on the one open
-# `ci:weekly` issue, or open that issue, with the Type Bug (#375). The pull
-# request that fixes the failure is a `fix`, and the conventions gate wants a
-# `fix` to close a Bug, so an issue without the Type would stop its fix until
-# a person set it by hand.
+# The nightly run on `main` failed (weekly-failure.yml; daily since #1068,
+# the name kept so the open issues keep their thread): record it on the one
+# open `ci:weekly` issue, or open that issue, with the Type Bug (#375). The
+# pull request that fixes the failure is a `fix`, and the conventions gate
+# wants a `fix` to close a Bug, so an issue without the Type would stop its
+# fix until a person set it by hand.
 #
 #   weekly-failure.sh          records the failure
+#   weekly-failure.sh find     prints the number of the open `ci:weekly`
+#                              issue, opening it (as above, with RUN_URL and
+#                              SHA) when there is none: the autopilot's
+#                              entry (#1068 C5), so a pull request whose
+#                              check fails on `main` too waits on the same
+#                              one issue, never a second
 #   weekly-failure.sh --test   self-test against a stand-in for gh
 #
 # With no open `ci:weekly` issue it opens one with the Type Bug; when GitHub
@@ -22,7 +29,7 @@
 set -euo pipefail
 
 LABEL=ci:weekly
-TITLE="The weekly full run failed"
+TITLE="The nightly run on main failed"
 NOTE="Nothing merged caused this: the run tests the code of \`main\` as it was already tested, against today's WordPress, PHP and tools. Read the run, fix what drifted in a pull request, and close this issue when a scheduled run is green again."
 
 # Set issue $1's Type to Bug and say whether GitHub kept it.
@@ -35,8 +42,8 @@ set_bug() {
 
 record() {
   local body open type answer number err
-  gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color B60205 --description "The weekly full run failed" --force >/dev/null || return 1
-  body="The scheduled run of the full pipeline failed on $(date -u +%F) at \`${SHA:0:7}\`: $RUN_URL"
+  gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color B60205 --description "The nightly run on main failed" --force >/dev/null || return 1
+  body="The nightly run on \`main\` failed on $(date -u +%F) at \`${SHA:0:7}\`: $RUN_URL"
   open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[0].number // empty') || return 1
   if [ -n "$open" ]; then
     gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null || return 1
@@ -64,6 +71,19 @@ record() {
   else
     echo "::error::Could not open the issue: $(head -c 300 <<<"$answer")"; return 1
   fi
+}
+
+# The open `ci:weekly` issue's number, opened first when there is none
+# (#1068 C5). Exit 1, printing nothing, when it could not be read or opened.
+find_or_open() {
+  local open out
+  open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[0].number // empty') || return 1
+  if [ -n "$open" ]; then echo "$open"; return 0; fi
+  out=$(record) || { echo "$out" >&2; return 1; }
+  echo "$out" >&2
+  open=$(grep -oE '(Opened #|/issues/)[0-9]+' <<<"$out" | head -n 1 | grep -oE '[0-9]+$' || true)
+  [ -n "$open" ] || return 1
+  echo "$open"
 }
 
 if [ "${1:-}" = "--test" ]; then
@@ -134,6 +154,18 @@ if [ "${1:-}" = "--test" ]; then
   is "a comment GitHub refuses fails the run" "$status" 1
   hasnt "and touches no Type" "$calls" "-X PATCH"
 
+  find_run() { : > "$log"; status=0; out=$(find_or_open 2>/dev/null) || status=$?; calls=$(cat "$log"); }
+  OPEN=12 find_run
+  is "#1068 C5: find prints the open issue's number" "$out" "12"
+  hasnt "#1068 C5: and opens no second one, nor comments" "$calls" "-X POST"
+  OPEN="" CREATE=Bug find_run
+  is "#1068 C5: with none open, find opens it and prints its number" "$out $status" "7 0"
+  has "#1068 C5: the one issue, Type Bug, with the run" "$calls" "-f type=Bug"
+  OPEN="" CREATE=refuse find_run
+  is "#1068 C5: opened without a Type, find still prints its number" "$out $status" "7 0"
+  OPEN="" CREATE=down find_run
+  is "#1068 C5: one that could not be opened prints nothing, and fails" "$out $status" " 1"
+
   unset -f gh; rm -f "$log"
   [ "$fail" -eq 0 ] && echo "all tests passed"
   exit "$fail"
@@ -141,5 +173,6 @@ fi
 
 case "${1:-}" in
   "") record ;;
-  *) echo "usage: weekly-failure.sh [--test]" >&2; exit 2 ;;
+  find) find_or_open ;;
+  *) echo "usage: weekly-failure.sh [find|--test]" >&2; exit 2 ;;
 esac

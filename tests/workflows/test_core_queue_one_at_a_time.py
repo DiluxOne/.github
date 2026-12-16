@@ -60,8 +60,9 @@ def test_core_next_starts_none_while_one_started_is_still_in_its_spec():
     assert got == {("o/r", 9): "first 7"}
 
 
-def test_core_next_lets_a_start_older_than_six_hours_go():
-    old = (NOW - datetime.timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def test_core_next_lets_a_start_of_90_minutes_or_more_go():
+    # #1177 C5: the hold is 90 minutes now, no longer 6 hours.
+    old = (NOW - datetime.timedelta(minutes=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
     got = core_next([{"repo": "o/r", "number": 9}], [{"repo": "o/r", "number": 7, "at": old}], NOW)
     assert got == {("o/r", 7): "expired", ("o/r", 9): "start"}
     # A time that cannot be read holds nothing either.
@@ -133,7 +134,7 @@ def test_c1_only_the_oldest_starts_and_the_other_when_that_one_ends(tmp_path):
     assert "core_wait" not in board(w.fx, 9) and board(w.fx, 9).get("core_started")
 
 
-def test_c1_a_start_that_never_opened_its_draft_holds_the_queue_six_hours_at_most(tmp_path):
+def test_c1_a_start_that_never_opened_its_draft_holds_the_queue_90_minutes_at_most(tmp_path):
     w = World(tmp_path)
     w.run("python3 .dx-central/scripts/receipts.py state set core_wait=5", NUMBER="9")
     w.run("python3 .dx-central/scripts/receipts.py state set 'core_started=\"2026-01-01T00:00:00Z\"'", NUMBER="7")

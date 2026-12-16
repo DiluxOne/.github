@@ -2,12 +2,154 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.30.4](https://github.com/DiluxOne/.github/releases/tag/v7.30.4) · 2026-12-15
+
+### Fixes
+
+- the App's API budget is spent once, never mistaken for a denial ([#1205](https://github.com/DiluxOne/.github/pull/1205))
+
+## [7.30.3](https://github.com/DiluxOne/.github/releases/tag/v7.30.3) · 2026-12-15
+
+### Fixes
+
+- the pack's pre-pr runs isolated, so any plugin can adopt it ([#1206](https://github.com/DiluxOne/.github/pull/1206))
+
+### Maintenance
+
+- release v7.30.3 ([#1220](https://github.com/DiluxOne/.github/pull/1220))
+
+## [7.30.2](https://github.com/DiluxOne/.github/releases/tag/v7.30.2) · 2026-12-14
+
+### Fixes
+
+- the queue skips slow suites for docs, wp-env blocks after start ([#1212](https://github.com/DiluxOne/.github/pull/1212))
+
+### Maintenance
+
+- release v7.30.2 ([#1214](https://github.com/DiluxOne/.github/pull/1214))
+
+## [7.30.1](https://github.com/DiluxOne/.github/releases/tag/v7.30.1) · 2026-12-14
+
+### Fixes
+
+- the autopilot follows the answers, not stale text or synced files ([#1209](https://github.com/DiluxOne/.github/pull/1209))
+
+### Maintenance
+
+- release v7.30.1 ([#1213](https://github.com/DiluxOne/.github/pull/1213))
+
+## [7.30.0](https://github.com/DiluxOne/.github/releases/tag/v7.30.0) · 2026-12-14
+
+### Features
+
+- an agent stop on a step main also fails waits, not a person ([#1198](https://github.com/DiluxOne/.github/pull/1198))
+
+### Fixes
+
+- the release lane clears its own leftovers in the test repository ([#1204](https://github.com/DiluxOne/.github/pull/1204))
+
+### CI
+
+- **deps:** Bump the github-actions group across 1 directory with 2 updates ([#1199](https://github.com/DiluxOne/.github/pull/1199))
+
+### Maintenance
+
+- release v7.30.0 ([#1210](https://github.com/DiluxOne/.github/pull/1210))
+
+## [7.29.1](https://github.com/DiluxOne/.github/releases/tag/v7.29.1) · 2026-12-14
+
+### Fixes
+
+- removing accepted does not stop the autopilot's continue ([#1194](https://github.com/DiluxOne/.github/pull/1194))
+
+### Maintenance
+
+- release v7.29.1 ([#1197](https://github.com/DiluxOne/.github/pull/1197))
+
+## [7.29.0](https://github.com/DiluxOne/.github/releases/tag/v7.29.0) · 2026-12-14
+
+### Features
+
+- outside drift never stops a pull request it did not cause ([#1193](https://github.com/DiluxOne/.github/pull/1193))
+- the autopilot stops for a person only when a person must decide ([#1106](https://github.com/DiluxOne/.github/pull/1106))
+- a pull request the queue keeps dropping opens a bug, not a wait ([#1187](https://github.com/DiluxOne/.github/pull/1187))
+- the release lane retries flaky scenarios and stops waiting ([#1181](https://github.com/DiluxOne/.github/pull/1181))
+- the autopilot restarts on events and the core lock is shorter ([#1188](https://github.com/DiluxOne/.github/pull/1188))
+- the tests run on a fixed WordPress, raised on purpose ([#1154](https://github.com/DiluxOne/.github/pull/1154))
+- a plugin's tests never reach the internet ([#1153](https://github.com/DiluxOne/.github/pull/1153))
+- a pull request runs the tests its change can break ([#1159](https://github.com/DiluxOne/.github/pull/1159))
+
+### Fixes
+
+- release scenario bug-reproduced fails ([#1141](https://github.com/DiluxOne/.github/pull/1141))
+- bot title fixes run the checks; the lane keeps green runs ([#1186](https://github.com/DiluxOne/.github/pull/1186))
+
+### Maintenance
+
+- release v7.29.0 ([#1195](https://github.com/DiluxOne/.github/pull/1195))
+
+## [7.28.0](https://github.com/DiluxOne/.github/releases/tag/v7.28.0) · 2026-12-14
+
+### Features
+
+- the autopilot checks its tests as Test first does ([#1155](https://github.com/DiluxOne/.github/pull/1155))
+- v7 does not move while an adopted repository's callers lag ([#1182](https://github.com/DiluxOne/.github/pull/1182))
+
+### Maintenance
+
+- release v7.28.0 ([#1184](https://github.com/DiluxOne/.github/pull/1184))
+
+## [7.27.0](https://github.com/DiluxOne/.github/releases/tag/v7.27.0) · 2026-12-14
+
+### Features
+
+- the development build publishes while the release rehearses ([#1165](https://github.com/DiluxOne/.github/pull/1165))
+
+### Fixes
+
+- a fork's run cannot roll back the release ([#1173](https://github.com/DiluxOne/.github/pull/1173))
+- the release reads its version from the changelog alone ([#1170](https://github.com/DiluxOne/.github/pull/1170))
+- a push to main reruns what the merge queue tested ([#1168](https://github.com/DiluxOne/.github/pull/1168))
+
+### CI
+
+- the autopilot's agent gets 120 minutes, not 75 ([#1166](https://github.com/DiluxOne/.github/pull/1166))
+
+### Maintenance
+
+- release v7.27.0 ([#1183](https://github.com/DiluxOne/.github/pull/1183))
+- **agents:** an agent never asks a maintainer for the engine's step ([#1180](https://github.com/DiluxOne/.github/pull/1180))
+
+## [7.26.6](https://github.com/DiluxOne/.github/releases/tag/v7.26.6) · 2026-12-13
+
+### Fixes
+
+- a PRD edited after acceptance drops its old Spec ([#1160](https://github.com/DiluxOne/.github/pull/1160))
+
+### Maintenance
+
+- release v7.26.6 ([#1161](https://github.com/DiluxOne/.github/pull/1161))
+
+## [7.26.5](https://github.com/DiluxOne/.github/releases/tag/v7.26.5) · 2026-12-13
+
+### Fixes
+
+- browser-single opens the tests site its WP-CLI changes ([#1145](https://github.com/DiluxOne/.github/pull/1145))
+
+### Maintenance
+
+- release v7.26.5 ([#1156](https://github.com/DiluxOne/.github/pull/1156))
+
 ## [7.26.4](https://github.com/DiluxOne/.github/releases/tag/v7.26.4) · 2026-12-13
 
 ### Fixes
 
 - make pre-pr has the runner's disk for its stacks ([#1139](https://github.com/DiluxOne/.github/pull/1139))
 - Test first runs a plugin in its slug's folder ([#1137](https://github.com/DiluxOne/.github/pull/1137))
+
+### Maintenance
+
+- release v7.26.4 ([#1143](https://github.com/DiluxOne/.github/pull/1143))
 
 ## [7.26.3](https://github.com/DiluxOne/.github/releases/tag/v7.26.3) · 2026-12-13
 

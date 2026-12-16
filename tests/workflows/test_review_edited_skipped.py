@@ -89,6 +89,7 @@ def run_scope(tmp_path, checks, comments_after=None, comments=None):
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(out), GITHUB_REPOSITORY="o/r", RUNNER_TEMP=str(tmp_path),
                GITHUB_RUN_ID=str(RUN_ID), GH_TOKEN="x", BOT=BOT, PR="9", HEAD=head, BASE=base, ACTION="edited", FLOOR="low", MAX_AUTO="5",
                MODEL="m", EFFORT="low")
+    (repo / ".dx-central").symlink_to(ROOT)
     r = subprocess.run(["bash", "-c", scope()["run"]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
     return r, outputs, log.read_text(), reviewed, head

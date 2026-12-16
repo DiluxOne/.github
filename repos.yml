@@ -55,6 +55,13 @@ exclude:
 #                  `sync-repos.py own-checks` writes them, exactly, as its
 #                  ruleset "own checks", in place of what its kind's pack
 #                  `own-checks` would pick.
+#   callers-hold-release  `true` when absent (#1175): its callers being
+#                  behind the candidate's templates (or unreadable) stops the
+#                  release lane before `v7` moves (scripts/release-lane.py
+#                  callers). `false`: they do not, and the lane names it as
+#                  left out. Not `exclude` (the sync leaves that repository
+#                  alone entirely) nor `no-workflows` (no callers by design,
+#                  never behind).
 # scripts/repos-config.py check holds this to its schema: known kinds, known
 # roles, paths of one repository that never overlap, known attributes.
 repos:
@@ -77,7 +84,7 @@ repos:
           ignore:
             - dependency-name: ubuntu
               update-types: ["version-update:semver-major", "version-update:semver-minor"]
-  dilux-agentic-workflow: {kinds: [{kind: ai-agent-plugin, paths: ["**"], roles: [front]}]}   # DAW (#552)
+  dilux-agentic-workflow: {kinds: [{kind: ai-agent-plugin, paths: ["**"], roles: [front]}], callers-hold-release: false}   # DAW (#552); its callers do not hold a release while its own suite is red and its callers pull request cannot merge (#1175)
   diluxone-comments-pro-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
   diluxone-comments-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
   diluxone-commerce-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 7, design-system: wordpress-admin}
@@ -97,7 +104,7 @@ repos:
   diluxone-users-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 2, design-system: wordpress-admin}
   diluxone-website: {kinds: [], project: 11}
   diluxone-wp-test: {kinds: [], project: 9, repro: false, pre-pr: false}
-  sandbox-wordpress-plugin: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}]}   # a toy plugin where the workflows are proved end to end (#287)
+  sandbox-wordpress-plugin: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], callers-hold-release: false}   # a toy plugin (its callers never hold a release, #1175) where the workflows are proved end to end (#287)
   security: {kinds: [], repro: false, pre-pr: false}   # private: only the runs of security-fix.yml (#194)
 
 

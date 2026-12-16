@@ -26,7 +26,10 @@ name: Claude review reply
 # scripts/deciders.py: the code owners of what the change touches, the
 # person who accepted it, or every writer; each with write access) answer
 # it, and everyone else's comments, the issue's author's included, are
-# summarised for them by a model with no tools.
+# summarised for them by a model with no tools. An answer of someone who
+# decides also asks DiluxOne/.github to sweep the repository at once
+# (#1177, scripts/autopilot.py dispatch-sweep), so what it frees is seen
+# within minutes, not the hour.
 #
 # A maintainer's `/coauthor @login` or `/uncoauthor @login` on a pull request
 # (#491) corrects its Credits block, which the merge turns into the commit's
@@ -116,7 +119,16 @@ jobs:
   # `needs-human` to take off (autopilot.py hint). A stop's answer on a
   # pull request already ready for review (#1009) is written on its board
   # first (`answered_stop`): the continue reads it and runs one fix round
-  # whose prompt carries the answer.
+  # whose prompt carries the answer. A comment on a pull request that is
+  # closed or merged is no answer (#1189): closing the autopilot's pull
+  # request with a comment brings nothing back.
+  # On a pull request whose workflow patch waits for `/autopilot workflows`
+  # (its board's `workflows`, #1045), an answer in words of someone who
+  # decides on the pull request itself (no command, no @mention, not a
+  # reply in a review thread) leaves that wait (#1202 C3): the patch comes
+  # off its board, kept as `workflows_declined`, and the continue runs a
+  # round without it, whose prompt carries the answer (on a ready pull
+  # request through its `answered_stop`).
   answer:
     name: The autopilot's answer
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
@@ -129,6 +141,7 @@ jobs:
     outputs:
       others: ${{ steps.back.outputs.others }}
       issue: ${{ steps.back.outputs.issue }}
+      sweep: ${{ steps.back.outputs.sweep }}
     steps:
       - name: App token
         id: bot
@@ -180,6 +193,12 @@ jobs:
           set -euo pipefail
           issue=$NUMBER
           if [ "$IS_PR" = true ]; then
+            # A pull request that is not open is answered by nobody (#1189):
+            # a maintainer who closes it with a comment, or comments on it
+            # once closed, never brings the autopilot back. A read that
+            # fails fails the job, never read as open.
+            state=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+            case $state in CLOSED|MERGED) echo "#$NUMBER is ${state,,}: a comment on it is no answer, and the autopilot stays out."; exit 0 ;; esac
             issue=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty')
           fi
           [ -n "$issue" ] || exit 0
@@ -250,8 +269,21 @@ jobs:
                   *) echo "::error::Whether #$stopped is a draft could not be read, so the comment was not taken: $(head -c 200 "$RUNNER_TEMP/draft.err"). Comment again once GitHub answers."; exit 1 ;;
                 esac
               fi
-              hint=$(LABELS="$labels" AUTHOR_IS_BOT="$author_is_bot" WAITS="$waits" READY_TOP="$ready_top" python3 .dx-central/scripts/autopilot.py hint)
-              case $hint in waits|ready) ;; *) nothing ;; esac
+              # #1202 C3: a workflow patch that waits for `/autopilot
+              # workflows` (its board's `workflows`): an answer in words on
+              # the pull request itself (no command, no @mention, not a
+              # reply in a review thread) leaves that wait. A board that
+              # cannot be read fails the job, never read as no patch; one
+              # edited by hand (exit 3) reads as none, as `waits` does.
+              rc=0; workflows=$(ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state get workflows 2> "$RUNNER_TEMP/board.err") || rc=$?
+              case $rc in
+                0) ;;
+                3) workflows=null ;;
+                *) echo "::error::#$stopped's board could not be read, so whether its workflow patch waits is unknown and the comment was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Comment again once GitHub answers."; exit 1 ;;
+              esac
+              not_words=$command; [ "$IN_THREAD" != true ] && [ "$IS_PR" = true ] || not_words=true
+              hint=$(LABELS="$labels" AUTHOR_IS_BOT="$author_is_bot" WAITS="$waits" READY_TOP="$ready_top" WORKFLOWS="$workflows" COMMAND="$not_words" python3 .dx-central/scripts/autopilot.py hint)
+              case $hint in waits|ready|workflows) ;; *) nothing ;; esac
             else
               hint=stop
               case ",$labels," in *,needs-human,*) ;; *) nothing ;; esac
@@ -282,6 +314,9 @@ jobs:
             { echo "others=true"; echo "issue=$issue"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # #1177 C2: only an answer `deciders.py may answer` allowed (exit
+          # 0) asks for the sweep of this repository, below.
+          { echo "sweep=true"; echo "issue=$issue"; } >> "$GITHUB_OUTPUT"
           gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
           if [ -n "$stopped" ]; then
             # needs-human first, after a stop: the continue's run stays out
@@ -299,6 +334,10 @@ jobs:
             # instead of reading as a draft and losing the answer.
             draft=
             if [ "$hint" = ready ]; then
+              draft=false
+            elif [ "$hint" = workflows ] && [ "$ready_top" = true ]; then
+              # A declined workflow patch on a ready pull request (#1202
+              # C3) runs its round as a ready one's comment does.
               draft=false
             elif [ "$hint" = stop ] && [ "$kind" = pr ]; then
               draft=$(gh pr view "$stopped" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/draft.err") || draft=
@@ -319,6 +358,20 @@ jobs:
                 exit 1
               fi
             fi
+            if [ "$hint" = workflows ]; then
+              # #1202 C3: the patch stops waiting, kept on the board as
+              # declined by this answer, and the round runs without it; the
+              # answer reaches its prompt with the others. A board that
+              # cannot be written fails the job, and no label moves.
+              # Its sha256 too: autopilot.py workflows-patch never proposes
+              # the same patch again.
+              declined=$(jq -cn --arg by "$LOGIN" --arg at "${COMMENTED_AT:-$(date -u +%FT%TZ)}" --argjson wf "$workflows" '{by: $by, at: $at, sha256: ($wf.sha256 // null)}')
+              if ! ITEM=pr NUMBER="$stopped" python3 .dx-central/scripts/receipts.py state set workflows= "workflows_declined=$declined" 2> "$RUNNER_TEMP/board.err"; then
+                echo "::error::#$stopped's board could not be written, so the answer was not taken: $(head -c 200 "$RUNNER_TEMP/board.err"). Answer again once GitHub writes it."
+                exit 1
+              fi
+              gh pr comment "$stopped" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The workflow patch no longer waits for \`/autopilot workflows\`: $LOGIN answered in words, so the autopilot runs a round without it, and their answer reaches the agent." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null
+            fi
             if [ "$hint" = stop ]; then
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$stopped/labels/needs-human" >/dev/null
             fi
@@ -338,6 +391,45 @@ jobs:
           [ "$label_waits" != true ] || gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --remove-label "autopilot:waiting" >/dev/null
           gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
           echo "$LOGIN answered; the autopilot goes on with #$issue."
+
+      # #1177: a decider's answer asks DiluxOne/.github to sweep this
+      # repository at once (scripts/autopilot.py dispatch-sweep), with a
+      # token for that repository alone that may only dispatch: what the
+      # answer frees is seen within minutes. A dispatch that fails is a
+      # warning: the hourly sweep is the fallback.
+      - name: App token (dispatch autopilot-sweep.yml)
+        id: central
+        if: steps.back.outputs.sweep == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: .github
+          permission-actions: write # dispatch autopilot-sweep.yml, nothing else
+          permission-metadata: read
+      - name: Ask for the sweep
+        if: steps.back.outputs.sweep == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.central.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.back.outputs.issue }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: python3 .dx-central/scripts/autopilot.py dispatch-sweep || echo "::warning::The sweep could not be asked for; the hourly one sees this."
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # The others' opinions (#287), on their own: a summary waiting here never
   # holds a maintainer's answer, and a newer comment's run replaces a
@@ -455,6 +547,19 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$RUNNER_TEMP/others.md" >/dev/null
           fi
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   # Who is credited (#491): a maintainer's `/coauthor @login` or
   # `/uncoauthor @login` edits the pull request's Credits block. Editing the
   # description runs auto-merge again, which writes the body anew.
@@ -534,6 +639,19 @@ jobs:
             "$LOGIN" "$said" > "$RUNNER_TEMP/said.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/said.md" >/dev/null
           echo "$said"
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   reply:
     name: Claude reply

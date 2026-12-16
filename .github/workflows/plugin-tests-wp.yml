@@ -31,6 +31,18 @@ name: WordPress plugin tests (slow)
 #                        build/e2e-results). Left out, the old single job
 #                        "E2E (Playwright)": `npx playwright test` on the
 #                        development site.
+#   e2e-shards           a whole number from 1 to 8 (#1179): each E2E suite
+#                        runs in that many jobs, "E2E (<name>) shard <i>/<N>",
+#                        each its share of the suite (Playwright's --shard,
+#                        so the suite's command is Playwright's own; the
+#                        reproduction tests on shard 1), and one more job
+#                        named "E2E (<name>)", the check a ruleset requires,
+#                        passes only when every shard passed: it reads the
+#                        marker each shard uploads with its job's status on
+#                        every attempt, and fails
+#                        naming a shard that failed, was cancelled, skipped
+#                        or never ran. Left out or 1, nothing changes: the
+#                        same jobs and check names, the aggregator skipped.
 #
 # A pull request runs only what it touches when every path it touches is
 # mapped (#352, `repro.affected` in kinds/wordpress-plugin/pack.yml and the
@@ -40,15 +52,19 @@ name: WordPress plugin tests (slow)
 # runs none; an npm script runs whole), and the reproduction tests it
 # carries (tests/e2e/repro/) on the single site, in chromium
 # (scripts/e2e-run.sh). A change that touches a path nothing maps, a push to
-# main and the weekly run get every suite whole.
+# main, the release and the nightly run get every suite whole.
 #
-# Where the repository has a merge queue (DX_MERGE_QUEUE on, #451), the two
-# levels (#479): a pull request runs, in each E2E suite, the specs its change
-# touches (repro.affected), its reproduction tests and the smoke set
+# Where the repository has a merge queue (DX_MERGE_QUEUE on, #451), the
+# levels (#479, #1146, scripts/test-level.py): a pull request runs, in each
+# E2E suite, the specs its change touches (repro.affected, which the kind's
+# pack maps by convention), its reproduction tests and the smoke set
 # (`repro.smoke`, the pack's and the repository's), whether every path it
 # touches is mapped or not, and no suite when there are none; its
-# integration suites wait for the queue. The queue's group runs every suite
-# whole.
+# integration suites wait for the queue. The queue's group runs the same
+# specs when every path is mapped and every suite when one is not, and the
+# integration suites whole. The whole regression runs once: on the release
+# (the change that moves the kind's release marker, `Stable tag:`) and on
+# the nightly run, whose failure opens one issue and blocks nothing.
 #
 # A suite whose command is Playwright's own runs with one retry (#479,
 # scripts/e2e-run.sh): a test that fails and then passes on its retry is
@@ -59,7 +75,11 @@ name: WordPress plugin tests (slow)
 # The PHP is the pack's (kinds/wordpress-plugin/pack.yml, `settings.php.tools`,
 # #85): the sites run on it (WP_ENV_PHP_VERSION, over the `phpVersion` of
 # the repository's `.wp-env.json`, which stays what a person runs locally),
-# and so do Composer and a suite's command. The ports and the mu-plugins are
+# and so do Composer and a suite's command. The WordPress is the pack's too
+# (`settings.wordpress.core`, #1148, wp-core.sh as WP_ENV_CORE) where the
+# repository's `.wp-env.json` leaves `core` null; the weekly scheduled run
+# takes the newest instead, and its failure opens one ci:weekly issue. The
+# ports and the mu-plugins are
 # the repository's `.wp-env.json`; nothing here knows them. Each job is a fresh runner, so a
 # single-site target needs no throwaway environment of its own. On the
 # organisation's VM each runner has ports of its own (WP_ENV_PORT,
@@ -94,6 +114,7 @@ name: WordPress plugin tests (slow)
 #         e2e-suites: >-
 #           [{"name":"single","site":"single","run":"npx playwright test"},
 #            {"name":"network","site":"network","run":"npx playwright test -c playwright.network.config.ts","results":"build/e2e-network-results"}]
+#         e2e-shards: '3'
 #         requires-plugins-from: diluxone-users=DiluxOne/diluxone-users-wordpress@main
 #       secrets:
 #         DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}   # with requires-plugins-from
@@ -121,6 +142,10 @@ on:
         description: 'JSON list of end-to-end suites, {name, site (single|network), run, results?, timeout?}, one job each, named "E2E (<name>)". Empty keeps the old single "E2E (Playwright)" job.'
         type: string
         default: ''
+      e2e-shards:
+        description: 'The jobs each E2E suite runs in, a whole number from 1 to 8 (#1179): "E2E (<name>) shard <i>/<N>", each its Playwright --shard, and the check "E2E (<name>)" passes when every shard passed. Empty or 1: one job per suite, as before.'
+        type: string
+        default: ''
       requires-plugins-from:
         description: The plugins this one needs to run (Requires Plugins), one `<slug>=<owner>/<repo>@<ref>` per line, from repositories of this organisation. Every suite mounts their shipped tree as wp-content/plugins/<slug> and activates them before this plugin. Needs the DILUX_BOT_PRIVATE_KEY secret.
         type: string
@@ -144,7 +169,9 @@ jobs:
     # the `code` and `plugin-check` lists of the policy (the organisation's
     # defaults plus the repository's .github/review-policy.yml, read from
     # the base branch so a change cannot exempt itself). Anything else
-    # (docs, translations, a readme) gets the fast checks and the review.
+    # (docs, translations, a readme) gets the fast checks and the review;
+    # the merge queue's group is read the same way, from the paths it adds
+    # over its base (#1211).
     # A push to main runs everything unless the commit is the squash merge of a
     # pull request of this repository whose checks ran on this very tree; a
     # weekly scheduled run covers drift. The gates below run on !cancelled()
@@ -161,9 +188,12 @@ jobs:
       code: ${{ steps.changes.outputs.code }}
       integration: ${{ steps.plan.outputs.integration }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      e2e-shards: ${{ steps.plan.outputs.e2e-shards }}
+      sharded: ${{ steps.plan.outputs.sharded }}
       php: ${{ fromJSON(steps.kind.outputs.settings || '{}').php.tools }}
       targeted: ${{ steps.targeted.outputs.plan }}
       quick: ${{ steps.targeted.outputs.quick }}
+      e2e-level: ${{ steps.level.outputs.e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,27 +216,30 @@ jobs:
           INTEGRATION_TARGETS: ${{ inputs.integration-targets }}
           E2E: ${{ inputs.e2e }}
           E2E_SUITES: ${{ inputs.e2e-suites }}
+          E2E_SHARDS: ${{ inputs.e2e-shards }}
         run: python3 .dx-central/scripts/test-targets.py
       # A pull request runs the reproduction tests it carries and the tests
       # its repository maps to the paths it touches (#352, `repro.affected`
       # in its kind's pack and its .github/review-policy.yml), not the whole
-      # end-to-end suite: that is for a push to main and the weekly run. A
+      # end-to-end suite: that is for the release and the nightly run. A
       # repository that maps nothing, or a change that touches nothing
       # mapped, runs the whole suite as before. The map is the base branch's
       # (HEAD^1 of the merge commit), as scripts/changes.sh reads the policy:
-      # a pull request cannot narrow its own required run.
+      # a pull request cannot narrow its own required run, and so are the
+      # specs a convention names (BASE_REF, #1146).
       # Where the repository has a merge queue (#479), a pull request runs
       # only the mapped tests, its reproduction tests and the smoke set
-      # (`repro.smoke`), and the queue's group runs every suite whole:
-      # `quick` says whether there is any of them to run.
+      # (`repro.smoke`): `quick` says whether there is any of them to run.
+      # The queue's group runs the same map (#1146): every suite only when a
+      # path it touches is mapped to none (scripts/test-level.py).
       - name: The tests this pull request runs
         id: targeted
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           CENTRAL: .dx-central
         run: |
           git show HEAD^1:.github/review-policy.yml > "$RUNNER_TEMP/base-policy.yml" 2>/dev/null || : > "$RUNNER_TEMP/base-policy.yml"
-          plan=$(git diff --name-only HEAD^1 HEAD 2>/dev/null | DIR=. REPO_POLICY="$RUNNER_TEMP/base-policy.yml" python3 .dx-central/scripts/repro-ways.py affected 2>/dev/null) || plan='{"targeted":false}'
+          plan=$(git diff --name-only HEAD^1 HEAD 2>/dev/null | DIR=. BASE_REF=HEAD^1 REPO_POLICY="$RUNNER_TEMP/base-policy.yml" python3 .dx-central/scripts/repro-ways.py affected 2>/dev/null) || plan='{"targeted":false}'
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
           quick=$(jq -r 'if (((.tests // []) + (.smoke // []) + (.repro // [])) | length) > 0 then "true" else "false" end' <<<"$plan" 2>/dev/null) || quick=false
           echo "quick=$quick" >> "$GITHUB_OUTPUT"
@@ -228,6 +261,18 @@ jobs:
           DEFAULT_POLICY: .dx-central/policy/review-policy.default.yml
           EVENT: ${{ github.event_name }}
         run: bash .dx-central/scripts/kind.sh
+      # #1146: how much of the regression this run holds. The whole of it
+      # runs on the release (the change that moves the kind's release marker)
+      # and on the nightly run; a pull request and the queue's group run what
+      # the change maps to. No answer keeps each suite's older rule.
+      - name: How much runs (scripts/test-level.py)
+        id: level
+        if: ${{ !cancelled() }}
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE: ${{ vars.DX_MERGE_QUEUE }}
+          SETTINGS: ${{ steps.kind.outputs.settings }}
+        run: test ! -f .dx-central/scripts/test-level.py || python3 .dx-central/scripts/test-level.py
 
   required-plugins:
     name: Required plugins (from the organisation)
@@ -353,15 +398,18 @@ jobs:
           REQUIRES: ${{ inputs.requires-plugins-from }}
         run: |
           [ "$RESULT" = success ] || { echo "::error::The required plugins ($(printf '%s' "$REQUIRES" | tr '\n' ' ')) could not be fetched (the Required plugins job: $RESULT; its log names the repository). The suite does not run without them."; exit 1; }
+      # The organisation's checkout whenever the suite runs: its
+      # offline-setup.sh keeps the site off the internet (#1147), and its
+      # wp-core.sh names the WordPress the site runs (#1148).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.requires-plugins-from != '' && env.GO == 'true'
+        if: env.GO == 'true'
         with:
           repository: DiluxOne/.github
           ref: ${{ inputs.central-ref || job.workflow_sha }}
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
-        if: inputs.requires-plugins-from != '' && env.GO == 'true'
+        if: env.GO == 'true'
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         id: required-download
@@ -391,8 +439,27 @@ jobs:
           set -euo pipefail
           command -v msgfmt >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext; }
           for po in languages/*.po; do msgfmt --check -o "${po%.po}.mo" "$po"; done
+      # #1148: the organisation's fixed WordPress, unless the repository
+      # pins its own; the weekly run tries the newest.
+      - name: The WordPress the site runs
+        if: env.GO == 'true' && github.event_name != 'schedule'
+        run: |
+          core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
+          echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
+      # #1147: the sites never reach the internet; the repository's
+      # .github/review-policy.yml `test-hosts` are the only hosts they may.
+      # The block is mounted before the start and closed after it (#1211):
+      # the start's afterStart (.wp-env.json's lifecycleScripts) may
+      # download languages or plugins with WP-CLI, and nothing of the suite
+      # runs before `block` checked both sites.
+      - name: Offline (mounted)
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
+      - name: Offline
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh block
       - name: The required plugins, active (single site)
         if: inputs.requires-plugins-from != '' && env.GO == 'true' && matrix.target.site == 'single'
         env:
@@ -444,12 +511,15 @@ jobs:
         # no check a ruleset requires, so the pull request stays blocked).
         suite: ${{ fromJSON(needs.changes.outputs.e2e || '[{"check":"No test plan (What changed failed)","enabled":false,"timeout":5,"noplan":true}]') }}
     env:
-      # Two levels (#451, #479): where the repository has a merge queue, a
-      # pull request runs the specs its change touches (repro.affected), its
-      # reproduction tests and the smoke set (repro.smoke), nothing when
-      # there are none; the queue's group runs every suite whole.
-      GO: ${{ matrix.suite.enabled && needs.changes.outputs.code != 'false' && !(github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && needs.changes.outputs.quick != 'true') }}
-      LEVEL: ${{ github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '' }}
+      # The levels (#479, #1146, scripts/test-level.py): where the
+      # repository has a merge queue, a pull request runs the specs its change
+      # touches (repro.affected), its reproduction tests and the smoke set
+      # (repro.smoke), nothing when there are none; the merge's gate (the
+      # queue's group, or the pull request without a queue) the same, or
+      # every suite when a path it touches is mapped to none; the release
+      # and the nightly run, every suite whole.
+      GO: ${{ matrix.suite.enabled && needs.changes.outputs.code != 'false' && !((needs.changes.outputs.e2e-level || (github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '')) == 'pr' && needs.changes.outputs.quick != 'true') }}
+      LEVEL: ${{ needs.changes.outputs.e2e-level || (github.event_name == 'pull_request' && vars.DX_MERGE_QUEUE == 'on' && 'pr' || '') }}
       # The site's PHP, the pack's, over the repository's .wp-env.json.
       WP_ENV_PHP_VERSION: ${{ needs.changes.outputs.php }}
     steps:
@@ -542,8 +612,27 @@ jobs:
           set -euo pipefail
           command -v msgfmt >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext; }
           for po in languages/*.po; do msgfmt --check -o "${po%.po}.mo" "$po"; done
+      # #1148: the organisation's fixed WordPress, unless the repository
+      # pins its own; the weekly run tries the newest.
+      - name: The WordPress the site runs
+        if: env.GO == 'true' && github.event_name != 'schedule'
+        run: |
+          core=$(bash .dx-central/kinds/wordpress-plugin/wp-core.sh)
+          echo "WP_ENV_CORE=$core" >> "$GITHUB_ENV"
+      # #1147: the sites never reach the internet; the repository's
+      # .github/review-policy.yml `test-hosts` are the only hosts they may.
+      # The block is mounted before the start and closed after it (#1211):
+      # the start's afterStart (.wp-env.json's lifecycleScripts) may
+      # download languages or plugins with WP-CLI, and nothing of the suite
+      # runs before `block` checked both sites.
+      - name: Offline (mounted)
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
+      - name: Offline
+        if: env.GO == 'true'
+        run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh block
       - name: Activate the plugin (single site)
         if: env.GO == 'true' && matrix.suite.site == 'single'
         # The plugins it needs first (requires-plugins-from), in one call.
@@ -604,6 +693,8 @@ jobs:
           RUN: ${{ matrix.suite.run }}
           TARGETED: ${{ needs.changes.outputs.targeted }}
           SITE: ${{ matrix.suite.site }}
+          # #1179: the shard (<i>/<N>) this job runs, empty when unsharded.
+          SHARD: ${{ matrix.suite.shard }}
         # A runner with ports of its own (the organisation's VM, one pair per
         # runner, so suites side by side never share one) states them alone;
         # the addresses every suite reads come from them: WP_BASE_URL, the
@@ -611,9 +702,11 @@ jobs:
         # neither port is set and each repository keeps its own defaults.
         # scripts/e2e-run.sh runs every suite (an older central without it:
         # the command as it is). A targeted pull request (#352) runs only
-        # what it touches, and one where the queue runs every suite (LEVEL
-        # pr, #479) the mapped tests and the smoke set; anything else runs
-        # the suite whole, with one retry where the command is Playwright's.
+        # what it touches, and one where the queue is the merge's gate (LEVEL
+        # pr, #479) the mapped tests and the smoke set; the gate itself
+        # (LEVEL queue, #1146) the same when every path is mapped; anything
+        # else runs the suite whole, with one retry where the command is
+        # Playwright's.
         run: |
           [ -z "${WP_ENV_PORT:-}" ] || export WP_BASE_URL="http://localhost:$WP_ENV_PORT"
           [ -z "${WP_ENV_TESTS_PORT:-}" ] || export WP_NETWORK_URL="http://localhost:$WP_ENV_TESTS_PORT"
@@ -637,3 +730,66 @@ jobs:
           retention-days: 7
       - if: always() && env.GO == 'true'
         run: npx wp-env stop
+      # #1179: each shard says how it ended, for the check "E2E (<name>)"
+      # (the e2e-result job): an artifact of one line, its job's status,
+      # written whatever it is and replaced on every attempt, so an older
+      # attempt's success never stands for a shard that failed since. Only
+      # `success` passes; a shard that never ran leaves none.
+      - name: The shard's result
+        if: always() && matrix.suite.shard
+        env:
+          MARKER: ${{ matrix.suite.marker }}
+          NAME: ${{ matrix.suite.name }}
+          SHARD: ${{ matrix.suite.shard }}
+          STATUS: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dx-shard"
+          echo "$NAME $SHARD $STATUS" > "$RUNNER_TEMP/dx-shard/$MARKER"
+      - if: always() && matrix.suite.shard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.suite.marker }}
+          path: ${{ runner.temp }}/dx-shard/${{ matrix.suite.marker }}
+          retention-days: 7
+          overwrite: true
+
+  # #1179: the check "E2E (<name>)" of a suite in shards (e2e-shards), the
+  # name its ruleset requires: it passes only when every shard's marker
+  # says success (scripts/e2e-run.sh aggregate), and fails naming each
+  # shard that failed, was cancelled, skipped or never ran. Unsharded, it is
+  # skipped before its matrix expands: no check of it runs.
+  e2e-result:
+    name: ${{ matrix.suite.check }}
+    # order: after every shard, whose markers it reads (artifacts, not outputs).
+    needs: [changes, e2e]
+    if: ${{ !cancelled() && needs.changes.outputs.sharded == 'true' }}
+    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.changes.outputs.e2e-shards || '[]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
+          # The script that reads the markers alone: no configuration of the
+          # organisation is read here.
+          sparse-checkout: scripts/e2e-run.sh
+          sparse-checkout-cone-mode: false
+      # None found is no error here: the check below names the missing shards.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: e2e-shard-${{ matrix.suite.name }}-*
+          path: ${{ runner.temp }}/dx-shards
+          merge-multiple: true
+      - name: Every shard passed
+        env:
+          NAME: ${{ matrix.suite.name }}
+          SHARDS: ${{ matrix.suite.shards }}
+          DIR: ${{ runner.temp }}/dx-shards
+        run: bash .dx-central/scripts/e2e-run.sh aggregate

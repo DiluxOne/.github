@@ -3,7 +3,11 @@ name: Issue triage
 # Reusable. A person's `accepted` or `autopilot:continue` starts the
 # autopilot only when `who-decides` allows them (#588, the `steer` job,
 # scripts/deciders.py); anyone else's `autopilot:continue` comes off with a
-# comment that names who may add it.
+# comment that names who may add it. `expedite` (#1177), a decider's as
+# `accepted` is and one per repository, puts the issue first in its
+# repository's core queue (autopilot-sweep.yml) and skips no gate. A label
+# the `steer` job keeps asks DiluxOne/.github to sweep the repository at
+# once (scripts/autopilot.py dispatch-sweep).
 #
 # When an issue is opened, Claude reads it with the repository's
 # README, readme.txt, docs/roadmap.md and the open issues, classifies it and
@@ -1038,16 +1042,29 @@ jobs:
   # accepted it, or every writer; each with write access). Anyone else's
   # `autopilot:continue` comes off here with a comment that names who may
   # add it; an `accepted` of theirs, issue-accepted.yml takes off and says
-  # so. dilux-bot's own `autopilot:continue` needs no check.
+  # so. dilux-bot's own `autopilot:continue` needs no check. `expedite`
+  # (#1177 C8, C10), which puts the issue first in its repository's core
+  # queue (autopilot-sweep.yml) and skips no gate, is judged as `accepted`
+  # is: anyone else's comes off with a comment that names who may add it,
+  # and so does a decider's while another open issue of the repository
+  # already carries it (the comment links that one); it starts no run. A
+  # label it keeps asks DiluxOne/.github to sweep the repository at once
+  # (#1177, scripts/autopilot.py dispatch-sweep, with a token for that
+  # repository alone that may only dispatch): an answer that frees a wait
+  # is seen within minutes, not the hour. A read of who may add it that
+  # meets GitHub's API rate limit is no denial (#1200): the label stays, the
+  # job waits for the reset and reads again (scripts/steer-guard.sh); still
+  # limited, or with no token, the label comes off as unverified (fail closed).
   steer:
     name: Who may steer the autopilot
     if: >-
       github.event_name == 'issues' && github.event.action == 'labeled' && github.event.sender.type != 'Bot' &&
-      (github.event.label.name == 'accepted' || github.event.label.name == 'autopilot:continue') && !contains(github.event.issue.labels.*.name, 'lane:release')
+      (github.event.label.name == 'accepted' || github.event.label.name == 'autopilot:continue' || github.event.label.name == 'expedite') && !contains(github.event.issue.labels.*.name, 'lane:release')
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    # The wait for a rate limit's reset is 75 minutes at most (#1200).
+    timeout-minutes: 85
     outputs:
-      ok: ${{ steps.may.outputs.ok }}
+      ok: ${{ steps.may-after.outputs.ok || steps.may.outputs.ok }}
     steps:
       - name: App token
         id: bot
@@ -1067,6 +1084,9 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+      # scripts/steer-guard.sh is the decision, for this read and the one
+      # after GitHub's API rate limit resets (#1200): a rate limit is no
+      # denial, so the label stays and the job reads again after the reset.
       - name: Who may add the label
         id: may
         env:
@@ -1074,19 +1094,76 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           LABEL: ${{ github.event.label.name }}
           SENDER: ${{ github.event.sender.login }}
+        run: bash .dx-central/scripts/steer-guard.sh
+      # The rate limit's reset (#1200): the job waits for it (75 minutes at
+      # most, gh-wait.sh --until), takes a fresh App token, the first one's
+      # hour may be over, and reads again, after the label itself.
+      - name: Wait for the rate limit's reset
+        if: steps.may.outputs.reset != ''
+        env:
+          RESET: ${{ steps.may.outputs.reset }}
+        run: bash .dx-central/scripts/gh-wait.sh --until "$RESET"
+      - name: App token (after the reset)
+        id: bot-after
+        if: steps.may.outputs.reset != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # CODEOWNERS and the seal
+          permission-issues: write
+          permission-pull-requests: read
+      # No token after the reset (#1205): fail closed. The label comes off
+      # as unverified, with the first token if it still works, so the sweep
+      # never acts on it, and the job fails, never a quiet green run.
+      - name: No App token after the reset
+        id: after-lost
+        if: steps.may.outputs.reset != '' && steps.bot-after.outputs.token == ''
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          UNVERIFIED: 'true'
+          NUMBER: ${{ github.event.issue.number }}
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
         run: |
-          set -euo pipefail
-          action=$([ "$LABEL" = accepted ] && echo accepted || echo continue)
-          rc=0; why=$(python3 .dx-central/scripts/deciders.py may "$action" "$SENDER") || rc=$?
-          echo "$why"
-          if [ "$rc" = 0 ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo "ok=false" >> "$GITHUB_OUTPUT"
-          [ "$action" = continue ] || exit 0
-          # Exit 2 is "could not tell": refused too, never taken for yes.
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
-          [ "$rc" = 1 ] || why="Who may add it could not be read now; add it again in a while, or ask a maintainer."
-          # shellcheck disable=SC2016 # Markdown's backticks, not a command.
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The autopilot does not continue:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LABEL" "$why")" >/dev/null
+          bash .dx-central/scripts/steer-guard.sh || echo "::error::\`$LABEL\` could not be taken off either: take it off, or verify who added it."
+          echo "::error::No App token after GitHub's API rate limit reset: \`$LABEL\` was not verified."
+          exit 1
+      - name: Who may add the label, after the reset
+        id: may-after
+        if: steps.may.outputs.reset != '' && steps.bot-after.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.bot-after.outputs.token }}
+          AFTER: 'true'
+          NUMBER: ${{ github.event.issue.number }}
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+        run: bash .dx-central/scripts/steer-guard.sh
+
+      # #1177: a label it kept asks for the sweep of this repository now.
+      # A dispatch that fails is a warning: the hourly sweep is the fallback.
+      - name: App token (dispatch autopilot-sweep.yml)
+        id: central
+        if: steps.may.outputs.sweep == 'true' || steps.may-after.outputs.sweep == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: .github
+          permission-actions: write # dispatch autopilot-sweep.yml, nothing else
+          permission-metadata: read
+      - name: Ask for the sweep
+        if: steps.may.outputs.sweep == 'true' || steps.may-after.outputs.sweep == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.central.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: python3 .dx-central/scripts/autopilot.py dispatch-sweep || echo "::warning::The sweep could not be asked for; the hourly one sees this."
 
   # An edit that makes an accepted issue pass starts the autopilot, with no
   # label (#699 C2): only one the autopilot refused for its shape (its board's

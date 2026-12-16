@@ -15,7 +15,11 @@ name: Issue accepted
 # the code owners of what it touches, whoever accepted it last, or every
 # writer; each with write access): anyone else's `accepted` comes off at
 # once, with a comment that names who may add it, and nothing is checked,
-# sealed nor started. The same acceptance checks the issue's PRD against
+# sealed nor started. A read of who may accept that meets GitHub's API
+# rate limit is no answer (#1200): the label stays, the job waits for the
+# reset (75 minutes at most, holding the issue's concurrency group, so
+# another event on that issue queues behind it) and reads again with a
+# fresh token. The same acceptance checks the issue's PRD against
 # the issue schema (gate G1, policy/issue-schema.yml) and says on the issue
 # whether it is ready.
 # The check runs before the decision too (#353):
@@ -188,7 +192,9 @@ jobs:
   ready:
     name: Issue ready (G1)
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    # Five minutes, but a read of who may accept that met GitHub's API rate
+    # limit waits for its reset, 75 minutes at most (#1200).
+    timeout-minutes: 85
     # Whether the acceptance stands, for the Project (#372): read by the
     # `project` job, which sets Accepted only when it is true.
     outputs:
@@ -251,6 +257,9 @@ jobs:
       # Who may accept (#588, scripts/deciders.py), before anything else: a
       # person `who-decides` does not allow has the label taken off and a
       # comment that names who may add it; nothing is checked nor sealed.
+      # GitHub's API rate limit keeps the label and says when to read again
+      # (#1200); scripts/accept-guard.sh is that decision, for this read and
+      # for the one after the reset.
       - name: Who may add the label
         id: guard
         if: github.event.action == 'labeled' && steps.bot.outputs.token != ''
@@ -259,28 +268,59 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           LABEL: ${{ inputs.label }}
           SENDER: ${{ github.event.sender.login }}
+        run: bash .dx-central/scripts/accept-guard.sh
+      # The rate limit's reset (#1200): the job waits for it (75 minutes
+      # at most, gh-wait.sh --until), takes a fresh App token, the first
+      # one's hour may be over, and reads who may add the label again,
+      # after the label itself: taken off during the wait, nothing goes on.
+      - name: Wait for the rate limit's reset
+        if: steps.guard.outputs.reset != ''
+        env:
+          RESET: ${{ steps.guard.outputs.reset }}
+        run: bash .dx-central/scripts/gh-wait.sh --until "$RESET"
+      - name: App token (after the reset)
+        id: bot-after
+        if: steps.guard.outputs.reset != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-contents: write # the receipts branch
+          permission-pull-requests: read # the change's files, for who decides (#588)
+      # No second token (#1205): nothing may write on the issue, so the job
+      # says it in its log and fails, never a quiet green run.
+      - name: No App token after the reset
+        id: after-lost
+        if: steps.guard.outputs.reset != '' && steps.bot-after.outputs.token == ''
+        env:
+          LABEL: ${{ inputs.label }}
         run: |
-          set -euo pipefail
-          rc=0; why=$(python3 .dx-central/scripts/deciders.py may accepted "$SENDER") || rc=$?
-          echo "$why"
-          [ "$rc" != 0 ] || exit 0
-          # Exit 2 is "could not tell": refused too, never taken for yes.
-          echo "refused=true" >> "$GITHUB_OUTPUT"
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
-          [ "$rc" = 1 ] || why="Who may add it could not be read now; add it again in a while, or ask a maintainer."
-          # shellcheck disable=SC2016 # Markdown's backticks, not a command.
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**Not accepted:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LABEL" "$why")" >/dev/null
+          echo "::error::No App token after GitHub's API rate limit reset: \`$LABEL\` stays, unchecked and unsealed; add it again."
+          exit 1
+      - name: Who may add the label, after the reset
+        id: guard-after
+        if: steps.guard.outputs.reset != '' && steps.bot-after.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.bot-after.outputs.token }}
+          AFTER: 'true'
+          NUMBER: ${{ github.event.issue.number }}
+          LABEL: ${{ inputs.label }}
+          SENDER: ${{ github.event.sender.login }}
+        run: bash .dx-central/scripts/accept-guard.sh
       # Whoever accepted it works it (#73), unless someone already does: the
       # Project shows who owns each accepted issue. Only a person gets here
       # (the job skips a bot's label), and the script never assigns a bot; a
       # member's pull request that closes it later takes it over
       # (pull-request-assignee.yml).
       - name: Assign it to whoever accepted it
-        if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.guard.outputs.refused != 'true' && hashFiles('.dx-central/scripts/issue-assignee.sh') != ''
+        if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.guard.outputs.refused != 'true' && (steps.guard.outputs.reset == '' || steps.guard-after.outputs.passed == 'true') && hashFiles('.dx-central/scripts/issue-assignee.sh') != ''
         # Never in the way of the check and the seal that follow.
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
           NUMBER: ${{ github.event.issue.number }}
           SENDER: ${{ github.event.sender.login }}
           SENDER_TYPE: ${{ github.event.sender.type }}
@@ -293,9 +333,9 @@ jobs:
       # `awaiting-acceptance` or `incomplete` and `accepted` is not touched.
       - name: Check the PRD and say so on the issue
         id: check
-        if: steps.guard.outputs.refused != 'true'
+        if: steps.guard.outputs.refused != 'true' && (steps.guard.outputs.reset == '' || steps.guard-after.outputs.passed == 'true')
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
           BODY: ${{ github.event.issue.body }}
           NUMBER: ${{ github.event.issue.number }}
           LABEL: ${{ inputs.label }}
@@ -403,7 +443,7 @@ jobs:
       - name: Seal the PRD and update the issue's board
         if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.check.outputs.ready == 'true'
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
           BODY_TEXT: ${{ github.event.issue.body }}
           NUMBER: ${{ github.event.issue.number }}
           ACCEPTED_BY: ${{ github.event.sender.login }}
@@ -413,7 +453,24 @@ jobs:
           printf '%s' "$BODY_TEXT" > "$RUNNER_TEMP/body.md"
           # An old needs-triage goes (#803: nothing sets it any more).
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label needs-triage >/dev/null 2>&1 || true
-          BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py seal-prd
+          # A Spec already on the issue passes G3 before the seal (#1202,
+          # receipts.py seal-prd exits 3 with its errors): one that fails is
+          # neither sealed nor accepted, as a maintainer's own Bug (C4):
+          # `accepted` comes off, `awaiting-acceptance` goes on, and one
+          # comment says what G3 needs. Its kind is none here (no checkout
+          # of the repository): the threat trigger's organisation entries apply.
+          rc=0; sealed=$(BODY="$RUNNER_TEMP/body.md" KIND="" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label accepted >/dev/null 2>&1 || true
+            gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and \`accepted\` came off. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` again." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null
+            echo "#$NUMBER's Spec fails G3 ($errors): not sealed."
+            exit 0
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          echo "$sealed"
           board=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py board)
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-board -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$board" >/dev/null
@@ -424,7 +481,9 @@ jobs:
   # `awaiting-acceptance` or `incomplete` goes on (the G1 check), and one
   # comment says what changed since the seal, section by section, and who
   # may accept it again. The autopilot stops as before, as the seal no
-  # longer matches. An edit that leaves the PRD as sealed (the Spec the
+  # longer matches, and a Spec on the body, written for the PRD as it was,
+  # is taken off when no pull request of the autopilot's is open for it, so
+  # its next start writes one for this PRD (#1157). An edit that leaves the PRD as sealed (the Spec the
   # autopilot appends, a report above it) changes nothing.
   unseal:
     name: Edited after its acceptance
@@ -480,6 +539,27 @@ jobs:
             else gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; fi
           done
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
+          # #1157: a Spec on the body was written for the PRD as it was
+          # sealed: it goes, from the body as it is now (an edit since the
+          # event stays), so the autopilot's next start writes one for this
+          # PRD. Not while a pull request of the autopilot's is open for the
+          # issue: only a start writes a Spec, and that pull request keeps
+          # the one it was opened from.
+          spec_gone=false
+          # A list that cannot be read keeps the Spec: never taken for none.
+          if heads=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 500 --json headRefName --jq '.[].headRefName'); then
+            open_pr=$(grep -E "^[a-z]+!?/${NUMBER}-" <<<"$heads" || true)
+          else
+            echo "::warning::The open pull requests could not be read: the Spec stays."; open_pr=unknown
+          fi
+          if [ -z "$open_pr" ]; then
+            gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/now.md"
+            python3 .dx-central/scripts/issue-schema.py without-spec < "$RUNNER_TEMP/now.md" > "$RUNNER_TEMP/no-spec.md"
+            if ! cmp -s "$RUNNER_TEMP/now.md" "$RUNNER_TEMP/no-spec.md"; then
+              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/no-spec.md" >/dev/null
+              spec_gone=true
+            fi
+          fi
           python3 .dx-central/scripts/receipts.py sealed-prd > "$RUNNER_TEMP/sealed.md" || : > "$RUNNER_TEMP/sealed.md"
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/sealed.md" < "$BODY")
           who=$(python3 .dx-central/scripts/deciders.py who accepted) || who="those who-decides allows (org.yml, repos.yml)"
@@ -489,6 +569,7 @@ jobs:
           {
             printf '**Acceptance withdrawn (G2):** @%s edited the PRD after it was accepted, so it is no longer the one sealed: `%s` was taken off and the issue is %s. The autopilot does not go on until it is accepted again.\n\n' "$SENDER" "$LABEL" "$state"
             printf '**What changed since the seal:**\n\n%s\n\n' "$changed"
+            [ "$spec_gone" != true ] || printf 'The Spec was written for the PRD as it was accepted, so it was taken off the issue: the autopilot writes a new one for this PRD.\n\n'
             [ -z "$missing" ] || printf '**What is missing before it can be accepted (G1):**\n\n%s\n\n' "$missing"
             printf 'Who may accept it again: %s.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$who"
           } > "$RUNNER_TEMP/unseal.md"

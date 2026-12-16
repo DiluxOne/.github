@@ -142,6 +142,7 @@ jobs:
       phpstan: ${{ steps.php.outputs.phpstan }}
       analysis-only: ${{ steps.php.outputs.analysis-only }}
       skip: ${{ steps.php.outputs.skip }}
+      between: ${{ steps.php.outputs.between }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,6 +164,16 @@ jobs:
           DEFAULT_POLICY: .dx-central/policy/review-policy.default.yml
           EVENT: ${{ github.event_name }}
         run: bash .dx-central/scripts/kind.sh
+      # #1146: a pull request and the queue's group run the syntax and unit
+      # tests on the oldest PHP checked and the newest; the release and the
+      # nightly run on every one between (scripts/test-level.py).
+      - name: How much runs (scripts/test-level.py)
+        id: level
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE: ${{ vars.DX_MERGE_QUEUE }}
+          SETTINGS: ${{ steps.kind.outputs.settings }}
+        run: test ! -f .dx-central/scripts/test-level.py || python3 .dx-central/scripts/test-level.py
       - name: From the pack and the plugin's Requires PHP
         id: php
         # The plugin's Requires PHP is read from the change itself: the pull
@@ -176,6 +187,7 @@ jobs:
           README: readme.txt
           PHP_VERSIONS: ${{ inputs.php-versions }}
           EVENT: ${{ github.event_name }}
+          PHP_LEVEL: ${{ steps.level.outputs.php }}
         run: |
           [ -z "$PHP_VERSIONS" ] || echo "::warning::php-versions is ignored: the PHP versions come from the pack and the plugin's Requires PHP (DiluxOne/.github#85). Remove it from the caller."
           case "$EVENT" in
@@ -202,14 +214,21 @@ jobs:
         php: ${{ fromJSON(needs.php.outputs.versions) }}
     env:
       # #1130: a release the base declared and this pull request no longer
-      # does reports green with nothing run, so its required check resolves.
-      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) }}
+      # does reports green with nothing run, so its required check resolves;
+      # #1146: so does one between the two a pull request runs on.
+      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) || contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
+      DX_BETWEEN: ${{ contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
     steps:
       - name: A PHP this pull request no longer declares
-        if: env.DX_SKIP == 'true'
+        if: env.DX_SKIP == 'true' && env.DX_BETWEEN != 'true'
         env:
           PHP: ${{ matrix.php }}
         run: echo "::notice::PHP $PHP - the base declared it and this pull request raises Requires PHP above it, so nothing runs (DiluxOne/.github#1130)."
+      - name: A PHP between the two a pull request runs on
+        if: env.DX_BETWEEN == 'true'
+        env:
+          PHP: ${{ matrix.php }}
+        run: echo "::notice::PHP $PHP - a pull request runs on the oldest PHP checked and the newest; the release and the nightly run on every one (DiluxOne/.github#1146)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.DX_SKIP != 'true'
         with:
@@ -251,14 +270,21 @@ jobs:
         php: ${{ fromJSON(needs.php.outputs.versions) }}
     env:
       # #1130: a release the base declared and this pull request no longer
-      # does reports green with nothing run, so its required check resolves.
-      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) }}
+      # does reports green with nothing run, so its required check resolves;
+      # #1146: so does one between the two a pull request runs on.
+      DX_SKIP: ${{ contains(fromJSON(needs.php.outputs.skip || '[]'), matrix.php) || contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
+      DX_BETWEEN: ${{ contains(fromJSON(needs.php.outputs.between || '[]'), matrix.php) }}
     steps:
       - name: A PHP this pull request no longer declares
-        if: env.DX_SKIP == 'true'
+        if: env.DX_SKIP == 'true' && env.DX_BETWEEN != 'true'
         env:
           PHP: ${{ matrix.php }}
         run: echo "::notice::PHP $PHP - the base declared it and this pull request raises Requires PHP above it, so nothing runs (DiluxOne/.github#1130)."
+      - name: A PHP between the two a pull request runs on
+        if: env.DX_BETWEEN == 'true'
+        env:
+          PHP: ${{ matrix.php }}
+        run: echo "::notice::PHP $PHP - a pull request runs on the oldest PHP checked and the newest; the release and the nightly run on every one (DiluxOne/.github#1146)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.DX_SKIP != 'true'
         with:
@@ -430,14 +456,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The organisation's staging script alone (scripts/stage-plugin.sh).
+      # The organisation's staging script, and WP-CLI's installer and version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: DiluxOne/.github
           ref: ${{ inputs.central-ref || job.workflow_sha }}
           path: .dx-central
           persist-credentials: false
-          sparse-checkout: scripts/stage-plugin.sh
+          sparse-checkout: |
+            scripts/stage-plugin.sh
+            scripts/tool.sh
+            tools/versions.yml
           sparse-checkout-cone-mode: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
@@ -445,14 +474,12 @@ jobs:
           coverage: none
       # setup-php's `tools: wp-cli` asks for a release asset named wp-cli.phar,
       # which wp-cli's releases do not carry (it answered 404 on 2 October 2026). The
-      # release is downloaded by name and checked against its SHA-512, the same
-      # value wp-cli publishes in wp-cli/builds (wp-cli-release.phar.sha512).
-      - name: WP-CLI 2.12.0
-        env:
-          WP_CLI_SHA512: be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832
+      # release is downloaded by name and checked against its SHA-512, both
+      # from tools/versions.yml (#1068, scripts/tool.sh), the one place its
+      # version is written: `make pre-pr` installs the same one.
+      - name: WP-CLI (tools/versions.yml)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/wp" https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar
-          echo "$WP_CLI_SHA512  $RUNNER_TEMP/wp" | sha512sum -c -
+          bash .dx-central/scripts/tool.sh wp-cli "$RUNNER_TEMP/wp"
           sudo install -m 0755 "$RUNNER_TEMP/wp" /usr/local/bin/wp
           wp --version
       - name: Build the shipped tree
@@ -484,10 +511,15 @@ jobs:
     # the `code` and `plugin-check` lists of the policy (the organisation's
     # defaults plus the repository's .github/review-policy.yml, read from
     # the base branch so a change cannot exempt itself). Anything else
-    # (docs, translations, a readme) gets the fast checks and the review.
-    # A push to main runs everything unless the commit is the squash merge of a
-    # pull request of this repository whose checks ran on this very tree; a
-    # weekly scheduled run covers drift. The gates below run on !cancelled()
+    # (docs, translations, a readme) gets the fast checks and the review;
+    # the merge queue's group is read the same way, from the paths it adds
+    # over its base (#1211).
+    # A push to main runs everything unless the merge queue's run passed on
+    # this very commit (#1167), or the commit is the squash merge of a
+    # pull request of this repository whose checks ran on this very tree. The
+    # nightly run covers drift: Plugin Check every night, against today's
+    # WordPress (#1068), the rest after a merge and on Mondays (#1146,
+    # scripts/changes.sh). The gates below run on !cancelled()
     # and treat a missing answer as "run", so this job failing (or an older
     # central without the script) never skips a suite; a job skipped by
     # the answer satisfies the ruleset.
@@ -783,6 +815,8 @@ jobs:
           sparse-checkout: |
             scripts/stage-plugin.sh
             scripts/plugin-i18n.sh
+            scripts/tool.sh
+            tools/versions.yml
           sparse-checkout-cone-mode: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
@@ -790,14 +824,12 @@ jobs:
           coverage: none
       # setup-php's `tools: wp-cli` asks for a release asset named wp-cli.phar,
       # which wp-cli's releases do not carry (it answered 404 on 2 October 2026). The
-      # release is downloaded by name and checked against its SHA-512, the same
-      # value wp-cli publishes in wp-cli/builds (wp-cli-release.phar.sha512).
-      - name: WP-CLI 2.12.0
-        env:
-          WP_CLI_SHA512: be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832
+      # release is downloaded by name and checked against its SHA-512, both
+      # from tools/versions.yml (#1068, scripts/tool.sh), the one place its
+      # version is written: `make pre-pr` installs the same one.
+      - name: WP-CLI (tools/versions.yml)
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/wp" https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar
-          echo "$WP_CLI_SHA512  $RUNNER_TEMP/wp" | sha512sum -c -
+          bash .dx-central/scripts/tool.sh wp-cli "$RUNNER_TEMP/wp"
           sudo install -m 0755 "$RUNNER_TEMP/wp" /usr/local/bin/wp
           wp --version
       - name: gettext
@@ -856,11 +888,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ inputs.codeql-languages }}
           queries: security-extended
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           upload: never
           output: ${{ runner.temp }}/codeql

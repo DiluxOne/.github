@@ -114,6 +114,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    base branch, so a change cannot pick its own reviewer), skips the
    repository's code rules for text-only changes, and after `max-auto-reviews`
    (5) keeps the last verdict until the `review:full` label asks for more.
+   The autopilot's own pull request whose last review blocked is reviewed
+   past that cap, so its fix round's push is read (#1062); a review there
+   that finds again exactly what the previous one found stops it with
+   `needs-human`, the review and the fix going round in circles. Once a
+   pull request's reviews cost `budgets-usd.review-per-pr` ($20,
+   policy/autonomy.yml, a repository only lowers it) no review runs, even
+   with `review:full`: it adds `needs-human` and says what was spent.
    Drafts and forks are not reviewed; pull requests Dependabot or the
    organisation's App open are (`allowed_bots`).
 3. **Merge.** The autopilot works in a draft pull request (#109): the Spec
@@ -149,7 +156,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    or a gate of the pipeline fails or the review ends without a verdict
    (#741: a round from the failed jobs' log), the autopilot fixes and
    pushes, up to five rounds, then hands it to a
-   person (`needs-human`). A review that says the description does not
+   person (`needs-human`). Every comment that hands it over quotes the log
+   line that caused it (`> Log:`, the failed job's first error line, or
+   the one the engine printed for the stop) and names one action
+   (`**Next:**`), #1062. A job of the autopilot's run that the
+   infrastructure failed is re-run first, twice at most, by the hourly
+   sweep. A review that says the description does not
    match starts a round too (#924): the autopilot rewrites its own
    description's What changes, How I tested it and `Test:` lines
    (`autopilot.py describe`), never `Closes`, the criteria, their ticks or
@@ -250,7 +262,13 @@ verdict, and on one its push's run is still reviewing it waits for that
 verdict and reuses it, or fails when none comes. A run of a commit that
 is no longer the head (a push seconds after the pull request opened)
 reads the head first and reviews nothing, so it never cancels the head's
-review, and its merge decision and fix round skip (#888). Once a week everything
-runs against today's WordPress and tools, and a failure opens one
-`ci:weekly` issue; *Run workflow* runs everything by hand, and its failure
+review, and its merge decision and fix round skip (#888). A pull request
+and the merge queue's group run what the change can break (the specs its
+paths map to, by the kind's convention or the repository's own map, its
+reproduction tests and the smoke set; every suite when a path is mapped to
+none; the syntax and unit tests on the oldest PHP checked and the newest);
+the release's pull request and the nightly run run the whole regression, and
+a nightly failure opens one `ci:weekly` issue and blocks nothing; the nightly run takes today's WordPress, every other run a plugin's on the organisation's fixed one (#1148) (#1146,
+[`scripts/test-level.py`](../scripts/test-level.py)). The review, CodeQL,
+the security gate, Plugin Check and "Test first" always run whole; *Run workflow* runs everything by hand, and its failure
 is in the run alone.

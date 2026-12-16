@@ -1,0 +1,56 @@
+name: WordPress release
+
+# Not reusable (#1068 C4). Daily, and by hand: reads the newest WordPress
+# from wordpress.org (core/version-check/1.7) and, for each repository of
+# kind wordpress-plugin in repos.yml whose readme.txt's `Tested up to` is
+# below its major.minor, opens one issue (Type Task, the issue schema's
+# sections, `awaiting-acceptance`) to run the plugin's suites against that
+# WordPress and raise the header, so the day a release ships every plugin
+# knows it before a pull request finds it in Plugin Check. The issue starts
+# with `<!-- dx-wordpress-release: X.Y -->` (scripts/issue-schema.py
+# LEADING_MARKS, so G1 passes it), which is how it is opened once. The
+# logic is scripts/wordpress-release.py; this only fetches WordPress's
+# answer and calls it. It runs this repository's own code, on main, never a
+# fork's.
+
+on:
+  schedule:
+    - cron: '41 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wordpress-release
+  cancel-in-progress: false
+
+jobs:
+  issues:
+    name: Tested up to, behind the release
+    if: github.repository == 'DiluxOne/.github'
+    runs-on: ubuntu-latest # fresh: it holds the key (#287)
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The newest WordPress
+        run: curl -fsSL --retry 3 https://api.wordpress.org/core/version-check/1.7/ -o "$RUNNER_TEMP/wordpress.json"
+
+      # dilux-bot, for the organisation: each plugin's readme and its issue.
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: write # the issue in each plugin repository
+          permission-contents: read # its readme.txt
+
+      - name: One issue per plugin behind it
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: python3 scripts/wordpress-release.py run --api "$RUNNER_TEMP/wordpress.json"

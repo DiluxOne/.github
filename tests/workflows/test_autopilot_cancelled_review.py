@@ -57,7 +57,8 @@ def gate(tmp_path, *, review, run_head, pr_head, runs, round_=2):
           '  api*) exit 1 ;;\n'
           "esac\n")
     files = {
-        ".dx-central/scripts/autopilot.py": helper("autopilot.py", {"lane": ("human-issue", 0), "checks-failed": ("", 0)},
+        ".dx-central/scripts/autopilot.py": helper("autopilot.py", {"lane": ("human-issue", 0), "checks-failed": ("", 0),
+                                                                    "main-red": ("not on main", 1)},  # #1068: not main's failure
                                                    real=("superseded", "rounds-spent")),
         ".dx-central/scripts/receipts.py": helper("receipts.py", {"verify-prd": ("match", 0)}),
         ".dx-central/scripts/autonomy.py": helper("autonomy.py", {"policy": (json.dumps({"autopilot-rounds": 5}), 0)}),

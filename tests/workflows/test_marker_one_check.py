@@ -37,14 +37,30 @@ def written_marks():
     autonomy = load("autonomy_c1", "autonomy.py")
     repro = load("repro_lane_c1", "repro-lane.py")
     lane_run = f"<!-- dx-lane: {repro.LANE} run: https://github.com/O/r/actions/runs/9 -->"
-    return {
+    marks = {
         "dx-release-lane": release.MARK,
         "dx-nightly-finding": nightly.BUG_MARK.format(repo="O/r"),
         "dx-scenario": scenarios.scenario_mark("edit-starts"),
         "dx-adopt": detect.adopt_body("diluxone-new", [], {}).splitlines()[0],
         "dx-lane sync": autonomy.sync_marker("org-sync", "O/r", "callers", "a" * 40, {"f": "x"}),
         "dx-lane run": lane_run,
+        # #1068 C6: the reproduction's blocker, rendered from the step's own
+        # printf, and the WordPress release's issue.
+        "dx-repro-blocker": repro_blocker_mark(146),
     }
+    path = SCRIPTS / "wordpress-release.py"
+    if path.exists():
+        marks["dx-wordpress-release"] = load("wordpress_release_c1", "wordpress-release.py").mark("7.2")
+    return marks
+
+
+def repro_blocker_mark(number):
+    """The first line issue-repro.yml writes in a blocker's body: its own
+    printf format, rendered with the number as bash would."""
+    text = (ROOT / ".github/workflows/issue-repro.yml").read_text(encoding="utf-8")
+    m = re.search(r"printf '(<!-- dx-repro-blocker: #%s -->)\\n", text)
+    assert m, "issue-repro.yml writes no blocker mark with printf"
+    return m.group(1).replace("%s", str(number))
 
 
 def test_the_marks_are_listed_in_one_place():
@@ -62,7 +78,7 @@ def test_every_writers_mark_passes_g1_and_the_start_alike():
         body = mark + "\n" + GOOD
         assert schema.parse(body)[1] == [], name
         g1 = schema.g1(body)
-        assert g1 == {"ok": True, "errors": []}, (name, g1)
+        assert (g1.get("ok"), g1.get("errors")) == (True, []), (name, g1)
         assert autopilot.may_start(policy, body, "on")[0] is True, name
     # A mark nobody writes fails both, with the same reason.
     fake = "<!-- dx-anything: run it -->\n" + GOOD
@@ -75,7 +91,8 @@ def test_a_new_body_leading_mark_fails_until_listed():
     """A `<!-- dx-… -->` mark written right before a section heading, in any
     script or workflow, is one the list knows."""
     names = {m[0].split()[0] for m in schema.LEADING_MARKS}
-    lead = re.compile(r"<!-- (dx-[a-z-]+)[^\n>]*-->(?:\\n|\n)###")
+    # A blank line between (a printf's `\n\n`) is still first in the body.
+    lead = re.compile(r"<!-- (dx-[a-z-]+)[^\n>]*-->(?:\\n|\n){1,2}###")
     found = set()
     for path in list(SCRIPTS.glob("*.py")) + list((ROOT / ".github/workflows").glob("*.yml")):
         for m in lead.finditer(path.read_text(encoding="utf-8")):
@@ -110,3 +127,13 @@ def test_the_start_takes_g1s_answer(monkeypatch):
     ok, why = autopilot.may_start(policy, GOOD, "on")
     assert asked == [GOOD]
     assert ok is False and "the sentinel G1 error" in why
+
+
+def test_the_reproductions_blocker_passes_g1():
+    """#1068 C6: the issue the reproduction opens, its mark at the top and a
+    complete PRD under it, passes G1, so a maintainer can accept it as it is."""
+    body = repro_blocker_mark(146) + "\n\n" + GOOD
+    got = schema.g1(body)
+    assert (got.get("ok"), got.get("errors")) == (True, []), got
+    # Only that exact form: a mark with no number is still refused.
+    assert schema.g1("<!-- dx-repro-blocker: 146 -->\n" + GOOD)["ok"] is False

@@ -51,7 +51,8 @@ def test_c1_spec_quoting_an_edge_in_a_fenced_block_passes():
 def test_c1_g1_passes_a_prd_section_quoting_an_edge_in_code():
     for quote in (INLINE, FENCED):
         body = PRD.replace("The diagram breaks.", "The diagram breaks.\n\n" + quote)
-        assert schema.g1(body) == {"ok": True, "errors": []}, quote
+        got = schema.g1(body)
+        assert (got["ok"], got["errors"]) == (True, []), quote
 
 
 def test_c1_shape_check_takes_a_body_quoting_an_edge_in_code():

@@ -35,6 +35,9 @@ high-risk:
   # The reproduction's examples and the tests CI runs (#376).
   - "tests/**"
   - "runner/**"
+  # The version of every tool a check downloads (#1068): it reaches every
+  # repository's checks.
+  - "tools/**"
   - "workflow-templates/**"
   - "agents-block.md"
   # Rebuilt by scripts/changelog.py in the pull request that releases a

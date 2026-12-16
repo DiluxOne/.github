@@ -84,7 +84,8 @@ def test_a_release_closes_the_reports_of_earlier_candidates_naming_the_version(t
         assert RUN in comment
     # Only after the tag moved.
     first = next(i for i, c in enumerate(f.calls) if c[:3] == ("gh", "issue", "close"))
-    assert any(c[:6] == ("git", "-C", str(tmp_path), "push", "-f", "origin") for c in f.calls[:first])
+    # #1178: v7 moves with a lease.
+    assert any(c[:4] == ("git", "-C", str(tmp_path), "push") and str(c[4]).startswith("--force-with-lease=refs/tags/v7:") for c in f.calls[:first])
     assert d.get("closed") == [11, 12]
 
 
@@ -95,7 +96,12 @@ def test_versions_compare_as_numbers():
 
 def test_nothing_is_closed_when_the_release_does_not_move_the_tag(tmp_path):
     f = fake()
-    f.answers["rev-parse origin/main"] = "p2\n"  # main moved since the plan: nothing released
+    # Main no longer holds the commit the scenarios tried (#1185): nothing released.
+    f.answers["rev-parse origin/main"] = "p2\n"
+
+    def not_below(argv):
+        raise RuntimeError("exit 1")
+    f.answers = {"merge-base --is-ancestor": not_below, **f.answers}
     d = lane.act(plan(), PASSED, "O/.github", run=f, sleep=lambda s: None, root=str(tmp_path), lane_run=RUN)
     assert d["do"] == "none" and closes(f) == []
 

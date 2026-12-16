@@ -67,7 +67,7 @@ def test_the_round_knows_it_from_the_event_and_reads_the_failed_jobs_log():
 # The helpers the step calls under .dx-central/scripts, stood in: each
 # records its call (as the stubs on PATH do) and answers as a fix round of
 # a human-issue pull request whose PRD matches its seal; queue-failed
-# exits as $FAILED says.
+# exits as $FAILED says, and queue-step answers a round below the cap.
 HELPER = """import json, os, sys
 with open(os.environ["DX_CALLS"], "a") as f:
     f.write(json.dumps([{name!r}, *sys.argv[1:]]) + "\\n")
@@ -77,7 +77,11 @@ HELPERS = {
     "autopilot.py": ("cmd = sys.argv[1]\n"
                      "if cmd == 'lane': print('human-issue')\n"
                      "elif cmd == 'queue-failed': print('Plugin tests (u)'); sys.exit(0 if os.environ['FAILED'] == 'true' else 1)\n"
+                     # #1179: below the cap, next_step's answer is the round.
+                     "elif cmd == 'queue-step': print(json.dumps({'action': 'queue', 'as': 'fix'})); sys.exit(0 if os.environ['FAILED'] == 'true' else 1)\n"
                      "elif cmd == 'superseded': sys.exit(1)\n"
+                     # #1068: the failure is not main's too.
+                     "elif cmd == 'main-red': sys.exit(1)\n"
                      "elif cmd == 'rounds-spent': print('The rounds are spent.')\n"),
     "autonomy.py": "print(json.dumps({'autopilot-rounds': 5}))",
     "receipts.py": "print('match' if sys.argv[1] == 'verify-prd' else '')",

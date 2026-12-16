@@ -5,7 +5,7 @@
 says of it (#562, scripts/repos_conf.py): its kinds of project, each a pack
 in kinds/, over the paths it covers, with the roles of those paths, and its
 `project`, `design-system`, `repro`, `merge-queue`, `pre-pr`, `who-decides`,
-`dependabot`, `callers` and `required-checks`. This checks it, and the rest of repos.yml against it:
+`dependabot`, `callers`, `required-checks` and `callers-hold-release`. This checks it, and the rest of repos.yml against it:
 
   - every kind has a pack in kinds/, every role is one of ROLES;
   - one repository's kinds never cover the same paths (a monorepo splits
@@ -18,7 +18,8 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
     every way to the schema of scripts/repro-ways.py, or `false` (no way,
     by design), `dependabot` a map of ecosystems, `callers` a map of its
     callers' inputs to their values, `required-checks` (#842) a list of
-    check names, none twice;
+    check names, none twice, `callers-hold-release` (#1175) true or
+    false;
   - the top-level maps keyed by repository that came before it (projects,
     design-system, repro, merge-queue, pre-pr, dependabot) are refused;
   - every repository `no-workflows` names is listed in `repos:`;
@@ -42,7 +43,8 @@ LEGACY = {"projects": "project", "design-system": "design-system", "dependabot":
           "merge-queue": "merge-queue", "pre-pr": "pre-pr"}
 # Who decides (#588, scripts/deciders.py): a repository's exception.
 WHO_DECIDES = ("codeowners", "acceptor", "writers")
-ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks"}
+ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks",
+              "callers-hold-release"}
 
 
 def load(path):
@@ -134,6 +136,8 @@ def attribute_problems(name, entry, systems):
     if "required-checks" in entry and (not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c for c in checks)
                                        or len(set(checks)) != len(checks)):
         out.append(f"{where}.required-checks: a list of check names, none twice")
+    if "callers-hold-release" in entry and not isinstance(entry["callers-hold-release"], bool):
+        out.append(f"{where}.callers-hold-release: {entry['callers-hold-release']!r} is not true or false")
     repro = entry.get("repro", False)
     if repro is False:  # none set, or no way by design
         return out
@@ -207,6 +211,9 @@ def self_test():
           ([], ["repos.b.who-decides: 'anyone' is not codeowners, acceptor, writers"]))
     check("#479 a repository's pre-pr exception is false, and nothing else", (problems(with_b(**{"pre-pr": False}), kinds, systems), problems(with_b(**{"pre-pr": True}), kinds, systems)),
           ([], ["repos.b.pre-pr: True is not false (a repository that has none by design)"]))
+    check("#1175 a repository's callers-hold-release is true or false, and nothing else",
+          [problems(with_b(**{"callers-hold-release": v}), kinds, systems) for v in (True, False, "maybe")],
+          [[], [], ["repos.b.callers-hold-release: 'maybe' is not true or false"]])
     way = {"layer": "logic", "test": "tests/repro/test_issue_{n}.py", "run": "pytest {test}", "junit": "build/repro.xml"}
     check("#377 a repository's way to reproduce a bug", problems(with_b(repro={"ways": {"pytest": way}}), kinds, systems), [])
     check("#377 a way that is wrong says why", problems(with_b(repro={"ways": {"pytest": dict(way, layer="screen")}}), kinds, systems),

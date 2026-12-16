@@ -74,11 +74,11 @@ def test_c1_a_network_spec_plans_the_network_way(fresh):
     assert (test["test"], test["way"], test["sandbox"]) == ("tests/e2e/network/x.spec.ts", "browser-network", "")
     spec = test["spec"]
     kind = str(KIND)
-    # The single site's setup, then the network on it.
-    assert spec["setup"][:4] == ["npm ci --no-audit --no-fund", "npx playwright install --with-deps chromium",
+    # The single site's setup, offline, closed after its start (#1147, #1211), then the network on it.
+    assert spec["setup"][:6] == ["npm ci --no-audit --no-fund", "npx playwright install --with-deps chromium",
                                  f"cp {kind}/playwright.dx-repro-network.config.ts playwright.dx-repro-network.config.ts",
-                                 "npx wp-env start"]
-    assert spec["setup"][4] == f'bash {kind}/network-setup.sh "${{PWD##*/}}"'
+                                 f"bash {kind}/offline-setup.sh apply", f"core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start", f"bash {kind}/offline-setup.sh block"]
+    assert spec["setup"][6] == f'bash {kind}/network-setup.sh "${{PWD##*/}}"'
     assert spec["run"] == "npx playwright test -c playwright.dx-repro-network.config.ts --project=chromium tests/e2e/network/x.spec.ts"
     browser = PACK["repro"]["ways"]["browser"]
     assert (spec["junit"], spec["teardown"], spec["minutes"]) == (browser["junit"], browser["teardown"], browser["minutes"])
@@ -197,10 +197,11 @@ def test_c3_a_single_site_spec_runs_on_a_single_site_exactly_as_before(fresh, pa
     assert (test["test"], test["way"], test["sandbox"]) == (path, "browser", "")
     kind = str(KIND)
     # The way as it was before #1032, word for word: no network setup; the
-    # wp-env relay since #1123, as the network way has it.
+    # wp-env relay since #1123, as the network way has it; offline since #1147, after the start since #1211; the fixed WordPress since #1148.
     assert test["spec"] == {
         "setup": ["npm ci --no-audit --no-fund", "npx playwright install --with-deps chromium",
-                  f"cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts", "npx wp-env start"],
+                  f"cp {kind}/playwright.dx-repro.config.ts playwright.dx-repro.config.ts",
+                  f"bash {kind}/offline-setup.sh apply", f"core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start", f"bash {kind}/offline-setup.sh block"],
         "run": f"npx playwright test -c playwright.dx-repro.config.ts --project=chromium {path}",
         "relay": {"bin": "node_modules/.bin/wp-env", "script": f"{kind}/wp-env-relay.py"},
         "junit": "build/dx-repro-junit.xml", "teardown": "npx wp-env stop", "minutes": 20, "test": path}

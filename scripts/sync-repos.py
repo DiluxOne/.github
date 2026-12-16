@@ -7,7 +7,9 @@ there. What it does not, this script brings to every repository that is not
 archived and not excluded in repos.yml:
 
   labels    labels.yml: creates each label or brings its colour and
-            description in line; never deletes one. Then (#803) the open
+            description in line, after one read of the repository's labels,
+            so only a label missing or different is written (#1200); never
+            deletes one. Then (#803) the open
             issues lose the labels retired from it: `enhancement` and `bug`
             (their Type set from them first when they have none, a Type
             already set kept) and `needs:maintainer` (moved to
@@ -132,6 +134,16 @@ archived and not excluded in repos.yml:
             pull request is open is skipped, and one repos.yml lists under
             `no-workflows` gets nothing, nor any call to GitHub (#681). Not in
             `all`: a template change is a pull request in every repository.
+            `callers --dry-run --json` (#1175, the release lane's question
+            before `v7` moves) writes nothing and prints no diff: one JSON
+            list on stdout, {repo, verdict, why} per repository, the verdict
+            `in-step`, `behind` (a caller out of step, its pull request still
+            open, an older major, a move that waits, what only a person can
+            bring in step; a caller of its battery held back until its root
+            is ready, #681, is not), `unknown` (a read of GitHub failed) or `skipped`
+            (`no-workflows`, this repository, one repos.yml does not list);
+            what it says of each goes to stderr, and it exits 0. `--json`
+            anywhere else is refused (exit 64).
   merge-queue  the merge queue (#451), from org.yml `merge-queue` (auto, on
             or off; auto when unset) and a repository's exception in
             repos.yml `merge-queue`: where it is on, a ruleset of the
@@ -174,7 +186,9 @@ archived and not excluded in repos.yml:
             `pre-pr` target, the one check before a pull request (#479,
             scripts/pre-pr.py); not one repos.yml says has none by design
             (`pre-pr: {NAME: false}`), and every one whose dx.mk differs
-            from its pack's (`sync-repos.py pre-pr`). And (#562) every
+            from its pack's (`sync-repos.py pre-pr`), or whose Makefile sets
+            the image of a tool tools/versions.yml pins to another version
+            (#1068, `WP_CLI_IMAGE`: scripts/pre-pr.py tool_drift). And (#562) every
             repository of the organisation repos.yml does not list, an
             adopted one whose custom property, code security configuration
             or Project is missing, a caller still holding a template's
@@ -208,10 +222,21 @@ archived and not excluded in repos.yml:
             which a person accepts. Needs gettext (msgcat) where it runs.
             Not in `all`.
 
+  guard     the drift check's hourly guard (#1200): org-drift.yml runs it
+            first, with the file its cache keeps from the last run. Given
+            the time the last run finished (epoch seconds in --file), less
+            than an hour ago, it writes `go=false` and `next=<time>` to
+            $GITHUB_OUTPUT and says when the next may run, so the run reads
+            and writes nothing; else `go=true`. A file missing, or not a
+            time, never stops the sync: the guard only delays one within
+            the hour. `--stamp` writes the time now into --file, at the
+            run's end. It calls no API.
+
   sync-repos.py <labels|settings|security|rulesets|files|dependabot|pre-pr|own-checks|merge-queue|callers|project|i18n|all> [--repo NAME ...] [--dry-run]
   sync-repos.py retire-labels [--repo NAME ...] [--dry-run]
   sync-repos.py adopt --repo NAME [--dry-run]
   sync-repos.py pending
+  sync-repos.py guard --file FILE [--stamp]
   sync-repos.py check [--repo NAME ...] [--report FILE]
   sync-repos.py --test
 
@@ -501,10 +526,21 @@ def sync_labels(repo, labels, dry):
     if dry:
         print(f"  would set {len(labels)} labels")
         return
+    # Read before write (#1200): one list, then a write only for a label
+    # that is missing or differs, so a repository in step costs one call.
+    full = f"{ORG}/{repo['name']}"
+    have = {str(l["name"]).lower(): l for l in json.loads(gh("label", "list", "--repo", full, "--limit", "1000",
+                                                               "--json", "name,color,description").stdout or "[]")}
+    written = 0
     for label in labels:
         name, color, desc = str(label["name"]), str(label["color"]), str(label.get("description", ""))
-        gh("label", "create", name, "--repo", f"{ORG}/{repo['name']}", "--color", color, "--description", desc, "--force")
-    print(f"  {len(labels)} labels in step")
+        there = have.get(name.lower())
+        if there and str(there.get("name")) == name and str(there.get("color", "")).lower() == color.lower() \
+                and str(there.get("description") or "") == desc:
+            continue
+        gh("label", "create", name, "--repo", full, "--color", color, "--description", desc, "--force")
+        written += 1
+    print(f"  {len(labels)} labels in step" + (f" ({written} written)" if written else " (none written)"))
 
 
 # The reproduction's retired labels (#801) and how their meaning becomes the
@@ -1227,7 +1263,14 @@ def sync_files(repo, conf, block, dry, part="files"):
         names = root_names(full, default)
         name = next((n for n in pre_pr.MAKEFILES if n in names), "Makefile")
         have = read(name) if name in names else None
-        wanted = pre_pr.wanted(repo_kind(full, default), read(pre_pr.FRAGMENT), have, name)
+        # The steps it runs itself (#1203), from its own review policy; one
+        # that names no step of its pack leaves its dx.mk as it is, saying so.
+        try:
+            wanted = pre_pr.wanted(repo_kind(full, default), read(pre_pr.FRAGMENT), have, name,
+                                   own=pre_pr.own_steps(read(".github/review-policy.yml")))
+        except ValueError as e:
+            print(f"  ::warning::{full}: dx.mk left as it is: {e}")
+            return
         conflict = pre_pr.own_recipe(have)
     elif part == "dependabot":
         _, dependabot = dependabot_wanted(repo, conf, default)
@@ -1593,7 +1636,15 @@ CALLERS_KEEP = "ci: keep {name} in step with its template"
 CALLERS_MOVE = "ci: move {{name}} to {to}"
 
 
-def sync_callers(repo, conf, dry):
+def callers_verdict(repo, verdict, why):
+    """What sync_callers() found (#1175), as the release lane reads it:
+    `in-step`, `behind`, `unknown` (a read of GitHub failed, said by main)
+    or `skipped`, with the line it printed. Pure."""
+    print(f"  {why}")
+    return {"repo": repo["name"], "verdict": verdict, "why": why}
+
+
+def sync_callers(repo, conf, dry, diffs=True):
     """Opens an issue and a pull request that bring the repository's callers
     in step with their templates (callers_drift(), rewrite_caller()). A
     repository at an older major migrates first (docs/migrating.md), unless
@@ -1601,20 +1652,19 @@ def sync_callers(repo, conf, dry):
     to the current major in the same pull request, or nothing does while a
     caller it has cannot be brought in step (a template it has no caller
     of is said, and added by hand). DiluxOne/.github changes its own
-    callers by hand."""
+    callers by hand. Returns its verdict (callers_verdict(), #1175): every
+    exit with something out of step, or a pull request for it still open,
+    is `behind`. A dry run with `diffs` false prints no diff."""
     full = f"{ORG}/{repo['name']}"
     # One with no workflows by design gets none (#681): before any call to gh.
     if repo["name"] in (conf.get("no-workflows") or []):
-        print("  repos.yml `no-workflows`: no workflows by design; skipped")
-        return
+        return callers_verdict(repo, "skipped", "repos.yml `no-workflows`: no workflows by design; skipped")
     if repo["name"] == ".github":
-        print("  this repository's own callers change in a pull request here, by hand")
-        return
+        return callers_verdict(repo, "skipped", "this repository's own callers change in a pull request here, by hand")
     # The daily drift check runs this for every repository (#672): one not
     # adopted gets its callers with its adoption ("Adopt <repository>", #562).
     if listed(repo["name"]) is None:
-        print("  repos.yml does not list it: its callers come with its adoption (docs/adopting.md); skipped")
-        return
+        return callers_verdict(repo, "skipped", "repos.yml does not list it: its callers come with its adoption (docs/adopting.md); skipped")
     files = workflow_files(full)
     branch = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     # The callers it lacks, written whole from their templates (#552): those
@@ -1626,8 +1676,7 @@ def sync_callers(repo, conf, dry):
     if not any(CALLS_RE.search(t) for t in files.values()) and not added:
         for note in held:
             print(f"  {note}")
-        print("  calls none of the shared workflows: nothing to compare (docs/adopting.md)")
-        return
+        return callers_verdict(repo, "in-step", "calls none of the shared workflows: nothing to compare (docs/adopting.md)")
     current = current_major()
     old = old_versions(files.values(), current)
     # A major whose migration is only the callers (repos.yml, callers:
@@ -1635,8 +1684,7 @@ def sync_callers(repo, conf, dry):
     # repository's own jobs too, then the callers in step.
     movable = set((conf.get("callers") or {}).get("migrates-from") or [])
     if old and not set(old) <= movable:
-        print("  calls the shared workflows at an older major: migrate it first (docs/migrating.md)")
-        return
+        return callers_verdict(repo, "behind", "calls the shared workflows at an older major: migrate it first (docs/migrating.md)")
     moved = {p: to_major(t, old, current) for p, t in files.items()} if old else dict(files)
     major = (old, current) if old else None
     # The templates call the major they were written at; a new caller calls the current one.
@@ -1646,8 +1694,7 @@ def sync_callers(repo, conf, dry):
     shared = shared_callers([(n, d, caller_for(dict(d, _name=n), parsed_moved, False)) for n, (_, d) in templates_for(kind, conf, major).items()])
     open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
     if any(p["headRefName"].endswith("-org-workflow-callers") for p in open_prs):
-        print("  a pull request for the workflow callers is already open; skipped")
-        return
+        return callers_verdict(repo, "behind", "a pull request for the workflow callers is already open; skipped")
     owned = (conf.get("callers") or {}).get("repository-owned") or {}
     wanted, notes, stuck = {}, list(held), set()
     for name, path, found in callers_drift(moved, conf, major=major, default=branch, kind=kind):
@@ -1692,8 +1739,7 @@ def sync_callers(repo, conf, dry):
         # that caller is brought in step by hand.
         for note in notes:
             print(f"  {note}")
-        print(f"  the move to @v{current} waits: {', '.join(sorted(stuck))} must be brought in step by hand first")
-        return
+        return callers_verdict(repo, "behind", f"the move to @v{current} waits: {', '.join(sorted(stuck))} must be brought in step by hand first")
     # A file the move changed and the callers did not still goes in.
     for path, text in moved.items():
         if text != files[path] and path not in wanted:
@@ -1719,18 +1765,25 @@ def sync_callers(repo, conf, dry):
     # file stays out, the others go in.
     refused = refuse_placeholders(full, wanted, added, parsed_moved, owned, values, major, kind, conf)
     if old and refused:
-        print(f"  the move to @v{current} waits: {', '.join(refused)} must be brought in step first")
-        return
+        return callers_verdict(repo, "behind", f"the move to @v{current} waits: {', '.join(refused)} must be brought in step first")
     if not wanted:
-        print("  callers in step" if not notes and not refused else "  nothing this script can bring in step")
-        return
+        if not notes and not refused:
+            return callers_verdict(repo, "in-step", "callers in step")
+        # A caller of its battery held back until its root is ready (#681)
+        # is no caller behind: the ones it has are in step.
+        if not refused and notes == held:
+            print("  nothing this script can bring in step")
+            return {"repo": repo["name"], "verdict": "in-step", "why": f"callers in step; held back until its root is ready: {held[0]}"}
+        # Out of step in what no pull request of this script brings in.
+        first = next((n for n in notes if n not in held), None) or (notes[0] if notes else f"{', '.join(refused)} not written")
+        return dict(callers_verdict(repo, "behind", "nothing this script can bring in step"), why=f"nothing this script can bring in step: {first}")
     changed = ", ".join(wanted)
     if dry:
         import difflib
-        print(f"  would open an issue and a pull request for: {changed}")
-        for path, new in wanted.items():
+        verdict = callers_verdict(repo, "behind", f"would open an issue and a pull request for: {changed}")
+        for path, new in (wanted.items() if diffs else ()):
             sys.stdout.writelines("    " + l for l in difflib.unified_diff(files.get(path, "").splitlines(True), new.splitlines(True), path, path))
-        return
+        return verdict
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     templates_named = ", ".join(sorted({f"workflow-templates/{n}" for n, p, _ in callers_drift(moved, conf, major=major, default=branch, kind=kind) if p in wanted})) or "the templates"
     to = f"@v{current}"
@@ -1746,10 +1799,11 @@ def sync_callers(repo, conf, dry):
         open_change(repo, default, wanted, f"Move the workflow callers to {to} of the shared workflows", body,
                     "ci/{}-org-workflow-callers", f"ci: move the workflow callers to {to}", pr_body,
                     assisted_form(CALLERS_MOVE.format(to=to)), mode="callers")
-        return
-    open_change(repo, default, wanted, "Keep the workflow callers in step with the organisation's templates", body,
-                "ci/{}-org-workflow-callers", "ci: keep the workflow callers in step with the templates", pr_body,
-                assisted_form(CALLERS_KEEP), mode="callers")
+    else:
+        open_change(repo, default, wanted, "Keep the workflow callers in step with the organisation's templates", body,
+                    "ci/{}-org-workflow-callers", "ci: keep the workflow callers in step with the templates", pr_body,
+                    assisted_form(CALLERS_KEEP), mode="callers")
+    return {"repo": repo["name"], "verdict": "behind", "why": f"behind its templates in {changed}: its pull request is opened"}
 
 
 def refuse_placeholders(full, wanted, added, parsed, owned, values, major, kind=None, conf=None):
@@ -1945,6 +1999,25 @@ def caller_for(template, files, central=False):
             if best is None or key > best[0]:
                 best = (key, path)
     return best[1] if best else None
+
+
+def synced_paths(files, conf, kind=None):
+    """The workflow files of a repository that the organisation's sync
+    writes (#1202): each template's caller there (caller_for(), as
+    callers_drift() and sync_callers() find it), sorted, from {path: text}
+    and repos.yml's conf; kind, the repository's (templates_for()). A file
+    that does not parse, or is no mapping, is no caller. The autopilot drops
+    its change to one of these: the sync would write over it."""
+    parsed = {}
+    for path, text in files.items():
+        try:
+            data = parse_yaml(text)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            parsed[path] = (text, data)
+    found = {caller_for(dict(data, _name=name), parsed) for name, (_, data) in templates_for(kind, conf).items()}
+    return sorted(p for p in found if p)
 
 
 def plain(value):
@@ -2318,8 +2391,11 @@ COMPARED = ("uses", "needs", "if", "permissions", "with", "secrets")
 # Triggers a template no longer declares that a caller's copy must not keep
 # (#1043): the sync drops them, and the drift check reports a caller that
 # still declares one, instead of taking it for a trigger of the
-# repository's own.
-RETIRED_TRIGGERS = {"issues.yml": ["pull_request_target"]}
+# repository's own. An (event, value) pair is a value the template once
+# had (#1146: the weekly schedule, now nightly): a caller that still has it
+# takes the template's, where any other value stays the repository's own.
+RETIRED_TRIGGERS = {"issues.yml": ["pull_request_target"],
+                    "plugin-checks-wp.yml": [("schedule", [{"cron": "17 6 * * 1"}])]}
 
 
 def triggers(data):
@@ -2346,6 +2422,8 @@ def trigger_gaps(have, want, default, retired=()):
     (RETIRED_TRIGGERS, #1043) counts with what it lacks: the rewrite drops
     it. Pure."""
     missing, extra, own = [], [], []
+    old_values = [r for r in retired if isinstance(r, tuple)]
+    retired = [r for r in retired if isinstance(r, str)]
     sub = lambda x: default if x == "$default-branch" else x
     for event in want:
         if event not in have:
@@ -2355,7 +2433,9 @@ def trigger_gaps(have, want, default, retired=()):
         if not isinstance(w, dict) or not isinstance(h, dict):
             # A schedule's crons, or an event written otherwise: the
             # repository's own when they differ, so never overwritten.
-            if w != h:
+            if w != h and (event, have[event]) in old_values:
+                missing.append(f"`{event}` is a value its template no longer has")
+            elif w != h:
                 own.append(f"sets `{event}` its own way")
             continue
         for key in set(w) | set(h):
@@ -2833,7 +2913,9 @@ def own_contexts(names, spec):
     """The check names "own checks" requires: those of the pack's jobs, but
     the ones it skips, once each, sorted."""
     jobs, skip = set(spec.get("jobs") or []), set(spec.get("skip") or [])
-    picked = {n for n in names if " / " in n and n.split(" / ", 1)[0] in jobs and n.split(" / ", 1)[1] not in skip}
+    # #1179: a suite's shard is never required, its aggregator "E2E (<name>)" is.
+    picked = {n for n in names if " / " in n and n.split(" / ", 1)[0] in jobs and n.split(" / ", 1)[1] not in skip
+              and not re.search(r" shard [0-9]+/[0-9]+$", n)}
     return sorted(picked)
 
 
@@ -3654,7 +3736,14 @@ def drift(repo, conf, labels, block, current=0):
         if gap:
             found.append(gap)
         pre_pr = _script("pre_pr", "pre-pr.py")
-        fragment = pre_pr.render_kind(repo_kind(full, default))
+        # #1068: a tool's image of its own, not tools/versions.yml's version.
+        found.extend(pre_pr.tool_drift(have_makefile))
+        # #1203: less the steps its review policy says it runs itself.
+        try:
+            fragment = pre_pr.render_kind(repo_kind(full, default), own=pre_pr.own_steps(policy))
+        except ValueError as e:
+            found.append(f"its .github/review-policy.yml `pre-pr-own` is refused: {e}")
+            fragment = None
         if fragment is not None:
             out = gh("api", f"repos/{full}/contents/{pre_pr.FRAGMENT}?ref={default}", "-H", "Accept: application/vnd.github.raw", check=False)
             if out.returncode != 0 and "404" not in out.stderr:
@@ -3852,6 +3941,15 @@ def triggers_test(check):
           (trigger_gaps(cron("0 1 * * *"), cron("0 2 * * *"), "main")[:2], with_triggers(mine_cron, their_cron, "main") == mine_cron,
            with_triggers(mine_cron, their_cron.replace("  push:", "  release:\n    types: [published]\n  push:"), "main")) == (([], []), True, None),
           trigger_gaps(cron("0 1 * * *"), cron("0 2 * * *"), "main"))
+    weekly = "on:\n  schedule:\n    - cron: '17 6 * * 1'\n  push:\n    branches: [main]\njobs:\n  x:\n    uses: y\n"
+    nightly = "on:\n  schedule:\n    - cron: '17 6 * * *'\n  push:\n    branches: [$default-branch]\njobs:\n  x:\n    uses: y\n"
+    old = RETIRED_TRIGGERS["plugin-checks-wp.yml"]
+    check("#1146 triggers: the template's old weekly schedule is drift, rewritten to its nightly one",
+          (bool(trigger_gaps(triggers(parse_yaml(weekly)), triggers(parse_yaml(nightly)), "main", old)[0]),
+           triggers(parse_yaml(with_triggers(weekly, nightly, "main", old) or "")).get("schedule")),
+          (True, [{"cron": "17 6 * * *"}]))
+    check("#1146 triggers: any other schedule stays the repository's own",
+          with_triggers(mine_cron, their_cron, "main", old) == mine_cron, "")
     conf = {"callers": {"every-repository": [], "repository-owned": {"release-wp.yml": ["slug", "version-constant", "dry-run"]}}}
     rel = tpl.replace("$default-branch, 'security/[0-9]+.[0-9]+.[0-9]+'", "main")
     got = [f for n, p, f in callers_drift({".github/workflows/release.yml": rel}, conf) if n == "release-wp.yml"]
@@ -3916,6 +4014,10 @@ def callers_test(check, conf):
     c2 = {".github/workflows/issues.yml": same, ".github/workflows/pull-request-comments.yml": comments.replace("profile: general", "profile: plugin-wp"),
           ".github/workflows/plugin-checks.yml": checks, **fork}
     check("C2 (#150): a caller that differs only in what is the repository's own is in step", callers_drift(c2, conf) == [], callers_drift(c2, conf))
+    mine = {".github/workflows/mine.yml": "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n", ".github/workflows/broken.yml": "jobs: [\n"}
+    got = synced_paths({**c2, **mine}, conf, "wordpress-plugin")
+    check("#1202 C2: the synced callers are the templates' callers, whatever their names; the repository's own workflows and one that does not parse are not",
+          got == sorted(c2), got)
     # C2 (#170): comments are not compared. A caller copied before the
     # templates' comments changed, or with comments of its own, is in step.
     before = same.replace("# with the label repro:run.\n", "# with the label repro:run. Fill in support-url.\n").replace(note, "\n")
@@ -4248,7 +4350,7 @@ def daily_callers_test(check, conf):
     current = max(int(v) for t in templates().values() for v in USES_RE.findall(t[0]))
     sha = "f" * 40
 
-    def run(name, files, open_prs=()):
+    def run(name, files, open_prs=(), dry=False):
         calls = []
 
         def fake(*args, check=True, input_text=None):
@@ -4279,7 +4381,7 @@ def daily_callers_test(check, conf):
         try:
             globals().update(gh=fake, ORG="o", listed=lambda n: {} if n == "mine" else None, org_commit=lambda: (sha, None))
             with contextlib.redirect_stdout(out):
-                sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, False)
+                run.verdict = sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, dry, diffs=False)
         finally:
             globals().update(saved)
         return calls, out.getvalue()
@@ -4320,6 +4422,16 @@ def daily_callers_test(check, conf):
     calls, said = run("mine", in_step)
     check("#672 C3: a listed repository in step gets no issue, no pull request and no write",
           opened(calls) == [] and "callers in step" in said, (opened(calls), said))
+    # #1175: the verdict the release lane reads, from the same exits.
+    check("#1175: in step, its verdict says so", run.verdict == {"repo": "mine", "verdict": "in-step", "why": "callers in step"}, run.verdict)
+    calls, said = run("mine", behind, dry=True)
+    check("#1175: behind, a dry run's verdict is behind, with no write and no diff",
+          (run.verdict["verdict"], run.verdict["why"].startswith("would open an issue and a pull request for:"), opened(calls), "@@" in said)
+          == ("behind", True, [], False), (run.verdict, opened(calls), said))
+    run("mine", in_step, open_prs=["ci/9-org-workflow-callers"], dry=True)
+    check("#1175 C4: its callers pull request still open is behind", run.verdict["verdict"] == "behind", run.verdict)
+    run("other", in_step, dry=True)
+    check("#1175: one repos.yml does not list is skipped", run.verdict["verdict"] == "skipped", run.verdict)
 
 
 def drift_or_reason(repo, conf, labels, block, current=0):
@@ -4510,6 +4622,11 @@ def dependabot_test(check, conf, labels, block):
               (pre_pr_lines["with"], exempt), ([], []))
         check("#479 C1: drift() lists a plugin whose dx.mk is missing, the pack's `make pre-pr`",
               any("`dx.mk` is missing" in l for l in pre_pr_lines["with"]), pre_pr_lines["with"])
+        state["makefile"] = ".PHONY: pre-pr\npre-pr: check\nWP_CLI_IMAGE ?= wordpress:cli\n"
+        cli_lines = [l for l in drift(repo, conf, [], block) if "WP_CLI_IMAGE" in l]
+        state["makefile"] = None
+        check("#1068: drift() lists a Makefile that runs an unpinned wordpress:cli, not tools/versions.yml's WP-CLI",
+              len(cli_lines) == 1 and "tools/versions.yml" in cli_lines[0], cli_lines)
         # #479 C1: `sync-repos.py pre-pr` writes the pack's `make pre-pr`.
         pre_pr_mod = _script("pre_pr", "pre-pr.py")
         fragment = pre_pr_mod.render_kind("wordpress-plugin")
@@ -5203,7 +5320,7 @@ def callers_run(conf, name, files, kind, answer, root=None):
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, False)
+            callers_run.verdict = sync_callers({"name": name, "defaultBranchRef": {"name": "main"}}, conf, False)
     finally:
         globals().update(saved)
     return written, [a for a in calls if a[:2] == ("pr", "create")], out.getvalue()
@@ -5293,6 +5410,9 @@ def battery_ready_test(check, conf):
     written, prs, said = callers_run(slugged, name, {}, "wordpress-plugin", 404, root={"README.md": "# Mine\n"})
     check("#681 C1: sync_callers() reads the root, writes the callers every repository has, not plugin-checks-wp.yml, and says why",
           checks not in written and every <= set(written) and len(prs) == 1 and f"{checks}: not written: the repository has no readme.txt" in said, (sorted(written), said))
+    again, prs, said = callers_run(slugged, name, written, "wordpress-plugin", 404, root={"README.md": "# Mine\n"})
+    check("#1175: with those callers, its battery held back until its root is ready is in step, nothing written",
+          (callers_run.verdict["verdict"], again, prs) == ("in-step", {}, []), (callers_run.verdict, sorted(again), said))
     written, prs, said = callers_run(slugged, name, {}, "wordpress-plugin", 404)
     check("#681 C1: and writes it for a plugin that has all three", checks in written, (sorted(written), said))
     check("#681 C3: sync_callers() writes each commit with the trailers",
@@ -5642,6 +5762,21 @@ def self_test():
         nonlocal failed
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": {detail}"))
         failed += 0 if ok else 1
+
+    # #1200 C1: the drift check's hourly guard only delays a run.
+    import tempfile
+    with tempfile.TemporaryDirectory() as gdir:
+        gfile = os.path.join(gdir, "last")
+        check("#1200: no last run, it goes", drift_guard(gfile, now=1000) == (True, None))
+        drift_guard(gfile, stamp=True, now=1000)
+        check("#1200: within the hour, it waits until the hour is out", drift_guard(gfile, now=1500) == (False, 4600))
+        check("#1200: an hour after, it goes", drift_guard(gfile, now=4600) == (True, None))
+        open(gfile, "w").write("soon")
+        check("#1200: a file that is not a time never stops it", drift_guard(gfile, now=1500) == (True, None))
+        drift_guard(gfile, stamp=True)
+        ran = subprocess.run([sys.executable, os.path.abspath(__file__), "guard", "--file", gfile, "--event", "schedule"],
+                             capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"})
+        check("#1205: the daily schedule is never skipped", ran.returncode == 0 and "this one goes" in ran.stdout, ran.stdout + ran.stderr)
 
     # C8 (#563): the test repository is no product, and its identity
     # accepts nowhere else.
@@ -6192,14 +6327,78 @@ MODES = ("labels", "settings", "security", "rulesets", "files", "dependabot", "p
          "all", "adopt", "pending", "check", "retire-labels")
 
 
+GUARD_SECONDS = 3600
+
+
+def iso_utc(epoch):
+    import time
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def drift_guard(path, stamp=False, now=None):
+    """The drift check's hourly guard (#1200): (go, the time the next may
+    run, or None). With stamp, it writes now as the last run's end."""
+    import time
+    now = int(time.time()) if now is None else now
+    if stamp:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"{now}\n")
+        return True, None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            last = int(fh.read().strip())
+    except (OSError, ValueError):
+        return True, None
+    if 0 <= now - last < GUARD_SECONDS:
+        return False, last + GUARD_SECONDS
+    return True, None
+
+
+def guard_main(rest):
+    path = next((rest[i + 1] for i, a in enumerate(rest) if a == "--file" and i + 1 < len(rest)), None)
+    if not path:
+        print("guard: --file FILE", file=sys.stderr)
+        return 64
+    if "--stamp" in rest:
+        drift_guard(path, stamp=True)
+        print(f"This run's end noted: the next may run from {iso_utc(int(open(path).read()) + GUARD_SECONDS)}.")
+        return 0
+    event = next((rest[i + 1] for i, a in enumerate(rest) if a == "--event" and i + 1 < len(rest)), "")
+    # The daily schedule always goes (#1205): only a dispatched run waits
+    # for the hour, so a dispatch just before it never costs a day's run.
+    go, at = (True, None) if event == "schedule" else drift_guard(path)
+    lines = [f"go={'true' if go else 'false'}"] + ([f"next={iso_utc(at)}"] if at else [])
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    if go:
+        print("No drift run finished within the hour: this one goes.")
+    else:
+        msg = (f"A drift run finished less than an hour ago: this one reads and writes nothing; "
+               f"the next may run from {iso_utc(at)}.")
+        print(msg)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                fh.write(msg + "\n")
+    return 0
+
+
 def main(argv):
     if argv == ["--test"]:
         return self_test()
+    if argv and argv[0] == "guard":
+        return guard_main(argv[1:])
     if not argv or argv[0] not in MODES:
         print(__doc__)
         return 64
     what, rest = argv[0], argv[1:]
     dry = "--dry-run" in rest
+    # #1175: the verdicts as JSON, for the release lane, from a dry run of
+    # the callers alone, so whoever reads them can never write.
+    as_json = "--json" in rest
+    if as_json and (what != "callers" or not dry):
+        print("--json: only with `callers --dry-run`", file=sys.stderr)
+        return 64
     only = [rest[i + 1] for i, a in enumerate(rest) if a == "--repo" and i + 1 < len(rest)]
     conf = load_yaml(os.path.join(CENTRAL, "repos.yml"))
     labels = read_labels()["labels"]
@@ -6263,6 +6462,20 @@ def main(argv):
     if what == "retire-labels":
         # Each repository repos.yml lists (#801).
         repos = [r for r in repos if listed(r["name"]) is not None]
+    if as_json:
+        # stdout is the JSON alone: what each repository says goes to stderr.
+        import contextlib
+        verdicts = []
+        with contextlib.redirect_stdout(sys.stderr):
+            for repo in repos:
+                print(f"{ORG}/{repo['name']}")
+                try:
+                    verdicts.append(sync_callers(repo, conf, True, diffs=False))
+                except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+                    print(f"  failed: {exc}")
+                    verdicts.append({"repo": repo["name"], "verdict": "unknown", "why": str(exc)[:300]})
+        print(json.dumps(verdicts))
+        return 0
     for repo in repos:
         print(f"{ORG}/{repo['name']}")
         try:
