@@ -2986,12 +2986,25 @@ def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, f
     return "The agent finished without marking the pull request ready or saying why it stopped."
 
 
-def silent_comment(verdict_why, run_url, log_line=""):
+def silent_comment(verdict_why, run_url, log_line="", check=False):
     """A run that ended without a result (#1062 C5: through stop_body, with
-    the failed job's first error line, or the engine's own). Pure."""
+    the failed job's first error line, the last failing check's when CHECK
+    (#1259 C2), or the engine's own). Pure."""
+    quote = " The line below is the run's last failing check." if check and quoted_line(log_line) else ""
     return stop_body(f"{verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here. "
-                     "The run's summary says what it did, and its transcript is an artifact.", log_line, STOP_NEXT, run_url,
+                     f"The run's summary says what it did, and its transcript is an artifact.{quote}", log_line, STOP_NEXT, run_url,
                      mark=SILENT, lead="**The autopilot ended without a result.**")
+
+
+def silent_log_line(job_line, verify_tail, check_line):
+    """The line a silent end quotes (#1259 C2), in order: the failed job's
+    first error line, else the first failing line of `verify`'s output,
+    else the agent's last failing `check`'s (`last_check_line`), else ""
+    (the engine's own); with whether it is a check's. Pure."""
+    if job_line:
+        return job_line, False
+    line = prepr_error_line(verify_tail) or str(check_line or "")
+    return line, bool(line)
 
 
 def nudged_before(comments):
@@ -4993,6 +5006,11 @@ A class on html.
     check("#190: the prompts never ask for git push, and name the helper", ("git push" not in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False).replace("Never `git push`", ""),
           f"{HELPER} push" in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False), f"{HELPER} push" in prompt_fix("o/r", "8", 1, 3)), (True, True, True))
     check("C3: a fix round that pushed nothing is silent", end_verdict("fix", "5", False, False, 2, 2, False, 1, 5, pushed=False), "silent")
+    check("#1259 C2: a silent end quotes the job's line, else verify's, else the agent's last check, else the engine's",
+          [silent_log_line("##[error]job", "E fail tail", "E fail check"), silent_log_line("", "make: *** x\nE   tail failed: here", "c"),
+           silent_log_line("", "", "E fail check"), silent_log_line("", "", None),
+           "last failing check" in silent_comment("x", "u", "E fail", True), "last failing check" in silent_comment("x", "u", "", True)],
+          [("##[error]job", False), ("E   tail failed: here", True), ("E fail check", True), ("", False), True, False])
     check("C3: the silent comment says why and asks a person", "needs-human" in silent_comment("x", "u") and silent_comment("x", "u").startswith(SILENT), True)
     check("C4: a run that hit its limit with boxes left continues", end_verdict("start", "5", True, False, 1, 2, True, 1, 5), "continue")
     check("C4: not past the cap", end_verdict("start", "5", True, False, 1, 2, True, 5, 5), "silent")
@@ -7602,16 +7620,28 @@ def stop_prepr(io):
     """The first error line of the agent's own `make pre-pr` when its last
     `check` failed in it (#1196: not Test first, nor a time-out), "" when
     its output has none, None when it did not fail. Read from DX_IO."""
-    mark = read_mark(io) or {}
+    return last_check_line(os.path.join(io, CHECK_LOG))
+
+
+def last_check_line(path):
+    """stop_prepr for the output at PATH, its mark (PRE_PR_MARK) beside it
+    (#1259 C2: the end reads them from the work job's `.dx-out`). A file
+    that cannot be read, or that is past CHECK_LOG_MAX, is read as far as
+    that: missing, it says nothing."""
+    mark = read_mark(os.path.dirname(path) or ".") or {}
     rc = mark.get("make", mark.get("rc"))
     if not isinstance(rc, int) or isinstance(rc, bool) or rc == 0:
         return None
     try:
-        with open(os.path.join(io, CHECK_LOG), encoding="utf-8", errors="replace") as fh:
-            log = fh.read()
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            log = fh.read(CHECK_LOG_MAX)
     except OSError:
         log = ""
     return prepr_error_line(log)[:INTENTS["stop"]]
+
+
+# The part of a check's output the end reads (#1259 C2): bounded.
+CHECK_LOG_MAX = 8 * 1024 * 1024
 
 
 def read_mark(io):
@@ -10074,7 +10104,11 @@ def main(argv):
             # #1062 C5: the failed job's first error line, when one failed.
             failed_job = os.environ.get("FAILED", "")
             line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, [failed_job], first_error) if failed_job else ""
-            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line))
+            # #1259 C2: else the run's last failing check, `verify`'s or the
+            # agent's own (CHECK_LOG, kept by the work job).
+            check_log = os.environ.get("CHECK_LOG", "")
+            line, is_check = silent_log_line(line, tail, last_check_line(check_log) if check_log and not line else None)
+            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check))
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #832 C1: stopped, it no longer holds the core's queue (the
