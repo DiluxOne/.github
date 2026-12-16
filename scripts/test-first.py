@@ -283,6 +283,18 @@ def tests_of(decl, paths):
     return out
 
 
+def test_side(decl, path):
+    """Whether PATH is on the tests' side (#1264): a test, a not-test (a
+    fixture, an expected output), or a file under the literal folder a
+    test's glob starts with (`tests/` for `tests/Unit/**/*Test.php`), such
+    as a suite the check does not run itself. Pure."""
+    globs = [g for e in decl["tests"] for g in e["paths"]] + list(decl["not-tests"])
+    if any(glob_match(path, g) for g in globs):
+        return True
+    roots = {g.split("/", 1)[0] for g in globs if "/" in g and not any(c in g.split("/", 1)[0] for c in "*?[")}
+    return path.split("/", 1)[0] in roots
+
+
 def spec_of(way, path, number, central, kind):
     """The way, filled for the test at PATH, as scripts/repro-run.sh takes
     it: its `test` is PATH; `{n}` the pull request's number. No `case` (it
@@ -325,7 +337,16 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         out["reason"] = "declaration"
         out["message"] = f"Test first: the repository's `{KEY}:` is not valid ({'; '.join(bad)}); to fix it, {HOW}."
         return out
-    tests = tests_of(decl, changed(root, base, head))
+    files = changed(root, base, head)
+    if files and all(test_side(decl, f) for f in files):
+        # A change to tests alone has no behaviour of the code to reproduce
+        # (#1264: a flaky test's fix): the suites run it, nothing fails at
+        # the base on purpose.
+        out["result"] = "pass"
+        out["message"] = (f"Test first: this {kind_of_pr} pull request changes tests alone, so no code's behaviour "
+                          "changes and no test can fail before it: no test is run here; the suites run them.")
+        return out
+    tests = tests_of(decl, files)
     if not tests:
         out["reason"] = "no-test"
         out["message"] = missing_message(kind_of_pr, decl)
