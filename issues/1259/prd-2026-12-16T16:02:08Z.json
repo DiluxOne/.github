@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1259,
+  "prd_sha256": "c048ae7cda458f451f877f602b1a98fc0c0559f5697521901565dcd5ee65ef1e",
+  "prd": "### Problem\n\nThe autopilot's runner adds a git hardening setting that the repository's own CI does not have, so `make pre-pr` there disagrees with CI and with the base commit, and every pull request of the repository stops at the same pre-existing failure. Separately, an agent run can end with neither a ready pull request nor a stop comment, which leaves `needs-human` with nothing for the person to answer.\n\n### Scope\n\n- `make pre-pr` on the autopilot's runner gives the same result as the repository's CI for the same commit: either the runner does not set `safe.barerepository=explicit` globally, or it is scoped so repositories' own test fixtures are not affected.\n- An agent run that ends without marking ready always leaves a stop comment with the last failing check, written by the engine when the agent did not.\n\n### Out of scope\n\n- Changing dilux-agentic-workflow's tests.\n- Other hardening settings of the runner.\n\n### Acceptance criteria\n\n- C1: Given a repository whose tests push to a local bare remote and pass in its CI, when the autopilot runs `make pre-pr` on the same commit, then those tests pass.\n- C2: Given an agent run that ends without marking the pull request ready and without a stop comment, when the run finishes, then the engine posts a stop comment that quotes the last failing check from the run's log.\n- C3: Given the engine's test suite, when it runs, then both criteria are covered by tests that fail without the fix.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T16:02:08Z",
+  "policy": "DiluxOne/.github@e8cee1fe2ad679ce181eed0e00c53c1346ae1054",
+  "how": "own-bug"
+}
