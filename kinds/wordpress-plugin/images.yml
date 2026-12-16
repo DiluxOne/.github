@@ -1,0 +1,23 @@
+# The Docker images a plugin's wp-env starts (#1277), which its CI takes from
+# the organisation's mirror instead of Docker Hub, whose anonymous pulls are
+# rate-limited per IP (GitHub's runners share theirs). Read by images.sh:
+# `mirror` (image-mirror.yml, every day and on a change to this file) copies
+# each to `mirror` under the same name and tag; `pull` (offline-setup.sh
+# apply, before `npx wp-env start`, in GitHub Actions) pulls them from there
+# and tags them under their Docker Hub names, so wp-env finds them locally.
+# An image the mirror lacks is pulled by wp-env from Docker Hub, with a
+# warning that names it.
+#
+# Docker Hub references (`name:tag`; a name with no `/` is an official
+# image, docker.io/library/<name>). `{php}` is the site's PHP: the mirror
+# copies one per PHP of the pack (`settings.php.tools` and `.minimum`); the
+# setup pulls the one the site runs (WP_ENV_PHP_VERSION, else the
+# `phpVersion` of the checkout's .wp-env.override.json or .wp-env.json).
+mirror: ghcr.io/diluxone
+images:
+  # Both sites' database.
+  - mariadb:lts
+  # The WordPress and WP-CLI images wp-env builds its own from, for a site
+  # whose PHP is set.
+  - wordpress:php{php}
+  - wordpress:cli-php{php}

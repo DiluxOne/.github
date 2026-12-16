@@ -1,0 +1,57 @@
+name: Image mirror
+
+# Not reusable. Copies the Docker images a plugin's wp-env starts
+# (kinds/wordpress-plugin/images.yml) from Docker Hub to the organisation's
+# packages, ghcr.io/diluxone/<name>:<tag>, under the same tag (#1277), so a
+# plugin's CI never pulls them from Docker Hub, whose anonymous pulls are
+# rate-limited per IP and GitHub's runners share theirs. Before
+# `npx wp-env start`, the kind's offline-setup.sh apply pulls them from there
+# and tags them under their Docker Hub names (images.sh pull); one the mirror
+# lacks is pulled from Docker Hub as before, with a warning that names it.
+#
+# Every day (a moving tag such as mariadb:lts follows its source), on a
+# change to the list, to images.sh or to the pack (its PHP versions) merged
+# to main, and by hand, on main only. A copy that fails, after three tries,
+# fails the run, naming the image (images.sh mirror). The token writes the
+# organisation's packages and nothing else; nothing of a fork runs here.
+# Each package must be public once (package settings), so every
+# repository's jobs pull it without credentials.
+
+on:
+  schedule:
+    - cron: '41 3 * * *'
+  push:
+    branches: [main]
+    paths:
+      - kinds/wordpress-plugin/images.yml
+      - kinds/wordpress-plugin/images.sh
+      - kinds/wordpress-plugin/pack.yml
+      - .github/workflows/image-mirror.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: image-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Copy the images to ghcr.io
+    if: github.repository == 'DiluxOne/.github' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push the copies
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Copy the images to the mirror
+        run: bash kinds/wordpress-plugin/images.sh mirror
