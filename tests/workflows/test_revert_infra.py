@@ -37,6 +37,14 @@ def load():
     return mod
 
 
+def infra_cause(mod, log):
+    """revert.py's infra_cause(LOG), looked up so that its absence (the
+    code before #1272) fails an assertion, not an AttributeError."""
+    read = getattr(mod, "infra_cause", None)
+    assert callable(read), "revert.py reads no infrastructure line in a failed job's log (#1272)"
+    return read(log)
+
+
 def run(attempt):
     return {"id": 49895320958, "status": "completed", "conclusion": "failure", "run_attempt": attempt, "head_sha": "merge313",
             "workflow_id": 7, "name": "Plugin checks", "head_branch": "main",
@@ -84,10 +92,10 @@ def scan(monkeypatch, tmp_path, mod, attempt, log):
 def test_c1_registry_rate_limit_is_not_reverted(monkeypatch, tmp_path):
     mod = load()
     # The engine's reading of the infrastructure knows a registry's refusal.
-    assert mod.infra_cause(LOG_429) == DOCKER_429.strip()
+    assert infra_cause(mod, LOG_429) == DOCKER_429.strip()
     for line in ("toomanyrequests: You have reached your pull rate limit.", "npm ERR! 429 Too Many Requests - GET https://registry.npmjs.org/x",
                  "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429"):
-        assert mod.infra_cause(line) == line, line
+        assert infra_cause(mod, line) == line, line
     # Red on the merge and again on its re-run, for the registry: re-run later, with the line as the reason.
     action, why = mod.assess(run(2), PR, [JOB], CHECKS, infra=DOCKER_429)
     assert action == "rerun"
@@ -100,7 +108,7 @@ def test_c1_registry_rate_limit_is_not_reverted(monkeypatch, tmp_path):
 def test_c2_a_real_red_is_still_reverted(monkeypatch, tmp_path):
     mod = load()
     # A test that fails is the change's: no infrastructure line in its log.
-    assert mod.infra_cause(LOG_RED) == ""
+    assert infra_cause(mod, LOG_RED) == ""
     # As before: the call the scan made before #1272, and the scan that now reads the log.
     assert mod.assess(run(2), PR, [JOB], CHECKS)[0] == "revert"
     plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_RED)
@@ -110,7 +118,7 @@ def test_c2_a_real_red_is_still_reverted(monkeypatch, tmp_path):
 
 def test_c3_infrastructure_after_the_last_rerun_is_reported(monkeypatch, tmp_path):
     mod = load()
-    assert mod.infra_cause(LOG_429) == DOCKER_429.strip()
+    assert infra_cause(mod, LOG_429) == DOCKER_429.strip()
     # Attempt 3: the last re-run allowed (autopilot.infra_plan) still shows the registry.
     action, why = mod.assess(run(3), PR, [JOB], CHECKS, infra=DOCKER_429)
     assert action == "none"
@@ -126,7 +134,7 @@ def test_c2_a_real_red_that_says_timeout_is_still_reverted(monkeypatch, tmp_path
     mod = load()
     # The engine's wider reading takes the line; the revert's does not.
     assert mod.autopilot.infra_failure(LOG_RED_TIMEOUT) != ""
-    assert mod.infra_cause(LOG_RED_TIMEOUT) == ""
+    assert infra_cause(mod, LOG_RED_TIMEOUT) == ""
     plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_RED_TIMEOUT)
     assert [p["kind"] for p in plan] == ["revert"]
     assert "revert planned" in report
