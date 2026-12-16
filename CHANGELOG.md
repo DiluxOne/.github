@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.34.3](https://github.com/DiluxOne/.github/releases/tag/v7.34.3) · 2026-12-16
+
+### Fixes
+
+- a way's setup step no longer swallows the steps after it ([#1263](https://github.com/DiluxOne/.github/pull/1263))
+
 ## [7.34.2](https://github.com/DiluxOne/.github/releases/tag/v7.34.2) · 2026-12-16
 
 ### Fixes
@@ -10,6 +16,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.34.2 ([#1258](https://github.com/DiluxOne/.github/pull/1258))
 - release v7.34.1 ([#1257](https://github.com/DiluxOne/.github/pull/1257))
 
 ## [7.34.1](https://github.com/DiluxOne/.github/releases/tag/v7.34.1) · 2026-12-16
