@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1253,
+  "prd_sha256": "3b2b6c37a15ec02bb256e7c488fe8e8298540c15b0195444004ff88a39fc4b68",
+  "prd": "### Problem\n\nSince #1248 (v7.34.0), `offline-setup.sh apply` mounts a folder of the run, `build/dx-offline/mu-plugins/`, as `wp-content/mu-plugins`. A repository that also mounts a file of its own inside it (diluxone-users-wordpress: `wp-content/mu-plugins/diluxone-e2e.php`) has each of wp-env's containers create that file's mount point in the shared host folder as they start together, and `npx wp-env start` fails now and then with \"Error while running docker compose command\": DiluxOne/diluxone-users-wordpress#309 left its merge queue twice (runs 49781918462 and the 11:21Z one), each time in a different suite.\n\n### Scope\n\n`apply` creates, in `build/dx-offline/mu-plugins/`, an empty file for every mapping of the repository (its .wp-env.json and its override) whose target is a file directly under `wp-content/mu-plugins/`, so no container has to create the mount point.\n\n### Out of scope\n\nAnything else in the offline setup.\n\n### Acceptance criteria\n\n- C1: Given a .wp-env.json that maps `wp-content/mu-plugins/x.php` to a file of the repository, when `offline-setup.sh apply` runs, then `build/dx-offline/mu-plugins/x.php` exists before `npx wp-env start`, and dx-offline.php is still there.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T11:37:58Z",
+  "policy": "DiluxOne/.github@2583ea90fbaef6ea42d71db702e72148f1b20063",
+  "how": "own-bug"
+}
