@@ -123,8 +123,10 @@ def test_ci_runs_the_no_widening_self_test():
     assert "python3 scripts/no-widening.py --test" in runs
 
 
-def test_the_policy_gives_constitution_merge_to_the_reproduced_lane_alone():
+def test_the_policy_gives_constitution_merge_to_the_reproduced_lane_and_a_persons_lanes_alone():
+    # #1229: a person's accepted issue (human-issue, delegated) too, in
+    # DiluxOne/.github only and never with a person-only path.
     pol = yaml.safe_load((ROOT / "policy/autonomy.yml").read_text(encoding="utf-8"))
     have = [n for n, lane in pol["lanes"].items() if "constitution-merge" in lane]
-    assert have == ["bugfix-reproduced"]
+    assert sorted(have) == ["bugfix-reproduced", "delegated", "human-issue"]
     assert re.search(r"no-widening\.py", (ROOT / "policy/autonomy.yml").read_text(encoding="utf-8"))
