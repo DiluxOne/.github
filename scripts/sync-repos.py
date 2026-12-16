@@ -3503,7 +3503,9 @@ def render_dependabot(template, ecosystems, extra, default_text=None):
         ignore = (extra.get(eco) or {}).get("ignore") or []
         if ignore:
             lines += ["    # This repository's own, from DiluxOne/.github repos.yml (`dependabot`).\n", "    ignore:\n"]
-            lines += [f"      - {json.dumps(i)}\n" for i in ignore]
+            for entry in ignore:  # block YAML, like the template around it (#1246)
+                for n, (key, value) in enumerate(entry.items()):
+                    lines.append(f"      {'- ' if n == 0 else '  '}{key}: {json.dumps(value)}\n")
         blocks.append("".join(lines))
     return head + "\n".join(blocks)
 
