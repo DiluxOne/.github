@@ -411,8 +411,9 @@ jobs:
   # fork's pull request has no secrets here: issues-fork.yml covers it on
   # workflow_run, by its metadata only (#1043).
   waiting:
-    # order: after the review, whose verdict and labels the board shows.
-    needs: review
+    # order: after the review, whose verdict and labels the board shows,
+    # and the auto-merge decision, whose failed merge it names (#1267).
+    needs: [review, auto-merge]
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read

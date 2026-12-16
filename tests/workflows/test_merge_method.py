@@ -107,3 +107,48 @@ def test_every_auto_merge_of_the_workflow_goes_through_the_script():
     assert len(calls_) == 5
     assert all(re.search(r'\bHEAD="\$HEAD(_SHA)?"', l) for l in calls_)
     assert "METHOD:" not in text
+
+
+def board(fixture):
+    """The pull request's board state, as receipts.py reads it."""
+    env = dict(os.environ, RECEIPTS_FIXTURE=str(fixture), GITHUB_REPOSITORY="o/r", NUMBER="12", ITEM="pr")
+    env.pop("BODY", None)
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "get"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(r.stdout or "{}") or {}
+
+
+def load_waiting(monkeypatch, state):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("waiting_1267", ROOT / "scripts" / "waiting.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "board_of", lambda item, read_all=None: (dict(state) if item.get("number") == 12 else {}, True))
+    return mod
+
+
+def pending_pr(head=HEAD):
+    return {"number": 12, "isDraft": False, "author": {"login": "someone"}, "labels": {"nodes": []},
+            "closingIssuesReferences": {"nodes": []}, "reviewThreads": {"nodes": []},
+            "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": "PENDING"}}}]}}
+
+
+def test_a_method_that_cannot_be_read_merges_nothing_and_waits_on_a_person(tmp_path, monkeypatch):
+    gh, fixture = fake(tmp_path, rules_fail="gh: Resource not accessible by integration (HTTP 403)\n")
+    r = run_merge(gh, fixture)
+    assert merges(gh) == []
+    assert "could not be read" in r.stdout
+    state = board(fixture)
+    assert state.get("merge_failed_head") == HEAD
+    assert str(state.get("merge_failed", "")).startswith("the merge waits on a person: ")
+    assert "rules could not be read" in state["merge_failed"]
+    waiting = load_waiting(monkeypatch, state)
+    assert waiting.blocker(pending_pr()) == (state["merge_failed"], waiting.MAINTAINER)
+
+
+def test_the_waiting_board_is_written_after_the_merge_decision():
+    import yaml
+    for name in ("org-pull-request.yml", "pull-request.yml"):
+        job = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))["jobs"]["waiting"]
+        assert "auto-merge" in job["needs"] and "review" in job["needs"], name
+        assert job["if"].startswith("always()"), name

@@ -117,13 +117,33 @@ def merge_argv(pr, repo, found, head, body):
     return ["pr", "merge", str(pr), "--repo", repo, "--auto", *flag, "--match-head-commit", head, "--body", body]
 
 
+def board(repo, pr, *pairs):
+    """`receipts.py state set` on the pull request's board (as
+    autopilot.set_board does): (ok, what it said)."""
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
+    env.pop("BODY", None)  # BODY here is the merge's body, not an issue's file
+    r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "set", *pairs], env=env, capture_output=True, text=True)
+    return r.returncode == 0, first_line(r.stderr or r.stdout)
+
+
+def failed(repo, pr, head, text):
+    """`merge_failed` = text at `head` on the pull request's board, which
+    the waiting view reads (waiting.py blocker); exit 1 either way."""
+    ok, said = board(repo, pr, f"merge_failed={json.dumps(text)}", f"merge_failed_head={json.dumps(head)}")
+    if not ok:
+        print(f"::error::#{pr}'s board could not be written ({said}): {text}")
+    return 1
+
+
 def merge():
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     pr, head, body = os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("BODY", "")
     found, why = method(repo, os.environ.get("BASE_REF", ""))
     if not found:
-        print(f"::error::#{pr}: the merge method could not be read ({why}); auto-merge is not turned on.")
-        return 1
+        # Never `gh pr merge` without a method: outside a terminal it
+        # always fails. A person decides, and the board says why.
+        print(f"::error::#{pr}: the merge method could not be read ({why}); auto-merge is not turned on, a person merges it.")
+        return failed(repo, pr, head, f"the merge waits on a person: the merge method could not be read ({why})")
     rc, out, err = gh(*merge_argv(pr, repo, found, head, body))
     if rc != 0:
         print(f"::error::#{pr}: the merge failed: {first_line(err or out) or f'gh exit {rc}'}")
