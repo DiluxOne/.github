@@ -1,6 +1,6 @@
-"""#1264: Test first passes a fix that changes tests alone (a flaky test's
-fix, DiluxOne/diluxone-users-wordpress#317), and still asks a test of a fix
-that changes code."""
+"""#1264: Test first judges a fix that changes tests alone (a flaky test's
+fix, DiluxOne/diluxone-users-wordpress#317) by its tests passing at the
+head, and still asks a fix that changes code for a test that fails before."""
 import importlib.util
 from pathlib import Path
 
@@ -23,12 +23,19 @@ def plan(mod):
     return mod.plan(".", str(ROOT), "fix: a flaky test", "base", "head", "plugin", "1")
 
 
-def test_c1_tests_alone_pass(monkeypatch):
-    got = plan(load(monkeypatch, ["tests/Integration/CoverSignInTwoFactorTest.php", "tests/Unit/A/LoginTest.php"]))
-    assert got["result"] == "pass", got
-    assert "tests alone" in got["message"]
+def test_c1_tests_alone_pass_when_they_pass_at_the_head(monkeypatch):
+    mod = load(monkeypatch, ["tests/Integration/CoverSignInTwoFactorTest.php", "tests/Unit/A/LoginTest.php"])
+    got = plan(mod)
+    assert got["result"] == "run" and got["type"] == "tests", got
+    ok, message = mod.verdict(got["type"], [{"test": "tests/Unit/A/LoginTest.php", "base": "passed", "head": "passed"}])
+    assert ok and "tests alone" in message, message
+    ok, _ = mod.verdict(got["type"], [{"test": "tests/Unit/A/LoginTest.php", "base": "passed", "head": "reproduced"}])
+    assert not ok
 
 
 def test_c2_code_still_needs_a_failing_test(monkeypatch):
-    got = plan(load(monkeypatch, ["tests/Integration/CoverSignInTwoFactorTest.php", "src/Login.php"]))
-    assert got["result"] == "fail" and got["reason"] == "no-test", got
+    mod = load(monkeypatch, ["tests/Unit/A/LoginTest.php", "src/Login.php"])
+    got = plan(mod)
+    assert got["type"] == "fix", got
+    ok, _ = mod.verdict(got["type"], [{"test": "tests/Unit/A/LoginTest.php", "base": "passed", "head": "passed"}])
+    assert not ok

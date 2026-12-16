@@ -286,7 +286,7 @@ def tests_of(decl, paths):
 def test_side(decl, path):
     """Whether PATH is on the tests' side (#1264): a test, a not-test (a
     fixture, an expected output), or a file under the literal folder a
-    test's glob starts with (`tests/` for `tests/Unit/**/*Test.php`), such
+    test's glob starts with (`tests/` for `tests/unit/**/test_*.py`), such
     as a suite the check does not run itself. Pure."""
     globs = [g for e in decl["tests"] for g in e["paths"]] + list(decl["not-tests"])
     if any(glob_match(path, g) for g in globs):
@@ -338,14 +338,10 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         out["message"] = f"Test first: the repository's `{KEY}:` is not valid ({'; '.join(bad)}); to fix it, {HOW}."
         return out
     files = changed(root, base, head)
+    # A change to tests alone (#1264: a flaky test's fix) has no behaviour of
+    # the code to reproduce: its tests run at the head only, and must pass.
     if files and all(test_side(decl, f) for f in files):
-        # A change to tests alone has no behaviour of the code to reproduce
-        # (#1264: a flaky test's fix): the suites run it, nothing fails at
-        # the base on purpose.
-        out["result"] = "pass"
-        out["message"] = (f"Test first: this {kind_of_pr} pull request changes tests alone, so no code's behaviour "
-                          "changes and no test can fail before it: no test is run here; the suites run them.")
-        return out
+        out["type"] = TESTS_ALONE
     tests = tests_of(decl, files)
     if not tests:
         out["reason"] = "no-test"
@@ -374,6 +370,9 @@ def plan(root, central, title, base, head, name, number, at_base=False):
     return out
 
 
+TESTS_ALONE = "tests"  # the type a change to tests alone is judged as (#1264)
+
+
 def verdict(kind_of_pr, results):
     """(passed, message) from each test's outcome at the base and at the
     head ({test, base, head}, each one of OUTCOMES)."""
@@ -396,6 +395,9 @@ def verdict(kind_of_pr, results):
     failing = [r for r in results if r["head"] != "passed"]
     if failing:
         return False, f"Test first: {names(failing)} does not pass at the head ({', '.join(r['head'] for r in failing)}): the change must make every test it carries pass."
+    if kind_of_pr == TESTS_ALONE:
+        return True, (f"Test first: this pull request changes tests alone, so nothing can fail before it: "
+                      f"{names(results)} pass at the head.")
     if kind_of_pr == "fix":
         proving = [r for r in results if r["base"] == "reproduced"]
         if not proving:
