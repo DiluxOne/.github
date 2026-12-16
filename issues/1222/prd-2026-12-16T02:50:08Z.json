@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1222,
+  "prd_sha256": "220457ddaf98fbf2cdf289e1385ffeb9ae00301706efacb6fa2d186aad81fb96",
+  "prd": "### Problem\n\n`make pre-pr` is the one check before a pull request in every repository (DiluxOne/.github#479): the organisation writes it from the pack of the repository's kind (`pre-pr-make`) into dx.mk, which its Makefile includes, so the person, the agents and the autopilot run the same checks. dx.mk, Makefile differ here.\n\nIt brings the repository in line with DiluxOne/.github at 3e26e7e67c79ab1916ff3556158933354f219f65 (https://github.com/DiluxOne/.github/commit/3e26e7e67c79ab1916ff3556158933354f219f65). The autonomy policy accepts this issue (policy/autonomy.yml, lane org-sync), and its pull request merges on its own only while it changes nothing but what that commit holds, and no job's permissions or secrets.\n\n### Scope\n\n- `dx.mk`, as DiluxOne/.github keeps it for this repository.\n- `Makefile`, as DiluxOne/.github keeps it for this repository.\n\n### Out of scope\n\n- Any other file.\n\n### Acceptance criteria\n\n- C1: Given the pull request merged, when `scripts/sync-repos.py` in DiluxOne/.github runs again for this repository, then it finds these files in step.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T02:50:08Z",
+  "policy": "DiluxOne/.github@94df0a98f242"
+}
