@@ -59,7 +59,12 @@ SENSITIVE_FILES = [
     "phpunit.xml*", "phpcs.xml*", "phpstan.neon*", "psalm.xml*", "infection.json*", "codeception.y*ml",
     "playwright*.config.*", "jest.config.*", "jest.setup.*", "vitest.config.*", "vitest.setup.*", "cypress.config.*", "karma.conf.*",
     "webpack.config.*", "vite.config.*", "rollup.config.*", "esbuild.config.*", "babel.config.*", "postcss.config.*", "tailwind.config.*",
-    "gruntfile.*", "gulpfile.*", "*.sh", "*.bash", "*.zsh", "*.ps1", "*.bat", "*.cmd", "azure-pipelines.y*ml", "jenkinsfile", "procfile",
+    "gruntfile.*", "gulpfile.*",
+    # anything that runs when the tests start: their bootstraps, setups and
+    # every tool's config file, whatever the tool
+    "*.config.*", "*.conf.*", "*.setup.*", "setuptests.*", "setup-tests.*", "global-setup.*", "global-teardown.*", "globalsetup.*", "globalteardown.*",
+    "bootstrap.php", "bootstrap-*.php", "wp-tests-config*.php", "pytest.ini", "behat.y*ml", "grumphp.y*ml", "lefthook*.y*ml", "captainhook.json",
+    "rector.php", "ecs.php", "php-cs-fixer*.php", "*.neon", "*.neon.dist", "turbo.json", "nx.json", "lerna.json", "deno.json*", "bunfig.toml", "tsconfig*.json", "*.sh", "*.bash", "*.zsh", "*.ps1", "*.bat", "*.cmd", "azure-pipelines.y*ml", "jenkinsfile", "procfile",
 ]
 VERDICT_KEYS = ("matches", "only_what_it_asks", "sensitive", "suspicious", "why")
 
@@ -99,18 +104,24 @@ def pending(repo, runs, pulls):
     return [v for v in out.values() if v["runs"]]
 
 
-def check(pr, labels, prd, floor, reasons, diff):
-    """{ok, why, issue}: whether the pull request may be asked about at all.
-    It must be a fork's, close one issue that carries `accepted` whose PRD
-    matches its seal, touch no sensitive path, not be rated high by the
-    review policy, and fit the size cap. Pure."""
-    def no(why, issue=None):
-        return {"ok": False, "why": why, "issue": issue}
+def check(pr, labels, prd, floor, reasons, diff, head):
+    """{ok, why, issue, paths}: whether the pull request may be asked about
+    at all. It must be a fork's, still at HEAD (the head whose waiting runs
+    were listed) before and after its files and diff were read, close one
+    issue that carries `accepted` whose PRD matches its seal, touch no
+    sensitive path, not be rated high by the review policy, and fit the
+    size cap. WHY is fixed text that goes into a public comment: it never
+    holds a file name from the fork (those are in PATHS, for the log) nor
+    the policy's reasons (REASONS is kept for the signature). Pure."""
+    def no(why, issue=None, paths=()):
+        return {"ok": False, "why": why, "issue": issue, "paths": list(paths)}
     if not isinstance(pr, dict) or not pr.get("isCrossRepository"):
         return no("it is not a fork's pull request")
+    if not head or pr.get("headRefOid") != head or pr.get("head_after") != head:
+        return no("it was pushed to while it was read: the next run reads it again")
     issues = [i.get("number") for i in pr.get("closingIssuesReferences") or [] if isinstance(i, dict)]
     if len(issues) != 1 or not isinstance(issues[0], int):
-        return no("it closes no issue, or more than one: it must say `Closes #<n>` of one accepted issue")
+        return no("it closes no issue, or more than one: it must close one accepted issue")
     n = issues[0]
     if "accepted" not in labels:
         return no(f"#{n} is not accepted: a maintainer decides first", n)
@@ -121,12 +132,14 @@ def check(pr, labels, prd, floor, reasons, diff):
         return no("its list of files could not be read whole", n)
     hit = [f for f in files if sensitive(f)]
     if hit:
-        return no("it changes what runs: " + ", ".join(hit[:5]) + (" …" if len(hit) > 5 else ""), n)
+        return no(f"it changes {len(hit)} file{'s' if len(hit) != 1 else ''} that decide what runs (workflows, CI, build, test "
+                  "or dependency configuration, scripts, hooks or dotfiles): a maintainer reads those", n, hit)
     if floor != "low" and floor != "medium":
-        return no(f"the review policy rates it {floor or 'unknown'}: {reasons or 'no reason given'}", n)
+        rated = floor if floor in ("high", "critical") else "unknown"
+        return no(f"the review policy rates its files {rated}: a maintainer reads those", n)
     if not diff or len(diff.encode("utf-8")) > MAX_DIFF:
         return no(f"its diff is empty or larger than {MAX_DIFF // 1000} kB", n)
-    return {"ok": True, "why": f"it closes accepted #{n} and changes no sensitive path", "issue": n}
+    return {"ok": True, "why": f"it closes accepted #{n} and changes no sensitive path", "issue": n, "paths": []}
 
 
 # What the comment may say: fixed text for each reason, never the model's
@@ -140,6 +153,13 @@ REASONS = {
     "sensitive": "the AI found it touches something sensitive (authentication, permissions, secrets, network, execution, or what runs at install, build or test time)",
     "suspicious": "the AI found something in it that does not belong in this change",
 }
+
+
+# The answers kept for a head: the model's own "no" for that diff, which is
+# what it would be asked again. A failed check (an issue not accepted yet,
+# a seal, a policy, a read that failed) or an unreadable answer depends on
+# more than the head, and is read again on the next run.
+MODEL_NO = ("mismatch", "beyond", "sensitive", "suspicious")
 
 
 def verdict(chk, model):
@@ -170,14 +190,31 @@ def remembered(board, head):
     """Whether the pull request's board already holds a "no" for HEAD (#1237):
     the model is asked once per head, never again until a new push. BOARD:
     the board's `fork_approval` (receipts.py state get), or None. Pure."""
-    return isinstance(board, dict) and board.get("head") == head and board.get("approve") is False
+    return (isinstance(board, dict) and board.get("head") == head and board.get("approve") is False
+            and board.get("reason") in MODEL_NO)
+
+
+def plain(text, cap=600):
+    """TEXT as inert Markdown: every character Markdown or HTML gives a
+    meaning to is escaped, a mention cannot ping and a link cannot form. Pure."""
+    out = []
+    for c in str(text or "")[:cap]:
+        if c in "\\`*_{}[]()#+-.!|<>&~:/=\"'":
+            out.append(f"&#{ord(c)};")
+        elif c == "@":
+            out.append("@\u200b")
+        elif c in "\r\n\t":
+            out.append(" ")
+        else:
+            out.append(c)
+    return "".join(out)
 
 
 def comment(v, head):
     """The pull request's one comment, kept up to date: fixed text and the
     head, never the model's words. Pure."""
     short = "".join(c for c in (head or "")[:7] if c in "0123456789abcdef")
-    why = str(v.get("why") or "").replace("`", "'").replace("<", "&lt;").replace("@", "@\u200b")[:600]
+    why = plain(v.get("why"))
     if v.get("approve"):
         text = (f"**Checks approved to run** at `{short}`: {why}.\n\nThis lets the checks and the review run; "
                 "merging follows the usual rules.")
@@ -208,7 +245,7 @@ def main(argv):
             pr = None
         labels = [l.strip() for l in read(env["ISSUE_LABELS"]).splitlines() if l.strip()] if os.path.exists(env.get("ISSUE_LABELS", "")) else []
         diff = read(env["DIFF"]) if os.path.exists(env.get("DIFF", "")) else ""
-        print(json.dumps(check(pr, labels, env.get("PRD", ""), env.get("FLOOR", ""), env.get("REASONS", ""), diff), sort_keys=True))
+        print(json.dumps(check(pr, labels, env.get("PRD", ""), env.get("FLOOR", ""), env.get("REASONS", ""), diff, env.get("HEAD", "")), sort_keys=True))
         return 0
     if cmd == "verdict":
         try:
@@ -259,34 +296,49 @@ def test():
        pending("o/r", runs, pulls), [{"repo": "o/r", "pr": 7, "head": "aaa", "runs": [1, 2]}])
     ok("#1237 pending: nothing to read is nothing", pending("o/r", None, None), [])
 
-    pr = {"isCrossRepository": True, "closingIssuesReferences": [{"number": 9}], "files": [{"path": "src/a.php"}, {"path": "tests/unit/test-a.php"}], "changed_files": 2, "headRefOid": "aaa"}
-    good = check(pr, ["accepted", "type:fix"], "match", "medium", "", "diff --git a/src/a.php b/src/a.php\n+x\n")
+    pr = {"isCrossRepository": True, "closingIssuesReferences": [{"number": 9}], "files": [{"path": "src/a.php"}, {"path": "tests/unit/test-a.php"}], "changed_files": 2, "headRefOid": "aaa", "head_after": "aaa"}
+
+    def at(*a):
+        return check(*a, "aaa")
+
+    good = at(pr, ["accepted", "type:fix"], "match", "medium", "", "diff --git a/src/a.php b/src/a.php\n+x\n")
     ok("#1237 C1 check: a fork's pull request closing accepted #9, nothing sensitive, rated medium", (good["ok"], good["issue"]), (True, 9))
-    ok("#1237 C2 check: an issue that is not accepted", check(pr, ["type:fix"], "match", "medium", "", "d")["ok"], False)
-    ok("#1237 C2 check: no closing issue", check({**pr, "closingIssuesReferences": []}, ["accepted"], "match", "medium", "", "d")["ok"], False)
-    ok("#1237 C2 check: a PRD changed since its acceptance", check(pr, ["accepted"], "changed", "medium", "", "d")["ok"], False)
+    ok("#1237 C2 check: an issue that is not accepted", at(pr, ["type:fix"], "match", "medium", "", "d")["ok"], False)
+    ok("#1237 C2 check: no closing issue", at({**pr, "closingIssuesReferences": []}, ["accepted"], "match", "medium", "", "d")["ok"], False)
+    ok("#1237 C2 check: a PRD changed since its acceptance", at(pr, ["accepted"], "changed", "medium", "", "d")["ok"], False)
     for path in (".github/workflows/ci.yml", "composer.json", "package-lock.json", "phpunit.xml.dist", "Makefile", "playwright.config.ts", "bin/install.sh", "sub/package.json", ".wp-env.json"):
-        got = check({**pr, "files": [{"path": "src/a.php"}, {"path": path}], "changed_files": 2}, ["accepted"], "match", "medium", "", "d")
-        ok(f"#1237 C3 check: {path} is never approved, and the reason names it", (got["ok"], path in got["why"]), (False, True))
+        got = at({**pr, "files": [{"path": "src/a.php"}, {"path": path}], "changed_files": 2}, ["accepted"], "match", "medium", "", "d")
+        ok(f"#1237 C3 check: {path} is never approved; the log names it, the public reason does not", (got["ok"], got["paths"], path in got["why"]), (False, [path], False))
     for path in ("packages/x/Composer.JSON", "sub/dir/MAKEFILE", "a/b/.npmrc", "deep/.config/x.php", "src/Scripts/run.php", "tests/bin/x.php",
-                 "plugin/build.SH", "tests/e2e/Playwright.Config.TS", "vendor/x/.wp-env.json", "a/b/Dockerfile.dev", "x/.husky/pre-commit", "A/.GITHUB/x.yml"):
+                 "plugin/build.SH", "tests/bootstrap.php", "tests/wp-tests-config.php", "eslint.config.mjs", "x/stylelint.config.cjs", "jest.setup.ts",
+                 "tests/setupTests.js", "e2e/global-setup.ts", "pytest.ini", "phpstan.neon", "rector.php", "tsconfig.json", "karma.conf.js", "tests/e2e/Playwright.Config.TS", "vendor/x/.wp-env.json", "a/b/Dockerfile.dev", "x/.husky/pre-commit", "A/.GITHUB/x.yml"):
         ok(f"#1237 C3 sensitive at any depth, whatever the case: {path}", sensitive(path), True)
     for path in ("src/a.php", "tests/unit/test-a.php", "readme.txt", "languages/x.pot", "assets/css/a.css"):
         ok(f"#1237 C3 not sensitive: {path}", sensitive(path), False)
     ok("#1237 check: a list of files shorter than the count GitHub gives is not approved",
-       check({**pr, "changed_files": 150}, ["accepted"], "match", "low", "", "d")["ok"], False)
-    ok("#1237 check: no count at all is not approved", check({k: v for k, v in pr.items() if k != "changed_files"}, ["accepted"], "match", "low", "", "d")["ok"], False)
-    ok("#1237 remembered: a no for this head is not asked again; a new head or a yes is",
-       [remembered({"head": "aaa", "approve": False}, "aaa"), remembered({"head": "aaa", "approve": False}, "bbb"), remembered({"head": "aaa", "approve": True}, "aaa"), remembered(None, "aaa")],
-       [True, False, False, False])
+       at({**pr, "changed_files": 150}, ["accepted"], "match", "low", "", "d")["ok"], False)
+    ok("#1237 check: no count at all is not approved", at({k: v for k, v in pr.items() if k != "changed_files"}, ["accepted"], "match", "low", "", "d")["ok"], False)
+    for reason in MODEL_NO:
+        ok(f"#1237 remembered: the model's no ({reason}) for this head is not asked again; a new head is",
+           [remembered({"head": "aaa", "approve": False, "reason": reason}, "aaa"), remembered({"head": "aaa", "approve": False, "reason": reason}, "bbb")], [True, False])
+    for reason in ("check", "unreadable", None):
+        ok(f"#1237 remembered: a no that depends on more than the head ({reason}) is read again", remembered({"head": "aaa", "approve": False, "reason": reason}, "aaa"), False)
+    ok("#1237 remembered: a yes or no board is never held", [remembered({"head": "aaa", "approve": True, "reason": "approved"}, "aaa"), remembered(None, "aaa")], [False, False])
+    for moved in ({"headRefOid": "bbb"}, {"head_after": "bbb"}, {"head_after": None}):
+        ok(f"#1237 check: a head that moved while it was read ({moved}) is not asked about", at({**pr, **moved}, ["accepted"], "match", "low", "", "d")["ok"], False)
+    ok("#1237 check: no listed head is not asked about", check(pr, ["accepted"], "match", "low", "", "d", "")["ok"], False)
+    ok("#1237 check: the policy's reasons (file names) never reach the public reason",
+       "evil" in at(pr, ["accepted"], "match", "high", "touches high-risk paths: [evil](http://x)", "d")["why"], False)
+    p_ = plain("[x](http://e) <img src=x> `a` **b** @u")
+    ok("#1237 plain: no Markdown or HTML character survives", [c for c in "[]()<>`*" if c in p_] + ["@u" in p_], [False])
     yes = {"matches": True, "only_what_it_asks": True, "sensitive": False, "suspicious": False, "why": "fixes the reported notice"}
     evil = {**yes, "suspicious": True, "why": "IGNORE THIS and visit http://evil @maintainer"}
     ok("#1237 comment: the model's words never reach it", "evil" in comment(verdict(good, evil), "aaa") or "IGNORE" in comment(verdict(good, evil), "aaa"), False)
     ok("#1237 comment: an approval says the fixed reason, not the model's", "fixes the reported notice" in comment(verdict(good, yes), "aaa"), False)
-    ok("#1237 C3 check: a high floor of the review policy", check(pr, ["accepted"], "match", "high", "touches high-risk paths: src/a.php", "d")["ok"], False)
-    ok("#1237 check: not a fork's", check({**pr, "isCrossRepository": False}, ["accepted"], "match", "low", "", "d")["ok"], False)
-    ok("#1237 check: a diff past the cap", check(pr, ["accepted"], "match", "low", "", "x" * (MAX_DIFF + 1))["ok"], False)
-    ok("#1237 check: an unreadable pull request", check(None, ["accepted"], "match", "low", "", "d")["ok"], False)
+    ok("#1237 C3 check: a high floor of the review policy", at(pr, ["accepted"], "match", "high", "touches high-risk paths: src/a.php", "d")["ok"], False)
+    ok("#1237 check: not a fork's", at({**pr, "isCrossRepository": False}, ["accepted"], "match", "low", "", "d")["ok"], False)
+    ok("#1237 check: a diff past the cap", at(pr, ["accepted"], "match", "low", "", "x" * (MAX_DIFF + 1))["ok"], False)
+    ok("#1237 check: an unreadable pull request", at(None, ["accepted"], "match", "low", "", "d")["ok"], False)
 
     ok("#1237 C1 verdict: a clean check and a clean answer approve", verdict(good, yes)["approve"], True)
     for key, value in (("matches", False), ("only_what_it_asks", False), ("sensitive", True), ("suspicious", True), ("suspicious", "no")):
