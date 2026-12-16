@@ -41,3 +41,11 @@ def test_c1_a_repository_file_mount_has_its_mount_point(tmp_path):
     folder = tmp_path / "build/dx-offline/mu-plugins"
     assert (folder / "x.php").is_file() and (folder / "y.php").is_file()
     assert (folder / "dx-offline.php").read_bytes() == (KIND / "offline-mu-plugin.php").read_bytes()
+
+
+def test_c1_a_repository_folder_mount_has_a_folder_as_mount_point(tmp_path):
+    """#1253: a folder the repository mounts there gets a folder, never a file."""
+    (tmp_path / "tests" / "mu").mkdir(parents=True)
+    (tmp_path / ".wp-env.json").write_text(json.dumps({"mappings": {"wp-content/mu-plugins/extra": "./tests/mu"}}))
+    apply(tmp_path)
+    assert (tmp_path / "build/dx-offline/mu-plugins/extra").is_dir()
