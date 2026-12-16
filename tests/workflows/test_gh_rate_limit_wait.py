@@ -123,8 +123,9 @@ def test_installed_it_is_the_gh_on_path_and_the_deadline_is_the_job_s(tmp_path):
 # The wiring: every job of these workflows installs it before its first
 # step that runs `gh` or a script that does, with the job's own timeout.
 WORKFLOWS = ("autopilot.yml", "claude-review.yml", "review-reply.yml", "release-lane.yml")
-# config-overlay.sh calls no API, and runs where the scripts are cloned.
-CALLS_GH = re.compile(r"(^|[\s(|;&`$])gh\s|scripts/(?!config-overlay\.sh|gh-wait\.sh)[\w.-]+\.(py|sh)")
+# config-overlay.sh calls no API, and runs where the scripts are cloned;
+# engine-ref.py (#1274) runs only git, before the scripts are cloned.
+CALLS_GH = re.compile(r"(^|[\s(|;&`$])gh\s|scripts/(?!config-overlay\.sh|gh-wait\.sh|engine-ref\.py)[\w.-]+\.(py|sh)")
 
 
 # Jobs whose own script retries a rate limit within a deadline shorter than

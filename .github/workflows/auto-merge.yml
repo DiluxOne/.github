@@ -106,6 +106,12 @@ name: Auto-merge
 # not block and its description is true. Its merge decision goes on the receipts.
 # Anything short of that, a person merges it.
 #
+# The decision's scripts are cloned at the engine scripts/engine-ref.py
+# resolve answers (#1274), as autopilot.yml's: the latest release's commit
+# when this run's own is an ancestor of it, so a re-run of the decision by
+# the hourly sweep (autopilot-sweep.yml) runs on the latest release; an
+# explicit `central-ref` as is.
+#
 # The dilux-bot App enables it, so the resulting push to main triggers the
 # post-merge workflows (a GITHUB_TOKEN merge would not).
 #
@@ -287,6 +293,32 @@ jobs:
           permission-issues: read # the issue an autopilot pull request closes
           permission-actions: read # the run that opened a lane's issue
 
+      # #1274: the engine this decision uses, as autopilot.yml resolves
+      # it, for every clone of the scripts below (a re-run of this job by
+      # the hourly sweep included): the latest release's commit when this
+      # run's own (job.workflow_sha) is an ancestor of it (a release came
+      # out since the run was queued), its own otherwise; an explicit
+      # central-ref as is (scripts/engine-ref.py resolve). The workflow
+      # itself stays at the run's commit. Unread, its own commit.
+      - name: The engine this decision uses (#1274)
+        id: engine
+        env:
+          OWN: ${{ inputs.central-ref || job.workflow_sha }}
+          PINNED: ${{ inputs.central-ref != '' }}
+          RUN_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/dx-engine-own"
+          ref=""
+          if git init -q "$e" && git -C "$e" fetch -q --depth 1 https://github.com/DiluxOne/.github "$RUN_SHA" && git -C "$e" checkout -q FETCH_HEAD \
+            && test -f "$e/scripts/engine-ref.py"; then
+            ref=$(REF="$OWN" python3 "$e/scripts/engine-ref.py" resolve) || ref=""
+          fi
+          [ -n "$ref" ] || { echo "::warning::The engine could not be resolved: the run's own commit is used."; ref="$OWN"; }
+          echo "The engine's scripts: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       # The JUnit report of the repro job's run (#397): data, read below.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.repro.outputs.ran == 'yes'
@@ -309,7 +341,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
-          CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
@@ -517,7 +549,7 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
-          CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
@@ -592,7 +624,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           PR: ${{ github.event.pull_request.number }}
-          CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -uo pipefail
@@ -638,7 +670,7 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           BLOCKING: ${{ inputs.blocking }}
           DESCRIPTION_OK: ${{ inputs.description-ok }}
@@ -722,7 +754,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
@@ -779,7 +811,7 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           SWITCH: ${{ inputs.enabled }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           RISK: ${{ inputs.risk }}

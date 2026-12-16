@@ -47,7 +47,7 @@ def test_every_auto_merge_path_passes_the_credits_body():
 def test_the_usual_decision_has_the_central_scripts_and_disables_first():
     step = next(s for s in steps("auto-merge.yml", "decide") if s.get("name") == "Enable or disable")
     run = step["run"]
-    assert step["env"]["CENTRAL_REF"] == "${{ inputs.central-ref || job.workflow_sha }}"
+    assert step["env"]["CENTRAL_REF"] == "${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}"
     # Off before the body is read: a read that fails leaves nothing set to
     # merge with an old body.
     assert run.index("--disable-auto") < run.index(CREDITS) < run.index('merge-method.py" merge')
