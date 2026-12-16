@@ -51,4 +51,5 @@ updates:
       include: scope
     # This repository's own, from DiluxOne/.github repos.yml (`dependabot`).
     ignore:
-      - {"dependency-name": "ubuntu", "update-types": ["version-update:semver-major", "version-update:semver-minor"]}
+      - dependency-name: "ubuntu"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
