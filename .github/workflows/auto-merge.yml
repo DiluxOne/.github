@@ -2,8 +2,20 @@ name: Auto-merge
 
 # Reusable. Turns GitHub's native auto-merge on for a pull request the review
 # rated low risk and low complexity, and off for any other. GitHub then
-# squash-merges it on its own once every required check is green and every
+# merges it on its own once every required check is green and every
 # review conversation is resolved: this workflow never merges directly.
+#
+# Every path turns it on through scripts/merge-method.py merge (#1267), with
+# the method read from GitHub, never from a variable: a merge queue on the
+# base branch's rules holds its own (no flag is passed); else what its
+# pull_request rules allow, squash first; else the repository's settings,
+# squash first. A method that cannot be read never calls `gh pr merge`
+# (outside a terminal it fails with none); that, or a `gh pr merge` that
+# fails, writes `merge_failed` at the head on the pull request's board, which
+# the waiting view shows on the maintainer instead of "checks running", and
+# fails the step. The repository's .github/autonomy.yml and a reproduction
+# test are read as raw files (never a decode of the API's base64), and only
+# a 404 reads as no file.
 #
 # It also sets the commit body to the PR description verbatim (GitHub's own
 # squash message hard-wraps it at 72 columns), followed by the credits'
