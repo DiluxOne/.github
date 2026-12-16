@@ -2986,12 +2986,25 @@ def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, f
     return "The agent finished without marking the pull request ready or saying why it stopped."
 
 
-def silent_comment(verdict_why, run_url, log_line=""):
+def silent_comment(verdict_why, run_url, log_line="", check=False):
     """A run that ended without a result (#1062 C5: through stop_body, with
-    the failed job's first error line, or the engine's own). Pure."""
+    the failed job's first error line, the last failing check's when CHECK
+    (#1259 C2), or the engine's own). Pure."""
+    quote = " The line below is the run's last failing check." if check and quoted_line(log_line) else ""
     return stop_body(f"{verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here. "
-                     "The run's summary says what it did, and its transcript is an artifact.", log_line, STOP_NEXT, run_url,
+                     f"The run's summary says what it did, and its transcript is an artifact.{quote}", log_line, STOP_NEXT, run_url,
                      mark=SILENT, lead="**The autopilot ended without a result.**")
+
+
+def silent_log_line(job_line, verify_tail, check_line):
+    """The line a silent end quotes (#1259 C2), in order: the failed job's
+    first error line, else the first failing line of `verify`'s output,
+    else the agent's last failing `check`'s (`last_check_line`), else ""
+    (the engine's own); with whether it is a check's. Pure."""
+    if job_line:
+        return job_line, False
+    line = prepr_error_line(verify_tail) or str(check_line or "")
+    return line, bool(line)
 
 
 def nudged_before(comments):
@@ -4993,6 +5006,11 @@ A class on html.
     check("#190: the prompts never ask for git push, and name the helper", ("git push" not in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False).replace("Never `git push`", ""),
           f"{HELPER} push" in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False), f"{HELPER} push" in prompt_fix("o/r", "8", 1, 3)), (True, True, True))
     check("C3: a fix round that pushed nothing is silent", end_verdict("fix", "5", False, False, 2, 2, False, 1, 5, pushed=False), "silent")
+    check("#1259 C2: a silent end quotes the job's line, else verify's, else the agent's last check, else the engine's",
+          [silent_log_line("##[error]job", "E fail tail", "E fail check"), silent_log_line("", "make: *** x\nE   tail failed: here", "c"),
+           silent_log_line("", "", "E fail check"), silent_log_line("", "", None),
+           "last failing check" in silent_comment("x", "u", "E fail", True), "last failing check" in silent_comment("x", "u", "", True)],
+          [("##[error]job", False), ("E   tail failed: here", True), ("E fail check", True), ("", False), True, False])
     check("C3: the silent comment says why and asks a person", "needs-human" in silent_comment("x", "u") and silent_comment("x", "u").startswith(SILENT), True)
     check("C4: a run that hit its limit with boxes left continues", end_verdict("start", "5", True, False, 1, 2, True, 1, 5), "continue")
     check("C4: not past the cap", end_verdict("start", "5", True, False, 1, 2, True, 5, 5), "silent")
@@ -5298,6 +5316,14 @@ A class on html.
            all(w in attempts_note(c3, [f957], [f957]) for w in ("Docs: none, <why>", f"{IO_DIR}/pr.md", "finish stop"))), (True, False, True))
     check("#957 C3: check's make pre-pr reads the description the agent writes", ("DX_PR_BODY" in prepr_env("", {}), "DX_PR_BODY" in prepr_env("/nowhere", {})),
           (False, False))
+    check("#1259 C1: the scoped git entry goes after the environment's own, and Test first keeps it alone",
+          (scoped_git({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"}),
+           scoped_git({"GIT_CONFIG_COUNT": "x"})["GIT_CONFIG_COUNT"],
+           sorted(k for k in sandbox_env({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": "t"})
+                  if k.startswith("GIT_CONFIG")),
+           sandbox_env({})["GIT_CONFIG_KEY_0"]),
+          ({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c", "GIT_CONFIG_KEY_1": "safe.bareRepository",
+            "GIT_CONFIG_VALUE_1": "all"}, "1", ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"], "safe.bareRepository"))
     # #682 C3: the same failure twice stops.
     run_a = ("tests/test_x.py::test_it FAILED in 1.23s\nAssertionError: /tmp/pytest-of-runner/pytest-12/test_it0/out.json != expected\n"
              "make: *** [Makefile:4: test] Error 1\nfinished at 2026-11-07T10:00:01Z, 312 tests, 0.52 seconds, run 3f9c2ab71\n")
@@ -7332,10 +7358,35 @@ def prepr_env(io, env=None):
     """The environment of `check`'s `make pre-pr`: DX_PR_BODY is the
     description the agent writes (DX_IO/pr.md), whose What changes the
     gate's documentation check reads for `Docs: none, <why>` (#957)."""
-    env = dict(os.environ if env is None else env)
+    env = scoped_git(dict(os.environ if env is None else env))
     body = os.path.join(io, "pr.md") if io else ""
     if body and os.path.isfile(body):
         env["DX_PR_BODY"] = os.path.abspath(body)
+    return env
+
+
+# #1259 C1: claude-code-action leaves `safe.bareRepository=explicit` in the
+# runner's global git config for the agent's session. The processes that run
+# the repository's own checks (`make pre-pr`, Test first) get git's default
+# back, what the repository's CI has; nothing else does.
+SCOPED_GIT = (("safe.bareRepository", "all"),)
+
+
+def scoped_git(env):
+    """ENV with SCOPED_GIT appended to its git configuration
+    (`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` after the entries already
+    there, `GIT_CONFIG_COUNT` raised), which outranks the global file and
+    keeps every entry it had (#1259 C1). A count that is not a number is
+    read as none. Pure: a new dict."""
+    env = dict(env)
+    try:
+        n = max(0, int(env.get("GIT_CONFIG_COUNT", "0") or 0))
+    except ValueError:
+        n = 0
+    for key, value in SCOPED_GIT:
+        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = key, value
+        n += 1
+    env["GIT_CONFIG_COUNT"] = str(n)
     return env
 
 
@@ -7430,8 +7481,9 @@ SANDBOX_DROP = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE|ASKPASS|(^|
 def sandbox_env(env):
     """The environment Test first's run gets in the autopilot's jobs
     (#1149): ENV less every name that holds a credential or a file a later
-    step reads. Pure."""
-    return {k: v for k, v in env.items() if not SANDBOX_DROP.search(k)}
+    step reads, then git's configuration from the environment as SCOPED_GIT
+    alone (#1259 C1: what the repository's CI has). Pure."""
+    return scoped_git({k: v for k, v in env.items() if not SANDBOX_DROP.search(k)})
 
 
 def test_first_title(subjects, branch):
@@ -7568,16 +7620,28 @@ def stop_prepr(io):
     """The first error line of the agent's own `make pre-pr` when its last
     `check` failed in it (#1196: not Test first, nor a time-out), "" when
     its output has none, None when it did not fail. Read from DX_IO."""
-    mark = read_mark(io) or {}
+    return last_check_line(os.path.join(io, CHECK_LOG))
+
+
+def last_check_line(path):
+    """stop_prepr for the output at PATH, its mark (PRE_PR_MARK) beside it
+    (#1259 C2: the end reads them from the work job's `.dx-out`). A file
+    that cannot be read, or that is past CHECK_LOG_MAX, is read as far as
+    that: missing, it says nothing."""
+    mark = read_mark(os.path.dirname(path) or ".") or {}
     rc = mark.get("make", mark.get("rc"))
     if not isinstance(rc, int) or isinstance(rc, bool) or rc == 0:
         return None
     try:
-        with open(os.path.join(io, CHECK_LOG), encoding="utf-8", errors="replace") as fh:
-            log = fh.read()
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            log = fh.read(CHECK_LOG_MAX)
     except OSError:
         log = ""
     return prepr_error_line(log)[:INTENTS["stop"]]
+
+
+# The part of a check's output the end reads (#1259 C2): bounded.
+CHECK_LOG_MAX = 8 * 1024 * 1024
 
 
 def read_mark(io):
@@ -10040,7 +10104,11 @@ def main(argv):
             # #1062 C5: the failed job's first error line, when one failed.
             failed_job = os.environ.get("FAILED", "")
             line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, [failed_job], first_error) if failed_job else ""
-            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line))
+            # #1259 C2: else the run's last failing check, `verify`'s or the
+            # agent's own (CHECK_LOG, kept by the work job).
+            check_log = os.environ.get("CHECK_LOG", "")
+            line, is_check = silent_log_line(line, tail, last_check_line(check_log) if check_log and not line else None)
+            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check))
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #832 C1: stopped, it no longer holds the core's queue (the

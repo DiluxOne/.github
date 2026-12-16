@@ -111,8 +111,13 @@ def test_c1_no_secret_reaches_the_plan_the_setup_or_the_tests(tmp_path, monkeypa
     for side in ("plan", "run"):
         env = json.loads((seen / f"{side}.json").read_text())["env"]
         for name in ("GH_TOKEN", "GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "DILUX_BOT_PRIVATE_KEY",
-                     "GITHUB_ENV", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+                     "GITHUB_ENV", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
             assert name not in env, (side, name)
+        # #1259 C1: git's configuration from the job goes whole (its header
+        # with a token); only the scoped entry is there.
+        assert {k: v for k, v in env.items() if k.startswith("GIT_CONFIG_") and k != "GIT_CONFIG_NOSYSTEM"} == {
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "all"}, side
+        assert "AUTHORIZATION: basic secret" not in json.dumps(env), side
         assert env["PATH"]
 
 

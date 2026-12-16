@@ -1950,6 +1950,13 @@ jobs:
           # #956 C4: the attempts at the security gate's findings, for the
           # marker of the end's `make pre-pr` comment.
           cp .dx-io/security-attempts.json .dx-out/ 2>/dev/null || true
+          # #1259 C2: the agent's last `make pre-pr` output and its mark, for
+          # the line a silent end quotes; scrubbed first, as the artifact of
+          # a public repository is public.
+          if cp .dx-io/check.log .dx-out/check.log 2>/dev/null; then
+            python3 .dx-central/scripts/autopilot.py scrub .dx-out/check.log || rm -f .dx-out/check.log
+          fi
+          cp .dx-io/pre-pr.json .dx-out/ 2>/dev/null || true
           # #832 C3: what the agent changed and did not commit (its turn
           # limit came after a test passed and before its commit) is
           # committed here, ticking nothing, so it is on the branch for the
@@ -2599,6 +2606,9 @@ jobs:
           # `/autopilot workflows`: the run waits, never a stop.
           WORKFLOWS: ${{ steps.applied.outputs.workflows }}
           PREPR_TAIL: .dx-verify/tail.txt
+          # #1259 C2: the agent's last `make pre-pr` output, scrubbed, which a
+          # silent end quotes when nothing before it failed.
+          CHECK_LOG: .dx-out/check.log
           # #928 C1: the head at which `make pre-pr` passed in full in this
           # run (the agent's own check, or `verify`'s), empty when it did
           # not: a draft with every box ticked that is green there, the end
