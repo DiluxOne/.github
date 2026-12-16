@@ -30,3 +30,14 @@ def test_c2_a_repository_folder_mapping_stays(tmp_path):
     mappings = apply(tmp_path, {"mappings": {"wp-content/mu-plugins": "./tests/mu"}})
     assert mappings["wp-content/mu-plugins"] == "./tests/mu", mappings
     assert mappings.get("wp-content/mu-plugins/dx-offline.php") == "./build/dx-offline/mu-plugins/dx-offline.php", mappings
+
+
+def test_c1_a_repository_file_mount_has_its_mount_point(tmp_path):
+    """#1253: a file the repository mounts inside wp-content/mu-plugins has
+    its mount point made by `apply`, so wp-env's containers, which start
+    together, never race to create it in the shared folder."""
+    (tmp_path / ".wp-env.json").write_text(json.dumps({"mappings": {"wp-content/mu-plugins/x.php": "./tests/x.php"}}))
+    apply(tmp_path, {"mappings": {"wp-content/mu-plugins/y.php": "./tests/y.php"}})
+    folder = tmp_path / "build/dx-offline/mu-plugins"
+    assert (folder / "x.php").is_file() and (folder / "y.php").is_file()
+    assert (folder / "dx-offline.php").read_bytes() == (KIND / "offline-mu-plugin.php").read_bytes()

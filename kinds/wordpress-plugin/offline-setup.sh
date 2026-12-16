@@ -80,6 +80,14 @@ apply() {
   fi
   mkdir -p "$DIR/mu-plugins"
   cp "$HERE/offline-mu-plugin.php" "$DIR/mu-plugins/dx-offline.php"
+  # The mount point of every file the repository mounts in that folder, made
+  # here: wp-env's containers start together and would race to create it in
+  # the shared folder (#1253).
+  local name
+  while IFS= read -r name; do
+    [ -n "$name" ] && [ "$name" != dx-offline.php ] && : > "$DIR/mu-plugins/$name"
+  done < <({ [ -f .wp-env.json ] && jq -c '.mappings // {}' .wp-env.json 2>/dev/null; jq -c '.mappings // {}' <<<"$was"; } \
+    | jq -r 'keys[] | select(test("^wp-content/mu-plugins/[^/]+$")) | sub("^wp-content/mu-plugins/"; "")' | sort -u)
   printf '%s\n' "$list" | awk 'NF' > "$DIR/state/hosts"
   : > "$DIR/state/setup"
   # wp-content/mu-plugins is a folder of the run, the runner's own, so the
