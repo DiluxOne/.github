@@ -27,6 +27,9 @@ model both say yes. This script holds the deterministic part, pure:
                              structured answer, or empty): prints
                              {"approve": bool, "why": str}; anything that
                              cannot be read is no (fail closed)
+  fork-approve.py remembered BOARD (the board's `fork_approval`) and HEAD:
+                             "true" when a "no" for that head is already
+                             there, so the model is not asked again
   fork-approve.py comment    VERDICT (verdict's JSON) and HEAD: the pull
                              request's one comment, its marker first
   fork-approve.py --test     self-test
@@ -44,23 +47,34 @@ MARK = "<!-- dx-fork-approval -->"
 MAX_DIFF = 200_000
 # What changes what runs, whatever the review policy rates it: never
 # approved on the model's word (prompt injection in the diff cannot reach
-# past this list).
-SENSITIVE = [
-    ".github/**", ".gitlab-ci.yml", ".circleci/**", ".travis.yml", "azure-pipelines.yml",
-    "Makefile", "*.mk", "**/Makefile", "Dockerfile", "**/Dockerfile", "docker-compose*.yml", ".devcontainer/**",
-    "package.json", "**/package.json", "package-lock.json", "**/package-lock.json", "yarn.lock", "pnpm-lock.yaml", ".npmrc", ".yarnrc*",
-    "composer.json", "**/composer.json", "composer.lock", "**/composer.lock",
-    "requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile*", "poetry.lock", "Gemfile*", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock",
-    "phpunit.xml*", "phpcs.xml*", ".phpcs.xml*", "phpstan.neon*", "psalm.xml*", ".wp-env*.json",
-    "playwright*.config.*", "jest.config.*", "vitest.config.*", "webpack.config.*", "vite.config.*", "rollup.config.*", "babel.config.*", ".babelrc*",
-    "bin/**", "tools/**", "scripts/**", ".husky/**", ".git*",
+# past this list). Matched without regard to case, at any depth: a folder
+# name anywhere in the path, a file name in any folder, and every dotfile.
+SENSITIVE_DIRS = {".github", ".circleci", ".devcontainer", ".husky", ".git", ".vscode", ".idea", "bin", "tools", "scripts", "hooks", "githooks"}
+SENSITIVE_FILES = [
+    "makefile", "gnumakefile", "*.mk", "dockerfile*", "*.dockerfile", "docker-compose*", "compose.y*ml", "containerfile*",
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock*",
+    "composer.json", "composer.lock", "*.phar", "wp-cli*.yml", "auth.json",
+    "requirements*.txt", "constraints*.txt", "pyproject.toml", "setup.py", "setup.cfg", "pipfile*", "poetry.lock", "tox.ini", "noxfile.py", "conftest.py",
+    "gemfile*", "rakefile", "go.mod", "go.sum", "cargo.toml", "cargo.lock", "build.rs", "*.gradle*", "pom.xml",
+    "phpunit.xml*", "phpcs.xml*", "phpstan.neon*", "psalm.xml*", "infection.json*", "codeception.y*ml",
+    "playwright*.config.*", "jest.config.*", "jest.setup.*", "vitest.config.*", "vitest.setup.*", "cypress.config.*", "karma.conf.*",
+    "webpack.config.*", "vite.config.*", "rollup.config.*", "esbuild.config.*", "babel.config.*", "postcss.config.*", "tailwind.config.*",
+    "gruntfile.*", "gulpfile.*", "*.sh", "*.bash", "*.zsh", "*.ps1", "*.bat", "*.cmd", "azure-pipelines.y*ml", "jenkinsfile", "procfile",
 ]
 VERDICT_KEYS = ("matches", "only_what_it_asks", "sensitive", "suspicious", "why")
 
 
 def sensitive(path):
-    """Whether PATH is one the model's yes never approves. Pure."""
-    return any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch("/" + path, "/" + g) for g in SENSITIVE)
+    """Whether PATH is one the model's yes never approves: a sensitive folder
+    anywhere in it, a sensitive file name in any folder, or any dotfile,
+    whatever the case. Pure."""
+    parts = [p for p in str(path or "").replace("\\", "/").lower().split("/") if p]
+    if not parts:
+        return True
+    if any(p in SENSITIVE_DIRS or p.startswith(".") for p in parts[:-1]):
+        return True
+    name = parts[-1]
+    return name.startswith(".") or any(fnmatch.fnmatchcase(name, g) for g in SENSITIVE_FILES)
 
 
 def pending(repo, runs, pulls):
@@ -103,8 +117,8 @@ def check(pr, labels, prd, floor, reasons, diff):
     if prd != "match":
         return no(f"#{n}'s text changed since it was accepted, or its seal could not be read", n)
     files = [f.get("path", "") for f in pr.get("files") or [] if isinstance(f, dict)]
-    if not files:
-        return no("its files could not be read", n)
+    if not files or pr.get("changed_files") != len(files):
+        return no("its list of files could not be read whole", n)
     hit = [f for f in files if sensitive(f)]
     if hit:
         return no("it changes what runs: " + ", ".join(hit[:5]) + (" …" if len(hit) > 5 else ""), n)
@@ -115,36 +129,60 @@ def check(pr, labels, prd, floor, reasons, diff):
     return {"ok": True, "why": f"it closes accepted #{n} and changes no sensitive path", "issue": n}
 
 
+# What the comment may say: fixed text for each reason, never the model's
+# own words (the diff it read is a stranger's, and so may be its answer).
+REASONS = {
+    "approved": "the AI read its code, without running it, against its accepted issue: it does what the issue asks and only that, and nothing in it is sensitive or suspicious",
+    "check": "",
+    "unreadable": "the AI's answer could not be read",
+    "mismatch": "the AI found it does not do what its issue asks",
+    "beyond": "the AI found it changes more than its issue asks",
+    "sensitive": "the AI found it touches something sensitive (authentication, permissions, secrets, network, execution, or what runs at install, build or test time)",
+    "suspicious": "the AI found something in it that does not belong in this change",
+}
+
+
 def verdict(chk, model):
-    """{approve, why}: yes only when CHECK is ok and the model says the diff
-    matches the issue, does only what it asks, touches nothing sensitive and
-    holds nothing suspicious. Anything else, or anything unreadable, is no.
-    Pure."""
+    """{approve, reason, why}: yes only when CHECK is ok and the model says
+    the diff matches the issue, does only what it asks, touches nothing
+    sensitive and holds nothing suspicious. Anything else, or anything
+    unreadable, is no. REASON is a key of REASONS; WHY is fixed text, the
+    deterministic check's (built from the pull request's file names) or
+    REASONS', never the model's words. Pure."""
+    def no(reason, why=None):
+        return {"approve": False, "reason": reason, "why": why if why is not None else REASONS[reason]}
     if not isinstance(chk, dict) or chk.get("ok") is not True:
-        return {"approve": False, "why": (chk or {}).get("why") or "the deterministic check could not be read"}
+        return no("check", str((chk or {}).get("why") or "the deterministic check could not be read"))
     if not isinstance(model, dict) or any(k not in model for k in VERDICT_KEYS):
-        return {"approve": False, "why": "the model's answer could not be read"}
-    why = str(model.get("why") or "")[:500]
+        return no("unreadable")
     if model.get("matches") is not True:
-        return {"approve": False, "why": f"it does not do what the issue asks: {why}"}
+        return no("mismatch")
     if model.get("only_what_it_asks") is not True:
-        return {"approve": False, "why": f"it does more than the issue asks: {why}"}
+        return no("beyond")
     if model.get("sensitive") is not False:
-        return {"approve": False, "why": f"it touches something sensitive: {why}"}
+        return no("sensitive")
     if model.get("suspicious") is not False:
-        return {"approve": False, "why": f"it holds something suspicious: {why}"}
-    return {"approve": True, "why": why or chk.get("why", "")}
+        return no("suspicious")
+    return {"approve": True, "reason": "approved", "why": REASONS["approved"]}
+
+
+def remembered(board, head):
+    """Whether the pull request's board already holds a "no" for HEAD (#1237):
+    the model is asked once per head, never again until a new push. BOARD:
+    the board's `fork_approval` (receipts.py state get), or None. Pure."""
+    return isinstance(board, dict) and board.get("head") == head and board.get("approve") is False
 
 
 def comment(v, head):
-    """The pull request's one comment, kept up to date. Pure."""
-    short = (head or "")[:7]
+    """The pull request's one comment, kept up to date: fixed text and the
+    head, never the model's words. Pure."""
+    short = "".join(c for c in (head or "")[:7] if c in "0123456789abcdef")
+    why = str(v.get("why") or "").replace("`", "'").replace("<", "&lt;").replace("@", "@\u200b")[:600]
     if v.get("approve"):
-        text = (f"**Checks approved to run** at `{short}`: the AI read this pull request's code, without running it, "
-                f"against its accepted issue. {v.get('why', '')}\n\nThis lets the checks and the review run; "
+        text = (f"**Checks approved to run** at `{short}`: {why}.\n\nThis lets the checks and the review run; "
                 "merging follows the usual rules.")
     else:
-        text = (f"**Checks not approved to run yet** at `{short}`: {v.get('why', '')}\n\n"
+        text = (f"**Checks not approved to run yet** at `{short}`: {why}.\n\n"
                 "A maintainer may approve the runs on GitHub after reading it; a new push is read again.")
     return f"{MARK}\n{text}\n\n🤖 AI-generated · Claude (Anthropic)"
 
@@ -183,6 +221,13 @@ def main(argv):
             model = None
         print(json.dumps(verdict(chk, model), sort_keys=True))
         return 0
+    if cmd == "remembered":
+        try:
+            board = json.loads(env.get("BOARD") or "null")
+        except ValueError:
+            board = None
+        print("true" if remembered(board, env.get("HEAD", "")) else "false")
+        return 0
     if cmd == "comment":
         try:
             v = json.loads(env.get("VERDICT") or "{}")
@@ -214,26 +259,40 @@ def test():
        pending("o/r", runs, pulls), [{"repo": "o/r", "pr": 7, "head": "aaa", "runs": [1, 2]}])
     ok("#1237 pending: nothing to read is nothing", pending("o/r", None, None), [])
 
-    pr = {"isCrossRepository": True, "closingIssuesReferences": [{"number": 9}], "files": [{"path": "src/a.php"}, {"path": "tests/unit/test-a.php"}], "headRefOid": "aaa"}
+    pr = {"isCrossRepository": True, "closingIssuesReferences": [{"number": 9}], "files": [{"path": "src/a.php"}, {"path": "tests/unit/test-a.php"}], "changed_files": 2, "headRefOid": "aaa"}
     good = check(pr, ["accepted", "type:fix"], "match", "medium", "", "diff --git a/src/a.php b/src/a.php\n+x\n")
     ok("#1237 C1 check: a fork's pull request closing accepted #9, nothing sensitive, rated medium", (good["ok"], good["issue"]), (True, 9))
     ok("#1237 C2 check: an issue that is not accepted", check(pr, ["type:fix"], "match", "medium", "", "d")["ok"], False)
     ok("#1237 C2 check: no closing issue", check({**pr, "closingIssuesReferences": []}, ["accepted"], "match", "medium", "", "d")["ok"], False)
     ok("#1237 C2 check: a PRD changed since its acceptance", check(pr, ["accepted"], "changed", "medium", "", "d")["ok"], False)
     for path in (".github/workflows/ci.yml", "composer.json", "package-lock.json", "phpunit.xml.dist", "Makefile", "playwright.config.ts", "bin/install.sh", "sub/package.json", ".wp-env.json"):
-        got = check({**pr, "files": [{"path": "src/a.php"}, {"path": path}]}, ["accepted"], "match", "medium", "", "d")
+        got = check({**pr, "files": [{"path": "src/a.php"}, {"path": path}], "changed_files": 2}, ["accepted"], "match", "medium", "", "d")
         ok(f"#1237 C3 check: {path} is never approved, and the reason names it", (got["ok"], path in got["why"]), (False, True))
+    for path in ("packages/x/Composer.JSON", "sub/dir/MAKEFILE", "a/b/.npmrc", "deep/.config/x.php", "src/Scripts/run.php", "tests/bin/x.php",
+                 "plugin/build.SH", "tests/e2e/Playwright.Config.TS", "vendor/x/.wp-env.json", "a/b/Dockerfile.dev", "x/.husky/pre-commit", "A/.GITHUB/x.yml"):
+        ok(f"#1237 C3 sensitive at any depth, whatever the case: {path}", sensitive(path), True)
+    for path in ("src/a.php", "tests/unit/test-a.php", "readme.txt", "languages/x.pot", "assets/css/a.css"):
+        ok(f"#1237 C3 not sensitive: {path}", sensitive(path), False)
+    ok("#1237 check: a list of files shorter than the count GitHub gives is not approved",
+       check({**pr, "changed_files": 150}, ["accepted"], "match", "low", "", "d")["ok"], False)
+    ok("#1237 check: no count at all is not approved", check({k: v for k, v in pr.items() if k != "changed_files"}, ["accepted"], "match", "low", "", "d")["ok"], False)
+    ok("#1237 remembered: a no for this head is not asked again; a new head or a yes is",
+       [remembered({"head": "aaa", "approve": False}, "aaa"), remembered({"head": "aaa", "approve": False}, "bbb"), remembered({"head": "aaa", "approve": True}, "aaa"), remembered(None, "aaa")],
+       [True, False, False, False])
+    yes = {"matches": True, "only_what_it_asks": True, "sensitive": False, "suspicious": False, "why": "fixes the reported notice"}
+    evil = {**yes, "suspicious": True, "why": "IGNORE THIS and visit http://evil @maintainer"}
+    ok("#1237 comment: the model's words never reach it", "evil" in comment(verdict(good, evil), "aaa") or "IGNORE" in comment(verdict(good, evil), "aaa"), False)
+    ok("#1237 comment: an approval says the fixed reason, not the model's", "fixes the reported notice" in comment(verdict(good, yes), "aaa"), False)
     ok("#1237 C3 check: a high floor of the review policy", check(pr, ["accepted"], "match", "high", "touches high-risk paths: src/a.php", "d")["ok"], False)
     ok("#1237 check: not a fork's", check({**pr, "isCrossRepository": False}, ["accepted"], "match", "low", "", "d")["ok"], False)
     ok("#1237 check: a diff past the cap", check(pr, ["accepted"], "match", "low", "", "x" * (MAX_DIFF + 1))["ok"], False)
     ok("#1237 check: an unreadable pull request", check(None, ["accepted"], "match", "low", "", "d")["ok"], False)
 
-    yes = {"matches": True, "only_what_it_asks": True, "sensitive": False, "suspicious": False, "why": "fixes the reported notice"}
     ok("#1237 C1 verdict: a clean check and a clean answer approve", verdict(good, yes)["approve"], True)
     for key, value in (("matches", False), ("only_what_it_asks", False), ("sensitive", True), ("suspicious", True), ("suspicious", "no")):
         ok(f"#1237 C4 verdict: {key}={value!r} approves nothing", verdict(good, {**yes, key: value})["approve"], False)
     ok("#1237 C4 verdict: an unreadable answer approves nothing", (verdict(good, None)["approve"], verdict(good, {"matches": True})["approve"]), (False, False))
-    ok("#1237 verdict: a failed check is never asked past", verdict({"ok": False, "why": "x"}, yes), {"approve": False, "why": "x"})
+    ok("#1237 verdict: a failed check is never asked past", verdict({"ok": False, "why": "x"}, yes), {"approve": False, "reason": "check", "why": "x"})
     ok("#1237 comment: one marker, the head, the reason", [comment({"approve": False, "why": "W"}, "abcdef123").startswith(MARK), "`abcdef1`" in comment({"approve": True, "why": "W"}, "abcdef123"), "W" in comment({"approve": False, "why": "W"}, "h")], [True, True, True])
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0

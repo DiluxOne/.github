@@ -10,31 +10,39 @@ name: Outside contributions' runs
 #
 #   find   with a token that only reads, lists each public repository's
 #          runs waiting for approval of an open fork's pull request
-#          (scripts/fork-approve.py pending), and for each reads its files,
-#          its diff, the one issue it closes (that issue's labels and
+#          (scripts/fork-approve.py pending). A pull request whose board
+#          already holds a "no" for its head is not read again until a new
+#          push (`fork_approval`, fork-approve.py remembered): the model is
+#          asked once per head, never re-sampled until it says yes. For the
+#          others it reads every file through the paginated API and the
+#          count GitHub gives (a list that falls short is never approved),
+#          the diff, the one issue it closes (that issue's labels and
 #          receipts.py verify-prd: accepted, and its PRD what was accepted)
 #          and the review policy's floor for its files (scripts/policy.py,
 #          the repository's .github/review-policy.yml from its default
 #          branch). scripts/fork-approve.py check says whether the model is
 #          asked at all: never for a pull request that closes no accepted
-#          issue, that changes what runs (workflows, CI, build and test
-#          configuration, dependency manifests and lock files, scripts,
-#          its list SENSITIVE), that the review policy rates high, or whose
-#          diff is past its cap. Each one's brief, the issue and the diff
-#          as data, goes to an artifact.
-#   judge  one per pull request the check let through, with no token but
-#          the model's and this job's GITHUB_TOKEN (contents: read): Claude,
-#          with Read alone, reads the brief and answers in a schema whether
-#          the diff does what the issue asks, only that, touches nothing
-#          sensitive, and holds nothing suspicious (downloads, network
-#          calls, encoded payloads, miners).
-#   act    scripts/fork-approve.py verdict: yes only when the check and
-#          every answer say so, and anything unreadable is no. Then, with a
-#          token that may approve runs and write comments, it approves
-#          those runs (actions/runs/<id>/approve) and keeps one comment on
-#          the pull request up to date with what it decided and why, and
-#          writes the verdict on the pull request's board
-#          (scripts/receipts.py state set fork_approval=...).
+#          issue, that changes what runs (a folder or file name of its list
+#          at any depth, whatever the case: workflows, CI, build and test
+#          configuration, dependency manifests and lock files, shell
+#          scripts, hooks, every dotfile), that the review policy rates
+#          high, or whose diff is past its cap. Each one's brief, the issue
+#          and the diff as data, goes to an artifact.
+#   judge  one per pull request the check let through, with no App token
+#          and a GITHUB_TOKEN with no permission: Claude, with Read alone,
+#          reads the brief and answers in a schema whether the diff does
+#          what the issue asks, only that, touches nothing sensitive, and
+#          holds nothing suspicious (downloads, network calls, encoded
+#          payloads, miners).
+#   act    one per pull request: scripts/fork-approve.py verdict, yes only
+#          when the check and every answer say so, and anything unreadable
+#          is no. On a yes, a token for that one repository that may only
+#          approve runs approves those of the head it read
+#          (actions/runs/<id>/approve). Then a second token for that one
+#          repository, that may only comment and write the board, keeps one
+#          comment on the pull request up to date with fixed text for what
+#          it decided and why (never the model's words), and writes the
+#          verdict on its board (receipts.py state set fork_approval=...).
 #
 # It polls, every 5 minutes, because nothing else can start it: the fork's
 # own events are the runs that wait for the approval, and
@@ -69,6 +77,7 @@ jobs:
     permissions: {}
     outputs:
       ask: ${{ steps.list.outputs.ask }}
+      items: ${{ steps.list.outputs.items }}
       any: ${{ steps.list.outputs.any }}
     steps:
       - name: The inputs
@@ -127,16 +136,30 @@ jobs:
             gh pr list --repo "$repo" --state open --limit 200 --json number,headRefOid,isCrossRepository > "$RUNNER_TEMP/pulls.json" || { echo "::warning::$repo: its pull requests could not be read."; continue; }
             REPO="$repo" RUNS="$RUNNER_TEMP/runs.json" PULLS="$RUNNER_TEMP/pulls.json" python3 .dx-central/scripts/fork-approve.py pending >> "$RUNNER_TEMP/items.jsonl"
           done 3< "$RUNNER_TEMP/repos.txt"
-          ask='[]'; any=false
+          ask='[]'; items='[]'; any=false
           while read -r item <&3; do
             [ -n "$item" ] || continue
             repo=$(jq -r .repo <<<"$item"); pr=$(jq -r .pr <<<"$item"); key="${repo#*/}-$pr"
             [[ $key =~ ^[A-Za-z0-9._-]+-[0-9]+$ ]] || continue
             d="$out/$key"; mkdir -p "$d"; printf '%s\n' "$item" > "$d/item.json"; any=true
-            if ! gh pr view "$pr" --repo "$repo" --json files,closingIssuesReferences,headRefOid,isCrossRepository > "$d/pr.json" \
+            # A "no" for this head is on its board already: the model is not
+            # asked again until a new push (#1237); a board that cannot be
+            # read asks nothing either, and the next run tries again.
+            head=$(jq -r .head "$d/item.json")
+            board=$(GITHUB_REPOSITORY="$repo" NUMBER="$pr" ITEM=pr python3 .dx-central/scripts/receipts.py state get fork_approval 2>/dev/null) || { echo "::warning::$repo#$pr: its board could not be read."; rm -rf "$d"; continue; }
+            if [ "$(BOARD="$board" HEAD="$head" python3 .dx-central/scripts/fork-approve.py remembered)" = true ]; then
+              echo "$repo#$pr: already held at $head; a new push is read again."; rm -rf "$d"; continue
+            fi
+            items=$(jq -c --arg k "$key" --arg r "$repo" '. + [{key: $k, repo: $r, name: ($r | split("/")[1])}]' <<<"$items")
+            # Every file, through the paginated API (gh pr view stops at
+            # 100), and the count GitHub gives: a list that falls short is
+            # never approved (fork-approve.py check).
+            if ! gh pr view "$pr" --repo "$repo" --json closingIssuesReferences,headRefOid,isCrossRepository,changedFiles > "$d/view.json" \
+              || ! gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" --jq '.[].filename' > "$d/files.txt" \
               || ! gh pr diff "$pr" --repo "$repo" > "$d/diff.txt"; then
               echo '{"ok": false, "why": "the pull request could not be read", "issue": null}' > "$d/check.json"; continue
             fi
+            jq --rawfile f "$d/files.txt" '{isCrossRepository, closingIssuesReferences, headRefOid, changed_files: .changedFiles, files: [$f | split("\n")[] | select(length > 0) | {path: .}]}' "$d/view.json" > "$d/pr.json"
             issue=$(jq -r 'if (.closingIssuesReferences | length) == 1 then .closingIssuesReferences[0].number else "" end' "$d/pr.json")
             prd=""; : > "$d/labels.txt"; : > "$d/issue.md"
             if [ -n "$issue" ]; then
@@ -157,7 +180,8 @@ jobs:
               ask=$(jq -c --arg k "$key" --arg m "$model" --arg e "${effort:-medium}" '. + [{key: $k, model: $m, effort: $e}]' <<<"$ask")
             fi
           done 3< "$RUNNER_TEMP/items.jsonl"
-          { echo "ask=$ask"; echo "any=$any"; } >> "$GITHUB_OUTPUT"
+          [ "$items" != '[]' ] || any=false
+          { echo "ask=$ask"; echo "items=$items"; echo "any=$any"; } >> "$GITHUB_OUTPUT"
 
       - name: The briefs
         if: steps.list.outputs.any == 'true'
@@ -171,10 +195,9 @@ jobs:
     name: Does it do what its issue asks
     needs: find
     if: needs.find.outputs.ask != '' && needs.find.outputs.ask != '[]'
-    runs-on: ubuntu-latest # no App token here: the model's key and a GITHUB_TOKEN that reads contents only
+    runs-on: ubuntu-latest # no App token here: the model's key, and a GITHUB_TOKEN with no permission at all
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: {}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -196,8 +219,8 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           github_token: ${{ github.token }}
-          # A schedule's run has no author to check; this job's token reads
-          # contents and nothing else, and the model has Read alone.
+          # A schedule's run has no author to check; this job's token has no
+          # permission at all, and the model has Read alone.
           allowed_non_write_users: '*'
           display_report: "false"
           show_full_output: "false"
@@ -245,13 +268,21 @@ jobs:
           path: ${{ runner.temp }}/verdict
           retention-days: 7
 
+  # One per pull request, each with two tokens for its one repository: one
+  # that may only approve runs, one that may only comment and write the
+  # board. Neither is the organisation's.
   act:
     name: Approve or say why not
     needs: [find, judge] # order: the model's answers are judge's artifacts, read after it ends
     if: always() && needs.find.result == 'success' && needs.find.outputs.any == 'true'
-    runs-on: ubuntu-latest # fresh: it holds the bot's key, that may approve runs and write comments (#287)
+    runs-on: ubuntu-latest # fresh: it holds the bot's key, for two tokens scoped to one repository (#287)
     timeout-minutes: 10
     permissions: {}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        item: ${{ fromJSON(needs.find.outputs.items) }}
     steps:
       - name: The organisation's scripts
         env:
@@ -268,60 +299,84 @@ jobs:
           name: fork-briefs
           path: ${{ runner.temp }}/briefs
 
-      - name: The answers
+      - name: The answer
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: fork-verdict-*
-          merge-multiple: true
+          name: fork-verdict-${{ matrix.item.key }}
           path: ${{ runner.temp }}/verdicts
 
-      - name: App token (approve runs, comment)
-        id: bot
+      - name: The verdict
+        id: verdict
+        env:
+          KEY: ${{ matrix.item.key }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/briefs/$KEY"
+          model=""; [ ! -f "$RUNNER_TEMP/verdicts/$KEY.json" ] || model=$(cat "$RUNNER_TEMP/verdicts/$KEY.json")
+          v=$(CHECK="$(cat "$d/check.json" 2>/dev/null || true)" MODEL="$model" python3 .dx-central/scripts/fork-approve.py verdict)
+          echo "verdict=$v" >> "$GITHUB_OUTPUT"
+          echo "approve=$(jq -r .approve <<<"$v")" >> "$GITHUB_OUTPUT"
+
+      - name: App token (approve runs, this repository alone)
+        id: approve-token
+        if: steps.verdict.outputs.approve == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          permission-actions: write # approve a fork's waiting runs
+          repositories: ${{ matrix.item.name }}
+          permission-actions: write # approve a fork's waiting runs, nothing else
+          permission-metadata: read
+
+      - name: Approve
+        if: steps.verdict.outputs.approve == 'true'
+        env:
+          GH_TOKEN: ${{ steps.approve-token.outputs.token }}
+          KEY: ${{ matrix.item.key }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/briefs/$KEY"
+          repo=$(jq -r .repo "$d/item.json"); head=$(jq -r .head "$d/item.json")
+          [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || exit 1
+          # Only runs of the head that was read: one of another head waits.
+          for id in $(jq -r '.runs[]' "$d/item.json"); do
+            [[ $id =~ ^[0-9]+$ ]] || continue
+            [ "$(gh api "repos/$repo/actions/runs/$id" --jq .head_sha)" = "$head" ] || { echo "run $id: its head moved; the next run reads it again."; continue; }
+            gh api -X POST "repos/$repo/actions/runs/$id/approve" > /dev/null
+          done
+
+      - name: App token (comment and board, this repository alone)
+        id: comment-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ matrix.item.name }}
           permission-contents: read # the board reads the receipts branch
           permission-issues: write # the one comment and the board
           permission-pull-requests: write
           permission-metadata: read
 
-      - name: Approve or say why not
+      - name: Say why
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_TOKEN: ${{ steps.comment-token.outputs.token }}
           DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
+          KEY: ${{ matrix.item.key }}
+          VERDICT: ${{ steps.verdict.outputs.verdict }}
         run: |
           set -euo pipefail
-          failed=""
-          for d in "$RUNNER_TEMP"/briefs/*/; do
-            [ -f "$d/item.json" ] || continue
-            key=$(basename "$d"); repo=$(jq -r .repo "$d/item.json"); pr=$(jq -r .pr "$d/item.json"); head=$(jq -r .head "$d/item.json")
-            [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && $pr =~ ^[0-9]+$ ]] || continue
-            model=""; [ ! -f "$RUNNER_TEMP/verdicts/$key.json" ] || model=$(cat "$RUNNER_TEMP/verdicts/$key.json")
-            v=$(CHECK="$(cat "$d/check.json" 2>/dev/null || true)" MODEL="$model" python3 .dx-central/scripts/fork-approve.py verdict)
-            echo "$repo#$pr: $(jq -r 'if .approve then "approved" else "held" end + ": " + .why' <<<"$v")"
-            # The head may have moved since the runs were listed: only runs
-            # of the head that was read are approved.
-            now=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) || { failed="$failed $repo#$pr"; continue; }
-            if [ "$now" != "$head" ]; then echo "$repo#$pr: its head moved; the next run reads it again."; continue; fi
-            if [ "$(jq -r .approve <<<"$v")" = true ]; then
-              for id in $(jq -r '.runs[]' "$d/item.json"); do
-                [[ $id =~ ^[0-9]+$ ]] || continue
-                gh api -X POST "repos/$repo/actions/runs/$id/approve" > /dev/null || failed="$failed $repo#$pr"
-              done
-            fi
-            body=$(VERDICT="$v" HEAD="$head" python3 .dx-central/scripts/fork-approve.py comment)
-            mine=$(gh api --paginate "repos/$repo/issues/$pr/comments" --jq ".[] | select(.user.login == \"$DX_BOT_LOGIN\" and (.body | startswith(\"<!-- dx-fork-approval -->\"))) | .id" | head -n 1) || mine=""
-            if [ -n "$mine" ]; then
-              gh api -X PATCH "repos/$repo/issues/comments/$mine" -f body="$body" > /dev/null || failed="$failed $repo#$pr"
-            else
-              gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$body" > /dev/null || failed="$failed $repo#$pr"
-            fi
-            GITHUB_REPOSITORY="$repo" NUMBER="$pr" ITEM=pr python3 .dx-central/scripts/receipts.py state set \
-              "fork_approval=$(jq -c --arg h "$head" '{head: $h, approve, why}' <<<"$v")" > /dev/null \
-              || echo "::warning::$repo#$pr: the verdict could not be written on its board."
-          done
-          [ -z "$failed" ] || { echo "::error::Not every step went through:$failed."; exit 1; }
+          d="$RUNNER_TEMP/briefs/$KEY"
+          repo=$(jq -r .repo "$d/item.json"); pr=$(jq -r .pr "$d/item.json"); head=$(jq -r .head "$d/item.json")
+          [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && $pr =~ ^[0-9]+$ ]] || exit 1
+          echo "$repo#$pr: $(jq -r 'if .approve then "approved" else "held" end + " (" + .reason + ")"' <<<"$VERDICT")"
+          body=$(VERDICT="$VERDICT" HEAD="$head" python3 .dx-central/scripts/fork-approve.py comment)
+          mine=$(gh api --paginate "repos/$repo/issues/$pr/comments" --jq ".[] | select(.user.login == \"$DX_BOT_LOGIN\" and (.body | startswith(\"<!-- dx-fork-approval -->\"))) | .id" | head -n 1) || mine=""
+          if [ -n "$mine" ]; then
+            gh api -X PATCH "repos/$repo/issues/comments/$mine" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$body" > /dev/null
+          fi
+          # The verdict on its board: a "no" for this head is not asked again.
+          GITHUB_REPOSITORY="$repo" NUMBER="$pr" ITEM=pr python3 .dx-central/scripts/receipts.py state set \
+            "fork_approval=$(jq -c --arg h "$head" '{head: $h, approve, reason}' <<<"$VERDICT")" > /dev/null
