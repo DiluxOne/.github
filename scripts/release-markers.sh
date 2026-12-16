@@ -32,6 +32,9 @@
 # `= Unreleased =` heading to <version> (scripts/stamp-version.sh). Refuses a
 # readme that is not held (nothing to release: no hold and no fragment), a
 # fragment that is not bullets, and fails when the result is not ready.
+# Before the first version (FIRST_VERSION=true, no X.Y.Z tag, #1150) the
+# changelog is the readme's, written by hand: the fragments are removed
+# without being written in.
 #
 #   release-markers.sh --test
 #
@@ -97,7 +100,12 @@ prepare() {
   sed -i 's/\r$//' "$dir/readme.txt"
   bash "$here/release-ready.sh" "$dir/readme.txt" >/dev/null || rc=$?
   [ "$rc" -eq 1 ] || { echo "::error file=readme.txt::The newest changelog entry does not start with 'Unreleased.' and no changelog fragment waits: there is no held version to release." >&2; return 1; }
-  if bash "$here/changelog-fragments.sh" any "$dir"; then
+  if [ "${FIRST_VERSION:-}" = true ]; then
+    if bash "$here/changelog-fragments.sh" any "$dir"; then
+      echo "No version released yet: readme.txt's changelog, written by hand, is this version's; the changelog fragments are removed, not written in (DiluxOne/.github#1150)."
+      find "$dir/changelog.d" -maxdepth 1 -type f -name '*.md' -delete
+    fi
+  elif bash "$here/changelog-fragments.sh" any "$dir"; then
     bash "$here/changelog-fragments.sh" check "$dir" >/dev/null || return 1
     grep -qx '== Changelog ==' "$dir/readme.txt" || { echo "::error file=readme.txt::No '== Changelog ==' section to write the changelog fragments into; they are kept." >&2; return 1; }
     bash "$here/changelog-fragments.sh" collect "$dir" > "$dir/.dx-fragments"
@@ -200,6 +208,13 @@ if [ "${1:-}" = "--test" ]; then
   tree 2.0.0 2.1.0 "Unreleased."; mkdir -p "$t/p/changelog.d"; rm -f "$t/p/changelog.d/"*.md; printf '* Kept.\n' > "$t/p/changelog.d/42.md"; sed -i 's/^== Changelog ==$/== Notes ==/' "$t/p/readme.txt"
   fails "#452 prepare: no changelog section to write them into" prepare "$t/p" 2.1.0 my-plugin.php MY_VERSION
   ok    "#452 prepare: and the fragment is kept"         test -f "$t/p/changelog.d/42.md"
+
+  # #1150: before the first version the readme's changelog is the one.
+  tree 0.0.0 2.1.0 "Unreleased."; mkdir -p "$t/p/changelog.d"; rm -f "$t/p/changelog.d/"*.md; printf '* From a fragment.\n' > "$t/p/changelog.d/43.md"
+  ok    "#1150 prepare: before the first version"        env FIRST_VERSION=true bash "$0" prepare "$t/p" 2.1.0 my-plugin.php MY_VERSION
+  got=$(awk '/^= 2.1.0 =$/ { h = 1; next } h && /^= / { exit } h && NF { print }' "$t/p/readme.txt" | tr '\n' '|')
+  if [ "$got" = "* A bullet.|" ]; then echo "ok   #1150 prepare: the entry is the one written by hand"; else echo "FAIL #1150 prepare: the entry reads $got"; fail=1; fi
+  ok    "#1150 prepare: the fragments are gone"           bash -c "! find '$t/p/changelog.d' -type f -name '*.md' | grep -q ."
 
   [ "$fail" -eq 0 ] && echo "all tests passed"
   exit "$fail"

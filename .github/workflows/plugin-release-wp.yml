@@ -14,7 +14,9 @@ name: WordPress plugin release
 # summary shows the version, the bump and the pull requests that justify
 # it), then the `release` job checks that the three version markers
 # already say X.Y.Z (the release pull request, the one that removed the
-# `Unreleased.` line and wrote the changelog fragments in, set them:
+# `Unreleased.` line and wrote the changelog fragments in, set them; before
+# the first version the changelog is readme.txt's, written by hand, and
+# changelog.d/ is ignored, #1150:
 # scripts/release-markers.sh prepare), builds the plugin's zip (the checkout
 # minus .distignore, with the .mo compiled from every languages/*.po, which
 # a plugin never commits: scripts/plugin-i18n.sh, #452), then creates the tag
@@ -303,6 +305,9 @@ jobs:
           fi
           next=$(python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$BASE" ${exclude:+--exclude-tag "$exclude"} --json)
           bump=$(jq -r .bump <<<"$next"); pending=$(jq -r .pending <<<"$next"); coming=$(jq -r .next <<<"$next"); last=$(jq -r .last <<<"$next")
+          # #1150: before the first version the readme's changelog, written
+          # by hand, is the one; changelog.d/ holds nothing.
+          if [ "$last" = 0.0.0 ]; then export FIRST_VERSION=true; else export FIRST_VERSION=false; fi
           per_type=$(jq -r '.pulls | to_entries[] | "\(.key): " + (.value | map("#\(.)") | join(", "))' <<<"$next")
           jq -r '"dev=" + .dev' <<<"$next" >> "$GITHUB_OUTPUT"
           # The readme says whether the version is ready: a first line
@@ -665,6 +670,8 @@ jobs:
         # held (the version job holds it first; this is the second guard).
         run: |
           set -euo pipefail
+          # #1150: before the first version changelog.d/ holds nothing.
+          FIRST_VERSION=$(git tag -l | { grep -vxF "$VERSION" || true; } | bash .dx-central/scripts/changelog-fragments.sh first-version); export FIRST_VERSION
           rc=0; bash .dx-central/scripts/release-ready.sh readme.txt || rc=$?
           if [ "$rc" -eq 1 ]; then
             echo "::error file=readme.txt::The newest changelog entry still says 'Unreleased.': the version is not ready. Nothing was released."
