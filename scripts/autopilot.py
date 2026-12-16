@@ -1425,9 +1425,13 @@ def runner_lost(work_result, agent_outcome):
 
 # #1062 C4: the runner's own lines when the infrastructure, not the work,
 # failed a job; with waiting.py's TRANSIENT (GitHub's 5xx, a timeout, a
-# reset connection), read from there.
+# reset connection), read from there. #1272: a registry's or package host's
+# rate limit or refusal too (an HTTP 429, Docker Hub's `toomanyrequests`,
+# `failed to fetch oauth token`), which revert on red reads as well.
 INFRA = re.compile(r"The runner has received a shutdown signal|lost communication with the server|The hosted runner\b.*\blost\b"
-                   r"|No space left on device|Process completed with exit code 143\b", re.I)
+                   r"|No space left on device|Process completed with exit code 143\b"
+                   r"|\b429 Too Many Requests\b|\bHTTP[ /]*(?:1\.[01] |2 )?429\b|\bstatus(?: code)?:? 429\b|\berror: 429\b"
+                   r"|token: 429\b|\btoomanyrequests\b|failed to fetch oauth token", re.I)
 _TRANSIENT = []
 # The jobs of autopilot.yml whose failure with no verdict is read (#1062
 # C4), by the end of their name as the run lists them.
@@ -1437,8 +1441,8 @@ LOST_JOBS = {"spec": " · the Spec", "draft": " · the draft", "work": " · the 
 def infra_failure(log):
     """The log line that shows a job failed for the infrastructure (#1062
     C4): the runner shut down, lost or out of disk, killed (exit code 143),
-    or GitHub's transient error (waiting.py's TRANSIENT); "" when the log
-    shows none. Pure."""
+    a registry's rate limit or refusal (#1272), or GitHub's transient error
+    (waiting.py's TRANSIENT); "" when the log shows none. Pure."""
     if not _TRANSIENT:
         _TRANSIENT.append(_load("waiting_transient", "waiting.py").TRANSIENT)
     for line in str(log or "").splitlines():
@@ -7015,6 +7019,11 @@ Clamp the value in Sum::add.
           (infra_failure("x\n##[error]The runner has received a shutdown signal.\ny"), infra_failure("No space left on device"),
            infra_failure("HTTP 503 Service Unavailable"), infra_failure("##[error]Process completed with exit code 1.")),
           ("##[error]The runner has received a shutdown signal.", "No space left on device", "HTTP 503 Service Unavailable", ""))
+    check("#1272 infra_failure: a registry's rate limit or refusal, not a test that counts 429 of something",
+          [bool(infra_failure(l)) for l in ("failed to fetch oauth token: unexpected status from POST request to https://auth.docker.io/token: 429 Too Many Requests",
+                                            "toomanyrequests: You have reached your pull rate limit.", "npm ERR! 429 Too Many Requests - GET https://registry.npmjs.org/x",
+                                            "The requested URL returned error: 429", "Tests: 429, Assertions: 1200, Failures: 1.", "line 429: undefined index")],
+          [True, True, True, True, False, False])
     check("#1062 C4 infra_plan: two re-runs, then a stop; not the infrastructure, as before",
           (infra_plan(1, "l"), infra_plan("2", "l"), infra_plan(3, "l"), infra_plan(1, "")), ("rerun", "rerun", "stop", ""))
     check("#1062 C4 lost_jobs: each job with no verdict",

@@ -33,6 +33,12 @@ What is red, and when it is reverted (assess):
   - the first attempt failed: its failed jobs are re-run once. A re-run that
     passes is flaky, said in the report, and nothing is reverted; one that
     fails again holds, and the merge is reverted;
+  - unless a failed job's log of that attempt shows the infrastructure (a
+    registry's rate limit or refusal, a runner lost: infra_cause, #1272; a
+    timeout or a 5xx line is not enough, a test can print one): then
+    nothing is reverted, the failed jobs run again on a later sweep while
+    autopilot.infra_plan allows it (to attempt 3), and then the report
+    names the run and the line for a person;
   - never a revert's own merge, never twice (the `reverted` label, or the
     Bug issue that names the commit), never with DX_AUTOPILOT=off or the
     autopilot off in the policy (the repository's .github/autonomy.yml can
@@ -127,9 +133,13 @@ def is_revert(pr):
     return "revert" in labels or (pr.get("head_ref") or "").startswith("revert/") or bool(re.match(r"^revert(\(|!|:)", pr.get("title") or ""))
 
 
-def assess(run, pr, failed_jobs, pr_checks, already=False):
+def assess(run, pr, failed_jobs, pr_checks, already=False, infra=""):
     """What to do with the run where a workflow's red began -> (action, why).
-    action: none, rerun or revert. Pure: everything is read before."""
+    action: none, rerun or revert. INFRA is the line of a failed job's log
+    that shows the infrastructure failed it (infra_cause, #1272):
+    a red that held on its re-run with one is re-run again on a later sweep
+    while the attempts allow it (autopilot.infra_plan), then left to a person
+    with the line, never reverted. Pure: everything is read before."""
     if pr is None:
         return "none", "its commit is not the merge of a pull request into the default branch"
     if is_revert(pr):
@@ -144,8 +154,16 @@ def assess(run, pr, failed_jobs, pr_checks, already=False):
     green = [j for j in failed_jobs if pr_checks.get(j) == "success"]
     if not green:
         return "none", f"the failed jobs ({', '.join(failed_jobs[:3])}) did not run on #{pr['number']}: nothing to compare"
-    if int(run.get("run_attempt") or 1) < 2:
+    attempt = int(run.get("run_attempt") or 1)
+    if attempt < 2:
         return "rerun", f"{', '.join(green[:3])} passed on #{pr['number']} and failed after its merge; re-run once to tell a flaky job"
+    if infra:
+        line = autopilot.quoted_line(infra)
+        if autopilot.infra_plan(attempt, infra) == "rerun":
+            return "rerun", (f"{', '.join(green[:3])} failed again on attempt {attempt}, for the infrastructure, not #{pr['number']}: "
+                             f"`{line}`; nothing is reverted, the red holds and its failed jobs run again on a later sweep")
+        return "none", (f"{', '.join(green[:3])} still failed for the infrastructure on attempt {attempt}, after the last re-run allowed: "
+                        f"`{line}`; nothing is reverted, a person looks")
     return "revert", f"{', '.join(green[:3])} passed on #{pr['number']}, failed after its merge and again on the re-run"
 
 
@@ -336,6 +354,43 @@ def failed_jobs(repo, run_id):
                                              '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name | @json')]
 
 
+def infra_cause(log):
+    """The first line of LOG that shows the runner or a registry failed the
+    job (autopilot.INFRA: a runner shut down, lost or out of disk, killed
+    with exit code 143, a registry's 429 or refusal), "" when none (#1272).
+    Not autopilot.infra_failure as a whole: its GitHub-transient reading
+    (waiting.TRANSIENT) takes any `timeout`, `timed out`, `connection
+    reset` or 5xx line, which a test the merge broke can print, and such a
+    red is the merge's, reverted as before. Pure."""
+    for line in str(log or "").splitlines():
+        if autopilot.INFRA.search(line):
+            return line.strip()
+    return ""
+
+
+def infra_line(repo, run):
+    """infra_cause's line in the log of a failed job of the run's attempt
+    that failed (#1272): each failed job in turn (the first 100 the API
+    lists), the first line found; "" when none shows one or the jobs cannot
+    be read (the revert as before)."""
+    attempt = int(run.get("run_attempt") or 1)
+    try:
+        jobs = [json.loads(l) for l in api_lines(f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100",
+                                                 '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | [.id, .name] | @json')]
+    except (RuntimeError, ValueError):
+        # No detail: gh's error names the repository, which may be private.
+        print("::warning::A run's failed jobs could not be read: its red is taken as the merge's.")
+        return ""
+    for job_id, _name in jobs:
+        try:
+            line = infra_cause(gh("api", f"repos/{repo}/actions/jobs/{job_id}/logs"))
+        except RuntimeError:
+            continue
+        if line:
+            return line
+    return ""
+
+
 def issue_for(repo, sha):
     """The Bug issue dilux-bot opened for this merge, from the issue list (not
     the search, which lags): every issue labelled `revert` it opened."""
@@ -424,7 +479,11 @@ def scan():
                     continue
                 pr = find_pr(full, run["head_sha"], default)
                 failed = failed_jobs(full, run["id"])
-                action, why = assess(run, pr, failed, checks_at(full, pr["head_sha"]) if pr else {})
+                checks = checks_at(full, pr["head_sha"]) if pr else {}
+                action, why = assess(run, pr, failed, checks)
+                if action == "revert":
+                    # #1272: the infrastructure's red is not the merge's.
+                    action, why = assess(run, pr, failed, checks, infra=infra_line(full, run))
                 if action == "revert" and (run["head_sha"] in reverting or issue_for(full, run["head_sha"])):
                     action, why = assess(run, pr, failed, {}, already=True)
                 say(workflow, {"none": "left alone", "rerun": "re-run planned", "revert": "revert planned"}[action], why, run["html_url"])
@@ -678,6 +737,30 @@ def self_test():
     check("C1: the first red is re-run once, not reverted", assess(first, pr, ["checks / PHP 8.3"], checks)[0], "rerun")
     again = run(4, "failure", 2)
     check("C1: red again on the re-run: reverted", assess(again, pr, ["checks / PHP 8.3"], checks)[0], "revert")
+    hub = "failed to fetch oauth token: unexpected status from POST request to https://auth.docker.io/token: 429 Too Many Requests"
+    check("#1272 C1: red again for a registry's 429: re-run later, the line as the reason",
+          (assess(again, pr, ["checks / PHP 8.3"], checks, infra=hub)[0], "auth.docker.io" in assess(again, pr, ["checks / PHP 8.3"], checks, infra=hub)[1]), ("rerun", True))
+    check("#1272 C2: red again with no infrastructure line: reverted as before", assess(again, pr, ["checks / PHP 8.3"], checks, infra="")[0], "revert")
+    check("#1272 C3: the infrastructure after the last re-run allowed: nothing reverted, the line reported",
+          (assess(run(4, "failure", 3), pr, ["checks / PHP 8.3"], checks, infra=hub)[0], "auth.docker.io" in assess(run(4, "failure", 3), pr, ["checks / PHP 8.3"], checks, infra=hub)[1]), ("none", True))
+    check("#1272 infra_cause: a registry's 429 is the infrastructure", infra_cause(f"> wp-env start\n{hub}\n##[error]exit 1"), hub)
+    check("#1272 infra_cause: a runner lost is the infrastructure",
+          infra_cause("##[error]The runner has received a shutdown signal."), "##[error]The runner has received a shutdown signal.")
+    for said in ("1) SyncTest::test_retry_after_timeout", "Failed asserting that the request timed out.", "curl: (28) Operation timed out",
+                 "> phpunit --timeout=30", "Error: connect ETIMEDOUT 10.0.0.1:443", "HTTP/1.1 503 Service Unavailable", "connection reset by peer"):
+        check(f"#1272 infra_cause: a test's {said!r} is the merge's, not the infrastructure", infra_cause(f"> phpunit\n{said}\n##[error]exit 1"), "")
+    # #1272: jobs that cannot be read are no infrastructure line, and the
+    # warning never names the (maybe private) repository gh's error names.
+    def unreadable(path, jq):
+        raise RuntimeError(f"HTTP 404: Not Found (https://api.github.com/{path})")
+    saved, globals()["api_lines"] = globals()["api_lines"], unreadable
+    import contextlib
+    import io
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        got = infra_line("DiluxOne/secret-repo", again)
+    globals()["api_lines"] = saved
+    check("#1272 infra_line: unreadable jobs are no line, and the warning keeps the repository out", (got, "secret-repo" in said.getvalue()), ("", False))
     item = {"repo": "DiluxOne/x", "sha": "abc123", "run_url": again["html_url"], "workflow": "Checks", "failed": ["checks / PHP 8.3"],
             "pr": 12, "pr_title": pr["title"], "pr_url": pr["url"], "default": "main"}
     ib = issue_body(item)
