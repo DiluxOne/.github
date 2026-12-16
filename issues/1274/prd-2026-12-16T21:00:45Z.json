@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1274,
+  "prd_sha256": "04578adc242fca9516b8214c61f6da8977dae44e846da127c64ecfea8d55fafa",
+  "prd": "### Problem\n\nA pull request whose merge decision failed, or that is green with no check running, is never looked at again, and a run started after a release can use an engine older than that release.\n\n### Scope\n\n- A sweep re-runs the merge decision on open green pull requests whose board waits on checks that are no longer running, and on those whose last decision failed.\n- An autopilot run uses the latest released engine at the time it starts.\n\n### Out of scope\n\n- Which pull requests auto-merge.\n\n### Acceptance criteria\n\n- C1: Given a green pull request whose board waits on checks and no check is running, when the sweep runs, then the merge decision runs again and the board shows its result.\n- C2: Given a pull request whose last merge decision failed, when a new engine release is out, then the decision runs again within one sweep.\n- C3: Given a release published before an autopilot run starts, when the run checks out the engine, then it uses that release.\n- C4: Given the engine's test suite, when it runs, then each criterion is covered by a test that fails without the fix.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T21:00:45Z",
+  "policy": "DiluxOne/.github@b46e32a7785fb12e59a6cdd1b20d196c69ff611a",
+  "how": "own-bug"
+}
