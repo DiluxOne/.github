@@ -1,0 +1,143 @@
+"""#1274 C1, C2, C4: the hourly sweep runs the merge decision again on an open
+green pull request whose board waits on checks that are no longer running
+(GitHub still expects a required check, none is queued or in progress), and
+on one whose last decision failed under an engine older than the latest
+release. Only the decision job of the head's last pull request pipeline run
+is re-run, once per head (and per release), and the board records it.
+Pure `decision_rerun` and `decision_job`; `sweep decision-rerun` runs here
+with gh stood in; the wiring is read from the workflows."""
+import importlib.util
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SWEEP = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8")
+HEAD = "a" * 40
+LATEST = "c" * 40
+OLDER = "b" * 40
+
+
+def autopilot():
+    spec = importlib.util.spec_from_file_location("autopilot_decision_rerun", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # At the base neither exists: each test fails on this assertion.
+    assert callable(getattr(mod, "decision_rerun", None)) and callable(getattr(mod, "decision_job", None)), \
+        "autopilot.py has no decision_rerun / decision_job"
+    return mod
+
+
+def pr(state="PENDING", nodes=None, draft=False, head=HEAD, number=8):
+    """An open pull request as the sweep's GraphQL reads it."""
+    nodes = [{"__typename": "CheckRun", "name": "Review", "status": "COMPLETED", "conclusion": "SUCCESS"},
+             {"__typename": "StatusContext", "context": "ci/x", "state": "SUCCESS"}] if nodes is None else nodes
+    return {"number": number, "isDraft": draft, "headRefOid": head,
+            "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {
+                "state": state, "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}]}}
+
+
+# C1 -------------------------------------------------------------------------
+
+def test_green_with_a_check_still_expected_runs_the_decision_again():
+    ap = autopilot()
+    assert ap.decision_rerun(pr("PENDING"), {}, LATEST)[0] == "rerun"
+    assert ap.decision_rerun(pr("EXPECTED"), {}, LATEST)[0] == "rerun"
+
+
+def test_once_per_head():
+    ap = autopilot()
+    assert ap.decision_rerun(pr(), {"decision_rerun_head": HEAD}, LATEST)[0] == ""
+    # A new head is decided again by its own pipeline, and re-run once too.
+    assert ap.decision_rerun(pr(head="d" * 40), {"decision_rerun_head": HEAD}, LATEST)[0] == "rerun"
+
+
+def test_nothing_while_a_check_runs_or_failed_or_on_a_draft():
+    ap = autopilot()
+    running = [{"__typename": "CheckRun", "name": "Review", "status": "IN_PROGRESS", "conclusion": None}]
+    queued = [{"__typename": "StatusContext", "context": "ci/x", "state": "PENDING"}]
+    failed = [{"__typename": "CheckRun", "name": "Review", "status": "COMPLETED", "conclusion": "FAILURE"}]
+    assert ap.decision_rerun(pr(nodes=running), {}, LATEST)[0] == ""
+    assert ap.decision_rerun(pr(nodes=queued), {}, LATEST)[0] == ""
+    assert ap.decision_rerun(pr("FAILURE", nodes=failed), {}, LATEST)[0] == ""
+    assert ap.decision_rerun(pr(draft=True), {}, LATEST)[0] == ""
+    # Green with nothing expected and no failed decision: a person's merge, nothing to re-run.
+    assert ap.decision_rerun(pr("SUCCESS"), {}, LATEST)[0] == ""
+    # More contexts than were read: not known to be finished.
+    many = pr()
+    many["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["pageInfo"]["hasNextPage"] = True
+    assert ap.decision_rerun(many, {}, LATEST)[0] == ""
+
+
+def test_the_decision_job_of_the_heads_last_pipeline_run():
+    ap = autopilot()
+    runs = [{"id": 3, "status": "completed", "head_sha": HEAD}, {"id": 2, "status": "completed", "head_sha": HEAD}]
+    jobs = {3: [{"id": 30, "name": "Conventions / Check"}],
+            2: [{"id": 20, "name": "Pipeline / Auto-merge / Auto-merge decision"}, {"id": 21, "name": "Pipeline / Review"}]}
+    assert ap.decision_job(runs, lambda rid: jobs[rid]) == (2, 20)
+    # Its run still going: nothing now, the next sweep sees it.
+    assert ap.decision_job([{"id": 2, "status": "in_progress"}], lambda rid: jobs[rid]) is None
+    assert ap.decision_job([], lambda rid: []) is None
+
+
+class World:
+    """o/r with its open pull request #8 at HEAD: gh stood in, logging the calls."""
+
+    def __init__(self, tmp_path, monkeypatch, node, board=None, run_status="completed"):
+        fx = tmp_path / "fx"
+        fx.mkdir()
+        for k, v in (("RECEIPTS_FIXTURE", str(fx)), ("GITHUB_REPOSITORY", "o/r"), ("DX_BOT_APP", "dilux-bot"),
+                     ("DX_BOT_LOGIN", "dilux-bot[bot]"), ("LATEST_REF", LATEST)):
+            monkeypatch.setenv(k, v)
+        for k in ("PR", "NUMBER", "BODY"):
+            monkeypatch.delenv(k, raising=False)
+        self.ap = ap = autopilot()
+        if board:
+            ap.set_board("o/r", 8, "pr", **board)
+        self.calls = []
+
+        def fake_gh(*args, input_text=None):
+            a = [str(x) for x in args]
+            self.calls.append(a)
+            if a[:2] == ["api", "graphql"]:
+                return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [node]}}}})
+            if a[:1] == ["api"] and a[1].startswith("repos/o/r/actions/runs?"):
+                return json.dumps({"workflow_runs": [{"id": 55, "status": run_status, "head_sha": HEAD}]})
+            if a[:1] == ["api"] and a[1].startswith("repos/o/r/actions/runs/55/jobs"):
+                return json.dumps({"jobs": [{"id": 900, "name": "Pipeline / Auto-merge / Auto-merge decision"}]})
+            return ""
+
+        monkeypatch.setattr(ap, "gh", fake_gh)
+
+    def reran(self):
+        return ["api", "-X", "POST", "repos/o/r/actions/jobs/900/rerun"] in self.calls
+
+
+def test_the_sweep_reruns_the_decision_job_and_records_the_head(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr())
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert w.reran(), w.calls
+    st, intact = w.ap.board_state("o/r", 8, "pr")
+    assert intact and st.get("decision_rerun_head") == HEAD and st.get("decision_rerun_ref") == LATEST
+    # The next sweep finds it re-run at this head: nothing again.
+    w.calls.clear()
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert not w.reran(), w.calls
+
+
+def test_a_run_still_going_is_left_to_the_next_sweep(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(), run_status="in_progress")
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert not w.reran()
+    st, _ = w.ap.board_state("o/r", 8, "pr")
+    assert not st.get("decision_rerun_head")
+
+
+def test_the_sweep_wires_the_rerun_and_the_board_keys():
+    assert "autopilot.py sweep decision-rerun" in SWEEP
+    receipts = (ROOT / "scripts/receipts.py").read_text(encoding="utf-8")
+    for key in ("decision_rerun_head", "decision_rerun_ref", "merge_failed_ref"):
+        assert key in receipts, key
+    # The token that re-runs it already holds actions: write (#1062 C4): no permission widened.
+    assert "permission-actions: write" in SWEEP
+    # The hourly list counts a repository with an open, non-draft pull request.
+    assert 'gh search prs --owner "$OWNER" --state open --draft=false' in SWEEP

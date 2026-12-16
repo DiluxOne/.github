@@ -51,6 +51,12 @@ name: Autopilot in step with main
 # end) gets that run's failed jobs re-run once it has completed
 # (scripts/autopilot.py sweep infra-rerun, with the token's actions: write),
 # and the key cleared; the third attempt that fails that way stops instead.
+# An open, non-draft pull request (any author's) whose head's checks all
+# finished green while GitHub still expects one, or whose last merge
+# decision failed under an engine older than the latest release, has the
+# decision job of its head's last pipeline run re-run once per head and
+# release (#1274, scripts/autopilot.py sweep decision-rerun, the step "Run
+# the merge decision again", with the token's actions: write).
 #
 # Until none is left (#802), it first moves the flow's old labels
 # (`autopilot:run-N`, `free-N`, `round-N`, `waiting`, `answered`, `catchup`,
@@ -80,7 +86,8 @@ name: Autopilot in step with main
 #                   repository is swept.
 #   schedule        every hour, for every repository of the organisation
 #                   with something to sweep (an open `autopilot` pull
-#                   request, an open accepted issue, or an item that still
+#                   request, an open non-draft pull request (#1274), an
+#                   open accepted issue, or an item that still
 #                   carries an old flow label; the `repos` job): the one an
 #                   event missed is seen within the hour.
 #   by hand         workflow_dispatch, every repository or one; the
@@ -219,8 +226,9 @@ jobs:
           permission-metadata: read
 
       # Hourly, only those with something to sweep: an open autopilot pull
-      # request, an open accepted issue, or an open item that still carries
-      # an old flow label (#802). A search that fails fails the run.
+      # request, an open non-draft pull request whose merge decision may
+      # run again (#1274), an open accepted issue, or an open item that
+      # still carries an old flow label (#802). A search that fails fails the run.
       - name: The repositories
         id: list
         env:
@@ -237,6 +245,11 @@ jobs:
               [ "$(wc -l < "$RUNNER_TEMP/found.txt")" -lt 1000 ] || echo "::warning::$1 labelled $2: the search gave its 1000 at most."
               cat "$RUNNER_TEMP/found.txt" >> "$RUNNER_TEMP/repos.txt"; }
             found prs autopilot
+            # #1274: an open, non-draft pull request whose merge decision
+            # may run again (any author's).
+            gh search prs --owner "$OWNER" --state open --draft=false --limit 1000 --json repository --jq '.[].repository.nameWithOwner' > "$RUNNER_TEMP/found.txt"
+            [ "$(wc -l < "$RUNNER_TEMP/found.txt")" -lt 1000 ] || echo "::warning::the open pull requests: the search gave its 1000 at most."
+            cat "$RUNNER_TEMP/found.txt" >> "$RUNNER_TEMP/repos.txt"
             for label in accepted accepted-by:policy autopilot:waiting autopilot:answered autopilot:catchup autopilot:core-wait; do found issues "$label"; done
           fi
           list=$({ grep -E "^$OWNER/[A-Za-z0-9._-]+\$" "$RUNNER_TEMP/repos.txt" || true; } | sort -u | jq -Rnc '[inputs | select(length > 0)]')
@@ -277,7 +290,7 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.where.outputs.name }}
-          permission-actions: write # the issue's autopilot runs in progress (#934); a run the infrastructure failed, re-run (#1062 C4)
+          permission-actions: write # the issue's autopilot runs in progress (#934); a run the infrastructure failed, re-run (#1062 C4); a merge decision, re-run (#1274)
           permission-contents: write # update-branch
           permission-issues: write # autopilot:continue on the issue
           permission-pull-requests: write
@@ -505,6 +518,29 @@ jobs:
           [ -z "$failed" ] || echo "::error::the continue could not be asked for on$failed."
           [ -z "$short" ] || echo "::error::$short."
           [ -z "$failed$short" ] || exit 1
+
+      # #1274: the merge decision runs again on an open, non-draft pull
+      # request whose head's checks all finished green while GitHub still
+      # expects one (the waiting view's "checks running" with nothing
+      # running, C1), or whose last decision failed under an engine older
+      # than the latest release (`merge_failed_ref` on its board, C2):
+      # only the decision job of its head's last pipeline run (the review's
+      # outputs reused, nothing paid again), with this token's actions:
+      # write, and `decision_rerun_head` / `decision_rerun_ref` on its
+      # board, so each head and each release runs it again once at most.
+      # A board edited by hand re-runs nothing. The re-run job writes its
+      # result to the board as the decision does.
+      - name: Run the merge decision again
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1274 have no re-run.
+          grep -q 'decision-rerun' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref re-run no decision."; exit 0; }
+          GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep decision-rerun \
+            || { echo "::error::$REPO: a merge decision could not be re-run; the next sweep tries again."; exit 1; }
 
       # #1002 C3: an accepted issue whose start was missed (an edit, a
       # comment or a refused run that started nothing) is started once. Only
