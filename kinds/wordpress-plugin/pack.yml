@@ -549,6 +549,11 @@ test-first:
     pattern: '(?m)^[ \t/*#@]*Plugin Name:'
 
 
+# The block sync-repos.py keeps in a public repository's README.md (#1128),
+# between its dx:dev-build markers: where its development build is and how
+# to install it. A file of this pack; part "files" of scripts/sync-repos.py.
+readme-block: readme-block.md
+
 release:
   publishes-to: wordpress.org
   workflow: plugin-release-wp.yml

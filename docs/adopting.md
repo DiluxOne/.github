@@ -137,13 +137,14 @@ The organisation holds what GitHub lets it hold: the issue Types (Feature, Bug, 
 - [`labels.yml`](../labels.yml): every label the workflows and people use (`accepted` among them).
 - [`repos.yml`](../repos.yml): the merge and security settings, the files GitHub reads only from the repository (`.github/CODEOWNERS`), which public Project of the organisation each repository's accepted issues land on, and which design system its screens follow ([`design-systems/`](../design-systems/)).
 - [`agents-block.md`](../agents-block.md): the opening of every `AGENTS.md`, the organisation's rules for any agent, between `dx:org` markers.
+- A kind's `readme-block` (the wordpress-plugin pack's [`readme-block.md`](../kinds/wordpress-plugin/readme-block.md), #1128): the end of a public repository's `README.md` (its visibility read from GitHub), between `dx:dev-build` markers, saying where its development build is and how to install it. A repository with no `README.md` gets none.
 - The Dependabot templates: [`kinds/wordpress-plugin/dependabot.yml`](../kinds/wordpress-plugin/dependabot.yml) for a WordPress plugin, [`kinds/ai-agent-plugin/dependabot.yml`](../kinds/ai-agent-plugin/dependabot.yml) for a plugin for coding agents (its actions only), [`policy/dependabot.default.yml`](../policy/dependabot.default.yml) for a repository without a kind (or of a kind without one). Every dependency stays on its latest version: each ecosystem is checked daily, with no cooldown, majors included, and its updates come grouped in one pull request (`ci(deps)` for the actions, `build(deps)` or `build(deps-dev)` for the packages and images). A repository's `.github/dependabot.yml` is its kind's template with only the ecosystems it has: github-actions always, npm with a `package.json` at its root, composer with a `composer.json`, docker with a `Dockerfile`. What it adds (other directories, an `ignore`) goes in its `repos.yml` entry (`dependabot`), never in its own file: the drift check reports any difference, and `dependabot` brings it back.
 
 ```bash
 python3 scripts/sync-repos.py all --dry-run          # what would change, everywhere
 python3 scripts/sync-repos.py labels                  # labels, through the API; then the open issues lose the retired ones (#803)
 python3 scripts/sync-repos.py settings --repo NAME    # one repository's settings
-python3 scripts/sync-repos.py files                   # CODEOWNERS and the AGENTS.md block, as a pull request per repository
+python3 scripts/sync-repos.py files                   # CODEOWNERS, the AGENTS.md block and a public plugin's README block, as a pull request per repository
 python3 scripts/sync-repos.py dependabot              # dependabot.yml from the kind's template, as a pull request per repository
 python3 scripts/sync-repos.py callers --repo NAME     # the workflow callers, as the templates have them, as a pull request
 python3 scripts/sync-repos.py adopt --repo NAME       # everything a repository repos.yml lists needs, at once (#562)
