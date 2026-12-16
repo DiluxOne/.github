@@ -141,3 +141,89 @@ def test_the_sweep_wires_the_rerun_and_the_board_keys():
     assert "permission-actions: write" in SWEEP
     # The hourly list counts a repository with an open, non-draft pull request.
     assert 'gh search prs --owner "$OWNER" --state open --draft=false' in SWEEP
+
+
+# C2 -------------------------------------------------------------------------
+
+def engine_ref():
+    path = ROOT / "scripts/engine-ref.py"
+    assert path.is_file(), "scripts/engine-ref.py does not exist"
+    spec = importlib.util.spec_from_file_location("engine_ref_c2", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def merge_method():
+    spec = importlib.util.spec_from_file_location("merge_method_c2", ROOT / "scripts/merge-method.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def failed_board(ref=OLDER, **more):
+    return dict({"merge_failed": "the merge failed: GraphQL: Pull request is not mergeable", "merge_failed_head": HEAD,
+                 "merge_failed_ref": ref}, **more)
+
+
+def test_a_failed_decision_under_an_older_engine_runs_again_once_per_release():
+    ap = autopilot()
+    # Green, nothing expected: the failure alone asks for it.
+    assert ap.decision_rerun(pr("SUCCESS"), failed_board(), LATEST)[0] == "rerun"
+    # One written before #1274, with no engine named: older than any release.
+    no_ref = failed_board()
+    no_ref.pop("merge_failed_ref")
+    assert ap.decision_rerun(pr("SUCCESS"), no_ref, LATEST)[0] == "rerun"
+    # It failed under the latest release already: a person's, as the board says.
+    assert ap.decision_rerun(pr("SUCCESS"), failed_board(LATEST), LATEST)[0] == ""
+    # Re-run at this head for this release: not again; the next release, again.
+    done = failed_board(decision_rerun_head=HEAD, decision_rerun_ref=LATEST)
+    assert ap.decision_rerun(pr("SUCCESS"), done, LATEST)[0] == ""
+    assert ap.decision_rerun(pr("SUCCESS"), done, "e" * 40)[0] == "rerun"
+    # A failure at another head is that head's, decided by its own pipeline.
+    assert ap.decision_rerun(pr("SUCCESS", head="d" * 40), failed_board(), LATEST)[0] == ""
+    # The latest release unknown: no release to compare with, nothing for the failure.
+    assert ap.decision_rerun(pr("SUCCESS"), failed_board(), "")[0] == ""
+
+
+def test_the_sweep_reruns_a_failed_decision_after_a_release(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=failed_board())
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert w.reran(), w.calls
+    st, _ = w.ap.board_state("o/r", 8, "pr")
+    assert st.get("decision_rerun_head") == HEAD and st.get("decision_rerun_ref") == LATEST
+    w.calls.clear()
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert not w.reran(), "within one release, once"
+
+
+def test_the_failure_names_the_engine_it_failed_under(monkeypatch):
+    mm = merge_method()
+    assert callable(getattr(mm, "engine_ref", None)), "merge-method.py names no engine"
+    written = []
+    monkeypatch.setattr(mm, "board", lambda repo, pr, *pairs: (written.append(pairs), (True, ""))[1])
+    monkeypatch.setattr(mm, "engine_ref", lambda: LATEST)
+    assert mm.failed("o/r", 8, HEAD, "the merge failed: x") == 1
+    assert f"merge_failed_ref={json.dumps(LATEST)}" in written[-1], written
+    # The clear takes it off with the failure.
+    monkeypatch.setattr(mm, "board_has_failure", lambda repo, pr: True)
+    monkeypatch.setattr(mm, "method", lambda repo, base: ("squash", "ok"))
+    monkeypatch.setattr(mm, "gh", lambda *a: (0, "", ""))
+    for k, v in (("GITHUB_REPOSITORY", "o/r"), ("PR", "8"), ("HEAD", HEAD), ("BODY", "b"), ("BASE_REF", "main")):
+        monkeypatch.setenv(k, v)
+    assert mm.merge() == 0
+    assert "merge_failed_ref=" in written[-1], written
+
+
+def test_the_latest_release_is_the_highest_major_tag():
+    er = engine_ref()
+    ls = "\n".join((f"{OLDER}\trefs/tags/v6", f"{'1' * 40}\trefs/tags/v7", f"{LATEST}\trefs/tags/v7^{{}}",
+                    f"{'2' * 40}\trefs/tags/v7-next", f"{'3' * 40}\trefs/tags/v7.34.5", f"{'4' * 40}\trefs/tags/v10x"))
+    # The annotated tag's commit (peeled), never the tag object.
+    assert er.pick_tag(ls) == ("v7", LATEST)
+    assert er.pick_tag(ls, "v6") == ("v6", OLDER)
+    assert er.pick_tag("") == ("", "")
+
+
+def test_the_sweep_passes_the_latest_release():
+    assert "engine-ref.py latest" in SWEEP and "LATEST_REF" in SWEEP
