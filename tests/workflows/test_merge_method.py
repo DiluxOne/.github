@@ -178,3 +178,14 @@ def test_a_merge_that_succeeds_clears_the_failure(tmp_path):
     assert run_merge(gh, fixture).returncode == 0
     state = board(fixture)
     assert "merge_failed" not in state and "merge_failed_head" not in state
+
+
+def test_the_workflow_reads_contents_raw_and_decodes_nothing():
+    """The decode behind "base64: error: invalid input": `--jq .content`
+    prints line-wrapped base64, or an error body on a 404. Every contents
+    read of auto-merge.yml asks for the raw file instead."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "base64 -d" not in text and "--jq .content" not in text
+    reads = [l for l in text.splitlines() if re.search(r"gh api [^|]*/contents/", l)]
+    assert len(reads) >= 5
+    assert all('-H "Accept: application/vnd.github.raw"' in l for l in reads), reads
