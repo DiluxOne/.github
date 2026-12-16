@@ -164,7 +164,7 @@ STUB
   each() {
     : > "$d/log"
     rc=0
-    (cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" GITHUB_ACTIONS= bash "$me" "$@" >/dev/null 2>"$d/err") || rc=$?
+    (cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" GITHUB_ACTIONS='' bash "$me" "$@" >/dev/null 2>"$d/err") || rc=$?
   }
   o() { jq -r "$1" "$d/repo/$FILE"; }
 

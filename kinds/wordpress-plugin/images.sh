@@ -51,7 +51,8 @@ if which == "mirror":
     s = ((yaml.safe_load(open(pack)) or {}).get("settings") or {}).get("php") or {}
     phps = sorted({str(s[k]) for k in ("tools", "minimum") if s.get(k)})
 else:
-    phps = [php] if php else []
+    # A site PHP that is no X.Y leaves only the {php} images to wp-env.
+    phps = [php] if version.match(php) else []
 for p in phps:
     if not version.match(p):
         sys.exit(f"images.yml: PHP {p!r} is not a version")
@@ -115,7 +116,7 @@ STUB
     out=$(cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" DX_IMAGES="$d/images.yml" PACK="$d/pack.yml" DX_MIRROR_WAIT=0 bash "$HERE/images.sh" "$@" 2>&1) || rc=$?
   }
 
-  FAIL= each mirror
+  FAIL='' each mirror
   t "mirror succeeds" "$rc" 0
   t "one copy per image and PHP" "$(grep -c '^buildx imagetools create' "$d/log")" 4
   t "an official image from library/" "$(grep -c '^buildx imagetools create --tag ghcr.io/o/mariadb:lts docker.io/library/mariadb:lts$' "$d/log")" 1
@@ -126,7 +127,7 @@ STUB
   t "naming it" "$(grep -c '::error::.*mariadb:lts' <<<"$out")" 1
   t "tried three times, the others still" "$(grep -c '^buildx imagetools create' "$d/log")" 6
 
-  FAIL= WP_ENV_PHP_VERSION=8.5 each pull
+  FAIL='' WP_ENV_PHP_VERSION=8.5 each pull
   t "pull succeeds" "$rc" 0
   t "from the mirror" "$(grep -c '^pull --quiet ghcr.io/o/' "$d/log")" 3
   t "under Docker Hub's name" "$(grep -c '^tag ghcr.io/o/wordpress:cli-php8.5 wordpress:cli-php8.5$' "$d/log")" 1
@@ -135,15 +136,18 @@ STUB
   t "warned, by name" "$(grep -c '^::warning::.*me/tool:1' <<<"$out")" 1
   t "and not tagged" "$(grep -c '^tag ghcr.io/o/me/tool:1' "$d/log")" 0
   printf '{"phpVersion": "8.4"}' > "$d/repo/.wp-env.json"
-  FAIL= each pull
+  FAIL='' each pull
   t "the checkout's PHP without WP_ENV_PHP_VERSION" "$(grep -c '^tag ghcr.io/o/wordpress:cli-php8.4 ' "$d/log")" 1
   rm "$d/repo/.wp-env.json"
-  FAIL= each pull
+  FAIL='' each pull
   t "no PHP known: the {php} images left to wp-env" "$(grep -c 'cli-php' "$d/log")" 0
+  FAIL='' WP_ENV_PHP_VERSION='8.5; x' each pull
+  t "a PHP that is no version: the {php} images left to wp-env" "$(grep -c 'cli-php' "$d/log")" 0
+  t "the others still from the mirror" "$(grep -c '^tag ghcr.io/o/mariadb:lts mariadb:lts$' "$d/log")" 1
   printf 'mirror: ghcr.io/o\nimages: ["x:1; rm -rf /"]\n' > "$d/images.yml"
-  FAIL= each pull
+  FAIL='' each pull
   t "a list that is refused still never fails the job" "$rc" 0
-  FAIL= each mirror
+  FAIL='' each mirror
   t "but fails the mirror" "$rc" 2
 
   rm -rf "$d"
