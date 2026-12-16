@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1248,
+  "prd_sha256": "9e45f5524061b032c17dfffd5d0d33b22b2548dec4e58b049555acd314a05d64",
+  "prd": "### Problem\n\n`kinds/wordpress-plugin/offline-setup.sh apply` mounts the offline must-use plugin as a single file, `wp-content/mu-plugins/dx-offline.php`. Docker then creates `wp-content/mu-plugins/` owned by root, and the wp-env cli user can no longer write next to it. Plugins whose E2E specs write their own must-use plugins through `npx wp-env run cli` fail with `Permission denied`: diluxone-offload-wordpress's nightly run 49734836361 (its issue #182) and every merge-queue run of DiluxOne/diluxone-offload-wordpress#183 since 02:48Z on 2026-12-16, on main's code.\n\n### Scope\n\n`apply` mounts a folder of the run, `build/dx-offline/mu-plugins/` (holding dx-offline.php and owned by the runner's user, so the cli user can write in it), as `wp-content/mu-plugins`. When the repository's own override or .wp-env.json already maps `wp-content/mu-plugins` as a folder, the single-file mount stays. The tests that name the old path follow.\n\n### Out of scope\n\nThe plugins' own helpers; the network block itself.\n\n### Acceptance criteria\n\n- C1: Given a repository with no mapping of its own for wp-content/mu-plugins, when `offline-setup.sh apply` runs, then .wp-env.override.json maps `wp-content/mu-plugins` to `./build/dx-offline/mu-plugins`, that folder holds the kind's dx-offline.php, and no single-file mount of dx-offline.php is left.\n- C2: Given a repository whose override maps `wp-content/mu-plugins` to a folder of its own, when `apply` runs, then that mapping stays and dx-offline.php is mounted as a single file inside it.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T07:23:25Z",
+  "policy": "DiluxOne/.github@387d777d3522"
+}
