@@ -1294,7 +1294,8 @@ def sync_files(repo, conf, block, dry, part="files"):
         # that names no step of its pack leaves its dx.mk as it is, saying so.
         try:
             wanted = pre_pr.wanted(repo_kind(full, default), read(pre_pr.FRAGMENT), have, name,
-                                   own=pre_pr.own_steps(read(".github/review-policy.yml")))
+                                   own=pre_pr.own_steps(read(".github/review-policy.yml")),
+                                   distignore=read(".distignore") if ".distignore" in names else None)
         except ValueError as e:
             print(f"  ::warning::{full}: dx.mk left as it is: {e}")
             return
