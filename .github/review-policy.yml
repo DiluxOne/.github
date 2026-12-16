@@ -53,6 +53,10 @@ high-risk:
   - "pull_request_template.md"
   - "LICENSE"
   - ".gitignore"
+  # `make pre-pr` (#479): the checks every change runs before its pull
+  # request, written from the packs by scripts/sync-repos.py.
+  - "Makefile"
+  - "dx.mk"
 
 # How a bug in this repository is reproduced (#376, scripts/repro-ways.py,
 # which says what each key means). It has no kind, so nothing else declares
