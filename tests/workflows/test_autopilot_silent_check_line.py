@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from steps import outputs  # noqa: E402
+from steps import outputs, run, step  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LOG = re.compile(r"^> Log: `(.+)`$", re.M)
@@ -90,11 +90,34 @@ def test_no_check_quotes_as_before(tmp_path, monkeypatch):
 
 
 
-def test_the_workflow_keeps_the_check_scrubbed_and_gives_the_end_its_path():
-    wf = (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
-    keep = wf.find("cp .dx-io/check.log .dx-out/check.log")
-    assert keep >= 0 and "autopilot.py scrub .dx-out/check.log || rm -f .dx-out/check.log" in wf[keep:keep + 300]
-    assert "cp .dx-io/pre-pr.json .dx-out/" in wf
-    end = wf.find("python3 .dx-central/scripts/autopilot.py end\n")
-    step = wf.rfind("- name: The end rule", 0, end)
-    assert end >= 0 and step >= 0 and "CHECK_LOG: .dx-out/check.log" in wf[step:end]
+# The lines of the work's `left` step that keep the agent's check for the
+# end: from its copy of the check's log to its copy of the mark.
+KEEP = re.compile(r"^[ \t]*if cp \.dx-io/check\.log .*?^[ \t]*cp \.dx-io/pre-pr\.json [^\n]*$", re.M | re.S)
+
+
+def keep(tmp_path, files):
+    """Run the `left` step's lines that keep the check, on FILES."""
+    found = KEEP.findall(step("autopilot.yml", "left", job="work")["run"])
+    assert len(found) == 1, found
+    return run({"run": found[0]}, tmp_path, files={".dx-out/.keep": "", **files})
+
+
+def test_the_workflow_keeps_the_check_scrubbed(tmp_path):
+    token = "ghp_" + "A" * 36
+    ran = keep(tmp_path, {".dx-io/check.log": CHECK + f"token {token}\n", ".dx-io/pre-pr.json": '{"rc": 2}'})
+    assert ran.code == 0, ran.stderr
+    kept = (tmp_path / "work/.dx-out/check.log").read_text(encoding="utf-8")
+    assert token not in kept and "[redacted]" in kept and kept.startswith(CHECK)
+    assert (tmp_path / "work/.dx-out/pre-pr.json").read_text(encoding="utf-8") == '{"rc": 2}'
+
+
+def test_the_workflow_goes_on_without_a_check(tmp_path):
+    ran = keep(tmp_path, {})
+    assert ran.code == 0, ran.stderr
+    assert not (tmp_path / "work/.dx-out/check.log").exists() and not (tmp_path / "work/.dx-out/pre-pr.json").exists()
+
+
+def test_the_end_rule_gets_the_check_s_path():
+    end = step("autopilot.yml", "end", job="apply")
+    assert "python3 .dx-central/scripts/autopilot.py end" in end["run"]
+    assert end["env"]["CHECK_LOG"] == ".dx-out/check.log"
