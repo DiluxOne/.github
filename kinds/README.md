@@ -25,6 +25,7 @@ kinds/<kind>/
   review-profile.md   what the Claude review reads for this kind, on top of review-profiles/general.md
   surface.yml         its public surface, its documentation paths and its high-risk paths (optional; "Public surface" below)
   dependabot.yml      the .github/dependabot.yml of its repositories (optional; "Dependabot" below)
+  images.yml          wordpress-plugin only: the Docker images its wp-env starts, mirrored to the organisation's packages ("The images of wp-env" below)
   tools.yml           ai-agent-plugin only: the coding agents, their manifests and how each installs ("The tools of a plugin for coding agents" below)
   *.md                anything a repository of this kind needs to know (wordpress-plugin/suppressions.md)
 ```
@@ -74,6 +75,10 @@ kind-settings:
 ## The battery
 
 A kind's **battery** is the set of reusable workflows in `.github/workflows/` that check, test, release and publish a repository of that kind, as its pack lists them under the `workflows` key of `pack.yml`: for wordpress-plugin, `plugin-checks-wp.yml`, `plugin-tests-wp.yml`, `plugin-release-wp.yml` and `plugin-publish-wp.yml`. It is not what every repository gets whatever its kind (the `every-repository` workflows of [`repos.yml`](../repos.yml), `issues.yml`, `issues-fork.yml` and `pull-request-comments.yml`, and `org-pull-request.yml`, which the organisation's ruleset requires): only a repository of that kind gets its battery. A repository runs it through its callers, the files from [`workflow-templates/`](../workflow-templates/) that `scripts/sync-repos.py callers` writes into its own `.github/workflows/` and that name the battery's workflows, since GitHub cannot pick a reusable workflow from data ("How the pieces find the pack" below).
+
+## The images of wp-env
+
+A wordpress-plugin's CI never pulls the Docker images its wp-env starts from Docker Hub, whose anonymous pulls are rate-limited per IP, which GitHub's runners share (#1277). [`wordpress-plugin/images.yml`](wordpress-plugin/images.yml) lists them as Docker Hub references (`mariadb:lts`, `wordpress:php{php}`, `wordpress:cli-php{php}`, `{php}` the site's PHP) and names the mirror, `ghcr.io/diluxone`. [`image-mirror.yml`](../.github/workflows/image-mirror.yml), every day and on a change to the list, copies each to the mirror under the same name and tag, one per PHP of the pack (`php.tools` and `php.minimum`), and fails naming any it could not copy ([`wordpress-plugin/images.sh`](wordpress-plugin/images.sh) `mirror`). Before `npx wp-env start`, `offline-setup.sh apply` (in GitHub Actions: the suites of `plugin-tests-wp.yml`, Test first's ways, the autopilot's `make pre-pr`) pulls the ones the site runs (its PHP is `WP_ENV_PHP_VERSION`, else the `phpVersion` of the checkout's `.wp-env.override.json` or `.wp-env.json`) from the mirror and tags them under their Docker Hub names (`images.sh pull`), so wp-env finds them locally and pulls nothing; one the mirror lacks is pulled by wp-env from Docker Hub as before, with a warning that names it, and the step never fails for it. An image wp-env adds is one more line in the list.
 
 ## How the pieces find the pack
 

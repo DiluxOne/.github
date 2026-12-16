@@ -80,3 +80,36 @@ def test_c1_every_listed_image_is_copied(tmp_path):
     assert bad in ran.stdout + ran.stderr
     done = [c[4] for c in ran.of("docker") if c[:3] == ["buildx", "imagetools", "create"]]
     assert {f"ghcr.io/diluxone/{i}" for i in want} <= set(done)
+
+
+# What wp-env starts for a site on PHP 8.5 (@wordpress/env: the database, and
+# the WordPress and WP-CLI images it builds its own from).
+WP_ENV_85 = ["mariadb:lts", "wordpress:php8.5", "wordpress:cli-php8.5"]
+
+
+def setup_step(tmp_path, job, docker=":"):
+    """The job's setup before `npx wp-env start`, as GitHub's runner runs it."""
+    s = step("plugin-tests-wp.yml", "Offline (mounted)", job=job)
+    return run(s, tmp_path, stubs={"docker": docker},
+               env={"GITHUB_ACTIONS": "true", "WP_ENV_PHP_VERSION": "8.5"},
+               files={".wp-env.json": '{"plugins": ["."]}'})
+
+
+def test_c2_mirrored_images_are_tagged_before_wp_env(tmp_path):
+    wf = workflow("plugin-tests-wp.yml")
+    for job in ("integration", "e2e"):
+        assert wf["jobs"][job]["env"]["WP_ENV_PHP_VERSION"], job
+        order = [s.get("name") or s.get("run") for _, s in steps_of(wf, job)]
+        assert order.index("Offline (mounted)") < order.index("npx wp-env start"), job
+
+        ran = setup_step(tmp_path / job, job)
+        assert ran.code == 0, ran.stderr
+        docker = ran.of("docker")
+        for image in WP_ENV_85:
+            pulled = ["pull", "--quiet", f"ghcr.io/diluxone/{image}"]
+            tagged = ["tag", f"ghcr.io/diluxone/{image}", image]
+            assert pulled in docker and tagged in docker, (job, image, docker)
+            assert docker.index(pulled) < docker.index(tagged)
+        # Nothing comes from Docker Hub: every pull is the mirror's.
+        assert all(c[-1].startswith("ghcr.io/diluxone/") for c in docker if c[0] == "pull"), docker
+        assert "::warning::" not in ran.stdout + ran.stderr
