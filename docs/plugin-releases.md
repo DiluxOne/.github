@@ -15,3 +15,9 @@ Every push to `main` of a DiluxOne plugin publishes a **development build**: a z
 3. Once the version is published, the site's local environment updates to it, and production gets it **only through the site's image**, like any other change to the site.
 
 Production may run a development build for a while, as long as it got there through the image. Nothing is ever installed by hand in production, and production changes only when the maintainer asks for it.
+
+## The release issue
+
+### Saying where it was tried
+
+The Release form (`Release X.Y.Z`) has an optional field, **Tried on (WordPress plugins)**: the site and the development build (`X.Y.Z-dev.N`) the maintainer tried, one per line. When it is filled in, the plugin's release notes quote it (`scripts/release-issue.py tried-on`, read only for a kind whose pack says `release: tried-on: true`). It never holds a release: the approval is still the person's acceptance of the issue, and any other kind ignores the field.

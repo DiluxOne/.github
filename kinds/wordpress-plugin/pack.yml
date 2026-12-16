@@ -326,6 +326,9 @@ settings:
 #                 DiluxOne/.github, any other {name} the caller's input
 #   defaults      an input the caller leaves out or empty, as the workflow
 #                 itself defaults it
+#   tried-on      true: the release notes quote the Release form's "Tried on
+#                 (WordPress plugins)" when a person filled it in
+#                 (scripts/release-issue.py tried-on, #1128); never blocking
 #   stable        where the version in production is published, to check the
 #                 last GitHub release against (scripts/production-version.py,
 #                 #247): `url` ({slug} the caller's input) returns JSON whose
@@ -560,6 +563,9 @@ release:
   # After the GitHub release, which ends the engine's release (#287): what
   # sends that release's zip where the kind publishes.
   publish: plugin-publish-wp.yml
+  # The Release form's "Tried on (WordPress plugins)" (#1128): read for this
+  # kind, and quoted in the release notes when present; never blocking.
+  tried-on: true
   prepare: [bash, "{central}/scripts/release-markers.sh", prepare, ., "{version}", "{main-file}", "{version-constant}"]
   defaults:
     main-file: "{slug}.php"

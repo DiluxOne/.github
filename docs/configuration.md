@@ -127,6 +127,7 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 | `release.prepare`: The command that prepares the release pull request. | each one's own, in `kinds/*/pack.yml` | `any` | `never` | a command of the engine's scripts | [`release-issue.py`](../scripts/release-issue.py) | #82 |
 | `release.defaults`: The defaults of the release's inputs. | each one's own, in `kinds/*/pack.yml` | `any` | `any` | a repository's caller inputs win | [`release-issue.py`](../scripts/release-issue.py) | #82 |
 | `release.stable`: Where the version in production is read, when it is not the last GitHub release. | each one's own, in `kinds/*/pack.yml` | `any` | `never` | where the version in production is read | [`production-version.py`](../scripts/production-version.py) | #287 |
+| `release.tried-on`: Whether the release notes quote the Release form's "Tried on (WordPress plugins)". | each one's own, in `kinds/*/pack.yml` | `any` | `never` | `true` or absent; never holds a release | [`release-issue.py`](../scripts/release-issue.py) | #1128 |
 
 ## `workflow-templates/plugin-checks-wp.yml`
 

@@ -21,7 +21,9 @@ name: WordPress plugin release
 # minus .distignore, with the .mo compiled from every languages/*.po, which
 # a plugin never commits: scripts/plugin-i18n.sh, #452), then creates the tag
 # and the GitHub release in one call with the release App's token, with the
-# changelog, what was merged, grouped by type, and the zip. The release ends
+# changelog, where the maintainer tried the development build when the
+# release issue's "Tried on" says it (#1128, never holding the release), what
+# was merged, grouped by type, and the zip. The release ends
 # there (#287): where the plugin is published next is another workflow's,
 # plugin-publish-wp.yml, which sends that very zip to wordpress.org when the
 # release is published. Nothing is ever committed to main by
@@ -221,6 +223,9 @@ jobs:
       environment: ${{ steps.next.outputs.environment }}
       dev: ${{ steps.next.outputs.dev }}
       security: ${{ steps.next.outputs.security }}
+      # verify's answer, one line of JSON, for the release notes' "Tried on"
+      # (#1128); untrusted text, read by the release job through env: only.
+      release-issue: ${{ steps.next.outputs.release-issue }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -383,6 +388,9 @@ jobs:
           # repository cannot change it), the one issue-accepted.yml acts on.
           label=$(python3 -c 'import sys; sys.path.insert(0, ".dx-central/scripts"); import policy; print(str(((policy.load_yaml(sys.argv[1]) or {}).get("issue-gate") or {}).get("label") or "accepted"))' "$DEFAULT_POLICY")
           VERSION="$version" LABEL="$label" python3 .dx-central/scripts/release-issue.py verify > "$RUNNER_TEMP/release-issue.json" || true
+          # The answer goes to the release job as one line (jq -c escapes
+          # every newline), for its notes' "Tried on" (#1128).
+          echo "release-issue=$(jq -c . "$RUNNER_TEMP/release-issue.json" 2>/dev/null || echo '{}')" >> "$GITHUB_OUTPUT"
           env_name=$(grep '^environment=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-)
           # The environment's rules. 404: the environment does not exist
           # yet (GitHub would create it, with no rule, when the job starts),
@@ -686,6 +694,21 @@ jobs:
           fi
           bash .dx-central/scripts/release-ready.sh --notes readme.txt "$VERSION" > "$RUNNER_TEMP/notes.md"
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "::error file=readme.txt::The '= ${VERSION} =' changelog entry is empty."; exit 1; }
+
+      - name: Where the development build was tried
+        if: steps.still.outputs.go == 'true'
+        # The Release form's optional "Tried on (WordPress plugins)" (#1128,
+        # docs/plugin-releases.md): the site and the X.Y.Z-dev.N the
+        # maintainer tried, quoted in the notes when a person filled it in,
+        # for a kind whose pack says `release: tried-on: true`. It is the
+        # issue's text, untrusted: it reaches the step through env: into a
+        # file, Python reads it from there, and nothing expands it. Never
+        # holds the release: empty or unreadable, it quotes nothing.
+        env:
+          RELEASE_ISSUE: ${{ needs.version.outputs.release-issue }}
+        run: |
+          printf '%s' "$RELEASE_ISSUE" > "$RUNNER_TEMP/release-issue.json"
+          ROOT=. CENTRAL=.dx-central python3 .dx-central/scripts/release-issue.py tried-on "$RUNNER_TEMP/release-issue.json" >> "$RUNNER_TEMP/notes.md" || true
 
       - name: What was merged, grouped by type
         if: steps.still.outputs.go == 'true'

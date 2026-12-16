@@ -735,6 +735,13 @@ files:
       read-by: [scripts/production-version.py]
       issue: "#287"
       says: Where the version in production is read, when it is not the last GitHub release.
+    - key: release.tried-on
+      org: any
+      repo: never
+      limit: "`true` or absent; never holds a release"
+      read-by: [scripts/release-issue.py]
+      issue: "#1128"
+      says: Whether the release notes quote the Release form's "Tried on (WordPress plugins)".
 
   # A WordPress plugin's caller of the shared workflows (#1179): an input
   # the repository passes itself in its own copy, which `sync-repos.py
