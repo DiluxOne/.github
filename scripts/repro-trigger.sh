@@ -5,7 +5,10 @@
 #           (appended to $GITHUB_OUTPUT when it is set).
 #   bug     reads VERDICT (the triage's verdict JSON) and prints true when
 #           it is bug_unconfirmed: the triage's `bug` output, whether or not
-#           the classifier read a paid add-on's roadmap (#247).
+#           the classifier read a paid add-on's roadmap (#247). ISSUE_TYPE
+#           (the issue's Type when it was opened) of Task, Feature or Docs
+#           makes it false whatever the category: those never start a
+#           reproduction from the triage (#1058).
 #   --test  the cases behind each acceptance criterion of the issue.
 # Whether the repository can reproduce the bug, and how, is
 # scripts/repro-ways.py (#352).
@@ -101,15 +104,15 @@ test_all() {
   check "a closed issue starts nothing" no triage issues closed "" User "" true
   check "a pull request event starts nothing" no triage pull_request opened "" User "" true
 
-  # bug_from VERDICT PAID WANT
+  # bug_from VERDICT PAID WANT [ISSUE_TYPE]
   bug_from() {
     total=$((total + 1))
-    got=$(VERDICT=$1 PAID=$2 bug_output)
+    got=$(VERDICT=$1 PAID=$2 ISSUE_TYPE=${4:-} bug_output)
     if [ "$got" != "$3" ]; then
       failed=$((failed + 1))
-      echo "not ok $total - bug output for '$1' paid=$2 (want $3, got $got)"
+      echo "not ok $total - bug output for '$1' paid=$2 type='${4:-}' (want $3, got $got)"
     else
-      echo "ok $total - bug output for '$1' paid=$2"
+      echo "ok $total - bug output for '$1' paid=$2 type='${4:-}'"
     fi
   }
   bug_from '{"category":"bug_unconfirmed"}' false true
@@ -118,6 +121,18 @@ test_all() {
   bug_from '{"category":"needs_info"}' false false
   bug_from '' false false
   bug_from 'not json' false false
+  # #1058: a Task, Feature or Docs issue never goes to the reproduction from
+  # the triage; a Bug, no Type or another Type keeps the category's answer.
+  for t in Task Feature Docs; do
+    bug_from '{"category":"bug_unconfirmed"}' false false "$t"
+    bug_from '{"category":"enhancement"}' false false "$t"
+  done
+  bug_from '{"category":"bug_unconfirmed"}' false true Bug
+  bug_from '{"category":"bug_unconfirmed"}' false true ""
+  bug_from '{"category":"bug_unconfirmed"}' false true Epic
+  bug_from '{"category":"bug_unconfirmed"}' false true task
+  bug_from '{"category":"enhancement"}' false false Bug
+  bug_from '{"category":"needs_info"}' false false Epic
 
   echo "$((total - failed))/$total passed"
   [ "$failed" -eq 0 ]
@@ -128,6 +143,13 @@ test_all() {
 # reproduction writes its test from the report, never from that roadmap,
 # and a repository with a paid add-on reproduced no bug on its own.
 bug_output() {
+  # A Task, Feature or Docs issue never goes to the reproduction from the
+  # triage, whatever the category (#1058): only its Type at opening is read,
+  # and any other Type (Bug, none, one of the organisation's own) keeps the
+  # category's answer. A person's repro:run still starts one on any issue.
+  case "${ISSUE_TYPE:-}" in
+    Task|Feature|Docs) echo false; return ;;
+  esac
   jq -r 'if .category == "bug_unconfirmed" then "true" else "false" end' <<<"${VERDICT:-null}" 2>/dev/null || echo false
 }
 
