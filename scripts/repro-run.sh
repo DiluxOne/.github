@@ -270,7 +270,9 @@ run() {
     [ -n "$cmd" ] || continue
     remaining
     echo "::group::$cmd"
-    rc=0; timeout "$left" bash -c "$cmd" > "$dir/setup.log" 2>&1 || rc=$?
+    # Stdin from /dev/null: a step that reads it (`npx wp-env run`, through
+    # docker compose) would swallow the steps after it (#1262).
+    rc=0; timeout "$left" bash -c "$cmd" < /dev/null > "$dir/setup.log" 2>&1 || rc=$?
     if [ "$rc" -ne 0 ]; then
       tail -n 40 "$dir/setup.log" | tee -a "$dir/output-tail.txt"
       echo "::endgroup::"
@@ -284,7 +286,7 @@ run() {
   if [ -n "$theme" ]; then
     if [[ "$theme" =~ ^[a-z0-9][a-z0-9-]{0,60}$ ]] && cmd=$(jq -r '.theme // empty' <<<"$spec") && [ -n "$cmd" ]; then
       remaining
-      timeout "$left" bash -c "${cmd//\{theme\}/$theme}" > "$dir/setup.log" 2>&1 \
+      timeout "$left" bash -c "${cmd//\{theme\}/$theme}" < /dev/null > "$dir/setup.log" 2>&1 \
         || { tail -n 20 "$dir/setup.log" >> "$dir/output-tail.txt"; limit "The theme the report names ($theme) could not be installed."; return 0; }
     else
       echo "::warning::Not a theme slug, or no way to install one: $theme"
