@@ -361,8 +361,9 @@ def infra_line(repo, run):
     try:
         jobs = [json.loads(l) for l in api_lines(f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100",
                                                  '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | [.id, .name] | @json')]
-    except (RuntimeError, ValueError) as e:
-        print(f"::warning::The failed jobs' logs could not be read ({str(e)[:200]}): the red is taken as the merge's.")
+    except (RuntimeError, ValueError):
+        # No detail: gh's error names the repository, which may be private.
+        print("::warning::A run's failed jobs could not be read: its red is taken as the merge's.")
         return ""
     for job_id, _name in jobs:
         try:
@@ -726,6 +727,18 @@ def self_test():
     check("#1272 C2: red again with no infrastructure line: reverted as before", assess(again, pr, ["checks / PHP 8.3"], checks, infra="")[0], "revert")
     check("#1272 C3: the infrastructure after the last re-run allowed: nothing reverted, the line reported",
           (assess(run(4, "failure", 3), pr, ["checks / PHP 8.3"], checks, infra=hub)[0], "auth.docker.io" in assess(run(4, "failure", 3), pr, ["checks / PHP 8.3"], checks, infra=hub)[1]), ("none", True))
+    # #1272: jobs that cannot be read are no infrastructure line, and the
+    # warning never names the (maybe private) repository gh's error names.
+    def unreadable(path, jq):
+        raise RuntimeError(f"HTTP 404: Not Found (https://api.github.com/{path})")
+    saved, globals()["api_lines"] = globals()["api_lines"], unreadable
+    import contextlib
+    import io
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        got = infra_line("DiluxOne/secret-repo", again)
+    globals()["api_lines"] = saved
+    check("#1272 infra_line: unreadable jobs are no line, and the warning keeps the repository out", (got, "secret-repo" in said.getvalue()), ("", False))
     item = {"repo": "DiluxOne/x", "sha": "abc123", "run_url": again["html_url"], "workflow": "Checks", "failed": ["checks / PHP 8.3"],
             "pr": 12, "pr_title": pr["title"], "pr_url": pr["url"], "default": "main"}
     ib = issue_body(item)
