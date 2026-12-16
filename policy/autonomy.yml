@@ -146,6 +146,21 @@ person-only:
   - "scripts/caller-contract.py"
   - "scripts/fixed-review.py"
   - "scripts/review-*"
+  # The scripts that enforce a control a workflow applies (#1233's review):
+  # who decides, the guards on accept and steer, the receipts and seals,
+  # the bot's posts and commits, the impact a review reads, the
+  # reproduction, the security patch, the agents' keys and manifests.
+  - "scripts/deciders.py"
+  - "scripts/accept-guard.sh"
+  - "scripts/steer-guard.sh"
+  - "scripts/receipts.py"
+  - "scripts/engine-post.py"
+  - "scripts/api-commit.py"
+  - "scripts/impact.py"
+  - "scripts/repro-*"
+  - "scripts/security-patch*"
+  - "scripts/agent-keys.py"
+  - "scripts/agent-manifests.py"
   - "AGENTS.md"
   - "CLAUDE.md"
   - "docs/model.md"

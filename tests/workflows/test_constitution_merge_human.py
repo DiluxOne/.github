@@ -49,6 +49,25 @@ def test_c4_critical_or_security_is_a_persons():
     # G7 refuses both before the golden rule (autopilot.py decide); the
     # policy keeps `security` among the labels a person always merges.
     assert "security" in HERE["person-merges"]
+    import subprocess
+    out = subprocess.run([sys.executable, str(ROOT / "scripts" / "autopilot.py"), "--test"], capture_output=True, text=True).stdout
+    c4 = [l for l in out.splitlines() if "#1229 C4" in l]
+    assert c4 and all(l.startswith("ok") for l in c4), c4
+
+
+# The scripts that enforce a control a workflow applies: a loosening of one
+# widens nothing no-widening.py can see, so each is a person's to merge.
+CONTROL_SCRIPTS = ["autonomy.py", "no-widening.py", "policy.py", "test-first.py", "release-gate.py", "security-gate.py",
+                   "issue-gate.sh", "issue-schema.py", "conventions.sh", "deciders.py", "accept-guard.sh", "steer-guard.sh",
+                   "receipts.py", "engine-post.py", "api-commit.py", "impact.py", "repro-run.sh", "repro-sandbox.sh",
+                   "repro-trigger.sh", "security-patch.py", "agent-keys.py", "agent-manifests.py"]
+
+
+def test_the_scripts_that_enforce_a_control_are_person_only():
+    import fnmatch
+    missing = [f for f in CONTROL_SCRIPTS
+               if (ROOT / "scripts" / f).exists() and not any(fnmatch.fnmatch(f"scripts/{f}", p) for p in HERE["person-only"])]
+    assert missing == []
 
 
 def test_c5_schema_and_repository_limits():
