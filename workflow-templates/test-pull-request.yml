@@ -138,8 +138,9 @@ jobs:
   # fork's pull request has no secrets here: issues.yml covers it, by its
   # metadata only.
   waiting:
-    # order: after the review, whose verdict and labels the board shows.
-    needs: review
+    # order: after the review, whose verdict and labels the board shows,
+    # and the auto-merge decision, whose failed merge it names (#1267).
+    needs: [review, auto-merge]
     if: always() && github.event_name == 'pull_request' && github.repository != 'DiluxOne/.github' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
