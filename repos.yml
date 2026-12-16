@@ -141,7 +141,9 @@ security:
   # Every outside contributor's workflow runs wait for a maintainer's
   # approval, not only a first-timer's (#488): GitHub's
   # fork-pr-contributor-approval, `all_external_contributors`, on public
-  # repositories.
+  # repositories. That approval is the AI's, not a person's
+  # (fork-run-approval.yml, #1237): it approves the runs of a pull request
+  # that does what its accepted issue asks, read as text, never run.
   fork_pr_approval: public-only
 
 # Files every repository carries because GitHub reads them only from the

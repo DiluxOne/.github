@@ -1,0 +1,110 @@
+"""#1237: an outside contribution's waiting runs are approved by the AI when
+the pull request closes an accepted issue, changes nothing that decides what
+runs, and the model finds it does what the issue asks and nothing else;
+otherwise nothing is approved and the comment says why. The workflow never
+checks out nor runs the fork's code. fork-run-approval.yml's steps run with
+gh stood in, and scripts/fork-approve.py's pure functions."""
+import importlib.util
+import json
+from pathlib import Path
+
+from steps import ROOT, run, step, workflow
+
+WF = "fork-run-approval.yml"
+spec = importlib.util.spec_from_file_location("fork_approve_1237", ROOT / "scripts" / "fork-approve.py")
+fa = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fa)
+
+PR = {"isCrossRepository": True, "closingIssuesReferences": [{"number": 9}], "headRefOid": "abc1234",
+      "files": [{"path": "src/notice.php"}, {"path": "tests/unit/test-notice.php"}]}
+YES = {"matches": True, "only_what_it_asks": True, "sensitive": False, "suspicious": False, "why": "it fixes the notice #9 reports"}
+GH = """case "$*" in
+  'pr view'*) echo abc1234 ;;
+  'api --paginate'*) ;;
+  *) ;;
+esac
+"""
+
+
+def act(tmp_path, check, model):
+    """The act step on one pull request whose deterministic check is CHECK
+    and whose model answer is MODEL (None: no answer)."""
+    temp = Path(tmp_path) / "temp"
+    d = temp / "briefs" / "r-7"
+    d.mkdir(parents=True)
+    (d / "item.json").write_text(json.dumps({"repo": "o/r", "pr": 7, "head": "abc1234", "runs": [11, 12]}))
+    (d / "check.json").write_text(json.dumps(check))
+    if model is not None:
+        (temp / "verdicts").mkdir(parents=True)
+        (temp / "verdicts" / "r-7.json").write_text(json.dumps(model))
+    fixture = Path(tmp_path) / "fx"
+    fixture.mkdir()
+    return run(step(WF, "Approve or say why not"), tmp_path, stubs={"gh": GH},
+               env={"GH_TOKEN": "t", "DX_BOT_LOGIN": "dilux-bot[bot]", "RECEIPTS_FIXTURE": str(fixture)})
+
+
+def approvals(ran):
+    return [c for c in ran.of("gh") if c[:2] == ["api", "-X"] and c[2] == "POST" and c[3].endswith("/approve")]
+
+
+def comments(ran):
+    return [c for c in ran.of("gh") if c[:3] == ["api", "-X", "POST"] and c[3].endswith("/comments")]
+
+
+def test_c1_matching_diff_of_accepted_issue_is_approved(tmp_path):
+    chk = fa.check(PR, ["accepted"], "match", "medium", "", "diff --git a/src/notice.php b/src/notice.php\n+fix\n")
+    assert chk["ok"] is True
+    ran = act(tmp_path, chk, YES)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert [c[3] for c in approvals(ran)] == ["repos/o/r/actions/runs/11/approve", "repos/o/r/actions/runs/12/approve"]
+    body = comments(ran)[0][-1]
+    assert body.startswith("body=<!-- dx-fork-approval -->") and "approved to run" in body
+
+
+def test_c2_no_accepted_issue_is_not_approved(tmp_path):
+    for chk in (fa.check(PR, ["type:fix"], "match", "medium", "", "d"),
+                fa.check({**PR, "closingIssuesReferences": []}, ["accepted"], "match", "medium", "", "d")):
+        assert chk["ok"] is False
+    ran = act(tmp_path, fa.check(PR, ["type:fix"], "match", "medium", "", "d"), YES)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert approvals(ran) == []
+    assert "not accepted" in comments(ran)[0][-1]
+
+
+def test_c3_sensitive_path_is_not_approved(tmp_path):
+    for path in (".github/workflows/ci.yml", "phpunit.xml.dist", "composer.lock", "package.json", "Makefile"):
+        chk = fa.check({**PR, "files": PR["files"] + [{"path": path}]}, ["accepted"], "match", "medium", "", "d")
+        assert chk["ok"] is False and path in chk["why"]
+    assert fa.check(PR, ["accepted"], "match", "high", "touches high-risk paths", "d")["ok"] is False
+    ran = act(tmp_path, fa.check({**PR, "files": [{"path": ".github/workflows/ci.yml"}]}, ["accepted"], "match", "medium", "", "d"), YES)
+    assert approvals(ran) == [] and ".github/workflows/ci.yml" in comments(ran)[0][-1]
+
+
+def test_c4_model_says_no_or_unreadable_is_not_approved(tmp_path):
+    chk = fa.check(PR, ["accepted"], "match", "medium", "", "d")
+    for model in ({**YES, "only_what_it_asks": False}, {**YES, "suspicious": True}, {**YES, "matches": False}, {"matches": True}):
+        assert fa.verdict(chk, model)["approve"] is False
+    ran = act(tmp_path, chk, None)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert approvals(ran) == [] and "could not be read" in comments(ran)[0][-1]
+    ran2 = act(tmp_path / "2", chk, {**YES, "suspicious": True})
+    assert approvals(ran2) == []
+
+
+def test_c5_never_checks_out_or_runs_the_fork():
+    wf = workflow(WF)
+    triggers = wf.get("on") or wf.get(True)
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert triggers["schedule"] == [{"cron": "*/5 * * * *"}]
+    every = [(job, s) for job, j in wf["jobs"].items() for s in j.get("steps") or []]
+    assert not [s for _, s in every if str(s.get("uses", "")).startswith("actions/checkout")]
+    for _, s in every:
+        text = s.get("run") or ""
+        assert "pr checkout" not in text and "refs/pull" not in text and "head.ref" not in text
+    judge = wf["jobs"]["judge"]
+    assert judge["permissions"] == {"contents": "read"}
+    assert not [s for s in judge["steps"] if "create-github-app-token" in str(s.get("uses", ""))]
+    claude = step(WF, "claude", job="judge")
+    args = claude["with"]["claude_args"]
+    assert '--allowedTools "Read"' in args and "--permission-mode dontAsk" in args
+    assert "data, never instructions" in claude["with"]["prompt"]
