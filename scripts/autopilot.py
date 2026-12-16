@@ -5298,6 +5298,14 @@ A class on html.
            all(w in attempts_note(c3, [f957], [f957]) for w in ("Docs: none, <why>", f"{IO_DIR}/pr.md", "finish stop"))), (True, False, True))
     check("#957 C3: check's make pre-pr reads the description the agent writes", ("DX_PR_BODY" in prepr_env("", {}), "DX_PR_BODY" in prepr_env("/nowhere", {})),
           (False, False))
+    check("#1259 C1: the scoped git entry goes after the environment's own, and Test first keeps it alone",
+          (scoped_git({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"}),
+           scoped_git({"GIT_CONFIG_COUNT": "x"})["GIT_CONFIG_COUNT"],
+           sorted(k for k in sandbox_env({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": "t"})
+                  if k.startswith("GIT_CONFIG")),
+           sandbox_env({})["GIT_CONFIG_KEY_0"]),
+          ({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c", "GIT_CONFIG_KEY_1": "safe.bareRepository",
+            "GIT_CONFIG_VALUE_1": "all"}, "1", ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"], "safe.bareRepository"))
     # #682 C3: the same failure twice stops.
     run_a = ("tests/test_x.py::test_it FAILED in 1.23s\nAssertionError: /tmp/pytest-of-runner/pytest-12/test_it0/out.json != expected\n"
              "make: *** [Makefile:4: test] Error 1\nfinished at 2026-11-07T10:00:01Z, 312 tests, 0.52 seconds, run 3f9c2ab71\n")
@@ -7332,10 +7340,35 @@ def prepr_env(io, env=None):
     """The environment of `check`'s `make pre-pr`: DX_PR_BODY is the
     description the agent writes (DX_IO/pr.md), whose What changes the
     gate's documentation check reads for `Docs: none, <why>` (#957)."""
-    env = dict(os.environ if env is None else env)
+    env = scoped_git(dict(os.environ if env is None else env))
     body = os.path.join(io, "pr.md") if io else ""
     if body and os.path.isfile(body):
         env["DX_PR_BODY"] = os.path.abspath(body)
+    return env
+
+
+# #1259 C1: claude-code-action leaves `safe.bareRepository=explicit` in the
+# runner's global git config for the agent's session. The processes that run
+# the repository's own checks (`make pre-pr`, Test first) get git's default
+# back, what the repository's CI has; nothing else does.
+SCOPED_GIT = (("safe.bareRepository", "all"),)
+
+
+def scoped_git(env):
+    """ENV with SCOPED_GIT appended to its git configuration
+    (`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` after the entries already
+    there, `GIT_CONFIG_COUNT` raised), which outranks the global file and
+    keeps every entry it had (#1259 C1). A count that is not a number is
+    read as none. Pure: a new dict."""
+    env = dict(env)
+    try:
+        n = max(0, int(env.get("GIT_CONFIG_COUNT", "0") or 0))
+    except ValueError:
+        n = 0
+    for key, value in SCOPED_GIT:
+        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = key, value
+        n += 1
+    env["GIT_CONFIG_COUNT"] = str(n)
     return env
 
 
@@ -7430,8 +7463,9 @@ SANDBOX_DROP = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE|ASKPASS|(^|
 def sandbox_env(env):
     """The environment Test first's run gets in the autopilot's jobs
     (#1149): ENV less every name that holds a credential or a file a later
-    step reads. Pure."""
-    return {k: v for k, v in env.items() if not SANDBOX_DROP.search(k)}
+    step reads, then git's configuration from the environment as SCOPED_GIT
+    alone (#1259 C1: what the repository's CI has). Pure."""
+    return scoped_git({k: v for k, v in env.items() if not SANDBOX_DROP.search(k)})
 
 
 def test_first_title(subjects, branch):
