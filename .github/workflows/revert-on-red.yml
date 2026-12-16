@@ -15,8 +15,9 @@ name: Revert on red
 #     next sweep reads the verdict: green, and the report says it was flaky
 #     and nothing is reverted; red again, and the red holds;
 #   - a red that holds, whose failed jobs' logs show the infrastructure (a
-#     registry's rate limit or refusal, a runner lost: autopilot.py
-#     infra_failure, #1272): never reverted; its failed jobs run again on a
+#     registry's rate limit or refusal, a runner lost: revert.py
+#     infra_cause, #1272; a timeout or a 5xx line is not enough, a test
+#     can print one): never reverted; its failed jobs run again on a
 #     later sweep, and after the last re-run allowed (attempt 3) the report
 #     names the run and the line for a person;
 #   - a red that holds: the revert, committed first; then a Bug issue

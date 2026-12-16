@@ -17,6 +17,13 @@ LOG_429 = "\n".join(["2026-12-10T09:14:01Z > wp-env start", "2026-12-10T09:14:02
 LOG_RED = "\n".join(["2026-12-10T09:14:01Z > phpunit", "2026-12-10T09:14:02Z There was 1 failure:",
                      "2026-12-10T09:14:03Z 1) SyncTest::test_retry_once", "Failed asserting that false is true.",
                      "2026-12-10T09:14:04Z ##[error]Process completed with exit code 1."])
+# A real red whose log says "timeout": a flag, a test's name, its message,
+# a 5xx it asserted on. GitHub's transient reading (waiting.TRANSIENT)
+# takes these lines; the revert does not.
+LOG_RED_TIMEOUT = "\n".join(["2026-12-10T09:14:01Z > phpunit --timeout=30", "2026-12-10T09:14:02Z There was 1 failure:",
+                             "2026-12-10T09:14:03Z 1) SyncTest::test_retry_after_timeout",
+                             "Failed asserting that the request timed out. Got HTTP/1.1 503 Service Unavailable, connection reset",
+                             "2026-12-10T09:14:04Z ##[error]Process completed with exit code 1."])
 JOB = "checks / PHP 8.3"
 CHECKS = {JOB: "success"}
 PR = {"number": 313, "title": "fix(sync): retry once", "url": "https://github.com/DiluxOne/x/pull/313",
@@ -77,10 +84,10 @@ def scan(monkeypatch, tmp_path, mod, attempt, log):
 def test_c1_registry_rate_limit_is_not_reverted(monkeypatch, tmp_path):
     mod = load()
     # The engine's reading of the infrastructure knows a registry's refusal.
-    assert mod.autopilot.infra_failure(LOG_429) == DOCKER_429.strip()
+    assert mod.infra_cause(LOG_429) == DOCKER_429.strip()
     for line in ("toomanyrequests: You have reached your pull rate limit.", "npm ERR! 429 Too Many Requests - GET https://registry.npmjs.org/x",
                  "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429"):
-        assert mod.autopilot.infra_failure(line) == line, line
+        assert mod.infra_cause(line) == line, line
     # Red on the merge and again on its re-run, for the registry: re-run later, with the line as the reason.
     action, why = mod.assess(run(2), PR, [JOB], CHECKS, infra=DOCKER_429)
     assert action == "rerun"
@@ -93,7 +100,7 @@ def test_c1_registry_rate_limit_is_not_reverted(monkeypatch, tmp_path):
 def test_c2_a_real_red_is_still_reverted(monkeypatch, tmp_path):
     mod = load()
     # A test that fails is the change's: no infrastructure line in its log.
-    assert mod.autopilot.infra_failure(LOG_RED) == ""
+    assert mod.infra_cause(LOG_RED) == ""
     # As before: the call the scan made before #1272, and the scan that now reads the log.
     assert mod.assess(run(2), PR, [JOB], CHECKS)[0] == "revert"
     plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_RED)
@@ -103,7 +110,7 @@ def test_c2_a_real_red_is_still_reverted(monkeypatch, tmp_path):
 
 def test_c3_infrastructure_after_the_last_rerun_is_reported(monkeypatch, tmp_path):
     mod = load()
-    assert mod.autopilot.infra_failure(LOG_429) == DOCKER_429.strip()
+    assert mod.infra_cause(LOG_429) == DOCKER_429.strip()
     # Attempt 3: the last re-run allowed (autopilot.infra_plan) still shows the registry.
     action, why = mod.assess(run(3), PR, [JOB], CHECKS, infra=DOCKER_429)
     assert action == "none"
@@ -113,3 +120,13 @@ def test_c3_infrastructure_after_the_last_rerun_is_reported(monkeypatch, tmp_pat
     line = next(l for l in report.splitlines() if "Plugin checks" in l)
     assert "left alone" in line and "auth.docker.io" in line and "actions/runs/49895320958" in line
     assert "revert planned" not in report
+
+
+def test_c2_a_real_red_that_says_timeout_is_still_reverted(monkeypatch, tmp_path):
+    mod = load()
+    # The engine's wider reading takes the line; the revert's does not.
+    assert mod.autopilot.infra_failure(LOG_RED_TIMEOUT) != ""
+    assert mod.infra_cause(LOG_RED_TIMEOUT) == ""
+    plan, report = scan(monkeypatch, tmp_path, mod, 2, LOG_RED_TIMEOUT)
+    assert [p["kind"] for p in plan] == ["revert"]
+    assert "revert planned" in report

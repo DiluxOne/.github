@@ -34,10 +34,11 @@ What is red, and when it is reverted (assess):
     passes is flaky, said in the report, and nothing is reverted; one that
     fails again holds, and the merge is reverted;
   - unless a failed job's log of that attempt shows the infrastructure (a
-    registry's rate limit or refusal, a runner lost: autopilot.infra_failure,
-    #1272): then nothing is reverted, the failed jobs run again on a later
-    sweep while autopilot.infra_plan allows it (to attempt 3), and then the
-    report names the run and the line for a person;
+    registry's rate limit or refusal, a runner lost: infra_cause, #1272; a
+    timeout or a 5xx line is not enough, a test can print one): then
+    nothing is reverted, the failed jobs run again on a later sweep while
+    autopilot.infra_plan allows it (to attempt 3), and then the report
+    names the run and the line for a person;
   - never a revert's own merge, never twice (the `reverted` label, or the
     Bug issue that names the commit), never with DX_AUTOPILOT=off or the
     autopilot off in the policy (the repository's .github/autonomy.yml can
@@ -135,7 +136,7 @@ def is_revert(pr):
 def assess(run, pr, failed_jobs, pr_checks, already=False, infra=""):
     """What to do with the run where a workflow's red began -> (action, why).
     action: none, rerun or revert. INFRA is the line of a failed job's log
-    that shows the infrastructure failed it (autopilot.infra_failure, #1272):
+    that shows the infrastructure failed it (infra_cause, #1272):
     a red that held on its re-run with one is re-run again on a later sweep
     while the attempts allow it (autopilot.infra_plan), then left to a person
     with the line, never reverted. Pure: everything is read before."""
@@ -353,10 +354,25 @@ def failed_jobs(repo, run_id):
                                              '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name | @json')]
 
 
+def infra_cause(log):
+    """The first line of LOG that shows the runner or a registry failed the
+    job (autopilot.INFRA: a runner shut down, lost or out of disk, killed
+    with exit code 143, a registry's 429 or refusal), "" when none (#1272).
+    Not autopilot.infra_failure as a whole: its GitHub-transient reading
+    (waiting.TRANSIENT) takes any `timeout`, `timed out`, `connection
+    reset` or 5xx line, which a test the merge broke can print, and such a
+    red is the merge's, reverted as before. Pure."""
+    for line in str(log or "").splitlines():
+        if autopilot.INFRA.search(line):
+            return line.strip()
+    return ""
+
+
 def infra_line(repo, run):
-    """autopilot.infra_failure's line in the log of the first failed job of
-    the run's attempt that failed (#1272), or "" when none shows one or the
-    jobs cannot be read (the revert as before)."""
+    """infra_cause's line in the log of a failed job of the run's attempt
+    that failed (#1272): each failed job in turn (the first 100 the API
+    lists), the first line found; "" when none shows one or the jobs cannot
+    be read (the revert as before)."""
     attempt = int(run.get("run_attempt") or 1)
     try:
         jobs = [json.loads(l) for l in api_lines(f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100",
@@ -367,7 +383,7 @@ def infra_line(repo, run):
         return ""
     for job_id, _name in jobs:
         try:
-            line = autopilot.infra_failure(gh("api", f"repos/{repo}/actions/jobs/{job_id}/logs"))
+            line = infra_cause(gh("api", f"repos/{repo}/actions/jobs/{job_id}/logs"))
         except RuntimeError:
             continue
         if line:
@@ -727,6 +743,12 @@ def self_test():
     check("#1272 C2: red again with no infrastructure line: reverted as before", assess(again, pr, ["checks / PHP 8.3"], checks, infra="")[0], "revert")
     check("#1272 C3: the infrastructure after the last re-run allowed: nothing reverted, the line reported",
           (assess(run(4, "failure", 3), pr, ["checks / PHP 8.3"], checks, infra=hub)[0], "auth.docker.io" in assess(run(4, "failure", 3), pr, ["checks / PHP 8.3"], checks, infra=hub)[1]), ("none", True))
+    check("#1272 infra_cause: a registry's 429 is the infrastructure", infra_cause(f"> wp-env start\n{hub}\n##[error]exit 1"), hub)
+    check("#1272 infra_cause: a runner lost is the infrastructure",
+          infra_cause("##[error]The runner has received a shutdown signal."), "##[error]The runner has received a shutdown signal.")
+    for said in ("1) SyncTest::test_retry_after_timeout", "Failed asserting that the request timed out.", "curl: (28) Operation timed out",
+                 "> phpunit --timeout=30", "Error: connect ETIMEDOUT 10.0.0.1:443", "HTTP/1.1 503 Service Unavailable", "connection reset by peer"):
+        check(f"#1272 infra_cause: a test's {said!r} is the merge's, not the infrastructure", infra_cause(f"> phpunit\n{said}\n##[error]exit 1"), "")
     # #1272: jobs that cannot be read are no infrastructure line, and the
     # warning never names the (maybe private) repository gh's error names.
     def unreadable(path, jq):
