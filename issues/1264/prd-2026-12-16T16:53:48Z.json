@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1264,
+  "prd_sha256": "2065177f183f3a858da84bab5970d1b46ae9223f67962f5dc981f82a3cb0186d",
+  "prd": "### Problem\n\nA Bug whose fix changes tests alone (a flaky test, DiluxOne/diluxone-users-wordpress#317 for #316) cannot pass Test first: its branch and type are `fix` (from the issue's Type), so the check asks for a test that fails at the base, and no test can fail before a change that alters no code. The autopilot stopped there (needs-human); retitling it `test:` does not help, since the autopilot's own Test first reads the branch's type, and letting a title choose the type would let any fix skip the check.\n\n### Scope\n\n`scripts/test-first.py plan` passes a pull request whose changed files are all on the tests' side (a declared test, a not-test, or a file under the literal folder a test's glob starts with, such as `tests/`), whatever its type, with a message that says so. rules/test-first.md says it.\n\n### Out of scope\n\nHow the autopilot names a branch; the review's reading of the change.\n\n### Acceptance criteria\n\n- C1: Given a `fix` pull request that changes only files under the declaration's test folder, when Test first plans it, then it passes without running a test and says the change is to tests alone.\n- C2: Given a `fix` pull request that changes a test and a file of code, when Test first plans it, then it still needs a test that fails at the base (`no-test` when none is declared).\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T16:53:48Z",
+  "policy": "DiluxOne/.github@e8cee1fe2ad679ce181eed0e00c53c1346ae1054",
+  "how": "own-bug"
+}
