@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1241,
+  "prd_sha256": "132677f10234fe1fbb3e25fc228eddd371cd8b24c2ace44eef6363da2518af20",
+  "prd": "### Problem\n\nThe sync would remove a cap two plugins need, and their Dependabot pull requests cannot merge.\n\n### Scope\n\nrepos.yml (the two entries).\n\n### Out of scope\n\nThe kind's template, which keeps every dependency on its latest version.\n\n### Acceptance criteria\n\n- [ ] C1: Given repos.yml, when `sync-repos.py dependabot` renders the file for diluxone-slider-wordpress or diluxone-multisite-user-sync-wordpress, then its composer entry ignores `phpunit/phpunit` from 13.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T05:49:43Z",
+  "policy": "DiluxOne/.github@d0d01f7a701b4c95fb146be8a6cb3bf9c95ade71",
+  "how": "own-bug"
+}
