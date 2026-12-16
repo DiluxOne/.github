@@ -3844,7 +3844,9 @@ def read_io(name):
 def engine_repo(repo):
     """The organisation's own repository (#498), where the engine (its
     workflows, scripts, policy and packs) is what the issues change: the
-    autopilot changes it there, and a person merges every such change."""
+    autopilot changes it there; a change merges on its own when green and
+    widening nothing, but one to a `person-only` path, which a person
+    merges (#1229)."""
     return repo == org.CENTRAL
 
 
@@ -3860,9 +3862,11 @@ def protected_rule(ev, number, repo=""):
     stop = f"still write the Spec, then run `NUMBER={number} {HELPER} finish stop \"<why, in one or two sentences>\"` and end."
     if engine_repo(repo):
         return ("This is the organisation's own repository: its engine (.github/workflows/, scripts/, policy/, kinds/) is what "
-                "its issues change, so change it wherever the PRD needs, and a person merges the pull request. Say in the "
-                "pull request every permission, secret, lane or limit the change widens, so that person reads it before "
-                f"merging. If the change needs anything outside the PRD's scope, {stop}")
+                "its issues change, so change it wherever the PRD needs. G7 merges the pull request on its own when the review "
+                "is green and the change widens no permission, secret, lane or limit (scripts/no-widening.py); a change to a "
+                "path that defines the controls (`person-only` in policy/autonomy.yml: the policies, the review, the gates, the "
+                "workflows) a person merges (#1229). Say in the pull request every permission, secret, lane or limit the change "
+                f"widens, so a person reads it before merging. If the change needs anything outside the PRD's scope, {stop}")
     if not ev:
         return ("Change the code wherever the PRD needs, scripts/ and kinds/ included: here they are ordinary code, and G7 "
                 "decides the merge by the lane's caps like any other path. Only a change to this repository's own policy files "
@@ -6083,9 +6087,25 @@ Clamp the value in Sum::add.
                                                     sfiles, head + ["scripts/x.py"], "", widening=[])
     check("#561 C4 decide: scripts/ in a product repository that declares nothing merges by the lane's caps",
           (sdec("o/product")[0], sdec("o/product", risk="high")[0]), (True, False))
-    check("#561 C4 decide: scripts/ in a product repository that declares it protected, or in the organisation's own, is a person's",
+    check("#561 C4 decide: scripts/ in a product repository that declares it protected is a person's; in the organisation's own it merges (#1229)",
           (sdec("o/product", {"constitution": ["scripts/**"]})[0], sdec(sys.modules["org"].CENTRAL)[0], "scripts/x.py" in sdec("o/product", {"constitution": ["scripts/**"]})[1]),
-          (False, False, True))
+          (False, True, True))
+    # #1229: a person's accepted issue in the organisation's own repository.
+    cpol = autonomy.merge(org, {}, sys.modules["org"].CENTRAL)
+    cdec = lambda f, widening=(), risk="high", body=spec, labels=(): decide(cpol, body, risk, "high", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts", f],
+                                                                         head + [f], "", widening=list(widening), issue_labels=list(labels))
+    check("#1229 C1 decide: the engine's scripts/ or kinds/, green and widening nothing, merges within constitution-merge (high)",
+          (cdec("scripts/autopilot.py")[0], cdec("kinds/wordpress-plugin/pack.yml")[0]), (True, True))
+    check("#1229 C1 decide: still not while the review blocks", decide(cpol, spec, "low", "low", "true", "true", ["header.php", "tests/e2e/toggle.spec.ts", "scripts/x.py"],
+                                                                       head + ["scripts/x.py"], "", widening=[])[0], False)
+    check("#1229 C2 decide: a person-only path is a person's, and the reason names it",
+          (cdec("policy/autonomy.yml")[0], cdec("rules/test-first.md")[0], cdec("scripts/review-type.sh")[0], "policy/autonomy.yml" in cdec("policy/autonomy.yml")[1]),
+          (False, False, False, True))
+    check("#1229 C3 decide: a widening, or not knowing, is a person's",
+          (cdec("scripts/x.py", ["x.yml: job a gets contents it did not have"])[0], cdec("scripts/x.py", ["unknown"])[0]), (False, False))
+    check("#1229 C4 decide: Critical or security is a person's",
+          ("### Criticality\n\nNormal" in spec, cdec("scripts/x.py", body=spec.replace("### Criticality\n\nNormal", "### Criticality\n\nCritical"))[0],
+           cdec("scripts/x.py", labels=["accepted", "security"])[0]), (True, False, False))
     check("#561 C4 decide: a product repository's workflow or own policy is still a person's",
           [decide(autonomy.merge(org, {}, "o/product"), spec, "low", "low", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts", f], head + [f], "", widening=[])[0]
            for f in (".github/workflows/ci.yml", ".github/autonomy.yml")], [False, False])

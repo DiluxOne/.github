@@ -114,8 +114,13 @@ Rules for any coding agent working in `DiluxOne/.github`.
   anywhere (.github/review-policy.yml), and a reproduced bug's fix (the
   `bugfix-reproduced` lane, #397) to the policies alone (policy/autonomy.yml,
   the review policies) that widens no permission, lane or limit, which
-  `scripts/no-widening.py` checks from git before G7 merges it; a fix to
-  code here is still a person's to merge.
+  `scripts/no-widening.py` checks from git before G7 merges it. An
+  autopilot pull request of an issue a person accepted (#1229) merges here
+  on its own too when the review is green and it widens no permission,
+  secret, lane or limit, unless it touches what defines the controls
+  (`person-only` in policy/autonomy.yml: the policies, the review, its
+  rules and profiles, the gates, the workflows, this file): those are
+  still a person's to merge.
 - Workflows are reusable (`on: workflow_call`) unless they are specific to this
   repository. Name them after what they do; add a stack suffix (`-wp`) only
   when the steps are stack-specific.

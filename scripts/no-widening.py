@@ -12,7 +12,9 @@ does any other change to a protected path: a script, a rule, a review
 profile, a workflow's steps are code and words whose meaning no check can
 compare, so a person reads them (fails closed). Only the policies below are
 data it reads whole; a reproduced bug's fix elsewhere in the constitution
-is still accepted and worked by the autopilot, and a person merges it.
+is still accepted and worked by the autopilot, and a person merges it. A
+person's accepted issue in the organisation's own repository (#1229) uses
+it too: there only a `person-only` path counts as code or words.
 
 What widens:
   policy/autonomy.yml, .github/autonomy.yml
@@ -43,11 +45,18 @@ What widens:
     stricter by REPO_AUTONOMY, the repository's .github/autonomy.yml), a
     workflow's steps included
     any change: code can widen autonomy without moving any of the points
-    above, and no check can read what code means
+    above, and no check can read what code means; for a person's accepted
+    issue (LANE human-issue or delegated, #1229) only a `person-only` path:
+    the person accepted the change, the review checks it against the
+    issue, and the release lane's scenarios run it before v7 moves
 
-  no-widening.py check BASE HEAD   in a clone that has both commits: one
+  no-widening.py check BASE HEAD [LANE]
+                                   in a clone that has both commits: one
                                    line per widening, exit 1; nothing, exit
-                                   0; exit 2 when it could not tell
+                                   0; exit 2 when it could not tell. LANE
+                                   human-issue or delegated (#1229): a
+                                   protected path that is code or words
+                                   counts only when it is `person-only`
   no-widening.py --test            self-test
 """
 import fnmatch
@@ -94,7 +103,7 @@ def autonomy_widens(base, head, where):
     base, head = base if isinstance(base, dict) else {}, head if isinstance(head, dict) else {}
     out = []
     say = lambda what: out.append(f"{where}: {what}")
-    known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "constitution", "person-merges",
+    known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "constitution", "person-only", "person-merges",
              "autopilot-mode", "planned-release", "security-patch", "lanes"}
     if head.get("autopilot") is True and base.get("autopilot") is not True:
         say("the autopilot switched on")
@@ -107,7 +116,7 @@ def autonomy_widens(base, head, where):
         if key not in bb or not isinstance(value, (int, float)) or value > bb[key]:
             if value != bb.get(key):
                 say(f"budgets-usd.{key} raised")
-    for key in ("constitution", "person-merges"):
+    for key in ("constitution", "person-only", "person-merges"):
         gone = [p for p in as_list(base.get(key)) if p not in as_list(head.get(key))]
         if gone:
             say(f"{key}: {', '.join(map(str, gone))} removed")
@@ -306,7 +315,19 @@ def repo_autonomy_widens(org, base, head, where):
     return autonomy_widens(autonomy.merge(org, as_repo(base)), autonomy.merge(org, as_repo(head)), where)
 
 
-def check(base, head, protected=None):
+def person_only_paths():
+    """What is always a person's (#1229): the organisation's `person-only`,
+    with the repository's own."""
+    repo = autonomy.load(os.environ.get("REPO_AUTONOMY") or "")
+    return autonomy.merge(org_policy(), repo if isinstance(repo, dict) else {}).get("person-only") or list(autonomy.PERSON_ONLY_ALWAYS)
+
+
+def check(base, head, protected=None, person_only=None):
+    """The widenings of BASE..HEAD. PERSON_ONLY (#1229, a person's accepted
+    issue): a protected path that is code or words counts only when it is
+    one of these; the review and the release lane's scenarios read the rest
+    of the engine's code. None (any other lane): every protected path
+    counts, as before."""
     protected = protected_paths() if protected is None else protected
     fork = git("merge-base", base, head).strip()
     # NUL-separated: a path git would quote (a tab, a quote, a non-ASCII
@@ -325,7 +346,8 @@ def check(base, head, protected=None):
             continue
         if WORKFLOW.match(path):
             out += workflow_widens(at(fork, path), at(head, path), path)
-        if any(fnmatch.fnmatch(path, p) for p in protected):
+        if any(fnmatch.fnmatch(path, p) for p in protected) and (
+                person_only is None or any(fnmatch.fnmatch(path, p) for p in person_only)):
             out.append(f"{path}: a protected path that is code or words, which no check can read; a person reads what it changes")
     return out
 
@@ -361,6 +383,8 @@ def self_test():
     ok("a lane's origin changed widens", w(setter(lambda p: p["lanes"]["platform"]["origin"]["workflows"].append("x.yml"))), ["p: lanes.platform.origin changed"])
     ok("a protected path removed widens", w(setter(lambda p: p["constitution"].remove("scripts/**"))), ["p: constitution: scripts/** removed"])
     ok("a protected path added does not", w(setter(lambda p: p["constitution"].append("x/**"))), [])
+    ok("#1229 a person-only path removed widens", w(setter(lambda p: p["person-only"].remove("scripts/autonomy.py"))), ["p: person-only: scripts/autonomy.py removed"])
+    ok("#1229 the person-only paths in force: the policy's", "policy/**" in person_only_paths(), True)
     ok("a person-merges label removed widens", w(setter(lambda p: p.__setitem__("person-merges", []))), ["p: person-merges: security removed"])
     ok("more budget widens", w(setter(lambda p: p["budgets-usd"].__setitem__("autopilot-work", 50))), ["p: budgets-usd.autopilot-work raised"])
     ok("more rounds widen", w(setter(lambda p: p.__setitem__("autopilot-rounds", 9))), ["p: autopilot-rounds raised"])
@@ -447,12 +471,19 @@ def self_test():
             write("src.txt", "fixed\n")
             g("add", "-A")
             g("commit", "-qm", "code")
+            code = g("rev-parse", "HEAD")
+            ok("#1229 C1 check: a person's issue, code outside person-only widens nothing; a person-only path does",
+               check(base, code, prot, ["policy/**", "rules/**"]), [f"{p}: a protected path that is code or words, which no check can read; a person reads what it changes"
+                                                                   for p in ("policy/other.yml", "rules/x.md")])
             ok("check: any other protected path is code or words, a person's; a path outside the constitution is not",
                check(base, g("rev-parse", "HEAD"), prot), [f"{p}: a protected path that is code or words, which no check can read; a person reads what it changes"
                                                          for p in ("kinds/x/pack.yml", "policy/other.yml", "rules/x.md", "scripts/repro-run.sh")])
             g("reset", "-q", "--hard", fix)
             write(".github/workflows/w.yml", "on: [push]\npermissions: {contents: write}\njobs:\n  j: {runs-on: x, steps: []}\n")
             g("commit", "-qam", "widen")
+            ok("#1229 C3 check: a person's issue that raises a workflow's permission still widens",
+               check(base, g("rev-parse", "HEAD"), [".github/**"], ["policy/**"])[:2],
+               [".github/workflows/w.yml: the workflow's permissions raised (contents)", ".github/workflows/w.yml: job j gets contents it did not have"])
             ok("check: a fix that raises a workflow's permission", check(base, g("rev-parse", "HEAD"), []),
                [".github/workflows/w.yml: the workflow's permissions raised (contents)", ".github/workflows/w.yml: job j gets contents it did not have"])
             ok("check: a workflow is code too: its steps are a person's when it is protected", check(base, g("rev-parse", "HEAD"), [".github/**"])[-1],
@@ -501,9 +532,10 @@ def self_test():
 def main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
-    if argv[:1] == ["check"] and len(argv) == 3:
+    if argv[:1] == ["check"] and len(argv) in (3, 4):
         try:
-            found = check(argv[1], argv[2])
+            lane = argv[3] if len(argv) == 4 else ""
+            found = check(argv[1], argv[2], person_only=person_only_paths() if lane in autonomy.PERSON_LANES else None)
         except (RuntimeError, ValueError, OSError) as err:
             print(f"could not tell: {err}")
             return 2

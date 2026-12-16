@@ -133,7 +133,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    `bugfix-reproduced` lane, within its `constitution-merge`, when the
    change widens no permission, lane or limit, which only the policies,
    data it reads whole, can show:
-   [`scripts/no-widening.py`](../scripts/no-widening.py), #397), it adds no
+   [`scripts/no-widening.py`](../scripts/no-widening.py), #397; and in
+   DiluxOne/.github, for an issue a person accepted, within the lane's
+   `constitution-merge` when it widens nothing and touches no
+   `person-only` path, #1229), it adds no
    public surface of its kind (`surface.yml`) unless its issue is a Feature
    (escalation, #193; what cannot be told, in a repository `repos.yml` does
    not list or with several kinds, counts as surface; an unclassified
