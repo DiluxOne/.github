@@ -18,7 +18,8 @@ name: Autopilot in step with main
 # find its branch moved and lose the round; it is left for the next pass,
 # and so is one whose runs cannot be read. A pull request whose state GitHub has not worked out yet is left
 # to the next sweep. An issue that waits for another autopilot pull request
-# on the engine's core (`core_wait` on its board, #563, #802) gets its
+# (a person's accepted one, or a lane's accepted by policy, found by its
+# `lane:<name>`, #1231) on the engine's core (`core_wait` on its board, #563, #802) gets its
 # `autopilot:continue` once no open one touches the core its Spec touches
 # (and the core files its own draft's diff changes, `core_files` on its
 # board, #1177 C6): within minutes of the close that frees it, merged or
@@ -390,21 +391,32 @@ jobs:
             esac
           done 3< "$RUNNER_TEMP/prs.txt"
           # The issues that wait for a pull request on the core (#563): the
-          # accepted open ones whose board says `core_wait` (#802). Search
-          # gives 1000 at most: when it found more than it gave (its
-          # total_count), or the count cannot be read, those read are still
-          # started and the step then fails, so no issue waits unseen.
-          waiting_on=accepted
-          gh search issues "${where[@]}" --state open --label "$waiting_on" --limit 1000 --json repository,number \
-            --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/core.txt"
+          # accepted open ones whose board says `core_wait` (#802), a
+          # person's (`accepted`) and a lane's, accepted by policy with no
+          # `accepted` label (#1231: its `lane:<name>`, each lane of the
+          # policy that accepts by policy). Search gives 1000 at most: when
+          # it found more than it gave (its total_count), or the count
+          # cannot be read, those read are still started and the step then
+          # fails, so no issue waits unseen.
           if [ -n "$REPO" ]; then scope="repo:$REPO"; else scope="user:$OWNER"; fi
-          total=$(gh api -X GET search/issues -f q="is:issue is:open label:\"$waiting_on\" $scope" -f per_page=1 --jq .total_count) || total=""
-          given=$(wc -l < "$RUNNER_TEMP/core.txt")
+          python3 .dx-central/scripts/autonomy.py policy \
+            | jq -r '"accepted", (.lanes | to_entries[] | select(.value.accept == "policy" and .value.origin.parent == null) | "lane:" + .key)' \
+            > "$RUNNER_TEMP/core-labels.txt"
+          : > "$RUNNER_TEMP/core-found.txt"
           short=""
-          case $total in
-            ''|*[!0-9]*) short="the open issues labelled $waiting_on could not be counted, so an issue waiting on the core may be missed" ;;
-            *) [ "$total" -le "$given" ] || short="the search found $total open issues labelled $waiting_on and gave $given: an issue past them waiting on the core is not started" ;;
-          esac
+          while read -r waiting_on <&4; do
+            [ -n "$waiting_on" ] || continue
+            gh search issues "${where[@]}" --state open --label "$waiting_on" --limit 1000 --json repository,number \
+              --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/core-one.txt"
+            total=$(gh api -X GET search/issues -f q="is:issue is:open label:\"$waiting_on\" $scope" -f per_page=1 --jq .total_count) || total=""
+            given=$(wc -l < "$RUNNER_TEMP/core-one.txt")
+            case $total in
+              ''|*[!0-9]*) short="${short:+$short; }the open issues labelled $waiting_on could not be counted, so an issue waiting on the core may be missed" ;;
+              *) [ "$total" -le "$given" ] || short="${short:+$short; }the search found $total open issues labelled $waiting_on and gave $given: an issue past them waiting on the core is not started" ;;
+            esac
+            cat "$RUNNER_TEMP/core-one.txt" >> "$RUNNER_TEMP/core-found.txt"
+          done 4< "$RUNNER_TEMP/core-labels.txt"
+          sort -u "$RUNNER_TEMP/core-found.txt" > "$RUNNER_TEMP/core.txt"
           # One start per repository at a time (#832 C1): the waiters whose
           # core is free and those already started (`core_started`, until
           # their draft opens) are read first, then autopilot.py core-next
