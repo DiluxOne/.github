@@ -45,4 +45,5 @@ def test_c2_a_not_tests_folder_never_makes_code_a_test(monkeypatch):
     mod = load(monkeypatch, ["tests/Unit/A/LoginTest.php", "scripts/run.py"])
     monkeypatch.setitem(DECL, "not-tests", ["tests/**/fixtures/**", "scripts/fixtures/**"])
     assert plan(mod)["type"] == "fix"
+    assert hasattr(mod, "test_side"), "test-first.py has no test_side()"
     assert mod.test_side(DECL, "scripts/fixtures/a.json") and not mod.test_side(DECL, "scripts/run.py")
