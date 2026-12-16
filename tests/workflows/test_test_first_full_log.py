@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_first():
+def load_test_first():
     spec = importlib.util.spec_from_file_location("test_first_1260", ROOT / "scripts" / "test-first.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -17,7 +17,7 @@ def test_first():
 
 
 def test_c1_the_whole_run_reaches_the_log(monkeypatch, tmp_path):
-    mod = test_first()
+    mod = load_test_first()
     first = "::group::bash network-setup.sh plugin"
     printed = first + "\n" + "x" * 9000 + "\noutcome=passed\n"
     monkeypatch.setattr(mod.subprocess, "run",
