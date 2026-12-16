@@ -32,6 +32,11 @@ What blocks a pull request, read from GitHub, the first that applies:
   unresolved threads   a review conversation is open          its author
   the autopilot's work an autopilot draft                     the autopilot
   a draft              someone else's draft                   its author
+  the merge's failure  the auto-merge could not turn on at its
+                       head (#1267: scripts/merge-method.py,
+                       `merge_failed` on its board): its method
+                       could not be read, or `gh pr merge`
+                       failed; the board's text says which      the maintainer
   checks running       its head's checks have not finished    the checks
   a person's merge     nothing else: it is ready              the maintainer
 
@@ -316,6 +321,12 @@ def blocker(pr, rounds=None):
         return f"{open_threads} unresolved thread{'s' if open_threads > 1 else ''}", AUTOPILOT if autopilot else AUTHOR
     if pr.get("isDraft"):
         return ("the autopilot's work", AUTOPILOT) if autopilot else ("a draft", AUTHOR)
+    # #1267: the auto-merge could not turn on at this head (its method
+    # could not be read, or `gh pr merge` failed): a person, and why,
+    # ahead of its checks; a later head is decided again.
+    failed = str(board.get("merge_failed") or "")
+    if failed and head and board.get("merge_failed_head") == head:
+        return failed, MAINTAINER
     if state in ("PENDING", "EXPECTED"):
         return "checks running", CHECKS
     return "a person's merge", MAINTAINER
@@ -924,6 +935,20 @@ def self_test():
     check("C2 (#966) a 502 is retried too", len(asked), len(PAGE_SIZES))
     got, err = _fake_fetch(lambda size: True, 25, [], stderr="gh: Bad credentials (HTTP 401)", status="401 Unauthorized")
     check("C2 (#966) another failure is not retried", err, "gh: Bad credentials (HTTP 401)")
+    # #1267: a merge the auto-merge could not turn on at this head waits on
+    # the maintainer with why, ahead of its checks; a later head is its
+    # checks' again.
+    held = {"merge_failed": "the merge failed: GraphQL: Pull request is not mergeable", "merge_failed_head": "h1"}
+    pend = lambda head: {"number": 1, "isDraft": False, "author": {"login": "someone"}, "labels": {"nodes": []},  # noqa: E731
+                         "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": head == "h1" and "PENDING" or "SUCCESS"}}}]}}
+    real_board, globals()["board_of"] = board_of, (lambda item, read_all=None: (dict(held), True))
+    try:
+        check("#1267 a failed merge at the head waits on the maintainer, ahead of checks running",
+              (blocker(pend("h1")), blocker(dict(pend("h1"), isDraft=True))[0]), ((held["merge_failed"], MAINTAINER), "a draft"))
+        check("#1267 at a later head, it is its checks' again", blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]})),
+              ("checks running", CHECKS))
+    finally:
+        globals()["board_of"] = real_board
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 

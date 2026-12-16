@@ -35,7 +35,7 @@ def test_the_pull_request_pipelines_run_it_after_the_review_for_their_own_branch
     for name, uses in (("pull-request.yml", "./.github/workflows/waiting-update.yml"),
                        ("org-pull-request.yml", "DiluxOne/.github/.github/workflows/waiting-update.yml@v7")):
         job = load(WF / name)["jobs"]["waiting"]
-        assert job["uses"] == uses and job["needs"] == "review", name
+        assert job["uses"] == uses and job["needs"] == ["review", "auto-merge"], name
         assert job["if"].startswith("always() && github.event_name == 'pull_request'")
         assert "github.event.pull_request.head.repo.full_name == github.repository" in job["if"], "a fork's has no secrets: issues.yml covers it"
 

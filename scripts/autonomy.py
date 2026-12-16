@@ -2195,10 +2195,16 @@ def self_test():
     gated_by_release = lambda name: "steps.release.outputs.handled != 'true'" in am[am.index(f"name: {name}"):][:400]
     check("#283 auto-merge.yml: a release pull request merges only by its proof, and nothing else decides it",
           (gated_by_release("A sync run's pull request"), gated_by_release("Enable or disable"), "release-issue.py\" verify" in rel,
-           "release-issue.py\" argv" in rel, "git write-tree" in rel, "--match-head-commit \"$HEAD_SHA\"" in rel, 'person "' in rel, '.issue "$RUNNER_TEMP/verify.json")" = "$issues"' in rel),
+           "release-issue.py\" argv" in rel, "git write-tree" in rel, "HEAD=\"$HEAD_SHA\"" in rel and "merge-method.py\" merge" in rel, 'person "' in rel, '.issue "$RUNNER_TEMP/verify.json")" = "$issues"' in rel),
           (True, True, True, True, True, True, True, True))
-    merges = [l for l in am.splitlines() if "gh pr merge" in l and "--auto" in l and "--disable-auto" not in l]
-    check("auto-merge.yml: every auto-merge is tied to the head it decided on", (len(merges) >= 4, all("--match-head-commit" in l for l in merges)), (True, True))
+    # #1267: every auto-merge goes through scripts/merge-method.py merge,
+    # which passes --match-head-commit with the HEAD it is given.
+    direct = [l for l in am.splitlines() if "gh pr merge" in l and "--auto" in l and "--disable-auto" not in l]
+    merges = [l for l in am.splitlines() if "merge-method.py\" merge" in l]
+    mm = open(os.path.join(HERE, "merge-method.py"), encoding="utf-8").read()
+    check("auto-merge.yml: every auto-merge is tied to the head it decided on",
+          (direct, len(merges) >= 5, all(re.search(r'\bHEAD="\$HEAD(_SHA)?" ', l) is not None for l in merges), '"--match-head-commit", head' in mm),
+          ([], True, True, True))
     held = am[am.index("name: Labels a person merges"):am.index("name: A sync run's pull request")]
     gated = lambda name: "steps.held.outputs.label == ''" in am[am.index(f"name: {name}"):][:400]
     check("#194 auto-merge.yml: an issue a person merges holds the sync lane and the usual decision, and a read that fails holds them too",

@@ -2,8 +2,20 @@ name: Auto-merge
 
 # Reusable. Turns GitHub's native auto-merge on for a pull request the review
 # rated low risk and low complexity, and off for any other. GitHub then
-# squash-merges it on its own once every required check is green and every
+# merges it on its own once every required check is green and every
 # review conversation is resolved: this workflow never merges directly.
+#
+# Every path turns it on through scripts/merge-method.py merge (#1267), with
+# the method read from GitHub, never from a variable: a merge queue on the
+# base branch's rules holds its own (no flag is passed); else what its
+# pull_request rules allow, squash first; else the repository's settings,
+# squash first. A method that cannot be read never calls `gh pr merge`
+# (outside a terminal it fails with none); that, or a `gh pr merge` that
+# fails, writes `merge_failed` at the head on the pull request's board, which
+# the waiting view shows on the maintainer instead of "checks running", and
+# fails the step. The repository's .github/autonomy.yml and a reproduction
+# test are read as raw files (never a decode of the API's base64), and only
+# a 404 reads as no file.
 #
 # It also sets the commit body to the PR description verbatim (GitHub's own
 # squash message hard-wraps it at 72 columns), followed by the credits'
@@ -145,10 +157,6 @@ env:
   DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
   DX_BOT_APP: ${{ vars.DX_BOT_APP }}
   DX_BOT_ID: ${{ vars.DX_BOT_ID }}
-  # How the bot merges (#451): where the repository has a merge queue
-  # (DX_MERGE_QUEUE), it queues the pull request and the queue's own merge
-  # method holds (GitHub refuses one given beside it); elsewhere, a squash.
-  METHOD: ${{ vars.DX_MERGE_QUEUE != 'on' && '--squash' || '' }}
 
 jobs:
   # G7 for a reproduced bug whose test is of any way but the unit one
@@ -343,7 +351,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files"
           gh api "repos/$GITHUB_REPOSITORY/git/trees/$HEAD?recursive=1" --jq '.tree[] | select(.type == "blob") | .path' > "$RUNNER_TEMP/head"
           export NUMBER="$issue"
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE" --jq .content 2>/dev/null | base64 -d > "$RUNNER_TEMP/repo-autonomy.yml" || : > "$RUNNER_TEMP/repo-autonomy.yml"
+          # The repository's own autonomy policy, the raw file (#1267: never
+          # a decode of the API's base64): none only when it is not there; a
+          # read that fails otherwise leaves the merge to a person.
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>"$RUNNER_TEMP/autonomy.err"; then
+            grep -qE '404|Not Found' "$RUNNER_TEMP/autonomy.err" || { echo "A human merges this one: the repository's .github/autonomy.yml could not be read."; exit 0; }
+            : > "$RUNNER_TEMP/repo-autonomy.yml"
+          fi
           if [ "$(wc -l < "$RUNNER_TEMP/files")" -ge 3000 ]; then echo "A human merges this one: the file list may be cut at the API's 3000."; exit 0; fi
           export BODY="$RUNNER_TEMP/body.md" FILES="$RUNNER_TEMP/files" HEAD_FILES="$RUNNER_TEMP/head" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
           # The Spec decided on must be the one the autopilot sealed at G3.
@@ -358,7 +372,7 @@ jobs:
           fi
           export LANE REPRO_SHA256="" REPRO_OUTCOME=""
           if [ "$LANE" = bugfix-reproduced ] && repro_test=$(python3 "$RUNNER_TEMP/central/scripts/repro-lane.py" evidence | jq -r .test); then
-            REPRO_SHA256=$(gh api "repos/$GITHUB_REPOSITORY/contents/$repro_test?ref=$HEAD" --jq .content 2>/dev/null | base64 -d | sha256sum | cut -c1-64) || REPRO_SHA256=""
+            REPRO_SHA256=$(gh api "repos/$GITHUB_REPOSITORY/contents/$repro_test?ref=$HEAD" -H "Accept: application/vnd.github.raw" 2>/dev/null | sha256sum | cut -c1-64) || REPRO_SHA256=""
             # Another way's test (#397) counts only as the repro job ran it
             # for this issue and said `passed`, and as its JUnit report says
             # here too, read with the organisation's scripts in this job,
@@ -472,7 +486,7 @@ jobs:
             DECIDED=policy HEAD="$HEAD" RULE="policy/autonomy.yml#lanes.$LANE.merge" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null
             body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
             # Tied to the head decided on: a later push merges nothing until it is decided again.
-            gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto ${METHOD:+"$METHOD"} --match-head-commit "$HEAD" --body "$body"
+            PR="$PR" HEAD="$HEAD" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           else
             echo "A human merges this one: $why."
@@ -501,6 +515,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -527,8 +542,8 @@ jobs:
           # The repository's own autonomy policy: none only when the file is
           # not there; a read that fails otherwise leaves the merge to a person.
           read_ok=true
-          if content=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE" --jq .content 2>"$RUNNER_TEMP/autonomy.err"); then
-            printf '%s' "$content" | base64 -d > "$RUNNER_TEMP/repo-autonomy.yml"
+          if gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>"$RUNNER_TEMP/autonomy.err"; then
+            :
           elif grep -qE '404|Not Found' "$RUNNER_TEMP/autonomy.err"; then
             : > "$RUNNER_TEMP/repo-autonomy.yml"
           else
@@ -549,7 +564,7 @@ jobs:
             # enables nothing.
             DECIDED=policy HEAD="$HEAD_SHA" RULE="policy/autonomy.yml#lanes.platform.merge" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null
             body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
-            gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto ${METHOD:+"$METHOD"} --match-head-commit "$HEAD_SHA" --body "$body"
+            PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           else
             echo "A human merges this one: $why."
@@ -589,8 +604,7 @@ jobs:
           elif ! { git init -q "$RUNNER_TEMP/central-held" && git -C "$RUNNER_TEMP/central-held" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central-held" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central-held"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central-held"/scripts/config-overlay.sh "$RUNNER_TEMP/central-held"; }; }; then
             held="(the policy could not be read)"
           # The repository's own policy: none only when the file is not there.
-          elif { content=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE_SHA" --jq .content 2>"$RUNNER_TEMP/held.err") \
-                 && printf '%s' "$content" | base64 -d > "$RUNNER_TEMP/held-autonomy.yml"; } \
+          elif gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE_SHA" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/held-autonomy.yml" 2>"$RUNNER_TEMP/held.err" \
                || { grep -qE '404|Not Found' "$RUNNER_TEMP/held.err" && : > "$RUNNER_TEMP/held-autonomy.yml"; }; then
             if ! listed=$(REPO_AUTONOMY="$RUNNER_TEMP/held-autonomy.yml" python3 "$RUNNER_TEMP/central-held/scripts/autonomy.py" policy 2>/dev/null | jq -er '."person-merges" | .[]'); then
               held="(the policy in force could not be read)"
@@ -622,6 +636,7 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           PR: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
@@ -685,7 +700,7 @@ jobs:
           DECIDED=policy HEAD="$HEAD_SHA" RULE="policy/autonomy.yml#lanes.release.merge" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null
           body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
           # Tied to the head proved: a later push merges nothing until it is proved again.
-          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto ${METHOD:+"$METHOD"} --match-head-commit "$HEAD_SHA" --body "$body"
+          PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
           echo "Auto-merge enabled: release $version, $(jq -r .why "$RUNNER_TEMP/verify.json"), and its tree is the release command's."
 
       # A sync run's pull request (lane org-sync, #155: scripts/sync-repos.py
@@ -704,6 +719,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
@@ -723,8 +739,8 @@ jobs:
           # The repository's own autonomy policy: none only when the file is
           # not there; a read that fails otherwise leaves the merge to a person.
           rc=0
-          if content=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE_SHA" --jq .content 2>"$RUNNER_TEMP/autonomy.err"); then
-            printf '%s' "$content" | base64 -d > "$RUNNER_TEMP/repo-autonomy.yml"
+          if gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE_SHA" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>"$RUNNER_TEMP/autonomy.err"; then
+            :
           elif grep -qE '404|Not Found' "$RUNNER_TEMP/autonomy.err"; then
             : > "$RUNNER_TEMP/repo-autonomy.yml"
           else
@@ -749,7 +765,7 @@ jobs:
             DECIDED=policy HEAD="$HEAD_SHA" RULE="policy/autonomy.yml#lanes.$lane.merge" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null
             body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
             # Tied to the head decided on: a later push merges nothing until it is decided again.
-            gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto ${METHOD:+"$METHOD"} --match-head-commit "$HEAD_SHA" --body "$body"
+            PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           elif [ "$rc" = 1 ]; then
             echo "A human merges this one: $why."
@@ -765,6 +781,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CENTRAL_REF: ${{ inputs.central-ref || job.workflow_sha }}
           SWITCH: ${{ inputs.enabled }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
           FLOOR: ${{ inputs.floor }}
@@ -794,7 +811,7 @@ jobs:
             # use by hand.
             test -f "$RUNNER_TEMP/central/scripts/credits.py" || { git init -q "$RUNNER_TEMP/central" && git -C "$RUNNER_TEMP/central" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central"/scripts/config-overlay.sh "$RUNNER_TEMP/central"; }; }
             body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
-            gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto ${METHOD:+"$METHOD"} --match-head-commit "$HEAD_SHA" --body "$body"
+            PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled: GitHub merges once every required check is green."
           else
             gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
