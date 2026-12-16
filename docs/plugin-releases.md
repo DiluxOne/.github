@@ -24,4 +24,4 @@ The Release form (`Release X.Y.Z`) has an optional field, **Tried on (WordPress 
 
 ## After a release
 
-Publishing a plugin opens nothing in the sites' repositories: no issue or pull request "update <plugin> to X.Y.Z" is opened in them on its own (the maintainer dropped it from #1128 on 2026-12-16). Each site's local environment updates to the published version the way that site's repository installs anything, as step 3 above says.
+Publishing a plugin opens nothing in the sites' repositories: no issue or pull request `update <plugin> to X.Y.Z` is opened in them on its own (the maintainer dropped it from #1128 on 2026-12-16). Each site's local environment updates to the published version the way that site's repository installs anything, as step 3 above says.
