@@ -198,6 +198,28 @@ def test_a_failed_decision_under_an_older_engine_runs_again_once_per_release():
     assert ap.decision_rerun(pr("SUCCESS"), failed_board(), "")[0] == ""
 
 
+FAILED_DECISION = [{"__typename": "CheckRun", "name": "Review", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                   {"__typename": "CheckRun", "name": "Pipeline / Auto-merge / Auto-merge decision",
+                    "status": "COMPLETED", "conclusion": "FAILURE"}]
+
+
+def test_the_failed_decisions_own_check_does_not_hide_it():
+    ap = autopilot()
+    # merge-method.py exits 1 when the merge fails, so the decision's own
+    # check is red: that red is the failure the re-run is for.
+    assert ap.decision_rerun(pr("FAILURE", nodes=FAILED_DECISION), failed_board(), LATEST)[0] == "rerun"
+    # With no failure on its board (failed for another reason), or another check red: nothing.
+    assert ap.decision_rerun(pr("FAILURE", nodes=FAILED_DECISION), {}, LATEST)[0] == ""
+    other = FAILED_DECISION + [{"__typename": "CheckRun", "name": "Tests", "status": "COMPLETED", "conclusion": "FAILURE"}]
+    assert ap.decision_rerun(pr("FAILURE", nodes=other), failed_board(), LATEST)[0] == ""
+
+
+def test_the_sweep_reruns_a_failed_decision_whose_check_is_red(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr("FAILURE", nodes=FAILED_DECISION), board=failed_board())
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert w.reran(), w.calls
+
+
 def test_the_sweep_reruns_a_failed_decision_after_a_release(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=failed_board())
     assert w.ap.main(["sweep", "decision-rerun"]) == 0

@@ -1530,11 +1530,13 @@ GREEN_RUN = ("SUCCESS", "NEUTRAL", "SKIPPED")
 DECISION_JOB = "Auto-merge decision"
 
 
-def checks_done_green(rollup):
+def checks_done_green(rollup, but_decision=False):
     """Whether every check the head's rollup lists (GraphQL's
     statusCheckRollup with its contexts) has finished green: no check run
     queued or in progress, no status pending, none failed, and every one of
-    them read. Pure."""
+    them read. With `but_decision`, the merge decision's own check run may
+    have finished red (merge-method.py exits 1 when the merge fails: that
+    red is the failure a re-run is for). Pure."""
     rollup = rollup if isinstance(rollup, dict) else {}
     contexts = rollup.get("contexts")
     if not isinstance(contexts, dict) or (contexts.get("pageInfo") or {}).get("hasNextPage"):
@@ -1545,7 +1547,10 @@ def checks_done_green(rollup):
         if c.get("__typename") == "StatusContext" or "context" in c:
             if str(c.get("state") or "").upper() != "SUCCESS":
                 return False
-        elif str(c.get("status") or "").upper() != "COMPLETED" or str(c.get("conclusion") or "").upper() not in GREEN_RUN:
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            return False
+        elif str(c.get("conclusion") or "").upper() not in GREEN_RUN \
+                and not (but_decision and str(c.get("name") or "").endswith(DECISION_JOB)):
             return False
     return True
 
@@ -1570,10 +1575,11 @@ def decision_rerun(pr, board, latest_ref):
         return "", "a draft, or no head: its own pipeline decides"
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup") or {}
-    if not checks_done_green(rollup):
-        return "", "a check of its head runs, failed or could not be read"
     latest = str(latest_ref or "")
     failed_here = bool(board.get("merge_failed")) and board.get("merge_failed_head") == head
+    # A failed decision's own check is red: only for that failure is it let by.
+    if not checks_done_green(rollup, but_decision=failed_here):
+        return "", "a check of its head runs, failed or could not be read"
     if failed_here and latest and board.get("merge_failed_ref") != latest:
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its failed decision was already re-run at this head on the latest release"
@@ -1631,7 +1637,9 @@ def sweep_decision_rerun(repo, latest_ref):
             continue
         n, head = node.get("number"), str(node.get("headRefOid") or "")
         commits = (node.get("commits") or {}).get("nodes") or []
-        if not checks_done_green(((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup")):
+        # Before its board is read: every check green, but a failed
+        # decision's own (decision_rerun tells which applies).
+        if not checks_done_green(((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup"), but_decision=True):
             continue
         try:
             st, intact = board_state(repo, n, "pr")
@@ -1673,7 +1681,7 @@ def sweep_decision_rerun(repo, latest_ref):
     return failed
 
 
-SILENT ="<!-- dx-autopilot-silent -->"
+SILENT = "<!-- dx-autopilot-silent -->"
 # A draft with every box ticked whose run ended without `finish` (#482): it
 # continues once, and this comment says so and marks that it did.
 UNFINISHED = "<!-- dx-autopilot-unfinished -->"
