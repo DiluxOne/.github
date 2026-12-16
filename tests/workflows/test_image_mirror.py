@@ -113,3 +113,20 @@ def test_c2_mirrored_images_are_tagged_before_wp_env(tmp_path):
         # Nothing comes from Docker Hub: every pull is the mirror's.
         assert all(c[-1].startswith("ghcr.io/diluxone/") for c in docker if c[0] == "pull"), docker
         assert "::warning::" not in ran.stdout + ran.stderr
+
+
+def test_c3_a_missing_image_falls_back_with_a_warning(tmp_path):
+    missing = "wordpress:cli-php8.5"
+    lacks = f'[ "$1" = pull ] && [ "$3" = "ghcr.io/diluxone/{missing}" ] && exit 1; :'
+    for job in ("integration", "e2e"):
+        ran = setup_step(tmp_path / job, job, docker=lacks)
+        assert ran.code == 0, ran.stderr
+        warnings = [line for line in (ran.stdout + ran.stderr).splitlines() if line.startswith("::warning::")]
+        assert len(warnings) == 1 and missing in warnings[0] and "Docker Hub" in warnings[0], warnings
+        docker = ran.of("docker")
+        # Not tagged, so wp-env pulls it from Docker Hub as before; the
+        # others still come from the mirror.
+        assert not any(c[0] == "tag" and c[-1] == missing for c in docker), docker
+        for image in WP_ENV_85:
+            if image != missing:
+                assert ["tag", f"ghcr.io/diluxone/{image}", image] in docker, (job, image)
