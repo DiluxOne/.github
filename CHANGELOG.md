@@ -2,11 +2,22 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.30.5](https://github.com/DiluxOne/.github/releases/tag/v7.30.5) · 2026-12-16
+
+### Fixes
+
+- the pack's pre-pr checks the catalogue and skips unused wp-env ([#1227](https://github.com/DiluxOne/.github/pull/1227))
+- the pack's pre-pr finds E2E specs in any tests folder ([#1225](https://github.com/DiluxOne/.github/pull/1225))
+
 ## [7.30.4](https://github.com/DiluxOne/.github/releases/tag/v7.30.4) · 2026-12-15
 
 ### Fixes
 
 - the App's API budget is spent once, never mistaken for a denial ([#1205](https://github.com/DiluxOne/.github/pull/1205))
+
+### Maintenance
+
+- release v7.30.4 ([#1228](https://github.com/DiluxOne/.github/pull/1228))
 
 ## [7.30.3](https://github.com/DiluxOne/.github/releases/tag/v7.30.3) · 2026-12-15
 
