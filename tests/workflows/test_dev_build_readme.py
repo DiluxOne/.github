@@ -69,10 +69,14 @@ def test_a_public_plugin_gets_the_block_between_its_markers(monkeypatch):
 
 def test_a_second_run_changes_nothing_and_a_new_block_replaces_the_old(monkeypatch):
     sync = load()
-    once = run(sync, monkeypatch, README)["README.md"]
+    first = run(sync, monkeypatch, README)
+    assert first and "README.md" in first, first
+    once = first["README.md"]
     assert run(load(), monkeypatch, once) is None
     old = once.replace("Upload Plugin", "Old words")
-    again = run(load(), monkeypatch, old)["README.md"]
+    second = run(load(), monkeypatch, old)
+    assert second and "README.md" in second, second
+    again = second["README.md"]
     assert again == once and again.count(START) == 1
 
 
@@ -88,12 +92,18 @@ def test_no_readme_is_never_created(monkeypatch, capsys):
 
 
 def test_a_broken_pair_of_markers_raises(monkeypatch):
-    with pytest.raises(ValueError, match="README.md has a broken dx:dev-build block"):
+    try:
         run(load(), monkeypatch, README + START + " -->\nhalf\n")
+    except ValueError as e:
+        raised = str(e)
+    else:
+        raised = None
+    assert raised and "README.md has a broken dx:dev-build block" in raised, raised
 
 
 def test_the_pack_names_its_block():
     sync = load()
-    pack = sync.pack_of("wordpress-plugin")
+    pack = sync.pack_of("wordpress-plugin") or {}
+    assert pack.get("readme-block"), "the pack names no readme-block"
     text = (ROOT / "kinds" / "wordpress-plugin" / pack["readme-block"]).read_text(encoding="utf-8")
     assert text.startswith(START) and text.rstrip().endswith(END)

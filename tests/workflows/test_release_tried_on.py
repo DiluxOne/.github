@@ -70,7 +70,7 @@ def test_verify_returns_tried_on_when_present():
     ri = load("release_issue", SCRIPT)
     got = ri.verify(answer(WITH), "1.2.0", role_of=lambda who: "admin", mode="confirm")
     assert got["ok"] is True
-    assert got["tried_on"] == "pablodiloreto.com local, 1.2.0-dev.4\nconosur.tech local, 1.2.0-dev.4"
+    assert got.get("tried_on") == "pablodiloreto.com local, 1.2.0-dev.4\nconosur.tech local, 1.2.0-dev.4"
 
 
 def test_release_gate_goes_on_both(tmp_path):

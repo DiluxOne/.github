@@ -60,6 +60,7 @@ def folded(text):
 
 
 def test_the_doc_holds_the_approved_section_word_for_word():
+    assert (ROOT / DOC).is_file(), DOC
     text = (ROOT / DOC).read_text(encoding="utf-8")
     assert HEADING + "\n" in text
     assert folded(HEADING + SECTION) in folded(text)
