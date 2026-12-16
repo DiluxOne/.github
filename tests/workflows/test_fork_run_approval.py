@@ -11,9 +11,22 @@ from pathlib import Path
 from steps import ROOT, run, step, workflow
 
 WF = "fork-run-approval.yml"
-spec = importlib.util.spec_from_file_location("fork_approve_1237", ROOT / "scripts" / "fork-approve.py")
-fa = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fa)
+
+
+class _Script:
+    """scripts/fork-approve.py, loaded when a test first uses it: where it
+    does not exist yet, the test fails on an assertion, not on collection."""
+
+    def __getattr__(self, name):
+        path = ROOT / "scripts" / "fork-approve.py"
+        assert path.exists(), "scripts/fork-approve.py does not exist"
+        spec = importlib.util.spec_from_file_location("fork_approve_1237", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return getattr(mod, name)
+
+
+fa = _Script()
 
 PR = {"isCrossRepository": True, "closingIssuesReferences": [{"number": 9}], "headRefOid": "abc1234",
       "files": [{"path": "src/notice.php"}, {"path": "tests/unit/test-notice.php"}]}
@@ -92,6 +105,7 @@ def test_c4_model_says_no_or_unreadable_is_not_approved(tmp_path):
 
 
 def test_c5_never_checks_out_or_runs_the_fork():
+    assert (ROOT / ".github" / "workflows" / WF).exists(), f"{WF} does not exist"
     wf = workflow(WF)
     triggers = wf.get("on") or wf.get(True)
     assert set(triggers) == {"schedule", "workflow_dispatch"}
