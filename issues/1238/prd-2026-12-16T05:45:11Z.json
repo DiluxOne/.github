@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1238,
+  "prd_sha256": "38c8bfb16afd0bf9ec83adabf4f7755ca2b9e7bb3c90bb3c56ccd0b42e3ddeac",
+  "prd": "### Problem\n\nThe sync proposes a make pre-pr where the organisation decided there is none, and in the test repository that breaks the release lane.\n\n### Scope\n\nscripts/sync-repos.py (`sync_files`) and its self-test.\n\n### Out of scope\n\nThe drift check, which already exempts them.\n\n### Acceptance criteria\n\n- [ ] C1: Given a repository with `pre-pr: false` in repos.yml, when `sync-repos.py pre-pr` runs for it, then it reads nothing and opens no issue or pull request.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T05:45:11Z",
+  "policy": "DiluxOne/.github@d0d01f7a701b"
+}
