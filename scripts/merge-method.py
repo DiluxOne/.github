@@ -26,11 +26,16 @@ The method, the first that applies:
 A read that fails, rules that allow nothing in common, or settings that
 allow none or cannot be told: the method is unknown, with why.
 
+A failure is written on the pull request's board (`merge_failed`, at
+`merge_failed_head`, under the engine's commit `merge_failed_ref`, #1274)
+and cleared once auto-merge turns on.
+
 Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BASE_REF (the base
 branch's name), PR, HEAD, BODY.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -126,10 +131,20 @@ def board(repo, pr, *pairs):
     return r.returncode == 0, first_line(r.stderr or r.stdout)
 
 
+def engine_ref():
+    """The commit of DiluxOne/.github these scripts were checked out at
+    (#1274), "" when it cannot be told."""
+    r = subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
 def failed(repo, pr, head, text):
     """`merge_failed` = text at `head` on the pull request's board, which
-    the waiting view reads (waiting.py blocker); exit 1 either way."""
-    ok, said = board(repo, pr, f"merge_failed={json.dumps(text)}", f"merge_failed_head={json.dumps(head)}")
+    the waiting view reads (waiting.py blocker), with the engine it failed
+    under (`merge_failed_ref`, #1274: the hourly sweep decides it again
+    once a newer release is out); exit 1 either way."""
+    ok, said = board(repo, pr, f"merge_failed={json.dumps(text)}", f"merge_failed_head={json.dumps(head)}",
+                     f"merge_failed_ref={json.dumps(engine_ref())}")
     if not ok:
         print(f"::error::#{pr}'s board could not be written ({said}): {text}")
     return 1
@@ -154,7 +169,7 @@ def merge():
     # when there is one, and a clear that fails only warns: the merge is on,
     # and waiting.py reads the failure at its own head only.
     if board_has_failure(repo, pr):
-        ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=")
+        ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=", "merge_failed_ref=")
         if not ok:
             print(f"::warning::#{pr}'s earlier merge failure could not be cleared from its board ({said}).")
     return 0
@@ -201,6 +216,7 @@ def self_test():
           ["pr", "merge", "12", "--repo", "o/r", "--auto", "--match-head-commit", "abc", "--body", "b"])
     check("squash passes --squash", merge_argv(12, "o/r", "squash", "abc", "b")[6], "--squash")
     check("no base branch: unknown, nothing read", method("o/r", "")[0], None)
+    check("#1274 the engine's commit, or nothing", bool(re.fullmatch(r"([0-9a-f]{40})?", engine_ref())), True)
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     return failed
 

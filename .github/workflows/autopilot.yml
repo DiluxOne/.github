@@ -5,6 +5,13 @@ name: Autopilot
 # ready for review; then its review's blocking points fixed, round after
 # round, until the review is clean or the rounds run out (#109).
 #
+# The engine's scripts every job clones are resolved once, in `prep`
+# (#1274, scripts/engine-ref.py resolve): the latest release's commit when
+# the run's own (job.workflow_sha) is an ancestor of it, so a run queued
+# before a release uses that release; the run's own otherwise; an
+# explicit `central-ref` as is. This workflow's own steps stay at the
+# run's commit.
+#
 #   mode: start     called from issue-triage.yml when a person adds
 #                   `accepted` or dilux-bot opens an accepted decision's
 #                   sub-issue (#415), and from issue-repro.yml when the
@@ -444,6 +451,8 @@ jobs:
       # The test repository's fixed change (#563, kinds/engine-test/pack.yml
       # `autopilot: fixed-change`): `true`, and no model is called.
       fixed: ${{ steps.task.outputs.fixed }}
+      # The engine every later job clones (#1274).
+      engine: ${{ steps.engine.outputs.ref }}
     steps:
       - name: App token
         id: bot
@@ -458,10 +467,35 @@ jobs:
           permission-checks: read
           permission-actions: read
 
+      # #1274: the engine this run uses, resolved once here and passed to
+      # every later job's clone: the latest release's commit when this
+      # run's own (job.workflow_sha) is an ancestor of it (a release came
+      # out since the run was queued), its own otherwise; an explicit
+      # central-ref as is (scripts/engine-ref.py resolve). The workflow
+      # itself stays at the run's commit. Unread, its own commit.
+      - name: The engine this run uses (#1274)
+        id: engine
+        env:
+          OWN: ${{ inputs.central-ref || job.workflow_sha }}
+          PINNED: ${{ inputs.central-ref != '' }}
+          RUN_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/dx-engine-own"
+          ref=""
+          if git init -q "$e" && git -C "$e" fetch -q --depth 1 https://github.com/DiluxOne/.github "$RUN_SHA" && git -C "$e" checkout -q FETCH_HEAD \
+            && test -f "$e/scripts/engine-ref.py"; then
+            ref=$(REF="$OWN" python3 "$e/scripts/engine-ref.py" resolve) || ref=""
+          fi
+          [ -n "$ref" ] || { echo "::warning::The engine could not be resolved: the run's own commit is used."; ref="$OWN"; }
+          echo "The engine's scripts: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: The organisation's scripts and policy
         id: central
         env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
+          REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
@@ -1355,7 +1389,7 @@ jobs:
       - name: The organisation's scripts and policy
         id: central
         env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
@@ -1498,7 +1532,7 @@ jobs:
       - name: The organisation's scripts and policy
         id: central
         env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
@@ -1780,7 +1814,7 @@ jobs:
       - name: The organisation's scripts and policy
         id: central
         env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
@@ -2137,7 +2171,7 @@ jobs:
       - name: The organisation's scripts and policy
         id: central
         env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
@@ -2285,7 +2319,7 @@ jobs:
       - name: The organisation's scripts and policy
         id: central
         env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
@@ -2703,7 +2737,7 @@ jobs:
     steps:
       - name: The organisation's scripts
         env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \

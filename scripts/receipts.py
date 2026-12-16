@@ -458,6 +458,12 @@ def graphql_board(item, bots, read_all=None):
 # holds `answered_stop` (#1009: a decider answered the autopilot's stop on
 # it while ready; the continue reads it once and clears it), which never
 # was a label, so it is not one of FLOW_KEYS, the keys `migrate` moves.
+# Neither were these, on a pull request's board: `merge_failed`,
+# `merge_failed_head` and `merge_failed_ref` (#1267, #1274: why the
+# auto-merge could not turn on, at which head, under which engine commit,
+# merge-method.py), and `decision_rerun_head` / `decision_rerun_ref` (#1274:
+# the head and the latest release the hourly sweep last re-ran the merge
+# decision for, autopilot.py sweep decision-rerun, so each runs once).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
