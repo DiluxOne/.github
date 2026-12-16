@@ -169,12 +169,39 @@ def skipped(make, own):
     return out
 
 
+def unneeded(make, own):
+    """The `run` and `finally` lines of a pack's `pre-pr-make` that no step
+    left needs (#1226, its `needed-by`: each entry the `steps` that need
+    it and the texts of its lines in `run` and `finally`, each held by
+    exactly one line), when every one of its steps is in OWN: two sets of
+    indices. Raises ValueError on an entry that names a step the pack does
+    not have, or a text that does not name exactly one line. Pure."""
+    steps = make.get("steps") if isinstance(make.get("steps"), dict) else {}
+    needed = make.get("needed-by") if isinstance(make.get("needed-by"), dict) else {}
+    out = {"run": set(), "finally": set()}
+    for name, entry in needed.items():
+        entry = entry if isinstance(entry, dict) else {}
+        by = [str(x) for x in entry.get("steps") or []]
+        if not by or any(step not in steps for step in by):
+            raise ValueError(f"the pack's `needed-by` `{name}` names steps {by}, not steps of its `pre-pr-make` (its steps: {', '.join(steps) or 'none'})")
+        for part in ("run", "finally"):
+            have = [str(x) for x in make.get(part) or []]
+            for text in entry.get(part) or []:
+                lines = [i for i, line in enumerate(have) if str(text) in line]
+                if len(lines) != 1:
+                    raise ValueError(f"the pack's `needed-by` `{name}` names `{text}`, which {len(lines)} lines of `{part}` hold, not one")
+                if all(step in own for step in by):
+                    out[part].add(lines[0])
+    return out["run"], out["finally"]
+
+
 def render(make, gate=True, own=()):
     """The dx.mk text for a pack's `pre-pr-make` ({run: [...], finally:
     [...], image: ...}): the security gate's lines (GATE), then its `run`;
     the gate alone when it has none (GATE left out with GATE=False, for a
     test of the rest), less the lines of the steps OWN names, which the
-    repository runs itself (#1203, skipped()). With an `image`, composer, php and wp run in it,
+    repository runs itself (#1203, skipped()) and of the setup and teardown
+    no step left needs (#1226, unneeded()). With an `image`, composer, php and wp run in it,
     never on the host (#1203, in_image()). The lines run as one bash script,
     stopping at the first failure; `finally` after it either way, keeping
     the exit code of `run`. Make expands `$`, so each one is doubled; the
@@ -183,9 +210,10 @@ def render(make, gate=True, own=()):
     make = make if isinstance(make, dict) else {}
     image = str(make.get("image") or "")
     drop = skipped(make, own)
-    lines = [str(x) for i, x in enumerate(make.get("run") or []) if i not in drop]
+    drop_run, drop_after = unneeded(make, own)
+    lines = [str(x) for i, x in enumerate(make.get("run") or []) if i not in drop | drop_run]
     run = (GATE if gate else []) + (in_image() if image else []) + lines
-    after = [str(x) for x in make.get("finally") or []]
+    after = [str(x) for i, x in enumerate(make.get("finally") or []) if i not in drop_after]
     body = []
     if after:
         body += ["dx_finally() {", "  rc=$?"] + [f"  {line} || true" for line in after] + ["  exit $rc", "}", "trap dx_finally EXIT"]
@@ -758,6 +786,19 @@ def self_test():
     lean = render(wp_make, gate=False, own=["lint", "e2e"])
     check("#1203 C4 the steps it runs itself are left out, the others kept",
           ("composer lint" in lean, "e2e-run.sh\" run" in lean, "composer stan" in lean), (False, False, True))
+    # #1226: the setup and teardown only some steps need.
+    every = list(wp_make.get("steps") or {})
+    check("#1226 every text of the pack's `needed-by` names exactly one line",
+          tuple(len(x) for x in unneeded(wp_make, every)),
+          tuple(sum(len(v.get(part) or []) for v in (wp_make.get("needed-by") or {}).values()) for part in ("run", "finally")))
+    check("#1226 kept while one step that needs it is not the repository's own",
+          (unneeded(wp_make, ["e2e"]), unneeded(wp_make, ["integration"]), unneeded(wp_make, [])), ((set(), set()),) * 3)
+    for bad in ({"steps": []}, {"steps": ["nope"]}, {"steps": ["lint"], "run": ["composer"]}, {"steps": ["lint"], "finally": ["absent"]}):
+        try:
+            unneeded({"run": ["composer lint", "composer stan"], "finally": ["x"], "steps": {"lint": ["composer lint"]}, "needed-by": {"b": bad}}, [])
+            check(f"#1226 `needed-by: {bad!r}` is refused", "passed", "raised")
+        except ValueError:
+            check(f"#1226 `needed-by: {bad!r}` is refused", "raised", "raised")
     for bad in (["lnit"], "lint", [1]):
         try:
             render(wp_make, own=own_steps({"pre-pr-own": bad}))

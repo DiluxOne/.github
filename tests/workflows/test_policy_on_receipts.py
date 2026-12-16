@@ -4,6 +4,7 @@ merge-decision) where it once added `merged-by:policy`, before it enables
 auto-merge, and withdraws one in force before it decides again."""
 import json
 import re
+import shutil
 from pathlib import Path
 from unittest import mock
 
@@ -122,6 +123,9 @@ def decide(tmp_path, name, fake):
     for script in SCRIPTS:
         (central / script).write_text(FAKE_SCRIPT, encoding="utf-8")
     (tmp_path / "temp" / "central" / "repos.yml").write_text("repos: {}\n", encoding="utf-8")
+    # The release's proof says whether a version was released (#1150) with
+    # the real script, as the step's full central checkout has it.
+    shutil.copy(ROOT / "scripts/changelog-fragments.sh", central / "changelog-fragments.sh")
     s = steps_lib.step("auto-merge.yml", name, job="decide")
     return steps_lib.run(s, tmp_path, env=dict(ENV, FAKE=json.dumps(fake)), stubs={"gh": GH, "git": GIT, "yq": "echo '?'"})
 

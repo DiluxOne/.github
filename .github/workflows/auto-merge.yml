@@ -89,7 +89,8 @@ name: Auto-merge
 # maintainer or by a maintainer's plan (scripts/release-issue.py verify);
 # the pull request is dilux-bot's single commit on its base, whose tree is
 # exactly what the kind's command makes of that base for the version
-# (scripts/release-issue.py argv, run again here on a clone); the review does
+# (scripts/release-issue.py argv, run again here on a clone, with the same
+# FIRST_VERSION as when it was opened, #1150); the review does
 # not block and its description is true. Its merge decision goes on the receipts.
 # Anything short of that, a person merges it.
 #
@@ -670,6 +671,10 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           argv=$(ROOT=. VERSION="$version" CENTRAL="$RUNNER_TEMP/central" python3 "$RUNNER_TEMP/central/scripts/release-issue.py" argv | jq -r '.[]') || person "the kind's release command could not be read"
           mapfile -t cmd <<<"$argv"
+          # #1150: the command ran with FIRST_VERSION (issue-accepted.yml);
+          # run again, it gets the same, or the tree it makes differs.
+          names=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[].name') || person "the repository's tags could not be read"
+          FIRST_VERSION=$(printf '%s\n' "$names" | bash "$RUNNER_TEMP/central/scripts/changelog-fragments.sh" first-version); export FIRST_VERSION
           "${cmd[@]}" >/dev/null || person "the kind's release command failed on the base"
           git -c core.fileMode=false add -A
           made=$(git write-tree)

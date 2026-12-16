@@ -83,7 +83,7 @@ def test_a_makefile_with_its_own_wp_cli_image_is_drift():
     spec.loader.exec_module(pre_pr)
     drift = getattr(pre_pr, "tool_drift", lambda text: [])
     assert len(drift("WP_CLI_IMAGE ?= wordpress:cli\n")) == 1
-    assert len(drift("WP_CLI_IMAGE ?= wordpress:cli-3.0.1\n")) == 1
+    assert len(drift("WP_CLI_IMAGE ?= wordpress:cli-0.0.1\n")) == 1
     assert drift(f"WP_CLI_IMAGE ?= wordpress:cli-{version}\n") == []
 
 

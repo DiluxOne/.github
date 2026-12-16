@@ -75,8 +75,9 @@ pre-pr:
 # network unless `multisite` is false): the single site first, then the
 # tests site made a subdirectory network with the plugin network-activated
 # (network-setup.sh, the browser-network way's too). E2E runs from the
-# checkout, where Playwright's configuration is; a spec (or that
-# configuration) that calls wp-env itself would reach the checkout's own
+# checkout, where Playwright's configuration is; a script anywhere under
+# tests/ (tests/E2E/ too, #1224) or a playwright*.config.* that calls
+# `wp-env run` itself would reach the checkout's own
 # environment, so then E2E is left to the pull request, saying so, and the
 # repository that wants it locally names `e2e` in `pre-pr-own`. No repository runs an image of its own
 # (`WP_CLI_IMAGE`): the drift check reports a Makefile that still names
@@ -99,7 +100,7 @@ pre-pr-make:
     - composer stan
     - composer psalm:taint
     - KIND=wordpress-plugin python3 "$central/scripts/unit-suite.py" run
-    - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check languages; fi
+    - if [ -d languages ]; then bash "$central/scripts/plugin-i18n.sh" check .; fi
     - npm ci --no-audit --no-fund
     - bash "$central/kinds/wordpress-plugin/offline-setup.sh" apply
     - WP_ENV_CORE=$(bash "$central/kinds/wordpress-plugin/wp-core.sh")
@@ -113,7 +114,7 @@ pre-pr-make:
     - targets=$(python3 "$central/scripts/pre-pr.py" integration-targets)
     - 'for site in $targets; do if [ "$site" = network ]; then (cd build/pre-pr && bash "$central/kinds/wordpress-plugin/network-setup.sh" "$slug"); fi; echo "pre-pr: integration suite, $site"; (cd build/pre-pr && npx wp-env run tests-cli sh -c "cd wp-content/plugins/$slug && php vendor/bin/phpunit -c phpunit-integration.xml"); done'
     - plan=$(git diff --name-only origin/main...HEAD | DIR=. REPO_POLICY=.github/review-policy.yml python3 "$central/scripts/repro-ways.py" affected 2>/dev/null) || plan='{"targeted":false}'
-    - 'if grep -rqsE --include="*.[cm]js" --include="*.js" --include="*.ts" "wp-env.{0,4}run" tests/e2e playwright.config.*; then echo "pre-pr: E2E left to the pull request: its specs call wp-env run from the checkout, which reaches the checkout''s own environment (make env), not the pre-pr''s; name e2e in pre-pr-own to run them yourself" >&2; else TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run; fi'
+    - 'if grep -rqsE --include="*.[cm]js" --include="*.js" --include="*.ts" "wp-env.{0,4}run" tests playwright*.config.*; then echo "pre-pr: E2E left to the pull request: its specs call wp-env run from the checkout, which reaches the checkout''s own environment (make env), not the pre-pr''s; name e2e in pre-pr-own to run them yourself" >&2; else TARGETED=$plan RUN="npx playwright test" SITE=single CENTRAL=$central bash "$central/scripts/e2e-run.sh" run; fi'
     - tree=$(STAGE_ROOT=$(mktemp -d) bash "$central/scripts/stage-plugin.sh" "${PWD##*/}")
     - php "$central/scripts/review-rules.php" --kind wordpress-plugin --repo . --tree "$tree"
     - 'if command -v wp >/dev/null; then out=$(wp i18n make-pot "$tree" "$tree.pot" 2>&1) || { printf "%s\n" "$out" >&2; exit 1; }; if printf "%s\n" "$out" | grep -E "^(Warning|Error):" >&2; then echo "pre-pr: wp i18n make-pot reported warnings, as the i18n check of the pull request does" >&2; exit 1; fi; fi'
@@ -134,6 +135,29 @@ pre-pr-make:
     e2e: ['repro-ways.py" affected', 'e2e-run.sh" run']
     review-rules: [review-rules.php]
     i18n: [i18n make-pot]
+  # The lines that only some steps need (#1226): each entry names the
+  # steps (`steps`) and the texts of its lines in `run` and `finally`,
+  # each held by exactly one line. When every one of its steps is in
+  # `pre-pr-own`, dx.mk leaves its lines out too: a repository that runs
+  # its integration and E2E suites itself starts no wp-env.
+  needed-by:
+    wp-env:
+      steps: [integration, e2e]
+      run:
+        - npm ci
+        - 'offline-setup.sh" apply'
+        - WP_ENV_CORE=$(
+        - export WP_ENV_CORE
+        - 'pre-pr.py" wp-env'
+        - read -r WP_ENV_PORT
+        - export WP_ENV_PORT
+        - slug=${PWD##*/}
+        - wp-env start
+        - 'offline-setup.sh" block'
+      finally:
+        - wp-env destroy
+        - rm -rf build/pre-pr
+        - 'offline-setup.sh" restore'
 
 # What a GitHub-hosted runner carries that this kind's checks never use
 # (#1138, scripts/runner-room.sh): the autopilot removes it before `make
@@ -313,7 +337,7 @@ settings:
 # names (#341, scripts/autopilot.py): one instruction per line, for its
 # work prompt.
 autopilot:
-  - "The changelog: this change's line in a file of its own, `changelog.d/<the issue's number>.md`, one bullet (`* …`) as readme.txt's changelog lines are written; never in readme.txt itself, which the release writes (scripts/changelog-fragments.sh, #452). None for a change no user sees (tests, tooling, CI)."
+  - "The changelog: this change's line in a file of its own, `changelog.d/<the issue's number>.md`, one bullet (`* …`) as readme.txt's changelog lines are written; never in readme.txt itself, which the release writes (scripts/changelog-fragments.sh, #452). Before the plugin's first version (`git tag -l` lists no X.Y.Z tag) no fragment is assembled: the line goes in readme.txt's newest changelog entry instead (#1150). None for a change no user sees (tests, tooling, CI)."
   - "Translations: `languages/*.pot` and `*.po` with no source references, sorted by message and no header a tool rewrites on every run (scripts/plugin-i18n.sh normalise), every new string translated in every `.po`; never a `.mo`, which is built when the plugin is packaged (#452)."
 
 # How a bug is reproduced, by the layer the triage says it lives in (#352,

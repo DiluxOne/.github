@@ -109,7 +109,10 @@ Most of it is the organisation's already: a new repository gets the pull request
    user sees adds its line in a file of its own, `changelog.d/<issue>.md`
    (one bullet each, [`scripts/changelog-fragments.sh`](../scripts/changelog-fragments.sh),
    #452), never in `readme.txt`, so two pull requests never edit the same
-   lines; while a fragment waits the version is held too. Its translations
+   lines; while a fragment waits the version is held too. Before the
+   plugin's first version (no `X.Y.Z` tag) the changelog is `readme.txt`'s,
+   written by hand: the check accepts it and the release ignores
+   `changelog.d/` (#1150). Its translations
    merge the same way: `languages/*.pot` and `*.po` carry no source
    references and are sorted by message, and no `.mo` is committed (it is
    built when the plugin is packaged and before its suites start,

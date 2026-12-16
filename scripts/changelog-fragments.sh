@@ -27,7 +27,16 @@
 #       lacks one it has, beside headings, blank lines and the
 #       `Unreleased.` hold; the pull request that removes fragments (the
 #       release) is the one that may write them there
+#   changelog-fragments.sh first-version
+#       the repository's tag names on stdin: prints true when none is X.Y.Z
+#       (no version released yet), false otherwise
 #   changelog-fragments.sh --test
+#
+# Before a plugin's first version (#1150: FIRST_VERSION=true, no X.Y.Z tag
+# in the repository, set by the caller) there is no changelog to assemble:
+# readme.txt's changelog is written by hand, `pull-request` accepts that,
+# and the release ignores changelog.d/ (scripts/release-ready.sh,
+# scripts/release-markers.sh prepare). From the first tag on, as above.
 #
 # Runs its own tests.
 set -euo pipefail
@@ -89,11 +98,19 @@ hand_edit() {
 pull_request() { # <base-readme> <head-dir>, the name-status on stdin
   # Read whole first: the writer of the pipe never meets a closed end.
   local diff; diff=$(cat)
+  if [ "${FIRST_VERSION:-}" = true ]; then
+    echo "No version released yet (no X.Y.Z tag): readme.txt's changelog is written by hand until the first one (DiluxOne/.github#1150)."
+    return 0
+  fi
   if grep -qE '^D[[:space:]]+changelog\.d/[0-9]+\.md$' <<<"$diff" && ! any "$2"; then
     echo "This pull request removes the changelog fragments and leaves none: the release, which writes them into readme.txt."
     return 0
   fi
   hand_edit "$1" "$2/readme.txt"
+}
+
+first_version() { # tag names on stdin
+  if grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then echo false; else echo true; fi
 }
 
 if [ "${1:-}" = "--test" ]; then
@@ -145,6 +162,16 @@ if [ "${1:-}" = "--test" ]; then
   fails "pull-request: a file that is not a fragment removed is no release" pr $'D\tchangelog.d/notes.txt\nM\treadme.txt'
   cp "$t/base.txt" "$t/h/readme.txt"
   ok    "pull-request: an ordinary one with a fragment"  pr $'A\tchangelog.d/11.md'
+  sed 's/^\* Old\.$/* Old.\n* New by hand./' "$t/base.txt" > "$t/h/readme.txt"
+  fails "pull-request: by hand once a version is released"  pr $'M\treadme.txt'
+  got=$(printf 'dev\n1.0.0-dev.3\nv1.0.0\n' | first_version)
+  if [ "$got" = true ]; then echo "ok   #1150 first-version: no X.Y.Z tag"; else echo "FAIL #1150 first-version: $got"; fail=1; fi
+  got=$(printf 'dev\n1.0.0\n' | first_version)
+  if [ "$got" = false ]; then echo "ok   #1150 first-version: 1.0.0 is released"; else echo "FAIL #1150 first-version: $got"; fail=1; fi
+  got=$(first_version </dev/null)
+  if [ "$got" = true ]; then echo "ok   #1150 first-version: no tag at all"; else echo "FAIL #1150 first-version: $got"; fail=1; fi
+  prf() { printf '%s\n' "$1" | FIRST_VERSION=true pull_request "$t/base.txt" "$t/h"; }
+  ok    "#1150 pull-request: by hand before the first version" prf $'M\treadme.txt'
   [ "$fail" -eq 0 ] && echo "all tests passed"
   exit "$fail"
 fi
@@ -155,5 +182,6 @@ case "${1:-}" in
   any)       shift; [ $# -eq 1 ] || { echo "usage: changelog-fragments.sh any <dir>" >&2; exit 64; }; any "$1" ;;
   pull-request) shift; [ $# -eq 2 ] || { echo "usage: changelog-fragments.sh pull-request <base-readme> <head-dir> < name-status" >&2; exit 64; }; pull_request "$1" "$2" ;;
   hand-edit) shift; [ $# -eq 2 ] || { echo "usage: changelog-fragments.sh hand-edit <base-readme> <head-readme>" >&2; exit 64; }; hand_edit "$1" "$2" ;;
-  *) echo "usage: changelog-fragments.sh check|collect|any|pull-request|hand-edit … | --test" >&2; exit 64 ;;
+  first-version) first_version ;;
+  *) echo "usage: changelog-fragments.sh check|collect|any|pull-request|hand-edit|first-version … | --test" >&2; exit 64 ;;
 esac

@@ -49,7 +49,8 @@ name: Issue accepted
 # the labels of what merged give that version (scripts/next-version.py),
 # runs the command the repository's kind names for it (kinds/<kind>/pack.yml,
 # `release.prepare`; for a plugin, scripts/release-markers.sh prepare, which
-# removes the `Unreleased.` hold and sets the version markers) on a branch,
+# removes the `Unreleased.` hold and sets the version markers, and writes
+# the changelog fragments in, or before the first version drops them, #1150) on a branch,
 # and opens the pull request that closes the issue, as dilux-bot. It says on
 # the issue, in one comment kept up to date, what it opened or why it did
 # not. Only an acceptance by a person with the admin or maintain role on
@@ -649,7 +650,7 @@ jobs:
         if: steps.who.outputs.rewrite != ''
         continue-on-error: true
         timeout-minutes: 5
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -670,7 +671,7 @@ jobs:
         if: steps.who.outputs.others != ''
         continue-on-error: true
         timeout-minutes: 5
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -986,6 +987,9 @@ jobs:
           git config user.email "$DX_BOT_ID+$DX_BOT_LOGIN@users.noreply.github.com"
           git checkout -q -b "$branch"
           mapfile -t argv < <(jq -r '.argv[]' "$RUNNER_TEMP/plan.json")
+          # #1150: before the first version the readme's changelog, written by
+          # hand, is the one; the fragments are removed, not written in.
+          FIRST_VERSION=$(jq -r 'if .last == "0.0.0" then "true" else "false" end' "$RUNNER_TEMP/next.json"); export FIRST_VERSION
           if ! "${argv[@]}" > "$RUNNER_TEMP/prepare.log" 2>&1; then
             cat "$RUNNER_TEMP/prepare.log"
             say "**No release pull request:** preparing $version failed. If \`main\` already says $version (its pull request merged the old way), nothing needs preparing: re-run the last release run on \`main\`, which now finds this issue accepted. Otherwise the run says why: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
