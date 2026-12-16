@@ -39,3 +39,10 @@ def test_c2_code_still_needs_a_failing_test(monkeypatch):
     assert got["type"] == "fix", got
     ok, _ = mod.verdict(got["type"], [{"test": "tests/Unit/A/LoginTest.php", "base": "passed", "head": "passed"}])
     assert not ok
+
+
+def test_c2_a_not_tests_folder_never_makes_code_a_test(monkeypatch):
+    mod = load(monkeypatch, ["tests/Unit/A/LoginTest.php", "scripts/run.py"])
+    monkeypatch.setitem(DECL, "not-tests", ["tests/**/fixtures/**", "scripts/fixtures/**"])
+    assert plan(mod)["type"] == "fix"
+    assert mod.test_side(DECL, "scripts/fixtures/a.json") and not mod.test_side(DECL, "scripts/run.py")

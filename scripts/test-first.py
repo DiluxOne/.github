@@ -287,11 +287,13 @@ def test_side(decl, path):
     """Whether PATH is on the tests' side (#1264): a test, a not-test (a
     fixture, an expected output), or a file under the literal folder a
     test's glob starts with (`tests/` for `tests/unit/**/test_*.py`), such
-    as a suite the check does not run itself. Pure."""
-    globs = [g for e in decl["tests"] for g in e["paths"]] + list(decl["not-tests"])
-    if any(glob_match(path, g) for g in globs):
+    as a suite the check does not run itself. Only the tests' globs give a
+    folder: a not-test's (`scripts/fixtures/**`) would make its code a test.
+    Pure."""
+    tests = [g for e in decl["tests"] for g in e["paths"]]
+    if any(glob_match(path, g) for g in tests + list(decl["not-tests"])):
         return True
-    roots = {g.split("/", 1)[0] for g in globs if "/" in g and not any(c in g.split("/", 1)[0] for c in "*?[")}
+    roots = {g.split("/", 1)[0] for g in tests if "/" in g and not any(c in g.split("/", 1)[0] for c in "*?[")}
     return path.split("/", 1)[0] in roots
 
 
