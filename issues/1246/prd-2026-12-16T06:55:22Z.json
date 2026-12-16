@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1246,
+  "prd_sha256": "e60e5ec0122a08df05c10bf76bd1027c1f62ba8b7785d35d325dafb0549416e6",
+  "prd": "### Problem\n\nThe Dependabot sync writes a repository's own `ignore` entries (repos.yml `dependabot`) as one JSON object per line, `- {\"dependency-name\": \"phpunit/phpunit\", \"versions\": [\">=13\"]}`, while the rest of the file is block YAML. diluxone-slider-wordpress and diluxone-multisite-user-sync-wordpress assert their PHPUnit cap in their unit tests in block form (`- dependency-name: \"phpunit/phpunit\"`, then `versions: [\">=13\"]` on the next line), so the sync pull requests that carry the cap (DiluxOne/diluxone-slider-wordpress#83, DiluxOne/diluxone-multisite-user-sync-wordpress#135) fail those tests although the cap is there.\n\n### Scope\n\nscripts/sync-repos.py `render_dependabot` writes each ignore entry as a block mapping, one key per line; this repository's own .github/dependabot.yml is rewritten the same way.\n\n### Out of scope\n\nThe plugins' own tests; any other part of the Dependabot file.\n\n### Acceptance criteria\n\n- C1: Given a repos.yml `dependabot` ignore entry for phpunit/phpunit with versions `>=13`, when the sync renders the composer entry, then it is written as `- dependency-name: \"phpunit/phpunit\"` with `versions: [\">=13\"]` on the next line, and the file still parses to the same mapping.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-16T06:55:22Z",
+  "policy": "DiluxOne/.github@30ac8910b64e"
+}
