@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.34.5](https://github.com/DiluxOne/.github/releases/tag/v7.34.5) · 2026-12-16
+
+### Fixes
+
+- the auto-merge calls gh pr merge with no merge method and the boar… ([#1268](https://github.com/DiluxOne/.github/pull/1268))
+
 ## [7.34.4](https://github.com/DiluxOne/.github/releases/tag/v7.34.4) · 2026-12-16
 
 ### Fixes
@@ -11,6 +17,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.34.4 ([#1270](https://github.com/DiluxOne/.github/pull/1270))
 - release v7.34.3 ([#1266](https://github.com/DiluxOne/.github/pull/1266))
 
 ## [7.34.3](https://github.com/DiluxOne/.github/releases/tag/v7.34.3) · 2026-12-16
