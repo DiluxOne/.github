@@ -175,8 +175,9 @@ name: Autopilot
 #                   gets a comment (`autopilot.py queue-bug`), and the
 #                   board says the pull request waits on that bug.
 #                   Called too when a gate of the pipeline or "Test
-#                   first" (#972) failed at the head, or the review ended
-#                   without a verdict (#741): a
+#                   first" (#972) failed at the head, or its time limit
+#                   cancelled it (#1286, the job's annotation or log says
+#                   so), or the review ended without a verdict (#741): a
 #                   check round, within the same cap, from the failed jobs'
 #                   log of the calling run (`autopilot.py checks-failed`,
 #                   .dx-io/checks.md); a review that blocks with its verdict
@@ -199,7 +200,9 @@ name: Autopilot
 #                   moved past what it checked, or its review was cancelled
 #                   by a newer run, #820, `autopilot.py superseded`) runs no
 #                   round, counts none and adds no label: it waits for the
-#                   newer run's review.
+#                   newer run's review. So does a run whose gate was
+#                   cancelled, not by its time limit (a newer commit's run,
+#                   a person), with nothing else to fix (#1286).
 #
 # The agent holds no key (#287). A shell in a job that holds a secret can
 # read it out of the runner's memory, whatever the token's scope, so the
