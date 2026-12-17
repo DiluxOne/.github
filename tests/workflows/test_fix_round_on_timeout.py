@@ -121,3 +121,26 @@ def test_c1_a_timed_out_gate_starts_the_round(monkeypatch):
     assert "Scripts (self-tests)" in prompt and "time limit" in prompt and "20 minutes" in prompt
     assert "time limit" not in autopilot.prompt_fix(REPO, "8", 1, 3, checks=True,
                                                     failed=autopilot.checks_log_text("8", [({"name": "actionlint", "html_url": "u"}, "boom")]))
+
+
+def test_c2_a_superseded_run_starts_nothing(monkeypatch):
+    cancelled_why = getattr(autopilot, "cancelled_why", None)
+    assert callable(cancelled_why), "autopilot.cancelled_why is missing"
+    with_timeouts = getattr(autopilot, "with_timeouts", None)
+    assert callable(with_timeouts), "autopilot.with_timeouts is missing"
+    # The rule: a gate a newer push's run cancelled is not failed, and
+    # with nothing else to fix the run starts no round.
+    marked = with_timeouts(jobs(), {11: NEWER})
+    assert autopilot.checks_failed(marked, [], HEAD) == []
+    assert "Scripts (self-tests)" in cancelled_why(marked)
+
+    # When the pipeline ends at the same head (the newer run's cancellation
+    # said only on the job), `superseded` stops the round.
+    stand_in(monkeypatch, NEWER)
+    assert autopilot.superseded_of(REPO, "8")
+    assert autopilot.failed_checks_of(REPO, "8") == []
+
+    # And when the head moved past the run, even a timed-out gate's run
+    # starts nothing: the newer commit's run decides.
+    stand_in(monkeypatch, TIME_LIMIT, head="n" * 40)
+    assert "moved" in autopilot.superseded_of(REPO, "8")
