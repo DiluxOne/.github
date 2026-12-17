@@ -208,8 +208,9 @@ def test_the_failed_decisions_own_check_does_not_hide_it():
     # merge-method.py exits 1 when the merge fails, so the decision's own
     # check is red: that red is the failure the re-run is for.
     assert ap.decision_rerun(pr("FAILURE", nodes=FAILED_DECISION), failed_board(), LATEST)[0] == "rerun"
-    # With no failure on its board (failed for another reason), or another check red: nothing.
-    assert ap.decision_rerun(pr("FAILURE", nodes=FAILED_DECISION), {}, LATEST)[0] == ""
+    # With no failure on its board, its red check alone counts (#1282 C1);
+    # another check red: nothing.
+    assert ap.decision_rerun(pr("FAILURE", nodes=FAILED_DECISION), {}, LATEST)[0] == "rerun"
     other = FAILED_DECISION + [{"__typename": "CheckRun", "name": "Tests", "status": "COMPLETED", "conclusion": "FAILURE"}]
     assert ap.decision_rerun(pr("FAILURE", nodes=other), failed_board(), LATEST)[0] == ""
 
