@@ -1899,6 +1899,22 @@ jobs:
           { echo "deadline=$(( $(date +%s) + (120 - 10) * 60 ))"
             echo "prompt=Your task is in the file $GITHUB_WORKSPACE/.dx-io/prompt.md: read it whole, every line, before anything else, and follow it."; } >> "$GITHUB_OUTPUT"
 
+      # #1287: the Docker images the kind's environment uses (wp-env's and
+      # the image dx.mk runs composer, php and wp in: its pack's images.yml),
+      # from the organisation's mirror and tagged under their Docker Hub
+      # names, before the agent, whose `check` runs `make pre-pr`, and after the room on the runner's disk, which
+      # removes the images the runner caches: Docker Hub's anonymous pulls
+      # are rate-limited per IP, shared by GitHub's runners. One the mirror
+      # lacks is pulled from Docker Hub as before, with a warning that names
+      # it (images.sh pull); a repository whose kind lists none pulls
+      # nothing. Never fails the job.
+      - name: The images from the organisation's mirror
+        run: |
+          kind=$(sed -n 's/^kind:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' .github/review-policy.yml 2>/dev/null | head -n 1 || true)
+          images=.dx-central/kinds/$kind/images.sh
+          if [ -z "$kind" ] || [ ! -f "$images" ]; then echo "The repository's kind lists no image to pull from the mirror."; exit 0; fi
+          DX_IMAGES_PULL=true bash "$images" pull || echo "::warning::The images could not be pulled from the mirror: Docker pulls them from Docker Hub, whose anonymous pulls are rate-limited."
+
       # The test repository's fixed change (#563): each unticked criterion's
       # file, committed and ticked, then ready, through the agent's own
       # helpers, with no model.
@@ -2241,6 +2257,22 @@ jobs:
           # One package a line, each checked by pre-pr.py against apt's names.
           # shellcheck disable=SC2086
           $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $packages
+
+      # #1287: the Docker images the kind's environment uses (wp-env's and
+      # the image dx.mk runs composer, php and wp in: its pack's images.yml),
+      # from the organisation's mirror and tagged under their Docker Hub
+      # names, before `make pre-pr` and after the room on the runner's disk, which
+      # removes the images the runner caches: Docker Hub's anonymous pulls
+      # are rate-limited per IP, shared by GitHub's runners. One the mirror
+      # lacks is pulled from Docker Hub as before, with a warning that names
+      # it (images.sh pull); a repository whose kind lists none pulls
+      # nothing. Never fails the job.
+      - name: The images from the organisation's mirror
+        run: |
+          kind=$(sed -n 's/^kind:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' .github/review-policy.yml 2>/dev/null | head -n 1 || true)
+          images=.dx-central/kinds/$kind/images.sh
+          if [ -z "$kind" ] || [ ! -f "$images" ]; then echo "The repository's kind lists no image to pull from the mirror."; exit 0; fi
+          DX_IMAGES_PULL=true bash "$images" pull || echo "::warning::The images could not be pulled from the mirror: Docker pulls them from Docker Hub, whose anonymous pulls are rate-limited."
 
       # Once, whole, up to its own deadline (just under the step's limit,
       # itself just under GitHub's six hours): its result is marked a

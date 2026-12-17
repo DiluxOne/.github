@@ -214,7 +214,9 @@ def run_ref(world, ref, out):
     way = PACK["repro"]["ways"]["browser-network"]
     spec = TF.spec_of(way, TEST, 7, str(ROOT), "wordpress-plugin")
     env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "DX_REPRO_UNCONFINED": "1", "SPEC": json.dumps(spec),
-           "TEST_REF": head, "DOCKER_HOST": f"unix://{daemon.path}", "RUNNER_TEMP": str(world[5])}
+           "TEST_REF": head, "DOCKER_HOST": f"unix://{daemon.path}", "RUNNER_TEMP": str(world[5]),
+           # #1287: its Docker is a stub daemon; no image from the mirror.
+           "DX_IMAGES_PULL": "false"}
     env.pop("GITHUB_OUTPUT", None)
     env.pop("THEME", None)
     done = subprocess.run(["bash", str(ROOT / "scripts" / "repro-run.sh"), "run-ref", ref, TEST, str(out)], cwd=repo, env=env,
