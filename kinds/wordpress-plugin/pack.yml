@@ -87,12 +87,15 @@ pre-pr:
 # official Composer image, on the latest PHP as `settings.php.tools`, with
 # the checkout, DX_TOOLS, the organisation's checkout and TMPDIR mounted
 # where they are. A person sets DX_PHP_IMAGE or DX_RUN to run another.
+# A plugin without a .distignore fails first (#1288), naming the command
+# that adds the pack's default (`distignore` below).
 pre-pr-make:
   image: composer:2
   run:
     - central=${DX_CENTRAL:-.dx-central}
     - 'test -f "$central/scripts/pre-pr.py" || { echo "pre-pr: DX_CENTRAL ($central) is not a checkout of DiluxOne/.github" >&2; exit 1; }'
     - central=$(cd "$central" && pwd -P)
+    - 'test -f .distignore || { echo "pre-pr: this plugin has no .distignore, so its release zip would ship dx.mk, the tests and the CI configuration (DiluxOne/.github#1288); add the kind''s default, then commit it: cp \"$central/kinds/wordpress-plugin/distignore\" .distignore" >&2; exit 1; }'
     - dx_tools=${DX_TOOLS:-"$(git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/dx-pre-pr")/dx-tools"}
     - 'if [ -f "$central/scripts/tool.sh" ]; then bash "$central/scripts/tool.sh" wp-cli "$dx_tools/wp"; case ":$PATH:" in *":$dx_tools/bin:"*) ;; *) export PATH="$dx_tools:$PATH" ;; esac; fi'
     - composer install --no-interaction --prefer-dist --no-progress
@@ -556,6 +559,14 @@ test-first:
 # between its dx:dev-build markers: where its development build is and how
 # to install it. A file of this pack; part "files" of scripts/sync-repos.py.
 readme-block: readme-block.md
+
+# The default .distignore (#1288), a file of this pack: what the release zip
+# leaves out (dx.mk, the tests, the CI and tool configuration).
+# `scripts/sync-repos.py pre-pr` writes it into a repository that has none,
+# in its make pre-pr pull request (scripts/pre-pr.py wanted), and adds only
+# the dx.mk line to one the repository has; `make pre-pr` fails a plugin
+# without one, saying how to add it.
+distignore: distignore
 
 release:
   publishes-to: wordpress.org

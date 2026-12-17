@@ -51,6 +51,7 @@ def started(tmp_path, lines, env=None):
     work.mkdir(parents=True)
     bin_dir.mkdir()
     (work / ".wp-env.json").write_text('{"core": null, "plugins": ["."]}')
+    (work / ".distignore").write_text("/tests\n/dx.mk\n")  # a plugin has one (#1288)
     for name, body in {"npx": NPX, "npm": "", "composer": "", "php": ""}.items():
         (bin_dir / name).write_text(f"#!/usr/bin/env bash\n{body}")
         (bin_dir / name).chmod(0o755)
