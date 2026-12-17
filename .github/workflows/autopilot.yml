@@ -1878,12 +1878,17 @@ jobs:
           # included; tick reads the commits since the default branch.
           echo "start=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           # The branch behind main gets it first (#549), as a clean merge,
-          # which api-commit.py pushes. On a conflict (#561) the merge is
-          # left to the agent, before any criterion: its prompt says so, and
-          # api-commit.py pushes the merge with only the conflicts resolved.
+          # which api-commit.py pushes. A conflict where both sides only
+          # added lines keeps both (#1292 C1, autopilot.py merge-main), a
+          # merge api-commit.py pushes with only the conflicts resolved. Any
+          # other conflict (#561) is left to the agent, before any
+          # criterion: its prompt says so, and the files and hunks left are
+          # in .dx-io/conflicts.json, for the agent and the end's stop.
           if [ "$(git rev-parse --abbrev-ref HEAD)" != "$DEFAULT" ] && ! git merge-base --is-ancestor "origin/$DEFAULT" HEAD; then
-            if ! git merge -q --no-edit "origin/$DEFAULT" > /dev/null 2>&1; then
-              git merge --abort 2>/dev/null || true
+            rc=0; python3 .dx-central/scripts/autopilot.py merge-main "$DEFAULT" > "$RUNNER_TEMP/conflicts.json" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              mkdir -p .dx-io .dx-out
+              if [ "$rc" -eq 1 ]; then cp "$RUNNER_TEMP/conflicts.json" .dx-io/conflicts.json; cp "$RUNNER_TEMP/conflicts.json" .dx-out/conflicts.json; fi
               echo "::notice::$DEFAULT does not merge cleanly into the branch: the agent merges it and resolves the conflicts first."
               # A fix round's prompt already asks for it (#556).
               grep -q "Main does not merge cleanly" .dx-io/prompt.md \

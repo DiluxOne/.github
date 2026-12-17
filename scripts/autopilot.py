@@ -4741,6 +4741,101 @@ Main does not merge cleanly into the branch: before any criterion, merge `origin
 Main does not merge cleanly into the branch: before any other fix, merge `origin/{default}` into it (`git merge origin/{default}`), resolve the conflicts so that both sides keep working, and commit the merge with nothing in it but those resolutions (the push refuses a merge that changes any other file; fix anything else in commits of its own after it), then run the repository's checks. Without a blocking review, `{IO_DIR}/review.md` may hold no points: that is fine, the merge is the round's work."""
 
 
+def resolve_hunks(text):
+    """One conflicted file's text, as `git merge` with diff3 markers leaves
+    it (#1292 C1): every hunk whose base holds no lines (both sides only
+    added lines) becomes ours followed by theirs, verbatim; every other
+    stays. Returns (text, hunks left), each left hunk {ours, theirs, base}
+    as [first, last] line ranges of that side's file (empty: [n, n - 1]).
+    Pure."""
+    lines = text.splitlines(keepends=True)
+    out, left = [], []
+    at = {"ours": 1, "base": 1, "theirs": 1}
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.startswith("<<<<<<< "):
+            out.append(line)
+            for k in at:
+                at[k] += 1
+            i += 1
+            continue
+        parts, part, j = {"ours": [], "base": [], "theirs": []}, "ours", i + 1
+        while j < len(lines):
+            mark = lines[j]
+            if mark.startswith("||||||| ") or mark.rstrip("\r\n") == "|||||||":
+                part = "base"
+            elif mark.rstrip("\r\n") == "=======" and part in ("ours", "base"):
+                part = "theirs"
+            elif mark.startswith(">>>>>>> ") and part == "theirs":
+                break
+            else:
+                parts[part].append(mark)
+            j += 1
+        if j >= len(lines):
+            # Unterminated: not a hunk git wrote; left as it is.
+            out.extend(lines[i:])
+            break
+        if not parts["base"]:
+            out.extend(parts["ours"] + parts["theirs"])
+        else:
+            out.extend(lines[i:j + 1])
+            left.append({k: [at[k], at[k] + len(parts[k]) - 1] for k in ("ours", "theirs", "base")})
+        for k in at:
+            at[k] += len(parts[k])
+        i = j + 1
+    return "".join(out), left
+
+
+def merge_main(default, dry_run=False, cwd=None, assisted=None):
+    """Merge `origin/<default>` into the checkout (#1292 C1): conflicted
+    hunks where both sides only added lines keep both (resolve_hunks).
+    Nothing left: the merge is committed (`Merge origin/<default>`, the
+    Assisted-by trailer) and it returns (0, []). Left: the merge is aborted
+    and it returns (1, [{path, hunks}]); a file with no hunk markers (a
+    binary, a deletion against a change) has no hunks. `dry_run` never
+    commits. A merge that cannot start returns (2, [])."""
+    ref = f"origin/{default}"
+
+    def g(*args):
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+    if g("rev-parse", "--verify", "-q", ref).returncode:
+        return 2, []
+    if not g("merge-base", "--is-ancestor", ref, "HEAD").returncode:
+        return 0, []
+    g("-c", "merge.conflictStyle=diff3", "merge", "--no-commit", "--no-ff", ref)
+    if g("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode:
+        # It did not start (a dirty tree, a file it would overwrite).
+        return 2, []
+    left = []
+    paths = [p for p in g("diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if p]
+    for path in paths:
+        full = os.path.join(cwd or ".", path)
+        try:
+            with open(full, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            left.append({"path": path, "hunks": []})
+            continue
+        new, hunks = resolve_hunks(text)
+        if hunks or new == text and "<<<<<<< " not in text:
+            left.append({"path": path, "hunks": hunks})
+            continue
+        if not dry_run:
+            with open(full, "w", encoding="utf-8", newline="") as fh:
+                fh.write(new)
+            g("add", "--", path)
+    if left or dry_run:
+        g("merge", "--abort")
+        return (1 if left else 0), left
+    done = g("commit", "-q", "--no-verify", "-m", f"Merge {ref}", "-m", assisted or ASSISTED)
+    if done.returncode:
+        g("merge", "--abort")
+        return 2, []
+    return 0, []
+
+
 # A failed conventions check (#699 C3): its errors, one per line, what each
 # is about (title, commit, branch, other), a tab, the error; written by
 # scripts/conventions.sh (ERRORS_FILE) and kept by conventions.yml as the
@@ -7196,6 +7291,11 @@ Clamp the value in Sum::add.
     check("#1274 decision_job: the run that holds the decision, once completed",
           (decision_job([{"id": 1, "status": "completed"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}]),
            decision_job([{"id": 1, "status": "queued"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}])), ((1, 9), None))
+    check("#1292 C1 resolve_hunks: both sides only added, both kept, ours first",
+          resolve_hunks("a\n<<<<<<< HEAD\nx\n||||||| base\n=======\ny\n>>>>>>> origin/main\nb\n"), ("a\nx\ny\nb\n", []))
+    check("#1292 C1 resolve_hunks: a changed line stays, with each side's lines",
+          resolve_hunks("a\n<<<<<<< HEAD\nx\n||||||| base\nb\n=======\ny\nz\n>>>>>>> origin/main\n")[1],
+          [{"ours": [2, 2], "theirs": [2, 3], "base": [2, 2]}])
     if not failed:
         print("all tests passed")
     return failed
@@ -9893,6 +9993,19 @@ def main(argv):
         what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []))
         print(f"{what}\t{why}")
         return 0
+    if argv[:1] == ["merge-main"]:
+        # #1292 C1: `merge-main <default> [--dry-run]`, in the checkout:
+        # main merged first, both sides kept where both only added lines.
+        # Exit 0 merged (or nothing to merge); 1 with the files and hunks
+        # left, as JSON on stdout, the merge aborted; 2 when it could not
+        # start.
+        args = [a for a in argv[1:] if a != "--dry-run"]
+        rc, left = merge_main(args[0] if args else "main", dry_run="--dry-run" in argv[1:])
+        if rc == 1:
+            print(json.dumps(left))
+        elif rc == 2:
+            print(f"::warning::origin/{args[0] if args else 'main'} could not be merged into the checkout.", file=sys.stderr)
+        return rc
     if argv[:1] == ["conflict-note"]:
         # The work run's paragraph when main conflicts with its branch
         # (#561 C2), appended to the agent's prompt by autopilot.yml.

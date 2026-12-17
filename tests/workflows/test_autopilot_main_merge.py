@@ -26,13 +26,14 @@ def test_the_work_merges_main_before_the_agent_and_leaves_a_conflict_to_it():
     run = step("work", "task")["run"]
     names = [s.get("id") for s in JOBS["work"]["steps"]]
     assert names.index("task") < names.index("work")
-    assert 'git merge -q --no-edit "origin/$DEFAULT"' in run
+    # #1292 C1: the engine's merge, both sides kept where both only added.
+    assert 'autopilot.py merge-main "$DEFAULT"' in run
     # #561 C2: a conflict no longer leaves the branch as it is: the agent
     # merges main and resolves it, its prompt says so, before the prompt
     # goes out (a fix round's prompt already asks for it).
     assert "goes on from the branch as it is" not in run
     note = run.index('autopilot.py conflict-note "$DEFAULT" >> .dx-io/prompt.md')
-    assert run.index("git merge --abort") < note < run.index('echo "prompt=')
+    assert run.index("autopilot.py merge-main") < note < run.index('echo "prompt=')
     assert 'grep -q "Main does not merge cleanly" .dx-io/prompt.md' in run
 
 
@@ -59,7 +60,7 @@ def test_a_merge_into_main_sweeps_the_autopilot_pull_requests_with_no_persons_la
 
 def test_start_is_recorded_before_the_merge_and_base_after():
     run = step("work", "task")["run"]
-    merge = run.index("git merge -q")
+    merge = run.index("autopilot.py merge-main")
     assert run.index('echo "start=') < merge < run.index('echo "base=')
 
 
