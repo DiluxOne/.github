@@ -85,6 +85,7 @@ repos:
             - dependency-name: ubuntu
               update-types: ["version-update:semver-major", "version-update:semver-minor"]
   dilux-agentic-workflow: {kinds: [{kind: ai-agent-plugin, paths: ["**"], roles: [front]}], callers-hold-release: false}   # DAW (#552); its callers do not hold a release while its own suite is red and its callers pull request cannot merge (#1175)
+  diluxai-website: {kinds: [], project: 14}   # diluxai.com, the AI half of the Dilux family (#1294)
   diluxone-comments-pro-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
   diluxone-comments-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
   diluxone-commerce-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 7, design-system: wordpress-admin}
