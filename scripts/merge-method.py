@@ -11,6 +11,12 @@ from GitHub, never left out, and the merge itself.
                            HEAD with BODY as its commit body:
                            `gh pr merge PR --auto [METHOD]
                            --match-head-commit HEAD --body BODY`
+  merge-method.py person   a person merges pull request PR (#1282): prints
+                           `A human merges this one: WHY.` and writes
+                           `person_merges` = WHY at `person_merges_head` =
+                           HEAD on its board, which the waiting view shows
+                           on the maintainer instead of "checks running";
+                           a write that fails only warns (exit 0)
   merge-method.py --test   self-test, without the network
 
 The method, the first that applies:
@@ -28,10 +34,11 @@ allow none or cannot be told: the method is unknown, with why.
 
 A failure is written on the pull request's board (`merge_failed`, at
 `merge_failed_head`, under the engine's commit `merge_failed_ref`, #1274)
-and cleared once auto-merge turns on.
+and cleared once auto-merge turns on, with a person's merge (`person_merges`,
+`person_merges_head`, #1282) an earlier decision wrote.
 
 Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BASE_REF (the base
-branch's name), PR, HEAD, BODY.
+branch's name), PR, HEAD, BODY, WHY (person: why a person merges it).
 """
 import json
 import os
@@ -165,23 +172,41 @@ def merge():
         print(f"::error::#{pr}: {text}")
         return failed(repo, pr, head, text)
     print(f"#{pr}: auto-merge on ({'the merge queue' if found == QUEUE else '--' + found}: {why}).")
-    # A failure an earlier run wrote is cleared; the board is written only
-    # when there is one, and a clear that fails only warns: the merge is on,
-    # and waiting.py reads the failure at its own head only.
+    # A failure, or a person's merge, an earlier run wrote is cleared; the
+    # board is written only when it holds one, and a clear that fails only
+    # warns: the merge is on, and waiting.py reads either at its own head only.
     if board_has_failure(repo, pr):
-        ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=", "merge_failed_ref=")
+        ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=", "merge_failed_ref=",
+                         "person_merges=", "person_merges_head=")
         if not ok:
             print(f"::warning::#{pr}'s earlier merge failure could not be cleared from its board ({said}).")
     return 0
 
 
 def board_has_failure(repo, pr):
-    """Whether the pull request's board holds `merge_failed`; a board that
-    cannot be read counts as holding it, so the clear is tried."""
+    """Whether the pull request's board holds `merge_failed` or
+    `person_merges` (#1282); a board that cannot be read counts as holding
+    it, so the clear is tried."""
     env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
     env.pop("BODY", None)
-    r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", "merge_failed"], env=env, capture_output=True, text=True)
-    return r.returncode != 0 or r.stdout.strip() not in ("", "null")
+    for key in ("merge_failed", "person_merges"):
+        r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", key], env=env, capture_output=True, text=True)
+        if r.returncode != 0 or r.stdout.strip() not in ("", "null"):
+            return True
+    return False
+
+
+def person(repo, pr, head, why):
+    """A person merges it (#1282): the decision's line, and `person_merges`
+    = why at `person_merges_head` = head on the pull request's board, which
+    the waiting view reads (waiting.py blocker). A write that fails only
+    warns: the decision stands. Exit 0."""
+    why = first_line(why, 300) or "the decision gave no reason"
+    print(f"A human merges this one: {why}.")
+    ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}")
+    if not ok:
+        print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
+    return 0
 
 
 def self_test():
@@ -217,6 +242,10 @@ def self_test():
     check("squash passes --squash", merge_argv(12, "o/r", "squash", "abc", "b")[6], "--squash")
     check("no base branch: unknown, nothing read", method("o/r", "")[0], None)
     check("#1274 the engine's commit, or nothing", bool(re.fullmatch(r"([0-9a-f]{40})?", engine_ref())), True)
+    said = []
+    globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
+    check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
+          (0, [('person_merges="risk is high"', 'person_merges_head="abc"')]))
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     return failed
 
@@ -234,6 +263,8 @@ def main(argv):
         return 0
     if mode == "merge":
         return merge()
+    if mode == "person":
+        return person(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
     print(__doc__, file=sys.stderr)
     return 64
 
