@@ -1425,9 +1425,13 @@ def runner_lost(work_result, agent_outcome):
 
 # #1062 C4: the runner's own lines when the infrastructure, not the work,
 # failed a job; with waiting.py's TRANSIENT (GitHub's 5xx, a timeout, a
-# reset connection), read from there.
+# reset connection), read from there. #1272: a registry's or package host's
+# rate limit or refusal too (an HTTP 429, Docker Hub's `toomanyrequests`,
+# `failed to fetch oauth token`), which revert on red reads as well.
 INFRA = re.compile(r"The runner has received a shutdown signal|lost communication with the server|The hosted runner\b.*\blost\b"
-                   r"|No space left on device|Process completed with exit code 143\b", re.I)
+                   r"|No space left on device|Process completed with exit code 143\b"
+                   r"|\b429 Too Many Requests\b|\bHTTP[ /]*(?:1\.[01] |2 )?429\b|\bstatus(?: code)?:? 429\b|\berror: 429\b"
+                   r"|token: 429\b|\btoomanyrequests\b|failed to fetch oauth token", re.I)
 _TRANSIENT = []
 # The jobs of autopilot.yml whose failure with no verdict is read (#1062
 # C4), by the end of their name as the run lists them.
@@ -1437,8 +1441,8 @@ LOST_JOBS = {"spec": " · the Spec", "draft": " · the draft", "work": " · the 
 def infra_failure(log):
     """The log line that shows a job failed for the infrastructure (#1062
     C4): the runner shut down, lost or out of disk, killed (exit code 143),
-    or GitHub's transient error (waiting.py's TRANSIENT); "" when the log
-    shows none. Pure."""
+    a registry's rate limit or refusal (#1272), or GitHub's transient error
+    (waiting.py's TRANSIENT); "" when the log shows none. Pure."""
     if not _TRANSIENT:
         _TRANSIENT.append(_load("waiting_transient", "waiting.py").TRANSIENT)
     for line in str(log or "").splitlines():
@@ -1516,6 +1520,165 @@ def infra_rerun_step(board, run):
     if run.get("conclusion") == "failure":
         return "rerun", "the infrastructure failed a job of the run, which has completed: its failed jobs run again"
     return "clear", f"the run completed ({run.get('conclusion') or 'no conclusion'}): nothing to re-run"
+
+
+# #1274: a check run's conclusions that count as green, and the name the
+# pipeline's merge decision job ends with (auto-merge.yml's `decide`, the
+# autopilot's G7 and every other path alike, as the caller's run shows it:
+# "<caller job> / Auto-merge decision").
+GREEN_RUN = ("SUCCESS", "NEUTRAL", "SKIPPED")
+DECISION_JOB = "Auto-merge decision"
+
+
+def checks_done_green(rollup, but_decision=False):
+    """Whether every check the head's rollup lists (GraphQL's
+    statusCheckRollup with its contexts) has finished green: no check run
+    queued or in progress, no status pending, none failed, and every one of
+    them read. With `but_decision`, the merge decision's own check run may
+    have finished red (merge-method.py exits 1 when the merge fails: that
+    red is the failure a re-run is for). Pure."""
+    rollup = rollup if isinstance(rollup, dict) else {}
+    contexts = rollup.get("contexts")
+    if not isinstance(contexts, dict) or (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return False
+    for c in contexts.get("nodes") or []:
+        if not isinstance(c, dict):
+            return False
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            if str(c.get("state") or "").upper() != "SUCCESS":
+                return False
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            return False
+        elif str(c.get("conclusion") or "").upper() not in GREEN_RUN \
+                and not (but_decision and str(c.get("name") or "").endswith(DECISION_JOB)):
+            return False
+    return True
+
+
+def decision_rerun(pr, board, latest_ref):
+    """Whether the hourly sweep runs the merge decision of an open pull
+    request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
+    draft and every check of its head finished green, and (C1) GitHub still
+    counts a check as expected (the rollup PENDING or EXPECTED with nothing
+    queued or in progress: the waiting view's "checks running") and the
+    decision was not re-run at this head yet (`decision_rerun_head`), or
+    (C2) its board holds `merge_failed` at this head under an engine
+    (`merge_failed_ref`) that is not the latest release's commit
+    (`latest_ref`), and it was not re-run at this head for that release
+    yet (`decision_rerun_ref`). "" otherwise. `pr`: the sweep's GraphQL
+    node (isDraft, headRefOid, commits.nodes[-1].commit.statusCheckRollup);
+    `board`: its board, intact. Returns (what, why). Pure."""
+    pr = pr if isinstance(pr, dict) else {}
+    board = board if isinstance(board, dict) else {}
+    head = str(pr.get("headRefOid") or "")
+    if not head or pr.get("isDraft", True):
+        return "", "a draft, or no head: its own pipeline decides"
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup") or {}
+    latest = str(latest_ref or "")
+    failed_here = bool(board.get("merge_failed")) and board.get("merge_failed_head") == head
+    # A failed decision's own check is red: only for that failure is it let by.
+    if not checks_done_green(rollup, but_decision=failed_here):
+        return "", "a check of its head runs, failed or could not be read"
+    if failed_here and latest and board.get("merge_failed_ref") != latest:
+        if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
+            return "", "its failed decision was already re-run at this head on the latest release"
+        return "rerun", "its merge decision failed under an engine older than the latest release: it is decided again"
+    if str(rollup.get("state") or "").upper() in ("PENDING", "EXPECTED"):
+        if board.get("decision_rerun_head") == head:
+            return "", "its decision was already re-run at this head"
+        return "rerun", "every check of its head finished green, and GitHub still expects one: it is decided again"
+    return "", "nothing waits on a decision"
+
+
+def decision_job(runs, jobs_of):
+    """(run id, job id) of the merge decision to re-run (#1274): the head's
+    last workflow run (`runs`, newest first, as the API lists them) that
+    holds a job named for the decision (`jobs_of(run id)`: its jobs). None
+    when that run has not completed yet (the next sweep sees it) or no run
+    holds one. Pure but for jobs_of."""
+    for run in runs or []:
+        if not isinstance(run, dict):
+            continue
+        jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
+        job = next((j for j in jobs if str(j.get("name") or "").endswith(DECISION_JOB)), None)
+        if job is None:
+            continue
+        if run.get("status") != "completed":
+            return None
+        return run.get("id"), job.get("id")
+    return None
+
+
+# The open pull requests the sweep reads, with their head's checks (#1274),
+# as waiting.py reads them.
+OPEN_PRS = """query($o: String!, $n: String!) {
+  repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+    number isDraft headRefOid
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
+      pageInfo { hasNextPage }
+      nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
+}"""
+
+
+def sweep_decision_rerun(repo, latest_ref):
+    """`sweep decision-rerun` (#1274): for each open, non-draft pull
+    request of REPO, decision_rerun on its board; for `rerun`, the decision
+    job of its head's last pipeline run runs again (`actions: write`, the
+    review's outputs reused, nothing paid again) and the board records the
+    head and the latest release. A board edited by hand re-runs nothing
+    (#802). Returns the pull requests it could not handle."""
+    owner, _, name = repo.partition("/")
+    data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
+    nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+    failed = []
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("isDraft", True):
+            continue
+        n, head = node.get("number"), str(node.get("headRefOid") or "")
+        commits = (node.get("commits") or {}).get("nodes") or []
+        # Before its board is read: every check green, but a failed
+        # decision's own (decision_rerun tells which applies).
+        if not checks_done_green(((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup"), but_decision=True):
+            continue
+        try:
+            st, intact = board_state(repo, n, "pr")
+        except RuntimeError as err:
+            print(f"::warning::#{n}: {str(err)[:200]}")
+            failed.append(n)
+            continue
+        if not intact:
+            print(f"#{n}: its board was edited by hand: nothing re-run.")
+            continue
+        what, why = decision_rerun(node, st, latest_ref)
+        print(f"#{n}: {what or 'nothing'}: {why}")
+        if what != "rerun":
+            continue
+        try:
+            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=30") or "{}").get("workflow_runs") or []
+            found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
+        except (RuntimeError, ValueError, AttributeError) as err:
+            print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+            continue
+        if found is None:
+            print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
+            continue
+        run_id, job_id = found
+        try:
+            gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
+            print(f"#{n}: the decision of run {run_id} runs again.")
+        except RuntimeError as err:
+            # Refused (a run too old to re-run, say): tried once for this
+            # head and release all the same, so the sweep never asks again
+            # every hour; the board still says what waits.
+            print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}); a person or a new push decides it.")
+        try:
+            set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None)
+        except RuntimeError as err:
+            print(f"::warning::{str(err)[:200]}")
+            failed.append(n)
+    return failed
 
 
 SILENT = "<!-- dx-autopilot-silent -->"
@@ -6864,6 +7027,11 @@ Clamp the value in Sum::add.
           (infra_failure("x\n##[error]The runner has received a shutdown signal.\ny"), infra_failure("No space left on device"),
            infra_failure("HTTP 503 Service Unavailable"), infra_failure("##[error]Process completed with exit code 1.")),
           ("##[error]The runner has received a shutdown signal.", "No space left on device", "HTTP 503 Service Unavailable", ""))
+    check("#1272 infra_failure: a registry's rate limit or refusal, not a test that counts 429 of something",
+          [bool(infra_failure(l)) for l in ("failed to fetch oauth token: unexpected status from POST request to https://auth.docker.io/token: 429 Too Many Requests",
+                                            "toomanyrequests: You have reached your pull rate limit.", "npm ERR! 429 Too Many Requests - GET https://registry.npmjs.org/x",
+                                            "The requested URL returned error: 429", "Tests: 429, Assertions: 1200, Failures: 1.", "line 429: undefined index")],
+          [True, True, True, True, False, False])
     check("#1062 C4 infra_plan: two re-runs, then a stop; not the infrastructure, as before",
           (infra_plan(1, "l"), infra_plan("2", "l"), infra_plan(3, "l"), infra_plan(1, "")), ("rerun", "rerun", "stop", ""))
     check("#1062 C4 lost_jobs: each job with no verdict",
@@ -6871,6 +7039,13 @@ Clamp the value in Sum::add.
     check("#1062 C4 infra_rerun_step: once the run completed",
           [infra_rerun_step({"infra_rerun": 1}, r)[0] for r in (None, {"status": "queued"}, {"status": "completed", "conclusion": "failure"},
                                                                  {"status": "completed", "conclusion": "success"})], ["", "", "rerun", "clear"])
+    green = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING", "contexts": {
+        "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+    check("#1274 decision_rerun: green, a check expected, once per head",
+          [decision_rerun(green, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1"})], ["rerun", ""])
+    check("#1274 decision_job: the run that holds the decision, once completed",
+          (decision_job([{"id": 1, "status": "completed"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}]),
+           decision_job([{"id": 1, "status": "queued"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}])), ((1, 9), None))
     if not failed:
         print("all tests passed")
     return failed
@@ -9489,6 +9664,16 @@ def main(argv):
         if what in ("rerun", "clear"):
             set_board(repo, number, infra_rerun=None)
         return 0
+    if argv[:2] == ["sweep", "decision-rerun"]:
+        # #1274: the open pull requests of GITHUB_REPOSITORY whose merge
+        # decision runs again (decision_rerun), LATEST_REF the latest
+        # release's commit (scripts/engine-ref.py latest; empty, only C1).
+        try:
+            failed = sweep_decision_rerun(repo, os.environ.get("LATEST_REF", "").strip())
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
     if argv[:2] == ["sweep", "rate-limited"]:
         # An accepted issue's board on stdin (#925), its labels in LABELS
         # (comma-separated): `continue` or nothing, then a tab and why.
