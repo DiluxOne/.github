@@ -235,6 +235,28 @@ relay_stop() {
   RELAY_BIN='' RELAY_PID='' RELAY_DIR=''
 }
 
+# #1287: the Docker images the repository's kind lists (its pack's
+# images.yml: wp-env's, and the image dx.mk runs composer, php and wp in),
+# pulled from the organisation's mirror and tagged under their Docker Hub
+# names before the way's setup runs its first docker or wp-env command:
+# Docker Hub rate-limits anonymous pulls per IP, shared by GitHub's runners.
+# One the mirror lacks is pulled from Docker Hub as before, with a warning
+# that names it (images.sh pull). The kind is `kind:` in the tree's
+# .github/review-policy.yml; one with no images.sh pulls nothing.
+# DX_IMAGES_PULL, true when unset, set to anything else pulls nothing (a
+# test whose Docker is a stub). Never fails the way.
+mirror_images() {
+  local kind images
+  [ "${DX_IMAGES_PULL-true}" = true ] || return 0
+  kind=$(sed -n 's/^kind:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' .github/review-policy.yml 2>/dev/null | head -n 1 || true)
+  images=$HERE/../kinds/$kind/images.sh
+  [ -n "$kind" ] && [ -f "$images" ] || return 0
+  echo "::group::The images from the organisation's mirror"
+  DX_IMAGES_PULL=true bash "$images" pull < /dev/null \
+    || echo "::warning::The images could not be pulled from the mirror: Docker pulls them from Docker Hub, whose anonymous pulls are rate-limited."
+  echo "::endgroup::"
+}
+
 # Run CMD as dxrepro with no environment but what a test needs.
 confined() {
   local cmd=$1 secs=$2 extra=()
@@ -265,7 +287,9 @@ run() {
   export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-${RUNNER_TEMP:-/tmp}/dx-browsers}
   mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
 
-  # 1. Setup, with the network, before the test is anywhere near.
+  # 1. Setup, with the network, before the test is anywhere near: the
+  # images first (#1287).
+  mirror_images
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
     remaining
