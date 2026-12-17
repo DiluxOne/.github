@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1292,
+  "prd_sha256": "ebb3862adea315dc5fe6dcd19f12286b7c2c3883d73aeeedffad8b7ac1903650",
+  "prd": "### Problem\n\nA conflict with main, the most ordinary result of merging pull requests in order, stalls every other autopilot pull request of the repository: the fix round neither resolves it nor says why it could not, so each one needs a person.\n\n### Scope\n\n- A fix round on a pull request in conflict with main merges main first and resolves the conflict, keeping both sides, before anything else.\n- When it cannot resolve a conflict, it stops with a comment that names the files and the hunks it could not resolve.\n- A pull request whose repository check failed only because main moved gets a fix round, not a wait on a person.\n\n### Out of scope\n\n- How a repository pins counts in its own tests.\n\n### Acceptance criteria\n\n- C1: Given an autopilot pull request in conflict with main on a file where both sides add lines, when its fix round runs, then it pushes a merge commit that keeps both sides.\n- C2: Given a conflict the fix round cannot resolve, when the round ends, then a stop comment names the files and hunks, and it never ends silent.\n- C3: Given a pull request whose repository check failed after main moved, when the sweep runs, then a fix round starts on it.\n- C4: Given the engine's test suite, when it runs, then each criterion is covered by a test that fails without the fix.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-17T04:02:59Z",
+  "policy": "DiluxOne/.github@714d9c5726b786ea0baab3e942a40c11d3aa4d4b",
+  "how": "own-bug"
+}
