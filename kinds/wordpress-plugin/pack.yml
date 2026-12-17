@@ -557,6 +557,14 @@ test-first:
 # to install it. A file of this pack; part "files" of scripts/sync-repos.py.
 readme-block: readme-block.md
 
+# The default .distignore (#1288), a file of this pack: what the release zip
+# leaves out (dx.mk, the tests, the CI and tool configuration).
+# `scripts/sync-repos.py pre-pr` writes it into a repository that has none,
+# in its make pre-pr pull request (scripts/pre-pr.py wanted), and adds only
+# the dx.mk line to one the repository has; `make pre-pr` fails a plugin
+# without one, saying how to add it.
+distignore: distignore
+
 release:
   publishes-to: wordpress.org
   workflow: plugin-release-wp.yml
