@@ -6701,6 +6701,15 @@ Clamp the value in Sum::add.
         got, bad = read_outbox(box)
         check("#287 outbox: in order, up to the first final intent, the rest counted as not intents",
               ([i["kind"] for i in got], bad, read_outbox(os.path.join(io, "none"))), (["decision", "stop"], 2, ([], 0)))
+        check("#1300 queued title: none when the outbox has no title intent, nor with no IO", (queued_title(io), queued_title("")), ("", ""))
+        with open(box, "w", encoding="utf-8") as fh:
+            fh.write('{"kind": "title", "text": "fix: the first"}\n{"kind": "title", "text": "test(tests): cover the users"}\n')
+        check("#1300 queued title: the last title intent wins over the branch's type",
+              queued_title(io) or test_first_title([], "fix/322-users-tests"), "test(tests): cover the users")
+        with open(box, "w", encoding="utf-8") as fh:
+            fh.write('{"kind": "title", "text": "Not a conventional header"}\n')
+        check("#1300 queued title: one that is not a Conventional Commit header falls back to the branch",
+              queued_title(io) or test_first_title([], "fix/322-users-tests"), "fix: 322-users-tests")
         with open(os.path.join(io, "pr.md"), "w", encoding="utf-8") as fh:
             fh.write(f"{CHECKLIST_START}\n- [ ] **C1** a\n- [ ] **C2** b\n{CHECKLIST_END}\n")
         os.remove(box)
@@ -8005,6 +8014,18 @@ def test_first_title(subjects, branch):
     return next((s for s in subjects if title_ok(s) and not s.startswith("chore(autopilot)")), "")
 
 
+def queued_title(io):
+    """The pull request title the agent queued in IO's outbox (a `title`
+    intent, #699), which the workflow sets when the agent ends: the last
+    valid one, when it is a Conventional Commit header; "" when there is
+    none or no IO (#1300: the local Test first reads the type the pull
+    request's own will)."""
+    if not io:
+        return ""
+    titles = [i["text"] for i in read_outbox(os.path.join(io, OUTBOX))[0] if i["kind"] == "title"]
+    return titles[-1] if titles and title_ok(titles[-1]) else ""
+
+
 def test_first_blocks(plan, ok, results):
     """Whether Test first's verdict stops the commits (#1149): a plan that
     fails on the change (a `fix` or `feat` with no test, a test's path, too
@@ -8115,7 +8136,8 @@ def test_first_here(io, head):
     base = os.environ.get("DX_BASE", "")
     subjects = git_out("log", "--reverse", "--format=%s", f"{base}..{head}").splitlines() if base else []
     branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
-    verdict, text = run_test_first(base, head, test_first_title(subjects, branch), os.environ.get("PR") or os.environ.get("NUMBER") or "0",
+    title = queued_title(io) or test_first_title(subjects, branch)
+    verdict, text = run_test_first(base, head, title, os.environ.get("PR") or os.environ.get("NUMBER") or "0",
                                    time_left(os.environ.get(DEADLINE_ENV, ""), time.time()))
     if io and text:
         with open(os.path.join(io, TEST_FIRST_NOTE), "w", encoding="utf-8") as fh:
