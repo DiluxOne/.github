@@ -139,7 +139,8 @@ def test_c4_only_the_plugin_step_asks_for_the_pull(tmp_path):
     and pulled the real images from ghcr.io until Scripts (self-tests) ran
     out of time (#1278)."""
     for job in ("integration", "e2e"):
-        assert step("plugin-tests-wp.yml", "Offline (mounted)", job=job)["env"]["DX_IMAGES_PULL"] == "true", job
+        env = step("plugin-tests-wp.yml", "Offline (mounted)", job=job).get("env") or {}
+        assert env.get("DX_IMAGES_PULL") == "true", (job, env)
     apply = {"run": "bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply"}
     ran = run(apply, tmp_path, stubs={"docker": ":"},
               env={"GITHUB_ACTIONS": "true", "WP_ENV_PHP_VERSION": "8.5", "DX_IMAGES_PULL": ""},
