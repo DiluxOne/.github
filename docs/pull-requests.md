@@ -157,7 +157,9 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    pass before the pull request is ready, and the pull request's own checks
    run it too); its merge decision is written to the receipts (#804). While the review blocks,
    or a gate of the pipeline fails or the review ends without a verdict
-   (#741: a round from the failed jobs' log), the autopilot fixes and
+   (#741: a round from the failed jobs' log; a gate its time limit
+   cancelled counts as failed, #1286, while one a newer commit's run or a
+   person cancelled starts nothing), the autopilot fixes and
    pushes, up to five rounds, then hands it to a
    person (`needs-human`). Every comment that hands it over quotes the log
    line that caused it (`> Log:`, the failed job's first error line, or
