@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1294,
+  "prd_sha256": "13537bbd76f8dff0f4493c019ec75968aa4f7cf08da6efb1a4bc76e7e3e8ebfb",
+  "prd": "### Problem\n\nDiluxOne/diluxai-website (diluxai.com, the AI half of the Dilux family since 2026-12-17) was created by hand and is not in repos.yml, so none of the organisation's settings, rules, workflows or labels reach it: its AGENTS.md has no `dx:org` block, pull requests run no required pipeline, and accepted issues land on no Project.\n\n### Scope\n\n- repos.yml: the `diluxai-website` entry (unclassified, like `diluxone-website`) and its Project.\n- Running the sync for it, so the repository gets the organisation's settings, `dx:org` block, workflow callers and labels.\n\n### Out of scope\n\n- Any content of the site itself (its build plan is in DiluxOne/diluxai-website's AGENTS.md).\n- Any kind pack for websites.\n\n### Acceptance criteria\n\n- [ ] C1: Given repos.yml, when it is read by scripts/repos_conf.py, then it lists `diluxai-website` with `kinds: []` and a Project number.\n- [ ] C2: Given the sync has run for `diluxai-website`, when the drift check runs for it, then it reports no drift.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-17T04:45:54Z",
+  "policy": "DiluxOne/.github@c9b8c0931a08"
+}
