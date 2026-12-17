@@ -163,4 +163,5 @@ def test_the_builders_go_through_stop_body():
     ap = autopilot()
     import inspect
     for name in ("stop_comment", "silent_comment", "last_resort_comment", "cap_comment", "rounds_spent", "prepr_comment", "conflict_stop_body"):
+        assert hasattr(ap, name), name
         assert "stop_body(" in inspect.getsource(getattr(ap, name)), name

@@ -5,6 +5,7 @@ files and hunks (C2); a ready pull request whose check failed after main
 moved gets a fix round from the sweep (C3). Each test fails at the base
 (C4): no `merge-main`, no `conflict_left`, no `checks_failed` in the sweep."""
 import importlib.util
+import inspect
 import json
 import os
 import subprocess
@@ -31,6 +32,14 @@ def ap(monkeypatch):
     monkeypatch.setenv("DX_BOT_LOGIN", BOT)
     monkeypatch.setenv("DX_BOT_APP", "dilux-bot")
     return load()
+
+
+def need(ap, name, param=None):
+    """At the base the helper, or its argument, is missing: an assertion
+    says so, rather than an AttributeError or a TypeError (Test first)."""
+    assert hasattr(ap, name), f"autopilot.py has no {name}"
+    if param:
+        assert param in inspect.signature(getattr(ap, name)).parameters, f"{name} takes no {param}"
 
 
 def git(cwd, *args):
@@ -125,6 +134,7 @@ def test_c2_a_changed_line_is_left_listed_and_the_merge_aborted(tmp_path):
 
 @pytest.mark.parametrize("pushed", [False, True])
 def test_c2_a_conflict_left_stops_whether_or_not_it_pushed(ap, pushed):
+    need(ap, "end_verdict", "conflict_left")
     v = ap.end_verdict("fix", "8", False, False, 0, 0, False, 1, 5, pushed=pushed, conflict_left=True)
     assert v == "stopped"
     # A draft with every box ticked and green: stopped too, never ready.
@@ -134,6 +144,7 @@ def test_c2_a_conflict_left_stops_whether_or_not_it_pushed(ap, pushed):
 
 
 def test_c2_the_stop_names_the_files_and_hunks(ap):
+    need(ap, "conflict_stop_body")
     body = ap.conflict_stop_body([{"path": "src/a`b.php", "hunks": [{"ours": [12, 14], "theirs": [12, 12], "base": [12, 13]}]},
                                   {"path": "img.png", "hunks": []}], "https://github.com/o/r/actions/runs/55", "main")
     assert body.startswith(ap.STOP)
@@ -226,6 +237,7 @@ READY = {"number": 8, "isDraft": False, "mergeStateStatus": "BLOCKED", "labels":
 
 
 def test_c3_a_red_check_after_main_moved_starts_a_fix_round(ap):
+    need(ap, "sweep_step", "main_moved")
     what, why = ap.sweep_step(READY, [], checks_failed=True, main_moved=True)
     assert what == "continue", why
     # Main did not move: the pipeline's own round has it (#741).
@@ -239,6 +251,7 @@ def test_c3_a_red_check_after_main_moved_starts_a_fix_round(ap):
 
 
 def test_c3_the_gates_that_count_are_the_fix_rounds_not_the_review(ap):
+    need(ap, "failed_gates")
     jobs = [{"name": "test-first / test-first", "conclusion": "failure"}, {"name": "review / review", "conclusion": "failure"},
             {"name": "Plugin Check", "conclusion": "failure"}]
     assert [j["name"] for j in ap.failed_gates(jobs)] == ["test-first / test-first"]
