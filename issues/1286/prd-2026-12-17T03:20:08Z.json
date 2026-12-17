@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1286,
+  "prd_sha256": "c5c937f5f15d00c28ebf0fd78b40162ef2d8a37687982561eedb92ea9b1c470b",
+  "prd": "### Problem\n\nWhen a gate of an autopilot pull request times out, its job ends as `cancelled`, not `failure`, and nothing moves the pull request again. The fix round (`autopilot-fix` in pull-request.yml and org-pull-request.yml) only starts on a gate's `failure`, and the review never runs, so the pull request stays open with no failing check and nobody to act. That happened to #1278. Its Scripts (self-tests) hit the job's time limit twice, on a new test that hung, and it sat for two hours until a person read the log and answered on it.\n\n### Scope\n\nA gate whose job ended `cancelled` while its run was still the head's (not cancelled by a newer push or by a person) counts as a failure for the fix round, and the round reads that job's log as it reads a failed one's. A run superseded by a newer commit, or cancelled by a person, starts nothing, as today.\n\n### Out of scope\n\nThe gates' time limits; the merge queue's runs.\n\n### Acceptance criteria\n\n- C1: Given an autopilot pull request whose Scripts (self-tests) job was cancelled by its time limit on the head's run, when the pipeline ends, then the fix round starts and its prompt names the job and the timeout.\n- C2: Given a run cancelled because a newer commit was pushed, when the pipeline ends, then no fix round starts.\n- C3: Given a run cancelled by a person, when the pipeline ends, then no fix round starts.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-17T03:20:08Z",
+  "policy": "DiluxOne/.github@714d9c5726b786ea0baab3e942a40c11d3aa4d4b",
+  "how": "own-bug"
+}
