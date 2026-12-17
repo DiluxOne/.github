@@ -10,7 +10,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = yaml.safe_load((ROOT / ".github" / "workflows" / "autopilot.yml").read_text(encoding="utf-8"))["jobs"]
 
-MERGE = re.compile(r"\bgit\b[^\n]*\bmerge\b(?!-)")
+# A plain `git merge`, or the engine's merge-main (#1292 C1), which runs it.
+MERGE = re.compile(r"\bgit\b[^\n]*\bmerge\b(?!-)|\bautopilot\.py merge-main\b")
 
 # A stub logs its name and arguments: a call ends with \x1e, its fields with \x1f.
 LOG = 'printf \'%s\\x1f\' "$(basename "$0")" "$@" >> "$CALLS"; printf \'\\x1e\' >> "$CALLS"\n'

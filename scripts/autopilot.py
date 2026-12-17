@@ -2116,7 +2116,7 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
 
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
-                prepr_failed=False, engine=False, repeated=False, prepr_passed=False):
+                prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False):
     """ready | stopped | asked | continue | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
@@ -2130,7 +2130,9 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     fix round that failed as the round before it (`repeated`), rather than
     start another. A green draft with every box ticked (#928 C1,
     `end_ready`) is ready, before the continue and the silent rules: the
-    end marks it ready."""
+    end marks it ready. A round that started in conflict with main and
+    whose head still lacks main (#1292 C2, `conflict_left`) stops, ahead
+    of the ready and the silent rules: the end names what was left."""
     if stopped:
         return "stopped"
     if asked:
@@ -2139,6 +2141,8 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
         return "stopped"
     if (lost or prepr_failed) and mode != "fix" and pr and draft_ and frees <= cap and runs < cap:
         return "continue"
+    if conflict_left:
+        return "stopped"
     if end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed and not prepr_failed):
         return "ready"
     if mode == "fix":
@@ -2530,14 +2534,19 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
-def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False):
+def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
     that is ready and conflicts: dilux-bot adds `autopilot:continue` to its
     issue, and the run next-step starts merges main and resolves the
     conflict) or "" (nothing: a draft's own run merges main first, and a
-    wait stays a wait). `pr` is `gh pr view --json number,isDraft,
+    wait stays a wait). A ready one whose gate failed at its head
+    (`checks_failed`, failed_gates) after main moved under it (`main_moved`:
+    main has commits its head lacks) is a `continue` too (#1292 C3): the
+    run's next-step answers `fix`, a counted round from the failed jobs'
+    log; a red check main's move did not cause is the pipeline's own round
+    (#741). `pr` is `gh pr view --json number,isDraft,
     mergeStateStatus,labels,headRefOid,author` as GitHub gives it. Returns
     (what, why)."""
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]
@@ -2559,9 +2568,14 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False):
         return "", "a continue is already asked for"
     step = next_step({"issue": {"state": "OPEN", "labels": list(issue_labels)}, "lane": "swept", "runs": runs, "cap": cap,
                       "pr": {"number": pr.get("number"), "author_is_bot": True, "draft": False, "labels": labels,
-                             "merge": str(pr.get("mergeStateStatus") or "unknown").lower(), "head": pr.get("headRefOid") or ""}})
+                             "merge": str(pr.get("mergeStateStatus") or "unknown").lower(), "head": pr.get("headRefOid") or "",
+                             "checks_failed": bool(checks_failed)}})
     if step["action"] == "merge-main":
         return ("update" if step.get("how") == "clean" else "continue"), step["why"]
+    if step["action"] == "fix" and checks_failed:
+        if main_moved:
+            return "continue", "ready, a gate failed at its head and main moved since: a fix round merges main and fixes it from the failed jobs' log"
+        return "", "a gate failed at its head, and main has not moved: the pipeline's own round has it"
     return "", step["why"]
 
 
@@ -4460,6 +4474,14 @@ def fix_job(name):
     return any(name.startswith(p) if p.endswith(" /") else name == p for p in FIX_JOBS)
 
 
+def failed_gates(jobs):
+    """The failed jobs (#1292 C3) that are gates a fix round fixes
+    (fix_job), the review's left out: a review that blocks is a review
+    round, never one main's move caused. Pure."""
+    return [j for j in jobs or [] if j.get("conclusion") in ("failure", "timed_out") and fix_job(j.get("name"))
+            and not str(j.get("name") or "").startswith(REVIEW_JOB)]
+
+
 def review_verdict(comments, head, bot=None):
     """Whether the review gave its verdict at `head` (#741): dilux-bot's
     last summary carries a record of that SHA and does not say it did not
@@ -4739,6 +4761,159 @@ Main does not merge cleanly into the branch: before any criterion, merge `origin
     return f"""
 
 Main does not merge cleanly into the branch: before any other fix, merge `origin/{default}` into it (`git merge origin/{default}`), resolve the conflicts so that both sides keep working, and commit the merge with nothing in it but those resolutions (the push refuses a merge that changes any other file; fix anything else in commits of its own after it), then run the repository's checks. Without a blocking review, `{IO_DIR}/review.md` may hold no points: that is fine, the merge is the round's work."""
+
+
+def resolve_hunks(text):
+    """One conflicted file's text, as `git merge` with diff3 markers leaves
+    it (#1292 C1): every hunk whose base holds no lines (both sides only
+    added lines) becomes ours followed by theirs, verbatim; every other
+    stays. Returns (text, hunks left), each left hunk {ours, theirs, base}
+    as [first, last] line ranges of that side's file (empty: [n, n - 1]).
+    Pure."""
+    lines = text.splitlines(keepends=True)
+    out, left = [], []
+    at = {"ours": 1, "base": 1, "theirs": 1}
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.startswith("<<<<<<< "):
+            out.append(line)
+            for k in at:
+                at[k] += 1
+            i += 1
+            continue
+        parts, part, j = {"ours": [], "base": [], "theirs": []}, "ours", i + 1
+        while j < len(lines):
+            mark = lines[j]
+            if mark.startswith("||||||| ") or mark.rstrip("\r\n") == "|||||||":
+                part = "base"
+            elif mark.rstrip("\r\n") == "=======" and part in ("ours", "base"):
+                part = "theirs"
+            elif mark.startswith(">>>>>>> ") and part == "theirs":
+                break
+            else:
+                parts[part].append(mark)
+            j += 1
+        if j >= len(lines):
+            # Unterminated: not a hunk git wrote; left as it is.
+            out.extend(lines[i:])
+            break
+        if not parts["base"]:
+            out.extend(parts["ours"] + parts["theirs"])
+        else:
+            out.extend(lines[i:j + 1])
+            left.append({k: [at[k], at[k] + len(parts[k]) - 1] for k in ("ours", "theirs", "base")})
+        for k in at:
+            at[k] += len(parts[k])
+        i = j + 1
+    return "".join(out), left
+
+
+def merge_main(default, dry_run=False, cwd=None, assisted=None):
+    """Merge `origin/<default>` into the checkout (#1292 C1): conflicted
+    hunks where both sides only added lines keep both (resolve_hunks).
+    Nothing left: the merge is committed (`Merge origin/<default>`, the
+    Assisted-by trailer) and it returns (0, []). Left: the merge is aborted
+    and it returns (1, [{path, hunks}]); a file with no hunk markers (a
+    binary, a deletion against a change) has no hunks. `dry_run` never
+    commits. A merge that cannot start returns (2, [])."""
+    ref = f"origin/{default}"
+
+    def g(*args):
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+    if g("rev-parse", "--verify", "-q", ref).returncode:
+        return 2, []
+    if not g("merge-base", "--is-ancestor", ref, "HEAD").returncode:
+        return 0, []
+    g("-c", "merge.conflictStyle=diff3", "merge", "--no-commit", "--no-ff", ref)
+    if g("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode:
+        # It did not start (a dirty tree, a file it would overwrite).
+        return 2, []
+    left = []
+    paths = [p for p in g("diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if p]
+    for path in paths:
+        full = os.path.join(cwd or ".", path)
+        try:
+            with open(full, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            left.append({"path": path, "hunks": []})
+            continue
+        new, hunks = resolve_hunks(text)
+        # Left: a hunk it does not resolve, a marker it could not read (it
+        # never commits one), or no marker at all (a deletion against a
+        # change).
+        if hunks or new == text or re.search(r"^<<<<<<< ", new, re.M):
+            left.append({"path": path, "hunks": hunks})
+            continue
+        if not dry_run:
+            with open(full, "w", encoding="utf-8", newline="") as fh:
+                fh.write(new)
+            g("add", "--", path)
+    if left or dry_run:
+        g("merge", "--abort")
+        return (1 if left else 0), left
+    done = g("commit", "-q", "--no-verify", "-m", f"Merge {ref}", "-m", assisted or ASSISTED)
+    if done.returncode:
+        g("merge", "--abort")
+        return 2, []
+    return 0, []
+
+
+CONFLICT_FILES, CONFLICT_HUNKS, CONFLICT_CHARS = 20, 10, 4000
+
+
+def code_span(text, limit=200):
+    """Untrusted text (a file's path) as one inert code span (#1292): one
+    line, within `limit`, its backticks kept by a longer fence. Pure."""
+    text = " ".join(str(text or "").split())[:limit]
+    ticks = "`" * (max((len(m) for m in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def line_range(r):
+    """[first, last] as a reader says it: `12`, `12–14`, or none. Pure."""
+    try:
+        a, b = int(r[0]), int(r[1])
+    except (TypeError, ValueError, IndexError):
+        return "?"
+    if b < a:
+        return f"none (before line {a})"
+    return str(a) if a == b else f"{a}–{b}"
+
+
+def conflict_stop_body(conflicts, run_url="", default="main"):
+    """The stop of a round that left main's conflict (#1292 C2): each file
+    in a code span and each hunk by its line ranges (never its text), within
+    CONFLICT_FILES files, CONFLICT_HUNKS hunks a file and CONFLICT_CHARS,
+    through stop_body, so `needs-human` and the board behave as for any
+    stop. No list read: GitHub's page of the pull request names the files.
+    Pure but for stop_body's log line."""
+    files = [f for f in conflicts or [] if isinstance(f, dict) and f.get("path")]
+    out, size = [], 0
+    for f in files[:CONFLICT_FILES]:
+        hunks = [h for h in f.get("hunks") or [] if isinstance(h, dict)]
+        if not hunks:
+            line = f"- {code_span(f['path'])}: the whole file (no line-level hunk: a binary file, or a deletion against a change)"
+        else:
+            shown = "; ".join(f"lines {line_range(h.get('ours'))} on the branch, {line_range(h.get('theirs'))} on {code_span(default, 100)}"
+                              f" ({line_range(h.get('base'))} in the merge base)" for h in hunks[:CONFLICT_HUNKS])
+            more = f"; and {len(hunks) - CONFLICT_HUNKS} more" if len(hunks) > CONFLICT_HUNKS else ""
+            line = f"- {code_span(f['path'])}: {shown}{more}"
+        if size + len(line) > CONFLICT_CHARS:
+            break
+        out.append(line)
+        size += len(line) + 1
+    if len(out) < len(files):
+        out.append(f"- and {len(files) - len(out)} more file(s): GitHub's page of the pull request lists them")
+    listed = "\n".join(out) if out else "- the files could not be read: GitHub's page of the pull request lists them"
+    ref = code_span(f"origin/{default}", 120)
+    why = (f"Main does not merge cleanly into the branch, and the round left these conflicts unresolved, "
+           f"where both sides changed the same lines:\n\n{listed}")
+    return stop_body(why, f"::error::{ref} does not merge into the branch: {len(files)} file(s) left in conflict",
+                     f"Merge {ref} into the branch and resolve these hunks so that both sides keep working, or take the pull request over.", run_url)
 
 
 # A failed conventions check (#699 C3): its errors, one per line, what each
@@ -7196,6 +7371,13 @@ Clamp the value in Sum::add.
     check("#1274 decision_job: the run that holds the decision, once completed",
           (decision_job([{"id": 1, "status": "completed"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}]),
            decision_job([{"id": 1, "status": "queued"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}])), ((1, 9), None))
+    check("#1292 C1 resolve_hunks: both sides only added, both kept, ours first",
+          resolve_hunks("a\n<<<<<<< HEAD\nx\n||||||| base\n=======\ny\n>>>>>>> origin/main\nb\n"), ("a\nx\ny\nb\n", []))
+    check("#1292 C1 resolve_hunks: an unterminated marker is left as it is",
+          resolve_hunks("a\n<<<<<<< HEAD\nx\n=======\n"), ("a\n<<<<<<< HEAD\nx\n=======\n", []))
+    check("#1292 C1 resolve_hunks: a changed line stays, with each side's lines",
+          resolve_hunks("a\n<<<<<<< HEAD\nx\n||||||| base\nb\n=======\ny\nz\n>>>>>>> origin/main\n")[1],
+          [{"ours": [2, 2], "theirs": [2, 3], "base": [2, 2]}])
     if not failed:
         print("all tests passed")
     return failed
@@ -8649,7 +8831,13 @@ def failed_checks_of(repo, pr):
     run = os.environ.get("GITHUB_RUN_ID", "")
     if not run:
         return []
-    return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), pr_json(repo, pr, "headRefOid")["headRefOid"])
+    head = pr_json(repo, pr, "headRefOid")["headRefOid"]
+    if os.environ.get("CHECKS_AT_HEAD") == "true":
+        # #1292 C3: a continue the sweep started on a gate that failed at
+        # the head after main moved: its run is not the pipeline's, so the
+        # head's own failed jobs.
+        return checks_failed(head_failed_jobs(repo, head), issue_comments(repo, pr), head)
+    return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), head)
 
 
 def cancel_said(repo, job):
@@ -8862,6 +9050,36 @@ def stop_comment(why, log_line="", run_url=""):
     """A stop a person answers (#1062 C5: through stop_body, with the log
     line that caused it, or the engine's own). Pure."""
     return stop_body(why.strip(), log_line, STOP_NEXT, run_url)
+
+
+def head_has(repo, base, head):
+    """Whether commit `head` holds commit `base` (#1292 C2: main merged
+    in), from GitHub's compare. Raises when it could not be read."""
+    return gh("api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".status").strip() in ("ahead", "identical")
+
+
+def conflicts_left(path, head, default):
+    """The files and hunks a round left in conflict (#1292 C2): the work's
+    list (`merge-main`'s, CONFLICTS_FILE), else `merge-main --dry-run` on
+    `head` in a worktree of this checkout; [] when neither can be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+        if isinstance(got, list):
+            return got
+    except (OSError, ValueError, TypeError):
+        pass
+    tmp = tempfile.mkdtemp(prefix="dx-merge-")
+    try:
+        subprocess.run(["git", "fetch", "-q", "origin", head, default], capture_output=True, text=True)
+        if subprocess.run(["git", "worktree", "add", "-q", "--detach", tmp, head], capture_output=True, text=True).returncode:
+            return []
+        return merge_main(default, dry_run=True, cwd=tmp)[1]
+    except OSError:
+        return []
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", tmp], capture_output=True, text=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main_head_compare(repo, line):
@@ -9890,8 +10108,34 @@ def main(argv):
         except ValueError as err:
             print(f"sweep needs a JSON object on stdin ({err})", file=sys.stderr)
             return 64
-        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []))
+        # #1292 C3: checks_failed (a gate failed at its head) and
+        # main_moved (main has commits its head lacks), read by the sweep.
+        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []),
+                               checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True)
         print(f"{what}\t{why}")
+        return 0
+    if argv[:1] == ["merge-main"]:
+        # #1292 C1: `merge-main <default> [--dry-run]`, in the checkout:
+        # main merged first, both sides kept where both only added lines.
+        # Exit 0 merged (or nothing to merge); 1 with the files and hunks
+        # left, as JSON on stdout, the merge aborted; 2 when it could not
+        # start.
+        args = [a for a in argv[1:] if a != "--dry-run"]
+        rc, left = merge_main(args[0] if args else "main", dry_run="--dry-run" in argv[1:])
+        if rc == 1:
+            print(json.dumps(left))
+        elif rc == 2:
+            print(f"::warning::origin/{args[0] if args else 'main'} could not be merged into the checkout.", file=sys.stderr)
+        return rc
+    if argv[:1] == ["head-gates-failed"]:
+        # #1292 C3: `head-gates-failed <sha>` prints `true` when a gate a
+        # fix round fixes (failed_gates) failed at that commit, `false`
+        # otherwise or when its runs could not be read (with a warning).
+        try:
+            print("true" if failed_gates(head_failed_jobs(repo, argv[1] if len(argv) > 1 else "")) else "false")
+        except (RuntimeError, ValueError, KeyError) as err:
+            print(f"::warning::{repo}@{(argv[1] if len(argv) > 1 else '')[:12]}: its runs could not be read ({str(err)[:200]}).", file=sys.stderr)
+            print("false")
         return 0
     if argv[:1] == ["conflict-note"]:
         # The work run's paragraph when main conflicts with its branch
@@ -10390,6 +10634,21 @@ def main(argv):
                     set_board(repo, pr, "pr", runs=st["runs"])
                 if _runs(st):
                     runs, frees = run_numbers(st)[1], free_runs(st)
+        # #1292 C2: a round that started in conflict with main (the work's
+        # `merge-main` left hunks, CONFLICTED) and whose head still lacks
+        # main as it was then (MAIN_AT) stops and names what was left. A
+        # head that cannot be compared counts as lacking it: never ready
+        # or silent on a conflict.
+        conflict_left = False
+        if pr and os.environ.get("CONFLICTED") == "true":
+            main_at = os.environ.get("MAIN_AT", "")
+            try:
+                conflict_left = not main_at or not head_has(repo, main_at, info["headRefOid"])
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::#{pr}'s head could not be compared with {main_at[:12]} ({str(err)[:200]}): it counts as still in conflict.")
+                conflict_left = True
+            if conflict_left:
+                print(f"The round started in conflict with main and #{pr}'s head still lacks it (#1292).")
         nudged = bool(pr) and nudged_before(comments)
         # #1062 C4: a job with no verdict whose log shows the infrastructure
         # failed is run again by the hourly sweep, twice at most, before
@@ -10407,7 +10666,7 @@ def main(argv):
         before = previous_signature(comments, started) if held_back and prepr_verdict in ("fail", TIMEOUT) else ""
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
-                        prepr_passed)
+                        prepr_passed, conflict_left)
         refused_ready = ""
         # #1045: a workflow patch waits for a decider's `/autopilot
         # workflows`: the draft stays one, and the run waits.
@@ -10422,7 +10681,7 @@ def main(argv):
                 print(refused_ready)
                 gh("pr", "comment", str(pr), "--repo", repo, "--body", not_ready_comment(refused_ready, run_url))
                 v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine,
-                                repeated)
+                                repeated, conflict_left=conflict_left)
         v = workflows_verdict(v, waiting)
         if v == "workflows":
             print(f"Its workflow patch waits for `{WORKFLOWS}` on #{pr} (#1045).")
@@ -10484,6 +10743,13 @@ def main(argv):
                         set_board(repo, number, core_started=None)
                 except RuntimeError as err:
                     print(f"::warning::{err}")
+        elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
+            # #1292 C2: the engine's own stop, naming the files and hunks.
+            default = os.environ.get("DEFAULT") or "main"
+            left = conflicts_left(os.environ.get("CONFLICTS_FILE", ""), info["headRefOid"], default)
+            gh("pr", "comment", str(pr), "--repo", repo, "--body", conflict_stop_body(left, run_url, default))
+            said()
+            gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
         else:
             said()
         if number:
