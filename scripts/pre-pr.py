@@ -441,13 +441,32 @@ def own_recipe(text):
     return False
 
 
-def wanted(kind, have_fragment, have_makefile, name="Makefile", own=(), distignore=None):
+def default_distignore(kind):
+    """The default .distignore of KIND's pack (`distignore`, a file of the
+    pack, #1288), or None when it names none."""
+    if not kind or not os.path.isfile(policy.pack_path(str(kind))):
+        return None
+    name = policy.load_yaml(policy.pack_path(str(kind))).get("distignore")
+    if not name:
+        return None
+    with open(os.path.join(CENTRAL, "kinds", str(kind), str(name)), encoding="utf-8") as fh:
+        return fh.read()
+
+
+# wanted()'s `distignore` when the caller did not read the repository's:
+# nothing is said about it. None is a repository that has none.
+UNREAD = object()
+
+
+def wanted(kind, have_fragment, have_makefile, name="Makefile", own=(), distignore=UNREAD):
     """The files a repository of KIND needs for its `make pre-pr`, {path:
     text}, given its dx.mk and its Makefile (text, None for none; `name` the
     one make picks) and the steps it runs itself (OWN, #1203). Empty for a
     kind with no pack, or one in step; a repository of no kind gets the
     gate's (#956). A repository with a .distignore (DISTIGNORE, its text)
-    gets dx.mk listed there, so its zip never ships it (#1255)."""
+    gets dx.mk listed there, its own lines kept, so its zip never ships it
+    (#1255); one with none (None) gets its pack's default, when the pack
+    names one (#1288). UNREAD, the default, leaves .distignore out."""
     fragment = render_kind(kind, own=own)
     if fragment is None:
         return {}
@@ -456,7 +475,11 @@ def wanted(kind, have_fragment, have_makefile, name="Makefile", own=(), distigno
         out[FRAGMENT] = fragment
     if with_include(have_makefile) != have_makefile and not own_recipe(have_makefile):
         out[name] = with_include(have_makefile)
-    if distignore is not None and FRAGMENT not in {line.strip().lstrip("/") for line in distignore.splitlines()}:
+    if distignore is None:
+        default = default_distignore(kind)
+        if default is not None:
+            out[".distignore"] = default
+    elif distignore is not UNREAD and FRAGMENT not in {line.strip().lstrip("/") for line in distignore.splitlines()}:
         out[".distignore"] = distignore + ("" if distignore.endswith("\n") or not distignore else "\n") + FRAGMENT + "\n"
     return out
 
@@ -648,6 +671,11 @@ def self_test():
           (own_recipe("pre-pr:\n\tnpm test\n"), own_recipe("pre-pr: ; npm test\n"), own_recipe("pre-pr: lint test\nlint:\n\tx\n"), sorted(wanted("wordpress-plugin", None, "pre-pr:\n\tnpm test\n"))),
           (True, True, False, ["dx.mk"]))
     check("C1 a repository of a kind with no pack gets nothing", wanted("no-such-kind", None, None), {})
+    check("#1288 a plugin with no .distignore gets the pack's default, which lists dx.mk; unread, none is proposed",
+          (wanted("wordpress-plugin", frag, "include dx.mk\n", distignore=None).get(".distignore") == default_distignore("wordpress-plugin"),
+           "/dx.mk" in (default_distignore("wordpress-plugin") or "").splitlines(), ".distignore" in wanted("wordpress-plugin", None, None),
+           default_distignore("ai-agent-plugin")),
+          (True, True, False, None))
     check("#956 a repository of no kind gets dx.mk, the gate's, and the include", sorted(wanted(None, None, None)), ["Makefile", "dx.mk"])
     if shutil.which("make") and shutil.which("bash"):
         with tempfile.TemporaryDirectory() as d:
