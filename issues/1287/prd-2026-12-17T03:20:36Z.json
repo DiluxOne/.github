@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1287,
+  "prd_sha256": "429ac110d51a1e9cb847247de5af3f6e19a44e0d1ee42e9222cf8523d0ee4c6c",
+  "prd": "### Problem\n\n#1278 moved the images wp-env starts to the organisation's mirror, but only for the plugin workflows' wp-env step (`DX_IMAGES_PULL=true` in offline-setup.sh apply). The other ways a plugin's environment starts still pull from Docker Hub anonymously, and its rate limit stops them. The autopilot's `make pre-pr in full` is one: `make install` runs `docker run composer:2`, and on 2026-12-16 it failed with `failed to fetch oauth token ... 429` on DiluxOne/diluxone-users-wordpress#317 after two hours of the agent's work. Test first's ways (scripts/repro-run.sh setup) and the agent's own pre-pr are the others. The review of #1278 named that gap.\n\n### Scope\n\nEvery way the engine starts a plugin's environment or runs its tools in Docker pulls from the mirror first, as the plugin workflows do: the autopilot's pre-pr steps, Test first's ways and the agent's environment. The mirror's list covers every image those ways use (`composer:2` included). An image the mirror lacks falls back to Docker Hub with a warning, as today.\n\n### Out of scope\n\nThe mirror workflow itself; kinds other than wordpress-plugin.\n\n### Acceptance criteria\n\n- C1: Given the kind's image list, when it is read, then it names every image the plugin's dx.mk and wp-env use, `composer:2` included.\n- C2: Given the autopilot's pre-pr step and Test first's way setup, when they start a plugin's environment, then the mirror's images are pulled and tagged before any docker or wp-env command.\n- C3: Given an image the mirror lacks, when one of those ways sets up, then it warns, names it, and falls back to Docker Hub.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-17T03:20:36Z",
+  "policy": "DiluxOne/.github@714d9c5726b7"
+}
