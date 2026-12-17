@@ -567,6 +567,13 @@ files:
       read-by: [scripts/pre-pr.py, scripts/sync-repos.py]
       issue: "#479"
       says: How `make pre-pr` runs them (dx.mk).
+    - key: distignore
+      org: any
+      repo: never
+      limit: a file of the pack; a repository's own .distignore lines are kept, only the missing dx.mk line added
+      read-by: [scripts/pre-pr.py]
+      issue: "#1288"
+      says: The default `.distignore` the make pre-pr pull request writes into a repository of the kind that has none.
     - key: pre-pr-tools
       org: any
       repo: never

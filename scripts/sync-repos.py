@@ -1335,6 +1335,11 @@ def sync_files(repo, conf, block, dry, part="files"):
     if part == "pre-pr":
         own = (" Its Makefile has a `pre-pr` recipe of its own, so it does not include dx.mk yet: make that recipe a target "
                "of its own and name it as a prerequisite (`pre-pr: my-check`), then add `include dx.mk` at the end.") if conflict else ""
+        # The .distignore (#1255, #1288): the pack's default where there was
+        # none, else the repository's own with the dx.mk line added.
+        if ".distignore" in wanted:
+            own += (" The .distignore keeps dx.mk, the tests and the CI configuration out of the release zip: the kind's default where "
+                    "there was none, else this repository's own lines with dx.mk added (DiluxOne/.github#1288).")
         body = prd("`make pre-pr` is the one check before a pull request in every repository (DiluxOne/.github#479): the "
                    "organisation writes it from the pack of the repository's kind (`pre-pr-make`) into dx.mk, which its "
                    f"Makefile includes, so the person, the agents and the autopilot run the same checks. {changed} differ here.{own}", wanted)
@@ -4559,7 +4564,8 @@ def dependabot_test(check, conf, labels, block):
         def __init__(self, stdout="", returncode=0, stderr=""):
             self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
     weekly = plugin.replace("interval: daily", "interval: weekly")
-    state = {"dependabot": weekly, "fixes": True, "policy": "kind: wordpress-plugin\n"}
+    # The plugin's .distignore lists dx.mk already (#1255, #1288): None, one it has not.
+    state = {"dependabot": weekly, "fixes": True, "policy": "kind: wordpress-plugin\n", "distignore": "/dx.mk\n"}
     calls, written = [], {}
 
     def fake(*args, check=True, input_text=None):
@@ -4569,7 +4575,10 @@ def dependabot_test(check, conf, labels, block):
             return Out(state["policy"]) if state["policy"] else Out("", 1, "HTTP 404")
         if joined.startswith("api repos/o/r/contents/?ref="):
             root = [{"name": "package.json"}, {"name": "plugin.php"}, {"name": "readme.txt"}]
+            root += [{"name": ".distignore"}] if state.get("distignore") is not None else []
             return Out(json.dumps(root + ([{"name": "Makefile"}] if state.get("makefile") is not None else [])))
+        if joined.startswith("api repos/o/r/contents/.distignore?ref=main"):
+            return Out(state["distignore"]) if state.get("distignore") is not None else Out("", 1, "HTTP 404")
         if joined.startswith("api repos/o/r/contents/Makefile?ref=main"):
             return Out(state["makefile"]) if state.get("makefile") is not None else Out("", 1, "HTTP 404")
         if joined.startswith("api repos/o/r/contents/plugin.php"):
@@ -4673,7 +4682,8 @@ def dependabot_test(check, conf, labels, block):
         pre_pr_mod = _script("pre_pr", "pre-pr.py")
         fragment = pre_pr_mod.render_kind("wordpress-plugin")
         wrote, seen_calls, seen_written = {}, len(calls), dict(written)
-        for label, makefile in (("none", None), ("own", "check:\n\tphpunit\n"), ("recipe", "pre-pr:\n\tnpm test\n"), ("no kind", None)):
+        for label, makefile in (("none", None), ("own", "check:\n\tphpunit\n"), ("recipe", "pre-pr:\n\tnpm test\n"), ("no distignore", None), ("no kind", None)):
+            state["distignore"] = None if label == "no distignore" else "/dx.mk\n"
             if label == "no kind":
                 globals()["listed"] = lambda name: {"kinds": []}
                 state["policy"] = ""
@@ -4682,7 +4692,7 @@ def dependabot_test(check, conf, labels, block):
             with contextlib.redirect_stdout(io.StringIO()):
                 sync_files(repo, conf, block, False, part="pre-pr")
             wrote[label] = {k: v[1] for k, v in written.items()}
-        state["makefile"], state["policy"] = None, "kind: wordpress-plugin\n"
+        state["makefile"], state["policy"], state["distignore"] = None, "kind: wordpress-plugin\n", "/dx.mk\n"
         written.clear()
         written.update(seen_written)
         del calls[seen_calls:]
@@ -4691,6 +4701,8 @@ def dependabot_test(check, conf, labels, block):
         check("#479 C1: one with a Makefile keeps its own rules, the include last (its default goal kept)",
               wrote["own"].get("Makefile") == "check:\n\tphpunit\n\ninclude dx.mk\n", wrote["own"].get("Makefile"))
         check("#479 C1: one whose own pre-pr has a recipe gets dx.mk, its Makefile left as it is", sorted(wrote["recipe"]) == ["dx.mk"], wrote["recipe"])
+        check("#1288 C1: a plugin with no .distignore gets the pack's default in the same pull request; one that lists dx.mk, none",
+              (wrote["no distignore"].get(".distignore") == pre_pr_mod.default_distignore("wordpress-plugin"), ".distignore" in wrote["none"]), (True, False))
         check("#956: a repository of no kind gets dx.mk, the security gate's, and the include",
               (wrote["no kind"].get("dx.mk") == pre_pr_mod.render_kind(None), wrote["no kind"].get("Makefile")) == (True, "include dx.mk\n"), wrote["no kind"])
     finally:
@@ -4943,7 +4955,7 @@ def adopt_test(check, conf, labels, block):
     state["org"] = ["old", "new"]
     # The pull requests it opens are the org-sync lane's runs.
     modes = []
-    root = [{"name": "composer.json"}, {"name": "plugin.php"}]
+    root = [{"name": "composer.json"}, {"name": "plugin.php"}, {"name": ".distignore"}]
     current = max(int(v) for t in templates().values() for v in USES_RE.findall(t[0]))
 
     def repo_gh(*args, check=True, input_text=None):
@@ -4954,6 +4966,8 @@ def adopt_test(check, conf, labels, block):
             return Out(json.dumps(root))
         if joined.startswith("api repos/o/new/contents/.github/workflows"):
             return Out("[]")
+        if joined.startswith("api repos/o/new/contents/.distignore"):
+            return Out("/dx.mk\n")
         if "git/matching-refs/tags/v" in joined:
             return Out(json.dumps([[{"ref": f"refs/tags/v{current}"}]]))
         return Out("", 1, "HTTP 404")

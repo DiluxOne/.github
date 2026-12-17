@@ -1,0 +1,30 @@
+# What the release zip leaves out (DiluxOne/.github#1288): the plugin's
+# .distignore, written by the organisation's pre-pr sync from
+# kinds/wordpress-plugin/distignore when the repository had none. It is the
+# repository's own from then on: add the lines it needs, keep dx.mk.
+/.git
+/.github
+/.dx-central
+/.wordpress-org
+/.wp-env.json
+/.wp-env.override.json
+/node_modules
+/tests
+/build/pre-pr
+/changelog.d
+/dx.mk
+/Makefile
+/GNUmakefile
+/makefile
+/package.json
+/package-lock.json
+/playwright*.config.*
+/phpunit*.xml*
+/phpcs.xml*
+/.phpcs.xml*
+/phpstan*.neon*
+/psalm.xml*
+/.editorconfig
+/.gitignore
+/.gitattributes
+/.distignore
