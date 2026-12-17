@@ -202,6 +202,8 @@ def test_c2_main_merged_in_the_end_rule_says_ready(tmp_path, monkeypatch, ap):
     calls, said = end_rule(tmp_path, monkeypatch, ap, contains=True)
     assert "verdict=ready" in said
     assert not [c for c in calls if c[:2] == ["pr", "comment"]]
+    # It was asked: the head holds main as the work saw it.
+    assert [c for c in calls if c[:1] == ["api"] and c[1] == f"repos/o/r/compare/{'c' * 40}...{'a' * 40}"]
 
 
 def test_c2_the_workflow_hands_the_conflict_to_the_end():

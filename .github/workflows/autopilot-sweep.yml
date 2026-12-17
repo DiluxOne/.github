@@ -12,7 +12,12 @@ name: Autopilot in step with main
 # set before the continue, makes it a free run, #563, #802). A draft only behind main,
 # with no conflicting hunk, is updated the same way (#563): a step with no
 # model, so no run is spent on it; a draft in conflict is left alone: its
-# own run merges main first. A pull request whose issue has an autopilot run
+# own run merges main first. A ready one whose gate failed at its head
+# after main moved under it (#1292: autopilot.py head-gates-failed, from its
+# runs, and main's commits its head lacks, from compare) gets
+# `autopilot:continue` too, a counted fix round from the failed jobs' log,
+# with no catch-up, and never under the issue's own run; a red check main's
+# move did not cause is the pipeline's own round (#741). A pull request whose issue has an autopilot run
 # queued or in progress is not updated (#934, scripts/autopilot.py
 # runs-busy, with the token's actions: read): the run's apply step would
 # find its branch moved and lose the round; it is left for the next pass,

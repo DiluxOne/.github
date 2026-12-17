@@ -102,7 +102,15 @@ name: Autopilot
 #                   does one on a ready pull request that conflicts with
 #                   main (#556, mergeStateStatus DIRTY), whatever its
 #                   review says: GitHub runs no checks on it, and the fix
-#                   round merges main into its branch first. One that
+#                   round merges main into its branch first (#1292:
+#                   scripts/autopilot.py merge-main, which keeps both
+#                   sides where both only added lines; a round whose head
+#                   still lacks main stops with a comment naming the files
+#                   and hunks left, never ready or silent). So does one
+#                   whose gate failed at its head (#1292, checks_failed in
+#                   next-step's state): a round from the head's failed
+#                   jobs' log, which the sweep starts once main moved
+#                   under it. One that
 #                   is only behind main, the bot brings in step itself
 #                   (GitHub's update-branch) and no agent runs. One a
 #                   decider's answer to its stop started (#1009:
