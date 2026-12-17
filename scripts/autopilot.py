@@ -4841,7 +4841,10 @@ def merge_main(default, dry_run=False, cwd=None, assisted=None):
             left.append({"path": path, "hunks": []})
             continue
         new, hunks = resolve_hunks(text)
-        if hunks or new == text and "<<<<<<< " not in text:
+        # Left: a hunk it does not resolve, a marker it could not read (it
+        # never commits one), or no marker at all (a deletion against a
+        # change).
+        if hunks or new == text or re.search(r"^<<<<<<< ", new, re.M):
             left.append({"path": path, "hunks": hunks})
             continue
         if not dry_run:
@@ -7370,6 +7373,8 @@ Clamp the value in Sum::add.
            decision_job([{"id": 1, "status": "queued"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}])), ((1, 9), None))
     check("#1292 C1 resolve_hunks: both sides only added, both kept, ours first",
           resolve_hunks("a\n<<<<<<< HEAD\nx\n||||||| base\n=======\ny\n>>>>>>> origin/main\nb\n"), ("a\nx\ny\nb\n", []))
+    check("#1292 C1 resolve_hunks: an unterminated marker is left as it is",
+          resolve_hunks("a\n<<<<<<< HEAD\nx\n=======\n"), ("a\n<<<<<<< HEAD\nx\n=======\n", []))
     check("#1292 C1 resolve_hunks: a changed line stays, with each side's lines",
           resolve_hunks("a\n<<<<<<< HEAD\nx\n||||||| base\nb\n=======\ny\nz\n>>>>>>> origin/main\n")[1],
           [{"ours": [2, 2], "theirs": [2, 3], "base": [2, 2]}])
