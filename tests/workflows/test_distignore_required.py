@@ -47,3 +47,20 @@ def test_c1_sync_adds_the_default():
     # The sync passes None for a .distignore the repository does not have.
     sync = (ROOT / "scripts" / "sync-repos.py").read_text(encoding="utf-8")
     assert re.search(r'distignore=read\("\.distignore"\) if "\.distignore" in names else None', sync)
+
+
+def test_c2_own_lines_are_kept():
+    mod = pre_pr()
+    default = default_text()
+    own = "# ours\n/assets/src\nnode_modules\n"
+    out = mod.wanted("wordpress-plugin", None, None, distignore=own)
+    # Its lines, in its order, and only the engine's missing line after them:
+    # none of the default's other lines are merged in.
+    assert out.get(".distignore") == own + "dx.mk\n", out.get(".distignore")
+    added = set(out[".distignore"].splitlines()) - set(own.splitlines())
+    assert added == {"dx.mk"}, added
+    assert out[".distignore"] != default
+    # One that lists dx.mk already is left as it is, whatever else it lacks.
+    for listed in ("/assets/src\ndx.mk\n", "/dx.mk", ""):
+        got = mod.wanted("wordpress-plugin", None, None, distignore=listed).get(".distignore")
+        assert got == (None if "dx.mk" in listed else "dx.mk\n"), (listed, got)
