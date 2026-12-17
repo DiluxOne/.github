@@ -215,3 +215,72 @@ def test_c2_the_workflow_hands_the_conflict_to_the_end():
     assert env["CONFLICTED"] == "${{ needs.work.outputs.conflicted }}"
     assert env["MAIN_AT"] == "${{ needs.work.outputs.main }}"
     assert env["CONFLICTS_FILE"] == ".dx-out/conflicts.json"
+
+
+# C3 ------------------------------------------------------------------------
+
+READY = {"number": 8, "isDraft": False, "mergeStateStatus": "BLOCKED", "labels": [{"name": "autopilot"}], "headRefOid": "a" * 40,
+         "author": {"login": BOT}}
+
+
+def test_c3_a_red_check_after_main_moved_starts_a_fix_round(ap):
+    what, why = ap.sweep_step(READY, [], checks_failed=True, main_moved=True)
+    assert what == "continue", why
+    # Main did not move: the pipeline's own round has it (#741).
+    assert ap.sweep_step(READY, [], checks_failed=True, main_moved=False)[0] == ""
+    # Nothing failed: nothing to do.
+    assert ap.sweep_step(READY, [], checks_failed=False, main_moved=True)[0] == ""
+    # A wait stays a wait.
+    held = dict(READY, labels=[{"name": "autopilot"}, {"name": "needs-human"}])
+    assert ap.sweep_step(held, [], checks_failed=True, main_moved=True)[0] == ""
+    assert ap.sweep_step(READY, ["autopilot:continue"], checks_failed=True, main_moved=True)[0] == ""
+
+
+def test_c3_the_gates_that_count_are_the_fix_rounds_not_the_review(ap):
+    jobs = [{"name": "test-first / test-first", "conclusion": "failure"}, {"name": "review / review", "conclusion": "failure"},
+            {"name": "Plugin Check", "conclusion": "failure"}]
+    assert [j["name"] for j in ap.failed_gates(jobs)] == ["test-first / test-first"]
+    assert ap.failed_gates([{"name": "review / review", "conclusion": "failure"}]) == []
+
+
+def test_c3_the_sweep_command_reads_both(monkeypatch, ap):
+    monkeypatch.setattr(ap, "red_closed_of", lambda *a, **k: False)
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps({"pr": READY, "issue_labels": [], "checks_failed": True, "main_moved": True})))
+    printed = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
+    assert ap.main(["sweep"]) == 0
+    assert printed[-1].startswith("continue\t")
+
+
+def test_c3_the_sweep_workflow_passes_both_and_counts_the_round():
+    sweep = yaml.safe_load((FLOWS / "autopilot-sweep.yml").read_text(encoding="utf-8"))
+    run = next(s for s in sweep["jobs"]["sweep"]["steps"] if s.get("name") == "Bring each one in step")["run"]
+    assert "autopilot.py head-gates-failed" in run
+    assert "/compare/" in run
+    assert "--argjson failed \"$checks_failed\" --argjson moved \"$main_moved\"" in run
+    assert "checks_failed: $failed, main_moved: $moved" in run
+    # Not free: a round of an agent, counted as any (no `catchup`).
+    assert 'catchup=true' in run and '[ "$free" = true ]' in run
+
+
+def test_c3_the_continue_runs_it_as_a_fix_round_from_the_failed_jobs(ap):
+    jobs = yaml.safe_load((FLOWS / "autopilot.yml").read_text(encoding="utf-8"))["jobs"]
+    what = next(s for s in jobs["prep"]["steps"] if s.get("id") == "what")["run"]
+    assert "autopilot.py head-gates-failed" in what
+    assert "checks_failed: $checks_failed" in what
+    task = next(s for s in jobs["prep"]["steps"] if s.get("id") == "task")
+    assert task["env"]["CHECKS_AT_HEAD"] == "${{ steps.what.outputs.checks_failed }}"
+    state = {"issue": {"state": "OPEN", "labels": []}, "lane": "checked below", "runs": 0,
+             "pr": {"author_is_bot": True, "draft": False, "head": "a" * 40, "merge": "blocked", "record": None, "labels": ["autopilot"],
+                    "body": "", "answered": False, "workflows": None, "checks_failed": True}}
+    assert ap.next_step(state)["as"] == "fix"
+
+
+def test_c3_a_fix_round_at_the_head_reads_the_heads_failed_jobs(monkeypatch, ap):
+    monkeypatch.setenv("GITHUB_RUN_ID", "55")
+    monkeypatch.setenv("CHECKS_AT_HEAD", "true")
+    monkeypatch.setattr(ap, "head_failed_jobs", lambda repo, head: [{"id": 3, "name": "test-first / test-first", "conclusion": "failure"}])
+    monkeypatch.setattr(ap, "run_jobs", lambda repo, run: [])
+    monkeypatch.setattr(ap, "issue_comments", lambda repo, pr: [])
+    monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"headRefOid": "a" * 40})
+    assert [j["id"] for j in ap.failed_checks_of("o/r", "8")] == [3]

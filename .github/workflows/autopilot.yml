@@ -642,11 +642,21 @@ jobs:
             # #1045: the workflow patch that waits on its board, if any.
             wf=$(PR="$PR" python3 .dx-central/scripts/autopilot.py workflows-waiting 2>/dev/null) || wf=null
             jq -e . >/dev/null 2>&1 <<<"$wf" || wf=null
+            # #1292 C3: a gate a fix round fixes failed at its head (its
+            # runs, as the sweep reads them): next-step answers `fix`, a
+            # round from the head's failed jobs' log (CHECKS_AT_HEAD).
+            # Unread, it reads as none.
+            checks_failed=false
+            if [ "$is_draft" = false ]; then
+              checks_failed=$(python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
+              [ "$checks_failed" = true ] || checks_failed=false
+            fi
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
               --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" --argjson wf "$wf" \
+              --argjson checks_failed "$checks_failed" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
-                     labels: ($labels | split(",")), body: $body, answered: $answered, workflows: $wf}}' > "$RUNNER_TEMP/state.json"
+                     labels: ($labels | split(",")), body: $body, answered: $answered, workflows: $wf, checks_failed: $checks_failed}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             # #1045: a workflow patch waits for a decider: no run starts
             # until `/autopilot workflows` pushes it.
@@ -656,7 +666,10 @@ jobs:
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
                 as=fix; echo "#$PR: $(jq -r .why <<<"$step")"
-                [ "$(jq -r '.answered // false' <<<"$step")" != true ] || echo "answered=true" >> "$GITHUB_OUTPUT" ;;
+                [ "$(jq -r '.answered // false' <<<"$step")" != true ] || echo "answered=true" >> "$GITHUB_OUTPUT"
+                if [ "$checks_failed" = true ] && [ "$(jq -r '"\(.action) \(.answered // false)"' <<<"$step")" = "fix false" ]; then
+                  echo "checks_failed=true" >> "$GITHUB_OUTPUT"
+                fi ;;
               update)
                 echo "#$PR: $(jq -r .why <<<"$step")"
                 gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" -f expected_head_sha="$head" >/dev/null
@@ -1155,6 +1168,9 @@ jobs:
           # #1009: a continue's fix round a decider's answer to a stop started.
           ANSWERED: ${{ steps.what.outputs.answered }}
           ANSWERED_AT: ${{ steps.what.outputs.answered_at }}
+          # #1292 C3: a continue's fix round on a gate that failed at the
+          # head reads the head's failed jobs, not this run's.
+          CHECKS_AT_HEAD: ${{ steps.what.outputs.checks_failed }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         run: |
           set -euo pipefail

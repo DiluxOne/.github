@@ -361,7 +361,7 @@ jobs:
             # GitHub works out the merge state after main moves: UNKNOWN
             # until then, read again; still unknown, the next sweep has it.
             for _ in 1 2 3 4 5; do
-              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,mergeStateStatus,labels,headRefOid,author,closingIssuesReferences) || { pr=""; break; }
+              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences) || { pr=""; break; }
               [ "$(jq -r .mergeStateStatus <<<"$pr")" = UNKNOWN ] || break
               sleep 5
             done
@@ -369,7 +369,23 @@ jobs:
             issue=$(jq -r '.closingIssuesReferences[0].number // empty' <<<"$pr")
             issue_labels='[]'
             [ -z "$issue" ] || issue_labels=$(gh issue view "$issue" --repo "$repo" --json labels --jq '[.labels[].name]' || echo '[]')
-            out=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" '{pr: $pr, issue_labels: $labels}' | python3 .dx-central/scripts/autopilot.py sweep)
+            # #1292 C3: a ready one whose gate failed at its head after
+            # main moved gets a fix round: whether a gate a fix round fixes
+            # failed at its head (its runs, with the token's actions: read),
+            # and whether main has commits its head lacks (compare). Either
+            # unread reads as no.
+            checks_failed=false; main_moved=false
+            if [ "$(jq -r .isDraft <<<"$pr")" = false ]; then
+              head=$(jq -r .headRefOid <<<"$pr"); base=$(jq -r .baseRefName <<<"$pr")
+              checks_failed=$(GITHUB_REPOSITORY="$repo" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
+              [ "$checks_failed" = true ] || checks_failed=false
+              if [ "$checks_failed" = true ]; then
+                ahead=$(gh api "repos/$repo/compare/$head...$base" --jq .ahead_by 2>/dev/null) || ahead=0
+                case $ahead in ''|0|*[!0-9]*) ;; *) main_moved=true ;; esac
+              fi
+            fi
+            out=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" --argjson failed "$checks_failed" --argjson moved "$main_moved" \
+              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved}' | python3 .dx-central/scripts/autopilot.py sweep)
             what=${out%%$'\t'*}
             echo "$repo#$n: ${what:-nothing}: ${out#*$'\t'}"
             case $what in
@@ -389,10 +405,19 @@ jobs:
                   || echo "::warning::$repo#$n: main could not be merged into it." ;;
               continue)
                 [ -n "$issue" ] || { echo "::warning::$repo#$n closes no issue: nothing to continue."; continue; }
+                # #1292 C3: the fix round of a gate that failed after main
+                # moved runs an agent: a counted round, no catch-up, and
+                # never under the issue's own run (#934).
+                free=true
+                if [ "$checks_failed" = true ] && [ "$main_moved" = true ] && [ "$(jq -r .mergeStateStatus <<<"$pr")" != DIRTY ]; then
+                  free=false
+                  busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                  if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
+                fi
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
                 # The run it starts only catches up with another merge: free
                 # (#563), `catchup` on the issue's board (#802), set first.
-                if ! GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup=true; then
+                if [ "$free" = true ] && ! GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup=true; then
                   echo "::warning::$repo#$issue: its board could not be written; no continue."; continue
                 fi
                 # The continue not asked for, the catch-up comes off again
@@ -400,7 +425,7 @@ jobs:
                 gh issue edit "$issue" --repo "$repo" --add-label "autopilot:continue" >/dev/null && continue
                 echo "::warning::$repo#$issue: the continue could not be asked for; its catch-up comes off."
                 failed="$failed $repo#$issue"
-                GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup= || true ;;
+                [ "$free" != true ] || GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup= || true ;;
             esac
           done 3< "$RUNNER_TEMP/prs.txt"
           # The issues that wait for a pull request on the core (#563): the

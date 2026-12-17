@@ -2534,14 +2534,19 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
-def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False):
+def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
     that is ready and conflicts: dilux-bot adds `autopilot:continue` to its
     issue, and the run next-step starts merges main and resolves the
     conflict) or "" (nothing: a draft's own run merges main first, and a
-    wait stays a wait). `pr` is `gh pr view --json number,isDraft,
+    wait stays a wait). A ready one whose gate failed at its head
+    (`checks_failed`, failed_gates) after main moved under it (`main_moved`:
+    main has commits its head lacks) is a `continue` too (#1292 C3): the
+    run's next-step answers `fix`, a counted round from the failed jobs'
+    log; a red check main's move did not cause is the pipeline's own round
+    (#741). `pr` is `gh pr view --json number,isDraft,
     mergeStateStatus,labels,headRefOid,author` as GitHub gives it. Returns
     (what, why)."""
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]
@@ -2563,9 +2568,14 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False):
         return "", "a continue is already asked for"
     step = next_step({"issue": {"state": "OPEN", "labels": list(issue_labels)}, "lane": "swept", "runs": runs, "cap": cap,
                       "pr": {"number": pr.get("number"), "author_is_bot": True, "draft": False, "labels": labels,
-                             "merge": str(pr.get("mergeStateStatus") or "unknown").lower(), "head": pr.get("headRefOid") or ""}})
+                             "merge": str(pr.get("mergeStateStatus") or "unknown").lower(), "head": pr.get("headRefOid") or "",
+                             "checks_failed": bool(checks_failed)}})
     if step["action"] == "merge-main":
         return ("update" if step.get("how") == "clean" else "continue"), step["why"]
+    if step["action"] == "fix" and checks_failed:
+        if main_moved:
+            return "continue", "ready, a gate failed at its head and main moved since: a fix round merges main and fixes it from the failed jobs' log"
+        return "", "a gate failed at its head, and main has not moved: the pipeline's own round has it"
     return "", step["why"]
 
 
@@ -4462,6 +4472,14 @@ def fix_job(name):
     """Whether a job or check run of that name is one a fix round fixes. Pure."""
     name = str(name or "")
     return any(name.startswith(p) if p.endswith(" /") else name == p for p in FIX_JOBS)
+
+
+def failed_gates(jobs):
+    """The failed jobs (#1292 C3) that are gates a fix round fixes
+    (fix_job), the review's left out: a review that blocks is a review
+    round, never one main's move caused. Pure."""
+    return [j for j in jobs or [] if j.get("conclusion") in ("failure", "timed_out") and fix_job(j.get("name"))
+            and not str(j.get("name") or "").startswith(REVIEW_JOB)]
 
 
 def review_verdict(comments, head, bot=None):
@@ -8808,7 +8826,13 @@ def failed_checks_of(repo, pr):
     run = os.environ.get("GITHUB_RUN_ID", "")
     if not run:
         return []
-    return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), pr_json(repo, pr, "headRefOid")["headRefOid"])
+    head = pr_json(repo, pr, "headRefOid")["headRefOid"]
+    if os.environ.get("CHECKS_AT_HEAD") == "true":
+        # #1292 C3: a continue the sweep started on a gate that failed at
+        # the head after main moved: its run is not the pipeline's, so the
+        # head's own failed jobs.
+        return checks_failed(head_failed_jobs(repo, head), issue_comments(repo, pr), head)
+    return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), head)
 
 
 def cancel_said(repo, job):
@@ -10079,7 +10103,10 @@ def main(argv):
         except ValueError as err:
             print(f"sweep needs a JSON object on stdin ({err})", file=sys.stderr)
             return 64
-        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []))
+        # #1292 C3: checks_failed (a gate failed at its head) and
+        # main_moved (main has commits its head lacks), read by the sweep.
+        what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []),
+                               checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True)
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["merge-main"]:
@@ -10095,6 +10122,16 @@ def main(argv):
         elif rc == 2:
             print(f"::warning::origin/{args[0] if args else 'main'} could not be merged into the checkout.", file=sys.stderr)
         return rc
+    if argv[:1] == ["head-gates-failed"]:
+        # #1292 C3: `head-gates-failed <sha>` prints `true` when a gate a
+        # fix round fixes (failed_gates) failed at that commit, `false`
+        # otherwise or when its runs could not be read (with a warning).
+        try:
+            print("true" if failed_gates(head_failed_jobs(repo, argv[1] if len(argv) > 1 else "")) else "false")
+        except (RuntimeError, ValueError, KeyError) as err:
+            print(f"::warning::{repo}@{(argv[1] if len(argv) > 1 else '')[:12]}: its runs could not be read ({str(err)[:200]}).", file=sys.stderr)
+            print("false")
+        return 0
     if argv[:1] == ["conflict-note"]:
         # The work run's paragraph when main conflicts with its branch
         # (#561 C2), appended to the agent's prompt by autopilot.yml.
