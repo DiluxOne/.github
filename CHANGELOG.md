@@ -2,6 +2,18 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.34.12](https://github.com/DiluxOne/.github/releases/tag/v7.34.12) · 2026-12-17
+
+### Fixes
+
+- a fix round on a pull request in conflict with main pushes nothing… ([#1296](https://github.com/DiluxOne/.github/pull/1296))
+- autopilot and Test first still pull plugin images from Docker Hub ([#1291](https://github.com/DiluxOne/.github/pull/1291))
+
+### Maintenance
+
+- release v7.34.11 ([#1297](https://github.com/DiluxOne/.github/pull/1297))
+- add diluxai-website to repos.yml and adopt it ([#1295](https://github.com/DiluxOne/.github/pull/1295))
+
 ## [7.34.11](https://github.com/DiluxOne/.github/releases/tag/v7.34.11) · 2026-12-17
 
 ### Fixes
