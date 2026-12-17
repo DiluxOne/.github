@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1288,
+  "prd_sha256": "b11645914f045664f236637531453599a73b7b4705e030c1ddf6ce70e2534339",
+  "prd": "### Problem\n\nA WordPress plugin's release zip leaves out what its `.distignore` lists, but DiluxOne/diluxone-comments-wordpress, DiluxOne/diluxone-help-wordpress, DiluxOne/diluxone-support-wordpress and DiluxOne/diluxone-commerce-wordpress have none. In those, nothing keeps the engine's files (dx.mk, the tests, the CI configuration) out of the zip that goes to wordpress.org. #1255 made the sync add dx.mk's line to a `.distignore`, but only to one that exists.\n\n### Scope\n\nEvery wordpress-plugin repository has a `.distignore`. The sync writes the pack's default one into a repository that has none, in its usual in-step pull request, and keeps the repository's own lines where one exists. The kind's pre-pr fails a plugin without one and says how to add it.\n\n### Out of scope\n\nWhat a repository chooses to add to its own `.distignore`; how the zip is built.\n\n### Acceptance criteria\n\n- C1: Given a wordpress-plugin repository without a `.distignore`, when the sync runs, then its in-step pull request adds the pack's default one, which lists dx.mk.\n- C2: Given a repository with its own `.distignore`, when the sync runs, then its lines are kept and only missing engine lines are added.\n- C3: Given a plugin without a `.distignore`, when pre-pr runs, then it fails and names the file and the command that adds it.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-17T03:20:16Z",
+  "policy": "DiluxOne/.github@714d9c5726b786ea0baab3e942a40c11d3aa4d4b",
+  "how": "own-bug"
+}
