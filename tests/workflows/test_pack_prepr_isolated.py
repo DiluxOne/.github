@@ -73,6 +73,7 @@ def make_pre_pr(tmp_path, policy=None, own_makefile="", fail_on=None, relative=F
     work = tmp_path / "my-plugin"
     work.mkdir()
     (work / ".wp-env.json").write_text(json.dumps({"core": None, "plugins": ["."], "mappings": {"wp-content/mu-plugins/x": "./tests/mu"}}))
+    (work / ".distignore").write_text("/tests\n/dx.mk\n")  # a plugin has one (#1288)
     for path, text in (files or {}).items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_text(text)
