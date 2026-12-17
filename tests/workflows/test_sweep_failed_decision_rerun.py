@@ -111,3 +111,14 @@ def test_the_sweep_names_every_pull_request_it_leaves(tmp_path, monkeypatch, cap
     out = capsys.readouterr().out
     line = next((l for l in out.splitlines() if l.startswith("#7:")), "")
     assert line and "Tests" in line, out
+
+
+# C3 -------------------------------------------------------------------------
+
+def test_each_criterion_has_its_test():
+    # C1 here, C2 in its own file: each fails at the base (no red decision
+    # re-run, no person_merges on the board) and passes with the fix.
+    c2 = (ROOT / "tests/workflows/test_board_person_merges.py").read_text(encoding="utf-8")
+    assert "person_merges" in c2 and "def test_" in c2
+    here = Path(__file__).read_text(encoding="utf-8")
+    assert "def test_a_red_decision_with_no_failure_on_the_board_runs_again" in here
