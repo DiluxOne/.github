@@ -13,7 +13,11 @@ name: Auto-merge
 # (outside a terminal it fails with none); that, or a `gh pr merge` that
 # fails, writes `merge_failed` at the head on the pull request's board, which
 # the waiting view shows on the maintainer instead of "checks running", and
-# fails the step. The repository's .github/autonomy.yml and a reproduction
+# fails the step. Every path that leaves the merge to a person calls
+# scripts/merge-method.py person (#1282): it prints "A human merges this
+# one: <why>." and writes `person_merges` at the head on the board, which the
+# waiting view shows as "a person's merge: <why>" on the maintainer, not
+# "checks running"; turning auto-merge on clears it. The repository's .github/autonomy.yml and a reproduction
 # test are read as raw files (never a decode of the API's base64), and only
 # a 404 reads as no file.
 #
@@ -374,8 +378,11 @@ jobs:
           export POLICY_REF; POLICY_REF=$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)
           DECIDED=withdrawn HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null \
             || { echo "::error::#$PR's merge decision could not be withdrawn on the receipts; a human merges this one."; exit 1; }
+          # #1282: a person's merge is written on the board (merge-method.py person),
+          # which the waiting view shows on the maintainer, not "checks running".
+          person() { WHY="$1" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."; exit 0; }
           issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
-          if [ "$(wc -w <<<"$issues")" -ne 1 ]; then echo "A human merges this one: it closes ${issues:-no issue}, not exactly one."; exit 0; fi
+          if [ "$(wc -w <<<"$issues")" -ne 1 ]; then person "it closes ${issues:-no issue}, not exactly one"; fi
           issue=$issues
           gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
           # Every file, paginated (gh pr view stops at 100), with a renamed
@@ -387,20 +394,20 @@ jobs:
           # a decode of the API's base64): none only when it is not there; a
           # read that fails otherwise leaves the merge to a person.
           if ! gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>"$RUNNER_TEMP/autonomy.err"; then
-            grep -qE '404|Not Found' "$RUNNER_TEMP/autonomy.err" || { echo "A human merges this one: the repository's .github/autonomy.yml could not be read."; exit 0; }
+            grep -qE '404|Not Found' "$RUNNER_TEMP/autonomy.err" || person "the repository's .github/autonomy.yml could not be read"
             : > "$RUNNER_TEMP/repo-autonomy.yml"
           fi
-          if [ "$(wc -l < "$RUNNER_TEMP/files")" -ge 3000 ]; then echo "A human merges this one: the file list may be cut at the API's 3000."; exit 0; fi
+          if [ "$(wc -l < "$RUNNER_TEMP/files")" -ge 3000 ]; then person "the file list may be cut at the API's 3000"; fi
           export BODY="$RUNNER_TEMP/body.md" FILES="$RUNNER_TEMP/files" HEAD_FILES="$RUNNER_TEMP/head" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
           # The Spec decided on must be the one the autopilot sealed at G3.
           if ! spec=$(NUMBER="$issue" python3 "$RUNNER_TEMP/central/scripts/receipts.py" verify-spec); then
-            echo "A human merges this one: the Spec is not the one sealed at G3 ($spec)."; exit 0
+            person "the Spec is not the one sealed at G3 ($spec)"
           fi
           # The lane it was worked under, read from GitHub's history: its
           # caps apply. A reproduced bug's test must be, at the head, the
           # one that failed: its SHA-256 against the sealed PRD's.
           if ! LANE=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" lane); then
-            echo "A human merges this one: $LANE."; exit 0
+            person "$LANE"
           fi
           export LANE REPRO_SHA256="" REPRO_OUTCOME=""
           if [ "$LANE" = bugfix-reproduced ] && repro_test=$(python3 "$RUNNER_TEMP/central/scripts/repro-lane.py" evidence | jq -r .test); then
@@ -521,7 +528,7 @@ jobs:
             PR="$PR" HEAD="$HEAD" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           else
-            echo "A human merges this one: $why."
+            person "$why"
           fi
 
       # A revert's issue gets a comment when the revert waits for a person:
@@ -599,7 +606,7 @@ jobs:
             PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           else
-            echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
           fi
           # The issue's one comment: the action and its URL while the revert
           # waits for a person; once it no longer does, it says so.
@@ -626,6 +633,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -uo pipefail
           held=""
@@ -649,7 +657,7 @@ jobs:
           echo "label=$held" >> "$GITHUB_OUTPUT"
           if [ -n "$held" ]; then
             gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
-            echo "A human merges this one: it closes an issue labelled $held."
+            WHY="it closes an issue labelled $held" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central-held/scripts/merge-method.py" person 2>/dev/null || echo "A human merges this one: it closes an issue labelled $held."
           fi
 
       # A release pull request (#247): the decision to publish was taken when
@@ -694,7 +702,7 @@ jobs:
           export POLICY_REF; POLICY_REF=$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)
           DECIDED=withdrawn HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null \
             || { echo "::error::#$PR's merge decision could not be withdrawn on the receipts; a human merges this one."; exit 1; }
-          person() { echo "A human merges this one: $1."; exit 0; }
+          person() { WHY="$1" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."; exit 0; }
           [ "$(tr '[:upper:]' '[:lower:]' <<<"${DX_AUTOPILOT:-}")" != off ] || person "DX_AUTOPILOT is off"
           [ "$PR_AUTHOR" = "$DX_BOT_LOGIN" ] || person "the release pull request was not opened by $DX_BOT_LOGIN"
           [ "$BLOCKING" = false ] || person "the review is blocking"
@@ -800,7 +808,7 @@ jobs:
             PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           elif [ "$rc" = 1 ]; then
-            echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
           else
             echo "::error::The lane's decision failed (exit $rc); a human merges this one."; exit 1
           fi
@@ -847,5 +855,8 @@ jobs:
             echo "Auto-merge enabled: GitHub merges once every required check is green."
           else
             gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
-            echo "A human merges this one: $why."
+            # #1282: the board says a person merges it (merge-method.py person); a
+            # central that cannot be fetched leaves only the line.
+            test -f "$RUNNER_TEMP/central/scripts/merge-method.py" || { git init -q "$RUNNER_TEMP/central" && git -C "$RUNNER_TEMP/central" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central"/scripts/config-overlay.sh "$RUNNER_TEMP/central"; }; } || true
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
           fi

@@ -37,6 +37,10 @@ What blocks a pull request, read from GitHub, the first that applies:
                        `merge_failed` on its board): its method
                        could not be read, or `gh pr merge`
                        failed; the board's text says which      the maintainer
+  a person's merge     the merge decision at its head said
+  (the decision's)     `A human merges this one` (#1282:
+                       merge-method.py person, `person_merges`
+                       on its board): the text says why       the maintainer
   checks running       its head's checks have not finished    the checks
   a person's merge     nothing else: it is ready              the maintainer
 
@@ -327,6 +331,11 @@ def blocker(pr, rounds=None):
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
+    # #1282: the decision at this head left the merge to a person, while
+    # GitHub may still expect a check: the maintainer's merge, and why.
+    person = str(board.get("person_merges") or "")
+    if person and head and board.get("person_merges_head") == head:
+        return f"a person's merge: {person}", MAINTAINER
     if state in ("PENDING", "EXPECTED"):
         return "checks running", CHECKS
     return "a person's merge", MAINTAINER
@@ -945,6 +954,11 @@ def self_test():
     try:
         check("#1267 a failed merge at the head waits on the maintainer, ahead of checks running",
               (blocker(pend("h1")), blocker(dict(pend("h1"), isDraft=True))[0]), ((held["merge_failed"], MAINTAINER), "a draft"))
+        globals()["board_of"] = lambda item, read_all=None: ({"person_merges": "risk is high", "person_merges_head": "h1"}, True)
+        check("#1282 a person's merge the decision said, at its head, ahead of checks running",
+              (blocker(pend("h1")), blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]}))),
+              (("a person's merge: risk is high", MAINTAINER), ("checks running", CHECKS)))
+        globals()["board_of"] = lambda item, read_all=None: (dict(held), True)
         check("#1267 at a later head, it is its checks' again", blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]})),
               ("checks running", CHECKS))
     finally:

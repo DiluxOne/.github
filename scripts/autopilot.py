@@ -1555,6 +1555,42 @@ def checks_done_green(rollup, but_decision=False):
     return True
 
 
+def decision_failed(rollup):
+    """Whether the merge decision's own check run of the head (GraphQL's
+    statusCheckRollup with its contexts) concluded FAILURE (#1282): a
+    failed decision even when its board holds no `merge_failed` (one that
+    failed before every path wrote it, as #1268's did). Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    nodes = (contexts if isinstance(contexts, dict) else {}).get("nodes") or []
+    return any(isinstance(c, dict) and str(c.get("name") or "").endswith(DECISION_JOB)
+               and str(c.get("status") or "").upper() == "COMPLETED"
+               and str(c.get("conclusion") or "").upper() == "FAILURE" for c in nodes)
+
+
+def not_green(rollup):
+    """The names of the head's checks that have not finished green (#1282),
+    for the sweep's line on a pull request it leaves; "the checks could not
+    all be read" when more were listed than read. Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict):
+        return ["no checks could be read"]
+    names = []
+    for c in contexts.get("nodes") or []:
+        if not isinstance(c, dict):
+            continue
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            state = str(c.get("state") or "").upper()
+            if state != "SUCCESS":
+                names.append(f"{c.get('context') or '?'} ({state.lower() or 'no state'})")
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            names.append(f"{c.get('name') or '?'} ({str(c.get('status') or 'no status').lower()})")
+        elif str(c.get("conclusion") or "").upper() not in GREEN_RUN:
+            names.append(f"{c.get('name') or '?'} ({str(c.get('conclusion') or 'no conclusion').lower()})")
+    if (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        names.append("more checks than were read")
+    return names
+
+
 def decision_rerun(pr, board, latest_ref):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
@@ -1565,7 +1601,10 @@ def decision_rerun(pr, board, latest_ref):
     (C2) its board holds `merge_failed` at this head under an engine
     (`merge_failed_ref`) that is not the latest release's commit
     (`latest_ref`), and it was not re-run at this head for that release
-    yet (`decision_rerun_ref`). "" otherwise. `pr`: the sweep's GraphQL
+    yet (`decision_rerun_ref`). A decision whose own check run concluded
+    FAILURE with every other check green counts as failed too, even with
+    no `merge_failed` on the board (#1282 C1): naming no engine, it is
+    older than the latest release. "" otherwise. `pr`: the sweep's GraphQL
     node (isDraft, headRefOid, commits.nodes[-1].commit.statusCheckRollup);
     `board`: its board, intact. Returns (what, why). Pure."""
     pr = pr if isinstance(pr, dict) else {}
@@ -1576,11 +1615,14 @@ def decision_rerun(pr, board, latest_ref):
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup") or {}
     latest = str(latest_ref or "")
-    failed_here = bool(board.get("merge_failed")) and board.get("merge_failed_head") == head
+    on_board = bool(board.get("merge_failed")) and board.get("merge_failed_head") == head
+    failed_here = on_board or decision_failed(rollup)
     # A failed decision's own check is red: only for that failure is it let by.
     if not checks_done_green(rollup, but_decision=failed_here):
         return "", "a check of its head runs, failed or could not be read"
-    if failed_here and latest and board.get("merge_failed_ref") != latest:
+    # A failure the board does not record names no engine: older than any release.
+    failed_ref = board.get("merge_failed_ref") if on_board else None
+    if failed_here and latest and failed_ref != latest:
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its failed decision was already re-run at this head on the latest release"
         return "rerun", "its merge decision failed under an engine older than the latest release: it is decided again"
@@ -1639,7 +1681,10 @@ def sweep_decision_rerun(repo, latest_ref):
         commits = (node.get("commits") or {}).get("nodes") or []
         # Before its board is read: every check green, but a failed
         # decision's own (decision_rerun tells which applies).
-        if not checks_done_green(((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup"), but_decision=True):
+        rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup")
+        if not checks_done_green(rollup, but_decision=True):
+            # Named, never passed over in silence (#1282).
+            print(f"#{n}: nothing: checks not green: {', '.join(not_green(rollup)) or 'its checks could not be read'}")
             continue
         try:
             st, intact = board_state(repo, n, "pr")
@@ -7043,6 +7088,13 @@ Clamp the value in Sum::add.
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
     check("#1274 decision_rerun: green, a check expected, once per head",
           [decision_rerun(green, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1"})], ["rerun", ""])
+    red = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
+        "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "P / Auto-merge decision", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
+    check("#1282 decision_rerun: a red decision with no failure on the board, once per head and release",
+          [decision_rerun(red, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1", "decision_rerun_ref": "r2"})], ["rerun", ""])
+    check("#1282 not_green: names what is not green",
+          not_green({"contexts": {"nodes": [{"name": "T", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"},
+                                            {"name": "ok", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}), ["T (failure)", "c (pending)"])
     check("#1274 decision_job: the run that holds the decision, once completed",
           (decision_job([{"id": 1, "status": "completed"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}]),
            decision_job([{"id": 1, "status": "queued"}], lambda r: [{"id": 9, "name": "P / Auto-merge decision"}])), ((1, 9), None))

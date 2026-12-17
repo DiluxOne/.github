@@ -463,7 +463,9 @@ def graphql_board(item, bots, read_all=None):
 # auto-merge could not turn on, at which head, under which engine commit,
 # merge-method.py), and `decision_rerun_head` / `decision_rerun_ref` (#1274:
 # the head and the latest release the hourly sweep last re-ran the merge
-# decision for, autopilot.py sweep decision-rerun, so each runs once).
+# decision for, autopilot.py sweep decision-rerun, so each runs once), and
+# `person_merges` / `person_merges_head` (#1282: why the merge decision left
+# the merge to a person, at which head, merge-method.py person).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
