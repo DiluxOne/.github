@@ -144,3 +144,22 @@ def test_c2_a_superseded_run_starts_nothing(monkeypatch):
     # starts nothing: the newer commit's run decides.
     stand_in(monkeypatch, TIME_LIMIT, head="n" * 40)
     assert "moved" in autopilot.superseded_of(REPO, "8")
+
+
+def test_c3_a_person_cancelling_starts_nothing(monkeypatch):
+    cancelled_why = getattr(autopilot, "cancelled_why", None)
+    assert callable(cancelled_why), "autopilot.cancelled_why is missing"
+    # A person cancelled the run while the scripts ran: they end cancelled,
+    # the review is skipped; GitHub's annotation names the person, not a
+    # time limit.
+    stand_in(monkeypatch, PERSON)
+    why = autopilot.superseded_of(REPO, "8")
+    assert why and "not by its time limit" in why
+    assert autopilot.failed_checks_of(REPO, "8") == []
+    # Nor does a log that only says the operation was canceled count: the
+    # time limit must be said.
+    marked = autopilot.with_timeouts(jobs(), {11: PERSON + "\n" + LOG})
+    assert autopilot.checks_failed(marked, [], HEAD) == [] and cancelled_why(marked)
+    # A gate that failed in the same run still gets its round.
+    failing = marked + [{"id": 16, "name": "security-gate / Security gate", "conclusion": "failure", "html_url": "u"}]
+    assert cancelled_why(failing) == ""
