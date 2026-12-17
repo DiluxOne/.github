@@ -2116,7 +2116,7 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
 
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
-                prepr_failed=False, engine=False, repeated=False, prepr_passed=False):
+                prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False):
     """ready | stopped | asked | continue | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
@@ -2130,7 +2130,9 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     fix round that failed as the round before it (`repeated`), rather than
     start another. A green draft with every box ticked (#928 C1,
     `end_ready`) is ready, before the continue and the silent rules: the
-    end marks it ready."""
+    end marks it ready. A round that started in conflict with main and
+    whose head still lacks main (#1292 C2, `conflict_left`) stops, ahead
+    of the ready and the silent rules: the end names what was left."""
     if stopped:
         return "stopped"
     if asked:
@@ -2139,6 +2141,8 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
         return "stopped"
     if (lost or prepr_failed) and mode != "fix" and pr and draft_ and frees <= cap and runs < cap:
         return "continue"
+    if conflict_left:
+        return "stopped"
     if end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed and not prepr_failed):
         return "ready"
     if mode == "fix":
@@ -4834,6 +4838,61 @@ def merge_main(default, dry_run=False, cwd=None, assisted=None):
         g("merge", "--abort")
         return 2, []
     return 0, []
+
+
+CONFLICT_FILES, CONFLICT_HUNKS, CONFLICT_CHARS = 20, 10, 4000
+
+
+def code_span(text, limit=200):
+    """Untrusted text (a file's path) as one inert code span (#1292): one
+    line, within `limit`, its backticks kept by a longer fence. Pure."""
+    text = " ".join(str(text or "").split())[:limit]
+    ticks = "`" * (max((len(m) for m in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def line_range(r):
+    """[first, last] as a reader says it: `12`, `12–14`, or none. Pure."""
+    try:
+        a, b = int(r[0]), int(r[1])
+    except (TypeError, ValueError, IndexError):
+        return "?"
+    if b < a:
+        return f"none (before line {a})"
+    return str(a) if a == b else f"{a}–{b}"
+
+
+def conflict_stop_body(conflicts, run_url="", default="main"):
+    """The stop of a round that left main's conflict (#1292 C2): each file
+    in a code span and each hunk by its line ranges (never its text), within
+    CONFLICT_FILES files, CONFLICT_HUNKS hunks a file and CONFLICT_CHARS,
+    through stop_body, so `needs-human` and the board behave as for any
+    stop. No list read: GitHub's page of the pull request names the files.
+    Pure but for stop_body's log line."""
+    files = [f for f in conflicts or [] if isinstance(f, dict) and f.get("path")]
+    out, size = [], 0
+    for f in files[:CONFLICT_FILES]:
+        hunks = [h for h in f.get("hunks") or [] if isinstance(h, dict)]
+        if not hunks:
+            line = f"- {code_span(f['path'])}: the whole file (no line-level hunk: a binary file, or a deletion against a change)"
+        else:
+            shown = "; ".join(f"lines {line_range(h.get('ours'))} on the branch, {line_range(h.get('theirs'))} on {code_span(default, 100)}"
+                              f" ({line_range(h.get('base'))} in the merge base)" for h in hunks[:CONFLICT_HUNKS])
+            more = f"; and {len(hunks) - CONFLICT_HUNKS} more" if len(hunks) > CONFLICT_HUNKS else ""
+            line = f"- {code_span(f['path'])}: {shown}{more}"
+        if size + len(line) > CONFLICT_CHARS:
+            break
+        out.append(line)
+        size += len(line) + 1
+    if len(out) < len(files):
+        out.append(f"- and {len(files) - len(out)} more file(s): GitHub's page of the pull request lists them")
+    listed = "\n".join(out) if out else "- the files could not be read: GitHub's page of the pull request lists them"
+    ref = code_span(f"origin/{default}", 120)
+    why = (f"Main does not merge cleanly into the branch, and the round left these conflicts unresolved, "
+           f"where both sides changed the same lines:\n\n{listed}")
+    return stop_body(why, f"::error::{ref} does not merge into the branch: {len(files)} file(s) left in conflict",
+                     f"Merge {ref} into the branch and resolve these hunks so that both sides keep working, or take the pull request over.", run_url)
 
 
 # A failed conventions check (#699 C3): its errors, one per line, what each
@@ -8964,6 +9023,36 @@ def stop_comment(why, log_line="", run_url=""):
     return stop_body(why.strip(), log_line, STOP_NEXT, run_url)
 
 
+def head_has(repo, base, head):
+    """Whether commit `head` holds commit `base` (#1292 C2: main merged
+    in), from GitHub's compare. Raises when it could not be read."""
+    return gh("api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".status").strip() in ("ahead", "identical")
+
+
+def conflicts_left(path, head, default):
+    """The files and hunks a round left in conflict (#1292 C2): the work's
+    list (`merge-main`'s, CONFLICTS_FILE), else `merge-main --dry-run` on
+    `head` in a worktree of this checkout; [] when neither can be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+        if isinstance(got, list):
+            return got
+    except (OSError, ValueError, TypeError):
+        pass
+    tmp = tempfile.mkdtemp(prefix="dx-merge-")
+    try:
+        subprocess.run(["git", "fetch", "-q", "origin", head, default], capture_output=True, text=True)
+        if subprocess.run(["git", "worktree", "add", "-q", "--detach", tmp, head], capture_output=True, text=True).returncode:
+            return []
+        return merge_main(default, dry_run=True, cwd=tmp)[1]
+    except OSError:
+        return []
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", tmp], capture_output=True, text=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main_head_compare(repo, line):
     """(verdict, jobs or why, sha) of main_head_verdict at the head of the
     default branch (#1196): its runs, the newest of each workflow, and the
@@ -10503,6 +10592,21 @@ def main(argv):
                     set_board(repo, pr, "pr", runs=st["runs"])
                 if _runs(st):
                     runs, frees = run_numbers(st)[1], free_runs(st)
+        # #1292 C2: a round that started in conflict with main (the work's
+        # `merge-main` left hunks, CONFLICTED) and whose head still lacks
+        # main as it was then (MAIN_AT) stops and names what was left. A
+        # head that cannot be compared counts as lacking it: never ready
+        # or silent on a conflict.
+        conflict_left = False
+        if pr and os.environ.get("CONFLICTED") == "true":
+            main_at = os.environ.get("MAIN_AT", "")
+            try:
+                conflict_left = not main_at or not head_has(repo, main_at, info["headRefOid"])
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::#{pr}'s head could not be compared with {main_at[:12]} ({str(err)[:200]}): it counts as still in conflict.")
+                conflict_left = True
+            if conflict_left:
+                print(f"The round started in conflict with main and #{pr}'s head still lacks it (#1292).")
         nudged = bool(pr) and nudged_before(comments)
         # #1062 C4: a job with no verdict whose log shows the infrastructure
         # failed is run again by the hourly sweep, twice at most, before
@@ -10520,7 +10624,7 @@ def main(argv):
         before = previous_signature(comments, started) if held_back and prepr_verdict in ("fail", TIMEOUT) else ""
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
-                        prepr_passed)
+                        prepr_passed, conflict_left)
         refused_ready = ""
         # #1045: a workflow patch waits for a decider's `/autopilot
         # workflows`: the draft stays one, and the run waits.
@@ -10535,7 +10639,7 @@ def main(argv):
                 print(refused_ready)
                 gh("pr", "comment", str(pr), "--repo", repo, "--body", not_ready_comment(refused_ready, run_url))
                 v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine,
-                                repeated)
+                                repeated, conflict_left=conflict_left)
         v = workflows_verdict(v, waiting)
         if v == "workflows":
             print(f"Its workflow patch waits for `{WORKFLOWS}` on #{pr} (#1045).")
@@ -10597,6 +10701,13 @@ def main(argv):
                         set_board(repo, number, core_started=None)
                 except RuntimeError as err:
                     print(f"::warning::{err}")
+        elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
+            # #1292 C2: the engine's own stop, naming the files and hunks.
+            default = os.environ.get("DEFAULT") or "main"
+            left = conflicts_left(os.environ.get("CONFLICTS_FILE", ""), info["headRefOid"], default)
+            gh("pr", "comment", str(pr), "--repo", repo, "--body", conflict_stop_body(left, run_url, default))
+            said()
+            gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
         else:
             said()
         if number:

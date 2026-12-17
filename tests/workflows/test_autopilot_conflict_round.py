@@ -104,3 +104,114 @@ def test_c1_the_task_step_calls_merge_main():
     run = work_step("task")["run"]
     assert 'autopilot.py merge-main "$DEFAULT"' in run
     assert "git merge -q --no-edit" not in run
+
+
+# C2 ------------------------------------------------------------------------
+
+
+def test_c2_a_changed_line_is_left_listed_and_the_merge_aborted(tmp_path):
+    r = repo_in_conflict(tmp_path, "one\ntwo\nthree\n", "one\nTWO-ours\nthree\n", "one\nTWO-theirs\nthree\n")
+    head = git(r, "rev-parse", "HEAD")
+    out = merge_main(r)
+    assert out.returncode == 1, out.stdout + out.stderr
+    left = json.loads(out.stdout)
+    assert left == [{"path": "notes.txt", "hunks": [{"ours": [2, 2], "theirs": [2, 2], "base": [2, 2]}]}]
+    # Aborted: the branch as it was, nothing half-merged.
+    assert git(r, "rev-parse", "HEAD") == head
+    assert git(r, "status", "--porcelain") == ""
+    dry = merge_main(r, "--dry-run")
+    assert dry.returncode == 1 and json.loads(dry.stdout) == left
+
+
+@pytest.mark.parametrize("pushed", [False, True])
+def test_c2_a_conflict_left_stops_whether_or_not_it_pushed(ap, pushed):
+    v = ap.end_verdict("fix", "8", False, False, 0, 0, False, 1, 5, pushed=pushed, conflict_left=True)
+    assert v == "stopped"
+    # A draft with every box ticked and green: stopped too, never ready.
+    assert ap.end_verdict("continue", "8", True, False, 2, 2, False, 1, 5, prepr_passed=True, conflict_left=True) == "stopped"
+    # Without it, as before.
+    assert ap.end_verdict("fix", "8", False, False, 0, 0, False, 1, 5, pushed=pushed) == ("ready" if pushed else "silent")
+
+
+def test_c2_the_stop_names_the_files_and_hunks(ap):
+    body = ap.conflict_stop_body([{"path": "src/a`b.php", "hunks": [{"ours": [12, 14], "theirs": [12, 12], "base": [12, 13]}]},
+                                  {"path": "img.png", "hunks": []}], "https://github.com/o/r/actions/runs/55", "main")
+    assert body.startswith(ap.STOP)
+    assert "``src/a`b.php``" in body
+    assert "12–14" in body and "12–13" in body
+    assert "`img.png`" in body
+    assert "https://github.com/o/r/actions/runs/55" in body
+    assert "origin/main" in body
+    # Capped, whatever the branch holds.
+    many = [{"path": f"f{i}.txt", "hunks": [{"ours": [1, 1], "theirs": [1, 1], "base": [1, 1]}] * 50} for i in range(200)]
+    assert len(ap.conflict_stop_body(many, "", "main")) < 6000
+
+
+def end_rule(tmp_path, monkeypatch, ap, contains, conflicts=True):
+    """`end` on issue #7's ready pull request #8 after a fix round that
+    started in conflict and pushed: its comments, as gh was asked."""
+    fx = tmp_path / "fx"
+    fx.mkdir()
+    out = tmp_path / ".dx-out"
+    out.mkdir()
+    left = [{"path": "notes.txt", "hunks": [{"ours": [2, 2], "theirs": [2, 3], "base": [2, 2]}]}]
+    if conflicts:
+        (out / "conflicts.json").write_text(json.dumps(left), encoding="utf-8")
+    for k, v in (("RECEIPTS_FIXTURE", str(fx)), ("GITHUB_REPOSITORY", "o/r"), ("NUMBER", "7"), ("PR", "8"), ("MODE", "fix"), ("RUNS", "2"),
+                 ("RUN_URL", "https://github.com/o/r/actions/runs/55"), ("RUNNER_TEMP", str(tmp_path)), ("GITHUB_RUN_ID", "55"),
+                 ("GITHUB_RUN_ATTEMPT", "1"), ("WORK_RESULT", "success"), ("AGENT_OUTCOME", "success"), ("HEAD_BEFORE", "b" * 40),
+                 ("CONFLICTED", "true"), ("MAIN_AT", "c" * 40), ("CONFLICTS_FILE", str(out / "conflicts.json")), ("DEFAULT", "main"),
+                 ("GITHUB_OUTPUT", str(tmp_path / "out.txt"))):
+        monkeypatch.setenv(k, v)
+    for k in ("DX_IO", "REPO_AUTONOMY", "PREPR", "WHY", "HELD", "CORE", "REFUSED", "WORK_LOG", "BRANCH", "FAILED", "STARTED", "WORK_OUTCOME",
+              "PREPR_PASSED", "SPEC_RESULT", "SPEC_AGENT", "VERIFY_RESULT", "VERIFY_VERDICT", "PREPR_TAIL", "CHECK_LOG"):
+        monkeypatch.delenv(k, raising=False)
+    ap.set_board("o/r", 8, "pr", runs=[{"n": 1, "free": False}, {"n": 2, "free": False}])
+    calls = []
+
+    def fake_gh(*args, input_text=None):
+        a = [str(x) for x in args]
+        calls.append(a)
+        if a[:2] == ["pr", "view"] and "comments" in a:
+            return json.dumps({"comments": []})
+        if a[:2] == ["issue", "view"]:
+            return json.dumps({"body": "", "labels": [{"name": "accepted"}], "comments": []})
+        if a[:2] == ["pr", "view"]:
+            return json.dumps({"body": "- [x] **C1** x\n", "isDraft": False, "headRefOid": "a" * 40, "headRefName": "fix/7-x"})
+        if a[:1] == ["api"] and "/compare/" in a[1]:
+            return "ahead\n" if contains else "diverged\n"
+        if a[:1] == ["api"] and a[1].endswith("/jobs"):
+            return json.dumps({"jobs": []})
+        return ""
+
+    monkeypatch.setattr(ap, "gh", fake_gh)
+    monkeypatch.setattr(ap, "refresh_board", lambda repo, number: None)
+    ap.main(["end"])
+    return calls, (tmp_path / "out.txt").read_text(encoding="utf-8")
+
+
+def test_c2_the_end_rule_posts_the_conflict_stop(tmp_path, monkeypatch, ap):
+    calls, said = end_rule(tmp_path, monkeypatch, ap, contains=False)
+    assert "verdict=stopped" in said
+    bodies = [c[c.index("--body") + 1] for c in calls if c[:2] == ["pr", "comment"]]
+    assert len(bodies) == 1 and "`notes.txt`" in bodies[0] and "2–3" in bodies[0]
+    assert ["pr", "edit", "8", "--repo", "o/r", "--add-label", "needs-human"] in calls
+
+
+def test_c2_main_merged_in_the_end_rule_says_ready(tmp_path, monkeypatch, ap):
+    calls, said = end_rule(tmp_path, monkeypatch, ap, contains=True)
+    assert "verdict=ready" in said
+    assert not [c for c in calls if c[:2] == ["pr", "comment"]]
+
+
+def test_c2_the_workflow_hands_the_conflict_to_the_end():
+    flow = yaml.safe_load((FLOWS / "autopilot.yml").read_text(encoding="utf-8"))
+    jobs = flow["jobs"]
+    run = work_step("task")["run"]
+    assert "conflicted=true" in run and 'main=$(git rev-parse "origin/$DEFAULT")' in run
+    assert jobs["work"]["outputs"]["conflicted"] == "${{ steps.task.outputs.conflicted }}"
+    assert jobs["work"]["outputs"]["main"] == "${{ steps.task.outputs.main }}"
+    env = next(s for s in jobs["apply"]["steps"] if s.get("id") == "end")["env"]
+    assert env["CONFLICTED"] == "${{ needs.work.outputs.conflicted }}"
+    assert env["MAIN_AT"] == "${{ needs.work.outputs.main }}"
+    assert env["CONFLICTS_FILE"] == ".dx-out/conflicts.json"

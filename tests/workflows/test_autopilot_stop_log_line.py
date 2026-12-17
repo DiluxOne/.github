@@ -134,7 +134,7 @@ def test_without_an_error_line_it_quotes_the_engines_own(tmp_path, monkeypatch):
 
 
 BUILDERS = re.compile(r"\b(stop_body|stop_comment|silent_comment|last_resort_comment|cap_comment|rounds_spent|prepr_comment|"
-                      r"unrunnable_comment|checks_stop)\(|autopilot\.py (?:stop-body|cap-comment|rounds-spent|checks-stop|last-resort)\b"
+                      r"unrunnable_comment|checks_stop|conflict_stop_body)\(|autopilot\.py (?:stop-body|cap-comment|rounds-spent|checks-stop|last-resort)\b"
                       r"|#1062 C5: the stop already posted")
 # In Python, gh's arguments as a list; in a workflow, the shell's words.
 ADDS = {".py": re.compile(r"""["']--add-label["'],\s*["']needs-human["']"""), ".yml": re.compile(r"--add-label needs-human\b")}
@@ -162,5 +162,5 @@ def test_no_needs_human_goes_out_without_a_stop_built_by_the_formatter():
 def test_the_builders_go_through_stop_body():
     ap = autopilot()
     import inspect
-    for name in ("stop_comment", "silent_comment", "last_resort_comment", "cap_comment", "rounds_spent", "prepr_comment"):
+    for name in ("stop_comment", "silent_comment", "last_resort_comment", "cap_comment", "rounds_spent", "prepr_comment", "conflict_stop_body"):
         assert "stop_body(" in inspect.getsource(getattr(ap, name)), name

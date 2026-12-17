@@ -1791,6 +1791,10 @@ jobs:
       base: ${{ steps.task.outputs.base }}
       # #934: the head the agent started from, for apply's replay.
       start: ${{ steps.task.outputs.start }}
+      # #1292 C2: main did not merge cleanly before the agent (`true`),
+      # and main's head then, which the pushed head must hold.
+      conflicted: ${{ steps.task.outputs.conflicted }}
+      main: ${{ steps.task.outputs.main }}
     steps:
       # The working tree, with the job's token, which only reads; nothing
       # keeps it. A reproduced bug's test was written from an outsider's
@@ -1889,12 +1893,16 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               mkdir -p .dx-io .dx-out
               if [ "$rc" -eq 1 ]; then cp "$RUNNER_TEMP/conflicts.json" .dx-io/conflicts.json; cp "$RUNNER_TEMP/conflicts.json" .dx-out/conflicts.json; fi
+              # #1292 C2: the end stops the round when its head still lacks
+              # main as it is here (`main`), naming the hunks left.
+              echo "conflicted=true" >> "$GITHUB_OUTPUT"
               echo "::notice::$DEFAULT does not merge cleanly into the branch: the agent merges it and resolves the conflicts first."
               # A fix round's prompt already asks for it (#556).
               grep -q "Main does not merge cleanly" .dx-io/prompt.md \
                 || python3 .dx-central/scripts/autopilot.py conflict-note "$DEFAULT" >> .dx-io/prompt.md
             fi
           fi
+          if [ "$(git rev-parse --abbrev-ref HEAD)" != "$DEFAULT" ]; then echo "main=$(git rev-parse "origin/$DEFAULT")" >> "$GITHUB_OUTPUT"; fi
           # `begun`: the head the agent starts from, main merged in (#1065).
           { echo "base=$(git merge-base HEAD "origin/$DEFAULT")"; echo "begun=$(git rev-parse HEAD)"; echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >> "$GITHUB_OUTPUT"
           # The agent's step's deadline (#673): its start plus its limit
@@ -2690,6 +2698,13 @@ jobs:
           # head, since the push makes the commits again (new SHAs).
           # #1177 C6: never while the core check could not be read.
           PREPR_PASSED: ${{ steps.applied.outputs.core_unread != 'true' && (needs.work.outputs.checked == 'true' || needs.verify.outputs.verdict == 'pass') && needs.work.outputs.head || '' }}
+          # #1292 C2: a round that started in conflict with main and whose
+          # head still lacks it stops, naming the files and hunks left
+          # (the work's `merge-main` list, or its dry run when missing).
+          CONFLICTED: ${{ needs.work.outputs.conflicted }}
+          MAIN_AT: ${{ needs.work.outputs.main }}
+          CONFLICTS_FILE: .dx-out/conflicts.json
+          DEFAULT: ${{ needs.prep.outputs.default }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
         run: |
