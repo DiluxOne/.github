@@ -49,6 +49,32 @@ def names(job):
     return [s.get("name") for _, s in steps_of("autopilot.yml", job)]
 
 
+def way(tmp_path, fail):
+    """repro-run.sh run on a plugin's tree whose way's setup starts with a
+    docker command, docker stubbed (FAIL: the reference it fails on); its
+    process and the docker log."""
+    tree, bin_dir, log = tmp_path / "tree", tmp_path / "bin", tmp_path / "log"
+    for d in (tree / ".github", bin_dir):
+        d.mkdir(parents=True)
+    for rel, text in POLICY.items():
+        (tree / rel).write_text(text)
+    (bin_dir / "docker").write_text("#!/usr/bin/env bash\n" + DOCKER + "\n")
+    (bin_dir / "docker").chmod(0o755)
+    (tmp_path / "src.ts").write_text("x\n")
+    junit = '<testsuites><testsuite><testcase name="x" classname="issue-1.spec.ts"/></testsuite></testsuites>'
+    spec = {"setup": ["docker run --rm composer:2 true"], "run": f"printf %s '{junit}' > build/j.xml",
+            "junit": "build/j.xml", "minutes": 1}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "RUNNER_"))}
+    env.update({"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "LOG": str(log), "FAIL": fail,
+                "DX_REPRO_UNCONFINED": "1", "SPEC": json.dumps(spec), "TEST": "tests/e2e/repro/issue-1.spec.ts",
+                "RUNNER_TEMP": str(tmp_path)})
+    # Unset: repro-run.sh pulls by default.
+    env.pop("DX_IMAGES_PULL", None)
+    proc = subprocess.run(["bash", str(ROOT / "scripts" / "repro-run.sh"), "run", str(tmp_path / "src.ts"), str(tmp_path / "out")],
+                          cwd=tree, env=env, capture_output=True, text=True, timeout=120)
+    return proc, log
+
+
 def test_c2_pre_pr_and_ways_pull_from_the_mirror_first(tmp_path):
     # The autopilot: in `work` before the agent (whose `check` runs make
     # pre-pr), in `verify` before `make pre-pr`, and after the room on the
@@ -74,24 +100,7 @@ def test_c2_pre_pr_and_ways_pull_from_the_mirror_first(tmp_path):
 
     # Test first's ways: repro-run.sh pulls them before the way's setup,
     # whose first command is the docker one.
-    tree, bin_dir, log = tmp_path / "tree", tmp_path / "bin", tmp_path / "log"
-    for d in (tree / ".github", bin_dir):
-        d.mkdir(parents=True)
-    for rel, text in POLICY.items():
-        (tree / rel).write_text(text)
-    (bin_dir / "docker").write_text("#!/usr/bin/env bash\n" + DOCKER + "\n")
-    (bin_dir / "docker").chmod(0o755)
-    (tmp_path / "src.ts").write_text("x\n")
-    junit = '<testsuites><testsuite><testcase name="x" classname="issue-1.spec.ts"/></testsuite></testsuites>'
-    spec = {"setup": ["docker run --rm composer:2 true"], "run": f"printf %s '{junit}' > build/j.xml",
-            "junit": "build/j.xml", "minutes": 1}
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "RUNNER_"))}
-    env.update({"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "LOG": str(log), "FAIL": "",
-                "DX_REPRO_UNCONFINED": "1", "SPEC": json.dumps(spec), "TEST": "tests/e2e/repro/issue-1.spec.ts",
-                "RUNNER_TEMP": str(tmp_path)})
-    env.pop("DX_IMAGES_PULL", None)
-    proc = subprocess.run(["bash", str(ROOT / "scripts" / "repro-run.sh"), "run", str(tmp_path / "src.ts"), str(tmp_path / "out")],
-                          cwd=tree, env=env, capture_output=True, text=True, timeout=120)
+    proc, log = way(tmp_path, "")
     assert proc.returncode == 0, proc.stderr
     assert "outcome=passed" in proc.stdout, proc.stdout
     calls = log.read_text().splitlines()
@@ -99,3 +108,28 @@ def test_c2_pre_pr_and_ways_pull_from_the_mirror_first(tmp_path):
     for image in ("composer:2", "mariadb:lts", "wordpress:cli-php8.4"):
         assert calls.index(f"docker pull --quiet ghcr.io/diluxone/{image}") < first, image
         assert calls.index(f"docker tag ghcr.io/diluxone/{image} {image}") < first, image
+
+
+def test_c3_a_missing_image_falls_back_with_a_warning(tmp_path):
+    lacks = "ghcr.io/diluxone/composer:2"
+    # The autopilot's pre-pr steps: the step goes on, warns by name, and
+    # leaves composer:2 untagged, for Docker to pull from Docker Hub.
+    for job in ("work", "verify"):
+        s = step("autopilot.yml", STEP, job)
+        ran = run(s, tmp_path / job, stubs={"docker": DOCKER}, files=POLICY, env={"FAIL": lacks})
+        assert ran.code == 0, ran.stderr
+        warned = [line for line in (ran.stdout + ran.stderr).splitlines() if line.startswith("::warning::")]
+        assert any("composer:2" in line and "Docker Hub" in line for line in warned), (job, ran.stdout)
+        assert ["tag", lacks, "composer:2"] not in ran.of("docker"), job
+        # The others still from the mirror.
+        assert ["tag", "ghcr.io/diluxone/mariadb:lts", "mariadb:lts"] in ran.of("docker"), job
+
+    # Test first's ways: the same warning, and the way's setup still runs.
+    proc, log = way(tmp_path, lacks)
+    assert proc.returncode == 0, proc.stderr
+    assert "outcome=passed" in proc.stdout, proc.stdout
+    assert any(line.startswith("::warning::") and "composer:2" in line and "Docker Hub" in line
+               for line in proc.stdout.splitlines()), proc.stdout
+    calls = log.read_text().splitlines()
+    assert f"docker tag {lacks} composer:2" not in calls
+    assert "docker run --rm composer:2 true" in calls
