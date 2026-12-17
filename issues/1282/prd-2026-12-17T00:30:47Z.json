@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1282,
+  "prd_sha256": "c20e616d201f2aa446ad1f241c833ba5dcb1c558acb6961d535ff1f5b2c2c852",
+  "prd": "### Problem\n\nThe rescue for stuck pull requests only starts on a merge, so the case it exists for, a repository where nothing can merge, never gets it: a deadlock.\n\n### Scope\n\n- The sweep also runs on a schedule for every repository the engine serves (or from the organisation's own scheduled run), not only after a merge.\n- After a release that changes the merge decision, the sweep runs for every served repository within one schedule period.\n\n### Out of scope\n\n- What the sweep does once it runs (#1274).\n\n### Acceptance criteria\n\n- C1: Given a repository with a green pull request whose board waits on checks and no merge into its default branch, when the scheduled sweep runs, then the merge decision runs again on it.\n- C2: Given an engine release, when the next scheduled period passes, then every served repository has been swept.\n- C3: Given the engine's test suite, when it runs, then each criterion is covered by a test that fails without the fix.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-17T00:30:47Z",
+  "policy": "DiluxOne/.github@4b8c534170b94d163e661d39d74e5d157336d81f",
+  "how": "own-bug"
+}
