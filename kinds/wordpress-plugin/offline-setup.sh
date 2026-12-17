@@ -21,8 +21,10 @@
 #                              as wp-content/mu-plugins, #1248) and its folder
 #                              (build/dx-offline/) through .wp-env.override.json,
 #                              keeping every key the repository's own override
-#                              has, with the hosts and the `setup` marker; in
-#                              GitHub Actions, pulls the images wp-env starts
+#                              has, with the hosts and the `setup` marker; with
+#                              DX_IMAGES_PULL=true (set by plugin-tests-wp.yml's
+#                              steps alone, never by a test), pulls the images
+#                              wp-env starts
 #                              from the organisation's mirror and tags them
 #                              under their Docker Hub names (images.sh pull,
 #                              #1277)
@@ -107,12 +109,13 @@ apply() {
   jq --arg dir "./$DIR/mu-plugins" --arg state "./$DIR/state" --argjson own "$own" \
     '.mappings = ((.mappings // {}) + (if $own then {"wp-content/mu-plugins/dx-offline.php": ($dir + "/dx-offline.php")} else {"wp-content/mu-plugins": $dir} end) + {"wp-content/dx-offline": $state})' <<<"$was" > "$FILE.dx"
   mv "$FILE.dx" "$FILE"
-  # #1277: in GitHub Actions, the images wp-env starts come from the
-  # organisation's mirror, tagged under their Docker Hub names, so the start
+  # #1277: where the plugin workflows' step asks for it (DX_IMAGES_PULL=true,
+  # not GITHUB_ACTIONS, which the tests inherit from the runner and must not
+  # pull with), the images wp-env starts come from the organisation's mirror, tagged under their Docker Hub names, so the start
   # pulls nothing from Docker Hub (rate-limited per IP, shared by GitHub's
   # runners); one the mirror lacks is left to wp-env, with a warning. Never
   # fails the step.
-  if [ "${GITHUB_ACTIONS:-}" = true ]; then bash "$HERE/images.sh" pull || true; fi
+  if [ "${DX_IMAGES_PULL:-}" = true ]; then bash "$HERE/images.sh" pull || true; fi
 }
 
 block() {
@@ -160,11 +163,14 @@ case "$*" in
 esac
 STUB
   chmod +x "$d/bin/npx"
+  # docker, stubbed: any call is logged, so a test sees one (#1277).
+  printf '#!/usr/bin/env bash\nprintf "docker %%s\\n" "$*" >> "$LOG"\n' > "$d/bin/docker"
+  chmod +x "$d/bin/docker"
   t() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (want $3, got $2)"; fail=1; fi; }
   each() {
     : > "$d/log"
     rc=0
-    (cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" GITHUB_ACTIONS='' bash "$me" "$@" >/dev/null 2>"$d/err") || rc=$?
+    (cd "$d/repo" && PATH="$d/bin:$PATH" LOG="$d/log" DX_IMAGES_PULL='' bash "$me" "$@" >/dev/null 2>"$d/err") || rc=$?
   }
   o() { jq -r "$1" "$d/repo/$FILE"; }
 
@@ -176,6 +182,8 @@ STUB
   t "no repository host" "$(wc -c < "$d/repo/$DIR/state/hosts" | tr -d ' ')" 0
   t "WP-CLI keeps the network for the start" "$([ -f "$d/repo/$DIR/state/setup" ] && echo yes)" yes
   t "no site touched before the start" "$(wc -l < "$d/log" | tr -d ' ')" 0
+  GITHUB_ACTIONS=true each apply
+  t "in GitHub Actions without DX_IMAGES_PULL, apply calls no docker" "$(grep -c '^docker' "$d/log")" 0
 
   each block
   t "block succeeds" "$rc" 0

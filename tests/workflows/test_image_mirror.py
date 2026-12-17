@@ -130,3 +130,19 @@ def test_c3_a_missing_image_falls_back_with_a_warning(tmp_path):
         for image in WP_ENV_85:
             if image != missing:
                 assert ["tag", f"ghcr.io/diluxone/{image}", image] in docker, (job, image)
+
+
+def test_c4_only_the_plugin_step_asks_for_the_pull(tmp_path):
+    """The pull is keyed on DX_IMAGES_PULL, which plugin-tests-wp.yml's step
+    alone sets, never on GITHUB_ACTIONS: every test that runs
+    `offline-setup.sh apply` inherits GITHUB_ACTIONS=true from the runner,
+    and pulled the real images from ghcr.io until Scripts (self-tests) ran
+    out of time (#1278)."""
+    for job in ("integration", "e2e"):
+        assert step("plugin-tests-wp.yml", "Offline (mounted)", job=job)["env"]["DX_IMAGES_PULL"] == "true", job
+    apply = {"run": "bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply"}
+    ran = run(apply, tmp_path, stubs={"docker": ":"},
+              env={"GITHUB_ACTIONS": "true", "WP_ENV_PHP_VERSION": "8.5", "DX_IMAGES_PULL": ""},
+              files={".wp-env.json": '{"plugins": ["."]}'})
+    assert ran.code == 0, ran.stderr
+    assert ran.of("docker") == [], ran.of("docker")

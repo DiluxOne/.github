@@ -12,7 +12,7 @@
 #                      could not be copied fails the run, naming it, after
 #                      the others were tried
 #   images.sh pull     from the checkout, before `npx wp-env start`
-#                      (offline-setup.sh apply, in GitHub Actions): pulls each
+#                      (offline-setup.sh apply, with DX_IMAGES_PULL=true): pulls each
 #                      listed image the site runs from the mirror and tags it
 #                      under its Docker Hub name, so wp-env pulls nothing; one
 #                      the mirror lacks is left to wp-env, which pulls it from

@@ -3,7 +3,7 @@
 # rate-limited per IP (GitHub's runners share theirs). Read by images.sh:
 # `mirror` (image-mirror.yml, every day and on a change to this file) copies
 # each to `mirror` under the same name and tag; `pull` (offline-setup.sh
-# apply, before `npx wp-env start`, in GitHub Actions) pulls them from there
+# apply, before `npx wp-env start`, with DX_IMAGES_PULL=true) pulls them from there
 # and tags them under their Docker Hub names, so wp-env finds them locally.
 # An image the mirror lacks is pulled by wp-env from Docker Hub, with a
 # warning that names it.

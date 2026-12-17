@@ -454,6 +454,8 @@ jobs:
       # runs before `block` checked both sites.
       - name: Offline (mounted)
         if: env.GO == 'true'
+        env:
+          DX_IMAGES_PULL: 'true' # #1277: the images from the organisation's mirror
         run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
@@ -627,6 +629,8 @@ jobs:
       # runs before `block` checked both sites.
       - name: Offline (mounted)
         if: env.GO == 'true'
+        env:
+          DX_IMAGES_PULL: 'true' # #1277: the images from the organisation's mirror
         run: bash .dx-central/kinds/wordpress-plugin/offline-setup.sh apply
       - run: npx wp-env start
         if: env.GO == 'true'
