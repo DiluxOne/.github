@@ -239,3 +239,66 @@ def test_c3_the_split_lists_the_resolved_workflows_and_the_patch_posts_the_note_
     out.write_bytes(text)
     assert w.ap.main(["workflows-patch"]) == 0
     assert len([b for b in w.posted if WF in b]) == 1
+
+
+# --- C1 in the apply step: a merge's resolution alone still goes the split way --
+
+FAKE = r'''import json, os, sys
+with open(os.environ["DX_CALLS"], "a") as fh:
+    fh.write(json.dumps(["autopilot.py"] + sys.argv[1:]) + "\n")
+cmd = sys.argv[1:2]
+if cmd == ["ready-goes"]:
+    sys.exit(1)
+if cmd == ["workflows-split"]:
+    print(sys.argv[3])
+'''
+
+
+def test_c1_the_apply_step_splits_a_round_whose_only_workflow_change_is_the_merge(tmp_path):
+    """The round's own commits (no merges) touch no workflow: its one
+    workflow change is the merge's resolution. The apply step still makes
+    the commits again through `workflows-split`, or api-commit.py would
+    refuse the merge as before."""
+    import steps
+
+    def g(cwd, *args):
+        return git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args).strip()
+
+    branch = "feat/9-x"
+    origin, seed, agent, work = (tmp_path / d for d in ("origin.git", "seed", "agent", "work"))
+    g(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    g(tmp_path, "clone", "-q", str(origin), str(seed))
+    write(seed, WF, "on: push\nshard: [1, 2]\n")
+    g(seed, "add", "-A")
+    g(seed, "commit", "-q", "-m", "chore: base")
+    g(seed, "push", "-q", "origin", "HEAD:main")
+    g(seed, "checkout", "-q", "-b", branch)
+    write(seed, WF, "on: push\nshard: [1, 2, 3]\n")
+    g(seed, "commit", "-q", "-am", "feat: three")
+    g(seed, "push", "-q", "origin", branch)
+    start = g(seed, "rev-parse", "HEAD")
+    g(seed, "checkout", "-q", "main")
+    write(seed, WF, "on: push\nshard: [1, 2, 4]\n")
+    g(seed, "commit", "-q", "-am", "feat: four")
+    g(seed, "push", "-q", "origin", "main")
+    g(tmp_path, "clone", "-q", "-b", branch, str(origin), str(agent))
+    assert subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", "origin/main"],
+                          cwd=agent, capture_output=True).returncode != 0
+    write(agent, WF, "on: push\nshard: [1, 2, 3, 4]\n")
+    g(agent, "add", "-A")
+    g(agent, "commit", "-q", "--no-edit")
+    (work / ".dx-out").mkdir(parents=True)
+    g(agent, "bundle", "create", "-q", str(work / ".dx-out" / "work.bundle"), "HEAD")
+    g(tmp_path, "clone", "-q", str(origin), str(work / "repo"))
+    for p in (work / "repo").iterdir():
+        p.rename(work / p.name)
+    (work / "repo").rmdir()
+    (work / ".dx-out" / "outbox.jsonl").write_text("")
+    s = steps.step("autopilot.yml", "applied", job="apply")
+    ran = steps.run(s, tmp_path, central=False, stubs={"gh": "echo", "sleep": ""},
+                    files={".dx-central/scripts/autopilot.py": FAKE, ".dx-central/scripts/api-commit.py": FAKE},
+                    env={"BRANCH": branch, "DEFAULT": "main", "ENGINE": "false", "NUMBER": "9", "PR": "10",
+                         "REWORD_OK": "false", "PREPR": "", "GH_TOKEN": "x", "DX_BOT_LOGIN": "dilux-bot[bot]",
+                         "DX_BOT_ID": "1", "START": start, "GIT_CONFIG_GLOBAL": "/dev/null"})
+    split = [c for c in ran.calls if c[:2] == ["autopilot.py", "workflows-split"]]
+    assert split, f"the apply step did not split the round's merge: {ran.calls}"
