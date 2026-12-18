@@ -22,7 +22,11 @@ name: Autopilot in step with main
 # runs, and main's commits its head lacks, from compare) gets
 # `autopilot:continue` too, a counted fix round from the failed jobs' log,
 # with no catch-up, and never under the issue's own run; a red check main's
-# move did not cause is the pipeline's own round (#741). A pull request whose issue has an autopilot run
+# move did not cause is the pipeline's own round (#741). So does a ready one
+# whose only failed check is the repository's own and passes on the default
+# branch, with no transient error or missing tool (#1318: autopilot.py
+# head-gates-failed --own, from own-fix), main moved or not: no pipeline
+# round covers it. A pull request whose issue has an autopilot run
 # queued or in progress is not updated (#934, scripts/autopilot.py
 # runs-busy, with the token's actions: read): the run's apply step would
 # find its branch moved and lose the round; it is left for the next pass,
@@ -384,10 +388,14 @@ jobs:
             # failed at its head (its runs, with the token's actions: read),
             # and whether main has commits its head lacks (compare). Either
             # unread reads as no.
-            checks_failed=false; main_moved=false
+            # #1318: `own` when, with no gate failed, a check of the
+            # repository's own that passes on the default branch failed at
+            # its head (own-fix): a fix round whether or not main moved.
+            checks_failed=false; main_moved=false; own_failed=false
             if [ "$(jq -r .isDraft <<<"$pr")" = false ]; then
               head=$(jq -r .headRefOid <<<"$pr"); base=$(jq -r .baseRefName <<<"$pr")
-              checks_failed=$(GITHUB_REPOSITORY="$repo" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
+              checks_failed=$(GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head" --own) || checks_failed=false
+              [ "$checks_failed" != own ] || { own_failed=true; checks_failed=false; }
               [ "$checks_failed" = true ] || checks_failed=false
               if [ "$checks_failed" = true ]; then
                 ahead=$(gh api "repos/$repo/compare/$head...$base" --jq .ahead_by 2>/dev/null) || ahead=0
@@ -406,8 +414,8 @@ jobs:
               fi
             fi
             out=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" --argjson failed "$checks_failed" --argjson moved "$main_moved" \
-              --arg head_at "$head_at" --arg board_at "$board_at" --arg issue_board_at "$issue_board_at" \
-              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at}' \
+              --argjson own "$own_failed" --arg head_at "$head_at" --arg board_at "$board_at" --arg issue_board_at "$issue_board_at" \
+              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, own_failed: $own, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at}' \
               | python3 .dx-central/scripts/autopilot.py sweep)
             what=${out%%$'\t'*}
             echo "$repo#$n: ${what:-nothing}: ${out#*$'\t'}"
@@ -441,6 +449,8 @@ jobs:
                 if [ "$checks_failed" = true ] && [ "$main_moved" = true ] && [ "$(jq -r .mergeStateStatus <<<"$pr")" != DIRTY ]; then
                   free=false
                 fi
+                # #1318: an own check's fix round is a counted one too.
+                [ "$own_failed" != true ] || free=false
                 # #1304 C6: an idle draft's round is a counted one, within
                 # its runs cap, never a free catch-up.
                 case ${out#*$'\t'} in "a draft idle for"*) free=false ;; esac
@@ -449,6 +459,13 @@ jobs:
                   if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
                 fi
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+                # #1318: own-fix takes it on the board, once per head, and
+                # asks for the continue itself.
+                if [ "$own_failed" = true ]; then
+                  rc=0; GITHUB_REPOSITORY="$repo" PR="$n" OWN_FIX_APPLY=true python3 .dx-central/scripts/autopilot.py own-fix >/dev/null || rc=$?
+                  [ "$rc" -ne 2 ] || { echo "::warning::$repo#$issue: its own check's fix round could not be asked for."; failed="$failed $repo#$issue"; }
+                  continue
+                fi
                 # The run it starts only catches up with another merge: free
                 # (#563), `catchup` on the issue's board (#802), set first.
                 if [ "$free" = true ] && ! GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup=true; then

@@ -17,7 +17,11 @@ name: Auto-merge
 # scripts/merge-method.py person (#1282): it prints "A human merges this
 # one: <why>." and writes `person_merges` at the head on the board, which the
 # waiting view shows as "a person's merge: <why>" on the maintainer, not
-# "checks running"; turning auto-merge on clears it. The repository's .github/autonomy.yml and a reproduction
+# "checks running"; turning auto-merge on clears it. On the autopilot's own
+# pull request, a description the review found not to match the code
+# (`description-mismatch`, #1318) is written as `description_mismatch_head`
+# too: the view waits on the autopilot's fix round that corrects it, not on
+# a person; one edited after the review is still a person's merge. The repository's .github/autonomy.yml and a reproduction
 # test are read as raw files (never a decode of the API's base64), and only
 # a 404 reads as no file.
 #
@@ -151,6 +155,10 @@ on:
         default: 'false'
       description-ok:
         description: Whether the review found the description to match the code, from the review's outputs. A pull request whose text misdescribes its diff is never merged on its own; a caller that does not pass this never auto-merges either.
+        type: string
+        default: ''
+      description-mismatch:
+        description: "`true` when the review read the description and found it does not match the code (#1318), from the review's outputs; `description-ok` false without it is a description edited after the review. On the autopilot's own pull request, a mismatch is written on its board (`description_mismatch_head`), and the autopilot's fix round corrects it."
         type: string
         default: ''
     secrets:
@@ -353,6 +361,8 @@ jobs:
           COMPLEXITY: ${{ inputs.complexity }}
           BLOCKING: ${{ inputs.blocking }}
           DESCRIPTION_OK: ${{ inputs.description-ok }}
+          # #1318: the review found the description does not match the code.
+          DESCRIPTION_MISMATCH: ${{ inputs.description-mismatch }}
           # #397: what the repro job's run of another way's test said, and
           # for which issue; its report is read again below.
           REPRO_RUN: ${{ needs.repro.outputs.outcome }}
@@ -380,7 +390,15 @@ jobs:
             || { echo "::error::#$PR's merge decision could not be withdrawn on the receipts; a human merges this one."; exit 1; }
           # #1282: a person's merge is written on the board (merge-method.py person),
           # which the waiting view shows on the maintainer, not "checks running".
-          person() { WHY="$1" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."; exit 0; }
+          # #1318: the review's "the description does not match the code"
+          # alone is written as such (DESCRIPTION_MISMATCH): the board waits
+          # on the autopilot's round that corrects it, not on a person.
+          person() {
+            mismatch=false
+            [ "$1" != "the description does not match the code" ] || mismatch=${DESCRIPTION_MISMATCH:-false}
+            DESCRIPTION_MISMATCH="$mismatch" WHY="$1" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."
+            exit 0
+          }
           issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
           if [ "$(wc -w <<<"$issues")" -ne 1 ]; then person "it closes ${issues:-no issue}, not exactly one"; fi
           issue=$issues
@@ -528,6 +546,9 @@ jobs:
             PR="$PR" HEAD="$HEAD" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           else
+            # A description the review has not read (edited after it) is
+            # not a wrong one: a person's merge, as before (#1318).
+            [ "$why" != "the description does not match the code" ] || [ "$DESCRIPTION_MISMATCH" = true ] || why="the description changed after the review"
             person "$why"
           fi
 
@@ -682,6 +703,7 @@ jobs:
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           BLOCKING: ${{ inputs.blocking }}
           DESCRIPTION_OK: ${{ inputs.description-ok }}
+          DESCRIPTION_MISMATCH: ${{ inputs.description-mismatch }}
         run: |
           set -euo pipefail
           issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
@@ -706,7 +728,8 @@ jobs:
           [ "$(tr '[:upper:]' '[:lower:]' <<<"${DX_AUTOPILOT:-}")" != off ] || person "DX_AUTOPILOT is off"
           [ "$PR_AUTHOR" = "$DX_BOT_LOGIN" ] || person "the release pull request was not opened by $DX_BOT_LOGIN"
           [ "$BLOCKING" = false ] || person "the review is blocking"
-          [ "$DESCRIPTION_OK" = true ] || person "the description does not match the code, or changed after the review"
+          [ "$DESCRIPTION_OK" = true ] || [ "$DESCRIPTION_MISMATCH" != true ] || person "the description does not match the code"
+          [ "$DESCRIPTION_OK" = true ] || person "the description changed after the review"
           commits=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '.[] | [.sha, .author.login // "", (.parents | length | tostring), .parents[0].sha] | @tsv')
           [ "$(wc -l <<<"$commits")" -eq 1 ] || person "it has more than one commit"
           IFS=$'\t' read -r sha author nparents base <<<"$commits"
@@ -828,6 +851,7 @@ jobs:
           TRUSTED: ${{ inputs.trusted }}
           BLOCKING: ${{ inputs.blocking }}
           DESCRIPTION_OK: ${{ inputs.description-ok }}
+          DESCRIPTION_MISMATCH: ${{ inputs.description-mismatch }}
         run: |
           set -euo pipefail
           why=""
@@ -838,7 +862,8 @@ jobs:
           [ -n "$why" ] || [ "$BLOCKING" = false ] || why="the review is blocking"
           [ -n "$why" ] || [ "$TRUSTED" = true ] || why="the author is not in trusted-authors"
           [ -n "$why" ] || [ -n "$DESCRIPTION_OK" ] || why="the caller does not pass the review's description verdict (description-ok)"
-          [ -n "$why" ] || [ "$DESCRIPTION_OK" = true ] || why="the description does not match the code, or changed after the review"
+          [ -n "$why" ] || [ "$DESCRIPTION_OK" = true ] || [ "$DESCRIPTION_MISMATCH" != true ] || why="the description does not match the code"
+          [ -n "$why" ] || [ "$DESCRIPTION_OK" = true ] || why="the description changed after the review"
           if [ -z "$why" ]; then
             # The description goes in verbatim: GitHub's own squash message
             # hard-wraps it at 72 columns. Disabling first refreshes it after

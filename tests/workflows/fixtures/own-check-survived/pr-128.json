@@ -1,0 +1,74 @@
+{
+ "pr": "https://github.com/DiluxOne/dilux-agentic-workflow/pull/128",
+ "head": "b128000000000000000000000000000000000000",
+ "head_jobs": [
+  {
+   "id": 9281,
+   "run_id": 900,
+   "workflow_name": "Quality",
+   "name": "can the suite fail? (shard 1)",
+   "status": "completed",
+   "conclusion": "failure",
+   "html_url": "https://github.com/DiluxOne/dilux-agentic-workflow/actions/runs/900/job/9281"
+  },
+  {
+   "id": 9283,
+   "run_id": 900,
+   "workflow_name": "Quality",
+   "name": "can the suite fail? (shard 3)",
+   "status": "completed",
+   "conclusion": "failure",
+   "html_url": "https://github.com/DiluxOne/dilux-agentic-workflow/actions/runs/900/job/9283"
+  }
+ ],
+ "main_jobs": [
+  {
+   "id": 7001,
+   "run_id": 800,
+   "workflow_name": "Quality",
+   "name": "can the suite fail? (shard 1)",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/DiluxOne/dilux-agentic-workflow/actions/runs/800/job/7001"
+  },
+  {
+   "id": 7002,
+   "run_id": 800,
+   "workflow_name": "Quality",
+   "name": "can the suite fail? (shard 2)",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/DiluxOne/dilux-agentic-workflow/actions/runs/800/job/7002"
+  },
+  {
+   "id": 7003,
+   "run_id": 800,
+   "workflow_name": "Quality",
+   "name": "can the suite fail? (shard 3)",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/DiluxOne/dilux-agentic-workflow/actions/runs/800/job/7003"
+  },
+  {
+   "id": 7004,
+   "run_id": 800,
+   "workflow_name": "Quality",
+   "name": "can the suite fail? (shard 4)",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/DiluxOne/dilux-agentic-workflow/actions/runs/800/job/7004"
+  },
+  {
+   "id": 7100,
+   "run_id": 801,
+   "workflow_name": "Pull request",
+   "name": "conventions / Conventions",
+   "status": "completed",
+   "conclusion": "success"
+  }
+ ],
+ "logs": {
+  "9281": "2026-12-18T09:50:00.1234567Z ##[group]Run python3 scripts/mutate.py --shard 1 --of 4\n2026-12-18T09:51:01.1234567Z python3 scripts/mutate.py --shard 1 --of 4\n2026-12-18T09:52:02.1234567Z shell: /usr/bin/bash -e {0}\n2026-12-18T09:53:03.1234567Z ##[endgroup]\n2026-12-18T09:54:04.1234567Z mutating shard 1 of 4: 13 faults\n2026-12-18T09:55:05.1234567Z fault 418: negate the check that a label is present  ← SURVIVED\n2026-12-18T09:56:06.1234567Z fault 420: swap the two arguments of the merge  killed\n2026-12-18T09:57:07.1234567Z 1 of 2 faults survived: the suite does not fail on them\n2026-12-18T09:58:08.1234567Z ##[error]Process completed with exit code 1.\n2026-12-18T09:59:09.1234567Z Post job cleanup.\n2026-12-18T09:50:00.1234567Z Cleaning up orphan processes\n",
+  "9283": "2026-12-18T09:50:00.1234567Z ##[group]Run python3 scripts/mutate.py --shard 3 --of 4\n2026-12-18T09:51:01.1234567Z python3 scripts/mutate.py --shard 3 --of 4\n2026-12-18T09:52:02.1234567Z shell: /usr/bin/bash -e {0}\n2026-12-18T09:53:03.1234567Z ##[endgroup]\n2026-12-18T09:54:04.1234567Z mutating shard 3 of 4: 15 faults\n2026-12-18T09:55:05.1234567Z fault 755: drop the last line of the rendered summary  ← SURVIVED\n2026-12-18T09:56:06.1234567Z 1 of 1 faults survived: the suite does not fail on them\n2026-12-18T09:57:07.1234567Z ##[error]Process completed with exit code 1.\n2026-12-18T09:58:08.1234567Z Post job cleanup.\n2026-12-18T09:59:09.1234567Z Cleaning up orphan processes\n"
+ }
+}

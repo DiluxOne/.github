@@ -14,7 +14,13 @@ name: What waits (update)
 # branch an autopilot pull request waits on, #1068 C5, asked of
 # autopilot.py main-red when a check no fix round runs failed, and whose
 # closed `ci:weekly` issue merges the default branch into those pull
-# requests, with a token of its own that may write their contents),
+# requests, with a token of its own that may write their contents; and,
+# when neither, autopilot.py own-fix, #1318: a check of the repository's
+# own that passes on the default branch and that the change made fail
+# waits on the autopilot's fix round, `own_fix_head` on its board and
+# `autopilot:continue` on its issue once per head, with the board's token,
+# whose issues: write labels it; the same failure after that round waits
+# on the maintainer),
 # on its board, the one bot
 # comment of the issue or the pull request, which mentions that person once
 # per waiting step
