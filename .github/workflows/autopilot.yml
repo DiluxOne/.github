@@ -2364,6 +2364,10 @@ jobs:
     permissions: {}
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
+      # #1304: `pending` while a workflow patch is on the pull request's
+      # board, for the `workflows` job.
+      workflows: ${{ steps.applied.outputs.workflows }}
+      pr: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
     steps:
       - name: App token
         id: bot
@@ -2438,9 +2442,9 @@ jobs:
       # The agent's commits, onto the branch as GitHub has it (never over
       # it), and never a workflow outside the organisation's own repository
       # (#498): pushed through the API, so GitHub signs them. Its change to
-      # workflows there is left as a patch on the pull request (#1045,
-      # `workflows-split`, `workflows-patch`), and the round waits on a
-      # decider's `/autopilot workflows`. Then each intent, through the checks a person's run uses.
+      # workflows there is kept as a patch on the pull request's board
+      # (#1045, `workflows-split`, `workflows-patch`), which the `workflows`
+      # job below checks and pushes itself (#1304). Then each intent, through the checks a person's run uses.
       - name: The agent's commits and intents
         id: applied
         if: needs.work.result != 'skipped'
@@ -2565,7 +2569,7 @@ jobs:
             if grep -q '^\.github/workflows/' <<<"$changed" && [ "$ENGINE" != true ]; then
               wf_patch="$RUNNER_TEMP/workflows.patch"
               new=$(python3 .dx-central/scripts/autopilot.py workflows-split "origin/$BRANCH" "$new" "$wf_patch")
-              echo "The agent's commits change .github/workflows: the rest is pushed, and that change waits as a patch on #$PR."
+              echo "The agent's commits change .github/workflows: the rest is pushed, and the engine checks that change before it pushes it (#1304)."
             fi
             git checkout -q -B "$BRANCH" "$new"
             if [ "$REWORD" = true ]; then
@@ -2585,17 +2589,18 @@ jobs:
               python3 .dx-central/scripts/api-commit.py push "$BRANCH" --force --onto "$(git merge-base "origin/$BRANCH" "origin/$DEFAULT")"
               git fetch -q origin "$BRANCH"
             fi
-            # #1045: the patch on the pull request (or the one already
-            # there), before the ready's push is decided: while one waits,
-            # the pull request stays a draft. A synced caller's change is
-            # dropped from it first, read from this checkout (#1202 C2).
+            # #1045 #1304: the patch on the pull request's board (or the one
+            # already there), before the ready's push is decided: while one
+            # is pending, the pull request stays a draft until the
+            # `workflows` job pushes it. A synced caller's change is dropped
+            # from it first, read from this checkout (#1202 C2).
             wf_state=$(PATCH="${wf_patch:-}" HEAD="$(git rev-parse "origin/$BRANCH")" python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
             core_check HEAD
             # #820: a round that ends ready pushes once, after the pull
             # request is marked ready: `finish ready` (in `apply` below)
             # pushes these commits with the empty ready commit on top, so one
             # review run starts. Otherwise they are pushed here, once.
-            if [ "$wf_state" != waiting ] && [ -z "$core" ] && python3 .dx-central/scripts/autopilot.py ready-goes .dx-out/outbox.jsonl; then
+            if [ "$wf_state" != pending ] && [ -z "$core" ] && python3 .dx-central/scripts/autopilot.py ready-goes .dx-out/outbox.jsonl; then
               echo "The agent's commits go in one push with the ready commit."
             else
               python3 .dx-central/scripts/autopilot.py push
@@ -2613,12 +2618,15 @@ jobs:
             fi
           fi
           [ "$described" = true ] || describe true
-          # #1045: a round with no commits still waits on a patch already
-          # on the board; while one waits, the agent's `ready` is not applied.
+          # #1045 #1304: a round with no commits still has a patch an
+          # earlier round left on the board (one from before #1304 too):
+          # the `workflows` job checks and pushes it. While one is pending,
+          # the agent's `ready` is not applied: the round after the push
+          # marks it ready.
           [ -n "${wf_state:-}" ] || wf_state=$(python3 .dx-central/scripts/autopilot.py workflows-patch | tail -n 1)
           [ "$core_checked" = true ] || core_check "origin/$BRANCH"
-          if [ "$wf_state" = waiting ] || [ -n "$core" ]; then
-            [ "$wf_state" != waiting ] || echo "#$PR's workflow patch waits for /autopilot workflows: it stays a draft."
+          if [ "$wf_state" = pending ] || [ -n "$core" ]; then
+            [ "$wf_state" != pending ] || echo "#$PR's workflow patch is checked and pushed by the engine next: it stays a draft for now."
             held=false; [ -z "$core" ] || held=true
             CORE_HELD=$held python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl -describe,ready
           elif grep -q '^def describe_body' .dx-central/scripts/autopilot.py; then
@@ -2626,6 +2634,18 @@ jobs:
           else
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl
           fi
+
+      # #1304: the round's workflow patch, as `workflows-patch` kept it, for
+      # the `workflows` job (one larger than the board holds is read there).
+      - name: The workflow patch
+        if: always() && steps.applied.outputs.workflows == 'pending'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: autopilot-workflows
+          path: ${{ runner.temp }}/workflows.patch
+          if-no-files-found: ignore
+          retention-days: 1
 
       # #1185 C1: a fix round that set the title and pushed nothing leaves
       # the red Conventions of the run it is part of on the old title: the
@@ -2708,8 +2728,9 @@ jobs:
           # #856 C1: `applied` refused the agent's commits, which do not
           # build on the branch as GitHub has it: the run is free.
           REFUSED: ${{ steps.applied.outputs.refused }}
-          # #1045: `waiting` while a workflow patch waits for a decider's
-          # `/autopilot workflows`: the run waits, never a stop.
+          # #1304: `pending` while a workflow patch is on the board: the
+          # `workflows` job after this one checks it and pushes it, or
+          # refuses it, and either way the autopilot goes on; never a stop.
           WORKFLOWS: ${{ steps.applied.outputs.workflows }}
           PREPR_TAIL: .dx-verify/tail.txt
           # #1259 C2: the agent's last `make pre-pr` output, scrubbed, which a
@@ -2797,6 +2818,92 @@ jobs:
         run: |
           f="${DX_RATE_NOTE:-}"
           if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
+
+  # --- the workflow patch, pushed by the engine (#1304) ----------------------
+  # A change the agent made under .github/workflows/ (outside the
+  # organisation's own repository) is kept as a patch on the pull request's
+  # board, never pushed with the agent's token. This job, on a fresh runner,
+  # runs none of the pull request's code: it fetches the head, applies the
+  # patch with git alone and runs the engine's own check, `no-widening.py
+  # workflow-patch` (a permission raised, a new secret, a new trigger, an
+  # unpinned action). Only when it finds nothing does it mint the token that
+  # may write workflows, for this repository alone, push the patch and
+  # continue the autopilot. A widening is not pushed: it goes on the board,
+  # and the next round's agent gets it to fix; never `needs-human`, and no
+  # person is asked for it.
+  workflows:
+    name: Autopilot · the workflow patch
+    needs: [prep, apply]
+    if: ${{ always() && needs.apply.outputs.workflows == 'pending' && needs.apply.outputs.pr != '' }}
+    runs-on: ubuntu-latest # fresh: it holds the key
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # the head, fetched and never run
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: The organisation's scripts and policy
+        env:
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch "$REF" https://github.com/DiluxOne/.github .dx-central 2>/dev/null \
+            || { git clone -q https://github.com/DiluxOne/.github .dx-central && git -C .dx-central checkout -q "$REF"; }
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: autopilot-workflows
+          path: ${{ runner.temp }}/artifact
+
+      # The patch applied at the head and checked; `go` only when it widens
+      # nothing.
+      - name: The check
+        id: check
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+          PR: ${{ needs.apply.outputs.pr }}
+        run: |
+          set -euo pipefail
+          WORKDIR="$RUNNER_TEMP/head" PATCH="$RUNNER_TEMP/artifact/workflows.patch" \
+            python3 .dx-central/scripts/autopilot.py workflows-check
+
+      # Only after the check: contents and workflows, this repository
+      # alone, for the push and nothing else.
+      - name: App token that may write workflows
+        id: wf
+        if: steps.check.outputs.go == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: The push
+        id: push
+        if: steps.check.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          WF_TOKEN: ${{ steps.wf.outputs.token }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+          PR: ${{ needs.apply.outputs.pr }}
+          HEAD: ${{ steps.check.outputs.head }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+        run: |
+          set -euo pipefail
+          WORKDIR="$RUNNER_TEMP/head" python3 .dx-central/scripts/autopilot.py workflows-push
 
   # --- GitHub's API rate limit: the board, once the limit reset (#925) ------
   # A job of this run gave up on a reset past its own time: scripts/gh-wait.sh

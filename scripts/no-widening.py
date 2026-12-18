@@ -57,6 +57,17 @@ What widens:
                                    human-issue or delegated (#1229): a
                                    protected path that is code or words
                                    counts only when it is `person-only`
+  no-widening.py workflow-patch BASE HEAD
+                                   an autopilot's workflow patch (#1304),
+                                   the files under .github/workflows/ alone:
+                                   what `check` finds in a workflow, and any
+                                   new trigger, and any new `uses:` not
+                                   pinned to a full commit SHA (`./` is the
+                                   repository's own); a file there that is
+                                   not a workflow counts. One line each,
+                                   exit 1; nothing, exit 0; exit 2 when it
+                                   could not tell, which the engine reads as
+                                   a widening
   no-widening.py --test            self-test
 """
 import fnmatch
@@ -352,6 +363,70 @@ def check(base, head, protected=None, person_only=None):
     return out
 
 
+WF_DIR = ".github/workflows/"
+WF_FILE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+PINNED = re.compile(r"@[0-9a-f]{40}$")
+
+
+def uses_of(wf):
+    """Every `uses:` a workflow names: a job's (a reusable workflow) and a
+    step's."""
+    out = set()
+    for job in ((wf.get("jobs") or {}) if isinstance(wf, dict) else {}).values():
+        if not isinstance(job, dict):
+            continue
+        if isinstance(job.get("uses"), str):
+            out.add(job["uses"].strip())
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and isinstance(step.get("uses"), str):
+                out.add(step["uses"].strip())
+    return out
+
+
+def unpinned(use):
+    """Whether a `uses:` runs code no commit pins: a local `./` one is the
+    repository's own, a `docker://` image pinned by its digest is pinned."""
+    if use.startswith("./"):
+        return False
+    if use.startswith("docker://"):
+        return "@sha256:" not in use
+    return not PINNED.search(use)
+
+
+def workflow_patch_widens(base, head, where):
+    """What an autopilot's workflow patch widens (#1304), stricter than
+    workflow_widens alone, which it reuses: any new trigger, and any new
+    `uses:` not pinned to a full commit SHA. base None for a new file, head
+    None for a removed one."""
+    if head is None:
+        return []
+    if not isinstance(head, dict):
+        raise ValueError(f"{where}: not a workflow")
+    out = workflow_widens(base, head, where)
+    old = base if isinstance(base, dict) else None
+    for t in sorted(triggers(head) - (triggers(old) if old else set())):
+        if t not in ("pull_request_target", "workflow_run"):
+            out.append(f"{where}: a new {t} trigger")
+    for use in sorted(uses_of(head) - (uses_of(old) if old else set())):
+        if unpinned(use):
+            out.append(f"{where}: {use} is not pinned to a full commit SHA")
+    return out
+
+
+def workflow_patch(base, head):
+    """The widenings of BASE..HEAD under .github/workflows/ alone (#1304):
+    what the engine checks before it pushes an autopilot's workflow patch.
+    A file there that is not a workflow is code no check can read."""
+    changed = [p for p in git("diff", "-z", "--name-only", "--no-renames", base, head, "--", WF_DIR).split("\0") if p]
+    out = []
+    for path in changed:
+        if not WF_FILE.match(path):
+            out.append(f"{path}: not a workflow file, which no check can read")
+            continue
+        out += workflow_patch_widens(at(base, path), at(head, path), path)
+    return out
+
+
 def self_test():
     failed = 0
 
@@ -524,6 +599,29 @@ def self_test():
                [".github/autonomy.yml: lanes.platform switched on"])
         finally:
             os.chdir(cwd)
+    # #1304: an autopilot's workflow patch.
+    wf = {"on": {"schedule": [{"cron": "0 3 * * 1"}]}, "permissions": {"contents": "read"},
+          "jobs": {"b": {"steps": [{"uses": "actions/checkout@" + "a" * 40}, {"run": "make"}]}}}
+    daily = copy.deepcopy(wf)
+    daily["on"]["schedule"][0]["cron"] = "0 3 * * *"
+    ok("workflow-patch: a cron changed widens nothing", workflow_patch_widens(wf, daily, "w"), [])
+    more = copy.deepcopy(wf)
+    more["on"]["push"] = None
+    ok("workflow-patch: a new trigger widens", workflow_patch_widens(wf, more, "w"), ["w: a new push trigger"])
+    used = copy.deepcopy(wf)
+    used["jobs"]["b"]["steps"] += [{"uses": "o/a@v1"}, {"uses": "./local"}, {"uses": "o/b@" + "b" * 40}]
+    ok("workflow-patch: a new unpinned action widens, a local or pinned one does not", workflow_patch_widens(wf, used, "w"),
+       ["w: o/a@v1 is not pinned to a full commit SHA"])
+    ok("workflow-patch: an unpinned action already there is not new", workflow_patch_widens(used, used, "w"), [])
+    wrote = copy.deepcopy(wf)
+    wrote["jobs"]["b"]["permissions"] = {"contents": "write"}
+    ok("workflow-patch: a permission raised widens, as `check` says", workflow_patch_widens(wf, wrote, "w"), ["w: job b gets contents it did not have"])
+    ok("workflow-patch: a docker image pinned by digest is pinned", (unpinned("docker://x@sha256:" + "c" * 64), unpinned("docker://x:1")), (False, True))
+    try:
+        workflow_patch_widens(wf, ["x"], "w")
+        ok("workflow-patch: a file that is not a workflow cannot be told", "no error", "ValueError")
+    except ValueError:
+        ok("workflow-patch: a file that is not a workflow cannot be told", True, True)
     if not failed:
         print("all tests passed")
     return failed
@@ -536,6 +634,15 @@ def main(argv):
         try:
             lane = argv[3] if len(argv) == 4 else ""
             found = check(argv[1], argv[2], person_only=person_only_paths() if lane in autonomy.PERSON_LANES else None)
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"could not tell: {err}")
+            return 2
+        for line in found:
+            print(line)
+        return 1 if found else 0
+    if argv[:1] == ["workflow-patch"] and len(argv) == 3:
+        try:
+            found = workflow_patch(argv[1], argv[2])
         except (RuntimeError, ValueError, OSError) as err:
             print(f"could not tell: {err}")
             return 2
