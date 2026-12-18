@@ -49,18 +49,18 @@ def round_with_merge(tmp_path):
     git(repo, "config", "user.name", "t")
     git(repo, "config", "user.email", "t@example.com")
     git(repo, "config", "commit.gpgsign", "false")
-    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2]\n")
+    write(repo, WF, "on: push\npermissions:\n  contents: read\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2]\n")
     write(repo, "notes.txt", "one\ntwo\nthree\n")
     write(repo, "keep.txt", "keep\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "chore: base")
     git(repo, "checkout", "-q", "-b", "feat/9-x")
-    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n")
+    write(repo, WF, "on: push\npermissions:\n  contents: read\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n")
     write(repo, "notes.txt", "one\nTWO-branch\nthree\n")
     git(repo, "commit", "-q", "-am", "feat: three shards")
     base = git(repo, "rev-parse", "HEAD").strip()
     git(repo, "checkout", "-q", "main")
-    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 4]\n")
+    write(repo, WF, "on: push\npermissions:\n  contents: read\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 4]\n")
     write(repo, "notes.txt", "one\nTWO-main\nthree\n")
     write(repo, "from-main.txt", "main's\n")
     git(repo, "add", "-A")
@@ -69,7 +69,7 @@ def round_with_merge(tmp_path):
     git(repo, "checkout", "-q", "feat/9-x")
     merged = subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo, capture_output=True, text=True)
     assert merged.returncode != 0, "the fixture's merge should conflict"
-    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 3, 4]\n")
+    write(repo, WF, "on: push\npermissions:\n  contents: read\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 3, 4]\n")
     write(repo, "notes.txt", "one\nTWO-branch\nTWO-main\nthree\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "--no-edit")
@@ -145,7 +145,7 @@ def test_c1_a_conflicted_workflow_deleted_on_the_branch_stays_deleted(tmp_path):
     git(repo, "commit", "-q", "-m", "chore: no x.yml")
     gone = git(repo, "rev-parse", "HEAD").strip()
     assert subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo, capture_output=True).returncode != 0
-    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 4]\n")
+    write(repo, WF, "on: push\npermissions:\n  contents: read\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 4]\n")
     write(repo, "notes.txt", "one\nTWO-branch\nTWO-main\nthree\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "--no-edit")
@@ -156,3 +156,31 @@ def test_c1_a_conflicted_workflow_deleted_on_the_branch_stays_deleted(tmp_path):
     assert git(repo, "ls-tree", "--name-only", head, "--", WF) == ""
     assert git(repo, "rev-parse", f"{head}^2").strip() == main
     assert b"shard: [1, 2, 4]" in patch
+
+
+# --- C2: the engine's push of the patch completes the merge -------------------
+
+def test_c2_the_patch_applied_at_the_pushed_head_gives_the_rounds_merge(tmp_path, monkeypatch):
+    monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot[bot]")
+    monkeypatch.setenv("DX_BOT_ID", "1")
+    ap = load("autopilot_1308_c2", "autopilot.py")
+    repo, base, main, new = round_with_merge(tmp_path)
+    head, patch, _, err = split(ap, base, new, repo)
+    assert err is None, f"the split refused the round's merge: {err}"
+    # The `workflows` job's way: a checkout of the pushed head, the patch
+    # applied with git alone and committed, checked for a widening.
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", str(repo), str(work))
+    git(work, "checkout", "-q", "--detach", head)
+    text = patch.decode("utf-8")
+    assert ap.workflows_applies(text, str(work))
+    commit = ap.workflows_commit(str(work), text, 8)
+    lines, rc = ap.workflows_widening(str(work), head, commit)
+    assert rc == 0, lines
+    # The branch then holds the round's tree, on the merge commit with both
+    # parents, `main` second, and its head contains `main`.
+    assert git(work, "rev-parse", f"{commit}^{{tree}}").strip() == git(repo, "rev-parse", f"{new}^{{tree}}").strip()
+    assert git(work, "rev-parse", f"{commit}^").strip() == head
+    assert git(work, "rev-list", "--parents", "-n", "1", f"{head}^").split()[1:] == [base, main]
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", main, commit], cwd=work).returncode == 0
+    assert git(work, "show", f"{commit}:{WF}").endswith("shard: [1, 2, 3, 4]\n")
