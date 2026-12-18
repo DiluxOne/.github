@@ -2850,7 +2850,7 @@ jobs:
     name: Autopilot · the workflow patch
     needs: [prep, apply]
     if: ${{ always() && needs.apply.outputs.workflows == 'pending' && needs.apply.outputs.pr != '' }}
-    runs-on: ubuntu-latest # fresh: it holds the key
+    runs-on: ubuntu-latest # fresh: it holds the key that may write workflows (#287)
     timeout-minutes: 10
     permissions: {}
     outputs:
