@@ -359,11 +359,14 @@ def test_past_the_second_extension_the_issue_is_told_only_claim_and_closing(tmp_
 
 
 def test_the_sweep_has_no_board_plumbing_that_nothing_feeds():
+    # #1323 C1: the pull request's board is read by sweep_step (a pre-#1305
+    # workflow patch), so the sweep must feed it, never leave it unfed.
     import inspect
     ap = autopilot()
-    assert "pr_board" not in inspect.signature(ap.sweep_step).parameters
-    assert "pr_board" not in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
-    assert "pr_board" not in (ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8")
+    assert "pr_board" in inspect.signature(ap.sweep_step).parameters
+    assert 'pr_board=got.get("pr_board")' in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
+    sweep = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8")
+    assert "pr_board: $pr_board" in sweep and "receipts.py state get" in sweep
 
 
 def test_who_decides_unread_is_said_once(tmp_path, monkeypatch):
