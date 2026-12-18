@@ -1167,7 +1167,9 @@ jobs:
     # (#82) is not checked by it, and its acceptance stands. always(): the
     # check is skipped on a close, which still sets Done. After the receipt
     # (#1304 C4): an issue it reopened, its parts still open, is not Done.
-    needs: [ready, receipt]
+    needs:
+      - ready
+      - receipt  # order: the receipt reopens an issue whose parts are open, and its Status is read after that.
     if: >-
       always() && github.event_name == 'issues' && (
         (github.event.action == 'labeled' && github.event.label.name == inputs.label && github.event.sender.type != 'Bot' &&
