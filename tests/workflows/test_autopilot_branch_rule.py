@@ -86,3 +86,26 @@ def test_c2_the_sync_carries_rule_13_to_a_repositorys_agents_md():
     assert synced.endswith("## Our own rules\n\nRun `make test`.\n")
     # A second sync changes nothing.
     assert sync.with_block(synced, current) == synced
+
+
+def section(text, title):
+    """The words of a Markdown section, up to the next heading of its level."""
+    found = re.search(rf"(?ms)^## {re.escape(title)}\n(.*?)(?=^## |\Z)", text)
+    assert found, title
+    return found.group(1)
+
+
+def test_c5_docs_agents_describes_the_rule_why_and_the_coherence_check():
+    docs = (ROOT / "docs/agents.md").read_text(encoding="utf-8")
+    never = section(docs, "Never")
+    bullet = [words(b) for b in re.split(r"(?m)^- ", never) if "the autopilot's branch" in b]
+    assert len(bullet) == 1, "one bullet in Never holds the rule"
+    bullet = bullet[0]
+    for said in ("push to", "merge `main` into", "rebase", "resolve its conflicts", "`/claim`", "](../agents-block.md)", "rule 13"):
+        assert said in bullet, said
+    # Why a push under a run loses the round.
+    assert "loses the round" in bullet and "#934" in bullet
+    check = words(section(docs, "Instructions that agree"))
+    for said in ("scripts/agent-instructions.py", "`instruction-contradictions`", "AGENTS.md", "CLAUDE.md", "`@AGENTS.md`",
+                 "`.claude/`", "CONTRIBUTING.md", "Docs (links and names)", "`instruction-coherence`", "`agents: false`", "org-drift"):
+        assert said in check, said

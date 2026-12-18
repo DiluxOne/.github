@@ -52,7 +52,10 @@ archived and not excluded in repos.yml:
   project   the repository linked to its Project (its entry's `project`);
             said when it has none.
   files     repos.yml `files` (CODEOWNERS), the opening block of
-            AGENTS.md (agents-block.md, between its dx:org markers) and, in
+            AGENTS.md (agents-block.md, between its dx:org markers; a
+            repository agents work in with no AGENTS.md gets one of the
+            block alone, and one with no CLAUDE.md a CLAUDE.md of
+            `@AGENTS.md`, #1303) and, in
             a public repository (its visibility on GitHub) whose kind's pack
             names a `readme-block`, that block at the end of its README.md,
             between its dx:dev-build markers (#1128; never a README.md
@@ -199,7 +202,11 @@ archived and not excluded in repos.yml:
             placeholder, the checks its merge queue would wait for that do
             not run on merge_group, and its own commit rules (commit-msg
             hook, commitlint, AGENTS.md, CONTRIBUTING.md) that match org.yml
-            `conventions-contradictions`; for the organisation, a ruleset
+            `conventions-contradictions`, and what the coherence check of
+            the instructions agents read finds (#1303,
+            scripts/agent-instructions.py: a CLAUDE.md missing or not
+            pointing to AGENTS.md, an instruction file that matches
+            `instruction-contradictions`); for the organisation, a ruleset
             still naming its repositories, and (#748) a `workflows` rule
             still in "org: main", "org: required workflow" covering the test
             repository, an organisation ruleset with no `ref_name`, and a
