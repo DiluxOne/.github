@@ -6771,6 +6771,28 @@ Clamp the value in Sum::add.
             fh.write('{"kind": "title", "text": "Not a conventional header"}\n')
         check("#1300 queued title: one that is not a Conventional Commit header falls back to the branch",
               queued_title(io) or test_first_title([], "fix/322-users-tests"), "fix: 322-users-tests")
+        # #1311: `verify run`'s title, from DX_IO's outbox, else `.dx-out`'s, else the branch's type.
+        saved_io, saved_cwd = os.environ.pop(IO_ENV, None), os.getcwd()
+        try:
+            here, own = os.path.join(io, "verify-cwd"), os.path.join(io, "verify-io")
+            os.makedirs(os.path.join(here, os.path.dirname(OUTBOX_FILE)))
+            os.makedirs(own)
+            os.chdir(here)
+            none = verify_title() or test_first_title([], "fix/322-users-tests")
+            with open(OUTBOX_FILE, "w", encoding="utf-8") as fh:
+                fh.write('{"kind": "title", "text": "test(tests): from the work job"}\n')
+            out_title = verify_title()
+            with open(os.path.join(own, OUTBOX), "w", encoding="utf-8") as fh:
+                fh.write('{"kind": "title", "text": "docs: from DX_IO"}\n')
+            os.environ[IO_ENV] = own
+            io_title = verify_title()
+        finally:
+            os.chdir(saved_cwd)
+            os.environ.pop(IO_ENV, None)
+            if saved_io is not None:
+                os.environ[IO_ENV] = saved_io
+        check("#1311 verify's title: DX_IO's outbox, else .dx-out's, else the branch's type",
+              (io_title, out_title, none), ("docs: from DX_IO", "test(tests): from the work job", "fix: 322-users-tests"))
         with open(os.path.join(io, "pr.md"), "w", encoding="utf-8") as fh:
             fh.write(f"{CHECKLIST_START}\n- [ ] **C1** a\n- [ ] **C2** b\n{CHECKLIST_END}\n")
         os.remove(box)
@@ -8196,14 +8218,24 @@ def run_test_first(base, head, title, number, left, central=None, env=None):
         subprocess.run(["git", "worktree", "prune"], capture_output=True)
 
 
-def test_first_here(io, head):
+def verify_title():
+    """The title the agent queued, for `verify run`'s Test first (#1311):
+    from the outbox in DX_IO when the step has one, else from the work
+    job's outbox the `verify` job downloads to `.dx-out` (where `apply`
+    reads it); "" when neither queued a valid one."""
+    return queued_title(os.environ.get(IO_ENV, "")) or queued_title(os.path.dirname(OUTBOX_FILE))
+
+
+def test_first_here(io, head, queued=None):
     """`check`'s and `verify run`'s Test first (#1149), from the job's
     environment (DX_BASE, BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
-    and what it said, kept in IO/test-first.md when IO is given."""
+    and what it said, kept in IO/test-first.md when IO is given. The
+    type is QUEUED's when given (#1311), else the title queued in IO's
+    outbox, else the branch's."""
     base = os.environ.get("DX_BASE", "")
     subjects = git_out("log", "--reverse", "--format=%s", f"{base}..{head}").splitlines() if base else []
     branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
-    title = queued_title(io) or test_first_title(subjects, branch)
+    title = (queued if queued is not None else queued_title(io)) or test_first_title(subjects, branch)
     verdict, text = run_test_first(base, head, title, os.environ.get("PR") or os.environ.get("NUMBER") or "0",
                                    time_left(os.environ.get(DEADLINE_ENV, ""), time.time()))
     if io and text:
@@ -9440,7 +9472,7 @@ def main(argv):
                 if rc == 0:
                     # #1149: then Test first, as the pull request runs it;
                     # what it said goes to the end of the log.
-                    tf, said = test_first_here("", head)
+                    tf, said = test_first_here("", head, verify_title())
                     if said:
                         with open(log, "a", encoding="utf-8") as fh:
                             fh.write(f"\nTest first at {head[:7]}: {tf}\n{said}\n")
