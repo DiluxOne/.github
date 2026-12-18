@@ -2579,9 +2579,15 @@ jobs:
             changed=$(git log --first-parent --no-merges --no-renames --format= --name-only "origin/$BRANCH..$new")
             # #1045: outside the engine, the commits are made again with
             # .github/workflows as the branch has it, and their change to it
-            # is the patch a decider applies; a round that changed only
-            # workflows pushes nothing.
-            if grep -q '^\.github/workflows/' <<<"$changed" && [ "$ENGINE" != true ]; then
+            # is the patch the `workflows` job checks and pushes; a round
+            # that changed only workflows pushes nothing. A merge of main
+            # that left a workflow in conflict keeps that file as the branch
+            # has it, its resolution in the patch, and the file is listed in
+            # "$wf_patch.merged" for workflows-patch's note (#1308): a round
+            # whose only workflow change is that resolution (not in
+            # $changed, which skips merges) is split too.
+            if { grep -q '^\.github/workflows/' <<<"$changed" || ! git diff --quiet "origin/$BRANCH" "$new" -- .github/workflows/; } \
+              && [ "$ENGINE" != true ]; then
               wf_patch="$RUNNER_TEMP/workflows.patch"
               new=$(python3 .dx-central/scripts/autopilot.py workflows-split "origin/$BRANCH" "$new" "$wf_patch")
               echo "The agent's commits change .github/workflows: the rest is pushed, and the engine checks that change before it pushes it (#1304)."

@@ -1060,13 +1060,17 @@ WF_MARK_RE = re.compile(r"<!-- dx-autopilot-workflows v1 head=([0-9A-Za-z]{0,64}
 WF_NOTE = "workflows.md"
 
 
-def workflows_split(base, new, cwd=None):
+def workflows_split(base, new, cwd=None, resolved=None):
     """(head, patch): the commits base..new made again with every path under
     .github/workflows/ as the commit they build on has it, and the change
     to those paths, as `git diff --binary --no-renames` gives it (bytes).
     A merge of main keeps what git's own merge gives those paths, so it is
-    still main's; a commit left empty by it is dropped. `head` is base when
-    nothing else changed."""
+    still main's; a path that merge leaves in conflict (#1308) keeps the
+    entry of the merge's first parent (the branch's file, or none), so the
+    merge, both parents kept, writes no workflow, and the round's
+    resolution is in the patch; each such path is appended to `resolved`
+    when given, once. A commit left empty by it is dropped. `head` is base
+    when nothing else changed."""
     def run(*args, env=None, data=None):
         r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, input=data, env=env)
         if r.returncode != 0:
@@ -1083,18 +1087,32 @@ def workflows_split(base, new, cwd=None):
         for c in commits:
             parents = run("rev-list", "--parents", "-n", "1", c).decode().split()[1:]
             source = head
+            conflicted = []
             if len(parents) > 1:
-                merged = subprocess.run(["git", "merge-tree", "--write-tree", head, *parents[1:]], cwd=cwd, capture_output=True)
-                if merged.returncode != 0:
-                    raise RuntimeError(f"{c[:12]}: the merge leaves .github/workflows/ in conflict")
-                source = merged.stdout.decode().split()[0]
+                merged = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", head, *parents[1:]],
+                                        cwd=cwd, capture_output=True)
+                if merged.returncode not in (0, 1):
+                    raise RuntimeError(f"{c[:12]}: git merge-tree: {merged.stderr.decode('utf-8', 'replace').strip()[:300]}")
+                source, *names = merged.stdout.decode("utf-8", "surrogateescape").split("\0")
+                # #1308: git's merge leaves these in conflict; the round
+                # resolved them (its commit holds the resolution), and the
+                # workflows among them stay as the first parent has them.
+                conflicted = sorted({n for n in names if n.startswith(WF_DIR)})
             run("read-tree", c, env=env)
             # Out of this index alone, never checked against the checkout,
             # which may be at the base (#1100: git rm --cached refused).
             inside = run("ls-files", "-z", "--", WF_DIR, env=env)
             if inside:
                 run("update-index", "-z", "--force-remove", "--stdin", env=env, data=inside)
-            listed = wf_entries(source)
+            listed = b""
+            for e in wf_entries(source).split(b"\0"):
+                if e and e.split(b"\t", 1)[-1].decode("utf-8", "surrogateescape") not in conflicted:
+                    listed += e + b"\0"
+            if conflicted:
+                listed += run("ls-tree", "-z", "--full-tree", head, "--", *conflicted)
+                for p in conflicted:
+                    if resolved is not None and p not in resolved:
+                        resolved.append(p)
             if listed:
                 run("update-index", "-z", "--index-info", env=env, data=listed)
             tree = run("write-tree", env=env).decode().strip()
@@ -1202,6 +1220,28 @@ def synced_note(paths):
             f"{'that file' if len(paths) == 1 else 'those files'} from its template in DiluxOne/.github (`workflow-templates/`, "
             f"`sync-repos.py callers`), so a change made here would be written over, and the engine does not push it. "
             f"A change the template needs is one issue in DiluxOne/.github.\n\n{AI_LINE}")
+
+
+# #1308: what the engine says of a merge of main whose conflict in a
+# workflow the round resolved, once per patch (the board's
+# `workflows_merged`, its sha256): the merge is pushed with that file as
+# the branch has it, and the resolution is the workflow patch.
+WF_MERGED = "<!-- dx-autopilot-workflows-merged -->"
+
+
+def workflows_merged_note(paths):
+    """The note on the pull request that names the workflow files a merge of
+    main left in conflict and the round resolved (#1308): what was pushed,
+    and that the engine checks and pushes the resolution itself; it asks
+    nobody for a step. Each path through code_span. Pure."""
+    named = ", ".join(code_span(p) for p in paths)
+    one = len(paths) == 1
+    return (f"{WF_MERGED}\nThis round merged the default branch into this one, and that merge conflicted in {named}; the round resolved "
+            f"{'its conflicts' if one else 'the conflicts in each'}. The autopilot's token may not write a file under `{WF_DIR}`, so the "
+            f"merge is pushed with {'that file' if one else 'those files'} as the branch had {'it' if one else 'them'}, and the "
+            f"resolution waits on this pull request's board as its workflow patch. The engine checks it "
+            f"(`no-widening.py workflow-patch`) and pushes it itself; a widening in it is refused, and a fix round makes it again "
+            f"without one. Nothing here waits on a person.\n\n{AI_LINE}")
 
 
 def workflows_patch_of(body):
@@ -4924,7 +4964,9 @@ def conflict_stop_body(conflicts, run_url="", default="main"):
     CONFLICT_FILES files, CONFLICT_HUNKS hunks a file and CONFLICT_CHARS,
     through stop_body, so `needs-human` and the board behave as for any
     stop. No list read: GitHub's page of the pull request names the files.
-    Pure but for stop_body's log line."""
+    Its one action is an answer in words, which the next round follows
+    (#1308): never a merge, a rebase or a resolution on the autopilot's
+    branch by a person. Pure but for stop_body's log line."""
     files = [f for f in conflicts or [] if isinstance(f, dict) and f.get("path")]
     out, size = [], 0
     for f in files[:CONFLICT_FILES]:
@@ -4947,7 +4989,8 @@ def conflict_stop_body(conflicts, run_url="", default="main"):
     why = (f"Main does not merge cleanly into the branch, and the round left these conflicts unresolved, "
            f"where both sides changed the same lines:\n\n{listed}")
     return stop_body(why, f"::error::{ref} does not merge into the branch: {len(files)} file(s) left in conflict",
-                     f"Merge {ref} into the branch and resolve these hunks so that both sides keep working, or take the pull request over.", run_url)
+                     "Say here, in words, how each listed hunk should end (which side it keeps, or how both keep working): "
+                     "the next round reads that answer and makes the merge from it.", run_url)
 
 
 # A failed conventions check (#699 C3): its errors, one per line, what each
@@ -6836,16 +6879,20 @@ Clamp the value in Sum::add.
         # #498: the guard runs as written; a workflow change is pushed only
         # in the organisation's own repository, and only there is the
         # workflows permission asked for.
-        guard = re.search(r"if grep -q '\^\\\.github/workflows/'.*?\n\s*fi", pushed, re.S).group(0)
-        def guarded(engine, changed):
+        # #1308: the guard also splits a round whose merge of main alone
+        # changed a workflow (git diff against the branch, stubbed here).
+        guard = re.search(r"if \{? ?grep -q '\^\\\.github/workflows/'.*?\n\s*fi", pushed, re.S).group(0)
+        def guarded(engine, changed, merged=False):
             # #1045: outside the engine the commits are split, never refused.
-            script = "python3() { echo split; }\nnew=n\n" + guard + "\necho \"new=$new\""
+            script = ("python3() { echo split; }\ngit() { return %d; }\nnew=n\n" % (1 if merged else 0)) + guard + "\necho \"new=$new\""
             r = subprocess.run(["bash", "-c", script], env={"PATH": os.environ.get("PATH", ""), "ENGINE": engine, "changed": changed,
                                                            "RUNNER_TEMP": "/tmp"}, capture_output=True, text=True)
             return r.returncode, r.stdout.strip().splitlines()[-1]
         check("#498 #1045 a workflow change is split outside the organisation's repository (the rest pushed, the patch left), pushed whole in it",
               (guarded("false", ".github/workflows/x.yml\nREADME.md"), guarded("true", ".github/workflows/x.yml"), guarded("false", "scripts/x.py")),
               ((0, "new=split"), (0, "new=n"), (0, "new=n")))
+        check("#1308 C1: a round whose merge of main alone changed a workflow is split outside the organisation's repository, pushed whole in it",
+              (guarded("false", "scripts/x.py", merged=True), guarded("true", "scripts/x.py", merged=True)), ((0, "new=split"), (0, "new=n")))
         applied = next(st for st in steps("apply") if st.get("id") == "applied")
         token = next(st for st in steps("apply") if st.get("id") == "bot")["with"]
         here = "github.repository == format('{0}/.github', github.repository_owner)"
@@ -10416,9 +10463,14 @@ def main(argv):
         # #1045: BASE NEW PATCH. The agent's commits base..new made again
         # with .github/workflows/ as the branch has it: the new head on
         # stdout, the workflow change written to the file PATCH.
-        head, patch = workflows_split(argv[1], argv[2])
+        # #1308: the workflows a merge of main left in conflict and the
+        # round resolved, one per line, in PATCH.merged (empty when none).
+        resolved = []
+        head, patch = workflows_split(argv[1], argv[2], resolved=resolved)
         with open(argv[3], "wb") as fh:
             fh.write(patch)
+        with open(f"{argv[3]}.merged", "w", encoding="utf-8") as fh:
+            fh.write("".join(f"{p}\n" for p in resolved))
         print(head)
         return 0
     if argv[:1] == ["workflows-patch"]:
@@ -10467,6 +10519,19 @@ def main(argv):
         if path:
             with open(path, "wb") as fh:
                 fh.write(data)
+        if data:
+            # #1308: a merge of main whose workflow conflict the round
+            # resolved is said once per patch, naming the files the patch
+            # still carries (a synced caller's part is dropped above).
+            merged_file = f"{path}.merged"
+            merged = open(merged_file, encoding="utf-8").read().split("\n") if os.path.exists(merged_file) else []
+            carried = set(workflows_paths(data.decode("utf-8", "replace")))
+            merged = [p for p in merged if p and p in carried]
+            sha = hashlib.sha256(data).hexdigest()
+            if merged and not (intact and st.get("workflows_merged") == sha):
+                gh("pr", "comment", str(pr), "--repo", repo, "--body", workflows_merged_note(merged))
+                set_board(repo, pr, "pr", workflows_merged=sha)
+                st = dict(st, workflows_merged=sha)
         if data:
             sha = hashlib.sha256(data).hexdigest()
             if not (entry and entry.get("sha256") == sha):

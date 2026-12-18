@@ -8,6 +8,7 @@ import importlib.util
 import inspect
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -299,3 +300,19 @@ def test_c3_a_fix_round_at_the_head_reads_the_heads_failed_jobs(monkeypatch, ap)
     monkeypatch.setattr(ap, "issue_comments", lambda repo, pr: [])
     monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"headRefOid": "a" * 40})
     assert [j["id"] for j in ap.failed_checks_of("o/r", "8")] == [3]
+
+
+def test_1308_c4_the_stop_asks_for_an_answer_in_words_never_a_step_on_the_branch(ap):
+    """#1308 C4: a hunk the round could not resolve outside the workflows:
+    the stop names the files and line ranges, asks how each hunk should end,
+    in words, for the next round, and asks nobody to merge, rebase or
+    resolve on the branch, or to take the pull request over."""
+    need(ap, "conflict_stop_body")
+    body = ap.conflict_stop_body([{"path": "src/a.php", "hunks": [{"ours": [12, 14], "theirs": [12, 12], "base": [12, 13]}]}],
+                                 "https://github.com/o/r/actions/runs/55", "main")
+    assert "`src/a.php`" in body and "12–14" in body
+    nxt = [line for line in body.splitlines() if line.startswith("**Next:**")]
+    assert len(nxt) == 1 and "in words" in nxt[0] and "next round" in nxt[0], nxt
+    for banned in ("Merge `origin/main`", "rebase", "Rebase", "resolve these hunks", "take the pull request over", "by hand"):
+        assert banned not in body, banned
+    assert not re.search(r"(?:^|[.:!]\s+|\*\*Next:\*\*\s*)(?:Merge|Rebase|Resolve|Take)\b", body, re.M)
