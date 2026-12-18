@@ -26,7 +26,11 @@ run, and files are capped by size and count.
         that does not point to it (`@AGENTS.md`); exit 1 when there is
         one. Repository NAME marked `agents: false` in repos.yml (FILE, the
         engine's by default) is one agents do not work in: nothing is
-        checked
+        checked. With NAME, a finding fails only where `instruction-coherence`
+        (its repos.yml entry, else org.yml) is `required`; under `warn` it is
+        printed and the exit is 0. NAME also makes the repository's own
+        GitHub URLs count as links. --annotate prints each finding as a
+        GitHub annotation; --list prints the files it reads instead
   agent-instructions.py --test
         self-test (every entry's fixtures among them)
 """
@@ -55,6 +59,7 @@ NEGATION = re.compile(r"(?i)\b(never|not|no longer|nobody|no one|don't|do not|do
 # says so (the sweep's update of a branch, #934).
 ENGINE = re.compile(r"(?i)\b(engine|bot|sweep|autopilot|workflow)\s+(itself\s+|also\s+|then\s+|already\s+)?$")
 LINK = re.compile(r"\]\(([^)\s#]+\.md)(#[^)\s]*)?\)")
+MODES = ("warn", "required")
 
 
 def selected(path):
@@ -77,23 +82,29 @@ def selected(path):
     return False
 
 
-def linked(path, text):
+def linked(path, text, home=""):
     """The repository's own Markdown files PATH links to by relative path,
-    resolved from its directory; none outside the repository."""
+    resolved from its directory, or by its URL on GitHub (HOME,
+    `https://github.com/<org>/<repo>/blob/`, followed by any ref); none
+    outside the repository."""
     out = []
     base = posixpath.dirname(path)
     for m in LINK.finditer(text):
         target = m.group(1)
-        if "://" in target or target.startswith("/"):
+        if home and target.startswith(home) and "/" in target[len(home):]:
+            target, base_of = target[len(home):].split("/", 1)[1], ""
+        elif "://" in target or target.startswith("/"):
             continue
-        resolved = posixpath.normpath(posixpath.join(base, target))
+        else:
+            base_of = base
+        resolved = posixpath.normpath(posixpath.join(base_of, target))
         if resolved.startswith("../") or resolved == "..":
             continue
         out.append(resolved)
     return out
 
 
-def gather(paths, read):
+def gather(paths, read, home=""):
     """{path: text} of the instruction files among PATHS (every file of the
     repository) and of the Markdown files they link to, READ(path) giving a
     file's text or None. Capped at MAX_FILES files of MAX_BYTES each."""
@@ -106,7 +117,7 @@ def gather(paths, read):
         if text is not None and len(text) <= MAX_BYTES:
             texts[path] = text
     for path in sorted(texts):
-        for target in linked(path, texts[path]):
+        for target in linked(path, texts[path], home):
             if target in texts or target not in have or len(texts) >= MAX_FILES:
                 continue
             text = read(target)
@@ -232,13 +243,33 @@ def required_files(read, block):
     return out
 
 
-def check(root, conf, block, files=True):
-    """The finding lines of the checkout at ROOT: its contradictions and,
-    with FILES, the AGENTS.md and CLAUDE.md it lacks."""
+def check(root, conf, block, files=True, home=""):
+    """(the finding lines of the checkout at ROOT: its contradictions and,
+    with FILES, the AGENTS.md and CLAUDE.md it lacks; the files it read)."""
     paths, read = read_checkout(root)
-    texts = gather(paths, read)
+    texts = gather(paths, read, home)
     found = [message(f) for f in contradictions(texts, rules_of(conf))]
-    return (required_files(read, block) if files else []) + found
+    return (required_files(read, block) if files else []) + found, sorted(texts)
+
+
+def mode_of(conf, repos, name):
+    """What a finding does in repository NAME: `required` fails the check,
+    `warn` only warns. Its repos.yml `instruction-coherence`, else org.yml's
+    (`warn` by default); with no NAME (a local run), `required`."""
+    import repos_conf
+    if not name:
+        return "required"
+    mode = repos_conf.value(repos, name, "instruction-coherence") or conf.get("instruction-coherence") or "warn"
+    if mode not in MODES:
+        raise ValueError(f"`instruction-coherence` is `{mode}`: warn or required")
+    return mode
+
+
+def annotation(line, level):
+    """A finding line as a GitHub annotation on its file and line."""
+    m = re.match(r"([^:\n]+):(\d+)?:?", line)
+    where = f"file={m.group(1)}" + (f",line={m.group(2)}" if m.group(2) else "") if m else ""
+    return f"::{level} {where}::{line}" if where else f"::{level}::{line}"
 
 
 def agents_work_in(repos, name):
@@ -275,6 +306,13 @@ def self_test():
     ok("selected: not the others",
        not any(selected(p) for p in ("README.md", "docs/x.md", "node_modules/a/AGENTS.md", ".dx-central/AGENTS.md",
                                      ".claude/settings.md", "a/b/CONTRIBUTING.md", ".cache/rules/x.md")))
+    ok("linked: its own URL on GitHub, at any ref", linked("AGENTS.md", "[a](https://github.com/o/r/blob/main/docs/a.md) [b](https://github.com/o/x/blob/main/b.md)",
+                                                         "https://github.com/o/r/blob/") == ["docs/a.md"])
+    ok("mode_of: the repository's, else the organisation's, else warn; required locally",
+       [mode_of({"instruction-coherence": "warn"}, {"repos": {"a": {"instruction-coherence": "required"}}}, "a"), mode_of({}, {}, "b"),
+        mode_of({"instruction-coherence": "required"}, {}, "b"), mode_of({}, {}, "")] == ["required", "warn", "required", "required"])
+    ok("annotation: on the file and its line", [annotation("a/B.md:3: x", "error"), annotation("CLAUDE.md: missing", "warning")]
+       == ["::error file=a/B.md,line=3::a/B.md:3: x", "::warning file=CLAUDE.md::CLAUDE.md: missing"])
     ok("linked: relative, resolved, inside", linked("docs/a.md", "[x](../b.md) [y](c.md#s) [z](https://e/x.md) [w](../../out.md)") == ["b.md", "docs/c.md"])
     two = contradictions({"AGENTS.md": "# A\n\n" + START + "\nmerge `main` into the autopilot's branch\n" + END + "\n\nmerge `main` into the autopilot's branch\n"}, rules)
     ok("the block aside, the line named", [(p, n) for p, n, _, _ in two] == [("AGENTS.md", 7)], two)
@@ -288,7 +326,7 @@ def self_test():
             fh.write("Rebase the autopilot's branch on main when it is behind.\n")
         with open(os.path.join(tmp, "docs", "other.md"), "w") as fh:
             fh.write("Rebase the autopilot's branch on main when it is behind.\n")
-        got = check(tmp, {KEY: rules}, "", files=False)
+        got = check(tmp, {KEY: rules}, "", files=False)[0]
         ok("a linked doc is read, an unlinked one is not", [g.split(":")[0] for g in got] == ["docs/flow.md"], got)
         block = START + " x -->\nrules\n" + END + "\n"
         with open(os.path.join(tmp, "AGENTS.md"), "w") as fh:
@@ -315,21 +353,36 @@ def main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
     opts = {"--root": ".", "--repo": "", "--repos": os.path.join(CENTRAL, "repos.yml")}
-    while argv[:1] and argv[0] in opts and len(argv) >= 2:
-        opts[argv[0]], argv = argv[1], argv[2:]
+    flags = set()
+    while argv[:1] and (argv[0] in ("--list", "--annotate") or (argv[0] in opts and len(argv) >= 2)):
+        if argv[0] in opts:
+            opts[argv[0]], argv = argv[1], argv[2:]
+        else:
+            flags.add(argv[0])
+            argv = argv[1:]
     if argv:
         print(__doc__, file=sys.stderr)
         return 2
     import org
     root, name = opts["--root"], opts["--repo"]
-    if name and not agents_work_in(org.load(opts["--repos"]), name):
+    repos = org.load(opts["--repos"]) if name else {}
+    if name and not agents_work_in(repos, name):
         print(f"{name}: `agents: false` in repos.yml, a repository agents do not work in: nothing to check.")
         return 0
+    conf = org.load(os.path.join(CENTRAL, "org.yml"))
     with open(os.path.join(CENTRAL, "agents-block.md"), encoding="utf-8") as fh:
         block = fh.read()
-    found = check(root, org.load(os.path.join(CENTRAL, "org.yml")), block)
+    home = f"https://github.com/{conf.get('org')}/{name}/blob/" if name and conf.get("org") else ""
+    found, read = check(root, conf, block, home=home)
+    if "--list" in flags:
+        print("\n".join(read))
+        return 0
+    mode = mode_of(conf, repos, name)
     for line in found:
-        print(line)
+        print(annotation(line, "error" if mode == "required" else "warning") if "--annotate" in flags else line)
+    if found and mode == "warn":
+        print(f"{len(found)} finding(s), a warning while `instruction-coherence` is `warn` (org.yml, repos.yml)")
+        return 0
     if found:
         print(f"{len(found)} finding(s): the instructions agents read here do not agree with the organisation's block (docs/agents.md, \"Instructions that agree\")")
         return 1

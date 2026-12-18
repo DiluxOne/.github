@@ -45,6 +45,14 @@ pre-pr: optional
 # `required` once the repositories are in step, so no open pull request is
 # stopped by the release that brings the check.
 attribution: warn
+# The coherence check of the instructions agents read (#1303,
+# scripts/agent-instructions.py, in the "Docs (links and names)" check):
+# `warn` lets a pull request whose AGENTS.md, CLAUDE.md or other instruction
+# files contradict the organisation's block (or lack AGENTS.md and a
+# CLAUDE.md that points to it) pass with a warning on each finding;
+# `required` fails it. A repository's exception is repos.yml's. It turns
+# `required` once the drift check lists no repository.
+instruction-coherence: warn
 # The security gate (#956, scripts/security-gate.py, policy/security-gate.yml):
 # leaked secrets, insecure code (the OWASP Top 10 and language rules),
 # dependencies with known vulnerabilities and unsafe GitHub workflows, on

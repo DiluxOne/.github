@@ -120,5 +120,54 @@ def test_c6_a_repository_agents_do_not_work_in_is_not_asked_for_them(tmp_path):
 
 def write_repos(tmp_path):
     path = tmp_path.parent / f"{tmp_path.name}-repos.yml"
-    path.write_text("repos:\n  quiet:\n    kinds: []\n    agents: false\n  busy:\n    kinds: []\n", encoding="utf-8")
+    path.write_text("repos:\n  quiet:\n    kinds: []\n    agents: false\n  busy:\n    kinds: []\n    instruction-coherence: required\n",
+                    encoding="utf-8")
     return path
+
+
+def test_c7_this_repository_passes_and_its_own_instructions_are_read():
+    got = run(ROOT, "--repo", ".github")
+    assert got.returncode == 0, got.stdout
+    read = subprocess.run([sys.executable, "-I", str(SCRIPT), "--root", str(ROOT), "--repo", ".github", "--list"],
+                          capture_output=True, text=True, cwd=str(ROOT))
+    assert read.returncode == 0, read.stdout
+    files = read.stdout.splitlines()
+    for path in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "docs/agents.md", "rules/test-first.md", "rules/front-no-credentials.md"):
+        assert path in files, path
+
+
+def test_c7_this_repository_fails_on_a_finding_where_others_only_warn(tmp_path):
+    root = repo(tmp_path, {"CLAUDE.md": "@AGENTS.md\n\n" + BAD + "\n"})
+    repos = tmp_path.parent / f"{tmp_path.name}-modes.yml"
+    repos.write_text("repos:\n  strict:\n    kinds: []\n    instruction-coherence: required\n  other:\n    kinds: []\n", encoding="utf-8")
+    strict = run(root, "--repos", str(repos), "--repo", "strict", "--annotate")
+    assert strict.returncode == 1 and "::error file=CLAUDE.md,line=3::" in strict.stdout, strict.stdout
+    # org.yml `instruction-coherence` is `warn`: a warning, the check green.
+    other = run(root, "--repos", str(repos), "--repo", "other", "--annotate")
+    assert other.returncode == 0 and "::warning file=CLAUDE.md,line=3::" in other.stdout, other.stdout
+    # The engine's own repos.yml has DiluxOne/.github `required`.
+    import yaml
+    conf = yaml.safe_load((ROOT / "repos.yml").read_text(encoding="utf-8"))
+    assert conf["repos"][".github"]["instruction-coherence"] == "required"
+
+
+def test_c7_conventions_runs_it_in_the_job_pull_request_calls():
+    import yaml
+    caller = yaml.safe_load((ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8"))
+    assert any(job.get("uses") == "./.github/workflows/conventions.yml" for job in caller["jobs"].values())
+    org_caller = yaml.safe_load((ROOT / ".github/workflows/org-pull-request.yml").read_text(encoding="utf-8"))
+    assert any(str(job.get("uses", "")).startswith("DiluxOne/.github/.github/workflows/conventions.yml@") for job in org_caller["jobs"].values())
+    docs = yaml.safe_load((ROOT / ".github/workflows/conventions.yml").read_text(encoding="utf-8"))["jobs"]["docs"]
+    assert docs["name"] == "Docs (links and names)"
+    steps = docs["steps"]
+    runs = [i for i, s in enumerate(steps) if "agent-instructions.py" in str(s.get("run", ""))]
+    assert len(runs) == 1, "one step runs the check"
+    step = steps[runs[0]]
+    # Run from the engine's checkout, with -I, over the repository's files.
+    assert "python3 -I .dx-central/scripts/agent-instructions.py" in step["run"]
+    assert '--repo "$REPO"' in step["run"] and "--annotate" in step["run"]
+    assert step["env"]["REPO"] == "${{ github.event.repository.name }}"
+    central = [s for s in steps[:runs[0]] if s.get("with", {}).get("path") == ".dx-central"]
+    assert len(central) == 1 and central[0]["with"]["repository"] == "DiluxOne/.github"
+    assert central[0]["with"]["persist-credentials"] is False
+    assert "secrets." not in str(docs)

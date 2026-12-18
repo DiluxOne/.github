@@ -5,7 +5,7 @@
 says of it (#562, scripts/repos_conf.py): its kinds of project, each a pack
 in kinds/, over the paths it covers, with the roles of those paths, and its
 `project`, `design-system`, `repro`, `merge-queue`, `pre-pr`, `who-decides`,
-`dependabot`, `callers`, `required-checks`, `callers-hold-release` and `agents`. This checks it, and the rest of repos.yml against it:
+`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents` and `instruction-coherence`. This checks it, and the rest of repos.yml against it:
 
   - every kind has a pack in kinds/, every role is one of ROLES;
   - one repository's kinds never cover the same paths (a monorepo splits
@@ -19,7 +19,8 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
     by design), `dependabot` a map of ecosystems, `callers` a map of its
     callers' inputs to their values, `required-checks` (#842) a list of
     check names, none twice, `callers-hold-release` (#1175) true or
-    false, `agents` (#1303) false (a repository agents do not work in);
+    false, `agents` (#1303) false (a repository agents do not work in),
+    `instruction-coherence` (#1303) warn or required;
   - the top-level maps keyed by repository that came before it (projects,
     design-system, repro, merge-queue, pre-pr, dependabot) are refused;
   - every repository `no-workflows` names is listed in `repos:`;
@@ -44,7 +45,7 @@ LEGACY = {"projects": "project", "design-system": "design-system", "dependabot":
 # Who decides (#588, scripts/deciders.py): a repository's exception.
 WHO_DECIDES = ("codeowners", "acceptor", "writers")
 ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks",
-              "callers-hold-release", "agents"}
+              "callers-hold-release", "agents", "instruction-coherence"}
 
 
 def load(path):
@@ -138,6 +139,8 @@ def attribute_problems(name, entry, systems):
         out.append(f"{where}.required-checks: a list of check names, none twice")
     if "callers-hold-release" in entry and not isinstance(entry["callers-hold-release"], bool):
         out.append(f"{where}.callers-hold-release: {entry['callers-hold-release']!r} is not true or false")
+    if "instruction-coherence" in entry and entry["instruction-coherence"] not in ("warn", "required"):
+        out.append(f"{where}.instruction-coherence: {entry['instruction-coherence']!r} is not warn or required")
     if "agents" in entry and entry["agents"] is not False:
         out.append(f"{where}.agents: {entry['agents']!r} is not false (a repository agents do not work in)")
     repro = entry.get("repro", False)

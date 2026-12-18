@@ -119,6 +119,13 @@ files:
       read-by: [scripts/org.py]
       issue: "#491"
       says: What the conventions check does with a model named as a co-author.
+    - key: instruction-coherence
+      org: any
+      repo: never
+      limit: "`warn` or `required`"
+      read-by: [scripts/agent-instructions.py]
+      issue: "#1303"
+      says: What the coherence check does with an instruction file that contradicts the organisation's block, or a missing AGENTS.md or CLAUDE.md.
     - key: security-gate
       org: any
       repo: never
@@ -209,6 +216,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/sync-repos.py]
       issue: "#479"
       says: Whether a repository has `make pre-pr`.
+    - key: repos.*.instruction-coherence
+      default: org.yml `instruction-coherence`
+      org: any
+      repo: never
+      limit: "`warn` or `required`"
+      read-by: [scripts/repos_conf.py, scripts/agent-instructions.py]
+      issue: "#1303"
+      says: A repository's exception to org.yml `instruction-coherence`.
     - key: repos.*.agents
       default: true
       org: any

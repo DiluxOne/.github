@@ -62,6 +62,8 @@ exclude:
 #                  left out. Not `exclude` (the sync leaves that repository
 #                  alone entirely) nor `no-workflows` (no callers by design,
 #                  never behind).
+#   instruction-coherence  its exception to org.yml `instruction-coherence`
+#                  (#1303): `warn` or `required`.
 #   agents         `false`: a repository agents do not work in (#1303), so
 #                  the coherence check (scripts/agent-instructions.py) does
 #                  not ask it for an AGENTS.md and a CLAUDE.md, nor reads
@@ -73,6 +75,8 @@ repos:
     kinds: []
     project: 9
     merge-queue: "on"
+    # #1303: its own instructions agree with the block, or the check fails.
+    instruction-coherence: required
     # #842: its pull requests merge only with their tests green.
     required-checks: ["Scripts (self-tests)", "test-first / Test first", "security-gate / Security gate"]
     dependabot:

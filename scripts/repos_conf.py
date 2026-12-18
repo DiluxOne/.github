@@ -13,7 +13,7 @@ refuses that shape here.
 
 # The attributes an entry holds, beside `kinds`; each was a top-level map
 # keyed by repository before #562 (`project` was `projects`).
-ATTRIBUTES = ("project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks", "agents")
+ATTRIBUTES = ("project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks", "agents", "instruction-coherence")
 LEGACY = {"project": "projects", "design-system": "design-system", "repro": "repro",
           "merge-queue": "merge-queue", "pre-pr": "pre-pr", "dependabot": "dependabot"}
 
