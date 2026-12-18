@@ -209,6 +209,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/sync-repos.py]
       issue: "#479"
       says: Whether a repository has `make pre-pr`.
+    - key: repos.*.agents
+      default: true
+      org: any
+      repo: never
+      limit: "`false` only for a repository agents do not work in"
+      read-by: [scripts/repos_conf.py, scripts/agent-instructions.py]
+      issue: "#1303"
+      says: Whether agents work in a repository, so the coherence check asks it for an AGENTS.md carrying the organisation's block and a CLAUDE.md that points to it.
 
   # The autonomy policy (#78): a repository's .github/autonomy.yml only makes
   # it stricter, but a lane's `merge` up to its `ceiling` (scripts/autonomy.py

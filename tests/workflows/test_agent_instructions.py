@@ -77,3 +77,48 @@ def test_c4_a_repository_whose_instructions_agree_passes(tmp_path):
     got = run(root)
     assert got.returncode == 0, got.stdout
     assert named(got.stdout) == []
+
+
+def stale():
+    """The block as it was before rule 13."""
+    return re.sub(r"(?ms)^13\. .*?(?=^<!-- dx:org:end)", "", block())
+
+
+@pytest.mark.parametrize("missing, files", [
+    ("AGENTS.md", {"AGENTS.md": None}),
+    ("AGENTS.md", {"AGENTS.md": "# AGENTS.md\n\nOur own rules alone.\n"}),
+    ("AGENTS.md", {"AGENTS.md": "# AGENTS.md\n\n" + "{stale}" + "\n## Our own rules\n"}),
+    ("CLAUDE.md", {"CLAUDE.md": None}),
+    ("CLAUDE.md", {"CLAUDE.md": "# Claude\n\nRead the README.\n"}),
+])
+def test_c6_a_missing_agents_md_or_claude_md_fails_naming_it(tmp_path, missing, files):
+    files = {k: (v.replace("{stale}", stale()) if v else v) for k, v in files.items()}
+    root = repo(tmp_path)
+    for path, text in files.items():
+        if text is None:
+            (root / path).unlink()
+        else:
+            (root / path).write_text(text, encoding="utf-8")
+    got = run(root)
+    assert got.returncode != 0, got.stdout
+    lines = [line for line in got.stdout.splitlines() if line.startswith(f"{missing}:")]
+    assert len(lines) == 1, got.stdout
+    other = "CLAUDE.md" if missing == "AGENTS.md" else "AGENTS.md"
+    assert not [line for line in got.stdout.splitlines() if line.startswith(f"{other}:")], got.stdout
+
+
+def test_c6_a_repository_agents_do_not_work_in_is_not_asked_for_them(tmp_path):
+    root = repo(tmp_path)
+    (root / "AGENTS.md").unlink()
+    (root / "CLAUDE.md").unlink()
+    got = run(root, "--repos", str(write_repos(tmp_path)), "--repo", "quiet")
+    assert got.returncode == 0, got.stdout
+    # One that repos.yml does not mark is asked for them.
+    got = run(root, "--repos", str(write_repos(tmp_path)), "--repo", "busy")
+    assert got.returncode != 0, got.stdout
+
+
+def write_repos(tmp_path):
+    path = tmp_path.parent / f"{tmp_path.name}-repos.yml"
+    path.write_text("repos:\n  quiet:\n    kinds: []\n    agents: false\n  busy:\n    kinds: []\n", encoding="utf-8")
+    return path

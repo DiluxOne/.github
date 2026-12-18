@@ -62,6 +62,10 @@ exclude:
 #                  left out. Not `exclude` (the sync leaves that repository
 #                  alone entirely) nor `no-workflows` (no callers by design,
 #                  never behind).
+#   agents         `false`: a repository agents do not work in (#1303), so
+#                  the coherence check (scripts/agent-instructions.py) does
+#                  not ask it for an AGENTS.md and a CLAUDE.md, nor reads
+#                  its instructions. Absent, it is one agents work in.
 # scripts/repos-config.py check holds this to its schema: known kinds, known
 # roles, paths of one repository that never overlap, known attributes.
 repos:

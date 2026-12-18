@@ -40,6 +40,7 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 | `repos.*.merge-queue`: A repository's exception to org.yml `merge-queue`. | org.yml `merge-queue` | `any` | `any` | `auto`, `on` or `off` | [`repos_conf.py`](../scripts/repos_conf.py), [`sync-repos.py`](../scripts/sync-repos.py) | #451 |
 | `repos.*.who-decides`: A repository's exception to org.yml `who-decides`. | org.yml `who-decides` | `any` | `any` | `codeowners`, `acceptor` or `writers` | [`repos_conf.py`](../scripts/repos_conf.py), [`deciders.py`](../scripts/deciders.py) | #588 |
 | `repos.*.pre-pr`: Whether a repository has `make pre-pr`. | `true` | `any` | `stricter` | `false` only for a repository with no `make pre-pr` by design | [`repos_conf.py`](../scripts/repos_conf.py), [`sync-repos.py`](../scripts/sync-repos.py) | #479 |
+| `repos.*.agents`: Whether agents work in a repository, so the coherence check asks it for an AGENTS.md carrying the organisation's block and a CLAUDE.md that points to it. | `true` | `any` | `never` | `false` only for a repository agents do not work in | [`repos_conf.py`](../scripts/repos_conf.py), [`agent-instructions.py`](../scripts/agent-instructions.py) | #1303 |
 
 ## `policy/autonomy.yml`
 

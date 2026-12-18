@@ -19,10 +19,14 @@ engine's, `.dx-central` in a workflow), never from the repository checked:
 its files are only data that gets matched. Nothing of it is imported or
 run, and files are capped by size and count.
 
-  agent-instructions.py [--root DIR]
+  agent-instructions.py [--root DIR] [--repo NAME] [--repos FILE]
         check the checkout at DIR (the current directory by default): one
-        line per finding, naming the file, the line and the rule; exit 1
-        when there is one
+        line per finding, naming the file, the line and the rule, and an
+        AGENTS.md without the organisation's current block or a CLAUDE.md
+        that does not point to it (`@AGENTS.md`); exit 1 when there is
+        one. Repository NAME marked `agents: false` in repos.yml (FILE, the
+        engine's by default) is one agents do not work in: nothing is
+        checked
   agent-instructions.py --test
         self-test (every entry's fixtures among them)
 """
@@ -185,7 +189,10 @@ def read_checkout(root):
     def read(path):
         full = os.path.join(root, *path.split("/"))
         try:
-            if os.path.islink(full) or os.path.getsize(full) > MAX_BYTES:
+            # A link is read only when it stays inside the checkout (a
+            # CLAUDE.md that links to AGENTS.md is common).
+            real, top = os.path.realpath(full), os.path.realpath(root)
+            if not real.startswith(top + os.sep) or not os.path.isfile(real) or os.path.getsize(real) > MAX_BYTES:
                 return None
             with open(full, encoding="utf-8", errors="replace") as fh:
                 return fh.read()
@@ -198,11 +205,47 @@ def rules_of(conf):
     return [r for r in (conf.get(KEY) or []) if isinstance(r, dict)]
 
 
-def check(root, conf):
-    """The finding lines of the checkout at ROOT."""
+def carries(text, block):
+    """Whether TEXT carries BLOCK, the organisation's current one, between
+    its markers, each once: what `sync-repos.py`'s `with_block` leaves as it
+    is."""
+    if text.count(START) != 1 or text.count(END) != 1 or text.index(END) < text.index(START):
+        return False
+    a, b = text.index(START), text.index(END) + len(END)
+    return text[a:b] == block.strip("\n")
+
+
+def required_files(read, block):
+    """What an agent would miss at the root (READ(path) gives a file's text
+    or None): an AGENTS.md carrying the organisation's current block, and a
+    CLAUDE.md that points to it (`@AGENTS.md`, or a link to it)."""
+    out = []
+    agents, claude = read("AGENTS.md"), read("CLAUDE.md")
+    if agents is None:
+        out.append("AGENTS.md: missing: the organisation's block reaches no agent here (`sync-repos.py files` writes it)")
+    elif not carries(agents, block):
+        out.append("AGENTS.md: does not carry the organisation's current block (agents-block.md; `sync-repos.py files` brings it in step)")
+    if claude is None:
+        out.append("CLAUDE.md: missing: Claude Code reads none of AGENTS.md here (a CLAUDE.md of one line, `@AGENTS.md`)")
+    elif not re.search(r"(?m)^\s*@(\./)?AGENTS\.md\s*$", claude) and claude != agents:
+        out.append("CLAUDE.md: does not point to AGENTS.md (a line of its own, `@AGENTS.md`)")
+    return out
+
+
+def check(root, conf, block, files=True):
+    """The finding lines of the checkout at ROOT: its contradictions and,
+    with FILES, the AGENTS.md and CLAUDE.md it lacks."""
     paths, read = read_checkout(root)
     texts = gather(paths, read)
-    return [message(f) for f in contradictions(texts, rules_of(conf))]
+    found = [message(f) for f in contradictions(texts, rules_of(conf))]
+    return (required_files(read, block) if files else []) + found
+
+
+def agents_work_in(repos, name):
+    """Whether agents work in repository NAME: all do, unless its repos.yml
+    entry says `agents: false`."""
+    import repos_conf
+    return repos_conf.value(repos, name, "agents", True) is not False
 
 
 def self_test():
@@ -245,8 +288,22 @@ def self_test():
             fh.write("Rebase the autopilot's branch on main when it is behind.\n")
         with open(os.path.join(tmp, "docs", "other.md"), "w") as fh:
             fh.write("Rebase the autopilot's branch on main when it is behind.\n")
-        got = check(tmp, {KEY: rules})
+        got = check(tmp, {KEY: rules}, "", files=False)
         ok("a linked doc is read, an unlinked one is not", [g.split(":")[0] for g in got] == ["docs/flow.md"], got)
+        block = START + " x -->\nrules\n" + END + "\n"
+        with open(os.path.join(tmp, "AGENTS.md"), "w") as fh:
+            fh.write("# A\n\n" + block + "\nOurs.\n")
+        os.symlink("AGENTS.md", os.path.join(tmp, "CLAUDE.md"))
+        got = required_files(read_checkout(tmp)[1], block)
+        ok("a CLAUDE.md that links to AGENTS.md points to it", got == [], got)
+        os.symlink("/etc/hostname", os.path.join(tmp, "rules.md"))
+        ok("a link out of the checkout is not read", read_checkout(tmp)[1]("rules.md") is None)
+    ok("carries: the current block, once", carries("# A\n" + block, block) and not carries("# A\n" + block + block, block)
+       and not carries("# A\n" + block.replace("rules", "old"), block))
+    ok("required_files: both missing", [g.split(":")[0] for g in required_files(lambda p: None, block)] == ["AGENTS.md", "CLAUDE.md"])
+    ok("required_files: a CLAUDE.md with @AGENTS.md", required_files({"AGENTS.md": block, "CLAUDE.md": "# C\n\n@AGENTS.md\n"}.get, block) == [])
+    ok("agents_work_in: unless `agents: false`", agents_work_in({"repos": {"a": {"agents": False}, "b": {}}}, "b")
+       and not agents_work_in({"repos": {"a": {"agents": False}}}, "a") and agents_work_in({}, "z"))
     if failures:
         print(f"{len(failures)} failed")
         return 1
@@ -257,18 +314,24 @@ def self_test():
 def main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
-    root = "."
-    if argv[:1] == ["--root"] and len(argv) >= 2:
-        root, argv = argv[1], argv[2:]
+    opts = {"--root": ".", "--repo": "", "--repos": os.path.join(CENTRAL, "repos.yml")}
+    while argv[:1] and argv[0] in opts and len(argv) >= 2:
+        opts[argv[0]], argv = argv[1], argv[2:]
     if argv:
         print(__doc__, file=sys.stderr)
         return 2
     import org
-    found = check(root, org.load(os.path.join(CENTRAL, "org.yml")))
+    root, name = opts["--root"], opts["--repo"]
+    if name and not agents_work_in(org.load(opts["--repos"]), name):
+        print(f"{name}: `agents: false` in repos.yml, a repository agents do not work in: nothing to check.")
+        return 0
+    with open(os.path.join(CENTRAL, "agents-block.md"), encoding="utf-8") as fh:
+        block = fh.read()
+    found = check(root, org.load(os.path.join(CENTRAL, "org.yml")), block)
     for line in found:
         print(line)
     if found:
-        print(f"{len(found)} instruction(s) contradict the organisation's block (docs/agents.md, \"Instructions that agree\")")
+        print(f"{len(found)} finding(s): the instructions agents read here do not agree with the organisation's block (docs/agents.md, \"Instructions that agree\")")
         return 1
     print("The instructions agents read agree with the organisation's block.")
     return 0

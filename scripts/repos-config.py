@@ -5,7 +5,7 @@
 says of it (#562, scripts/repos_conf.py): its kinds of project, each a pack
 in kinds/, over the paths it covers, with the roles of those paths, and its
 `project`, `design-system`, `repro`, `merge-queue`, `pre-pr`, `who-decides`,
-`dependabot`, `callers`, `required-checks` and `callers-hold-release`. This checks it, and the rest of repos.yml against it:
+`dependabot`, `callers`, `required-checks`, `callers-hold-release` and `agents`. This checks it, and the rest of repos.yml against it:
 
   - every kind has a pack in kinds/, every role is one of ROLES;
   - one repository's kinds never cover the same paths (a monorepo splits
@@ -19,7 +19,7 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
     by design), `dependabot` a map of ecosystems, `callers` a map of its
     callers' inputs to their values, `required-checks` (#842) a list of
     check names, none twice, `callers-hold-release` (#1175) true or
-    false;
+    false, `agents` (#1303) false (a repository agents do not work in);
   - the top-level maps keyed by repository that came before it (projects,
     design-system, repro, merge-queue, pre-pr, dependabot) are refused;
   - every repository `no-workflows` names is listed in `repos:`;
@@ -44,7 +44,7 @@ LEGACY = {"projects": "project", "design-system": "design-system", "dependabot":
 # Who decides (#588, scripts/deciders.py): a repository's exception.
 WHO_DECIDES = ("codeowners", "acceptor", "writers")
 ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks",
-              "callers-hold-release"}
+              "callers-hold-release", "agents"}
 
 
 def load(path):
@@ -138,6 +138,8 @@ def attribute_problems(name, entry, systems):
         out.append(f"{where}.required-checks: a list of check names, none twice")
     if "callers-hold-release" in entry and not isinstance(entry["callers-hold-release"], bool):
         out.append(f"{where}.callers-hold-release: {entry['callers-hold-release']!r} is not true or false")
+    if "agents" in entry and entry["agents"] is not False:
+        out.append(f"{where}.agents: {entry['agents']!r} is not false (a repository agents do not work in)")
     repro = entry.get("repro", False)
     if repro is False:  # none set, or no way by design
         return out
