@@ -169,3 +169,47 @@ def test_the_sweep_continues_a_ready_one_whose_own_check_is_fixable(ap):
     assert ap.sweep_step(pr, own_failed=True)[0] == "continue"
     assert ap.sweep_step(pr, ["autopilot:continue"], own_failed=True)[0] == ""
     assert ap.sweep_step(pr)[0] == ""
+
+
+# C2: the same failure after the round stops, and the board asks the maintainer.
+
+def test_the_same_failure_after_the_round_stops_and_asks_the_maintainer(ap, wt, monkeypatch, capsys):
+    need(ap, "own_fixable", "own_fix_apply")
+    need(wt, "OWN_SAME")
+    board, calls = {}, []
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: board.update(k))
+    main = [job("e2e / Playwright", "success", id_=7)]
+    log = ap.failed_steps(RAW)
+    first = ap.own_fixable([OWN], main, {OWN["id"]: log}, board, head=HEAD)
+    ap.own_fix_apply(REPO, 9, HEAD, first, dict(board), 7, [])
+    assert first["fix"] and board["own_fix_sig_head"] == HEAD
+    # The round pushed NEWER; the check fails there the same way (other
+    # timestamps, another job id).
+    again = dict(OWN, id=202)
+    later = ap.own_fixable([again], main, {202: log.replace("10:00", "11:30")}, dict(board), head=NEWER)
+    assert later["fix"] is False and later["same"] is True, later
+    labels_before = [c for c in calls if c[:2] == ("issue", "edit")]
+    ap.own_fix_apply(REPO, 9, NEWER, later, dict(board), 7, [])
+    assert board["own_fix_same"] == NEWER
+    assert [c for c in calls if c[:2] == ("issue", "edit")] == labels_before  # no new continue
+    item = pr_item(wt, board, head=NEWER)
+    assert wt.blocker(item, rounds=3) == (wt.OWN_SAME, wt.MAINTAINER)
+    waits = wt.waits_of(item, ["boss"])
+    assert waits["who"] == ["boss"] and "take it over" in waits["what"]
+    # A different failure at the newer head is a new round.
+    other = ap.own_fixable([again], main, {202: "  2) cart.spec.ts:40 the cart empties\n##[error]Process completed with exit code 1."}, dict(board), head=NEWER)
+    assert other["fix"] is True
+
+
+def test_the_continue_starts_no_round_on_the_same_failure(ap, monkeypatch, capsys):
+    need(ap, "own_fix_of")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("PR", "9")
+    monkeypatch.setattr(ap, "head_failed_jobs", lambda repo, head, run=None: [OWN])
+    monkeypatch.setattr(ap, "own_fix_of", lambda repo, pr, head, jobs=None: {"fix": False, "same": True, "jobs": [OWN], "sig": "a" * 16, "why": "same"})
+    assert ap.main(["head-gates-failed", NEWER]) == 0
+    assert capsys.readouterr().out.strip() == "false"
+    monkeypatch.setattr(ap, "own_fix_of", lambda repo, pr, head, jobs=None: {"fix": True, "same": False, "jobs": [OWN], "sig": "a" * 16, "why": "x"})
+    ap.main(["head-gates-failed", NEWER])
+    assert capsys.readouterr().out.strip() == "true"

@@ -4715,6 +4715,9 @@ def transient(log):
     return bool(TRANSIENT.search(log or ""))
 
 
+EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
+
+
 def own_fixable(head_jobs, main_jobs, logs, board, head=""):
     """Whether the failed checks of the repository's own at a pull
     request's head (#1318: not a gate, not fix_job) are the change's to fix
@@ -4752,7 +4755,10 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
             return dict(out, why=f"{name} failed on a transient error")
         if NOT_FOUND.search(log):
             return dict(out, why=f"{name} failed on a missing tool")
-    sig = failure_signature("\n".join(f"{j.get('workflow_name')} / {j.get('name')}\n{logs[j.get('id')]}" for j in sorted(own, key=lambda j: str(j.get("name")))))
+    # GitHub's own last line of every failed step says nothing of which
+    # failure it was: signed with it, two failures would be the same.
+    sig = failure_signature("\n".join(f"{j.get('workflow_name')} / {j.get('name')}\n{EXIT_LINE.sub('', logs[j.get('id')])}"
+                                      for j in sorted(own, key=lambda j: str(j.get("name")))))
     board = board if isinstance(board, dict) else {}
     if board.get("own_fix_sig") == sig and board.get("own_fix_sig_head") and board.get("own_fix_sig_head") != head:
         return dict(out, same=True, sig=sig, why="its own check fails the same way after the autopilot's round")
