@@ -171,3 +171,91 @@ def test_c7_conventions_runs_it_in_the_job_pull_request_calls():
     assert len(central) == 1 and central[0]["with"]["repository"] == "DiluxOne/.github"
     assert central[0]["with"]["persist-credentials"] is False
     assert "secrets." not in str(docs)
+
+
+class Out:
+    def __init__(self, stdout="", returncode=0, stderr=""):
+        self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
+
+
+def load_sync():
+    import importlib.util
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("sync_repos_1303_c8", ROOT / "scripts/sync-repos.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def fake_gh(name, files, calls):
+    """A gh that serves FILES ({path: text}) of repository o/NAME at main."""
+    import json
+
+    def gh(*args, check=True, input_text=None):
+        calls.append(args)
+        if args[:2] == ("api", f"repos/o/{name}/git/trees/main?recursive=1"):
+            return Out(json.dumps({"tree": [{"path": p, "type": "blob"} for p in files]}))
+        for path, text in files.items():
+            if args[:2] == ("api", f"repos/o/{name}/contents/{path}?ref=main"):
+                return Out(text)
+        out = Out("", 1, "gh: Not Found (HTTP 404)")
+        if check:
+            raise RuntimeError(out.stderr)
+        return out
+    return gh
+
+
+def test_c8_the_drift_lists_a_repositorys_coherence_findings(monkeypatch):
+    sync = load_sync()
+    monkeypatch.setattr(sync, "ORG", "o")
+    agents = "# AGENTS.md\n\n" + block() + "\n## Ours\n\nSee [the flow](https://github.com/o/mine/blob/main/docs/flow.md).\n"
+    calls = []
+    files = {"AGENTS.md": agents, "README.md": "# Mine\n", "docs/flow.md": "# Flow\n\n" + BAD + "\n"}
+    monkeypatch.setattr(sync, "gh", fake_gh("mine", files, calls))
+    found = sync.coherence_drift({"name": "mine", "defaultBranchRef": {"name": "main"}}, {}, block())
+    # The contradiction in a doc its AGENTS.md links to, and the missing CLAUDE.md.
+    assert len(found) == 2, found
+    assert any("docs/flow.md:3" in line and "rule 13" in line for line in found), found
+    assert any("CLAUDE.md" in line and "missing" in line for line in found), found
+    # AGENTS.md is not said twice: the drift already says when it lacks the block.
+    assert not any("AGENTS.md:" in line for line in found), found
+    # Every call reads: the drift writes nothing.
+    assert all(c[0] == "api" and "-X" not in c for c in calls), calls
+
+    # In step: nothing listed.
+    files.update({"CLAUDE.md": "@AGENTS.md\n", "docs/flow.md": "# Flow\n\n" + GOOD + "\n"})
+    assert sync.coherence_drift({"name": "mine", "defaultBranchRef": {"name": "main"}}, {}, block()) == []
+    # One that repos.yml marks `agents: false` is not read.
+    calls.clear()
+    assert sync.coherence_drift({"name": "mine"}, {"repos": {"mine": {"agents": False}}}, block()) == []
+    assert calls == []
+
+
+def test_c8_the_drift_runs_it_and_the_sync_writes_a_missing_agents_md_and_claude_md(monkeypatch):
+    sync = load_sync()
+    # The drift of a repository calls it.
+    import inspect
+    assert "coherence_drift(" in inspect.getsource(sync.drift)
+    # The files sync: a repository with neither gets both.
+    monkeypatch.setattr(sync, "ORG", "o")
+    opened = {}
+    monkeypatch.setattr(sync, "open_change", lambda repo, default, wanted, *a, **k: opened.update(wanted))
+    monkeypatch.setattr(sync, "repo_kind", lambda full, default: None)
+
+    def gh(*args, check=True, input_text=None):
+        if args[:2] == ("pr", "list"):
+            return Out("[]")
+        return Out("", 1, "gh: Not Found (HTTP 404)")
+    monkeypatch.setattr(sync, "gh", gh)
+    sync.sync_files({"name": "bare", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"}, {}, block(), False)
+    assert opened.get("CLAUDE.md") == "@AGENTS.md\n"
+    assert opened.get("AGENTS.md") == sync.with_block("# AGENTS.md\n", block())
+    # Both are paths the org-sync lane's files run may write.
+    import yaml
+    lane = yaml.safe_load((ROOT / "policy/autonomy.yml").read_text(encoding="utf-8"))["lanes"]["org-sync"]
+    assert {"AGENTS.md", "CLAUDE.md"} <= set(lane["origin"]["runs"]["files"]["paths"])
+    # One agents do not work in gets neither.
+    opened.clear()
+    sync.sync_files({"name": "bare", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"},
+                    {"repos": {"bare": {"agents": False}}}, block(), False)
+    assert "CLAUDE.md" not in opened and "AGENTS.md" not in opened

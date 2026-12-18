@@ -44,7 +44,8 @@
 # the `org-sync` lane below: in a repository
 # other than this one, it merges the files scripts/sync-repos.py keeps in
 # step (callers under .github/workflows/, .github/CODEOWNERS, the dx:org
-# block of AGENTS.md, dx.mk and its include, .github/dependabot.yml) only
+# block of AGENTS.md, dx.mk and its include, .github/dependabot.yml; a
+# missing AGENTS.md or CLAUDE.md it writes whole waits for a person) only
 # when they are what a commit a person already
 # merged here holds, and never a change of permissions or secrets.
 #
@@ -379,7 +380,9 @@ lanes:
       runs:
         files:
           branch: "chore/{issue}-org-shared-files"
-          paths: [".github/CODEOWNERS", "AGENTS.md"]
+          # #1303: AGENTS.md and CLAUDE.md are written whole when missing;
+          # those merge only by a person (not a block replaced in a base).
+          paths: [".github/CODEOWNERS", "AGENTS.md", "CLAUDE.md"]
         callers:
           branch: "ci/{issue}-org-workflow-callers"
           paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
