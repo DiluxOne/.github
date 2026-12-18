@@ -63,3 +63,17 @@ def test_c3_a_file_that_says_merge_main_into_the_autopilots_branch_fails(tmp_pat
     assert "rule 13" in lines[0], lines
     # Only that file is named.
     assert named(got.stdout) == [path]
+
+
+def test_c4_a_repository_whose_instructions_agree_passes(tmp_path):
+    root = repo(tmp_path, {
+        "AGENTS.md": "# AGENTS.md\n\n" + block() + "\n## Our own rules\n\n" + GOOD + "\nSee [the flow](docs/flow.md).\n",
+        "CLAUDE.md": "@AGENTS.md\n\nDo not rebase the autopilot's branch.\n",
+        "rules/x.instructions.md": "# Rule\n\nNobody pushes to the autopilot's branch while it works.\n",
+        ".claude/skills/s/SKILL.md": "---\nname: s\n---\n\nMerge `main` into your own branch before the pull request.\n",
+        "CONTRIBUTING.md": "# Contributing\n\nThe engine merges `main` into the autopilot's branch itself.\n",
+        "docs/flow.md": "# Flow\n\nThe bot resolves conflicts on the autopilot's pull request in its next round.\n",
+    })
+    got = run(root)
+    assert got.returncode == 0, got.stdout
+    assert named(got.stdout) == []
