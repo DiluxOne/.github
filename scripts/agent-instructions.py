@@ -54,7 +54,7 @@ MAX_BYTES = 512 * 1024
 SKIP_DIRS = {".git", "node_modules", "vendor", ".dx-central", ".dx-io", ".venv", "venv", "dist", "build"}
 # Hidden directories that hold instructions; any other is skipped.
 HIDDEN_KEPT = {".github", ".claude"}
-NEGATION = re.compile(r"(?i)\b(never|not|no longer|nobody|no one|don't|do not|does not|doesn't|instead of|neither|nor|without|stop|refuse[sd]?)\b|n't\b")
+NEGATION = re.compile(r"(?i)\b(never|not|no longer|nobody|no one|don't|do not|does not|doesn't|instead of|neither|nor|without)\b|n't\b")
 # The engine as the subject of what the pattern matched: it does it, and
 # says so (the sweep's update of a branch, #934).
 ENGINE = re.compile(r"(?i)\b(engine|bot|sweep|autopilot|workflow)\s+(itself\s+|also\s+|then\s+|already\s+)?$")
@@ -181,9 +181,15 @@ def contradictions(texts, rules):
     return out
 
 
+def safe(path):
+    """A path as one printable line: a file name is the repository's, so a
+    control character in it never starts a line of its own."""
+    return re.sub(r"[\x00-\x1f\x7f]", "?", path)
+
+
 def message(finding):
     path, line, says, rule = finding
-    return (f"{path}:{line}: tells an agent {says}, which contradicts rule {rule} of the organisation's block "
+    return (f"{safe(path)}:{line}: tells an agent {says}, which contradicts rule {rule} of the organisation's block "
             f"(agents-block.md; org.yml `{KEY}`)")
 
 
@@ -268,8 +274,12 @@ def mode_of(conf, repos, name):
 def annotation(line, level):
     """A finding line as a GitHub annotation on its file and line."""
     m = re.match(r"([^:\n]+):(\d+)?:?", line)
-    where = f"file={m.group(1)}" + (f",line={m.group(2)}" if m.group(2) else "") if m else ""
-    return f"::{level} {where}::{line}" if where else f"::{level}::{line}"
+
+    def prop(value):  # GitHub's escaping of a workflow command's property
+        return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+    text = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    where = f"file={prop(m.group(1))}" + (f",line={m.group(2)}" if m.group(2) else "") if m else ""
+    return f"::{level} {where}::{text}" if where else f"::{level}::{text}"
 
 
 def agents_work_in(repos, name):
@@ -313,6 +323,8 @@ def self_test():
         mode_of({"instruction-coherence": "required"}, {}, "b"), mode_of({}, {}, "")] == ["required", "warn", "required", "required"])
     ok("annotation: on the file and its line", [annotation("a/B.md:3: x", "error"), annotation("CLAUDE.md: missing", "warning")]
        == ["::error file=a/B.md,line=3::a/B.md:3: x", "::warning file=CLAUDE.md::CLAUDE.md: missing"])
+    ok("a file name never starts a line, nor breaks an annotation",
+       "\n" not in message(("a\n::stop-commands::x.md", 1, "s", 13)) and annotation("a,b.md:2: x", "error").startswith("::error file=a%2Cb.md,line=2::"))
     ok("linked: relative, resolved, inside", linked("docs/a.md", "[x](../b.md) [y](c.md#s) [z](https://e/x.md) [w](../../out.md)") == ["b.md", "docs/c.md"])
     two = contradictions({"AGENTS.md": "# A\n\n" + START + "\nmerge `main` into the autopilot's branch\n" + END + "\n\nmerge `main` into the autopilot's branch\n"}, rules)
     ok("the block aside, the line named", [(p, n) for p, n, _, _ in two] == [("AGENTS.md", 7)], two)
