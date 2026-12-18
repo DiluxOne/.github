@@ -2841,7 +2841,8 @@ jobs:
   # runs none of the pull request's code: it fetches the head, applies the
   # patch with git alone and runs the engine's own check, `no-widening.py
   # workflow-patch` (a permission raised, a new secret, a new trigger, an
-  # unpinned action). Only when it finds nothing does it mint the token that
+  # unpinned action or one of an unknown owner, a change to what a job that
+  # holds a secret or a write permission runs). Only when it finds nothing does it mint the token that
   # may write workflows, for this repository alone, push the patch and
   # continue the autopilot. A widening is not pushed: it goes on the board,
   # and the next round's agent gets it to fix; never `needs-human`, and no

