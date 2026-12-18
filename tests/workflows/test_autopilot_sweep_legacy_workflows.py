@@ -131,5 +131,7 @@ def test_c1_the_sweep_step_reads_the_board_and_marks_it_before_the_continue():
     assert "pr_board" in run and "receipts.py state get" in run
     assert "autopilot.py workflows-swept" in run
     assert run.index("autopilot.py workflows-swept") < run.index('--add-label "autopilot:continue"')
+    # The continue not asked for, the mark comes off again.
+    assert run.index('state set workflows_swept=') > run.index('--add-label "autopilot:continue"')
     # A counted round, never a free catch-up.
     assert '"a workflow patch from before #1305"*) free=false' in run

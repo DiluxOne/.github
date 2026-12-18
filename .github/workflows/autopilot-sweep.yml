@@ -495,7 +495,9 @@ jobs:
                 gh issue edit "$issue" --repo "$repo" --add-label "autopilot:continue" >/dev/null && continue
                 echo "::warning::$repo#$issue: the continue could not be asked for; its catch-up comes off."
                 failed="$failed $repo#$issue"
-                [ "$free" != true ] || GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup= || true ;;
+                [ "$free" != true ] || GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup= || true
+                # #1323 C1: and the entry's mark, so the next sweep tries again.
+                [ "$legacy" != true ] || GITHUB_REPOSITORY="$repo" NUMBER="$n" ITEM=pr python3 .dx-central/scripts/receipts.py state set workflows_swept= || true ;;
             esac
           done 3< "$RUNNER_TEMP/prs.txt"
           # The issues that wait for a pull request on the core (#563): the
