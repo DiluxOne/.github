@@ -36,6 +36,9 @@ signed by GitHub and show as Verified.
                            stands in for the edit history); exit 1, printing
                            nothing, when neither has it, 2 when the seal
                            could not be read
+  receipts.py open-parts   NODES (the issue's sub-issues, JSON) as the board's
+                           waits on its open parts, each with its URL
+                           (#1304), `null` when none is open
   receipts.py merged       when the issue closes as completed: the receipt
                            (issues/<n>/merged-<UTC>.json; a reopened and
                            merged-again issue gets another): PRD and Spec hashes, the
@@ -580,7 +583,26 @@ def waits_row(waits):
     whom = ", ".join(f"`{l}`" for l in logins) if logins else clean(waits.get("role") or "nobody")
     url = str(waits.get("url") or "")
     link = f" ([link]({url}))" if url.startswith("https://github.com/") else ""
-    return f"| Waits on | {whom}: {clean(waits.get('what'))}{link} |"
+    # #1304 C4: the open parts of an issue, each with its full URL.
+    parts = [p for p in waits.get("parts") or [] if isinstance(p, str) and PART_URL.fullmatch(p)]
+    listed = "".join(f"<br>{p}" for p in parts)
+    return f"| Waits on | {whom}: {clean(waits.get('what'))}{link}{listed} |"
+
+
+PART_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+")
+
+
+def open_parts(nodes):
+    """What an issue whose pull request merged still waits on (#1304 C4):
+    its open sub-issues (GraphQL's `subIssues` nodes: state, number, url,
+    repository), as the board's `waits`, one part per open one with its
+    full URL; None when none is open. Pure."""
+    parts = [str(n.get("url")) for n in (nodes if isinstance(nodes, list) else [])
+             if isinstance(n, dict) and n.get("state") == "OPEN" and PART_URL.fullmatch(str(n.get("url") or ""))]
+    if not parts:
+        return None
+    return {"role": "its open parts", "what": f"{len(parts)} open sub-issue(s) close first: the issue stays open until they do",
+            "parts": parts, "step": "parts@" + sha("\n".join(parts))[:16]}
 
 
 def logins_of(waits):
@@ -1343,6 +1365,11 @@ Normal
     check("C5 its state is carried, hidden, at the end", wb.rstrip().endswith(blk), True)
     check("C5 a role is named as one", waits_row({"role": "a maintainer", "what": "accept it", "url": "https://github.com/o/r/issues/7"}), "| Waits on | a maintainer: accept it ([link](https://github.com/o/r/issues/7)) |")
     check("C5 a link that is not GitHub's is not linked", "evil" in (waits_row({"who": "alice", "what": "x", "url": "https://evil.example"}) or ""), False)
+    parts = open_parts([{"state": "OPEN", "url": "https://github.com/o/a/issues/1"}, {"state": "CLOSED", "url": "https://github.com/o/b/issues/2"},
+                        {"state": "OPEN", "url": "https://github.com/o/c/issues/3"}, {"state": "OPEN", "url": "https://evil.example/4"}])
+    check("#1304 C4 an issue's open parts are what it waits on, each with its URL, never a closed one or a link off GitHub",
+          (parts["parts"], "https://github.com/o/c/issues/3" in waits_row(parts), open_parts([]), open_parts([{"state": "CLOSED", "url": "https://github.com/o/b/issues/2"}])),
+          (["https://github.com/o/a/issues/1", "https://github.com/o/c/issues/3"], True, None, None))
     # C1 (#801): the reproduction's step, its layer and its outcome, on the board.
     check("C1 (#801) the Reproduction row shows the step and the layer",
           repro_row({"step": "waiting", "layer": "browser"}), "| Reproduction | ⏳ waits to run · layer `browser` |")
@@ -1816,6 +1843,11 @@ def main(argv):
             return 2
         for row in rows:
             print(json.dumps(dict(row, repository=repo), sort_keys=True))
+        return 0
+    if mode == "open-parts":
+        # #1304 C4: NODES (JSON, the issue's sub-issues) as its board's
+        # waits on stdout; `null` when no part is open.
+        print(json.dumps(open_parts(json.loads(os.environ.get("NODES") or "null"))))
         return 0
     if mode in ("board", "state", "waits", "migrate"):
         comments = bot_comments(repo, number)
