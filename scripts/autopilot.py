@@ -4964,7 +4964,9 @@ def conflict_stop_body(conflicts, run_url="", default="main"):
     CONFLICT_FILES files, CONFLICT_HUNKS hunks a file and CONFLICT_CHARS,
     through stop_body, so `needs-human` and the board behave as for any
     stop. No list read: GitHub's page of the pull request names the files.
-    Pure but for stop_body's log line."""
+    Its one action is an answer in words, which the next round follows
+    (#1308): never a merge, a rebase or a resolution on the autopilot's
+    branch by a person. Pure but for stop_body's log line."""
     files = [f for f in conflicts or [] if isinstance(f, dict) and f.get("path")]
     out, size = [], 0
     for f in files[:CONFLICT_FILES]:
@@ -4987,7 +4989,8 @@ def conflict_stop_body(conflicts, run_url="", default="main"):
     why = (f"Main does not merge cleanly into the branch, and the round left these conflicts unresolved, "
            f"where both sides changed the same lines:\n\n{listed}")
     return stop_body(why, f"::error::{ref} does not merge into the branch: {len(files)} file(s) left in conflict",
-                     f"Merge {ref} into the branch and resolve these hunks so that both sides keep working, or take the pull request over.", run_url)
+                     "Say here, in words, how each listed hunk should end (which side it keeps, or how both keep working): "
+                     "the next round reads that answer and makes the merge from it.", run_url)
 
 
 # A failed conventions check (#699 C3): its errors, one per line, what each
