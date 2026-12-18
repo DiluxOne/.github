@@ -27,11 +27,25 @@ What blocks a pull request, read from GitHub, the first that applies:
                        (`rounds` on its board below autopilot-rounds):
                        the autopilot's fix round              the autopilot
                        its rounds are spent                   the maintainer
+                       a check of the repository's own that
+                       autopilot.py own-fix took at its head
+                       (#1318, `own_fix_head`: it passes on the
+                       default branch, no transient error, no
+                       missing tool): the autopilot's fix round  the autopilot
+                       the same failure after that round
+                       (`own_fix_same`)                        the maintainer
                        only a check no fix round re-runs (a
                        repository's own workflow)             the maintainer
   unresolved threads   a review conversation is open          its author
   the autopilot's work an autopilot draft                     the autopilot
   a draft              someone else's draft                   its author
+  its description      the autopilot's own, ready: the merge
+                       decision at its head found only that the
+                       description does not match the code
+                       (#1318, `description_mismatch_head`):
+                       the autopilot's round that corrects it  the autopilot
+                       its rounds are spent, or the same
+                       description after that round            the maintainer
   the merge's failure  the auto-merge could not turn on at its
                        head (#1267: scripts/merge-method.py,
                        `merge_failed` on its board): its method
