@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1323,
+  "prd_sha256": "9ec1170deaf201f271d6a60e06d3c34fdfb84a20e2debb5ff2ad661d96ebc8d9",
+  "prd": "### Problem\n\n#1305 removed the `/autopilot workflows` command and said that a board still holding a `workflows` entry from before the release is read as \"push it now\" by the next round. https://github.com/DiluxOne/diluxone-fm/pull/508 has such an entry: its patch was recorded at 2026-12-18T02:14Z, before #1305 merged at 03:03Z. Since then no autopilot round has run on it. Its board says it waits on the autopilot's work, so it stays stalled with nobody acting. Its last mention still tells the maintainer to comment `/autopilot workflows`. A maintainer who follows it gets no reply, because the command is gone.\n\n### Scope\n\n- A pull request whose board holds a `workflows` entry from before #1305 gets a round that checks the patch and pushes it or refuses it, as #1305 describes, without a person's comment.\n- A comment that names a removed command gets a reply. The reply says the command no longer exists and what happens instead.\n\n### Out of scope\n\n- The check's rules for what counts as a widening.\n\n### Acceptance criteria\n\n- [ ] C1: Given a pull request whose board holds a `workflows` entry recorded before #1305 and no autopilot round since, when the engine's sweep runs, then a round starts on it and the patch is pushed or refused with the widening lines on its board.\n- [ ] C2: Given a maintainer comments `/autopilot workflows` on a pull request, when the bot reads it, then it answers that the command was removed and that the engine pushes a safe patch itself.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-18T16:32:46Z",
+  "policy": "DiluxOne/.github@5652344fad475f50ea9ac36fbf74909ececc6c35",
+  "how": "own-bug"
+}
