@@ -233,7 +233,7 @@ def test_the_board_is_written_after_the_reset_by_its_own_job():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "autopilot.yml").read_text())
     jobs = wf["jobs"]
     noting = [j for j, job in jobs.items() if j != "rate-limited" and any(install_step(s) for s in job.get("steps") or []) and j != "where"]
-    assert set(noting) == {"prep", "spec", "draft", "work", "verify", "apply"}
+    assert set(noting) == {"prep", "spec", "draft", "work", "verify", "apply", "workflows"}
     for j in noting:
         steps = jobs[j]["steps"]
         rate = [s for s in steps if s.get("id") == "rate"]

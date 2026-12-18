@@ -6,12 +6,11 @@ later answer overrides the PRD where they differ (it was the other way
 round: "the PRD wins").
 C2: a change the agent makes to a caller the organisation's sync writes
 (sync-repos.py callers: each template's caller in the repository) is
-dropped from the workflow patch with a note, so the pull request never
-waits on `/autopilot workflows` for it.
-C3: on a pull request whose workflow patch waits on `/autopilot workflows`,
-an answer in words of someone who decides leaves that wait: review-reply.yml's
-answer job drops the patch from the board and the autopilot runs a round
-without it.
+dropped from the workflow patch with a note, so the engine never pushes
+it.
+C3 (#1304): a workflow patch on the board waits on no person, so an answer
+in words on its pull request is a hint like any other: review-reply.yml's
+answer job leaves the patch to the engine.
 C4: a maintainer's own Bug accepted with its writing is checked as G3
 checks it (`issue-schema.py check --stage spec`) before its PRD is sealed:
 a Spec that fails is not sealed nor accepted, and the issue says what G3
@@ -155,7 +154,10 @@ class World:
         return self.ap.main(["workflows-patch"])
 
     def marked(self):
-        return [c["body"] for c in self.comments if c["body"].startswith("<!-- dx-autopilot-workflows v1 ")]
+        """The patch the board keeps for the engine (#1304), if any."""
+        import base64
+        entry = self.board().get("workflows")
+        return [base64.b64decode(entry["patch_b64"]).decode("utf-8")] if entry else []
 
     def board(self):
         path = self.fx / "comments" / "8" / "board.md"
@@ -167,13 +169,13 @@ class World:
 def test_c2_synced_caller_change_is_dropped(tmp_path, monkeypatch, capsys):
     repo, both, only, owned = repository(tmp_path)
     # A patch with the synced caller and a workflow of the repository's own:
-    # only the own one waits for `/autopilot workflows`.
+    # only the own one is kept for the engine to push.
     (tmp_path / "both").mkdir()
     w = World(tmp_path / "both", monkeypatch, repo)
     assert w.patch(both) == 0
     [marked] = w.marked()
     assert ".github/workflows/mine.yml" in marked, marked
-    assert "plugin-checks.yml" not in marked, "the synced caller's change still waits for /autopilot workflows"
+    assert "plugin-checks.yml" not in marked, "the synced caller's change is still kept for a push"
     # The drop is said on the pull request, naming the file.
     notes = [b for b in w.posted if "plugin-checks.yml" in b and not b.startswith("<!-- dx-autopilot-workflows v1 ")]
     assert notes and "dropped" in notes[0] and "workflow-templates" in notes[0], w.posted
@@ -183,7 +185,7 @@ def test_c2_synced_caller_change_is_dropped(tmp_path, monkeypatch, capsys):
     w = World(tmp_path / "only", monkeypatch, repo)
     assert w.patch(only) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == "none"
-    assert w.marked() == [] and "workflows" not in w.board(), "a pull request waits on /autopilot workflows for a synced caller"
+    assert w.marked() == [] and "workflows" not in w.board(), "a synced caller's change is kept for a push"
     assert any("plugin-checks.yml" in b and "dropped" in b for b in w.posted), w.posted
     assert "needs-human" not in w.labels
     # A change the sync keeps is no synced change: it waits as any other.
@@ -202,7 +204,7 @@ with open(os.environ["DX_CALLS"], "a") as f:
 {body}
 """
 ENTRY = {"sha256": "5" * 64, "comment": f"{PR_URL}#issuecomment-1", "id": 1, "head": "a" * 40}
-WAITS = {"role": "a maintainer", "what": "comment /autopilot workflows on the pull request to push its workflow patch"}
+WAITS = {"role": "a maintainer", "what": "review the pull request"}
 
 
 def answer_on_workflows_wait(tmp_path, body, ready=False, in_thread=False, is_pr=True):
@@ -246,30 +248,15 @@ def answer_on_workflows_wait(tmp_path, body, ready=False, in_thread=False, is_pr
     return ran
 
 
-def test_c3_words_answer_leaves_workflows_wait(tmp_path):
+def test_c3_words_answer_is_no_wait_on_the_patch(tmp_path):
+    """#1304: the patch is the engine's to push, so a words answer neither
+    declines it nor asks for it; review-reply.yml has no branch for it."""
     ran = answer_on_workflows_wait(tmp_path / "words", "Leave it out: no version file, and no change to plugin-checks.yml.")
     sets = [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]]
-    assert any("workflows=" in c[5:] for c in sets), f"the workflow patch still waits: {ran.calls}"
-    declined = [json.loads(a.removeprefix("workflows_declined=")) for c in sets for a in c[5:] if a.startswith("workflows_declined=")]
-    assert declined and declined[0]["sha256"] == ENTRY["sha256"] and declined[0]["by"] == "boss", sets
-    # A round runs: dilux-bot's continue on the issue, and no person's label.
-    assert ["gh", "issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"] in ran.calls, ran.calls
+    assert not [c for c in sets if any(a.startswith("workflows") for a in c[5:])], sets
     assert not [c for c in ran.calls if any("needs-human" in str(a) for a in c)], ran.calls
-    # On a ready pull request the round is a fix round: its board carries the answer.
-    ran = answer_on_workflows_wait(tmp_path / "ready", "Leave it out.", ready=True)
-    sets = [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]]
-    assert any("workflows=" in c[5:] for c in sets) and any(a.startswith("answered_stop=") for c in sets for a in c[5:]), ran.calls
-    # A reply in a review thread is no words answer to the patch.
-    ran = answer_on_workflows_wait(tmp_path / "thread", "Why this line?", in_thread=True)
-    assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
-    # A comment on the issue is no words answer to the pull request's patch.
-    ran = answer_on_workflows_wait(tmp_path / "issue", "Leave it out.", ready=True, is_pr=False)
-    assert ["autopilot.py", "hint"] in ran.calls, ran.calls
-    assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"] and any("workflows" in a for a in c[5:])], ran.calls
-    # `/autopilot workflows` is the command's (issue-claim.yml), never a words answer.
-    ran = answer_on_workflows_wait(tmp_path / "command", "/autopilot workflows")
-    assert not [c for c in ran.calls if c[:5] == ["receipts.py", "pr", "9", "state", "set"]], ran.calls
-    assert not [c for c in ran.calls if "autopilot:continue" in c], ran.calls
+    text = (ROOT / ".github/workflows/review-reply.yml").read_text(encoding="utf-8")
+    assert "workflows_declined" not in text and "WORKFLOWS=" not in text and "/autopilot " + "workflows" not in text
 
 
 # --- C4 ----------------------------------------------------------------------
