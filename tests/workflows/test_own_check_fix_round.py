@@ -213,3 +213,64 @@ def test_the_continue_starts_no_round_on_the_same_failure(ap, monkeypatch, capsy
     monkeypatch.setattr(ap, "own_fix_of", lambda repo, pr, head, jobs=None: {"fix": True, "same": False, "jobs": [OWN], "sig": "a" * 16, "why": "x"})
     ap.main(["head-gates-failed", NEWER])
     assert capsys.readouterr().out.strip() == "true"
+
+
+# C3: a failure main has too, a transient error and a missing tool behave as today.
+
+@pytest.mark.parametrize("main_conclusion,log,why", [
+    ("failure", "Expected: 121, Received: 100", "fails at the head of the default branch too"),
+    ("success", "gh: HTTP 502: Bad Gateway (https://api.github.com/repos/o/r)", "transient"),
+    ("success", "##[error]The operation was canceled: connection reset by peer", "transient"),
+    ("success", "/home/runner/work/_temp/x.sh: line 3: wp: command not found", "missing tool"),
+    ("success", "sh: 1: composer: not found", "missing tool"),
+])
+def test_todays_paths_start_no_round(ap, main_conclusion, log, why):
+    need(ap, "own_fixable")
+    got = ap.own_fixable([OWN], [job("e2e / Playwright", main_conclusion, id_=7)], {OWN["id"]: log}, {}, head=HEAD)
+    assert got["fix"] is False and got["same"] is False and why in got["why"], got
+
+
+def test_a_check_main_has_not_run_or_an_unread_log_starts_no_round(ap):
+    need(ap, "own_fixable")
+    assert ap.own_fixable([OWN], [], {OWN["id"]: "x"}, {}, head=HEAD)["fix"] is False
+    assert ap.own_fixable([OWN], [job("e2e / Playwright", "success", id_=7)], {OWN["id"]: None}, {}, head=HEAD)["fix"] is False
+
+
+def test_the_transient_regex_is_one_definition(ap, wt):
+    need(ap, "TRANSIENT", "transient")
+    assert not hasattr(wt, "TRANSIENT")
+    assert wt.transient("HTTP 504 Gateway Timeout") is True and wt.transient("Expected: 121") is False
+
+
+def test_update_keeps_the_order_transient_then_main_red_then_own_fix(wt, monkeypatch):
+    need(wt, "own_fix_own")
+    item = pr_item(wt)
+    asked = []
+    # A transient error: run again once, and neither main-red nor own-fix is asked.
+    monkeypatch.setattr(wt, "rerun_transient", lambda repo, it: it.update(rerun=[1]))
+    got = wt.update(REPO, 9, ["boss"], read=lambda: item, put=lambda *a: None,
+                    red=lambda r, n: asked.append("main-red"), own=lambda r, n: asked.append("own-fix"))
+    assert asked == [] and got["role"] == wt.CHECKS
+    # A failure own-fix does not take (main has not run it, a missing tool): the maintainer, as today.
+    monkeypatch.setattr(wt, "rerun_transient", lambda repo, it: None)
+    got = wt.update(REPO, 9, ["boss"], read=lambda: pr_item(wt), put=lambda *a: None,
+                    red=lambda r, n: asked.append("main-red") or False, own=lambda r, n: asked.append("own-fix") or False)
+    assert asked == ["main-red", "own-fix"]
+    assert got["who"] == ["boss"] and got["what"] == wt.action(wt.NOT_RERUN)
+
+
+class Done:
+    def __init__(self, rc, out):
+        self.returncode, self.stdout, self.stderr = rc, out, ""
+
+
+def test_own_fix_own_reads_the_commands_answer(wt):
+    need(wt, "own_fix_own")
+    yes = json.dumps({"fix": True, "same": False, "jobs": ["e2e / Playwright"], "sig": "a" * 16, "why": "x"})
+    same = json.dumps({"fix": False, "same": True, "jobs": [], "sig": "a" * 16, "why": "same"})
+    no = json.dumps({"fix": False, "same": False, "jobs": [], "sig": "", "why": "main fails it too"})
+    seen = []
+    run = lambda out, rc: (lambda argv, **kw: seen.append((argv[-1], kw["env"]["OWN_FIX_APPLY"], kw["env"]["PR"])) or Done(rc, out))  # noqa: E731
+    assert [wt.own_fix_own(REPO, 9, run=run(yes, 0)), wt.own_fix_own(REPO, 9, run=run(same, 1)), wt.own_fix_own(REPO, 9, run=run(no, 1)),
+            wt.own_fix_own(REPO, 9, run=run("could not be read", 2))] == [True, True, False, False]
+    assert seen[0] == ("own-fix", "true", "9")
