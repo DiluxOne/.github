@@ -2489,7 +2489,8 @@ def next_step(state):
     answered its stop, ready only, #1009), dequeued, queue_failed,
     checks_failed: a gate of the pipeline failed at the head, or the review
     ended there without a verdict, #741; queue_drops, the board's drops of
-    the merge queue, #1179),
+    the merge queue, #1179; description_mismatch, the review found at the
+    head that the description does not match the code, #1318),
     runs, cap, round, rounds. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
@@ -2588,6 +2589,12 @@ def next_step(state):
         if rnd > rounds:
             return wait("claim", "anyone", f"its checks still fail and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "why": "a check of the pipeline failed at its head: one round from the failed jobs' log"}
+    if pr.get("description_mismatch"):
+        # #1318 C5: the review found, at its head and for this text, that
+        # the description does not match the code: a round corrects it.
+        if rnd > rounds:
+            return wait("claim", "anyone", f"its description still does not match the code and the autopilot spent its {rounds} rounds")
+        return {"action": "fix", "as": "fix", "why": "the review found its description does not match the code at its head: one round that corrects it"}
     if continue_as(False, pr.get("record"), pr.get("head") or "") == "fix":
         if rnd > rounds:
             return wait("claim", "anyone", f"the review still blocks and the autopilot spent its {rounds} rounds")
@@ -4783,6 +4790,45 @@ def own_fix_apply(repo, pr, head, got, board, issue, issue_labels):
     set_board(repo, pr, "pr", own_fix_head=head, own_fix_sig=got.get("sig"), own_fix_sig_head=head)
     if issue and "autopilot:continue" not in (issue_labels or []):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+
+
+def body_text(body):
+    """The review record's `text` of a description (claude-review.yml: the
+    SHA-256 of the body, carriage returns off, cut to 16). Pure."""
+    return hashlib.sha256(str(body or "").replace("\r", "").encode("utf-8")).hexdigest()[:16]
+
+
+def description_mismatch(record, head, body):
+    """Whether the review's last record says the description does not match
+    the code (#1318 C5), for this head and this description: its `sha` is
+    `head` and its `text` the body's (`body` as `gh --jq` prints it, one
+    newline more than the body). An edit the review has not read is not a
+    mismatch. Pure."""
+    if not isinstance(record, dict) or not head or record.get("sha") != head or record.get("description_matches") is not False:
+        return False
+    body = str(body or "")
+    return record.get("text") == body_text(body[:-1] if body.endswith("\n") else body)
+
+
+def describe_fix_apply(repo, pr, head, body, board, issue, issue_labels):
+    """#1318 C5: the review found the description of pull request `pr` does
+    not match the code at `head` (`description_mismatch_head` on its board,
+    merge-method.py person): `autopilot:continue` on the issue it closes,
+    whose run's next-step answers `fix`, once per head and description
+    (`description_fix_head`, `description_fix_text`, with the rounds spent
+    then, `description_fix_rounds`: the board's same-description stop).
+    True when it asked. Raises when the board or the label cannot be written."""
+    board = board if isinstance(board, dict) else {}
+    text = body_text(body)
+    if not head or board.get("description_mismatch_head") != head:
+        return False
+    if board.get("description_fix_head") == head and board.get("description_fix_text") == text:
+        return False
+    rounds = board.get("rounds") if isinstance(board.get("rounds"), int) else 0
+    set_board(repo, pr, "pr", description_fix_head=head, description_fix_text=text, description_fix_rounds=rounds)
+    if issue and "autopilot:continue" not in (issue_labels or []):
+        gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    return True
 
 
 def main_red_waiting(prs, number):
@@ -7609,6 +7655,13 @@ Clamp the value in Sum::add.
     check("#1318 own_fixable: the same signature at a newer head is the same failure; at its own head, still a round",
           (own_fixable([oj], om("success"), {1: "Expected: 121"}, {"own_fix_sig": ofix["sig"], "own_fix_sig_head": "h0"}, "h1")["same"],
            own_fixable([oj], om("success"), {1: "Expected: 121"}, {"own_fix_sig": ofix["sig"], "own_fix_sig_head": "h1"}, "h1")["fix"]), (True, True))
+    # #1318 C5: the review's mismatch at the head and for this description.
+    drec = {"sha": "h1", "description_matches": False, "text": body_text("b")}
+    check("#1318 C5 description_mismatch: at its head and text only; next-step's round for it, under the cap",
+          (description_mismatch(drec, "h1", "b\n"), description_mismatch(drec, "h2", "b\n"), description_mismatch(drec, "h1", "c\n"),
+           next_step({"issue": {}, "lane": "x", "round": 1, "pr": {"author_is_bot": True, "draft": False, "description_mismatch": True}})["action"],
+           next_step({"issue": {}, "lane": "x", "round": 4, "pr": {"author_is_bot": True, "draft": False, "description_mismatch": True}})["for"]),
+          (True, False, False, "fix", "claim"))
     if not failed:
         print("all tests passed")
     return failed
@@ -10487,6 +10540,49 @@ def main(argv):
             print(f"::warning::{repo}@{sha[:12]}: its runs could not be read ({str(err)[:200]}).", file=sys.stderr)
             print("false")
         return 0
+    if argv[:1] == ["description-mismatch"]:
+        # #1318 C5, for autopilot.yml's continue: `true` when the review's
+        # record (RECORD, a file) says, at HEAD and for the description in
+        # PR_BODY (a file, as `gh --jq` printed it), that the description
+        # does not match the code; `false` otherwise or unread.
+        try:
+            record = json.loads(open(os.environ.get("RECORD", ""), encoding="utf-8").read() or "null")
+            body = open(os.environ.get("PR_BODY", ""), encoding="utf-8").read()
+        except (OSError, ValueError):
+            record, body = None, ""
+        print("true" if description_mismatch(record, os.environ.get("HEAD", ""), body) else "false")
+        return 0
+    if argv[:1] == ["describe-fix"]:
+        # #1318 C5, for waiting.py update: pull request PR, the bot's own
+        # autopilot one, ready, whose board says the review found its
+        # description does not match the code at its head: the continue,
+        # once per head and description (describe_fix_apply), never under a
+        # run of its issue already queued or in progress (#934: the
+        # pipeline's own round may be the one). Exit 0 when it asked, 1
+        # when not, 2 when it could not be read or written.
+        try:
+            info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,body,closingIssuesReferences")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+            issue = issues[0]["number"] if issues else None
+            if issue and runs_busy(repo, issue):
+                print(f"#{issue}'s autopilot run is queued or in progress: no continue now")
+                return 1
+            issue_labels = json.loads(gh("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")) if issue else []
+            board, intact = board_state(repo, pr, "pr")
+            if not intact:
+                print(f"#{pr}'s board was edited by hand: no continue")
+                return 1
+            with contextlib.redirect_stdout(sys.stderr):
+                asked = describe_fix_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, issue, issue_labels)
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the description's round could not be asked for ({str(err)[:300]})")
+            return 2
+        print(f"#{pr}: the round that corrects its description is asked for." if asked else f"#{pr}: already asked for at this head and description.")
+        return 0 if asked else 1
     if argv[:1] == ["own-fix"]:
         # #1318: whether the failed checks of the repository's own at the
         # head of pull request PR are the change's to fix in a counted

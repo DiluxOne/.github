@@ -208,6 +208,26 @@ MAIN_RED, MAIN_ISSUE = "the failure on main", "the issue of the failure on main"
 # #1318: one whose own check fails the same way after the autopilot's
 # round for it (autopilot.py own-fix, `own_fix_same` on its board).
 OWN_SAME = "its own check fails the same way after its round"
+# #1318 C5: one whose description the review found not to match the code at
+# its head (merge-method.py person, `description_mismatch_head`) waits on the
+# autopilot's round that corrects it; the same description after that round
+# (`description_fix_text` at `description_fix_head`), on a person.
+DESCRIPTION_SAME = "its description still does not match after its round"
+
+
+def body_text(body):
+    """The review record's `text` of a description (claude-review.yml: the
+    SHA-256 of the body, carriage returns off, cut to 16). Pure."""
+    import hashlib
+    return hashlib.sha256(str(body or "").replace("\r", "").encode("utf-8")).hexdigest()[:16]
+
+
+def description_waits(pr, board, head):
+    """Whether the review's description mismatch at `head` is what the
+    autopilot's own ready pull request waits on (#1318 C5). Pure."""
+    author = ((pr.get("author") or {}).get("login") or "")
+    return ("autopilot" in names(pr.get("labels")) and author in BOT_LOGINS and not pr.get("isDraft")
+            and bool(head) and board.get("description_mismatch_head") == head)
 
 
 def fix_check(name, repo=None):
@@ -340,6 +360,18 @@ def blocker(pr, rounds=None):
     # #1267: the auto-merge could not turn on at this head (its method
     # could not be read, or `gh pr merge` failed): a person, and why,
     # ahead of its checks; a later head is decided again.
+    # #1318 C5: the decision at this head found only that the description
+    # does not match the code: the autopilot's round corrects it, under the
+    # rounds' cap; the same description after it, a person.
+    if description_waits(pr, board, head):
+        done = rounds_spent(labels, board)
+        fix_rounds = board.get("description_fix_rounds")
+        if ("body" in pr and board.get("description_fix_head") == head and board.get("description_fix_text") == body_text(pr.get("body"))
+                and isinstance(fix_rounds, int) and done > fix_rounds):
+            return DESCRIPTION_SAME, MAINTAINER
+        if done >= (rounds_cap() if rounds is None else rounds):
+            return ROUNDS_SPENT, MAINTAINER
+        return FIX_ROUND, AUTOPILOT
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
@@ -423,6 +455,7 @@ ACTIONS = {
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed, which no fix round runs again: read it and decide (run it again, or take it over)",
     OWN_SAME: "its own check fails the same way after the autopilot's round: read it and decide (take it over, or close it)",
+    DESCRIPTION_SAME: "the review still finds its description does not match the code after the autopilot's round: correct it, or take it over",
     "a draft": "finish the draft and mark it ready",
     "a person's merge": "review it and merge it",
     "the claimed work": "open the pull request for the claimed issue",
@@ -728,11 +761,22 @@ def own_fix_own(repo, number, run=None):
     return res.returncode in (0, 1) and isinstance(got, dict) and bool(got.get("fix") or got.get("same"))
 
 
-def update(repo, number, maintainers, read=None, put=None, red=None, own=None):
+def describe_fix_own(repo, number, run=None):
+    """#1318 C5: an autopilot pull request whose board waits on the round
+    that corrects its description asks autopilot.py describe-fix, which
+    asks for the continue once per head and description. True when it did.
+    run is for the self-test."""
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, PR=str(number))
+    res = (run or subprocess.run)([sys.executable, os.path.join(HERE, "autopilot.py"), "describe-fix"], env=env, capture_output=True, text=True)
+    print((res.stdout or "").strip() or (res.stderr or "").strip())
+    return res.returncode == 0
+
+
+def update(repo, number, maintainers, read=None, put=None, red=None, own=None, desc=None):
     """One item: whom it waits on now, handed to receipts.py waits (its
     board and one mention). A closed one waits on nobody. read and put are
-    for the self-test, red and own its stand-ins for main_red_own and
-    own_fix_own. Returns the waits."""
+    for the self-test, red, own and desc its stand-ins for main_red_own,
+    own_fix_own and describe_fix_own. Returns the waits."""
     if read is None:
         owner, name = repo.split("/", 1)
         read = lambda: json.loads(gh("api", "graphql", "-f", f"query={ONE}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))["data"]["repository"]["issueOrPullRequest"]
@@ -746,6 +790,11 @@ def update(repo, number, maintainers, read=None, put=None, red=None, own=None):
         # main has too waits on its issue, then own-fix.
         if not item.get("rerun") and ((red or main_red_own)(repo, number) or (own or own_fix_own)(repo, number)):
             item = read()
+    if item and item.get("state") == "OPEN" and is_pr(item) and blocker(item) == (FIX_ROUND, AUTOPILOT):
+        commits = (item.get("commits") or {}).get("nodes") or []
+        head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+        if description_waits(item, board_of(item)[0], head):
+            (desc or describe_fix_own)(repo, number)
     waits = waits_of(item, maintainers) if item and item.get("state") == "OPEN" else None
     (put or receipts_waits)(repo, number, item or {}, waits)
     return waits
@@ -993,6 +1042,17 @@ def self_test():
     finally:
         globals()["board_of"] = real_board
     check("#1318 the same failure's action names the round", "after the autopilot's round" in action(OWN_SAME), True)
+    # #1318 C5: a description the review found wrong at this head.
+    try:
+        for keys, want in (({"description_mismatch_head": own_head}, (FIX_ROUND, AUTOPILOT)),
+                           ({"description_mismatch_head": own_head, "description_fix_head": own_head, "description_fix_text": body_text(""),
+                             "description_fix_rounds": 0, "rounds": 1}, (DESCRIPTION_SAME, MAINTAINER))):
+            globals()["board_of"] = lambda item, read_all=None, k=keys: (dict(k), True)
+            ready = {"number": 1, "isDraft": False, "author": own["author"], "labels": own["labels"], "body": "",
+                     "commits": {"nodes": [{"commit": {"oid": own_head, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
+            check(f"#1318 C5 its description, {sorted(keys)[:2]}: {want[0]}", blocker(ready, rounds=3), want)
+    finally:
+        globals()["board_of"] = real_board
     # #1267: a merge the auto-merge could not turn on at this head waits on
     # the maintainer with why, ahead of its checks; a later head is its
     # checks' again.

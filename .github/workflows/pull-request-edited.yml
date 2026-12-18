@@ -83,6 +83,7 @@ jobs:
       blocking: ${{ needs.review.outputs.blocking }}
       enabled: ${{ needs.review.outputs.auto-merge }}
       description-ok: ${{ needs.review.outputs.description-ok }}
+      description-mismatch: ${{ needs.review.outputs.description-mismatch }}
     secrets: inherit
 
   autopilot-fix:
