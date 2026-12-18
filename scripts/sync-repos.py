@@ -52,7 +52,10 @@ archived and not excluded in repos.yml:
   project   the repository linked to its Project (its entry's `project`);
             said when it has none.
   files     repos.yml `files` (CODEOWNERS), the opening block of
-            AGENTS.md (agents-block.md, between its dx:org markers) and, in
+            AGENTS.md (agents-block.md, between its dx:org markers; a
+            repository agents work in with no AGENTS.md gets one of the
+            block alone, and one with no CLAUDE.md a CLAUDE.md of
+            `@AGENTS.md`, #1303) and, in
             a public repository (its visibility on GitHub) whose kind's pack
             names a `readme-block`, that block at the end of its README.md,
             between its dx:dev-build markers (#1128; never a README.md
@@ -199,7 +202,11 @@ archived and not excluded in repos.yml:
             placeholder, the checks its merge queue would wait for that do
             not run on merge_group, and its own commit rules (commit-msg
             hook, commitlint, AGENTS.md, CONTRIBUTING.md) that match org.yml
-            `conventions-contradictions`; for the organisation, a ruleset
+            `conventions-contradictions`, and what the coherence check of
+            the instructions agents read finds (#1303,
+            scripts/agent-instructions.py: a CLAUDE.md missing or not
+            pointing to AGENTS.md, an instruction file that matches
+            `instruction-contradictions`); for the organisation, a ruleset
             still naming its repositories, and (#748) a `workflows` rule
             still in "org: main", "org: required workflow" covering the test
             repository, an organisation ruleset with no `ref_name`, and a
@@ -1309,10 +1316,19 @@ def sync_files(repo, conf, block, dry, part="files"):
             if read(path) != content:
                 wanted[path] = content
         agents = read("AGENTS.md")
-        if agents is None:
-            print("  no AGENTS.md: the organisation's block waits until the repository has one")
+        # #1303: a repository agents work in (all, unless repos.yml says
+        # `agents: false`) gets an AGENTS.md of the block alone and a
+        # CLAUDE.md that points to it when it has none, so every agent
+        # reads the same rules.
+        works_in = _script("agent_instructions", "agent-instructions.py").agents_work_in(conf, repo["name"])
+        if agents is None and works_in:
+            wanted["AGENTS.md"] = with_block("# AGENTS.md\n", block)
+        elif agents is None:
+            print("  no AGENTS.md, and repos.yml says agents do not work here (`agents: false`)")
         elif with_block(agents, block) != agents:
             wanted["AGENTS.md"] = with_block(agents, block)
+        if works_in and read("CLAUDE.md") is None:
+            wanted["CLAUDE.md"] = "@AGENTS.md\n"
         # A public repository whose kind's pack names a README block: its
         # README.md says where its development build is (#1128). Its
         # visibility is GitHub's (`gh repo list`), never a list.
@@ -3912,7 +3928,39 @@ def drift(repo, conf, labels, block, current=0):
     found += adoption_drift(repo, conf)
     if listed(repo["name"]) is not None:
         found += contradictions(conventions_texts(full, default), sys.modules["org"].load().get("conventions-contradictions") or [])
+    found += coherence_drift(repo, conf, block)
     return found
+
+
+def coherence_drift(repo, conf, block):
+    """#1303: what the coherence check (scripts/agent-instructions.py) finds
+    on a repository's default branch, read through the API: its instruction
+    files that contradict the organisation's block, and a CLAUDE.md missing
+    or not pointing to AGENTS.md (an AGENTS.md without the block the drift
+    says already). Nothing for a repository agents do not work in."""
+    coherence = _script("agent_instructions", "agent-instructions.py")
+    if not coherence.agents_work_in(conf, repo["name"]):
+        return []
+    full = f"{ORG}/{repo['name']}"
+    default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
+    out = gh("api", f"repos/{full}/git/trees/{default}?recursive=1", check=False)
+    if out.returncode != 0 and "404" not in out.stderr and "409" not in out.stderr:
+        raise RuntimeError(f"could not list its files: {out.stderr.strip()[:200]}")
+    tree = (json.loads(out.stdout or "{}") or {}).get("tree") or [] if out.returncode == 0 else []
+    paths = [t.get("path") for t in tree if isinstance(t, dict) and t.get("type") == "blob" and str(t.get("path", "")).endswith(".md")]
+
+    def read(path):
+        got = gh("api", f"repos/{full}/contents/{path}?ref={default}", "-H", "Accept: application/vnd.github.raw", check=False)
+        if got.returncode == 0:
+            return got.stdout
+        if "404" in got.stderr or "Not Found" in got.stderr:
+            return None
+        raise RuntimeError(f"could not read {path}: {got.stderr.strip()[:200]}")
+    texts = coherence.gather(paths, read, f"https://github.com/{ORG}/{repo['name']}/blob/")
+    rules = coherence.rules_of(sys.modules["org"].load())
+    lines = [coherence.message(f) for f in coherence.contradictions(texts, rules)]
+    lines = [line for line in coherence.required_files(read, block) if line.startswith("CLAUDE.md:")] + lines
+    return [f"its instructions: {line} (scripts/agent-instructions.py)" for line in lines]
 
 
 def signed_test(check):
@@ -4589,6 +4637,8 @@ def dependabot_test(check, conf, labels, block):
             return Out(conf["files"][".github/CODEOWNERS"])
         if joined.startswith("api repos/o/r/contents/AGENTS.md"):
             return Out(with_block("# AGENTS.md\n", block))
+        if joined.startswith("api repos/o/r/contents/CLAUDE.md"):
+            return Out("@AGENTS.md\n")
         if joined == "api repos/o/r/automated-security-fixes":
             return Out(json.dumps({"enabled": state["fixes"], "paused": False}))
         if args[:2] == ("label", "list"):
@@ -5224,6 +5274,8 @@ def ai_plugin_drift_test(check, conf, labels, block):
                 return Out(content)
         if joined.startswith(f"{base}/contents/AGENTS.md?ref="):
             return Out(with_block("# AGENTS.md\n", block))
+        if joined.startswith(f"{base}/contents/CLAUDE.md?ref="):
+            return Out("@AGENTS.md\n")
         if joined.startswith(f"api --paginate --slurp repos/o/{name}/rulesets"):
             return Out(json.dumps([[{"id": 1, "source_type": "Repository"}]]))
         if joined == f"{base}/rulesets/1":
@@ -6105,7 +6157,7 @@ def self_test():
     runs = policy["lanes"][LANE]["origin"]["runs"]
     check("org-sync: the branch a files run opens is the lane's", "chore/{}-org-shared-files".format(7) == runs["files"]["branch"].format(issue=7), runs)
     check("org-sync: every file a files run writes is in the lane's paths",
-          all(any(autonomy.path_matches(p, pat) for pat in runs["files"]["paths"]) for p in list((conf.get("files") or {})) + ["AGENTS.md"]), runs)
+          all(any(autonomy.path_matches(p, pat) for pat in runs["files"]["paths"]) for p in list((conf.get("files") or {})) + ["AGENTS.md", "CLAUDE.md"]), runs)
     check("org-sync: the branch a callers run opens is the lane's", "ci/{}-org-workflow-callers".format(7) == runs["callers"]["branch"].format(issue=7), runs)
     check("org-sync: a caller is in the lane's paths", any(autonomy.path_matches(".github/workflows/issues.yml", pat) for pat in runs["callers"]["paths"]), runs)
     # What a callers run writes, as the lane's merge reads it: an input the

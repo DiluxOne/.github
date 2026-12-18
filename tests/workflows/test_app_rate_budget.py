@@ -168,6 +168,7 @@ def test_c2_in_step_repository_gets_no_write(monkeypatch):
                    for l in mod.labels_for(repo, labels)]
     files = {p: c for p, c in (conf.get("files") or {}).items()}
     files["AGENTS.md"] = mod.with_block("# AGENTS.md\n\nThe repository's own rules.\n", block)
+    files["CLAUDE.md"] = "@AGENTS.md\n"
     callers = mod.new_callers({}, conf, None, "main", name=name)
     files.update(callers)
     calls = []

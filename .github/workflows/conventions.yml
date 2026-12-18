@@ -32,8 +32,11 @@ name: Conventions
 # `attribution` is `warn`, a failure once it is `required`.
 # The checks themselves are scripts/conventions.sh,
 # which scripts/local-review.sh runs before a pull request is opened. Plus a docs check whenever the caller runs (pull requests and
-# pushes to main): relative Markdown links resolve, and no retired product
-# name comes back.
+# pushes to main): relative Markdown links resolve, no retired product
+# name comes back, and the instructions agents read agree with the
+# organisation's block, with AGENTS.md and a CLAUDE.md that points to it
+# there (#1303, scripts/agent-instructions.py; a warning while org.yml
+# `instruction-coherence` is `warn`, a failure where it is `required`).
 #
 #   Called by org-pull-request.yml, the organisation's required pipeline,
 #   for every repository, and by this repository's own pull-request.yml;
@@ -335,3 +338,28 @@ jobs:
             echo "::error::A retired product name is back (see the lines above)."
             exit 1
           fi
+
+      # #1303: the instructions agents read here (AGENTS.md, CLAUDE.md, rule
+      # files, `.claude/` agents, commands and skills, CONTRIBUTING.md and
+      # what they link to) agree with the organisation's block, and AGENTS.md
+      # and a CLAUDE.md that points to it are there. The patterns and the
+      # block come from the engine's checkout, never the pull request's; its
+      # files are only text that gets matched, nothing of it runs, so it holds
+      # on a fork's pull request too, with no secret. A finding fails the
+      # check where `instruction-coherence` is `required` (org.yml, repos.yml),
+      # and is a warning under `warn`.
+      - name: Checkout the coherence check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ github.repository == 'DiluxOne/.github' && github.event.pull_request.head.sha || inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
+
+      - name: The organisation's configuration (#197)
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+
+      - name: Instructions agents read agree with the organisation's block
+        env:
+          REPO: ${{ github.event.repository.name }}
+        run: python3 -I .dx-central/scripts/agent-instructions.py --root . --repo "$REPO" --annotate

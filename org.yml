@@ -45,6 +45,14 @@ pre-pr: optional
 # `required` once the repositories are in step, so no open pull request is
 # stopped by the release that brings the check.
 attribution: warn
+# The coherence check of the instructions agents read (#1303,
+# scripts/agent-instructions.py, in the "Docs (links and names)" check):
+# `warn` lets a pull request whose AGENTS.md, CLAUDE.md or other instruction
+# files contradict the organisation's block (or lack AGENTS.md and a
+# CLAUDE.md that points to it) pass with a warning on each finding;
+# `required` fails it. A repository's exception is repos.yml's. It turns
+# `required` once the drift check lists no repository.
+instruction-coherence: warn
 # The security gate (#956, scripts/security-gate.py, policy/security-gate.yml):
 # leaked secrets, insecure code (the OWASP Top 10 and language rules),
 # dependencies with known vulnerabilities and unsafe GitHub workflows, on
@@ -136,3 +144,34 @@ conventions-contradictions:
     says: 'a "Generated with …" footer, where the organisation''s is the AI line (`🤖 AI-generated · <model> (<maker>)`)'
     listed: ["End the commit body with 🤖 Generated with Claude Code."]
     kept: ["Never \"Generated with …\".", "End it with `🤖 AI-generated · Claude Opus 5.5 (Anthropic)`."]
+# What the instructions an agent reads say that contradicts the
+# organisation's block (#1303, scripts/agent-instructions.py): each pattern
+# is matched against every paragraph of a repository's AGENTS.md (the dx:org
+# block aside), CLAUDE.md, rule files (`*.instructions.md`, `rules/*.md`),
+# `.github/copilot-instructions.md`, `.claude/` agents, commands and skills,
+# CONTRIBUTING.md and the Markdown they link to; a negation before it in its
+# sentence ("never", "do not", "nobody"), or the engine as its subject, is no
+# contradiction. `rule` is the block's rule it contradicts; `listed` and
+# `kept` are its fixtures, which `agent-instructions.py --test` runs. A
+# contradiction a review finds becomes one entry here.
+instruction-contradictions:
+  - pattern: '(?i)\bmerg(e|es|ing)\s+`?(origin/)?(main|master|the\s+base(\s+branch)?|the\s+default\s+branch)`?\s+into\s+(the\s+|an\s+|its\s+)?autopilot([''’]s)?\s+(branch|pull\s+request|PR)\b'
+    says: "to merge `main` into the autopilot's branch, which the engine brings in step itself"
+    rule: 13
+    listed: ["When it is behind, merge `main` into the autopilot's branch and resolve the conflict.", "Merging main into the autopilot pull request fixes a red check."]
+    kept: ["Never merge `main` into the autopilot's branch.", "The engine merges `main` into the autopilot's branch itself (#934).", "Nobody merges `main` into the autopilot's branch while it works.", "Merge `main` into your own branch before the pull request."]
+  - pattern: '(?i)\brebas(e|es|ing)\s+(the\s+|an\s+|its\s+)?autopilot([''’]s)?\s+(branch|pull\s+request|PR)\b'
+    says: "to rebase the autopilot's branch, which the engine brings in step itself"
+    rule: 13
+    listed: ["Rebase the autopilot's branch on `main` when it is behind."]
+    kept: ["Do not rebase the autopilot's branch.", "Rebase your branch on `main`."]
+  - pattern: '(?i)\bpush(es|ing)?\s+((a|your|the|new)\s+)?(commits?\s+|fix(es)?\s+|changes?\s+)?(to|onto|on)\s+(the\s+|an\s+|its\s+)?autopilot([''’]s)?\s+(branch|pull\s+request|PR)\b'
+    says: "to push to the autopilot's branch, which loses the run's work"
+    rule: 13
+    listed: ["If its check is red, push a fix to the autopilot's branch.", "Pushing commits onto an autopilot pull request is fine."]
+    kept: ["Never push to the autopilot's branch: answer in words.", "Push a fix to your branch."]
+  - pattern: '(?i)\bresolv(e|es|ing)\s+((the|its)\s+)?(merge\s+)?conflicts?\s+(on|in|of)\s+(the\s+|an\s+|its\s+)?autopilot([''’]s)?\s+(branch|pull\s+request|PR)\b'
+    says: "to resolve the conflicts of the autopilot's branch, which the engine resolves itself"
+    rule: 13
+    listed: ["Resolve the conflicts on the autopilot's pull request by hand."]
+    kept: ["The bot resolves conflicts on the autopilot's branch in its next fix round.", "Resolve the conflicts on your pull request."]

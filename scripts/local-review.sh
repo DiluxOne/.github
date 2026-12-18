@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The pull request's checks, run before the pull request exists: the same
-# conventions (scripts/conventions.sh), the same risk floor (scripts/policy.py)
+# conventions (scripts/conventions.sh) and coherence of the instructions agents
+# read (scripts/agent-instructions.py), the same risk floor (scripts/policy.py)
 # and the same review brief (scripts/review-brief.sh) the Claude review reads,
 # then that review through the local Claude Code CLI, on the contributor's own
 # account. A branch that comes out clean here is what the paid review on
@@ -206,6 +207,12 @@ gate_trusted=''
 [ -z "$login" ] || gate_trusted=$(sed -n 's/^trusted=//p' "$work/gate.out" | tail -1)
 BRANCH=$branch TITLE=$title BODY=$body BASE=$BASE HEAD_REF=$HEAD SECTIONS=$sections KIND=$gate_kind TRUSTED=$gate_trusted \
   bash "$CENTRAL/scripts/conventions.sh" || conventions=1
+# The instructions agents read agree with the organisation's block (#1303),
+# as the "Docs (links and names)" check says on GitHub: a warning, or a
+# failure where `instruction-coherence` is `required`.
+repo_name=$(git remote get-url origin 2>/dev/null | sed -E 's#.*/##; s#\.git$##' || true)
+[ -n "$repo_name" ] || repo_name=$(basename "$(git rev-parse --show-toplevel)")
+python3 -I "$CENTRAL/scripts/agent-instructions.py" --root . --repo "$repo_name" || conventions=1
 # The accepted-issue gate asks GitHub whether the issue is accepted, which
 # only CI can do once the pull request exists; here, the description must at
 # least close an issue.

@@ -31,7 +31,7 @@ def run(sync, monkeypatch, readme, kind="wordpress-plugin", visibility="PUBLIC")
     """What sync_files proposes for one repository: {path: content}, or None
     when it opens nothing."""
     agents = sync.with_block("# AGENTS.md\n", BLOCK)
-    files = {"AGENTS.md": agents, "README.md": readme}
+    files = {"AGENTS.md": agents, "CLAUDE.md": "@AGENTS.md\n", "README.md": readme}
 
     def fake(*args, check=True, input_text=None):
         joined = " ".join(args)
