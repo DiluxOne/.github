@@ -6879,16 +6879,20 @@ Clamp the value in Sum::add.
         # #498: the guard runs as written; a workflow change is pushed only
         # in the organisation's own repository, and only there is the
         # workflows permission asked for.
-        guard = re.search(r"if grep -q '\^\\\.github/workflows/'.*?\n\s*fi", pushed, re.S).group(0)
-        def guarded(engine, changed):
+        # #1308: the guard also splits a round whose merge of main alone
+        # changed a workflow (git diff against the branch, stubbed here).
+        guard = re.search(r"if \{? ?grep -q '\^\\\.github/workflows/'.*?\n\s*fi", pushed, re.S).group(0)
+        def guarded(engine, changed, merged=False):
             # #1045: outside the engine the commits are split, never refused.
-            script = "python3() { echo split; }\nnew=n\n" + guard + "\necho \"new=$new\""
+            script = ("python3() { echo split; }\ngit() { return %d; }\nnew=n\n" % (1 if merged else 0)) + guard + "\necho \"new=$new\""
             r = subprocess.run(["bash", "-c", script], env={"PATH": os.environ.get("PATH", ""), "ENGINE": engine, "changed": changed,
                                                            "RUNNER_TEMP": "/tmp"}, capture_output=True, text=True)
             return r.returncode, r.stdout.strip().splitlines()[-1]
         check("#498 #1045 a workflow change is split outside the organisation's repository (the rest pushed, the patch left), pushed whole in it",
               (guarded("false", ".github/workflows/x.yml\nREADME.md"), guarded("true", ".github/workflows/x.yml"), guarded("false", "scripts/x.py")),
               ((0, "new=split"), (0, "new=n"), (0, "new=n")))
+        check("#1308 C1: a round whose merge of main alone changed a workflow is split outside the organisation's repository, pushed whole in it",
+              (guarded("false", "scripts/x.py", merged=True), guarded("true", "scripts/x.py", merged=True)), ((0, "new=split"), (0, "new=n")))
         applied = next(st for st in steps("apply") if st.get("id") == "applied")
         token = next(st for st in steps("apply") if st.get("id") == "bot")["with"]
         here = "github.repository == format('{0}/.github', github.repository_owner)"
