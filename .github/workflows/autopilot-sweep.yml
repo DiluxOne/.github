@@ -12,7 +12,12 @@ name: Autopilot in step with main
 # set before the continue, makes it a free run, #563, #802). A draft only behind main,
 # with no conflicting hunk, is updated the same way (#563): a step with no
 # model, so no run is spent on it; a draft in conflict is left alone: its
-# own run merges main first. A ready one whose gate failed at its head
+# own run merges main first. A draft with no round, no commit and no board
+# change for 48 hours (#1304: its head commit's date, its board's and its
+# issue's board's last change) gets `autopilot:continue`, a counted round
+# within its runs cap; when next-step says it waits on something that is
+# not a round (`needs-human`, an answer), the reason goes on its board
+# instead (autopilot.py no-round), once per reason. A ready one whose gate failed at its head
 # after main moved under it (#1292: autopilot.py head-gates-failed, from its
 # runs, and main's commits its head lacks, from compare) gets
 # `autopilot:continue` too, a counted fix round from the failed jobs' log,
@@ -366,7 +371,7 @@ jobs:
             # GitHub works out the merge state after main moves: UNKNOWN
             # until then, read again; still unknown, the next sweep has it.
             for _ in 1 2 3 4 5; do
-              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences) || { pr=""; break; }
+              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences,body) || { pr=""; break; }
               [ "$(jq -r .mergeStateStatus <<<"$pr")" = UNKNOWN ] || break
               sleep 5
             done
@@ -389,8 +394,21 @@ jobs:
                 case $ahead in ''|0|*[!0-9]*) ;; *) main_moved=true ;; esac
               fi
             fi
+            # #1304 C6: a draft's idle time, from the latest of its head
+            # commit's date, its board's and its issue's board's last change
+            # (every autopilot run writes the issue's). Unread, none.
+            head_at=""; board_at=""; issue_board_at=""
+            if [ "$(jq -r .isDraft <<<"$pr")" = true ]; then
+              head_at=$(gh api "repos/$repo/commits/$(jq -r .headRefOid <<<"$pr")" --jq .commit.committer.date 2>/dev/null) || head_at=""
+              board_at=$(gh api "repos/$repo/issues/$n/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .updated_at' 2>/dev/null | tail -n 1) || board_at=""
+              if [ -n "$issue" ]; then
+                issue_board_at=$(gh api "repos/$repo/issues/$issue/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .updated_at' 2>/dev/null | tail -n 1) || issue_board_at=""
+              fi
+            fi
             out=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" --argjson failed "$checks_failed" --argjson moved "$main_moved" \
-              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved}' | python3 .dx-central/scripts/autopilot.py sweep)
+              --arg head_at "$head_at" --arg board_at "$board_at" --arg issue_board_at "$issue_board_at" \
+              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at}' \
+              | python3 .dx-central/scripts/autopilot.py sweep)
             what=${out%%$'\t'*}
             echo "$repo#$n: ${what:-nothing}: ${out#*$'\t'}"
             case $what in
@@ -408,6 +426,12 @@ jobs:
                 fi
                 gh api -X PUT "repos/$repo/pulls/$n/update-branch" -f expected_head_sha="$(jq -r .headRefOid <<<"$pr")" >/dev/null \
                   || echo "::warning::$repo#$n: main could not be merged into it." ;;
+              note)
+                # #1304 C6: an idle draft whose next step is no round: why,
+                # on its board, once per reason (which resets its idle time).
+                GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" NO_ROUND_WHY="${out#*$'\t'}" \
+                  NO_ROUND_NEXT="the step it waits on is taken, then the autopilot goes on" python3 .dx-central/scripts/autopilot.py no-round \
+                  || echo "::warning::$repo#$n: its board could not say why no round starts." ;;
               continue)
                 [ -n "$issue" ] || { echo "::warning::$repo#$n closes no issue: nothing to continue."; continue; }
                 # #1292 C3: the fix round of a gate that failed after main
@@ -416,6 +440,11 @@ jobs:
                 free=true
                 if [ "$checks_failed" = true ] && [ "$main_moved" = true ] && [ "$(jq -r .mergeStateStatus <<<"$pr")" != DIRTY ]; then
                   free=false
+                fi
+                # #1304 C6: an idle draft's round is a counted one, within
+                # its runs cap, never a free catch-up.
+                case ${out#*$'\t'} in "a draft idle for"*) free=false ;; esac
+                if [ "$free" = false ]; then
                   busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                   if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
                 fi

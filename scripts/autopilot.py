@@ -2414,7 +2414,28 @@ def fixed_work(io, pattern, number, mode):
 # How `merge-main` merges main in (#561), and what sweep_step returns: the
 # release scenarios (tests/release/scenarios.yml) cover each of these.
 MERGE_HOWS = ("conflicted", "clean")
-SWEEP_STEPS = ("update", "continue")
+# #1304 C6: `note`, an idle draft whose next step is no round: the sweep
+# writes why on its board (`no-round`).
+SWEEP_STEPS = ("update", "continue", "note")
+# #1304 C6: a draft with no round, no commit and no board change for this
+# long is picked up by the sweep.
+IDLE_HOURS = 48
+
+
+def idle_hours(dates, now=None):
+    """Whole hours since the latest of `dates` (ISO 8601, any of them None
+    or unreadable), None when none reads. Pure but for the clock."""
+    seen = []
+    for d in dates or ():
+        try:
+            seen.append(datetime.datetime.fromisoformat(str(d).replace("Z", "+00:00")))
+        except (TypeError, ValueError):
+            continue
+    seen = [d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc) for d in seen]
+    if not seen:
+        return None
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return int((now - max(seen)).total_seconds() // 3600)
 
 
 def next_step(state):
@@ -2539,7 +2560,7 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
-def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False):
+def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False, idle_hours=None):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -2551,9 +2572,12 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     main has commits its head lacks) is a `continue` too (#1292 C3): the
     run's next-step answers `fix`, a counted round from the failed jobs'
     log; a red check main's move did not cause is the pipeline's own round
-    (#741). `pr` is `gh pr view --json number,isDraft,
-    mergeStateStatus,labels,headRefOid,author` as GitHub gives it. Returns
-    (what, why)."""
+    (#741). A draft idle for IDLE_HOURS or more (`idle_hours`: since its
+    head commit, its board and its issue's board last changed; None when
+    unread, never idle) is a `continue` (#1304 C6), or a `note` with why
+    when next-step says it waits on something that is not a round. `pr` is
+    `gh pr view --json number,isDraft,mergeStateStatus,labels,headRefOid,
+    author,body` as GitHub gives it. Returns (what, why)."""
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]
     author = (pr.get("author") or {}).get("login", "") if isinstance(pr.get("author"), dict) else str(pr.get("author") or "")
     if "autopilot" not in labels or author not in BOT_LOGINS:
@@ -2568,6 +2592,14 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
         # spent on it. One in conflict: its own run merges main first.
         if str(pr.get("mergeStateStatus") or "").upper() == "BEHIND" and "needs-human" not in labels:
             return "update", "a draft only behind main: the bot merges main into it, with no model and no run"
+        if isinstance(idle_hours, int) and idle_hours >= IDLE_HOURS and "autopilot:continue" not in issue_labels:
+            # #1304 C6: still for two days: a round, or why none starts.
+            step = next_step({"issue": {"state": "OPEN", "labels": list(issue_labels)}, "lane": "swept", "runs": runs, "cap": cap,
+                              "pr": {"number": pr.get("number"), "author_is_bot": True, "draft": True, "labels": labels, "body": pr.get("body") or "",
+                                     "merge": str(pr.get("mergeStateStatus") or "unknown").lower(), "head": pr.get("headRefOid") or ""}})
+            if step["action"] in BOT_ACTIONS:
+                return "continue", f"a draft idle for {idle_hours}h (≥ {IDLE_HOURS}h): a round starts"
+            return "note", step.get("why") or "it waits"
         return "", "a draft: its own run merges main first"
     if "autopilot:continue" in issue_labels:
         return "", "a continue is already asked for"
@@ -6100,6 +6132,13 @@ A class on html.
            all(w in workflows_note("w", wf_patch, ["a.yml: job b gets contents it did not have"]) for w in ("contents it did not have", wf_patch, "finish stop")),
            "widens" in workflows_note("w", None)),
           ([".github/workflows/a.yml", ".github/workflows/a.yml", "x", "y", "z"], True, False))
+    idle_pr = {"number": 9, "isDraft": True, "mergeStateStatus": "CLEAN", "labels": [{"name": "autopilot"}], "author": {"login": BOT_LOGINS[1]},
+               "body": "<!-- dx-checklist -->\n- [ ] **C1** a\n<!-- /dx-checklist -->\n"}
+    check("#1304 C6: a draft idle 48h gets a round, 47h nothing; one that waits on a person gets a note",
+          (sweep_step(idle_pr, idle_hours=48)[0], sweep_step(idle_pr, idle_hours=47)[0],
+           sweep_step(dict(idle_pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}]), idle_hours=99)[0],
+           idle_hours(["2026-12-15T12:00:00Z", None], datetime.datetime(2026, 12, 17, 12, 0, tzinfo=datetime.timezone.utc))),
+          ("continue", "", "note", 48))
     check("#1304 C5: a continue that starts no round writes the next step and why, keyed by both, keeping whom as words",
           (no_round_waits("w", "n", {"who": ["boss"], "url": "https://github.com/o/r/pull/8"}), no_round_waits("w", "n", None)["role"]),
           ({"role": "boss", "what": "n; no round started: w", "url": "https://github.com/o/r/pull/8",
@@ -10111,8 +10150,11 @@ def main(argv):
             return 64
         # #1292 C3: checks_failed (a gate failed at its head) and
         # main_moved (main has commits its head lacks), read by the sweep.
+        # #1304 C6: head_at, board_at, issue_board_at, the dates its idle
+        # time is read from.
         what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []),
-                               checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True)
+                               checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True,
+                               idle_hours=idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]))
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["merge-main"]:

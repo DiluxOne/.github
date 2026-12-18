@@ -392,6 +392,9 @@ statically:
   flow:hint-no-needs-human: "scripts/autopilot.py --test: '#699 C4: a decider's comment on an autopilot pull request that waits on the autopilot is a hint, stopped or not'; tests/workflows/test_hint_without_needs_human.py"
   flow:release-bug-reproduced: "scripts/release-lane.py --test and scripts/autonomy.py --test (#699 C6); tests/workflows/test_release_bug_reproduced.py"
   next_step:fix: "scripts/autopilot.py --test: next_step's case 'ready, the review blocks at its head' (fix), and '#563: a review round on the fixed change stops for a person'"
+  # #1304 C6: an idle draft needs 48 hours with no change, which no
+  # scenario's time allows.
+  sweep_step:note: "tests/workflows/test_autopilot_sweep_idle_draft.py; tests/workflows/test_autopilot_no_round_board.py"
   # #1179: four drops of the merge queue on one check take hours of queue
   # runs that fail on purpose, which no scenario's time allows.
   next_step:queue-bug: "scripts/autopilot.py --test: next_step's case 'dropped by the queue a 4th time on the same check (#1179)'; tests/workflows/test_queue_drop_bug.py"
