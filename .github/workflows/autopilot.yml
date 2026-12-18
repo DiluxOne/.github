@@ -2585,12 +2585,19 @@ jobs:
             # has it, its resolution in the patch, and the file is listed in
             # "$wf_patch.merged" for workflows-patch's note (#1308): a round
             # whose only workflow change is that resolution (not in
-            # $changed, which skips merges) is split too.
+            # $changed, which skips merges) is split too. A clean merge of
+            # main that brings main's own workflows is split as well, and
+            # api-commit.py builds its tree on main's, so it sends no
+            # workflow (#1320).
             if { grep -q '^\.github/workflows/' <<<"$changed" || ! git diff --quiet "origin/$BRANCH" "$new" -- .github/workflows/; } \
               && [ "$ENGINE" != true ]; then
               wf_patch="$RUNNER_TEMP/workflows.patch"
               new=$(python3 .dx-central/scripts/autopilot.py workflows-split "origin/$BRANCH" "$new" "$wf_patch")
-              echo "The agent's commits change .github/workflows: the rest is pushed, and the engine checks that change before it pushes it (#1304)."
+              # #1320: a merge that only brings main's workflows leaves an
+              # empty patch, and is no workflow change of the round's own.
+              if [ -s "$wf_patch" ]; then
+                echo "The agent's commits change .github/workflows: the rest is pushed, and the engine checks that change before it pushes it (#1304)."
+              fi
             fi
             git checkout -q -B "$BRANCH" "$new"
             if [ "$REWORD" = true ]; then

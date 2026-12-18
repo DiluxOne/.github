@@ -190,3 +190,35 @@ def test_c1_the_engine_s_own_repository_pushes_it_as_before(tmp_path, monkeypatc
     head = pushed(commit, r, GitHub(r.origin, tmp_path))
     assert not head.startswith("refused"), head
     assert git(r.origin, "rev-parse", f"{head}^{{tree}}").strip() == r.head("HEAD^{tree}")
+
+
+# --- C2: plus a workflow change of the round's own: through the patch --------
+
+def test_c2_the_round_s_own_workflow_goes_through_the_patch_the_rest_is_pushed(tmp_path):
+    ap = load("autopilot_1320_c2", "autopilot.py")
+    commit = load("api_commit_1320_c2", "api-commit.py")
+    r, branch, main, merge = branch_and_main(tmp_path)
+    new = r.commit("fix: the round's own change (C2)", {".github/workflows/y.yml": "on: pull_request\n", "c.txt": "c\n"})
+    head, patch = ap.workflows_split("origin/feat/107-x", new, cwd=str(r.work))
+    git(r.work, "checkout", "-q", "-B", "feat/107-x", head)
+    api = GitHub(r.origin, tmp_path)
+    pushed_head = pushed(commit, r, api)
+    assert not pushed_head.startswith("refused"), pushed_head
+    # The merge (main its other parent) and the round's plain file are on GitHub.
+    assert git(r.origin, "rev-parse", f"{pushed_head}^^2").strip() == main
+    assert git(r.origin, "show", f"{pushed_head}:c.txt") == "c\n"
+    assert git(r.origin, "show", f"{pushed_head}:m.txt") == "m\n"
+    assert git(r.origin, "show", f"{pushed_head}:.github/workflows/x.yml") == git(r.work, "show", "main:.github/workflows/x.yml")
+    # GitHub's tree is the round's but for the round's own workflow change.
+    assert git(r.work, "diff", "--name-only", pushed_head, new).split() == [".github/workflows/y.yml"]
+    # No request carried a workflow path; the patch is y.yml's change alone.
+    synced = git(r.work, "show", "main:.github/workflows/x.yml").encode()
+    assert api.workflow_sent([synced, b"on: pull_request\n"]) == ([], False)
+    assert ap.workflows_files(patch.decode())[0][0] == ".github/workflows/y.yml" and len(ap.workflows_files(patch.decode())) == 1
+    assert b"+on: pull_request" in patch and b"x.yml" not in patch
+
+
+def test_c2_the_workflow_message_is_said_only_for_a_patch():
+    text = (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+    said = text.index("The agent's commits change .github/workflows")
+    assert 'if [ -s "$wf_patch" ]; then' in text[said - 200:said]
