@@ -59,3 +59,30 @@ def test_c1_agents_md_carries_the_block_word_for_word():
     assert copied, "AGENTS.md has the dx:org markers"
     assert copied.group(0) == block().strip("\n")
     assert "pushes to its branch" in rule(copied.group(0), 13)
+
+
+def load_sync():
+    import importlib.util
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("sync_repos_1303", ROOT / "scripts/sync-repos.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_c2_the_sync_carries_rule_13_to_a_repositorys_agents_md():
+    sync = load_sync()
+    current = block()
+    # A repository whose AGENTS.md has the block as it was, without rule 13.
+    old = re.sub(r"(?ms)^13\. .*?(?=^<!-- dx:org:end)", "", current)
+    assert old != current and "13. " not in old
+    theirs = "# AGENTS.md\n\n" + old.rstrip("\n") + "\n\n## Our own rules\n\nRun `make test`.\n"
+    synced = sync.with_block(theirs, current)
+    copied = re.search(r"(?s)<!-- dx:org:start.*?<!-- dx:org:end -->", synced).group(0)
+    assert copied == current.strip("\n")
+    assert "pushes to its branch" in rule(copied, 13)
+    # Their own section stays as it was.
+    assert synced.endswith("## Our own rules\n\nRun `make test`.\n")
+    # A second sync changes nothing.
+    assert sync.with_block(synced, current) == synced
