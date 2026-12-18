@@ -202,3 +202,12 @@ def test_the_continue_runs_the_round_with_the_description_wrong():
 def test_the_rounds_prompt_points_at_the_reviews_mismatches(ap):
     prompt = ap.prompt_fix(REPO, 9, "1", 3, description_ok="false")
     assert "does not match" in prompt and "review.md" in prompt and "describe <file>" in prompt
+
+
+def test_no_description_round_once_the_rounds_are_spent(ap, monkeypatch):
+    need(ap, "describe_fix_apply")
+    calls = []
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: None)
+    assert ap.describe_fix_apply(REPO, 9, HEAD, BODY, dict(MISMATCH, rounds=3), 7, [], cap=3) is False
+    assert not calls

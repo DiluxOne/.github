@@ -306,3 +306,14 @@ def test_a_surviving_mutation_waits_on_the_fix_round(ap, wt, monkeypatch, name):
         assert f"## {j['name']} (" in text
     assert text.count("← SURVIVED") == sum(v.count("← SURVIVED") for v in raw.values())
     assert "Cleaning up orphan processes" not in text
+
+
+def test_no_continue_once_the_rounds_are_spent(ap, monkeypatch):
+    need(ap, "own_fix_apply", "board_rounds_cap")
+    calls, boards = [], []
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: boards.append(k))
+    got = {"fix": True, "same": False, "jobs": [OWN], "sig": "a" * 16, "why": "x"}
+    ap.own_fix_apply(REPO, 9, HEAD, got, {"rounds": 3}, 7, [], cap=3)
+    assert boards and not [c for c in calls if c[:2] == ("issue", "edit")]
+    assert ap.board_rounds_cap() >= 1

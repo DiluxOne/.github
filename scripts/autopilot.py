@@ -4773,13 +4773,28 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
     return dict(out, fix=True, sig=sig, why=f"{names}, a check of the repository's own that passes on the default branch, failed at its head")
 
 
-def own_fix_apply(repo, pr, head, got, board, issue, issue_labels):
+def board_rounds_cap():
+    """policy/autonomy.yml's autopilot-rounds, the cap waiting.py's board
+    counts against (waiting.rounds_cap)."""
+    return int(autonomy.load(os.path.join(HERE, "..", "policy", "autonomy.yml")).get("autopilot-rounds", 3))
+
+
+def rounds_left(board, cap):
+    """Whether the pull request's board leaves a fix round under `cap`
+    (autopilot-rounds; None, no cap). Pure."""
+    done = (board or {}).get("rounds")
+    return cap is None or (done if isinstance(done, int) else 0) < int(cap)
+
+
+def own_fix_apply(repo, pr, head, got, board, issue, issue_labels, cap=None):
     """What own-fix writes (#1318), once per head: a fixable failure,
     `own_fix_head` with its signature on the pull request's board and
     `autopilot:continue` on the issue it closes (not when a continue is
     already asked for), whose run's next-step answers `fix`; the same
     failure after a round, `own_fix_same`, which the board hands to the
-    maintainer. Raises when the board or the label cannot be written."""
+    maintainer. No continue once the rounds are spent (`cap`): the board
+    then waits on the maintainer. Raises when the board or the label
+    cannot be written."""
     board = board if isinstance(board, dict) else {}
     if got.get("same"):
         if board.get("own_fix_same") != head:
@@ -4788,7 +4803,7 @@ def own_fix_apply(repo, pr, head, got, board, issue, issue_labels):
     if not got.get("fix") or board.get("own_fix_head") == head:
         return
     set_board(repo, pr, "pr", own_fix_head=head, own_fix_sig=got.get("sig"), own_fix_sig_head=head)
-    if issue and "autopilot:continue" not in (issue_labels or []):
+    if issue and "autopilot:continue" not in (issue_labels or []) and rounds_left(board, cap):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
 
 
@@ -4810,19 +4825,20 @@ def description_mismatch(record, head, body):
     return record.get("text") == body_text(body[:-1] if body.endswith("\n") else body)
 
 
-def describe_fix_apply(repo, pr, head, body, board, issue, issue_labels):
+def describe_fix_apply(repo, pr, head, body, board, issue, issue_labels, cap=None):
     """#1318 C5: the review found the description of pull request `pr` does
     not match the code at `head` (`description_mismatch_head` on its board,
     merge-method.py person): `autopilot:continue` on the issue it closes,
     whose run's next-step answers `fix`, once per head and description
     (`description_fix_head`, `description_fix_text`, with the rounds spent
-    then, `description_fix_rounds`: the board's same-description stop).
-    True when it asked. Raises when the board or the label cannot be written."""
+    then, `description_fix_rounds`: the board's same-description stop),
+    and while rounds are left under `cap`. True when it asked. Raises when
+    the board or the label cannot be written."""
     board = board if isinstance(board, dict) else {}
     text = body_text(body)
     if not head or board.get("description_mismatch_head") != head:
         return False
-    if board.get("description_fix_head") == head and board.get("description_fix_text") == text:
+    if (board.get("description_fix_head") == head and board.get("description_fix_text") == text) or not rounds_left(board, cap):
         return False
     rounds = board.get("rounds") if isinstance(board.get("rounds"), int) else 0
     set_board(repo, pr, "pr", description_fix_head=head, description_fix_text=text, description_fix_rounds=rounds)
@@ -10577,7 +10593,8 @@ def main(argv):
                 print(f"#{pr}'s board was edited by hand: no continue")
                 return 1
             with contextlib.redirect_stdout(sys.stderr):
-                asked = describe_fix_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, issue, issue_labels)
+                asked = describe_fix_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, issue, issue_labels,
+                                           board_rounds_cap())
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"the description's round could not be asked for ({str(err)[:300]})")
             return 2
@@ -10604,7 +10621,8 @@ def main(argv):
                 issue = issues[0]["number"] if issues else None
                 issue_labels = json.loads(gh("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")) if issue else []
                 with contextlib.redirect_stdout(sys.stderr):
-                    own_fix_apply(repo, pr, head, got, board_state(repo, pr, "pr")[0], issue, issue_labels)
+                    own_fix_apply(repo, pr, head, got, board_state(repo, pr, "pr")[0], issue, issue_labels,
+                                  board_rounds_cap())
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"whether its own checks are fixable could not be read or written ({str(err)[:300]})")
             return 2
