@@ -10506,8 +10506,8 @@ def main(argv):
     if argv[:1] == ["no-round"]:
         # #1304 C5: the "may it run" job (prep) or the sweep starts no
         # round: NO_ROUND_WHY and NO_ROUND_NEXT on the item's board (PR's,
-        # else NUMBER's), as its `waits`, once per reason. Nothing to write
-        # on: nothing done.
+        # else NUMBER's), as its `waits`, with when. Nothing to write on:
+        # nothing done.
         why, nxt = (os.environ.get("NO_ROUND_WHY") or "").strip(), (os.environ.get("NO_ROUND_NEXT") or "").strip()
         target, item = (pr, "pr") if pr else (os.environ.get("NUMBER", ""), "issue")
         if not target or not why:
@@ -10516,9 +10516,11 @@ def main(argv):
         st, intact = board_state(repo, target, item)
         before = st.get("waits") if intact else None
         waits = no_round_waits(why, nxt or "the autopilot goes on at its next event", before)
-        if isinstance(before, dict) and before.get("step") == waits["step"]:
-            print(f"#{target}'s board already says why: {why}.")
-            return 0
+        # Written again each time, with when: the same reason mentions
+        # nobody twice (receipts.py waits, by its step), and the board's
+        # change resets the sweep's idle time (#1304 C6), so a reason that
+        # holds is tried again only after 48 hours, never every hour.
+        waits["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         env = dict(_board_env(repo, target, item), WAITS_JSON=json.dumps(waits))
         r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=env, capture_output=True, text=True)
         if r.returncode != 0:

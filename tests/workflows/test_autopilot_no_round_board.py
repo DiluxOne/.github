@@ -88,10 +88,13 @@ def test_c5_no_round_writes_why_and_the_next_step_on_the_pull_requests_board(tmp
     assert "needs-human" in st["waits"]["what"] and "a maintainer answers" in st["waits"]["what"]
     assert "a maintainer answers on the pull request" in text and "needs-human" in text
     assert st["waits"]["step"].startswith("no-round@")
-    # The same reason again changes nothing.
-    before = (fx / "comments" / "8" / "board.md").read_text(encoding="utf-8")
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", st["waits"]["at"])
+    # The same reason again: the same waits, with its time (which resets
+    # the sweep's idle time, #1304 C6), and still nobody mentioned.
     assert ap.main(["no-round"]) == 0
-    assert (fx / "comments" / "8" / "board.md").read_text(encoding="utf-8") == before
+    again, _ = board(fx, 8)
+    assert {k: v for k, v in again["waits"].items() if k != "at"} == {k: v for k, v in st["waits"].items() if k != "at"}
+    assert "who" not in again["waits"]
 
 
 def test_c5_with_no_pull_request_it_is_the_issues_board(tmp_path, monkeypatch):
