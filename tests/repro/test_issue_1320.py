@@ -12,10 +12,15 @@ entry under `.github/workflows/` outside the engine's repository."""
 import base64
 import importlib.util
 import os
+import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "workflows"))
+from steps import step  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REFUSAL = "gh: Resource not accessible by integration (HTTP 403)"
@@ -41,14 +46,13 @@ class GitHub:
     """api-commit.py's `api`, played by the bare repository `origin`: blobs,
     trees and commits are made there with git's plumbing. Each request is
     recorded; a tree entry under .github/workflows/ is refused with GitHub's
-    403 unless ENGINE=true, and `refuse_trees` refuses every tree."""
+    403 unless ENGINE=true, as GitHub does for the App's token."""
 
     def __init__(self, origin, tmp):
         self.origin, self.tmp = str(origin), str(tmp)
         self.calls = []
         self.blobs = []
         self.tree_paths = []
-        self.refuse_trees = False
 
     def __call__(self, method, path, body=None):
         self.calls.append((method, path))
@@ -59,11 +63,11 @@ class GitHub:
             self.blobs.append(data)
             return {"sha": git(o, g, "hash-object", "-w", "--stdin", data=data).decode().strip()}
         if "/git/commits/" in path and method == "GET":
-            return {"tree": {"sha": git(o, g, "rev-parse", path.rsplit("/", 1)[1] + "^{tree}").strip()}}
+            return {"tree": {"sha": git(o, g, "rev-parse", path.removeprefix("repos/o/r/git/commits/") + "^{tree}").strip()}}
         if path.endswith("/git/trees"):
             paths = [e["path"] for e in body["tree"]]
             self.tree_paths += paths
-            if self.refuse_trees or (os.environ.get("ENGINE") != "true" and any(p.startswith(".github/workflows/") for p in paths)):
+            if os.environ.get("ENGINE") != "true" and any(p.startswith(".github/workflows/") for p in paths):
                 raise RuntimeError(f"POST {path}: {REFUSAL}")
             idx = os.path.join(self.tmp, "idx")
             env = {**os.environ, "GIT_INDEX_FILE": idx}
@@ -82,11 +86,11 @@ class GitHub:
         if path == "repos/o/r":
             return {"default_branch": "main"}
         if "/compare/" in path:
-            sha, ref = path.split("/compare/")[1].split("...")
+            sha, ref = re.fullmatch(r"repos/o/r/compare/(\w+)\.\.\.(.+)", path).groups()
             under = subprocess.run(["git", g, "merge-base", "--is-ancestor", sha, f"refs/heads/{ref}"], cwd=o).returncode == 0
             return {"status": "ahead" if under else "diverged"}
         if "/git/ref/heads/" in path:
-            out = subprocess.run(["git", g, "rev-parse", "--verify", "-q", "refs/heads/" + path.split("/git/ref/heads/")[1]],
+            out = subprocess.run(["git", g, "rev-parse", "--verify", "-q", "refs/heads/" + path.removeprefix("repos/o/r/git/ref/heads/")],
                                  cwd=o, capture_output=True, text=True)
             if out.returncode != 0:
                 raise RuntimeError("HTTP 404 Not Found")
@@ -95,7 +99,7 @@ class GitHub:
             git(o, g, "update-ref", body["ref"], body["sha"])
             return {}
         if "/git/refs/heads/" in path and method == "PATCH":
-            git(o, g, "update-ref", "refs/heads/" + path.split("/git/refs/heads/")[1], body["sha"])
+            git(o, g, "update-ref", "refs/heads/" + path.removeprefix("repos/o/r/git/refs/heads/"), body["sha"])
             return {}
         raise AssertionError(f"unexpected {method} {path}")
 
@@ -219,6 +223,75 @@ def test_c2_the_round_s_own_workflow_goes_through_the_patch_the_rest_is_pushed(t
 
 
 def test_c2_the_workflow_message_is_said_only_for_a_patch():
-    text = (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
-    said = text.index("The agent's commits change .github/workflows")
-    assert 'if [ -s "$wf_patch" ]; then' in text[said - 200:said]
+    applied = step("autopilot.yml", "applied")["run"]
+    assert re.search(r'\[ ! -s "\$wf_patch" \] \|\| echo "The agent\'s commits change \.github/workflows', applied)
+
+
+# --- C3: a push the API refuses is named on the board -------------------------
+
+def refused_line(tmp_path, monkeypatch, capsys):
+    """api-commit.py's `Not pushed:` line, and its exit code, when GitHub
+    refuses a POST git/trees with its 403: the clean merge goes, then a
+    commit that writes `.github/workflows/z.yml` and a plain file (one the
+    split would have kept out) is refused."""
+    commit = load("api_commit_1320_c3", "api-commit.py")
+    r, branch, main, merge = branch_and_main(tmp_path)
+    r.commit("fix: one more (C3)", {".github/workflows/z.yml": "on: push\n", "d.txt": "d\n"})
+    api = GitHub(r.origin, tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.chdir(r.work)
+    real = commit.push
+    monkeypatch.setattr(commit, "push", lambda repo, branch, onto=None, force=False: real(repo, branch, onto=onto, force=force, api=api))
+    code = commit.main(["push", "feat/107-x"])
+    err = capsys.readouterr().err
+    return code, next((l for l in err.splitlines() if l.startswith("Not pushed:")), err)
+
+
+def test_c3_a_refused_push_names_the_api_s_error_and_the_path(tmp_path, monkeypatch, capsys):
+    code, line = refused_line(tmp_path, monkeypatch, capsys)
+    assert code == 1
+    assert "Resource not accessible by integration (HTTP 403)" in line and "git/trees" in line
+    assert ".github/workflows/z.yml" in line, line
+
+
+def test_c3_the_silent_end_quotes_the_refusal_never_no_reason(tmp_path, monkeypatch, capsys):
+    ap = load("autopilot_1320_c3", "autopilot.py")
+    assert hasattr(ap, "push_refused_why") and hasattr(ap, "silent_end_why"), "the end rule has no reason for a refused push"
+    code, line = refused_line(tmp_path, monkeypatch, capsys)
+    why = ap.push_refused_why(line)
+    assert why.startswith("GitHub refused the push of the round's commits: ")
+    assert "Resource not accessible by integration (HTTP 403)" in why and ".github/workflows/z.yml" in why
+    # The end rule's reason in a fix round with PUSH_REFUSED set, and its comment.
+    reason = ap.silent_end_why("fix", "The agent finished without marking the pull request ready or saying why it stopped.", "", "", line)
+    assert reason == why
+    body = ap.silent_comment(reason, "https://example.com/run")
+    assert "Resource not accessible by integration (HTTP 403)" in body and ".github/workflows/z.yml" in body
+    assert "did not say why" not in body
+    # Without it, as before.
+    assert ap.silent_end_why("fix", "generic", "", "", "") == "The fix round pushed nothing and the agent did not say why."
+
+
+def test_c3_the_workflow_keeps_the_refusal_and_the_end_rule_reads_it(tmp_path):
+    # The applied step's push, run as the runner does, with a push GitHub
+    # refuses: it ends the step and keeps its `Not pushed:` line.
+    applied = step("autopilot.yml", "applied")["run"]
+    block = re.search(r"(?ms)^( *)push_log=.*?^\1fi\n", applied)
+    assert block, "the applied step keeps no refused push"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").write_text("#!/bin/sh\necho 'pushing'\n"
+                                     "echo 'Not pushed: abc: POST repos/o/r/git/trees: gh: Resource not accessible by integration (HTTP 403) "
+                                     "(writing .github/workflows/z.yml, d.txt)' >&2\nexit 1\n")
+    (bin_dir / "python3").chmod(0o755)
+    out = tmp_path / "out"
+    out.write_text("")
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(out)}
+    ran = subprocess.run(["bash", "-euo", "pipefail", "-c", block.group(0)], env=env, capture_output=True, text=True, cwd=tmp_path)
+    assert ran.returncode == 1
+    kept = [l for l in out.read_text().splitlines() if l.startswith("push_refused=")]
+    assert kept == ["push_refused=Not pushed: abc: POST repos/o/r/git/trees: gh: Resource not accessible by integration (HTTP 403) "
+                    "(writing .github/workflows/z.yml, d.txt)"]
+    assert "Not pushed:" in ran.stdout
+    # The end rule gets it as PUSH_REFUSED, and `end` reads it.
+    assert step("autopilot.yml", "end")["env"]["PUSH_REFUSED"] == "${{ steps.applied.outputs.push_refused }}"
+    assert 'os.environ.get("PUSH_REFUSED"' in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")

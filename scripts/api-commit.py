@@ -153,6 +153,37 @@ def merge_base_tree(c, parents, head, cwd=None):
                   "the bot's token write either; a person merges main into it")
 
 
+def writing(entries):
+    """ (writing <paths>): the paths a commit's requests carried, workflow
+    ones first, five at most; "" when none (#1320)."""
+    paths = sorted(entries, key=lambda p: (not p.startswith(".github/workflows/"), p))
+    if not paths:
+        return ""
+    return f" (writing {', '.join(paths[:5])}{', …' if len(paths) > 5 else ''})"
+
+
+def make(api, repo, c, parents, head, on, sent, cwd=None):
+    """The local commit c made again on GitHub on top of `head`, its tree
+    built on the commit `on` (head, or a merge's main, #1320) with the
+    entries `sent` (changes() from it): blobs, tree, commit. Returns the
+    new commit's sha."""
+    entries = []
+    for path, entry in sent.items():
+        if entry is None:
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+            continue
+        mode, blob = entry
+        if mode == "160000":
+            raise RuntimeError(f"{path} is a submodule; not supported")
+        content = subprocess.run(["git", "cat-file", "blob", blob], capture_output=True, cwd=cwd, check=True).stdout
+        made = api("POST", f"repos/{repo}/git/blobs", {"content": base64.b64encode(content).decode(), "encoding": "base64"})
+        entries.append({"path": path, "mode": mode, "type": "blob", "sha": made["sha"]})
+    base_tree = api("GET", f"repos/{repo}/git/commits/{on}")["tree"]["sha"]
+    tree = api("POST", f"repos/{repo}/git/trees", {"base_tree": base_tree, "tree": entries})["sha"] if entries else base_tree
+    message = git("log", "-1", "--format=%B", c, cwd=cwd).rstrip("\n")
+    return api("POST", f"repos/{repo}/git/commits", {"message": message, "tree": tree, "parents": [head, *parents[1:]]})["sha"]
+
+
 def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None):
     """Make HEAD's commits that GitHub lacks again through the API; returns
     the new head on GitHub."""
@@ -182,21 +213,13 @@ def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None):
             on, why = merge_base_tree(c, parents, head, cwd=cwd)
             if why:
                 raise RuntimeError(why)
-        entries = []
-        for path, entry in changes(parents[0] if on == head else on, c, cwd=cwd).items():
-            if entry is None:
-                entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
-                continue
-            mode, blob = entry
-            if mode == "160000":
-                raise RuntimeError(f"{path} is a submodule; not supported")
-            content = subprocess.run(["git", "cat-file", "blob", blob], capture_output=True, cwd=cwd, check=True).stdout
-            made = api("POST", f"repos/{repo}/git/blobs", {"content": base64.b64encode(content).decode(), "encoding": "base64"})
-            entries.append({"path": path, "mode": mode, "type": "blob", "sha": made["sha"]})
-        base_tree = api("GET", f"repos/{repo}/git/commits/{on}")["tree"]["sha"]
-        tree = api("POST", f"repos/{repo}/git/trees", {"base_tree": base_tree, "tree": entries})["sha"] if entries else base_tree
-        message = git("log", "-1", "--format=%B", c, cwd=cwd).rstrip("\n")
-        head = api("POST", f"repos/{repo}/git/commits", {"message": message, "tree": tree, "parents": [head, *parents[1:]]})["sha"]
+        # Relative to the first parent, which `head` is on GitHub, or to main.
+        sent = changes(parents[0] if on == head else on, c, cwd=cwd)
+        try:
+            head = make(api, repo, c, parents, head, on, sent, cwd=cwd)
+        except RuntimeError as exc:
+            # #1320: a refusal names the commit and the paths it sent.
+            raise RuntimeError(f"{c[:12]}: {exc}{writing(sent)}") from exc
     if remote is None:
         api("POST", f"repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": head})
     elif head != remote:

@@ -3283,6 +3283,27 @@ def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, f
     return "The agent finished without marking the pull request ready or saying why it stopped."
 
 
+def push_refused_why(line):
+    """#1320: the reason a silent end gives when GitHub refused the push of
+    the round's commits: api-commit.py's `Not pushed:` line, quoted, which
+    names the API's error and the paths the request carried. Pure."""
+    line = " ".join(str(line or "").split())
+    line = line[len("Not pushed:"):].strip() if line.startswith("Not pushed:") else line
+    return f"GitHub refused the push of the round's commits: {line.rstrip('.')}." if line else ""
+
+
+def silent_end_why(mode, why, why_env, failed, push_refused):
+    """The reason of a silent end (`end`): a refused push named (#1320)
+    ahead of everything else, then `silent_why`'s (`why`), but a fix round
+    with nothing else known says it pushed nothing. Pure."""
+    refused = push_refused_why(push_refused)
+    if refused:
+        return refused
+    if mode == "fix" and not why_env and not failed:
+        return "The fix round pushed nothing and the agent did not say why."
+    return why
+
+
 def silent_comment(verdict_why, run_url, log_line="", check=False):
     """A run that ended without a result (#1062 C5: through stop_body, with
     the failed job's first error line, the last failing check's when CHECK
@@ -5557,6 +5578,13 @@ A class on html.
     check("silent: an all-ticked run says the checks and the finish were left", "checks and the finish left" in silent_why("continue", "5", "", "", True, 2, 2, 2, 5), True)
     check("silent: a Spec run out of time, no pull request, says so", silent_why("start", "", "", "success", True, 0, 0, 1, 5), "It ran out of turns or time before there was a pull request to work in.")
     check("silent: the workflow's own reason wins", silent_why("start", "", "G3 failed.", "success", False, 0, 0, 1, 5), "G3 failed.")
+    refused = "Not pushed: abc: POST repos/o/r/git/trees: gh: Resource not accessible by integration (HTTP 403) (writing .github/workflows/x.yml)"
+    check("silent: a refused push is the reason, named (#1320)", silent_end_why("fix", "generic", "", "", refused),
+          "GitHub refused the push of the round's commits: abc: POST repos/o/r/git/trees: gh: Resource not accessible by integration (HTTP 403) "
+          "(writing .github/workflows/x.yml).")
+    check("silent: a fix round with nothing known says it pushed nothing", silent_end_why("fix", "generic", "", "", ""),
+          "The fix round pushed nothing and the agent did not say why.")
+    check("silent: otherwise silent_why's reason", silent_end_why("fix", "G3 failed.", "G3 failed.", "", ""), "G3 failed.")
     check("#561 silent: a job that failed is named, never an agent that said nothing",
           (silent_why("start", "", "", "success", False, 0, 0, 1, 5, "draft").startswith("The draft job failed"),
            silent_why("start", "", "G3 failed.", "success", False, 0, 0, 1, 5, "draft")), (True, "G3 failed."))
@@ -10898,8 +10926,8 @@ def main(argv):
         elif v == "silent":
             why = silent_why(mode, pr, os.environ.get("WHY", ""), os.environ.get("SPEC_OUTCOME", ""), limit, done, total, runs, cap,
                              os.environ.get("FAILED", ""))
-            if mode == "fix" and not os.environ.get("WHY") and not os.environ.get("FAILED"):
-                why = "The fix round pushed nothing and the agent did not say why."
+            # #1320: GitHub refused the push (`applied`'s `push_refused`).
+            why = silent_end_why(mode, why, os.environ.get("WHY", ""), os.environ.get("FAILED", ""), os.environ.get("PUSH_REFUSED", ""))
             # #1062 C5: the failed job's first error line, when one failed.
             failed_job = os.environ.get("FAILED", "")
             line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, [failed_job], first_error) if failed_job else ""

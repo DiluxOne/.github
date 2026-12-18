@@ -2595,9 +2595,7 @@ jobs:
               new=$(python3 .dx-central/scripts/autopilot.py workflows-split "origin/$BRANCH" "$new" "$wf_patch")
               # #1320: a merge that only brings main's workflows leaves an
               # empty patch, and is no workflow change of the round's own.
-              if [ -s "$wf_patch" ]; then
-                echo "The agent's commits change .github/workflows: the rest is pushed, and the engine checks that change before it pushes it (#1304)."
-              fi
+              [ ! -s "$wf_patch" ] || echo "The agent's commits change .github/workflows: the rest is pushed, and the engine checks that change before it pushes it (#1304)."
             fi
             git checkout -q -B "$BRANCH" "$new"
             if [ "$REWORD" = true ]; then
@@ -2631,7 +2629,18 @@ jobs:
             if [ "$wf_state" != pending ] && [ -z "$core" ] && python3 .dx-central/scripts/autopilot.py ready-goes .dx-out/outbox.jsonl; then
               echo "The agent's commits go in one push with the ready commit."
             else
-              python3 .dx-central/scripts/autopilot.py push
+              # #1320: a push GitHub refuses ends the step, its `Not pushed:`
+              # line kept for the end rule (one line, 300 characters at
+              # most), which names it rather than an agent's silence.
+              push_log="$RUNNER_TEMP/dx-push.log"
+              if ! python3 .dx-central/scripts/autopilot.py push > "$push_log" 2>&1; then
+                cat "$push_log"
+                refusal=$(grep -m1 '^Not pushed:' "$push_log" | tr -d '\r\n' | cut -c1-300 || true)
+                [ -n "$refusal" ] || refusal="Not pushed: $(tail -n 1 "$push_log" | tr -d '\r\n' | cut -c1-280)"
+                printf 'push_refused=%s\n' "$refusal" >> "$GITHUB_OUTPUT"
+                exit 1
+              fi
+              cat "$push_log"
               # The pull request shows a push a few seconds after the branch
               # moves; a tick read before then finds no commit (the sandbox's
               # first run, #287). Wait for it, a minute at most.
@@ -2760,6 +2769,9 @@ jobs:
           # `workflows` job after this one checks it and pushes it, or
           # refuses it, and either way the autopilot goes on; never a stop.
           WORKFLOWS: ${{ steps.applied.outputs.workflows }}
+          # #1320: GitHub refused the push of the round's commits: its
+          # `Not pushed:` line, which a silent end gives as its reason.
+          PUSH_REFUSED: ${{ steps.applied.outputs.push_refused }}
           PREPR_TAIL: .dx-verify/tail.txt
           # #1259 C2: the agent's last `make pre-pr` output, scrubbed, which a
           # silent end quotes when nothing before it failed.
