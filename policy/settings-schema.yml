@@ -173,6 +173,14 @@ files:
       read-by: [scripts/sync-repos.py]
       issue: "#562"
       says: A repository's own commit rules that contradict the organisation's, which the daily drift check lists.
+    - key: instruction-contradictions
+      default: the patterns in org.yml
+      org: any
+      repo: never
+      limit: each pattern with the block's rule it contradicts and the lines it must find and must not
+      read-by: [scripts/agent-instructions.py]
+      issue: "#1303"
+      says: What the instructions an agent reads in a repository (AGENTS.md, CLAUDE.md, rule files, `.claude/` skills, CONTRIBUTING.md and what they link to) say that contradicts the organisation's block, which the coherence check fails on.
 
   # Every repository of the organisation (#191, #562): replaced whole by an
   # organisation's own, since each repository in it is the organisation's.

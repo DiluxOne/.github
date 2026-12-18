@@ -223,6 +223,7 @@ jobs:
       - run: python3 scripts/impact.py --test
       - run: php scripts/review-rules.php --test
       - run: python3 scripts/agent-manifests.py --test
+      - run: python3 scripts/agent-instructions.py --test
       - run: python3 scripts/test-targets.py --test
       - run: python3 scripts/php-versions.py --test
       - run: python3 scripts/test-level.py --test

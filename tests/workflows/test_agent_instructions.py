@@ -1,0 +1,65 @@
+"""The instructions an agent reads in a repository agree with the
+organisation's block (#1303): scripts/agent-instructions.py reads AGENTS.md,
+CLAUDE.md, the rule files, `.claude/` skills, CONTRIBUTING.md and what they
+link to, and fails naming the file and the rule a line contradicts."""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/agent-instructions.py"
+BAD = "When it is behind, merge `main` into the autopilot's branch and fix the conflict."
+GOOD = "Never merge `main` into the autopilot's branch: the engine does it."
+
+
+def block():
+    return (ROOT / "agents-block.md").read_text(encoding="utf-8")
+
+
+def repo(tmp_path, extra=None):
+    """A repository that agrees: AGENTS.md with the block and a section of
+    its own, a CLAUDE.md that points to it, and EXTRA files."""
+    files = {
+        "AGENTS.md": "# AGENTS.md\n\n" + block() + "\n## Our own rules\n\nRun `make test`.\n",
+        "CLAUDE.md": "@AGENTS.md\n",
+        "CONTRIBUTING.md": "# Contributing\n\nOpen an issue first.\n",
+    }
+    files.update(extra or {})
+    for path, text in files.items():
+        if text is None:
+            continue
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def named(stdout):
+    """The files the script's finding lines name, in order."""
+    return [m.group(1) for m in re.finditer(r"(?m)^([^:\n]+):\d+: tells an agent", stdout)]
+
+
+def run(root, *args):
+    return subprocess.run([sys.executable, "-I", str(SCRIPT), "--root", str(root), *args],
+                          capture_output=True, text=True, cwd=str(root))
+
+
+@pytest.mark.parametrize("path, text", [
+    ("AGENTS.md", "# AGENTS.md\n\n" + "{block}" + "\n## Our own rules\n\n" + BAD + "\n"),
+    ("CLAUDE.md", "@AGENTS.md\n\n" + BAD + "\n"),
+    ("rules/x.instructions.md", "# Rule\n\n" + BAD + "\n"),
+    (".claude/skills/s/SKILL.md", "---\nname: s\n---\n\n" + BAD + "\n"),
+    ("CONTRIBUTING.md", "# Contributing\n\n" + BAD + "\n"),
+])
+def test_c3_a_file_that_says_merge_main_into_the_autopilots_branch_fails(tmp_path, path, text):
+    root = repo(tmp_path, {path: text.replace("{block}", block())})
+    got = run(root)
+    assert got.returncode != 0, got.stdout
+    lines = [line for line in got.stdout.splitlines() if line.startswith(f"{path}:")]
+    assert len(lines) == 1, got.stdout
+    assert "rule 13" in lines[0], lines
+    # Only that file is named.
+    assert named(got.stdout) == [path]
