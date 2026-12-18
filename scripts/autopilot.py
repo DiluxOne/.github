@@ -1222,6 +1222,28 @@ def synced_note(paths):
             f"A change the template needs is one issue in DiluxOne/.github.\n\n{AI_LINE}")
 
 
+# #1308: what the engine says of a merge of main whose conflict in a
+# workflow the round resolved, once per patch (the board's
+# `workflows_merged`, its sha256): the merge is pushed with that file as
+# the branch has it, and the resolution is the workflow patch.
+WF_MERGED = "<!-- dx-autopilot-workflows-merged -->"
+
+
+def workflows_merged_note(paths):
+    """The note on the pull request that names the workflow files a merge of
+    main left in conflict and the round resolved (#1308): what was pushed,
+    and that the engine checks and pushes the resolution itself; it asks
+    nobody for a step. Each path through code_span. Pure."""
+    named = ", ".join(code_span(p) for p in paths)
+    one = len(paths) == 1
+    return (f"{WF_MERGED}\nThis round merged the default branch into this one, and that merge conflicted in {named}; the round resolved "
+            f"{'its conflicts' if one else 'the conflicts in each'}. The autopilot's token may not write a file under `{WF_DIR}`, so the "
+            f"merge is pushed with {'that file' if one else 'those files'} as the branch had {'it' if one else 'them'}, and the "
+            f"resolution waits on this pull request's board as its workflow patch. The engine checks it "
+            f"(`no-widening.py workflow-patch`) and pushes it itself; a widening in it is refused, and a fix round makes it again "
+            f"without one. Nothing here waits on a person.\n\n{AI_LINE}")
+
+
 def workflows_patch_of(body):
     """The patch a workflows comment carries, read back from its fences, or
     None when the body is not one or its parts do not read. Pure."""
@@ -10434,9 +10456,14 @@ def main(argv):
         # #1045: BASE NEW PATCH. The agent's commits base..new made again
         # with .github/workflows/ as the branch has it: the new head on
         # stdout, the workflow change written to the file PATCH.
-        head, patch = workflows_split(argv[1], argv[2])
+        # #1308: the workflows a merge of main left in conflict and the
+        # round resolved, one per line, in PATCH.merged (empty when none).
+        resolved = []
+        head, patch = workflows_split(argv[1], argv[2], resolved=resolved)
         with open(argv[3], "wb") as fh:
             fh.write(patch)
+        with open(f"{argv[3]}.merged", "w", encoding="utf-8") as fh:
+            fh.write("".join(f"{p}\n" for p in resolved))
         print(head)
         return 0
     if argv[:1] == ["workflows-patch"]:
@@ -10485,6 +10512,19 @@ def main(argv):
         if path:
             with open(path, "wb") as fh:
                 fh.write(data)
+        if data:
+            # #1308: a merge of main whose workflow conflict the round
+            # resolved is said once per patch, naming the files the patch
+            # still carries (a synced caller's part is dropped above).
+            merged_file = f"{path}.merged"
+            merged = open(merged_file, encoding="utf-8").read().split("\n") if os.path.exists(merged_file) else []
+            carried = set(workflows_paths(data.decode("utf-8", "replace")))
+            merged = [p for p in merged if p and p in carried]
+            sha = hashlib.sha256(data).hexdigest()
+            if merged and not (intact and st.get("workflows_merged") == sha):
+                gh("pr", "comment", str(pr), "--repo", repo, "--body", workflows_merged_note(merged))
+                set_board(repo, pr, "pr", workflows_merged=sha)
+                st = dict(st, workflows_merged=sha)
         if data:
             sha = hashlib.sha256(data).hexdigest()
             if not (entry and entry.get("sha256") == sha):

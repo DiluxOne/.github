@@ -9,8 +9,11 @@ patch applied at the pushed head gives the round's tree on a merge whose
 second parent is `main` (C2), and what the engine says of it names the file,
 says the conflicts were resolved, and asks nobody to merge, rebase or
 resolve anything (C3). Real git repositories; GitHub stood in."""
+import hashlib
 import importlib.util
+import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -184,3 +187,55 @@ def test_c2_the_patch_applied_at_the_pushed_head_gives_the_rounds_merge(tmp_path
     assert git(work, "rev-list", "--parents", "-n", "1", f"{head}^").split()[1:] == [base, main]
     assert subprocess.run(["git", "merge-base", "--is-ancestor", main, commit], cwd=work).returncode == 0
     assert git(work, "show", f"{commit}:{WF}").endswith("shard: [1, 2, 3, 4]\n")
+
+
+# --- C3: what the engine says names the file and asks nobody for a step -------
+
+# An instruction to work on the branch by hand: a sentence that starts by
+# asking to merge, rebase or resolve, or to take the pull request over.
+INSTRUCTION = re.compile(r"(?:^|[.:!]\s+|\*\*Next:\*\*\s*)(?:Merge|Rebase|Resolve|Take)\b|take the pull request over|by hand", re.M)
+COMMAND = "/autopilot " + "workflows"
+
+
+def test_c3_the_note_names_the_file_says_resolved_and_asks_nothing(monkeypatch):
+    monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot[bot]")
+    ap = load("autopilot_1308_c3", "autopilot.py")
+    assert hasattr(ap, "workflows_merged_note"), "autopilot.py has no workflows_merged_note"
+    body = ap.workflows_merged_note([WF, ".github/workflows/a`b.yml"])
+    assert f"`{WF}`" in body and "``.github/workflows/a`b.yml``" in body
+    assert "resolved" in body and "conflict" in body
+    assert "no-widening.py workflow-patch" in body
+    # #1305: nobody is asked for anything, `/autopilot workflows` included.
+    assert COMMAND not in body and "needs-human" not in body
+    assert not INSTRUCTION.search(body), INSTRUCTION.search(body)
+    assert body.rstrip().endswith(ap.AI_LINE)
+
+
+def test_c3_the_split_lists_the_resolved_workflows_and_the_patch_posts_the_note_once(tmp_path, monkeypatch):
+    repo, base, _, new = round_with_merge(tmp_path)
+    out = tmp_path / "workflows.patch"
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "autopilot.py"), "workflows-split", base, new, str(out)],
+                       cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    sidecar = Path(f"{out}.merged")
+    assert sidecar.exists(), "workflows-split wrote no list of the resolved workflows"
+    assert sidecar.read_text(encoding="utf-8").split() == [WF]
+    # workflows-patch keeps the patch on the board and says it once.
+    spec = importlib.util.spec_from_file_location("workflows_patch_1308", Path(__file__).parent / "test_autopilot_workflows_patch.py")
+    wp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wp)
+    (tmp_path / "w").mkdir()
+    w = wp.World(tmp_path / "w", monkeypatch)
+    monkeypatch.setattr(w.ap, "synced_callers", lambda *a, **k: ())
+    monkeypatch.setenv("PATCH", str(out))
+    monkeypatch.setenv("HEAD", "a" * 40)
+    text = out.read_bytes()
+    assert w.ap.main(["workflows-patch"]) == 0
+    notes = [b for b in w.posted if WF in b]
+    assert len(notes) == 1 and "resolved" in notes[0] and COMMAND not in notes[0]
+    assert "needs-human" not in w.labels["8"] + w.labels["7"]
+    assert wp.board(w.fx, 8)["workflows"]["sha256"] == hashlib.sha256(text).hexdigest()
+    # The same patch again: said once.
+    out.write_bytes(text)
+    assert w.ap.main(["workflows-patch"]) == 0
+    assert len([b for b in w.posted if WF in b]) == 1
