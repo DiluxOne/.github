@@ -16,7 +16,11 @@ from GitHub, never left out, and the merge itself.
                            `person_merges` = WHY at `person_merges_head` =
                            HEAD on its board, which the waiting view shows
                            on the maintainer instead of "checks running";
-                           a write that fails only warns (exit 0)
+                           with DESCRIPTION_MISMATCH=true (the review said
+                           the description does not match the code, #1318)
+                           `description_mismatch_head` = HEAD too, which the
+                           view shows as the autopilot's fix round, else it
+                           is cleared; a write that fails only warns (exit 0)
   merge-method.py --test   self-test, without the network
 
 The method, the first that applies:
@@ -35,10 +39,13 @@ allow none or cannot be told: the method is unknown, with why.
 A failure is written on the pull request's board (`merge_failed`, at
 `merge_failed_head`, under the engine's commit `merge_failed_ref`, #1274)
 and cleared once auto-merge turns on, with a person's merge (`person_merges`,
-`person_merges_head`, #1282) an earlier decision wrote.
+`person_merges_head`, #1282) and a description that did not match
+(`description_mismatch_head`, #1318) an earlier decision wrote.
 
 Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BASE_REF (the base
-branch's name), PR, HEAD, BODY, WHY (person: why a person merges it).
+branch's name), PR, HEAD, BODY, WHY (person: why a person merges it),
+DESCRIPTION_MISMATCH (person: `true` when the review said the description
+does not match the code).
 """
 import json
 import os
@@ -177,7 +184,7 @@ def merge():
     # warns: the merge is on, and waiting.py reads either at its own head only.
     if board_has_failure(repo, pr):
         ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=", "merge_failed_ref=",
-                         "person_merges=", "person_merges_head=")
+                         "person_merges=", "person_merges_head=", "description_mismatch_head=")
         if not ok:
             print(f"::warning::#{pr}'s earlier merge failure could not be cleared from its board ({said}).")
     return 0
@@ -189,7 +196,7 @@ def board_has_failure(repo, pr):
     it, so the clear is tried."""
     env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
     env.pop("BODY", None)
-    for key in ("merge_failed", "person_merges"):
+    for key in ("merge_failed", "person_merges", "description_mismatch_head"):
         r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", key], env=env, capture_output=True, text=True)
         if r.returncode != 0 or r.stdout.strip() not in ("", "null"):
             return True
@@ -203,7 +210,11 @@ def person(repo, pr, head, why):
     warns: the decision stands. Exit 0."""
     why = first_line(why, 300) or "the decision gave no reason"
     print(f"A human merges this one: {why}.")
-    ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}")
+    # #1318: the review's "the description does not match the code", at
+    # this head: the autopilot's own pull request gets a round that
+    # corrects it (waiting.py). Anything else clears an earlier one.
+    mismatch = json.dumps(head) if os.environ.get("DESCRIPTION_MISMATCH") == "true" else ""
+    ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}")
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
@@ -245,7 +256,14 @@ def self_test():
     said = []
     globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
-          (0, [('person_merges="risk is high"', 'person_merges_head="abc"')]))
+          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=")]))
+    said.clear()
+    os.environ["DESCRIPTION_MISMATCH"] = "true"
+    try:
+        person("o/r", 8, "abc", "the description does not match the code")
+    finally:
+        os.environ.pop("DESCRIPTION_MISMATCH")
+    check("#1318 a mismatch writes its head too", said[0][-1], 'description_mismatch_head="abc"')
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     return failed
 

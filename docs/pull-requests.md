@@ -166,7 +166,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    or a gate of the pipeline fails or the review ends without a verdict
    (#741: a round from the failed jobs' log; a gate its time limit
    cancelled counts as failed, #1286, while one a newer commit's run or a
-   person cancelled starts nothing), the autopilot fixes and
+   person cancelled starts nothing; a check of the repository's own that
+   passes at the head of the default branch and fails on no transient
+   error or missing tool counts too, #1318: `autopilot.py own-fix` takes
+   it on the board once per head and asks for the continue, and the same
+   failure after that round waits on the maintainer), the autopilot fixes and
    pushes, up to five rounds, then hands it to a
    person (`needs-human`). Every comment that hands it over quotes the log
    line that caused it (`> Log:`, the failed job's first error line, or
@@ -179,7 +183,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    (`autopilot.py describe`), never `Closes`, the criteria, their ticks or
    the Credits; the new body is set before the round's commits are pushed,
    and a round with no commit adds `review:full`, so the review reads the
-   new description in full. Its prompt reaches the agent as a file the
+   new description in full. When no pipeline round runs for it, the merge
+   decision writes the mismatch on the board (`description_mismatch_head`,
+   #1318), which waits on the autopilot's round instead of a person's
+   merge, and a continue runs it (`autopilot.py describe-fix`), under the
+   same rounds; a description edited after the review is still a person's
+   merge. Its prompt reaches the agent as a file the
    action is pointed at, and carries only the comments of those who decide
    since its last end, within 64 KiB. A sync run's pull request (lane `org-sync`)
    merges by policy too ([`scripts/autonomy.py`](../scripts/autonomy.py)

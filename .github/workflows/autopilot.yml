@@ -664,18 +664,30 @@ jobs:
             # #1292 C3: a gate a fix round fixes failed at its head (its
             # runs, as the sweep reads them): next-step answers `fix`, a
             # round from the head's failed jobs' log (CHECKS_AT_HEAD).
+            # #1318: so does a check of the repository's own that passes on
+            # the default branch (own-fix, from its board, PR).
             # Unread, it reads as none.
             checks_failed=false
             if [ "$is_draft" = false ]; then
-              checks_failed=$(python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
+              checks_failed=$(PR="$PR" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
               [ "$checks_failed" = true ] || checks_failed=false
+            fi
+            # #1318 C5: the review's record says, at its head and for this
+            # description, that the description does not match the code:
+            # next-step answers `fix`, a round that corrects it
+            # (DESCRIPTION_OK=false). Unread, it reads as none.
+            description_mismatch=false
+            if [ "$is_draft" = false ]; then
+              description_mismatch=$(RECORD="$RUNNER_TEMP/record.json" HEAD="$head" PR_BODY="$RUNNER_TEMP/pr-body.md" python3 .dx-central/scripts/autopilot.py description-mismatch) || description_mismatch=false
+              [ "$description_mismatch" = true ] || description_mismatch=false
             fi
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
               --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
-              --argjson checks_failed "$checks_failed" \
+              --argjson checks_failed "$checks_failed" --argjson description_mismatch "$description_mismatch" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
-                     labels: ($labels | split(",")), body: $body, answered: $answered, checks_failed: $checks_failed}}' > "$RUNNER_TEMP/state.json"
+                     labels: ($labels | split(",")), body: $body, answered: $answered, checks_failed: $checks_failed,
+                     description_mismatch: $description_mismatch}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
@@ -683,7 +695,8 @@ jobs:
                 [ "$(jq -r '.answered // false' <<<"$step")" != true ] || echo "answered=true" >> "$GITHUB_OUTPUT"
                 if [ "$checks_failed" = true ] && [ "$(jq -r '"\(.action) \(.answered // false)"' <<<"$step")" = "fix false" ]; then
                   echo "checks_failed=true" >> "$GITHUB_OUTPUT"
-                fi ;;
+                fi
+                [ "$description_mismatch" != true ] || echo "description_mismatch=true" >> "$GITHUB_OUTPUT" ;;
               update)
                 echo "#$PR: $(jq -r .why <<<"$step")"
                 gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" -f expected_head_sha="$head" >/dev/null
@@ -1185,8 +1198,9 @@ jobs:
           # without a verdict (#741: `inputs fix` reads the calling run's
           # jobs, and writes checks.md, which `prompt fix` points at).
           QUEUE: ${{ github.event_name == 'pull_request' && github.event.action == 'dequeued' }}
-          # #924 C3: a review that said the description does not match.
-          DESCRIPTION_OK: ${{ inputs.description-ok }}
+          # #924 C3: a review that said the description does not match;
+          # #1318 C5: or a continue's round for it, from the review's record.
+          DESCRIPTION_OK: ${{ steps.what.outputs.description_mismatch == 'true' && 'false' || inputs.description-ok }}
           # #1009: a continue's fix round a decider's answer to a stop started.
           ANSWERED: ${{ steps.what.outputs.answered }}
           ANSWERED_AT: ${{ steps.what.outputs.answered_at }}

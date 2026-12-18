@@ -62,7 +62,10 @@ def test_the_fix_round_starts_when_the_review_says_the_description_does_not_matc
 
 def test_the_fix_inputs_reach_the_prompt():
     assert "description-ok" in workflow("autopilot.yml")[True]["workflow_call"]["inputs"]
-    assert step("autopilot.yml", "task", "prep")["env"]["DESCRIPTION_OK"] == "${{ inputs.description-ok }}"
+    # #1318 C5: a continue's round for a mismatch says false too.
+    expr = step("autopilot.yml", "task", "prep")["env"]["DESCRIPTION_OK"].strip()[3:-2].strip()
+    for mismatch, ok, want in (("", "true", "true"), ("", "false", "false"), ("true", "true", "false")):
+        assert evaluate(expr, {"steps.what.outputs.description_mismatch": mismatch, "inputs.description-ok": ok}) == want
 
 
 def prompt_fix(tmp_path, description_ok):

@@ -18,7 +18,7 @@ LOG_RED = "\n".join(["2026-12-10T09:14:01Z > phpunit", "2026-12-10T09:14:02Z The
                      "2026-12-10T09:14:03Z 1) SyncTest::test_retry_once", "Failed asserting that false is true.",
                      "2026-12-10T09:14:04Z ##[error]Process completed with exit code 1."])
 # A real red whose log says "timeout": a flag, a test's name, its message,
-# a 5xx it asserted on. GitHub's transient reading (waiting.TRANSIENT)
+# a 5xx it asserted on. GitHub's transient reading (autopilot.TRANSIENT)
 # takes these lines; the revert does not.
 LOG_RED_TIMEOUT = "\n".join(["2026-12-10T09:14:01Z > phpunit --timeout=30", "2026-12-10T09:14:02Z There was 1 failure:",
                              "2026-12-10T09:14:03Z 1) SyncTest::test_retry_after_timeout",
