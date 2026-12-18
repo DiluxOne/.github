@@ -87,3 +87,38 @@ def test_c4_the_step_runs_after_the_receipt_on_a_merge():
     s = step("issue-accepted.yml", "parts", "receipt")
     assert "steps.receipt.outputs.pr != ''" in s["if"]
     assert "${{" not in s["run"]
+
+
+def test_c4_one_page_reads_every_sub_issue():
+    # GitHub allows 100 sub-issues per issue: one page of 100 reads them all.
+    assert "subIssues(first:100)" in step("issue-accepted.yml", "parts", "receipt")["run"]
+
+
+def project_status(tmp_path, state):
+    s = step("issue-accepted.yml", "status", "project")
+    gh = ('case "$*" in\n'
+          f"  *'issue view'*) echo {state} ;;\n"
+          "  *addProjectV2ItemById*) echo item ;;\n"
+          "  *projectV2*) echo 'p f opt' ;;\n"
+          "esac\n")
+    return run(s, tmp_path, stubs={"gh": gh}, env={"NUMBER": "1068", "GH_TOKEN": "t", "ORG": "o", "PROJECT": "1",
+                                                  "ISSUE_ID": "I_1", "STATUS": "Done"})
+
+
+def test_c4_a_reopened_issue_is_not_set_done_on_its_project(tmp_path):
+    ran = project_status(tmp_path, "OPEN")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not [c for c in ran.calls if "updateProjectV2ItemFieldValue" in " ".join(c)], ran.calls
+    assert "not Done" in ran.stdout
+
+
+def test_c4_a_closed_issue_is_set_done(tmp_path):
+    ran = project_status(tmp_path, "CLOSED")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert [c for c in ran.calls if "updateProjectV2ItemFieldValue" in " ".join(c)], ran.calls
+
+
+def test_c4_the_project_job_runs_after_the_receipt():
+    import yaml
+    job = yaml.safe_load((ROOT / ".github/workflows/issue-accepted.yml").read_text(encoding="utf-8"))["jobs"]["project"]
+    assert "receipt" in job["needs"] and job["if"].lstrip().startswith("always()")
