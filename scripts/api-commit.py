@@ -27,8 +27,12 @@ GitHub, and its tree is the one git's own merge gives (`git merge-tree
 files that merge leaves in conflict, resolved (#556); a file under
 .github/workflows resolved by hand only with ENGINE=true, the
 organisation's own repository (#498), and elsewhere left as the first
-parent has it, so the push writes no workflow (#1308). Every other merge is refused. Run
-from the checkout.
+parent has it, so the push writes no workflow (#1308). Its tree is built
+on the parent whose .github/workflows it keeps (#1320): on main's, already
+on GitHub, when it keeps main's (a clean merge of main's sync), so only the
+branch's own files are sent; on the branch's otherwise; one that keeps
+workflows from both is refused, naming them. Every other merge is refused.
+Run from the checkout.
 """
 import base64
 import json
@@ -119,6 +123,36 @@ def changes(parent, commit, cwd=None):
     return out
 
 
+def workflows_tree(commit, cwd=None):
+    """The tree object of commit's .github/workflows, or None without one."""
+    out = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{commit}:.github/workflows"], cwd=cwd, capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def merge_base_tree(c, parents, head, cwd=None):
+    """(the commit on GitHub whose tree the merge c's tree is built on, why
+    it is refused or None), for a merge already vetted by clean_merge (#1320).
+    Its entries are what c changes from that commit, so a merge that keeps
+    main's workflows (main's own sync, already on GitHub) is built on main
+    and sends no workflow path; one that keeps the branch's is built on
+    `head`, the first parent made again, as before (#1308). With ENGINE=true
+    the token may write workflows: on `head`, as before. A merge whose
+    workflows are neither parent's would send one either way: refused before
+    any request, naming the paths."""
+    if os.environ.get("ENGINE") == "true":
+        return head, None
+    mine = workflows_tree(c, cwd=cwd)
+    if mine == workflows_tree(parents[0], cwd=cwd):
+        return head, None
+    if mine == workflows_tree(parents[1], cwd=cwd):
+        return parents[1], None
+    def differ(other):
+        return [p for p in git("diff-tree", "-r", "--no-renames", "--name-only", "-z", other, c, "--", ".github/workflows", cwd=cwd).split("\0") if p]
+    branch, main = differ(parents[1]), differ(parents[0])
+    return head, (f"{c[:12]} keeps {', '.join(branch[:3])} from the branch and {', '.join(main[:3])} from main: GitHub does not let "
+                  "the bot's token write either; a person merges main into it")
+
+
 def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None):
     """Make HEAD's commits that GitHub lacks again through the API; returns
     the new head on GitHub."""
@@ -139,12 +173,17 @@ def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None):
     head = start
     for c in commits:
         parents = git("rev-list", "--parents", "-n", "1", c, cwd=cwd).split()[1:]
+        on = head
         if len(parents) != 1:
             why = clean_merge(c, parents, api, repo, cwd=cwd)
             if why:
                 raise RuntimeError(why)
+            # #1320: the tree is built on the parent whose workflows it keeps.
+            on, why = merge_base_tree(c, parents, head, cwd=cwd)
+            if why:
+                raise RuntimeError(why)
         entries = []
-        for path, entry in changes(parents[0], c, cwd=cwd).items():
+        for path, entry in changes(parents[0] if on == head else on, c, cwd=cwd).items():
             if entry is None:
                 entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
                 continue
@@ -154,7 +193,7 @@ def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None):
             content = subprocess.run(["git", "cat-file", "blob", blob], capture_output=True, cwd=cwd, check=True).stdout
             made = api("POST", f"repos/{repo}/git/blobs", {"content": base64.b64encode(content).decode(), "encoding": "base64"})
             entries.append({"path": path, "mode": mode, "type": "blob", "sha": made["sha"]})
-        base_tree = api("GET", f"repos/{repo}/git/commits/{head}")["tree"]["sha"]
+        base_tree = api("GET", f"repos/{repo}/git/commits/{on}")["tree"]["sha"]
         tree = api("POST", f"repos/{repo}/git/trees", {"base_tree": base_tree, "tree": entries})["sha"] if entries else base_tree
         message = git("log", "-1", "--format=%B", c, cwd=cwd).rstrip("\n")
         head = api("POST", f"repos/{repo}/git/commits", {"message": message, "tree": tree, "parents": [head, *parents[1:]]})["sha"]
@@ -215,9 +254,12 @@ def self_test():
         # GitHub, played by the bare repository: blobs, trees and commits are
         # made there with git's own plumbing, so the result can be compared.
         calls = []
+        sent = []  # the paths every POST git/trees carried
 
         def api(method, path, body=None):
             calls.append((method, path.split("/git/")[-1].split("/")[0] if "/git/" in path else path))
+            if path.endswith("/git/trees"):
+                sent.extend(e["path"] for e in body["tree"])
             if path.endswith("/git/blobs"):
                 data = base64.b64decode(body["content"])
                 sha = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=data, capture_output=True, cwd=origin, check=True).stdout.decode().strip()
@@ -340,6 +382,19 @@ def self_test():
               git("rev-list", "--parents", "-n", "1", f"{merged}~1", cwd=origin).split()[1:], [mine, moved])
         check("push merge: main's commits are not made again", git("rev-list", "--count", f"{mine}..{merged}", cwd=origin).strip(), "3")
 
+        # #1320: main changed a workflow (the organisation's sync) and the
+        # branch merges it cleanly: built on main's tree, the push sends
+        # the branch's own files, never main's workflow.
+        synced = main_moves("chore: sync a workflow", {".github/workflows/sync.yml": "on: push\n", "s2.txt": "s\n"})
+        git(*env, "merge", "-q", "--no-edit", "main", cwd=work)
+        local_tree = git("rev-parse", "HEAD^{tree}", cwd=work).strip()
+        sent.clear()
+        merged = push("o/r", "feat/2-m", api=api, cwd=work)
+        check("push merge: a clean merge of main's workflow is pushed, at the same tree",
+              git("rev-parse", f"{merged}^{{tree}}", cwd=origin).strip(), local_tree)
+        check("push merge: it keeps main's commit as its other parent", git("rev-parse", f"{merged}^2", cwd=origin).strip(), synced)
+        check("push merge: it sends no workflow path", [p for p in sent if p.startswith(".github/workflows/")], [])
+
         git("checkout", "-q", "-b", "side", base, cwd=work)
         commit("feat: elsewhere", {"s.txt": "s\n"})
         git("push", "-q", "origin", "side", cwd=work)
@@ -434,6 +489,17 @@ def self_test():
               (git("rev-parse", f"{after}^{{tree}}", cwd=origin).strip(), git("rev-parse", f"{after}^^2", cwd=origin).strip()) if len(after) == 40 else after,
               (local_tree, git("rev-parse", "main", cwd=work).strip()))
         merged = after if len(after) == 40 else merged
+
+        # #1320: the branch keeps its own workflow (kept.yml) and main
+        # changes another: either base sends a workflow, so it is refused
+        # before any request, naming both.
+        main_moves("chore: sync another workflow", {".github/workflows/other.yml": "on: push\n"})
+        git(*env, "merge", "-q", "--no-edit", "main", cwd=work)
+        calls.clear()
+        refused("push merge: workflows from both sides are refused, named", "feat/2-m",
+                ".github/workflows/kept.yml from the branch and .github/workflows/other.yml from main")
+        check("push merge: refused before any request writes", [m for m, _ in calls if m in ("POST", "PATCH")], [])
+        git("reset", "-q", "--hard", merged, cwd=work)
 
         third = git(*env, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "main", "-p", "side", "-m", "octopus", cwd=work).strip()
         git("reset", "-q", "--hard", third, cwd=work)
