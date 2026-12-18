@@ -26,7 +26,12 @@ name: Autopilot in step with main
 # whose only failed check is the repository's own and passes on the default
 # branch, with no transient error or missing tool (#1318: autopilot.py
 # head-gates-failed --own, from own-fix), main moved or not: no pipeline
-# round covers it. A pull request whose issue has an autopilot run
+# round covers it. So does one, draft or ready, whose board still holds a
+# `workflows` entry from before #1305 (#1323: no `patch_b64`, the marked
+# comment's `id`), read from its board (receipts.py state get): a counted
+# round, once per entry (`workflows_swept`, written first by
+# autopilot.py workflows-swept), whose `workflows` job checks that patch
+# and pushes it or refuses it. A pull request whose issue has an autopilot run
 # queued or in progress is not updated (#934, scripts/autopilot.py
 # runs-busy, with the token's actions: read): the run's apply step would
 # find its branch moved and lose the round; it is left for the next pass,
@@ -413,9 +418,14 @@ jobs:
                 issue_board_at=$(gh api "repos/$repo/issues/$issue/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .updated_at' 2>/dev/null | tail -n 1) || issue_board_at=""
               fi
             fi
+            # #1323 C1: the pull request's board, for a `workflows` entry
+            # from before #1305; one edited by hand or unread reads as none.
+            pr_board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" ITEM=pr python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || pr_board='{}'
+            jq -e 'type == "object"' >/dev/null 2>&1 <<<"$pr_board" || pr_board='{}'
             out=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" --argjson failed "$checks_failed" --argjson moved "$main_moved" \
               --argjson own "$own_failed" --arg head_at "$head_at" --arg board_at "$board_at" --arg issue_board_at "$issue_board_at" \
-              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, own_failed: $own, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at}' \
+              --argjson pr_board "$pr_board" \
+              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, own_failed: $own, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at, pr_board: $pr_board}' \
               | python3 .dx-central/scripts/autopilot.py sweep)
             what=${out%%$'\t'*}
             echo "$repo#$n: ${what:-nothing}: ${out#*$'\t'}"
@@ -454,6 +464,10 @@ jobs:
                 # #1304 C6: an idle draft's round is a counted one, within
                 # its runs cap, never a free catch-up.
                 case ${out#*$'\t'} in "a draft idle for"*) free=false ;; esac
+                # #1323 C1: a pre-#1305 workflow patch's round is a counted
+                # one too.
+                legacy=false
+                case ${out#*$'\t'} in "a workflow patch from before #1305"*) free=false; legacy=true ;; esac
                 if [ "$free" = false ]; then
                   busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                   if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
@@ -465,6 +479,11 @@ jobs:
                   rc=0; GITHUB_REPOSITORY="$repo" PR="$n" OWN_FIX_APPLY=true python3 .dx-central/scripts/autopilot.py own-fix >/dev/null || rc=$?
                   [ "$rc" -ne 2 ] || { echo "::warning::$repo#$issue: its own check's fix round could not be asked for."; failed="$failed $repo#$issue"; }
                   continue
+                fi
+                # #1323 C1: the entry marked on the pull request's board
+                # first (`workflows_swept`): one continue per entry.
+                if [ "$legacy" = true ] && ! GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py workflows-swept; then
+                  echo "::warning::$repo#$n: its board could not be marked; no continue."; continue
                 fi
                 # The run it starts only catches up with another merge: free
                 # (#563), `catchup` on the issue's board (#802), set first.

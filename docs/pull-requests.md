@@ -133,6 +133,9 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    is checked and pushed by the engine itself when it widens nothing
    (`no-widening.py workflow-patch`); one that widens is not pushed, and
    its next round gets the widening to drop. No person is asked for it.
+   A board that still holds a patch recorded before #1305, when a
+   person's command pushed it, gets one round from the hourly sweep
+   (#1323), which checks it and pushes it or refuses it the same way.
    A pull request the autopilot opened (#83, label `autopilot`)
    merges by policy when gate G7 passes ([`scripts/autopilot.py`](../scripts/autopilot.py)
    `decide`): the issue is not Critical, no protected path of
