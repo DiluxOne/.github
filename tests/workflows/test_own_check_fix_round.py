@@ -274,3 +274,35 @@ def test_own_fix_own_reads_the_commands_answer(wt):
     assert [wt.own_fix_own(REPO, 9, run=run(yes, 0)), wt.own_fix_own(REPO, 9, run=run(same, 1)), wt.own_fix_own(REPO, 9, run=run(no, 1)),
             wt.own_fix_own(REPO, 9, run=run("could not be read", 2))] == [True, True, False, False]
     assert seen[0] == ("own-fix", "true", "9")
+
+
+# C4: DiluxOne/dilux-agentic-workflow#126 and #128, a mutation that survives
+# the change (`can the suite fail? (shard N)` prints `← SURVIVED`).
+
+FIXTURES = ROOT / "tests" / "workflows" / "fixtures" / "own-check-survived"
+
+
+@pytest.mark.parametrize("name", ["pr-126.json", "pr-128.json"])
+def test_a_surviving_mutation_waits_on_the_fix_round(ap, wt, monkeypatch, name):
+    need(ap, "own_fix_of", "own_fix_apply")
+    fx = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    head, raw = fx["head"], {int(k): v for k, v in fx["logs"].items()}
+    board = {}
+    monkeypatch.setattr(ap, "head_failed_jobs", lambda repo, h, run=None: fx["head_jobs"] if h == head else [])
+    monkeypatch.setattr(ap, "default_head_jobs", lambda repo: ("main", MAIN, fx["main_jobs"]))
+    monkeypatch.setattr(ap, "job_log", lambda repo, j: (ap.failed_steps(raw[j]), ""))
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), True))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: board.update(k))
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: "")
+    got = ap.own_fix_of(REPO, 9, head)
+    assert got["fix"] is True, got
+    assert sorted(j["name"] for j in got["jobs"]) == sorted(j["name"] for j in fx["head_jobs"])
+    ap.own_fix_apply(REPO, 9, head, got, dict(board), 7, [])
+    item = pr_item(wt, board, failed=[j["name"] for j in fx["head_jobs"]], head=head)
+    assert wt.blocker(item, rounds=3) == (wt.FIX_ROUND, wt.AUTOPILOT)
+    # The round reads each shard's survivors, not the step's script.
+    text = ap.checks_log_text(9, [(j, *ap.job_log(REPO, j["id"])) for j in got["jobs"]])
+    for j in fx["head_jobs"]:
+        assert f"## {j['name']} (" in text
+    assert text.count("← SURVIVED") == sum(v.count("← SURVIVED") for v in raw.values())
+    assert "Cleaning up orphan processes" not in text
