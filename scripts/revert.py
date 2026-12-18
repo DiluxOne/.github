@@ -359,7 +359,7 @@ def infra_cause(log):
     job (autopilot.INFRA: a runner shut down, lost or out of disk, killed
     with exit code 143, a registry's 429 or refusal), "" when none (#1272).
     Not autopilot.infra_failure as a whole: its GitHub-transient reading
-    (waiting.TRANSIENT) takes any `timeout`, `timed out`, `connection
+    (autopilot.TRANSIENT) takes any `timeout`, `timed out`, `connection
     reset` or 5xx line, which a test the merge broke can print, and such a
     red is the merge's, reverted as before. Pure."""
     for line in str(log or "").splitlines():

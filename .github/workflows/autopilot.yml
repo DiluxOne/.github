@@ -664,10 +664,12 @@ jobs:
             # #1292 C3: a gate a fix round fixes failed at its head (its
             # runs, as the sweep reads them): next-step answers `fix`, a
             # round from the head's failed jobs' log (CHECKS_AT_HEAD).
+            # #1318: so does a check of the repository's own that passes on
+            # the default branch (own-fix, from its board, PR).
             # Unread, it reads as none.
             checks_failed=false
             if [ "$is_draft" = false ]; then
-              checks_failed=$(python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
+              checks_failed=$(PR="$PR" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
               [ "$checks_failed" = true ] || checks_failed=false
             fi
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
