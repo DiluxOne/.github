@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.37.1](https://github.com/DiluxOne/.github/releases/tag/v7.37.1) · 2026-12-18
+
+### Fixes
+
+- the bug reproduced from #1311 ([#1314](https://github.com/DiluxOne/.github/pull/1314))
+
 ## [7.37.0](https://github.com/DiluxOne/.github/releases/tag/v7.37.0) · 2026-12-18
 
 ### Features
 
 - **autopilot:** push main's merge when a workflow conflicted ([#1310](https://github.com/DiluxOne/.github/pull/1310))
+
+### Maintenance
+
+- release v7.37.0 ([#1315](https://github.com/DiluxOne/.github/pull/1315))
 
 ## [7.36.0](https://github.com/DiluxOne/.github/releases/tag/v7.36.0) · 2026-12-18
 
