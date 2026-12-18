@@ -126,6 +126,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
 3. **Merge.** The autopilot works in a draft pull request (#109): the Spec
    as a checklist, a commit per criterion, each box ticked once its commit is
    pushed; the review and the merge decision start when it marks it ready.
+   A continue that starts no round says why on the item's board, and what
+   the next step is (#1304). A change it makes under `.github/workflows/`
+   is checked and pushed by the engine itself when it widens nothing
+   (`no-widening.py workflow-patch`); one that widens is not pushed, and
+   its next round gets the widening to drop. No person is asked for it.
    A pull request the autopilot opened (#83, label `autopilot`)
    merges by policy when gate G7 passes ([`scripts/autopilot.py`](../scripts/autopilot.py)
    `decide`): the issue is not Critical, no protected path of

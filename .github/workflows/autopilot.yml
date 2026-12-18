@@ -533,6 +533,19 @@ jobs:
         run: |
           set -euo pipefail
           is_bot() { case "$1" in "$DX_BOT_APP"|"$DX_BOT_LOGIN"|"app/$DX_BOT_APP") return 0 ;; *) return 1 ;; esac; }
+          # #1304 C5: every way out that starts no round says why on the
+          # item's board (the pull request's, else the issue's; "" as the
+          # third argument for the issue's) and what the next step is,
+          # once per reason; a board that cannot be written is a warning.
+          no_round() {
+            echo "$1"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            if grep -q '^def no_round_waits' .dx-central/scripts/autopilot.py; then
+              NO_ROUND_WHY="$1" NO_ROUND_NEXT="$2" PR="${3-${PR:-}}" NUMBER="${ISSUE:-}" python3 .dx-central/scripts/autopilot.py no-round \
+                || echo "::warning::The board could not say why no round started: $1"
+            fi
+            exit 0
+          }
           if [ "$MODE" = continue ]; then
             # The label asked for one run: it goes now, so it can be asked again.
             gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
@@ -548,7 +561,7 @@ jobs:
               # answer's label must not linger and make a later continue free.
               # A closed issue is done (or dropped): nothing to start.
               if [ "$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json state --jq .state)" != OPEN ]; then
-                echo "#$ISSUE is closed and no pull request of the autopilot's closes it: nothing to continue."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+                no_round "#$ISSUE is closed and no pull request of the autopilot's closes it: nothing to continue." "nothing: the issue is closed"
               fi
               echo "No open autopilot pull request closes #$ISSUE: this continue starts it."
               # Scripts older than #802 (central-ref at a commit before it)
@@ -563,7 +576,7 @@ jobs:
           fi
           if [ "$MODE" != start ]; then
             author=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json author --jq .author.login)
-            is_bot "$author" || { echo "#$PR was opened by $author, not $DX_BOT_LOGIN: the autopilot stays out."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+            is_bot "$author" || no_round "#$PR was opened by $author, not $DX_BOT_LOGIN: the autopilot stays out." "its author goes on with it" ""
             [ "$MODE" = continue ] || ISSUE=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty')
             branch=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
             labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')
@@ -674,7 +687,7 @@ jobs:
               update)
                 echo "#$PR: $(jq -r .why <<<"$step")"
                 gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" -f expected_head_sha="$head" >/dev/null
-                echo "go=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                no_round "#$PR is behind its base: its branch is updated first." "the update's checks run, and the autopilot goes on from their result" ;;
               *) as="continue" ;;
             esac
           fi
@@ -743,6 +756,19 @@ jobs:
         run: |
           set -euo pipefail
           export BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
+          # #1304 C5: every way out that starts no round says why on the
+          # item's board (the pull request's, else the issue's; "" as the
+          # third argument for the issue's) and what the next step is,
+          # once per reason; a board that cannot be written is a warning.
+          no_round() {
+            echo "$1"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            if grep -q '^def no_round_waits' .dx-central/scripts/autopilot.py; then
+              NO_ROUND_WHY="$1" NO_ROUND_NEXT="$2" PR="${3-${PR:-}}" NUMBER="${ISSUE:-}" python3 .dx-central/scripts/autopilot.py no-round \
+                || echo "::warning::The board could not say why no round started: $1"
+            fi
+            exit 0
+          }
           # Removing `accepted` holds the issue (#1189, autopilot.py
           # unaccepted, which reads the issue): a continue or a fix round on
           # an issue that no longer carries it ends here, before the agent,
@@ -768,7 +794,7 @@ jobs:
               NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "held=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
                 || echo "::warning::#$ISSUE's board: its hold could not be noted, so adding \`accepted\` again will not resume it by itself."
               [ -n "$was" ] || gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$held" >/dev/null || true
-              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "#$ISSUE carries no \`accepted\`: it is held." "a maintainer adds \`accepted\` again to resume it" ""
             fi
           fi
           # A person holds it (#488): claimed, kept as a good first issue,
@@ -787,7 +813,7 @@ jobs:
 
           🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null || true
             fi
-            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            no_round "The autopilot does not start: $held" "$([ "$rc" -eq 1 ] && echo "the autopilot steps aside while a person holds the issue" || echo "a maintainer accepts it again (remove and add \`accepted\`) to try once more")"
           fi
           # Taken elsewhere (#807): on a start, a fix already on its way (the
           # `bugfix-reproduced` lane's own issue for this report, or an open
@@ -805,7 +831,7 @@ jobs:
 
           🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null || true
               fi
-              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "The autopilot does not start: $taken" "$([ "$rc" -eq 1 ] && echo "the fix already on its way goes on" || echo "a maintainer accepts it again (remove and add \`accepted\`) to try once more")"
             fi
           fi
           # Who accepted it, read from GitHub's history (never from a label
@@ -825,8 +851,7 @@ jobs:
           }
           if ! LANE=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py lane) \
             && { [ "$AS" != start ] || ! lane_again; }; then
-            echo "The autopilot does not start: $LANE"
-            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            no_round "The autopilot does not start: $LANE" "a maintainer accepts the issue (\`accepted\`)"
           fi
           export LANE
           echo "lane=$LANE" >> "$GITHUB_OUTPUT"
@@ -857,7 +882,7 @@ jobs:
               NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "shape_refused=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
                 || echo "::warning::#$ISSUE's board: its refusal could not be noted, so an edit will not start it."
             fi
-            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            no_round "The autopilot does not start: $why" "what it names is fixed on the issue, then the autopilot starts"
           fi
           # It starts: a refusal noted before is spent, so a later edit
           # starts no second run.
@@ -886,8 +911,7 @@ jobs:
           # label came off and nothing was sealed) already said why.
           if [ "$v" = unsealed ] && [ "$LANE" = human-issue ] \
             && [ "$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("accepted") == null')" = true ]; then
-            echo "The acceptance was taken back (not ready): the autopilot does not start."
-            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            no_round "The acceptance was taken back (not ready): the autopilot does not start." "the issue is completed, then a maintainer accepts it again"
           fi
           # A delegated lane's sub-issue (#575): dilux-bot opened it and the
           # policy accepted it, so no person's label ran issue-accepted.yml
@@ -904,7 +928,7 @@ jobs:
             if [ "$rc" -eq 3 ]; then
               errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
               gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3 (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and the autopilot does not start. G3 needs: ${errors}. A maintainer fixes the Spec, then accepts it (\`accepted\`)." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null || true
-              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "The Spec on #$ISSUE does not pass G3: its PRD is not sealed." "a maintainer fixes the Spec, then accepts it (\`accepted\`)"
             fi
             [ "$rc" -eq 0 ] || echo "::warning::Sealing the PRD of #$ISSUE failed."
             v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true)
@@ -915,7 +939,7 @@ jobs:
             gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$msg
 
           🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null || true
-            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            no_round "The issue's PRD is not the one sealed when it was accepted ($v)." "a maintainer accepts it again (remove and add \`accepted\`)"
           fi
           # A new acceptance after the autopilot's stop or silent end (#696):
           # once its seal matches, `needs-human` comes off the issue and off
@@ -928,8 +952,7 @@ jobs:
             if [ -n "$back" ]; then
               gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
               gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
-              echo "#$ISSUE was accepted again after the autopilot stopped on #$back: it continues there."
-              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "#$ISSUE was accepted again after the autopilot stopped on #$back: it continues there." "the continue just added runs a round on #$back" ""
             fi
           fi
           # A new acceptance after a hold (#1189: `held` on the issue's
@@ -945,8 +968,7 @@ jobs:
                 || echo "::warning::#$ISSUE's board: its hold could not be cleared."
               gh label create "autopilot:continue" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
               gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null
-              echo "#$ISSUE was accepted again after its hold ($was): the autopilot resumes it."
-              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "#$ISSUE was accepted again after its hold ($was): the autopilot resumes it." "the continue just added resumes it" ""
             fi
           fi
           if [ "$AS" = start ]; then
@@ -955,13 +977,13 @@ jobs:
             # any pull request linked to an issue that mentions the number (#577).
             open_prs=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json closedByPullRequestsReferences --jq '.closedByPullRequestsReferences | length')
             if [ "$open_prs" != 0 ]; then
-              echo "A pull request already closes #$ISSUE: nothing to start (a person's holds the issue; the autopilot's goes on by itself, from an answer, a merge into main or the end of its run)."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "A pull request already closes #$ISSUE: nothing to start." "a person's pull request holds the issue; the autopilot's goes on by itself, from an answer, a merge into main or the end of its run"
             fi
           else
             # A failed read stops the step: it must not count as "no label".
             human=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("needs-human") != null')
             if [ "$human" = true ]; then
-              echo "#$PR is a person's now (needs-human): the autopilot stays out."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "#$PR is a person's now (needs-human): the autopilot stays out." "a maintainer answers on the pull request, or takes it over"
             fi
           fi
           if [ "$MODE" = continue ] && [ "$AS" != start ]; then
@@ -991,7 +1013,7 @@ jobs:
                   || claim="${OPEN_TO_CLAIM:-}"
                 gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$claim" >/dev/null || true
               fi
-              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "No continue: $why" "$([[ "$why" == *"cap is"* ]] && echo "a maintainer gives more runs (\`/autopilot more\`), or someone claims the issue" || echo "the autopilot goes on at its next event")"
             fi
           fi
           if [ "$MODE" = fix ]; then
@@ -1003,7 +1025,7 @@ jobs:
             if [ "${QUEUE:-}" != true ]; then
               rc=0; why=$(python3 .dx-central/scripts/autopilot.py superseded) || rc=$?
               if [ "$rc" -eq 0 ]; then
-                echo "#$PR waits for the newer run's review: $why"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+                no_round "#$PR waits for the newer run's review: $why" "the newer run's review starts its own round"
               fi
             fi
             # #1068 C5: failed checks that fail at the head of the default
@@ -1019,7 +1041,7 @@ jobs:
             if [ "${QUEUE:-}" != true ]; then
               rc=0; red=$(python3 .dx-central/scripts/autopilot.py main-red) || rc=$?
               if [ "$rc" -eq 0 ]; then
-                echo "$red"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+                no_round "$red" "the default branch's failure is fixed; it is merged in then"
               fi
               [ "$rc" -ne 2 ] || echo "::warning::Whether the failed checks fail on the default branch too could not be read, so the round goes on as before: $red"
             fi
@@ -1035,7 +1057,7 @@ jobs:
               if [ "$rc" -eq 0 ] && [ "$(jq -r '.action // empty' <<<"$step" 2>/dev/null)" = queue-bug ]; then
                 rc=0; filed=$(CHECK=$(jq -r '.check' <<<"$step") RUNS=$(jq -c '.runs // []' <<<"$step") python3 .dx-central/scripts/autopilot.py queue-bug) || rc=$?
                 if [ "$rc" -eq 0 ]; then
-                  echo "$filed"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+                  no_round "$filed" "the bug of the failing check is fixed first"
                 fi
                 echo "::warning::The bug of the failing check could not be filed, so the round goes on as before: $filed"
               elif [ "$rc" -eq 2 ]; then
@@ -1052,7 +1074,7 @@ jobs:
               [ "${QUEUE:-}" = true ] || python3 .dx-central/scripts/autopilot.py checks-failed >/dev/null || checks=false
               gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$(MAX="$max" CHECKS="$checks" python3 .dx-central/scripts/autopilot.py rounds-spent)" >/dev/null
               [ -z "${ISSUE:-}" ] || [ -z "${OPEN_TO_CLAIM:-}" ] || gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "${OPEN_TO_CLAIM:-}" >/dev/null || true
-              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+              no_round "#$PR's $max fix rounds are spent." "a person takes it (needs-human)"
             fi
             # #479: a round for a pull request the merge queue dropped runs
             # only when a check failed in its last merge group (not for a
@@ -1060,7 +1082,7 @@ jobs:
             # above.
             if [ "${QUEUE:-}" = true ]; then
               rc=0; why=$(python3 .dx-central/scripts/autopilot.py queue-failed) || rc=$?
-              if [ "$rc" != 0 ]; then echo "No queue fix: $why"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              if [ "$rc" != 0 ]; then no_round "No queue fix: $why" "the merge queue takes it again"; fi
               echo "The merge queue dropped #$PR: $why"
             fi
             # #1047, #1056: failed checks that leave nothing in the change
@@ -1075,8 +1097,7 @@ jobs:
               if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$RUNNER_TEMP/checks-stop.md")" = "<!-- dx-autopilot-stop -->" ]; then
                 gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
                 gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/checks-stop.md" >/dev/null
-                echo "#$PR: its failed checks leave nothing in the change to fix; a person takes it."
-                echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+                no_round "#$PR: its failed checks leave nothing in the change to fix." "a person takes it (needs-human)"
               fi
             fi
           fi

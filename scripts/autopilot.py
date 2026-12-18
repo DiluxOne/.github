@@ -1412,6 +1412,22 @@ def workflows_refuse(repo, pr, entry, patch, lines, rc):
     return 0
 
 
+def no_round_waits(why, next_step, before):
+    """The board's `waits` when a continue starts no round (#1304 C5): the
+    next step first, then why no round started, keyed by the reason so the
+    same one is written once. Whom it waited on before (`before`, the
+    board's waits) is kept as words, never a new mention. Pure."""
+    before = before if isinstance(before, dict) else {}
+    who = before.get("who") or []
+    who = [who] if isinstance(who, str) else [w for w in who if isinstance(w, str)] if isinstance(who, list) else []
+    whom = ", ".join(who) or str(before.get("role") or "") or "the next step"
+    out = {"role": whom, "what": f"{next_step}; no round started: {why}",
+           "step": "no-round@" + hashlib.sha256(f"{why}\n{next_step}".encode("utf-8")).hexdigest()[:16]}
+    if str(before.get("url") or "").startswith("https://github.com/"):
+        out["url"] = before["url"]
+    return out
+
+
 def runner_lost(work_result, agent_outcome):
     """Whether the work job failed without its agent's step saying how
     (#479): its runner lost or killed, or a step before the agent failing;
@@ -6084,6 +6100,10 @@ A class on html.
            all(w in workflows_note("w", wf_patch, ["a.yml: job b gets contents it did not have"]) for w in ("contents it did not have", wf_patch, "finish stop")),
            "widens" in workflows_note("w", None)),
           ([".github/workflows/a.yml", ".github/workflows/a.yml", "x", "y", "z"], True, False))
+    check("#1304 C5: a continue that starts no round writes the next step and why, keyed by both, keeping whom as words",
+          (no_round_waits("w", "n", {"who": ["boss"], "url": "https://github.com/o/r/pull/8"}), no_round_waits("w", "n", None)["role"]),
+          ({"role": "boss", "what": "n; no round started: w", "url": "https://github.com/o/r/pull/8",
+            "step": "no-round@" + hashlib.sha256(b"w\nn").hexdigest()[:16]}, "the next step"))
     check("#1304: while a patch is on the board the end leaves the continue to the `workflows` job, unless the agent stopped or asked",
           [workflows_verdict(v, True) for v in ("continue", "silent", "ready", "stopped", "asked")] + [workflows_verdict("continue", False)],
           ["workflows", "workflows", "workflows", "stopped", "asked", "continue"])
@@ -6894,7 +6914,9 @@ Clamp the value in Sum::add.
         # #741 C3: the fix branch of "May it start", run with gh stood in:
         # past the cap, `needs-human` and the comment that says what fails.
         may_run = steps("prep")[sid("prep", "may")]["run"]
-        fix_gate = "set -euo pipefail\n" + may_run[may_run.index('if [ "$MODE" = fix ]; then'):]
+        # #1304 C5: its exits go through no_round, defined at the step's top.
+        no_round_fn = (re.search(r"^[ \t]*no_round\(\) \{\n.*?^[ \t]*\}\n", may_run, re.S | re.M) or re.search("", "")).group(0)
+        fix_gate = "set -euo pipefail\n" + no_round_fn + may_run[may_run.index('if [ "$MODE" = fix ]; then'):]
         def gate(rnd, jobs, queue="false"):
             with tempfile.TemporaryDirectory() as d:
                 with open(os.path.join(d, "gh"), "w", encoding="utf-8") as fh:
@@ -6926,7 +6948,7 @@ Clamp the value in Sum::add.
                     os.chmod(os.path.join(d, tool), 0o755)
                 out = os.path.join(d, "out")
                 env = dict(os.environ, PATH=d + os.pathsep + os.environ.get("PATH", ""), GITHUB_OUTPUT=out, GITHUB_REPOSITORY="o/r", ISSUE="7", AS=as_, TAKEN_RC=str(rc))
-                r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + taken_block + "\necho went-on"], cwd=d, capture_output=True, text=True, env=env)
+                r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + no_round_fn + taken_block + "\necho went-on"], cwd=d, capture_output=True, text=True, env=env)
                 read = lambda f: open(os.path.join(d, f), encoding="utf-8").read() if os.path.exists(os.path.join(d, f)) else ""
                 return r.returncode, "went-on" in r.stdout, read("calls"), read("out")
         rc, went, calls, out = taken_gate("start", 1)
@@ -10438,6 +10460,28 @@ def main(argv):
             print(f"A dropped workflow patch is to be made again: it is in {WF_NOTE}.")
         elif os.path.exists(path):
             os.remove(path)
+        return 0
+    if argv[:1] == ["no-round"]:
+        # #1304 C5: the "may it run" job (prep) or the sweep starts no
+        # round: NO_ROUND_WHY and NO_ROUND_NEXT on the item's board (PR's,
+        # else NUMBER's), as its `waits`, once per reason. Nothing to write
+        # on: nothing done.
+        why, nxt = (os.environ.get("NO_ROUND_WHY") or "").strip(), (os.environ.get("NO_ROUND_NEXT") or "").strip()
+        target, item = (pr, "pr") if pr else (os.environ.get("NUMBER", ""), "issue")
+        if not target or not why:
+            print("No item to write on, or no reason: nothing written.")
+            return 0
+        st, intact = board_state(repo, target, item)
+        before = st.get("waits") if intact else None
+        waits = no_round_waits(why, nxt or "the autopilot goes on at its next event", before)
+        if isinstance(before, dict) and before.get("step") == waits["step"]:
+            print(f"#{target}'s board already says why: {why}.")
+            return 0
+        env = dict(_board_env(repo, target, item), WAITS_JSON=json.dumps(waits))
+        r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"#{target}'s board could not say why no round started: {(r.stderr or r.stdout).strip()[:200]}")
+        print(f"#{target}'s board: no round started: {why}. Next: {nxt}.")
         return 0
     if argv[:1] == ["may-continue"]:
         info = pr_json(repo, pr, "body,labels,isDraft,state")
