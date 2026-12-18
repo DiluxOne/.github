@@ -165,6 +165,8 @@ def test_the_rounds_prompt_carries_the_checks_name_and_its_failing_part(ap, monk
 
 
 def test_the_sweep_continues_a_ready_one_whose_own_check_is_fixable(ap):
+    import inspect
+    assert "own_failed" in inspect.signature(ap.sweep_step).parameters, "sweep_step takes no own_failed"
     pr = {"number": 9, "isDraft": False, "mergeStateStatus": "CLEAN", "labels": [{"name": "autopilot"}], "author": {"login": BOT}, "headRefOid": HEAD}
     assert ap.sweep_step(pr, own_failed=True)[0] == "continue"
     assert ap.sweep_step(pr, ["autopilot:continue"], own_failed=True)[0] == ""

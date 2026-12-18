@@ -166,6 +166,7 @@ def test_update_asks_describe_fix_when_the_board_waits_on_it(wt):
 # The continue runs the round, whose prompt names the review's mismatches.
 
 def test_next_step_answers_fix_under_the_caps(ap):
+    need(ap, "description_mismatch")
     state = lambda **pr: {"issue": {"state": "OPEN", "labels": []}, "lane": "x", "round": pr.pop("rnd", 1), "rounds": 3,  # noqa: E731
                           "pr": dict({"number": 9, "author_is_bot": True, "draft": False, "merge": "clean", "head": HEAD, "labels": ["autopilot"]}, **pr)}
     step = ap.next_step(state(description_mismatch=True))
