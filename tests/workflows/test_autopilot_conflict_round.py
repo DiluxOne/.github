@@ -311,8 +311,8 @@ def test_1308_c4_the_stop_asks_for_an_answer_in_words_never_a_step_on_the_branch
     body = ap.conflict_stop_body([{"path": "src/a.php", "hunks": [{"ours": [12, 14], "theirs": [12, 12], "base": [12, 13]}]}],
                                  "https://github.com/o/r/actions/runs/55", "main")
     assert "`src/a.php`" in body and "12–14" in body
-    nxt = body.split("**Next:**", 1)[1]
-    assert "in words" in nxt and "next round" in nxt
+    nxt = [line for line in body.splitlines() if line.startswith("**Next:**")]
+    assert len(nxt) == 1 and "in words" in nxt[0] and "next round" in nxt[0], nxt
     for banned in ("Merge `origin/main`", "rebase", "Rebase", "resolve these hunks", "take the pull request over", "by hand"):
         assert banned not in body, banned
     assert not re.search(r"(?:^|[.:!]\s+|\*\*Next:\*\*\s*)(?:Merge|Rebase|Resolve|Take)\b", body, re.M)
