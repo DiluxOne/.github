@@ -6,7 +6,10 @@ name: Issue accepted
 # the failed jobs of the organisation's pull request pipeline re-run on
 # every open pull request that closes it. When an accepted
 # issue closes as completed (by hand, or by the merge that closes it), its
-# Status becomes Done; one closed as not planned is left where it is. The
+# Status becomes Done; one closed as not planned is left where it is. One
+# closed by its merge while its sub-issues (its parts, in other repositories
+# too) are still open is reopened, and its board waits on those parts, each
+# with its URL (#1304). The
 # Project needs the bot's key; without it only the re-run happens. That pipeline is required from the organisation and GitHub does
 # not start a required workflow on an edit of the description, so a pull
 # request opened before its issue was accepted would otherwise stay red until
@@ -818,6 +821,31 @@ jobs:
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-board -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$board" >/dev/null
           else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$board" >/dev/null; fi
+      # #1304 C4: an issue whose parts (its sub-issues, in other
+      # repositories too) are still open stays open when its pull request
+      # merges: reopened by dilux-bot (the triage skips a bot's reopen), and
+      # its board waits on those parts, one line each with its full URL. A
+      # read that fails is a warning: the receipt is written either way.
+      # One page holds them all: GitHub allows 100 sub-issues per issue.
+      - name: Keep it open while its parts are
+        id: parts
+        if: steps.receipt.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2016 # GraphQL variables, not shell ones.
+          if ! nodes=$(gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){subIssues(first:100){nodes{state number url repository{nameWithOwner}}}}}}' \
+            -f o="${GITHUB_REPOSITORY%%/*}" -f r="${GITHUB_REPOSITORY#*/}" -F n="$NUMBER" --jq '.data.repository.issue.subIssues.nodes'); then
+            echo "::warning::#$NUMBER's sub-issues could not be read: whether its parts are open is unknown."; exit 0
+          fi
+          waits=$(NODES="${nodes:-[]}" python3 .dx-central/scripts/receipts.py open-parts)
+          if [ "$waits" = null ]; then echo "#$NUMBER has no open part."; exit 0; fi
+          gh issue reopen "$NUMBER" --repo "$GITHUB_REPOSITORY" >/dev/null
+          WAITS_JSON="$waits" python3 .dx-central/scripts/receipts.py waits
+          echo "#$NUMBER stays open: $(jq -r '.parts | join(", ")' <<<"$waits")"
+
       # A reproduced bug's fix merged (#271): the report it came from is
       # closed as completed, naming the pull request, when the lane in force
       # on the receipts is bugfix-reproduced (#804). The report's number is
@@ -1137,8 +1165,11 @@ jobs:
     # After the G1 check (#372): an acceptance it takes back (the issue is
     # `incomplete`) never shows as Accepted on the Project. A release issue
     # (#82) is not checked by it, and its acceptance stands. always(): the
-    # check is skipped on a close, which still sets Done.
-    needs: ready
+    # check is skipped on a close, which still sets Done. After the receipt
+    # (#1304 C4): an issue it reopened, its parts still open, is not Done.
+    needs:
+      - ready
+      - receipt  # order: the receipt reopens an issue whose parts are open, and its Status is read after that.
     if: >-
       always() && github.event_name == 'issues' && (
         (github.event.action == 'labeled' && github.event.label.name == inputs.label && github.event.sender.type != 'Bot' &&
@@ -1179,15 +1210,22 @@ jobs:
           permission-issues: read
 
       - name: Add it, and set its Status
+        id: status
         if: steps.which.outputs.number != ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
           ORG: ${{ github.repository_owner }}
           PROJECT: ${{ steps.which.outputs.number }}
           ISSUE_ID: ${{ github.event.issue.node_id }}
           STATUS: ${{ github.event.action == 'closed' && 'Done' || 'Accepted' }}
         run: |
           set -euo pipefail
+          # Closed, then reopened by the receipt while its parts are open
+          # (#1304 C4): it is not Done, and keeps the Status it had.
+          if [ "$STATUS" = Done ] && [ "$(gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq .state)" != CLOSED ]; then
+            echo "#$NUMBER is open again, its parts still open: not Done."; exit 0
+          fi
           # shellcheck disable=SC2016 # GraphQL variables, not shell ones.
           read -r project field option < <(gh api graphql -f query='query($o:String!,$n:Int!){organization(login:$o){projectV2(number:$n){id field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}' \
             -F o="$ORG" -F n="$PROJECT" --jq ".data.organization.projectV2 | \"\(.id) \(.field.id // \"-\") \([(.field.options // [])[] | select(.name == \"$STATUS\")][0].id // \"\")\"")

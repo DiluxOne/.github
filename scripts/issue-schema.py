@@ -936,9 +936,10 @@ A class on <html> and a cookie.
         pcond = " ".join(proj["if"].split())
         labeled, closed = pcond.split("(github.event.action == 'closed'", 1)
         check_("#372 C1/C2 wiring: the Project waits for G1 and sets Accepted only when it says ready",
-               (proj.get("needs"), job.get("outputs", {}).get("ready"), pcond.startswith("always() &&"),
+               ("ready" in ([proj.get("needs")] if isinstance(proj.get("needs"), str) else proj.get("needs") or []),
+                job.get("outputs", {}).get("ready"), pcond.startswith("always() &&"),
                 "needs.ready.outputs.ready == 'true'" in labeled),
-               ("ready", "${{ steps.check.outputs.ready }}", True, True))
+               (True, "${{ steps.check.outputs.ready }}", True, True))
         check_("#372 wiring: a release issue, which G1 skips, and a close still reach the Project",
                ("contains(github.event.issue.labels.*.name, 'lane:release')" in labeled,
                 "needs.ready" not in closed),

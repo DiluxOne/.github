@@ -47,7 +47,7 @@ suppressions:
   - rule: python.lang.security.audit.dangerous-subprocess-use-audit
     file: scripts/autopilot.py
     fingerprint: 775f6a5d1ab2
-    reason: "workflows_mention runs receipts.py waits (this repository's script) as a fixed argv list with no shell; what it writes goes in WAITS_JSON, as triage-act.sh does."
+    reason: "The `no-round` command (#1304 C5; it was workflows_mention's line, now gone) runs receipts.py waits (this repository's script) as a fixed argv list with no shell; what it writes goes in WAITS_JSON, as triage-act.sh does."
   - rule: python.lang.security.audit.dangerous-subprocess-use-audit
     file: scripts/autopilot.py
     fingerprint: be6058e66bd3
