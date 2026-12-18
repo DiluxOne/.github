@@ -4802,9 +4802,11 @@ def own_fix_apply(repo, pr, head, got, board, issue, issue_labels, cap=None):
         return
     if not got.get("fix") or board.get("own_fix_head") == head:
         return
-    set_board(repo, pr, "pr", own_fix_head=head, own_fix_sig=got.get("sig"), own_fix_sig_head=head)
+    # The label first, the board second: a label that cannot be added
+    # leaves no `own_fix_head`, and the next event asks again.
     if issue and "autopilot:continue" not in (issue_labels or []) and rounds_left(board, cap):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    set_board(repo, pr, "pr", own_fix_head=head, own_fix_sig=got.get("sig"), own_fix_sig_head=head)
 
 
 def body_text(body):
@@ -4841,9 +4843,10 @@ def describe_fix_apply(repo, pr, head, body, board, issue, issue_labels, cap=Non
     if (board.get("description_fix_head") == head and board.get("description_fix_text") == text) or not rounds_left(board, cap):
         return False
     rounds = board.get("rounds") if isinstance(board.get("rounds"), int) else 0
-    set_board(repo, pr, "pr", description_fix_head=head, description_fix_text=text, description_fix_rounds=rounds)
+    # The label first, the board second, as in own_fix_apply.
     if issue and "autopilot:continue" not in (issue_labels or []):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    set_board(repo, pr, "pr", description_fix_head=head, description_fix_text=text, description_fix_rounds=rounds)
     return True
 
 

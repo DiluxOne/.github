@@ -319,3 +319,26 @@ def test_no_continue_once_the_rounds_are_spent(ap, monkeypatch):
     ap.own_fix_apply(REPO, 9, HEAD, got, {"rounds": 3}, 7, [], cap=3)
     assert boards and not [c for c in calls if c[:2] == ("issue", "edit")]
     assert ap.board_rounds_cap() >= 1
+
+
+def test_a_failed_label_leaves_the_board_unwritten_and_the_next_call_retries(ap, monkeypatch):
+    # The label first, the board second: a label that cannot be added
+    # leaves no `own_fix_head`, so the next event asks again.
+    need(ap, "own_fix_apply")
+    board, edits = {}, []
+
+    def gh(*a, **k):
+        if a[:2] == ("issue", "edit"):
+            edits.append(a)
+            if len(edits) == 1:
+                raise RuntimeError("HTTP 502")
+        return ""
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: board.update(k))
+    got = {"fix": True, "same": False, "jobs": [OWN], "sig": "a" * 16, "why": "fixable"}
+    with pytest.raises(RuntimeError):
+        ap.own_fix_apply(REPO, 9, HEAD, got, dict(board), 7, [])
+    assert "own_fix_head" not in board
+    ap.own_fix_apply(REPO, 9, HEAD, got, dict(board), 7, [])
+    assert len(edits) == 2 and board.get("own_fix_head") == HEAD

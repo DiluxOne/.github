@@ -212,3 +212,25 @@ def test_no_description_round_once_the_rounds_are_spent(ap, monkeypatch):
     monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: None)
     assert ap.describe_fix_apply(REPO, 9, HEAD, BODY, dict(MISMATCH, rounds=3), 7, [], cap=3) is False
     assert not calls
+
+
+def test_a_failed_label_leaves_the_board_unwritten_and_the_next_call_retries(ap, monkeypatch):
+    # The label first, the board second: a label that cannot be added
+    # leaves no `description_fix_head`, so the next event asks again.
+    need(ap, "describe_fix_apply")
+    board, edits = dict(MISMATCH), []
+
+    def gh(*a, **k):
+        if a[:2] == ("issue", "edit"):
+            edits.append(a)
+            if len(edits) == 1:
+                raise RuntimeError("HTTP 502")
+        return ""
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: board.update(k))
+    with pytest.raises(RuntimeError):
+        ap.describe_fix_apply(REPO, 9, HEAD, BODY, dict(board), 7, [])
+    assert "description_fix_head" not in board
+    assert ap.describe_fix_apply(REPO, 9, HEAD, BODY, dict(board), 7, []) is True
+    assert len(edits) == 2 and board.get("description_fix_head") == HEAD
