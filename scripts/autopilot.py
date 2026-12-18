@@ -147,7 +147,8 @@
                              when it may
   autopilot.py inputs MODE   what the agent reads, written to DX_IO by a job
                              with the key (#287): spec.md (the issue's Spec),
-                             pr.md (the pull request's body), issue.md (who
+                             pr.md (the pull request's body), pr-title.txt
+                             (its title, for Test first, #1311), issue.md (who
                              opened the issue and commented, #491) and, for a fix,
                              review.md and review-ids.txt (the review's own
                              words, its open threads with their ids), or,
@@ -5677,7 +5678,7 @@ A class on html.
         # `inputs fix` as prep runs it, with a gh that answers as GitHub would.
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "gh"), "w", encoding="utf-8") as fh:
-                fh.write("#!/bin/sh\ncase \"$1 $2\" in\n  'pr view') printf '%s' '{\"body\": \"b\", \"headRefOid\": \"h1\"}' ;;\n"
+                fh.write("#!/bin/sh\ncase \"$1 $2\" in\n  'pr view') printf '%s' '{\"body\": \"b\", \"title\": \"test(tests): t\", \"headRefOid\": \"h1\"}' ;;\n"
                          "  api*) case \"$*\" in */actions/jobs/*/logs) echo \"the log of job $(echo \"$*\" | sed 's#.*/jobs/\\([0-9]*\\)/logs#\\1#')\" ;; */jobs*) printf '%s' \"$JOBS\" ;; *graphql*) printf '%s' \"$THREADS\" ;; *--jq*) ;; *) printf '%s' \"$COMMENTS\" ;; esac ;;\nesac\n")
             os.chmod(os.path.join(d, "gh"), 0o755)
             io = os.path.join(d, "io")
@@ -5688,8 +5689,10 @@ A class on html.
             r = subprocess.run([sys.executable, os.path.join(HERE, "autopilot.py"), "inputs", "fix"], capture_output=True, text=True, env=env)
             got = lambda f: open(os.path.join(io, f), encoding="utf-8").read() if os.path.exists(os.path.join(io, f)) else None
             prompt = subprocess.run([sys.executable, os.path.join(HERE, "autopilot.py"), "prompt", "fix"], capture_output=True, text=True, env=env).stdout
+            fix_inputs.title = got(PR_TITLE)
             return r.returncode, got(CHECKS_LOG), got("review.md"), got("review-ids.txt"), f"{IO_DIR}/{CHECKS_LOG}" in prompt
     rc, clog, rmd, rids, cprompt = fix_inputs(cjobs, [])
+    check("#1311: `inputs` saves the pull request's title for Test first, as gh says it", fix_inputs.title, "test(tests): t\n")
     check("#741 C1: a fix round on a failed scripts job writes that job's log for the agent, no review and no review ids, and its prompt points at it",
           (rc, "the log of job 11" in (clog or ""), "the log of job 13" in (clog or ""), "job 14" in (clog or ""), rmd, rids, cprompt), (0, True, True, False, None, "", True))
     rc, clog, rmd, rids, cprompt = fix_inputs([rjob], [])
@@ -6771,6 +6774,60 @@ Clamp the value in Sum::add.
             fh.write('{"kind": "title", "text": "Not a conventional header"}\n')
         check("#1300 queued title: one that is not a Conventional Commit header falls back to the branch",
               queued_title(io) or test_first_title([], "fix/322-users-tests"), "fix: 322-users-tests")
+        # #1311: `verify run`'s title, from DX_IO's outbox, else `.dx-out`'s, else the branch's type.
+        saved_io, saved_cwd = os.environ.pop(IO_ENV, None), os.getcwd()
+        saved_pr, saved_path = os.environ.pop("PR", None), os.environ.get("PATH", "")
+        saved_repo = os.environ.get("GITHUB_REPOSITORY")
+        try:
+            here, own = os.path.join(io, "verify-cwd"), os.path.join(io, "verify-io")
+            os.makedirs(os.path.join(here, os.path.dirname(OUTBOX_FILE)))
+            os.makedirs(own)
+            os.chdir(here)
+            none = verify_title() or test_first_title([], "fix/322-users-tests")
+            with open(OUTBOX_FILE, "w", encoding="utf-8") as fh:
+                fh.write('{"kind": "title", "text": "test(tests): from the work job"}\n')
+            out_title = verify_title()
+            with open(os.path.join(own, OUTBOX), "w", encoding="utf-8") as fh:
+                fh.write('{"kind": "title", "text": "docs: from DX_IO"}\n')
+            os.environ[IO_ENV] = own
+            io_title = verify_title()
+            # #1311: a title an earlier run set, none queued now: the pull
+            # request's, as `inputs` saved it, else as gh says it, else the branch's.
+            os.remove(OUTBOX_FILE)
+            os.remove(os.path.join(own, OUTBOX))
+            bare = os.path.join(io, "verify-bare")
+            os.makedirs(bare)
+            with open(os.path.join(bare, PR_TITLE), "w", encoding="utf-8") as fh:
+                fh.write("test(tests): set by an earlier run\n")
+            saved_now = (verify_title(), pr_title_now(bare))
+            with open(os.path.join(own, PR_TITLE), "w", encoding="utf-8") as fh:
+                fh.write("test(tests): set by an earlier run\n")
+            saved_verify = verify_title()
+            os.remove(os.path.join(own, PR_TITLE))
+            with open(os.path.join(bare, PR_TITLE), "w", encoding="utf-8") as fh:
+                fh.write("Not a conventional header\n")
+            with open(os.path.join(bare, "gh"), "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\ncase "$*" in "pr view 323 --repo o/r --json title --jq .title") echo "docs: as gh says it";; *) exit 1;; esac\n')
+            os.chmod(os.path.join(bare, "gh"), 0o755)
+            os.environ["PATH"] = bare + os.pathsep + saved_path
+            no_pr = pr_title_now(bare)
+            os.environ.update({"PR": "323", "GITHUB_REPOSITORY": "o/r"})
+            live = (pr_title_now(bare), verify_title(), pr_title_now(""))
+            os.environ["PR"] = "324"
+            live_none = pr_title_now(bare)
+        finally:
+            os.chdir(saved_cwd)
+            os.environ["PATH"] = saved_path
+            for name, was in ((IO_ENV, saved_io), ("PR", saved_pr), ("GITHUB_REPOSITORY", saved_repo)):
+                os.environ.pop(name, None)
+                if was is not None:
+                    os.environ[name] = was
+        check("#1311 the pull request's title when none is queued: saved by `inputs` in IO, else gh's, else none",
+              (saved_now, saved_verify, no_pr, live, live_none),
+              (("", "test(tests): set by an earlier run"), "test(tests): set by an earlier run", "",
+               ("docs: as gh says it", "docs: as gh says it", "docs: as gh says it"), ""))
+        check("#1311 verify's title: DX_IO's outbox, else .dx-out's, else the branch's type",
+              (io_title, out_title, none), ("docs: from DX_IO", "test(tests): from the work job", "fix: 322-users-tests"))
         with open(os.path.join(io, "pr.md"), "w", encoding="utf-8") as fh:
             fh.write(f"{CHECKLIST_START}\n- [ ] **C1** a\n- [ ] **C2** b\n{CHECKLIST_END}\n")
         os.remove(box)
@@ -7652,6 +7709,7 @@ def sandbox_outcome(output):
 # helpers check in the agent's job is only feedback to the agent.
 IO_ENV = "DX_IO"
 OUTBOX = "outbox.jsonl"
+PR_TITLE = "pr-title.txt"  # the pull request's title, as `inputs` read it (#1311)
 # The most text an intent may carry, by kind.
 INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000}
 # An intent after which nothing else is applied: the run ends there.
@@ -8196,14 +8254,59 @@ def run_test_first(base, head, title, number, left, central=None, env=None):
         subprocess.run(["git", "worktree", "prune"], capture_output=True)
 
 
-def test_first_here(io, head):
+def pr_title_now(io):
+    """The pull request's current title (#1311), for Test first when no
+    title is queued (one an earlier run set): the one `inputs` saved in
+    IO's PR_TITLE (the job with the key reads it, so the agent and
+    `verify` need no GitHub), else `gh pr view` when PR and
+    GITHUB_REPOSITORY are set and gh answers, best effort; "" when
+    neither gives a Conventional Commit header."""
+    saved = ""
+    if io:
+        try:
+            with open(os.path.join(io, PR_TITLE), encoding="utf-8") as fh:
+                saved = fh.read().strip()
+        except (OSError, ValueError):
+            saved = ""
+    if title_ok(saved):
+        return saved
+    pr, repo = os.environ.get("PR", ""), os.environ.get("GITHUB_REPOSITORY", "")
+    if not pr.isdigit() or not repo:
+        return ""
+    try:
+        out = subprocess.run(["gh", "pr", "view", pr, "--repo", repo, "--json", "title", "--jq", ".title"],
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    live = out.stdout.strip() if out.returncode == 0 else ""
+    return live if title_ok(live) else ""
+
+
+def verify_title():
+    """The title for `verify run`'s Test first (#1311): the one the agent
+    queued, in the outbox in DX_IO when the step has one, else in the work
+    job's outbox the `verify` job downloads to `.dx-out` (where `apply`
+    reads it), else the pull request's current title (pr_title_now, from
+    DX_IO or `.dx-io`, where the job downloads the agent's inputs); ""
+    when none is a valid one."""
+    io = os.environ.get(IO_ENV, "")
+    return (queued_title(io) or queued_title(os.path.dirname(OUTBOX_FILE))
+            or pr_title_now(io or IO_DIR))
+
+
+def test_first_here(io, head, queued=None):
     """`check`'s and `verify run`'s Test first (#1149), from the job's
     environment (DX_BASE, BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
-    and what it said, kept in IO/test-first.md when IO is given."""
+    and what it said, kept in IO/test-first.md when IO is given. The
+    type is QUEUED's when given (#1311), else the title queued in IO's
+    outbox, else the pull request's current title (one an earlier run
+    set, #1311), else the branch's."""
     base = os.environ.get("DX_BASE", "")
     subjects = git_out("log", "--reverse", "--format=%s", f"{base}..{head}").splitlines() if base else []
     branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
-    title = queued_title(io) or test_first_title(subjects, branch)
+    if queued is None:
+        queued = queued_title(io) or pr_title_now(io)
+    title = queued or test_first_title(subjects, branch)
     verdict, text = run_test_first(base, head, title, os.environ.get("PR") or os.environ.get("NUMBER") or "0",
                                    time_left(os.environ.get(DEADLINE_ENV, ""), time.time()))
     if io and text:
@@ -9440,7 +9543,7 @@ def main(argv):
                 if rc == 0:
                     # #1149: then Test first, as the pull request runs it;
                     # what it said goes to the end of the log.
-                    tf, said = test_first_here("", head)
+                    tf, said = test_first_here("", head, verify_title())
                     if said:
                         with open(log, "a", encoding="utf-8") as fh:
                             fh.write(f"\nTest first at {head[:7]}: {tf}\n{said}\n")
@@ -9496,8 +9599,12 @@ def main(argv):
         with open(os.path.join(io, "spec.md"), "w", encoding="utf-8") as fh:
             fh.write(spec_of(body))
         if pr:
+            info = pr_json(repo, pr, "body,title")
             with open(os.path.join(io, "pr.md"), "w", encoding="utf-8") as fh:
-                fh.write(pr_json(repo, pr, "body")["body"] or "")
+                fh.write(info.get("body") or "")
+            # #1311: its title, for Test first when the agent queues none.
+            with open(os.path.join(io, PR_TITLE), "w", encoding="utf-8") as fh:
+                fh.write((info.get("title") or "") + "\n")
         if number:
             # Who opened the issue and who commented, for its Credits (#491).
             issue = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "author,url,body,comments"))
