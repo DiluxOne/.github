@@ -1060,13 +1060,17 @@ WF_MARK_RE = re.compile(r"<!-- dx-autopilot-workflows v1 head=([0-9A-Za-z]{0,64}
 WF_NOTE = "workflows.md"
 
 
-def workflows_split(base, new, cwd=None):
+def workflows_split(base, new, cwd=None, resolved=None):
     """(head, patch): the commits base..new made again with every path under
     .github/workflows/ as the commit they build on has it, and the change
     to those paths, as `git diff --binary --no-renames` gives it (bytes).
     A merge of main keeps what git's own merge gives those paths, so it is
-    still main's; a commit left empty by it is dropped. `head` is base when
-    nothing else changed."""
+    still main's; a path that merge leaves in conflict (#1308) keeps the
+    entry of the merge's first parent (the branch's file, or none), so the
+    merge, both parents kept, writes no workflow, and the round's
+    resolution is in the patch; each such path is appended to `resolved`
+    when given, once. A commit left empty by it is dropped. `head` is base
+    when nothing else changed."""
     def run(*args, env=None, data=None):
         r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, input=data, env=env)
         if r.returncode != 0:
@@ -1083,18 +1087,32 @@ def workflows_split(base, new, cwd=None):
         for c in commits:
             parents = run("rev-list", "--parents", "-n", "1", c).decode().split()[1:]
             source = head
+            conflicted = []
             if len(parents) > 1:
-                merged = subprocess.run(["git", "merge-tree", "--write-tree", head, *parents[1:]], cwd=cwd, capture_output=True)
-                if merged.returncode != 0:
-                    raise RuntimeError(f"{c[:12]}: the merge leaves .github/workflows/ in conflict")
-                source = merged.stdout.decode().split()[0]
+                merged = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", head, *parents[1:]],
+                                        cwd=cwd, capture_output=True)
+                if merged.returncode not in (0, 1):
+                    raise RuntimeError(f"{c[:12]}: git merge-tree: {merged.stderr.decode('utf-8', 'replace').strip()[:300]}")
+                source, *names = merged.stdout.decode("utf-8", "surrogateescape").split("\0")
+                # #1308: git's merge leaves these in conflict; the round
+                # resolved them (its commit holds the resolution), and the
+                # workflows among them stay as the first parent has them.
+                conflicted = sorted({n for n in names if n.startswith(WF_DIR)})
             run("read-tree", c, env=env)
             # Out of this index alone, never checked against the checkout,
             # which may be at the base (#1100: git rm --cached refused).
             inside = run("ls-files", "-z", "--", WF_DIR, env=env)
             if inside:
                 run("update-index", "-z", "--force-remove", "--stdin", env=env, data=inside)
-            listed = wf_entries(source)
+            listed = b""
+            for e in wf_entries(source).split(b"\0"):
+                if e and e.split(b"\t", 1)[-1].decode("utf-8", "surrogateescape") not in conflicted:
+                    listed += e + b"\0"
+            if conflicted:
+                listed += run("ls-tree", "-z", "--full-tree", head, "--", *conflicted)
+                for p in conflicted:
+                    if resolved is not None and p not in resolved:
+                        resolved.append(p)
             if listed:
                 run("update-index", "-z", "--index-info", env=env, data=listed)
             tree = run("write-tree", env=env).decode().strip()

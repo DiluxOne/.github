@@ -1,0 +1,158 @@
+"""#1308: a round's merge of `main` that resolves a conflict in a file under
+`.github/workflows/`. The bot's token may not write that file, so the merge
+is pushed with the file as the branch has it (`workflows_split` keeps the
+first parent's entry for each conflicted workflow, and `api-commit.py`'s
+`clean_merge` allows exactly that), and the resolution waits as the
+workflow patch on the pull request's board, which the `workflows` job checks
+and pushes itself (#1304): nothing else of the round is lost (C1), the
+patch applied at the pushed head gives the round's tree on a merge whose
+second parent is `main` (C2), and what the engine says of it names the file,
+says the conflicts were resolved, and asks nobody to merge, rebase or
+resolve anything (C3). Real git repositories; GitHub stood in."""
+import importlib.util
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WF = ".github/workflows/x.yml"
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def git(cwd, *args, check=True):
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)}: {r.stderr}")
+    return r.stdout
+
+
+def write(repo, path, text):
+    full = repo / path
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_text(text, encoding="utf-8")
+
+
+def round_with_merge(tmp_path):
+    """A repository where the branch and `main` both changed `x.yml` (the
+    shard count) and `notes.txt` on the same lines, and the round merged
+    `main` in, resolved both keeping both sides, then made one more commit.
+    Returns (repo, base: the branch before the round, main, new: the
+    round's head)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "commit.gpgsign", "false")
+    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2]\n")
+    write(repo, "notes.txt", "one\ntwo\nthree\n")
+    write(repo, "keep.txt", "keep\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "chore: base")
+    git(repo, "checkout", "-q", "-b", "feat/9-x")
+    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n")
+    write(repo, "notes.txt", "one\nTWO-branch\nthree\n")
+    git(repo, "commit", "-q", "-am", "feat: three shards")
+    base = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "checkout", "-q", "main")
+    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 4]\n")
+    write(repo, "notes.txt", "one\nTWO-main\nthree\n")
+    write(repo, "from-main.txt", "main's\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "feat: main's shards")
+    main = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "checkout", "-q", "feat/9-x")
+    merged = subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo, capture_output=True, text=True)
+    assert merged.returncode != 0, "the fixture's merge should conflict"
+    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 3, 4]\n")
+    write(repo, "notes.txt", "one\nTWO-branch\nTWO-main\nthree\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--no-edit")
+    write(repo, "later.txt", "after the merge\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "fix: after the merge")
+    new = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "checkout", "-q", base)
+    return repo, base, main, new
+
+
+def split(ap, base, new, repo):
+    """workflows_split's (head, patch, resolved, error): at the base it
+    raised, which the test reads as an assertion, never an exception."""
+    resolved = []
+    try:
+        head, patch = ap.workflows_split(base, new, cwd=str(repo), resolved=resolved)
+    except (RuntimeError, TypeError) as err:
+        return None, b"", resolved, str(err)
+    return head, patch, resolved, None
+
+
+class GitHub:
+    """api-commit.py's `api` stood in: `main` is the default branch, and
+    the merge's second parent is on it."""
+    def __call__(self, method, path, body=None):
+        if path == "repos/o/r":
+            return {"default_branch": "main"}
+        if path.startswith("repos/o/r/compare/"):
+            return {"status": "ahead"}
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+# --- C1: the merge is pushed, the resolution waits as the patch ---------------
+
+def test_c1_the_merge_is_kept_and_the_resolution_waits_as_the_patch(tmp_path, monkeypatch):
+    ap = load("autopilot_1308", "autopilot.py")
+    repo, base, main, new = round_with_merge(tmp_path)
+    head, patch, resolved, err = split(ap, base, new, repo)
+    assert err is None, f"the split refused the round's merge: {err}"
+    # The resolved workflow is named, and nothing else is.
+    assert resolved == [WF]
+    # The rebuilt history: the merge (main its second parent), then the later commit.
+    assert git(repo, "rev-list", "--parents", "-n", "1", f"{head}^").split()[1:] == [base, main]
+    assert git(repo, "log", "-1", "--format=%s", head).strip() == "fix: after the merge"
+    # The workflow as the branch has it: the bot writes no workflow byte.
+    assert git(repo, "show", f"{head}:{WF}") == git(repo, "show", f"{base}:{WF}")
+    # Nothing else of the round is lost: the other resolution, main's file, the later commit.
+    assert git(repo, "diff", "--name-only", head, new, "--", ".", ":(exclude).github/workflows") == ""
+    assert git(repo, "show", f"{head}:notes.txt") == "one\nTWO-branch\nTWO-main\nthree\n"
+    assert git(repo, "show", f"{head}:from-main.txt") == "main's\n"
+    assert git(repo, "show", f"{head}:later.txt") == "after the merge\n"
+    # The patch is the resolution: from the pushed head to the round's.
+    want = subprocess.run(["git", "diff", "--binary", "--no-renames", f"{head}..{new}", "--", ".github/workflows/"],
+                          cwd=repo, capture_output=True).stdout
+    assert patch == want and b"shard: [1, 2, 3, 4]" in patch
+    # api-commit.py pushes that merge outside the engine: it writes no workflow.
+    monkeypatch.delenv("ENGINE", raising=False)
+    commit = load("api_commit_1308", "api-commit.py")
+    merge = git(repo, "rev-parse", f"{head}^").strip()
+    assert commit.clean_merge(merge, [base, main], GitHub(), "o/r", cwd=str(repo)) is None
+    # The round's own merge, which writes the workflow, is still refused.
+    theirs = git(repo, "rev-parse", f"{new}^").strip()
+    why = commit.clean_merge(theirs, [base, main], GitHub(), "o/r", cwd=str(repo))
+    assert why and WF in why
+
+
+def test_c1_a_conflicted_workflow_deleted_on_the_branch_stays_deleted(tmp_path):
+    ap = load("autopilot_1308_del", "autopilot.py")
+    repo, base, main, _ = round_with_merge(tmp_path)
+    git(repo, "checkout", "-q", "-b", "gone", base)
+    git(repo, "rm", "-q", WF)
+    git(repo, "commit", "-q", "-m", "chore: no x.yml")
+    gone = git(repo, "rev-parse", "HEAD").strip()
+    assert subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo, capture_output=True).returncode != 0
+    write(repo, WF, "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        shard: [1, 2, 4]\n")
+    write(repo, "notes.txt", "one\nTWO-branch\nTWO-main\nthree\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--no-edit")
+    new = git(repo, "rev-parse", "HEAD").strip()
+    head, patch, resolved, err = split(ap, gone, new, repo)
+    assert err is None, err
+    assert resolved == [WF]
+    assert git(repo, "ls-tree", "--name-only", head, "--", WF) == ""
+    assert git(repo, "rev-parse", f"{head}^2").strip() == main
+    assert b"shard: [1, 2, 4]" in patch

@@ -26,7 +26,8 @@ GitHub, and its tree is the one git's own merge gives (`git merge-tree
 --write-tree`), so it brings nothing but what main already has, but for the
 files that merge leaves in conflict, resolved (#556); a file under
 .github/workflows resolved by hand only with ENGINE=true, the
-organisation's own repository (#498). Every other merge is refused. Run
+organisation's own repository (#498), and elsewhere left as the first
+parent has it, so the push writes no workflow (#1308). Every other merge is refused. Run
 from the checkout.
 """
 import base64
@@ -92,7 +93,11 @@ def clean_merge(c, parents, api, repo, cwd=None):
     differ = set(git("diff-tree", "-r", "--no-renames", "--name-only", "-z", tree, f"{c}^{{tree}}", cwd=cwd).split("\0")) - {""}
     if differ - set(conflicted):
         return f"{c[:12]} is not the merge of its parents: it changes {sorted(differ - set(conflicted))[0]}, which the merge left alone; changed merges are not pushed"
-    workflows = sorted(p for p in differ if p.startswith(".github/workflows/"))
+    # #1308: a conflicted workflow left as the first parent has it (the
+    # branch's file, or none) writes no workflow: its resolution waits as
+    # the workflow patch (autopilot.py workflows_split).
+    workflows = sorted(p for p in differ if p.startswith(".github/workflows/")
+                       and git("ls-tree", "--full-tree", c, "--", p, cwd=cwd) != git("ls-tree", "--full-tree", parents[0], "--", p, cwd=cwd))
     if workflows and os.environ.get("ENGINE") != "true":
         return f"{c[:12]} resolves {workflows[0]} by hand; .github/workflows is not pushed outside the organisation's own repository"
     return None
@@ -394,6 +399,23 @@ def self_test():
                 check("push merge: a workflow resolved by hand is pushed in the engine's repository", str(exc), "pushed")
         finally:
             os.environ.pop("ENGINE", None)
+            if old is not None:
+                os.environ["ENGINE"] = old
+        merged = git("rev-parse", "HEAD", cwd=work).strip()
+
+        # #1308: a conflicted workflow left as the first parent has it
+        # writes no workflow: pushed outside the engine's repository too.
+        kept = ".github/workflows/kept.yml"
+        conflicting_merge(kept, {kept: "mine\n"})
+        old = os.environ.pop("ENGINE", None)
+        try:
+            try:
+                left = push("o/r", "feat/2-m", api=api, cwd=work)
+            except RuntimeError as exc:
+                left = str(exc)
+            check("push merge: a conflicted workflow kept as the branch has it is pushed outside the engine's repository",
+                  git("show", f"{left}:{kept}", cwd=origin) if len(left) == 40 else left, "mine\n")
+        finally:
             if old is not None:
                 os.environ["ENGINE"] = old
         merged = git("rev-parse", "HEAD", cwd=work).strip()
