@@ -295,3 +295,22 @@ def test_c3_the_workflow_keeps_the_refusal_and_the_end_rule_reads_it(tmp_path):
     # The end rule gets it as PUSH_REFUSED, and `end` reads it.
     assert step("autopilot.yml", "end")["env"]["PUSH_REFUSED"] == "${{ steps.applied.outputs.push_refused }}"
     assert 'os.environ.get("PUSH_REFUSED"' in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
+
+
+# --- C4: the shape of DiluxOne/diluxone-mail-wordpress#107 -------------------
+
+def test_c4_the_107_shape_pushes_the_merge_and_its_retitle(tmp_path):
+    ap = load("autopilot_1320_c4", "autopilot.py")
+    commit = load("api_commit_1320_c4", "api-commit.py")
+    flows = (".github/workflows/issues.yml", ".github/workflows/plugin-checks.yml")
+    r, branch, main, merge = branch_and_main(tmp_path, flows)
+    retitle = r.commit(ap.RETITLE_COMMIT)
+    api = GitHub(r.origin, tmp_path)
+    local_tree = r.head("HEAD^{tree}")
+    head = pushed(commit, r, api)
+    assert not head.startswith("refused"), head
+    assert git(r.origin, "rev-parse", f"{head}^{{tree}}").strip() == local_tree
+    assert git(r.origin, "log", "-1", "--format=%s", head).strip() == git(r.work, "log", "-1", "--format=%s", retitle).strip()
+    assert git(r.origin, "rev-list", "--parents", "-n", "1", f"{head}^").split()[1:] == [branch, main]
+    synced = [git(r.work, "show", f"main:{f}").encode() for f in flows]
+    assert api.workflow_sent(synced) == ([], False)
