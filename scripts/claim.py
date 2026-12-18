@@ -124,7 +124,8 @@ REMOVED = {
         "was removed in #1305. The engine now checks a workflow patch itself "
         "(`no-widening.py workflow-patch`) and pushes a safe one with no person's comment; "
         "one that widens a permission, a secret or a trigger is not pushed, and goes on the pull request's board "
-        "for a fix round to drop. Nothing needs doing: the hourly sweep starts a round on a patch an older board still holds (#1323)."
+        "for a fix round to drop. Nothing needs doing: on a draft, the hourly sweep starts a round on a patch an older board still holds (#1323); "
+        "on a pull request ready for review, its next fix round checks it."
     ),
 }
 

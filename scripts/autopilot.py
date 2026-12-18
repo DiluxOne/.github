@@ -2651,11 +2651,13 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     when next-step says it waits on something that is not a round. A ready
     one whose only failed check is the repository's own and fixable
     (`own_failed`, own-fix, #1318) is a `continue` whether or not main
-    moved: no pipeline round covers it. One, draft or ready, whose board
-    (`pr_board`, {} when unread) still holds a `workflows` entry from before
-    #1305 not continued yet (workflows_unswept) is a `continue` (#1323 C1):
-    its round's `workflows` job checks that patch and pushes it or refuses
-    it. `pr` is
+    moved: no pipeline round covers it. A draft whose board (`pr_board`,
+    {} when unread) still holds a `workflows` entry from before #1305 not
+    continued yet (workflows_unswept) is a `continue` (#1323 C1): its
+    round's `workflows` job checks that patch and pushes it or refuses it.
+    Never a ready one: the run's may-continue refuses a continue on it
+    unless next-step answers `fix`, so the entry would be marked and no
+    round run; its next fix round's apply finds the patch pending. `pr` is
     `gh pr view --json number,isDraft,mergeStateStatus,labels,headRefOid,
     author,body` as GitHub gives it. Returns (what, why)."""
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]
@@ -2666,7 +2668,8 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
         # #1196: the agent stopped on a failure main had too, whose issue
         # closed (`red_closed`): its round runs again, catching up.
         return "continue", "the agent stopped on a failure of main whose issue is closed: its round runs again"
-    if workflows_unswept(pr_board) and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
+    if (pr.get("isDraft", True) and workflows_unswept(pr_board) and "needs-human" not in labels
+            and "autopilot:continue" not in issue_labels):
         return "continue", WF_LEGACY_WHY
     if pr.get("isDraft", True):
         # Only behind, with no conflicting hunk (#563 C13): GitHub's
@@ -6399,7 +6402,7 @@ A class on html.
            idle_hours(["2026-12-15T12:00:00Z", None], datetime.datetime(2026, 12, 17, 12, 0, tzinfo=datetime.timezone.utc))),
           ("continue", "", "note", 48))
     legacy_wf = {"sha256": "a" * 64, "id": 1, "comment": "u", "head": "h"}
-    check("#1323 C1: a pre-#1305 workflows entry gets one continue from the sweep, draft or ready; a new entry, a swept one or needs-human none",
+    check("#1323 C1: a pre-#1305 workflows entry gets one continue from the sweep on a draft; a ready one, a new entry, a swept one or needs-human none",
           (workflows_legacy(legacy_wf), workflows_legacy(dict(legacy_wf, patch_b64="eA==")), workflows_legacy(None),
            sweep_step(idle_pr, idle_hours=1, pr_board={"workflows": legacy_wf})[0],
            sweep_step(dict(idle_pr, isDraft=False), pr_board={"workflows": legacy_wf})[0],
@@ -6407,7 +6410,7 @@ A class on html.
            sweep_step(idle_pr, idle_hours=1, pr_board={"workflows": dict(legacy_wf, patch_b64="eA==")})[0],
            sweep_step(dict(idle_pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}]), idle_hours=1, pr_board={"workflows": legacy_wf})[0],
            sweep_step(idle_pr, ["autopilot:continue"], idle_hours=1, pr_board={"workflows": legacy_wf})[0]),
-          (True, False, False, "continue", "continue", "", "", "", ""))
+          (True, False, False, "continue", "", "", "", "", ""))
     check("#1304 C5: a continue that starts no round writes the next step and why, keyed by both, keeping whom as words",
           (no_round_waits("w", "n", {"who": ["boss"], "url": "https://github.com/o/r/pull/8"}), no_round_waits("w", "n", None)["role"]),
           ({"role": "boss", "what": "n; no round started: w", "url": "https://github.com/o/r/pull/8",

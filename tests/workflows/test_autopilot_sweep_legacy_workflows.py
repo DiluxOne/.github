@@ -50,17 +50,44 @@ def test_c1_a_legacy_entry_is_one_with_an_id_and_no_patch():
     assert not ap.workflows_legacy(None) and not ap.workflows_legacy({})
 
 
-def test_c1_a_draft_or_a_ready_one_with_a_legacy_entry_gets_a_round():
+def test_c1_a_draft_with_a_legacy_entry_gets_a_round():
     ap = autopilot()
+    what, why = ap.sweep_step(pr(True), ["accepted"], idle_hours=1, pr_board={"workflows": LEGACY})
+    assert what == "continue", why
+    assert why == ap.WF_LEGACY_WHY
+
+
+def test_c1_a_ready_one_gets_no_continue_from_this_rule():
+    """The run refuses a continue on a ready pull request unless next-step
+    answers `fix` (may-continue: "is not an open draft"): a continue from
+    this rule would mark the entry and start no round. A ready one's patch
+    is checked by its next fix round, whose apply runs workflows-patch."""
+    ap = autopilot()
+    for own in (False, True):
+        what, why = ap.sweep_step(pr(False), ["accepted"], own_failed=own, pr_board={"workflows": LEGACY})
+        assert why != ap.WF_LEGACY_WHY, (own, what, why)
+    # A green ready one: nothing at all.
+    assert ap.sweep_step(pr(False), ["accepted"], pr_board={"workflows": LEGACY})[0] == ""
+
+
+def test_c1_the_rule_continues_only_where_may_continue_runs_the_round(monkeypatch, capsys):
+    ap = autopilot()
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("PR", "8")
+    monkeypatch.delenv("AS", raising=False)
+    monkeypatch.setattr(ap, "board_state", lambda *a: ({}, True))
     for draft in (True, False):
-        what, why = ap.sweep_step(pr(draft), ["accepted"], idle_hours=1, pr_board={"workflows": LEGACY})
-        assert what == "continue", (draft, why)
-        assert "#1305" in why
+        monkeypatch.setattr(ap, "pr_json", lambda *a, d=draft: {"state": "OPEN", "isDraft": d, "labels": [{"name": "autopilot"}], "body": BODY})
+        rc = ap.main(["may-continue"])
+        capsys.readouterr()
+        legacy = ap.sweep_step(pr(draft), ["accepted"], idle_hours=1, pr_board={"workflows": LEGACY})[1] == ap.WF_LEGACY_WHY
+        # The sweep's continue (mode `continue`, no AS=fix) runs a round.
+        assert not legacy or rc == 0, (draft, rc)
 
 
 def test_c1_no_continue_from_this_rule_otherwise():
     ap = autopilot()
-    for draft in (True, False):
+    for draft in (True,):
         swept = {"workflows": LEGACY, "workflows_swept": LEGACY["sha256"]}
         assert ap.sweep_step(pr(draft), ["accepted"], idle_hours=1, pr_board=swept)[0] == ""
         new = {"workflows": dict(LEGACY, patch_b64="eA==")}

@@ -26,12 +26,13 @@ name: Autopilot in step with main
 # whose only failed check is the repository's own and passes on the default
 # branch, with no transient error or missing tool (#1318: autopilot.py
 # head-gates-failed --own, from own-fix), main moved or not: no pipeline
-# round covers it. So does one, draft or ready, whose board still holds a
+# round covers it. So does a draft whose board still holds a
 # `workflows` entry from before #1305 (#1323: no `patch_b64`, the marked
 # comment's `id`), read from its board (receipts.py state get): a counted
 # round, once per entry (`workflows_swept`, written first by
 # autopilot.py workflows-swept), whose `workflows` job checks that patch
-# and pushes it or refuses it. A pull request whose issue has an autopilot run
+# and pushes it or refuses it; a ready one's next fix round does the same,
+# since the run refuses a ready one's continue that is not a fix. A pull request whose issue has an autopilot run
 # queued or in progress is not updated (#934, scripts/autopilot.py
 # runs-busy, with the token's actions: read): the run's apply step would
 # find its branch moved and lose the round; it is left for the next pass,
