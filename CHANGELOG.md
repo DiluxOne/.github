@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.34.13](https://github.com/DiluxOne/.github/releases/tag/v7.34.13) · 2026-12-18
+
+### Fixes
+
+- the bug reproduced from #1300 ([#1302](https://github.com/DiluxOne/.github/pull/1302))
+
 ## [7.34.12](https://github.com/DiluxOne/.github/releases/tag/v7.34.12) · 2026-12-17
 
 ### Fixes
@@ -11,6 +17,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.34.12 ([#1299](https://github.com/DiluxOne/.github/pull/1299))
 - release v7.34.11 ([#1297](https://github.com/DiluxOne/.github/pull/1297))
 - add diluxai-website to repos.yml and adopt it ([#1295](https://github.com/DiluxOne/.github/pull/1295))
 
