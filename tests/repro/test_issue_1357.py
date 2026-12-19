@@ -240,3 +240,31 @@ def test_c4_a_part_starts_once_every_part_it_depends_on_merged_and_one_with_none
     wf = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8"))
     need = next(st for st in wf["jobs"]["split"]["steps"] if st.get("id") == "need")["run"]
     assert "split.py ready" in need and "split=wait" in need
+
+
+def test_c5_a_state_github_does_not_give_is_unknown_nothing_after_it_starts_and_it_is_asked_again():
+    s = split()
+    rows = record()
+    rows[0]["state"] = rows[2]["state"] = "started"
+    gh = Parts(rows, {(REPO, 41): "merged", (REPO, 42): "open", (REPO, 43): "open"}, fail={(REPO, 41)})
+    # A's state cannot be read: B's order is unknown, never go and never wait.
+    assert s.ready(gh.rows, REPO, 42, gh.state) == "unknown"
+    s.advance(REPO, 30, gh.io())
+    assert gh.started == [], "nothing that depends on an unknown state starts"
+    stored = {r["part"]: r["state"] for r in gh.rows}
+    assert stored["A"] == "unknown" and stored["A"] not in ("merged", "closed") and stored["B"] == "waiting"
+    assert gh.ended == [], "an unknown part is not taken as merged: the parent does not end"
+    # next-step, from `unknown`: it waits, and says it asks again.
+    ap = load("autopilot_1357", "autopilot.py")
+    step = ap.next_step({"issue": {"state": "OPEN", "labels": []}, "lane": "delegated", "seal": "match", "spec": False, "parts_ready": "unknown"})
+    assert (step["action"], step["for"]) == ("wait", "parts") and "again" in step["why"]
+    # The next pass asks GitHub again; once it answers merged, B starts.
+    asked = gh.asked.count((REPO, 41))
+    gh.fail.clear()
+    s.advance(REPO, 30, gh.io())
+    assert gh.asked.count((REPO, 41)) > asked
+    assert gh.started == [(REPO, 42)] and {r["part"]: r["state"] for r in gh.rows}["A"] == "merged"
+    # A part GitHub cannot answer for is not started either.
+    gh2 = Parts(record(), {(REPO, 41): "open", (REPO, 42): "open", (REPO, 43): "open"}, fail={(REPO, 43)})
+    s.advance(REPO, 30, gh2.io())
+    assert (REPO, 43) not in gh2.started and (REPO, 41) in gh2.started
