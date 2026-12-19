@@ -947,7 +947,9 @@ jobs:
   # word for word, one bullet at the end of its Scope (issue-schema.py
   # add-answer, choice 2A: no model writes what gets sealed), and the new
   # text is sealed (receipts.py seal-prd, `how: answer`, the answer's URL)
-  # before the body is edited; on a maintainer's own Bug (#564) the seal
+  # before the body is edited (if the edit still fails after 3 tries, the
+  # seal it replaced is written again, receipts.py reseal-prd, and the issue
+  # says so); on a maintainer's own Bug (#564) the seal
   # stays `own-bug` in its author's name, the answer's URL and who answered
   # beside it, since that seal is its only acceptance (receipts.py
   # answer_seal_who). So the acceptance stays: the `unseal` job
@@ -1027,11 +1029,33 @@ jobs:
             echo "::warning::The answer could not be written into #$NUMBER's PRD."; exit 0
           fi
           python3 .dx-central/scripts/issue-schema.py g1 < "$RUNNER_TEMP/new.md" >/dev/null || { echo "::warning::With the answer, #$NUMBER's PRD would not pass G1: nothing is written."; exit 0; }
-          # (c) Sealed first, by the decider, as an answer, with its URL.
+          # (c) Sealed first, by the decider, as an answer, with its URL;
+          # the seal it replaces kept, to put back if the body is not edited.
+          rc=0; BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py last-seal > "$RUNNER_TEMP/prev-seal.json" || rc=$?
+          [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's last seal could not be read (exit $rc): the answer is not written into it."; exit 0; }
           rc=0; sealed=$(BODY="$RUNNER_TEMP/new.md" ACCEPTED_BY="$LOGIN" ACCEPTED_HOW=answer ANSWER_URL="$COMMENT_URL" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
           [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's PRD with the answer could not be sealed (exit $rc): the body stays as it was. $sealed"; exit 0; }
           # (d) Only then the body: its `unseal` run reads it as sealed.
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null
+          # GitHub may fail for a moment (#1329): 3 tries; if the body still
+          # is not edited, the seal it replaced is written again, so the
+          # body's PRD is the sealed one and a rerun or the next answer
+          # starts from there, and the issue says so.
+          edited=false
+          for t in 1 2 3; do
+            if gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null; then edited=true; break; fi
+            [ "$t" = 3 ] || { echo "::warning::#$NUMBER's body could not be edited (try $t of 3): trying again in $((10 * t)) s."; sleep $((10 * t)); }
+          done
+          if [ "$edited" != true ]; then
+            rc=0; back=$(SEAL="$RUNNER_TEMP/prev-seal.json" python3 .dx-central/scripts/receipts.py reseal-prd 2>&1) || rc=$?
+            if [ "$rc" = 0 ]; then
+              why="the PRD is sealed again as it was, so the acceptance stays as it was, and the answer is not in it"
+            else
+              why="and the seal it replaced could not be written again ($back): the PRD's newest seal holds the answer, the body does not"
+            fi
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer was not written into the accepted PRD (G2):** GitHub refused to edit the issue'"'"'s body three times after @%s'"'"'s answer (%s) was sealed; %s.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
+            echo "::error::#$NUMBER's body could not be edited with the answer: $why."
+            exit 1
+          fi
           echo "sealed=true" >> "$GITHUB_OUTPUT"
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer, written into the accepted PRD (G2):** @%s'"'"'s answer (%s) is now the last line of its Scope, word for word, and the PRD is sealed again with it, so the acceptance stays. Any other edit of the PRD still takes the acceptance off.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL")" >/dev/null
           echo "#$NUMBER: @$LOGIN's answer is in the PRD, sealed."

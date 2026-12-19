@@ -109,3 +109,26 @@ def test_an_answer_on_a_maintainers_own_bug_keeps_its_acceptance(tmp_path):
                          capture_output=True, text=True)
     # What the pull request gate's own_bug (scripts/issue-gate.sh) runs.
     assert (got.returncode, got.stdout.strip()) == (0, "yes"), got.stderr
+
+
+def test_a_failed_body_edit_puts_the_seal_it_replaced_back(tmp_path):
+    """The answer is sealed before the body is edited: when GitHub refuses
+    the edit three times, the seal it replaced is written again, so the
+    body's PRD reads `match` and the acceptance stands as it was, and the
+    issue says the answer is not in it."""
+    gh, env, fx = setup(tmp_path)
+    gh = gh.replace('"issue edit 5 --repo o/r --body-file "*) cp "${@: -1}" "$DX_EDITED" ;;', '"issue edit 5 --repo o/r --body-file "*) exit 1 ;;')
+    ran = run(step(WF, "answer", job="answer"), tmp_path, stubs={"gh": gh, "sleep": ""}, env=env)
+    assert ran.code == 1, ran.stdout + ran.stderr
+    assert sum(1 for c in ran.of("gh") if c[:2] == ["issue", "edit"]) == 3
+    assert not (tmp_path / "edited.md").exists()
+    names = seals(fx)
+    assert len(names) == 3, names
+    back = json.loads((Path(fx) / "issues" / "5" / names[-1]).read_text(encoding="utf-8"))
+    assert (back.get("how"), back["accepted_by"], back["restored"]) == (None, "boss", "2026-01-01T00:00:00Z")
+    base = {**os.environ, "RECEIPTS_FIXTURE": str(fx), "GITHUB_REPOSITORY": "o/r", "NUMBER": "5", "BODY": env["DX_BODY"]}
+    got = subprocess.run(["python3", str(ROOT / "scripts" / "receipts.py"), "verify-prd"], env=base, capture_output=True, text=True)
+    assert got.stdout.strip() == "match", got.stdout + got.stderr
+    said = [c for c in ran.of("gh") if c[:2] == ["issue", "comment"]]
+    assert len(said) == 1 and "was not written into the accepted PRD" in said[0][-1]
+    assert "sealed again as it was" in said[0][-1]

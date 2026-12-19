@@ -14,6 +14,14 @@ signed by GitHub and show as Verified.
                            Type from ISSUE_TYPE or GitHub, the kind from KIND):
                            one that fails is not sealed, exit 3, its errors
                            as JSON on stdout; a check that cannot run, exit 2
+  receipts.py last-seal    the last seal of the PRD, as JSON: exit 1, printing
+                           nothing, when never sealed, 2 when it could not
+                           be read (#1347: kept before an answer's seal)
+  receipts.py reseal-prd   SEAL (a file holding a seal last-seal printed)
+                           written again as the newest, with a new `at` and
+                           `restored` (the `at` it had): its PRD, who
+                           accepted, how and its policy unchanged (#1347:
+                           an answer whose body edit failed is undone)
   receipts.py sealed-at    when the PRD as it stands was first sealed (#1202):
                            the oldest of the last seals that share its hash,
                            so a re-acceptance of an unchanged PRD keeps it;
@@ -227,6 +235,16 @@ def answer_seal_who(prev, answerer):
     if prev and prev.get("how") == OWN_BUG and prev.get("accepted_by"):
         return prev.get("accepted_by"), OWN_BUG, answerer
     return answerer, ANSWER, None
+
+
+def restored_seal(prev, at):
+    """PREV, a seal, written again at AT (#1347): the same PRD, who accepted
+    it, how and under which policy, so the acceptance it held holds again;
+    `restored` says the `at` it had. Pure."""
+    s = {k: v for k, v in (prev or {}).items() if k not in ("at", "restored")}
+    if s.get("kind") != "prd-seal" or not s.get("prd_sha256"):
+        raise ValueError("not a seal of a PRD")
+    return {**s, "at": at, "restored": (prev or {}).get("at")}
 
 
 def own_bug_accepted(last_seal, body, author):
@@ -1777,6 +1795,37 @@ Normal
                                env=dict(os.environ, RECEIPTS_FIXTURE=d1202, GITHUB_REPOSITORY="o/r", NUMBER="7", BODY=bf, ISSUE_TYPE="Bug", KIND="no-such-kind"))
         check("#1202 seal-prd: a check that cannot run exits 2, seals nothing and is no G3 verdict",
               (c1202.returncode, c1202.stdout, os.path.isdir(os.path.join(d1202, "issues"))), (2, "", False))
+    prev1347 = seal(9, prd1202, "policy (bugfix)", "abc", "2026-01-01T00:00:00Z", OWN_BUG, "u")
+    back = restored_seal(prev1347, "2026-01-02T00:00:00Z")
+    check("#1347 restored_seal: the same PRD, who and how, a new at, and the at it had",
+          ({k: v for k, v in back.items() if k not in ("at", "restored")} == {k: v for k, v in prev1347.items() if k != "at"},
+           back["at"], back["restored"]), (True, "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"))
+    try:
+        restored_seal({"kind": "receipt"}, "x")
+        bad = False
+    except ValueError:
+        bad = True
+    check("#1347 restored_seal: anything but a PRD's seal is refused", bad, True)
+    with tempfile.TemporaryDirectory() as d1347:
+        e1347 = dict(os.environ, RECEIPTS_FIXTURE=d1347, GITHUB_REPOSITORY="o/r", NUMBER="9")
+        cli = lambda *a, **env: subprocess.run([sys.executable, os.path.abspath(__file__), *a], capture_output=True, text=True, env=dict(e1347, **env))
+        none = cli("last-seal")
+        os.makedirs(os.path.join(d1347, "issues", "9"))
+
+        def put1347(name, obj):
+            with open(os.path.join(d1347, "issues", "9", name), "w", encoding="utf-8") as fh:
+                json.dump(obj, fh)
+        put1347("prd-2026-01-01T00:00:00Z.json", prev1347)
+        got = cli("last-seal")
+        sf = os.path.join(d1347, "seal.json")
+        with open(sf, "w", encoding="utf-8") as fh:
+            fh.write(got.stdout)
+        put1347("prd-2026-01-01T00:00:01Z.json", dict(prev1347, at="2026-01-01T00:00:01Z", how=ANSWER, accepted_by="carol"))
+        rs = cli("reseal-prd", SEAL=sf)
+        last = json.loads(cli("last-seal").stdout)
+        check("#1347 cli: last-seal exits 1 when never sealed, prints the last; reseal-prd writes it again as the newest",
+              (none.returncode, none.stdout, json.loads(got.stdout) == prev1347, rs.returncode,
+               (last["how"], last["accepted_by"], last["restored"])), (1, "", True, 0, (OWN_BUG, "policy (bugfix)", "2026-01-01T00:00:00Z")))
     if not failed:
         print("all tests passed")
     return failed
@@ -1812,6 +1861,31 @@ def main(argv):
         at = now()
         s = seal(number, body, by, policy_ref, at, how, os.environ.get("ANSWER_URL") or None, answered_by)
         write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD")
+        print(json.dumps(s))
+        return 0
+    if mode == "last-seal":
+        try:
+            last = last_seal(repo, number)
+        except Exception as e:  # noqa: BLE001 — unknown, never "not sealed"
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        if last:
+            print(json.dumps(last))
+        return 0 if last else 1
+    if mode == "reseal-prd":
+        import time
+        try:
+            prev = json.load(open(os.environ["SEAL"], encoding="utf-8"))
+            newest = (last_seal(repo, number) or {}).get("at") or ""
+            at = now()
+            while at <= newest:  # the newest, after the seal it undoes
+                time.sleep(1)
+                at = now()
+            s = restored_seal(prev, at)
+            write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD again")
+        except Exception as e:  # noqa: BLE001
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         print(json.dumps(s))
         return 0
     if mode == "seal-spec":
