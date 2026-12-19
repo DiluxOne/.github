@@ -40,6 +40,12 @@
 # as not planned for a new PRD issue of the bot's. Without the bot, it gets
 # the run's link only, as before.
 #
+# Only the nightly run's own record (no argument, from weekly-failure.yml)
+# reads the run as a PRD. `find` is the autopilot's: its RUN_URL is any
+# workflow's run at the head of `main`, not the nightly one, so the issue
+# it opens keeps the run's link and the note, never a PRD whose
+# reproduction claims a nightly run (NIGHTLY, cleared by find_or_open).
+#
 # Environment: GITHUB_REPOSITORY (owner/name), GH_TOKEN (issues: write; to
 # set a Type, dilux-bot's; actions: read and checks: read to read the run),
 # RUN_URL (the failed run), SHA (the commit it ran), BOT_LOGIN (dilux-bot's
@@ -51,6 +57,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 LABEL=ci:weekly
+NIGHTLY=1
 TITLE="The nightly run on main failed"
 NOTE="Nothing merged caused this: the run tests the code of \`main\` as it was already tested, against today's WordPress, PHP and tools. Read the run, fix what drifted in a pull request, and close this issue when a scheduled run is green again."
 
@@ -67,6 +74,7 @@ set_bug() {
 # main-red.py new). Exit 1, with a warning, when the run could not be read.
 build_prd() {
   local id ids
+  [ -n "${NIGHTLY:-}" ] || return 1
   rm -rf "$WORK/run" "$WORK/prd.md" "$WORK/title"; mkdir -p "$WORK/run"
   if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/${RUN_URL##*/}/jobs?per_page=100" > "$WORK/run/jobs.json" 2>/dev/null \
      || ! ids=$(python3 "$HERE/main-red.py" failed-jobs "$WORK/run/jobs.json" 2>/dev/null); then
@@ -196,7 +204,8 @@ open_issue() {
 # The open `ci:weekly` issue's number, opened first when there is none
 # (#1068 C5). Exit 1, printing nothing, when it could not be read or opened.
 find_or_open() {
-  local open out
+  # The run is not the nightly one: no PRD claims it is (#1328).
+  local open out NIGHTLY=""
   open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[0].number // empty') || return 1
   if [ -n "$open" ]; then echo "$open"; return 0; fi
   out=$(record) || { echo "$out" >&2; return 1; }
@@ -308,6 +317,9 @@ if [ "${1:-}" = "--test" ]; then
   OPEN="" CREATE=Bug find_run
   is "#1068 C5: with none open, find opens it and prints its number" "$out $status" "7 0"
   has "#1068 C5: the one issue, Type Bug, with the run" "$calls" "-f type=Bug"
+  hasnt "#1328: find's run is not the nightly one, so no PRD claims it" "$calls" "dx-main-red"
+  hasnt "#1328: nor reads its jobs" "$calls" "/actions/runs/42/jobs"
+  has "#1328: the run's link and the note instead" "$calls" "at \`0123456\`: $RUN_URL"
   OPEN="" CREATE=refuse find_run
   is "#1068 C5: opened without a Type, find still prints its number" "$out $status" "7 0"
   OPEN="" CREATE=down find_run

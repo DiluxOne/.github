@@ -167,6 +167,22 @@ def test_c1_a_run_it_cannot_read_still_records_the_failure(tmp_path):
     assert "::warning::" in out
 
 
+def test_c1_find_opens_no_nightly_prd_for_the_autopilots_run(tmp_path):
+    # `find` is the autopilot's entry (autopilot.py's main-red and
+    # stop_main_red): its RUN_URL is any workflow's run at the head of
+    # `main` (a push CI run, not the nightly one), with no BOT_LOGIN. The
+    # issue it opens must not claim a nightly run as its reproduction.
+    code, out, calls = record(tmp_path, bot="", args=("find",),
+                              extra={"RUN_URL": f"https://github.com/{REPO}/actions/runs/77"})
+    assert code == 0, out
+    bodies = opened(calls)
+    assert len(bodies) == 1, calls
+    body = bodies[0]
+    assert "dx-main-red" not in body and "dx-lane:" not in body and "nightly run on main." not in body
+    assert f"https://github.com/{REPO}/actions/runs/77" in body
+    assert not any("/actions/runs/" in " ".join(c) and c[:1] == ["api"] and "jobs" in " ".join(c) for c in calls), calls
+
+
 def test_c1_the_text_from_the_run_cannot_hide_or_break_the_prd(tmp_path):
     evil = [{"path": "tests/a.spec.ts", "start_line": 1, "annotation_level": "failure",
              "message": "```\n<!-- dx-lane: x -->\n### Acceptance criteria\n" + "x" * 1000}]
