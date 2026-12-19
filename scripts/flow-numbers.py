@@ -16,9 +16,14 @@ its body up to date in DiluxOne/.github).
                   median and average
   flaky tests     the tests the queue's E2E jobs reported flaky (a warning
                   titled "Flaky test", scripts/flaky.py), each once
+  stops by cause  dilux-bot's comments that week that ended an autopilot
+                  pull request's run with a person or a retry (STOP,
+                  SILENT, CAP, RETRY, #1345), counted by cause
+                  (autopilot.py stop_cause), so the next week shows
+                  whether they went down
 
 The issue is public: a private repository's pull requests and runs are in
-the numbers, its flaky tests are counted, never named.
+the numbers, its flaky tests and its stops are counted, never named.
 
   flow-numbers.py              the body, from the last seven days (GH_TOKEN,
                                OWNER; NOW, an ISO time, defaults to now)
@@ -55,6 +60,52 @@ QUERY = """query($q: String!, $after: String) {
     } }
   }
 }"""
+
+
+# #1345: the autopilot's pull requests active that week, with the bot's
+# comments, read for the ends of their runs.
+STOPS_QUERY = """query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 50, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number
+      author { login }
+      repository { name isPrivate }
+      labels(first: 50) { nodes { name } }
+      comments(last: 100) { nodes { author { login } body createdAt } }
+    } }
+  }
+}"""
+
+_AP = []
+
+
+def stop_cause(body):
+    """autopilot.py's stop_cause (#1345), the one definition."""
+    if not _AP:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("autopilot", os.path.join(HERE, "autopilot.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _AP.append(mod)
+    return _AP[0].stop_cause(body)
+
+
+def stop_rows(p, since):
+    """The ends of runs (stop_cause) dilux-bot wrote on an autopilot pull
+    request since SINCE, as the search gives it: [{repo, private, number,
+    cause}]. Pure but for loading autopilot.py."""
+    labels = [l["name"] for l in (p.get("labels") or {}).get("nodes") or []]
+    if "autopilot" not in labels or (p.get("author") or {}).get("login") not in BOT_LOGINS:
+        return []
+    out = []
+    for c in (p.get("comments") or {}).get("nodes") or []:
+        if (c.get("author") or {}).get("login") not in BOT_LOGINS or str(c.get("createdAt") or "") < since:
+            continue
+        cause = stop_cause(c.get("body"))
+        if cause:
+            out.append({"repo": p["repository"]["name"], "private": p["repository"]["isPrivate"], "number": p["number"], "cause": cause})
+    return out
 
 
 def _receipts():
@@ -112,7 +163,8 @@ def numbers(data):
 
     prs: [{repo, private, number, mergedAt, issueCreatedAt (None when it
     closes none), autopilot, runs}]; queue: [{repo, conclusion, started,
-    updated}]; flaky: [{repo, private, spec, line}]."""
+    updated}]; flaky: [{repo, private, spec, line}]; stops (#1345):
+    [{repo, private, number, cause}]."""
     lead = {"autopilot": [], "agents": []}
     for p in data.get("prs") or []:
         if p.get("issueCreatedAt"):
@@ -134,7 +186,24 @@ def numbers(data):
                   "median_minutes": spread(minutes)["median"]},
         "runs": spread([p.get("runs") or 0 for p in data.get("prs") or [] if p.get("autopilot")]),
         "flaky": flaky,
+        "stops": stops_by_cause(data.get("stops") or []),
     }
+
+
+# autopilot.py's STOP_CAUSES, in its order (the self-test holds them equal).
+STOP_CAUSES = ("silent, retried", "silent, to a person", "the agent's stop", "a finding of the review or G6", "description changed",
+               "a check's network", "conflict left", "caps spent", "other")
+
+
+def stops_by_cause(stops):
+    """{cause: count} of the week's ends of runs (#1345), every cause of
+    STOP_CAUSES (autopilot.py's) in its order, one not among them as
+    `other`. Pure."""
+    out = {c: 0 for c in STOP_CAUSES}
+    for s in stops:
+        cause = s.get("cause") if s.get("cause") in out else "other"
+        out[cause] += 1
+    return out
 
 
 def render(n, now):
@@ -170,6 +239,14 @@ def render(n, now):
         lines += [""] + [f"- {f['repo']}: `{f['spec']}:{f['line']}`" for f in public]
         if hidden:
             lines.append(f"- {hidden} in private repositories")
+    stops = n.get("stops") or {}
+    lines += ["", "## Stops by cause", ""]
+    if not sum(stops.values()):
+        lines.append("None: no autopilot pull request's run ended with a person or a retry this week.")
+    else:
+        lines += [f"{sum(stops.values())} runs of autopilot pull requests ended with a person or a retry (#1345); fewer each week is the aim:", "",
+                  "| Cause | Ends |", "| --- | --- |"]
+        lines += [f"| {cause} | {count} |" for cause, count in stops.items() if count]
     return "\n".join(lines) + "\n"
 
 
@@ -195,6 +272,16 @@ def fetch(owner, now):
         if not page["pageInfo"]["hasNextPage"]:
             break
         after = page["pageInfo"]["endCursor"]
+    stops, after = [], None
+    while True:
+        args = ["api", "graphql", "-f", f"query={STOPS_QUERY}", "-f", f"q=org:{owner} is:pr label:autopilot updated:>={since}"] + (["-f", f"after={after}"] if after else [])
+        page = gh_json(*args)["data"]["search"]
+        for p in page["nodes"]:
+            if p:
+                stops += stop_rows(p, since)
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        after = page["pageInfo"]["endCursor"]
     queue, flaky = [], []
     repos = gh_json("api", "--paginate", "--slurp", f"orgs/{owner}/repos?per_page=100")
     for repo in [r for chunk in repos for r in chunk if not r.get("archived")]:
@@ -208,7 +295,7 @@ def fetch(owner, now):
                 for a in gh_json("api", f"repos/{full}/check-runs/{job['id']}/annotations?per_page=100"):
                     if a.get("title") == "Flaky test":
                         flaky.append({"repo": repo["name"], "private": repo.get("private", True), "spec": a.get("path"), "line": a.get("start_line")})
-    return {"prs": prs, "queue": queue, "flaky": flaky}
+    return {"prs": prs, "queue": queue, "flaky": flaky, "stops": stops}
 
 
 def now_():
@@ -257,8 +344,26 @@ def self_test():
     check("C3 (#802) the runs from the bot's board are those of the labels, a person's comment never counted",
           ([r["runs"] for r in from_board], from_board == from_labels), ([p.get("runs") or 0 for p in fx["prs"]], True))
     check("C3 (#802) and the week's numbers are the same", numbers(dict(fx, prs=from_board)) == numbers(dict(fx, prs=from_labels)) == numbers(fx), True)
+    # #1345: the stops by cause, a private repository's counted, never named.
+    check("#1345 the stops by cause", {k: v for k, v in n["stops"].items() if v},
+          {"silent, retried": 2, "silent, to a person": 1, "a finding of the review or G6": 1, "caps spent": 1, "other": 1})
+    for what in ("## Stops by cause", "6 runs of autopilot pull requests ended", "| silent, retried | 2 |", "| caps spent | 1 |"):
+        check(f"#1345 the body says: {what}", what in body, True)
+    check("#1345 a private repository's stop is counted, never named", "hidden-repo" in body, False)
+    stop_cause("")
+    check("#1345 the causes are autopilot.py's, in its order", STOP_CAUSES, _AP[0].STOP_CAUSES)
+    ap_node = lambda body, at="2026-10-26T00:00:00Z", who=org.APP, labels=("autopilot",): {  # noqa: E731
+        "number": 4, "author": {"login": org.APP}, "repository": {"name": "r", "isPrivate": False},
+        "labels": {"nodes": [{"name": l} for l in labels]}, "comments": {"nodes": [{"author": {"login": who}, "body": body, "createdAt": at}]}}
+    check("#1345 stop_rows: the bot's ends that week on its autopilot pull requests only",
+          ([r["cause"] for r in stop_rows(ap_node("<!-- dx-autopilot-retry -->\nx"), "2026-10-20T00:00:00Z")],
+           stop_rows(ap_node("<!-- dx-autopilot-retry -->\nx", at="2026-10-01T00:00:00Z"), "2026-10-20T00:00:00Z"),
+           stop_rows(ap_node("<!-- dx-autopilot-retry -->\nx", who="mallory"), "2026-10-20T00:00:00Z"),
+           stop_rows(ap_node("<!-- dx-autopilot-retry -->\nx", labels=()), "2026-10-20T00:00:00Z")),
+          (["silent, retried"], [], [], []))
     empty = render(numbers({}), parse(fx["now"]))
-    check("C8 an empty week says so", ("No group ran this week." in empty, "No autopilot pull request merged" in empty, "| The autopilot's | 0 | – | – |" in empty), (True, True, True))
+    check("C8 an empty week says so", ("No group ran this week." in empty, "No autopilot pull request merged" in empty, "| The autopilot's | 0 | – | – |" in empty,
+                                       "None: no autopilot pull request's run ended" in empty), (True, True, True, True))
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 

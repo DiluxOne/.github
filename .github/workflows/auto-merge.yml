@@ -18,10 +18,18 @@ name: Auto-merge
 # one: <why>." and writes `person_merges` at the head on the board, which the
 # waiting view shows as "a person's merge: <why>" on the maintainer, not
 # "checks running"; turning auto-merge on clears it. On the autopilot's own
-# pull request, a description the review found not to match the code
-# (`description-mismatch`, #1318) is written as `description_mismatch_head`
-# too: the view waits on the autopilot's fix round that corrects it, not on
-# a person; one edited after the review is still a person's merge. The repository's .github/autonomy.yml and a reproduction
+# pull request, a refusal a round can fix (#1345 C3, C4: a criterion the
+# review does not find met, a description the review found not to match
+# the code, a criterion's test no required check runs) asks for that round
+# instead (scripts/autopilot.py refusal-fix): the finding on its board once
+# per head and `autopilot:continue` on its issue while rounds are left, and
+# the view waits on that round, not on a person. A description edited after
+# the review asks for a full review of it, once per change (autopilot.py
+# rereview, #1345 C5: `review:full`, then the body written back with a
+# hidden mark toggled, so `pull_request: edited` brings a review that reads
+# it, and its decision). Both use an App token of their own, for those
+# calls alone (issues and pull requests: write); the rounds spent, or
+# anything else, is a person's merge. The repository's .github/autonomy.yml and a reproduction
 # test are read as raw files (never a decode of the API's base64), and only
 # a 404 reads as no file.
 #
@@ -305,6 +313,23 @@ jobs:
           permission-issues: read # the issue an autopilot pull request closes
           permission-actions: read # the run that opened a lane's issue
 
+      # #1345: the autopilot's own pull request, refused for a finding a
+      # round fixes, or for a description changed after the review: a token
+      # for those two calls alone, to add `autopilot:continue` to its issue
+      # (refusal-fix) and to ask for a full review of its description
+      # (rereview: `review:full` and an edit of its body).
+      - name: App token (a round or a review, #1345)
+        id: round-bot
+        if: contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write # autopilot:continue on the issue it closes
+          permission-pull-requests: write # the finding on its board; review:full and its body (rereview)
+
       # #1274: the engine this decision uses, as autopilot.yml resolves
       # it, for every clone of the scripts below (a re-run of this job by
       # the hourly sweep included): the latest release's commit when this
@@ -365,6 +390,8 @@ jobs:
           DESCRIPTION_OK: ${{ inputs.description-ok }}
           # #1318: the review found the description does not match the code.
           DESCRIPTION_MISMATCH: ${{ inputs.description-mismatch }}
+          # #1345: refusal-fix's and rereview's token, used for them alone.
+          ROUND_TOKEN: ${{ steps.round-bot.outputs.token }}
           # #397: what the repro job's run of another way's test said, and
           # for which issue; its report is read again below.
           REPRO_RUN: ${{ needs.repro.outputs.outcome }}
@@ -553,6 +580,16 @@ jobs:
             # A description the review has not read (edited after it) is
             # not a wrong one: a person's merge, as before (#1318).
             [ "$why" != "the description does not match the code" ] || [ "$DESCRIPTION_MISMATCH" = true ] || why="the description changed after the review"
+            # #1345 C3, C4: a finding a round can fix (a criterion the review
+            # does not find met, a description that does not match, a test
+            # no required check runs) starts the autopilot's fix round, once
+            # per head and within its rounds; spent, or anything else, a person.
+            # Without the round's token, a person, as before.
+            if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" refusal-fix; then exit 0; fi
+            # #1345 C5: a description changed after the review asks for a
+            # full review of it, once per change (review:full, then an edit).
+            if [ "$why" = "the description changed after the review" ] && [ -n "${ROUND_TOKEN:-}" ] \
+              && GH_TOKEN="$ROUND_TOKEN" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" rereview; then exit 0; fi
             person "$why"
           fi
 
