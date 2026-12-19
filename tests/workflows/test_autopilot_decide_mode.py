@@ -81,3 +81,32 @@ def test_c2_decide_still_asks_on_scope_security_access_data_irreversible():
     for what in ("changes the PRD's scope", "security", "permissions", "access", "deletes data", "cannot be undone"):
         assert what in s, what
     assert "The next step asks the maintainer" in s
+
+
+# --- C5 ----------------------------------------------------------------------
+
+# Today's guided texts (#247, #482), word for word.
+GUIDED_SPEC = ("\n\nWhen there is more than one reasonable way to do it, and the choice is one a maintainer would care about "
+               "(what a user sees or does, behaviour, stored data, a public interface), do not pick: describe each option in "
+               "Spec: approach, with the one you recommend and why. The next step asks the maintainer.")
+GUIDED_WORK = ("\n\nThe Spec was the moment for questions: decide within the PRD and the Spec wherever they settle it, and ask only what neither could have foreseen. "
+               "When the Spec leaves a choice open, or you meet one a maintainer would care about (what a user sees or does, "
+               "behaviour, stored data, a public interface), and no answer above settles it: do not pick. Run "
+               "`E=1 {helper} finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"` and end. "
+               "A choice of how, invisible to anyone (a name, an internal structure), is yours: log it with decision.")
+
+
+def test_c5_a_repository_that_says_guided_asks_as_today():
+    au, ap = autonomy(), autopilot()
+    org = au.load(str(ROOT / "policy/autonomy.yml"))
+    # The organisation's default is no longer guided, and a repository's own
+    # `guided` still wins: it is always allowed.
+    assert org["autopilot-mode"]["default"] != "guided"
+    resolved = au.merge(org, {"autopilot-mode": "guided"})
+    assert ap.mode_of(resolved) == "guided"
+    assert ap.guided_spec("guided") == GUIDED_SPEC + ap.ASK_NOW
+    assert ap.guided_work("guided", "E=1") == GUIDED_WORK.format(helper=ap.HELPER)
+    w = work(ap, "guided")
+    assert "do not pick" in w and "finish ask" in w
+    assert "take the option you recommend" not in w
+    assert "take the option you recommend" not in ap.prompt_spec("o/r", 7, PRD, mode="guided")
