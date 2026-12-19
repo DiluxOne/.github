@@ -269,3 +269,78 @@ def test_c2_the_lanes_decision_names_the_nightly_run(tmp_path):
     evidence = json.loads(decision[-1])
     assert evidence["kind"] == "nightly" and evidence["reproduced_by"] == RUN, evidence
     assert ran.output.get("issue") == "7"
+
+
+# C3: an open issue that does not pass the schema becomes the PRD.
+
+OLD_RUN = f"https://github.com/{REPO}/actions/runs/40"
+OLD_BODY = (f"The nightly run on `main` failed on 2026-12-15 at `abcdef1`: {OLD_RUN}\n\n"
+            "Nothing merged caused this: the run tests the code of `main` as it was already tested.")
+
+
+def old_issue(author):
+    return {"number": 12, "user": {"login": author}, "body": OLD_BODY, "type": {"name": "Bug"}}
+
+
+def patched_bodies(calls, number="12"):
+    return [field(c, "body") for c in calls if c[:3] == ["api", "-X", "PATCH"] and c[3].endswith(f"/issues/{number}") and field(c, "body") is not None]
+
+
+def comments(calls, number="12"):
+    return [c[c.index("--body") + 1] for c in calls if c[:3] == ["issue", "comment", number]]
+
+
+def test_c3_the_bots_old_issue_is_rewritten_as_the_prd(tmp_path):
+    code, out, calls = record(tmp_path, open_="12", issue=old_issue(BOT))
+    assert code == 0, out
+    bodies = patched_bodies(calls)
+    assert len(bodies) == 1, calls
+    result = schema.check(bodies[0], issue_type="Bug")
+    assert result["ok"], result["errors"]
+    assert TEST in bodies[0] and ERROR in bodies[0]
+    assert opened(calls) == [] and not [c for c in calls if c[:2] == ["issue", "close"]]
+    # The run the old body recorded is kept, in a comment written first.
+    said = comments(calls)
+    assert said and OLD_RUN in said[0] and RUN in said[0]
+    first_comment = next(i for i, c in enumerate(calls) if c[:3] == ["issue", "comment", "12"])
+    patch = next(i for i, c in enumerate(calls) if c[:3] == ["api", "-X", "PATCH"])
+    assert first_comment < patch
+
+
+def test_c3_an_old_issue_no_lane_can_take_is_closed_for_a_prd(tmp_path):
+    code, out, calls = record(tmp_path, open_="12", issue=old_issue("github-actions[bot]"))
+    assert code == 0, out
+    bodies = opened(calls)
+    assert len(bodies) == 1 and schema.check(bodies[0], issue_type="Bug")["ok"], calls
+    assert patched_bodies(calls) == []
+    close = [c for c in calls if c[:3] == ["issue", "close", "12"]]
+    assert close and "not planned" in close[0], calls
+    assert any("#7" in c for c in comments(calls)), calls
+
+
+def test_c3_without_the_bots_key_the_old_issue_gets_the_run_only(tmp_path):
+    code, out, calls = record(tmp_path, open_="12", issue=old_issue("github-actions[bot]"), bot="")
+    assert code == 0, out
+    assert patched_bodies(calls) == [] and opened(calls) == [] and not [c for c in calls if c[:2] == ["issue", "close"]]
+    assert any(RUN in c for c in comments(calls))
+
+
+def test_c3_the_bots_rewrite_starts_the_lane():
+    from steps import evaluate
+    cond = repro_jobs()["run-bug"]["if"]
+    assert evaluate(cond, event(action="edited")) is True
+    # Nobody else's edit, and no edit of another bot issue, starts it.
+    assert evaluate(cond, event(action="edited", sender="someone")) is False
+    assert evaluate(cond, event(action="edited", body="<!-- dx-release-lane -->\n" + "Reproduced by: https://github.com/o/r/actions/runs/1 scenario `a`.")) is False
+
+
+def test_c3_an_edit_after_the_lane_accepted_it_does_nothing(tmp_path):
+    from steps import run, step
+    s = step("issue-repro.yml", "Accept it by policy", "run-bug")
+    files = {".dx-central/scripts/repro-lane.py": STAND_IN.format(name="repro-lane.py", body="print(json.dumps({'run': 'u'}))"),
+             ".dx-central/scripts/autonomy.py": STAND_IN.format(name="autonomy.py", body="print('accepted')"),
+             ".dx-central/scripts/receipts.py": STAND_IN.format(name="receipts.py", body="print('{}')")}
+    ran = run(s, tmp_path, stubs={"gh": "echo ''", "git": "echo 0123456789ab"}, files=files, central=False,
+              env={"NUMBER": "7", "RUN_URL": "u", "BT": "`", "ACTION": "edited"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not [c for c in ran.calls if c[:1] == ["autonomy.py"]] and "issue" not in ran.output, ran.calls

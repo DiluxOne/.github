@@ -89,6 +89,9 @@ jobs:
       - name: Record the failure
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token || github.token }}
+          # Only with the bot's token: an old issue is rewritten or replaced
+          # as the run's PRD only when the bot writes it (#1328 C3).
+          BOT_LOGIN: ${{ steps.bot.outputs.token != '' && vars.DX_BOT_LOGIN || '' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: bash .dx-central/scripts/weekly-failure.sh

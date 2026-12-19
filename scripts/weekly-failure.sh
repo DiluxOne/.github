@@ -32,9 +32,18 @@
 # run it cannot read (no `actions: read` or `checks: read`, GitHub down)
 # still records the failure, with the run's link alone and a warning.
 #
+# An open `ci:weekly` issue whose body does not pass the schema (one opened
+# before #1328) becomes that PRD the next time a failure is recorded, when
+# dilux-bot writes (BOT_LOGIN): its own issue gets the runs it recorded in a
+# comment, then its body rewritten as the PRD (the bot's edit lets the lane
+# accept it); one another token opened, which no lane can accept, is closed
+# as not planned for a new PRD issue of the bot's. Without the bot, it gets
+# the run's link only, as before.
+#
 # Environment: GITHUB_REPOSITORY (owner/name), GH_TOKEN (issues: write; to
 # set a Type, dilux-bot's; actions: read and checks: read to read the run),
-# RUN_URL (the failed run), SHA (the commit it ran).
+# RUN_URL (the failed run), SHA (the commit it ran), BOT_LOGIN (dilux-bot's
+# login, set only when GH_TOKEN is its token).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -78,15 +87,43 @@ build_prd() {
 }
 
 record() {
-  local body open type answer number err title
+  local body open type author runs title
   gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color B60205 --description "The nightly run on main failed" --force >/dev/null || return 1
   body="The nightly run on \`main\` failed on $(date -u +%F) at \`${SHA:0:7}\`: $RUN_URL"
   open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[0].number // empty') || return 1
   if [ -n "$open" ]; then
-    gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null || return 1
-    echo "Added to #$open."
-    if ! type=$(gh api "repos/$GITHUB_REPOSITORY/issues/$open" --jq '.type.name // ""' 2>/dev/null); then
+    # The open issue as GitHub has it: who opened it, its body, its Type.
+    if ! gh api "repos/$GITHUB_REPOSITORY/issues/$open" > "$WORK/issue.json" 2>/dev/null \
+       || ! python3 -c 'import json, sys; i = json.load(open(sys.argv[1])); open(sys.argv[2], "w").write(i.get("body") or ""); open(sys.argv[3], "w").write(((i.get("user") or {}).get("login") or "") + "\n" + ((i.get("type") or {}).get("name") or ""))' \
+            "$WORK/issue.json" "$WORK/open.md" "$WORK/open.txt" 2>/dev/null; then
+      gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null || return 1
+      echo "Added to #$open."
       echo "::warning::#$open: could not read its Type; left as it is."; return 0
+    fi
+    author=$(sed -n 1p "$WORK/open.txt"); type=$(sed -n 2p "$WORK/open.txt")
+    if python3 "$HERE/issue-schema.py" check --type Bug < "$WORK/open.md" >/dev/null 2>&1; then
+      # A PRD already (ours or a person's, accepted or not): a comment
+      # only, its body never edited.
+      gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null || return 1
+      echo "Added to #$open."
+    elif [ -n "${BOT_LOGIN:-}" ] && build_prd; then
+      title=$(cat "$WORK/title")
+      if [ "$author" != "$BOT_LOGIN" ]; then
+        # Opened by another token (the caller's, without the bot's key):
+        # no lane can accept it, its proof being "opened by the lane's
+        # App". A PRD issue of the bot's takes its place (#1328 C3).
+        replace "$open" "$title" "$body"; return
+      fi
+      # The bot's own issue, opened before #1328: its body becomes the PRD
+      # (#1328 C3), the runs it recorded kept first in a comment, and the
+      # bot's edit lets the lane accept it (issue-repro.yml's `run-bug`).
+      runs=$(grep -oE 'https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/runs/[0-9]+' "$WORK/open.md" | awk '!seen[$0]++' | sed 's/^/- /' || true)
+      gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\nThis issue is now the PRD of that run, read from it, so a lane can accept it. The runs it recorded before:\n\n%s' "$body" "${runs:-- none}")" >/dev/null || return 1
+      gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$open" -f title="$title" -f body="$(cat "$WORK/prd.md")" --jq '.number' >/dev/null || return 1
+      echo "Added to #$open, its body rewritten as the run's PRD."
+    else
+      gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null || return 1
+      echo "Added to #$open."
     fi
     if [ -n "$type" ]; then echo "#$open: keeps its Type $type."; else set_bug "$open"; fi
     return 0
@@ -98,6 +135,23 @@ record() {
     body=$(printf '%s\n\n%s' "$body" "$NOTE")
   fi
   open_issue "$title" "$body"
+}
+
+# Close issue $1, which no lane can accept, for a new one with title $2
+# and the PRD (#1328 C3); $3 is the failure's line. A new issue that could
+# not be opened leaves the failure on the old one, and fails.
+replace() {
+  local old=$1 title=$2 line=$3 out new
+  if ! out=$(open_issue "$title" "$(cat "$WORK/prd.md")"); then
+    echo "$out"
+    gh issue comment "$old" --repo "$GITHUB_REPOSITORY" --body "$line" >/dev/null || true
+    return 1
+  fi
+  echo "$out"
+  new=$(grep -oE '(Opened #|/issues/)[0-9]+' <<<"$out" | head -n 1 | grep -oE '[0-9]+$' || true)
+  gh issue comment "$old" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\nClosed for #%s, the PRD of this run, read from it: this issue was not opened by %s, so no lane can accept it.' "$line" "${new:-?}" "$BOT_LOGIN")" >/dev/null || return 1
+  gh issue close "$old" --repo "$GITHUB_REPOSITORY" --reason "not planned" >/dev/null || return 1
+  echo "Closed #$old for #${new:-?}."
 }
 
 # Open the `ci:weekly` issue with title $1 and body $2, with the Type Bug,
@@ -143,7 +197,8 @@ if [ "${1:-}" = "--test" ]; then
   hasnt() { if grep -qF -- "$3" <<<"$2"; then printf 'FAIL %s\n  did not want: %s\n  got:\n%s\n' "$1" "$3" "$2"; fail=1; else echo "ok   $1"; fi; }
   # A stand-in for gh: logs each call on one line and answers from the
   # variables below. OPEN: the open ci:weekly issue's number (empty: none).
-  # TYPE: its Type ("unreadable": the read fails). CREATE: the Type GitHub
+  # TYPE: its Type ("unreadable": the read fails); AUTHOR: who opened it,
+  # its body the old two lines. CREATE: the Type GitHub
   # keeps on create ("refuse": a 422, "down": a 502).
   # PATCH: the Type GitHub keeps on a PATCH. JOBS=unreadable: the run's
   # jobs cannot be read; otherwise one job failed, with one annotation.
@@ -160,7 +215,9 @@ if [ "${1:-}" = "--test" ]; then
       "api -X POST") case "${CREATE:-}" in refuse) echo "gh: Validation Failed (HTTP 422)" >&2; return 1 ;; down) echo "gh: Bad Gateway (HTTP 502)" >&2; return 1 ;; esac; echo "7 ${CREATE:-}" ;;
       "issue comment "*) [ "${COMMENT:-}" = fails ] && return 1; true ;;
       "api -X PATCH") echo "${PATCH:-}" ;;
-      "api repos/"*) [ "${TYPE:-}" = unreadable ] && return 1; echo "${TYPE:-}" ;;
+      "api repos/"*) [ "${TYPE:-}" = unreadable ] && return 1
+        if [ -n "${TYPE:-}" ]; then type="{\"name\":\"$TYPE\"}"; else type=null; fi
+        printf '{"user":{"login":"%s"},"body":"old: %s","type":%s}\n' "${AUTHOR:-someone}" "https://github.com/$GITHUB_REPOSITORY/actions/runs/40" "$type" ;;
       "issue create "*) echo "https://github.com/$GITHUB_REPOSITORY/issues/7" ;;
     esac
   }
@@ -211,6 +268,17 @@ if [ "${1:-}" = "--test" ]; then
   has "a Type it cannot read still gets the comment" "$calls" "issue comment 12"
   hasnt "and is left as it is" "$calls" "-X PATCH"
   has "with a warning" "$out" "::warning::#12: could not read its Type"
+
+  OPEN=12 TYPE=Bug AUTHOR="dilux-bot[bot]" BOT_LOGIN="dilux-bot[bot]" run
+  has "#1328 C3: the bot's old issue gets its runs in a comment" "$calls" "- https://github.com/$GITHUB_REPOSITORY/actions/runs/40"
+  has "#1328 C3: and its body rewritten as the PRD" "$calls" "api -X PATCH repos/$GITHUB_REPOSITORY/issues/12 -f title=$TITLE -f body=<!-- dx-main-red -->"
+  hasnt "#1328 C3: and no new issue" "$calls" "-X POST"
+  OPEN=12 TYPE=Bug AUTHOR="github-actions[bot]" BOT_LOGIN="dilux-bot[bot]" CREATE=Bug run
+  has "#1328 C3: another's old issue is replaced by a PRD issue" "$calls" "api -X POST repos/$GITHUB_REPOSITORY/issues"
+  has "#1328 C3: and closed as not planned" "$calls" "issue close 12 --repo $GITHUB_REPOSITORY --reason not planned"
+  hasnt "#1328 C3: its body untouched" "$calls" "api -X PATCH repos/$GITHUB_REPOSITORY/issues/12 -f title"
+  OPEN=12 TYPE=Bug AUTHOR="github-actions[bot]" run
+  hasnt "#1328 C3: without the bot's key, nothing is replaced" "$calls" "issue close"
 
   OPEN=12 COMMENT=fails run
   is "a comment GitHub refuses fails the run" "$status" 1
