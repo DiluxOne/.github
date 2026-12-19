@@ -3800,6 +3800,40 @@ def retries_tried(comments, n=SILENT_RETRIES):
     return streak[-n:] if n else []
 
 
+# #1345: the causes flow-numbers.py counts the autopilot's ends by, in order.
+STOP_CAUSES = ("silent, retried", "silent, to a person", "the agent's stop", "a finding of the review or G6", "description changed",
+               "a check's network", "conflict left", "caps spent", "other")
+
+
+def stop_cause(body):
+    """Why a comment of the autopilot's ended a run (#1345, for the flow's
+    numbers): one of STOP_CAUSES, from its marker (RETRY, SILENT, CAP,
+    STOP) and its reason and quoted line; "" for a comment that ends no
+    run with a person or a retry. Pure."""
+    body = str(body or "")
+    if body.startswith(RETRY):
+        return "silent, retried"
+    if body.startswith(CAP):
+        return "caps spent"
+    if not body.startswith((SILENT, STOP)):
+        return ""
+    quoted = RETRY_LINE.search(body)
+    line = quoted.group(1) if quoted else ""
+    if "does not merge into the branch" in line:
+        return "conflict left"
+    if rerunnable(line):
+        return "a check's network"
+    if body.startswith(SILENT):
+        return "silent, to a person"
+    if "description changed after the review" in body:
+        return "description changed"
+    if re.search(r"\(G6\)|\bthe review (?:does not find|found|is blocking)|does not match the code", body):
+        return "a finding of the review or G6"
+    if body.startswith(STOP + "\n**The autopilot stopped here.**"):
+        return "the agent's stop"
+    return "other"
+
+
 def silent_streak_of(board):
     """The silent ends in a row a pull request's board counts (#1345):
     `silent_streak`, 0 when none; one that is not a count reads as
@@ -8546,6 +8580,13 @@ Clamp the value in Sum::add.
     check("#1345 C6 rerunnable: the runner's network and the registries, as GitHub's transient errors; not the change's failure",
           [rerunnable(l) for l in ("fatal: early EOF", "curl: (6) Could not resolve host: x", "toomanyrequests: rate", "gh: HTTP 502",
                                    "FAILED tests/x.py", "curl: (22) 404")], [True, True, True, True, False, False])
+    check("#1345 stop_cause: each end of the autopilot's by its marker, its reason and its line",
+          [stop_cause(b) for b in (retry_comment("w", "u"), silent_comment("w", "u"), silent_comment("w", "u", "fatal: early EOF"),
+                                   cap_comment("the cap"), stop_comment("I need a product decision"), stop_comment("the review does not find C1 met (G6)"),
+                                   stop_comment("x", "::error::origin/main does not merge into the branch: 2 file(s) left in conflict"),
+                                   prepr_comment(ENGINE, "sh: 1: wp: not found", "u", False), "a comment", ASK + "\nq")],
+          ["silent, retried", "silent, to a person", "a check's network", "caps spent", "the agent's stop", "a finding of the review or G6",
+           "conflict left", "other", "", ""])
     if not failed:
         print("all tests passed")
     return failed
