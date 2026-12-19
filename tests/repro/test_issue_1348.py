@@ -369,8 +369,9 @@ def test_c6_four_drops_on_one_check_open_the_bug_with_no_requeue(ap, github, mon
 
 def test_c6_the_queue_path_files_the_bug_before_anything_is_put_back():
     text = (ROOT / ".github" / "workflows" / "autopilot.yml").read_text(encoding="utf-8")
-    step_at, bug_at, back_at, failed_at = (text.index(f"python3 .dx-central/scripts/autopilot.py {c}")
-                                           for c in ("queue-step", "queue-bug", "queue-back", "queue-failed"))
+    calls = [f"python3 .dx-central/scripts/autopilot.py {c}" for c in ("queue-step", "queue-bug", "queue-back", "queue-failed")]
+    assert all(c in text for c in calls), [c for c in calls if c not in text]
+    step_at, bug_at, back_at, failed_at = (text.index(c) for c in calls)
     assert step_at < bug_at < back_at < failed_at
     # The event's untrusted text reaches the script through env alone.
     for key, expr in (("QUEUE_REASON", "github.event.reason"), ("QUEUE_SENDER", "github.event.sender.login"),
