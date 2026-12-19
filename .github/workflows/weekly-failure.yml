@@ -72,7 +72,7 @@ jobs:
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       # The bot's token sets the Type and reads the run's jobs and
       # annotations (#1328: actions and checks, read only); failing to mint
