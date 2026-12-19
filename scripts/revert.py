@@ -788,14 +788,14 @@ def act_settle(planned):
     issue = api(f"repos/{repo}/issues/{n}")
     if ((issue.get("user") or {}).get("login") != BOT or issue.get("pull_request") is not None
             or "revert" not in [l["name"] for l in issue.get("labels") or []] or REOPENS not in (issue.get("body") or "")):
-        print("Not a revert's Bug issue of dilux-bot's: nothing is done.")
+        print(f"Not a revert's Bug issue of {BOT}'s: nothing is done.")
         return 0
     found = revert_pr_of(n, revert_items(repo))
     revert_pr = None
     if found is not None:
         full = api(f"repos/{repo}/pulls/{found['number']}")
         if (full.get("user") or {}).get("login") != BOT or not (full.get("head") or {}).get("ref", "").startswith(f"revert/{n}-"):
-            print("The revert pull request is not dilux-bot's: nothing is done.")
+            print(f"The revert pull request is not {BOT}'s: nothing is done.")
             return 0
         revert_pr = {"number": full["number"], "state": full.get("state"), "merged": bool(full.get("merged_at") or full.get("merged")),
                      "url": full.get("html_url", "")}
