@@ -209,9 +209,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    round can fix (#1345: a criterion the review does not find met, a
    description that does not match, a criterion's test no required check
    runs, which the round is told with the checks there are), once per head
-   (`autopilot.py refusal-fix`); a description edited after the review has
-   the review of the same head run again, once per change
-   (`autopilot.py rereview`). The rounds spent, it is a person's merge. Its prompt reaches the agent as a file the
+   (`autopilot.py refusal-fix`); a description edited after the review
+   asks for a full review of it, once per change (`autopilot.py
+   rereview`: `review:full`, then the body written back with a hidden
+   mark toggled, so the edit's review reads the new text). The rounds spent, it is a person's merge. Its prompt reaches the agent as a file the
    action is pointed at, and carries only the comments of those who decide
    since its last end, within 64 KiB. A sync run's pull request (lane `org-sync`)
    merges by policy too ([`scripts/autonomy.py`](../scripts/autonomy.py)

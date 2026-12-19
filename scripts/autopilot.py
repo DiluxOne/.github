@@ -5699,43 +5699,53 @@ def untested_text(refusal):
             "which checks the branch requires could fix it, that is a person's decision: stop and name it.")
 
 
-REREVIEW_RUNS = ("pull-request-edited.yml", "pull-request.yml")
+# #1345 C5: the hidden mark `rereview` puts at the top of the description,
+# or takes off, so the body changes and `pull_request: edited` brings a
+# review of it; the change it asks for is keyed without it.
+REREVIEW_MARK = "<!-- dx-rereview -->"
 
 
-def rereview_job(runs, jobs_of):
-    """#1345 C5: the id of the review job to run again for a description
-    changed after the review: that of the head's latest pipeline run
-    (`runs`, newest first, as the API lists them, whose path ends with one
-    of REREVIEW_RUNS) that holds one (`jobs_of(run id)`, named REVIEW_JOB).
-    None when that run has not completed yet (its own decision comes) or no
-    run holds one. Pure but for jobs_of."""
-    for run in runs or []:
-        if not isinstance(run, dict) or os.path.basename(str(run.get("path") or "").split("@", 1)[0]) not in REREVIEW_RUNS:
-            continue
-        job = next((j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict) and str(j.get("name") or "").startswith(REVIEW_JOB)), None)
-        if job is None:
-            continue
-        return job.get("id") if run.get("status") == "completed" else None
-    return None
+def rereview_text(body):
+    """The description with REREVIEW_MARK off, carriage returns and
+    trailing space off: the text a change is keyed by. Pure."""
+    body = str(body or "").replace("\r", "")
+    if body.startswith(REREVIEW_MARK):
+        body = body[len(REREVIEW_MARK):].lstrip("\n")
+    return body.rstrip()
 
 
-def rereview_apply(repo, pr, head, body, board, runs, jobs_of):
+def rereview_body(body):
+    """#1345 C5: the description `rereview` writes back: the same text with
+    REREVIEW_MARK added at its top, or taken off when it is there, so it
+    differs from `body` and GitHub fires `pull_request: edited`. Pure."""
+    body = str(body or "")
+    if body.replace("\r", "").startswith(REREVIEW_MARK):
+        return rereview_text(body) + "\n"
+    return f"{REREVIEW_MARK}\n{body}"
+
+
+def rereview_apply(repo, pr, head, body, board):
     """#1345 C5: G7 refused pull request `pr` at `head` because its
-    description changed after the review: the review job of the head's
-    latest pipeline run is run again (rereview_job), once per change (the
-    board's `rereview`, `<head>:<body_text(body)>`, written first). True
-    when it asked; False when that change was asked for already or there
-    is no job to re-run: a person merges, as before. Raises when the board
-    cannot be written or the job cannot be re-run."""
+    description changed after the review. A job of the run deciding cannot
+    be re-run while it runs, and a re-run reads the old event's body and
+    reuses the verdict on a head already reviewed (claude-review.yml's
+    `reuse`), so the review is asked for as `describe` does: `review:full`
+    first (read live: the next review is full and reads the body of its
+    event), then the description written back with REREVIEW_MARK toggled
+    (rereview_body), which fires `pull_request: edited`, whose review and
+    decision read the new text. Once per change: the board's `rereview`,
+    `<head>:<body_text(rereview_text(body))>`, written first, so the edit
+    it makes itself asks for nothing more. True when it asked; False when
+    that change was asked for already. Raises when a write fails."""
     board = board if isinstance(board, dict) else {}
-    key = f"{head}:{body_text(body)}"
+    key = f"{head}:{body_text(rereview_text(body))}"
     if not head or board.get("rereview") == key:
         return False
-    job = rereview_job(runs, jobs_of)
-    if not job:
-        return False
     set_board(repo, pr, "pr", rereview=key)
-    gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job}/rerun")
+    gh("label", "create", "review:full", "--color", "5319E7", "--description", "Ask the Claude review for a full pass on the next push",
+       "--repo", repo, "--force")
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "review:full")
+    set_body(repo, pr, rereview_body(body))
     return True
 
 
@@ -8746,12 +8756,10 @@ Clamp the value in Sum::add.
           (untested_of("### Spec: tests\n\n- C1 → tests/a.py\n- C2 → e2e/b.spec.ts\n", {"tests": [{"paths": ["tests/**"], "check": "u"}]}, "feat", ["u"]),
            "`e2e/b.spec.ts`" in untested_text({"untested": [{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], "required": ["u"]})),
           ([{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], True))
-    rr_jobs = {2: [{"id": 21, "name": "review / Claude review"}], 1: [{"id": 11, "name": "review / Claude review"}]}
-    check("#1345 C5 rereview_job: the review job of the head's latest pipeline run, completed",
-          (rereview_job([{"id": 3, "path": "x/autopilot.yml"}, {"id": 2, "path": ".github/workflows/pull-request-edited.yml", "status": "completed"},
-                         {"id": 1, "path": ".github/workflows/pull-request.yml", "status": "completed"}], lambda r: rr_jobs.get(r, [])),
-           rereview_job([{"id": 2, "path": ".github/workflows/pull-request-edited.yml", "status": "queued"}], lambda r: rr_jobs.get(r, []))),
-          (21, None))
+    check("#1345 C5 rereview_body: the mark toggled, so the body changes; the change keyed without it",
+          (rereview_body("x") != "x", rereview_body(rereview_body("x")).rstrip() == "x",
+           rereview_text(rereview_body("x")) == rereview_text("x\r\n"), rereview_text(rereview_body("x")) != rereview_text("y")),
+          (True, True, True, True))
     check("#1345 C6 rerunnable: the runner's network and the registries, as GitHub's transient errors; not the change's failure",
           [rerunnable(l) for l in ("fatal: early EOF", "curl: (6) Could not resolve host: x", "toomanyrequests: rate", "gh: HTTP 502",
                                    "FAILED tests/x.py", "curl: (22) 404")], [True, True, True, True, False, False])
@@ -12061,8 +12069,8 @@ def main(argv):
         # #1345 C5, for auto-merge.yml's decision: G7 refused pull request
         # PR at HEAD because its description changed after the review. The
         # bot's own ready autopilot pull request gets the review of that
-        # head again, once per change (rereview_apply), with a token that
-        # may re-run a job. Exit 0 when asked, 1 when a person merges.
+        # head again, once per change (rereview_apply: review:full, then an
+        # edit of its body). Exit 0 when asked, 1 when a person merges.
         head = os.environ.get("HEAD", "")
         try:
             info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,body")
@@ -12077,18 +12085,15 @@ def main(argv):
             if not intact:
                 print(f"#{pr}'s board was edited by hand: a person merges")
                 return 1
-            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") or "{}").get("workflow_runs") or []
-            runs.sort(key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
-            jobs_of = lambda run: json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100") or "{}").get("jobs") or []  # noqa: E731
             with contextlib.redirect_stdout(sys.stderr):
-                asked = rereview_apply(repo, pr, head, info.get("body") or "", board, runs, jobs_of)
+                asked = rereview_apply(repo, pr, head, info.get("body") or "", board)
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"the review could not be asked for again ({str(err)[:300]})")
             return 1
         if not asked:
-            print(f"#{pr}: the review was already asked for this description, or no review job could be found")
+            print(f"#{pr}: the review was already asked for this description")
             return 1
-        print(f"#{pr}: its description changed after the review: the review of {head[:12]} runs again.")
+        print(f"#{pr}: its description changed after the review: a full review of {head[:12]} is asked for (review:full and an edit).")
         return 0
     if argv[:1] == ["refusal-fix"]:
         # #1345 C3, C4, for auto-merge.yml's decision: G7 refused pull

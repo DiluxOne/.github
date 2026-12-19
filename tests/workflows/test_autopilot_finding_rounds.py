@@ -5,7 +5,7 @@ autopilot.py `fixable_refusal`, and `refusal-fix` writes the finding on the
 pull request's board once per head and asks for the continue, whose
 next-step answers `fix`; a criterion whose test no required check runs is
 told which test and which checks exist (C4). A description changed after
-the review asks for a review of the same head, once per change (C5)."""
+the review asks for a full review of it, once per change (C5)."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -253,57 +253,56 @@ def test_the_round_is_told_which_test_and_which_checks_exist(ap):
     assert "found blocking or major points" not in fix
 
 
-# C5: a description changed after the review asks for a review of the same head, once per change.
+# C5: a description changed after the review asks for a full review of it, once per change.
 
-def runs_and_jobs():
-    runs = [{"id": 30, "path": ".github/workflows/autopilot.yml", "status": "completed"},
-            {"id": 20, "path": ".github/workflows/pull-request-edited.yml", "status": "completed"},
-            {"id": 10, "path": ".github/workflows/pull-request.yml", "status": "completed"}]
-    jobs = {30: [{"id": 301, "name": "work"}], 20: [{"id": 201, "name": "conventions / Conventions"}, {"id": 202, "name": "review / Claude review"}],
-            10: [{"id": 102, "name": "review / Claude review"}]}
-    return runs, (lambda run: jobs.get(run, []))
-
-
-def test_the_review_job_of_the_heads_latest_pipeline_run(ap):
-    need(ap, "rereview_job")
-    runs, jobs_of = runs_and_jobs()
-    assert ap.rereview_job(runs, jobs_of) == 202
-    assert ap.rereview_job(runs[2:], jobs_of) == 102
-    # Still running: its own decision comes; nothing to re-run now.
-    assert ap.rereview_job([dict(runs[1], status="in_progress")] + runs[2:], jobs_of) is None
-    assert ap.rereview_job(runs[:1], jobs_of) is None
+def test_the_review_of_a_changed_description_is_full_and_reads_the_edits_body():
+    # claude-review.yml's real outcome: on a head it already reviewed, a run
+    # with no review:full reuses the verdict and never reads the new text
+    # (why a re-run of its job could not, #1345 C5); with the label, read
+    # live, it is a full review, and the text it reads is the event's body,
+    # so an edit made after the label brings a review of the new text.
+    rc = load("review_count_1345", "review-count.py")
+    facts = {"last": HEAD, "head": HEAD, "has_verdict": True, "settled": 0, "count": 1, "max": 5, "spent": 1, "ceiling": 20}
+    assert rc.mode(dict(facts, full=False)) == "reuse"
+    assert rc.mode(dict(facts, full=True)) == "full"
+    review = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
+    assert "FULL_LABEL=$(gh pr view" in review and 'index("review:full")' in review
+    assert "BODY: ${{ github.event.pull_request.body }}" in review
+    # The edit's run waits on an older run's verdict only without the label.
+    assert 'if [ "$ACTION" = edited ] && [ "$FULL_LABEL" != true ]' in review
 
 
-def test_rereview_asks_once_per_change(ap, monkeypatch):
-    need(ap, "rereview_apply")
-    calls, boards = [], []
+def test_rereview_asks_for_a_full_review_then_edits_the_body_once_per_change(ap, monkeypatch):
+    need(ap, "rereview_apply", "rereview_body")
+    calls, boards, bodies = [], [], []
     monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
     monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: boards.append(k))
-    runs, jobs_of = runs_and_jobs()
-    reruns = lambda: [c for c in calls if c[:3] == ("api", "-X", "POST")]  # noqa: E731
-    assert ap.rereview_apply(REPO, 9, HEAD, "new text", {}, runs, jobs_of) is True
-    assert reruns() == [("api", "-X", "POST", f"repos/{REPO}/actions/jobs/202/rerun")]
+    monkeypatch.setattr(ap, "set_body", lambda repo, pr, body: calls.append(("body",)) or bodies.append(body))
+    assert ap.rereview_apply(REPO, 9, HEAD, "new text", {}) is True
+    # review:full first, then the edit that fires `pull_request: edited`.
+    assert calls[-2:] == [("pr", "edit", "9", "--repo", REPO, "--add-label", "review:full"), ("body",)]
+    assert bodies[-1] != "new text" and ap.REREVIEW_MARK in bodies[-1] and "new text" in bodies[-1]
     key = boards[-1]["rereview"]
-    assert key == f"{HEAD}:{ap.body_text('new text')}"
-    # The same change: asked already, a person.
-    assert ap.rereview_apply(REPO, 9, HEAD, "new text", {"rereview": key}, runs, jobs_of) is False
-    # Another change of the same head: asked again.
-    assert ap.rereview_apply(REPO, 9, HEAD, "newer text", {"rereview": key}, runs, jobs_of) is True
-    assert len(reruns()) == 2
-    # No review job to re-run: a person.
-    assert ap.rereview_apply(REPO, 9, HEAD, "other", {}, runs[:1], jobs_of) is False
+    # Its own edit is the same change: a refusal on it is a person's.
+    assert ap.rereview_apply(REPO, 9, HEAD, bodies[-1], {"rereview": key}) is False
+    assert ap.rereview_apply(REPO, 9, HEAD, "new text\r\n", {"rereview": key}) is False
+    # Another change of the same head: asked again, the mark taken off so the body changes.
+    assert ap.rereview_apply(REPO, 9, HEAD, ap.REREVIEW_MARK + "\nnewer text", {"rereview": key}) is True
+    assert bodies[-1].rstrip() == "newer text"
+    # Another head: asked again.
+    assert ap.rereview_apply(REPO, 9, NEWER, "new text", {"rereview": key}) is True
 
 
-def test_rereview_that_cannot_rerun_is_a_persons(ap, monkeypatch):
+def test_rereview_that_cannot_write_is_a_persons(ap, monkeypatch):
     def gh(*a, **k):
-        if a[:3] == ("api", "-X", "POST"):
+        if "--add-label" in a:
             raise RuntimeError("HTTP 403")
         return ""
     monkeypatch.setattr(ap, "gh", gh)
     monkeypatch.setattr(ap, "set_board", lambda *a, **k: None)
-    runs, jobs_of = runs_and_jobs()
+    monkeypatch.setattr(ap, "set_body", lambda *a, **k: pytest.fail("no edit without review:full"))
     with pytest.raises(RuntimeError):
-        ap.rereview_apply(REPO, 9, HEAD, "new text", {}, runs, jobs_of)
+        ap.rereview_apply(REPO, 9, HEAD, "new text", {})
 
 
 def test_the_decision_asks_for_the_review_with_a_token_for_that_alone():
@@ -311,7 +310,9 @@ def test_the_decision_asks_for_the_review_with_a_token_for_that_alone():
     am = yaml.safe_load((ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8"))
     steps_ = am["jobs"]["decide"]["steps"]
     token = next(s for s in steps_ if s.get("id") == "round-bot")
-    assert token["with"]["permission-actions"] == "write"
+    # No job is re-run (#1345 C5): issues and pull requests, no actions.
+    assert token["with"]["permission-pull-requests"] == "write" and token["with"]["permission-issues"] == "write"
+    assert "permission-actions" not in token["with"]
     assert "autopilot" in token["if"] and "DX_BOT_LOGIN" in token["if"]
     auto = next(s for s in steps_ if s.get("id") == "autopilot")
     assert auto["env"]["ROUND_TOKEN"] == "${{ steps.round-bot.outputs.token }}"

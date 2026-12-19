@@ -24,10 +24,12 @@ name: Auto-merge
 # instead (scripts/autopilot.py refusal-fix): the finding on its board once
 # per head and `autopilot:continue` on its issue while rounds are left, and
 # the view waits on that round, not on a person. A description edited after
-# the review has the head's review job run again, once per change
-# (autopilot.py rereview, #1345 C5). Both use an App token of their own,
-# for those calls alone (issues, pull requests and actions: write); the
-# rounds spent, or anything else, is a person's merge. The repository's .github/autonomy.yml and a reproduction
+# the review asks for a full review of it, once per change (autopilot.py
+# rereview, #1345 C5: `review:full`, then the body written back with a
+# hidden mark toggled, so `pull_request: edited` brings a review that reads
+# it, and its decision). Both use an App token of their own, for those
+# calls alone (issues and pull requests: write); the rounds spent, or
+# anything else, is a person's merge. The repository's .github/autonomy.yml and a reproduction
 # test are read as raw files (never a decode of the API's base64), and only
 # a 404 reads as no file.
 #
@@ -314,7 +316,8 @@ jobs:
       # #1345: the autopilot's own pull request, refused for a finding a
       # round fixes, or for a description changed after the review: a token
       # for those two calls alone, to add `autopilot:continue` to its issue
-      # (refusal-fix) and to run its review job again (rereview).
+      # (refusal-fix) and to ask for a full review of its description
+      # (rereview: `review:full` and an edit of its body).
       - name: App token (a round or a review, #1345)
         id: round-bot
         if: contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
@@ -325,8 +328,7 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write # autopilot:continue on the issue it closes
-          permission-pull-requests: write # the finding on its board
-          permission-actions: write # its review job, run again
+          permission-pull-requests: write # the finding on its board; review:full and its body (rereview)
 
       # #1274: the engine this decision uses, as autopilot.yml resolves
       # it, for every clone of the scripts below (a re-run of this job by
@@ -584,8 +586,8 @@ jobs:
             # per head and within its rounds; spent, or anything else, a person.
             # Without the round's token, a person, as before.
             if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" refusal-fix; then exit 0; fi
-            # #1345 C5: a description changed after the review asks for the
-            # review of the same head again, once per change.
+            # #1345 C5: a description changed after the review asks for a
+            # full review of it, once per change (review:full, then an edit).
             if [ "$why" = "the description changed after the review" ] && [ -n "${ROUND_TOKEN:-}" ] \
               && GH_TOKEN="$ROUND_TOKEN" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" rereview; then exit 0; fi
             person "$why"
