@@ -231,7 +231,7 @@ def issue_body(item):
 - **Failing run:** {item['run_url']} ({item['workflow']}: {jobs})
 - **Original pull request:** {item['pr_url']}, whose head passed the same checks.
 
-{org.APP} reverts the merge in a pull request that closes this issue, or says below why a person does. The revert goes through the gates like any change and merges on its own only within the `{LANE}` lane of policy/autonomy.yml; otherwise this issue says who does what. Fixing the cause is the original issue's, reopened.
+{org.APP} reverts the merge in a pull request that closes this issue, or says below why a person does. The revert goes through the gates like any change and merges on its own only within the `{LANE}` lane of policy/autonomy.yml; otherwise this issue says who does what. Fixing the cause is the original issue's: it stays closed while the revert is only proposed, and reopens once the revert merges.
 
 {AI_LINE}"""
 
@@ -272,6 +272,18 @@ def by_hand_comment(item, why):
     return f"""**{org.APP} did not open the revert:** {why}. A person reverts it by hand.
 
 Revert #{item['pr']} by hand: {item['pr_url']}
+
+{AI_LINE}"""
+
+
+def proposed_comment(item, url, by_hand=False):
+    """The comment on an issue the original pull request closed, once its
+    revert is proposed (#1381): where the revert is, and that the issue
+    reopens only once it merges."""
+    what = f"a person reverts it by hand, as {url} says" if by_hand else f"the revert is {url}"
+    return f"""**#{item['pr']} is to be reverted (G8):** the default branch went red after it merged; {what}.
+
+This issue stays closed while the revert is only proposed, so nothing that depends on it waits, and reopens once the revert merges. A revert turned down leaves it closed.
 
 {AI_LINE}"""
 
@@ -628,6 +640,7 @@ def act():
         cannot = cannot_push(files)
         if cannot:
             issue = open_issue(repo, item, tmp, by_hand_comment(item, cannot))
+            announce(repo, item, f"https://github.com/{repo}/issues/{issue}", by_hand=True)
             print(f"The revert is a person's: the issue (#{issue}) says why.")
             return 0
         # The revert first, on a branch of its own; the issue only once it applies.
@@ -644,6 +657,7 @@ def act():
         if git("revert", "--no-edit", "--no-commit", *mainline, item["sha"], check=False).returncode != 0:
             git("revert", "--abort", check=False)
             issue = open_issue(repo, item, tmp, by_hand_comment(item, "it does not revert cleanly on today's default branch: later changes touch the same lines"))
+            announce(repo, item, f"https://github.com/{repo}/issues/{issue}", by_hand=True)
             print(f"The merge does not revert cleanly; the issue (#{issue}) says so.")
             return 0
         if git("diff", "--cached", "--quiet", check=False).returncode == 0:
@@ -659,7 +673,8 @@ def act():
             pbody = os.path.join(tmp, "pr.md")
             with open(pbody, "w", encoding="utf-8") as fh:
                 fh.write(pr_body(item, issue))
-            gh("pr", "create", "--repo", repo, "--base", item["default"], "--head", name, "--title", title, "--body-file", pbody, "--label", "revert")
+            revert_url = gh("pr", "create", "--repo", repo, "--base", item["default"], "--head", name, "--title", title,
+                            "--body-file", pbody, "--label", "revert").strip()
         except RuntimeError as e:
             # The issue stays, and stops the next sweep from trying again:
             # it says what failed and who does what.
@@ -670,16 +685,26 @@ def act():
                 print(f"::warning::The issue could not say so either: {detail(c)}")
             raise RuntimeError(f"the revert pull request could not be opened: {detail(e)}") from None
     gh("pr", "edit", str(item["pr"]), "--repo", repo, "--add-label", "reverted")
-    # The cause is the original issue's: it opens again for the autopilot or a person.
-    try:
-        closed = json.loads(gh("pr", "view", str(item["pr"]), "--repo", repo, "--json", "closingIssuesReferences"))
-        for ref in closed.get("closingIssuesReferences") or []:
-            gh("issue", "reopen", str(ref["number"]), "--repo", repo, "--comment",
-               f"Reopened: #{item['pr']} is reverted (#{issue}), the default branch went red after it merged.\n\n{AI_LINE}")
-    except RuntimeError as e:
-        print(f"::warning::The original issue was not reopened: {detail(e)}")
+    announce(repo, item, revert_url if revert_url.startswith("https://") else f"https://github.com/{repo}/issues/{issue}")
     print(f"The revert is open; it closes #{issue}.")
     return 0
+
+
+def closed_by(repo, number):
+    """The numbers of the issues pull request NUMBER closed."""
+    refs = json.loads(gh("pr", "view", str(number), "--repo", repo, "--json", "closingIssuesReferences") or "{}")
+    return [int(r["number"]) for r in refs.get("closingIssuesReferences") or []]
+
+
+def announce(repo, item, url, by_hand=False):
+    """A revert proposed (#1381): each issue the original pull request
+    closed stays closed, so nothing that depends on it waits (#1347), and
+    says where the revert is. It reopens once the revert merges (settle)."""
+    try:
+        for n in closed_by(repo, item["pr"]):
+            gh("issue", "comment", str(n), "--repo", repo, "--body", proposed_comment(item, url, by_hand))
+    except RuntimeError as e:
+        print(f"::warning::The original issue was not told of the revert: {detail(e)}")
 
 
 

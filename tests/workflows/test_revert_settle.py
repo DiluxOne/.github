@@ -1,0 +1,226 @@
+"""#1381: a revert that is only proposed holds nothing back. Gate G8
+(scripts/revert.py) used to reopen the issue of the merge it reverts as soon
+as it proposed the revert, so every issue that depends on it waited (#1347)
+for a revert nobody had accepted yet. The issue now stays closed, with a
+comment that links the revert, and reopens once the revert merges; a revert
+closed without merging closes its Bug issue as not planned and takes
+`reverted` off the original pull request; and a revert turned down is not
+proposed again. Runs `act` and `scan` with GitHub stood in, the way
+test_revert_infra.py does, and a local repository in place of the clone."""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+REPO = "DiluxOne/x"
+RUN_URL = "https://github.com/DiluxOne/x/actions/runs/4"
+PR_URL = "https://github.com/DiluxOne/x/pull/12"
+REVERT_URL = "https://github.com/DiluxOne/x/pull/41"
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("revert_1381", ROOT / "scripts" / "revert.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Hub:
+    """GitHub, stood in: the issues and pull requests of DiluxOne/x, and
+    every gh call `act` and `scan` make."""
+
+    def __init__(self, mod, merge):
+        self.mod, self.merge, self.calls = mod, merge, []
+        bot = mod.BOT
+        # Issue 9: what #12 closed. Issue 30 depends on it (#1347).
+        self.issues = {9: {"number": 9, "state": "closed", "state_reason": "completed", "user": "someone", "labels": [],
+                           "body": "The feature.", "comments": [], "pr": False},
+                       30: {"number": 30, "state": "open", "state_reason": None, "user": "someone", "labels": [],
+                            "body": "Depends on #9.", "comments": [], "pr": False}}
+        self.pulls = {12: {"number": 12, "title": "fix(sync): retry once", "html_url": PR_URL, "labels": [], "user": "someone",
+                           "head_ref": "fix/9-retry", "state": "closed", "merged_at": "t", "closes": [9]}}
+        self.bot = bot
+        self.next = 40
+
+    # --- what the tests set up -------------------------------------------
+    def revert_opened(self, merged=None):
+        """The state the engine leaves once it proposed the revert of #12:
+        Bug issue #40, revert pull request #41 (open, merged or closed)."""
+        self.issues[40] = {"number": 40, "state": "open", "state_reason": None, "user": self.bot, "labels": ["revert"],
+                           "body": self.mod.issue_body(self.item()), "comments": [], "pr": False}
+        self.pulls[12]["labels"].append("reverted")
+        state = "open" if merged is None else "closed"
+        self.pulls[41] = {"number": 41, "title": "revert: fix(sync): retry once", "html_url": REVERT_URL, "labels": ["revert"],
+                          "user": self.bot, "head_ref": "revert/40-fix-sync-retry-once", "state": state,
+                          "merged_at": "t" if merged else None, "body": self.mod.pr_body(self.item(), 40), "closes": [40]}
+        if merged:
+            self.issues[40].update(state="closed", state_reason="completed")
+
+    def item(self):
+        return {"repo": REPO, "sha": self.merge, "run_url": RUN_URL, "workflow": "Checks", "failed": ["checks / PHP 8.3"],
+                "pr": 12, "pr_title": "fix(sync): retry once", "pr_url": PR_URL, "default": "main", "private": False}
+
+    # --- the API -----------------------------------------------------------
+    def issue_json(self, n):
+        i = self.issues.get(n)
+        if i is None:
+            p = self.pulls[n]
+            return {"number": n, "state": p["state"], "user": {"login": p["user"]}, "labels": [{"name": l} for l in p["labels"]],
+                    "body": p.get("body", ""), "pull_request": {"merged_at": p["merged_at"]}}
+        return {"number": n, "state": i["state"], "state_reason": i["state_reason"], "user": {"login": i["user"]},
+                "labels": [{"name": l} for l in i["labels"]], "body": i["body"]}
+
+    def api(self, path, *args):
+        self.calls.append(("api", path))
+        if path == "repositories/7":
+            return {"full_name": REPO, "name": "x", "default_branch": "main", "private": False, "id": 7}
+        if path == f"repos/{REPO}/actions/runs/4":
+            return {"id": 4, "status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": self.merge,
+                    "html_url": RUN_URL, "name": "Checks", "workflow_id": 99}
+        if path.startswith(f"repos/{REPO}/actions/workflows/99/runs"):
+            return {"workflow_runs": [{"conclusion": "failure"}]}
+        m = re.match(rf"repos/{REPO}/pulls/(\d+)$", path)
+        if m:
+            p = self.pulls[int(m.group(1))]
+            return {"number": p["number"], "title": p["title"], "html_url": p["html_url"], "state": p["state"],
+                    "merged_at": p["merged_at"], "merged": bool(p["merged_at"]), "user": {"login": p["user"]},
+                    "head": {"ref": p["head_ref"], "sha": "h"}, "body": p.get("body", ""),
+                    "labels": [{"name": l} for l in p["labels"]]}
+        m = re.match(rf"repos/{REPO}/issues/(\d+)$", path)
+        if m:
+            return self.issue_json(int(m.group(1)))
+        if path == f"repos/{REPO}/commits/{self.merge}":
+            return {"parents": [{"sha": "p"}]}
+        if path.startswith(f"repos/{REPO}/labels/"):
+            return {"name": path.rsplit("/", 1)[-1]}
+        raise AssertionError(f"unexpected api {path}")
+
+    def api_lines(self, path, jq):
+        self.calls.append(("lines", path))
+        if "/jobs" in path:
+            return ['"checks / PHP 8.3"']
+        if f"repos/{REPO}/issues?" in path:
+            assert "state=all" in path and "labels=revert" in path and f"creator={self.bot}" in path
+            out = []
+            for n in sorted(set(self.issues) | set(self.pulls)):
+                if n in self.issues and "revert" in self.issues[n]["labels"] and self.issues[n]["user"] == self.bot:
+                    out.append(self.issue_json(n))
+                elif n not in self.issues and "revert" in self.pulls[n]["labels"] and self.pulls[n]["user"] == self.bot:
+                    out.append(self.issue_json(n))
+            if "pull_request == null" in jq:  # issue_for's reading
+                return [json.dumps({"number": i["number"], "body": i["body"]}) for i in out if "pull_request" not in i]
+            return [json.dumps(i) for i in out]
+        m = re.match(rf"repos/{REPO}/issues/(\d+)/comments", path)
+        if m:
+            return [json.dumps(c["body"]) for c in self.issues[int(m.group(1))]["comments"] if c["user"] == self.bot]
+        if f"repos/{REPO}/commits/" in path:
+            return ["src/a.txt"]
+        return []
+
+    def gh(self, *args, input_text=None):
+        self.calls.append(("gh",) + tuple(args))
+        a = list(args)
+        if a[:2] == ["issue", "create"]:
+            n = self.next
+            self.next += 2
+            self.issues[n] = {"number": n, "state": "open", "state_reason": None, "user": self.bot, "labels": ["revert"],
+                              "body": open(a[a.index("--body-file") + 1], encoding="utf-8").read(), "comments": [], "pr": False}
+            return f"https://github.com/{REPO}/issues/{n}\n"
+        if a[:2] == ["pr", "create"]:
+            n = self.next - 1
+            self.pulls[n] = {"number": n, "title": a[a.index("--title") + 1], "html_url": f"https://github.com/{REPO}/pull/{n}",
+                             "labels": ["revert"], "user": self.bot, "head_ref": a[a.index("--head") + 1], "state": "open",
+                             "merged_at": None, "body": open(a[a.index("--body-file") + 1], encoding="utf-8").read(), "closes": []}
+            return f"https://github.com/{REPO}/pull/{n}\n"
+        if a[:2] == ["pr", "edit"]:
+            p = self.pulls[int(a[2])]
+            if "--add-label" in a:
+                p["labels"].append(a[a.index("--add-label") + 1])
+            if "--remove-label" in a:
+                p["labels"] = [l for l in p["labels"] if l != a[a.index("--remove-label") + 1]]
+            return ""
+        if a[:2] == ["pr", "view"]:
+            return json.dumps({"closingIssuesReferences": [{"number": n} for n in self.pulls[int(a[2])]["closes"]]})
+        if a[:2] == ["issue", "comment"]:
+            self.issues[int(a[2])]["comments"].append({"user": self.bot, "body": a[a.index("--body") + 1]})
+            return ""
+        if a[:2] == ["issue", "reopen"]:
+            i = self.issues[int(a[2])]
+            i.update(state="open", state_reason="reopened")
+            if "--comment" in a:
+                i["comments"].append({"user": self.bot, "body": a[a.index("--comment") + 1]})
+            return ""
+        if a[:2] == ["issue", "close"]:
+            i = self.issues[int(a[2])]
+            reason = a[a.index("--reason") + 1] if "--reason" in a else "completed"
+            i.update(state="closed", state_reason="not_planned" if reason == "not planned" else "completed")
+            if "--comment" in a:
+                i["comments"].append({"user": self.bot, "body": a[a.index("--comment") + 1]})
+            return ""
+        if a[:3] == ["api", "-X", "PATCH"]:
+            return "{}"
+        raise AssertionError(f"unexpected gh {args}")
+
+    def calls_of(self, *head):
+        return [c for c in self.calls if c[0] == "gh" and c[1:1 + len(head)] == head]
+
+
+@pytest.fixture
+def hub(monkeypatch, tmp_path):
+    """A local repository whose last commit is #12's merge, and GitHub
+    stood in around it."""
+    src = tmp_path / "DiluxOne" / "x"
+    (src / "src").mkdir(parents=True)
+
+    def sh(*a):
+        return subprocess.run(["git", "-C", str(src)] + list(a), capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(src)], check=True)
+    sh("config", "user.name", "t")
+    sh("config", "user.email", "t@example.com")
+    (src / "src" / "a.txt").write_text("one\n")
+    sh("add", "-A")
+    sh("commit", "-q", "-m", "first")
+    (src / "src" / "a.txt").write_text("two\n")
+    sh("commit", "-q", "-am", "fix(sync): retry once (#12)")
+    merge = sh("rev-parse", "HEAD")
+    sh("switch", "-q", "-c", "elsewhere")
+    mod = load()
+    h = Hub(mod, merge)
+    monkeypatch.setattr(mod, "api", h.api)
+    monkeypatch.setattr(mod, "api_lines", h.api_lines)
+    monkeypatch.setattr(mod, "gh", h.gh)
+    monkeypatch.setattr(mod, "GIT_BASE", str(tmp_path) + os.sep)
+
+    def push(repo, work, name, env):
+        mod.run_git(["-C", work, "push", "-q", "origin", f"HEAD:refs/heads/{name}"], env)
+    monkeypatch.setattr(mod, "push_branch", push)
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("DX_AUTOPILOT", "")
+    return h
+
+
+def act(monkeypatch, hub, item):
+    monkeypatch.setenv("ITEM", json.dumps(item))
+    assert hub.mod.act() == 0
+
+
+def propose(monkeypatch, hub):
+    act(monkeypatch, hub, {"kind": "revert", "repo_id": 7, "run_id": 4, "pr": 12})
+
+
+def test_c1_the_issue_stays_closed_and_says_where_the_revert_is(monkeypatch, hub):
+    propose(monkeypatch, hub)
+    # The revert is proposed: Bug issue #40, revert pull request #41, #12 labelled.
+    assert 41 in hub.pulls and "reverted" in hub.pulls[12]["labels"]
+    # The issue #12 closed is not reopened...
+    assert hub.calls_of("issue", "reopen") == []
+    assert hub.issues[9]["state"] == "closed"
+    # ...and says where the revert is, and that it reopens once it merges.
+    said = [c["body"] for c in hub.issues[9]["comments"]]
+    assert len(said) == 1
+    assert REVERT_URL in said[0] and "reopens once" in said[0]
