@@ -37,6 +37,12 @@ request cannot exempt itself:
              slug); left out, the checkout's own name
   not-tests  [globs]: never a test, whatever `tests` says (release
              scenarios, fixtures, expected outputs)
+  jobs       (#1349) the most parallel jobs the tests are spread over, an
+             integer from 1 to 20; left out, 1. There is no limit on the
+             number of tests: the plan's `shards` cut them in as many jobs
+             as their ways' `minutes` (base and head) need within a job's
+             budget (BUDGET_MINUTES), up to `jobs`; tests of one way and
+             folder stay together, so a job's setup runs once for them
 
 The verdict:
   - a pull request whose type is neither `fix` nor `feat` (`docs`, `style`,
@@ -64,7 +70,8 @@ The verdict:
                          (1: read kinds/ and repos.yml at BASE in DIR too,
                          the organisation's own repository): result=pass|
                          fail|run, type, message, tests (JSON), setup
-                         (JSON), to $GITHUB_OUTPUT too; exit 1 on fail;
+                         (JSON), shards (JSON [{id, tests}]), jobs, to
+                         $GITHUB_OUTPUT too; exit 1 on fail;
                          PLAN_FILE (#1149): the plan as JSON there too
   test-first.py run      TESTS (plan's JSON), TYPE, BASE, HEAD, DIR,
                          CENTRAL: each test at the base and at the head,
@@ -92,9 +99,18 @@ import repos_conf  # noqa: E402
 # The types whose pull request alters behaviour the check tests.
 TESTED = ("fix", "feat")
 KEY = "test-first"
-KEYS = {"setup", "tests", "not-tests", "folder"}
-# A pull request with more tests than this is asked to split (Spec: threats).
-MAX_TESTS = 20
+KEYS = {"setup", "tests", "not-tests", "folder", "jobs"}
+# #1349: no limit on the number of tests; they are spread over parallel jobs
+# (`shards`), as many as their ways' minutes need, up to the declaration's
+# `jobs:` (1 when it has none, at most JOBS_MAX).
+JOBS_MAX = 20
+# The `run` job's timeout-minutes in .github/workflows/test-first.yml, and
+# the margin kept for its setup and its upload: a job's budget for its tests.
+JOB_MINUTES = 90
+MARGIN_MINUTES = 15
+BUDGET_MINUTES = JOB_MINUTES - MARGIN_MINUTES
+# A way's `minutes` when it says none, as scripts/repro-run.sh reads it.
+DEFAULT_MINUTES = 15
 # What a test's path may hold: it reaches a shell through the scripts.
 SAFE_PATH = re.compile(r"[A-Za-z0-9_@+.-]+(?:/[A-Za-z0-9_@+.-]+)*")
 OUTCOMES = ("reproduced", "passed", "broken", "limit")
@@ -145,6 +161,8 @@ def merged(*layers):
         out["not-tests"] += list(layer.get("not-tests") or [])
         if "folder" in layer:
             out["folder"] = layer["folder"]
+        if "jobs" in layer:
+            out["jobs"] = layer["jobs"]
         out["unknown"] = sorted(set(out.get("unknown", [])) | (set(layer) - KEYS))
     return out
 
@@ -172,6 +190,9 @@ def problems(decl, ways):
             out.append(f"{KEY}.tests[{i}].way: '{entry.get('way')}' is no way of its `repro:` ({', '.join(ways) or 'none'})")
     if not all(isinstance(g, str) and g for g in decl["not-tests"]):
         out.append(f"{KEY}.not-tests: a list of globs")
+    jobs = decl.get("jobs")
+    if jobs is not None and not (isinstance(jobs, int) and not isinstance(jobs, bool) and 1 <= jobs <= JOBS_MAX):
+        out.append(f"{KEY}.jobs: an integer from 1 to {JOBS_MAX}, the most jobs the tests are spread over")
     folder = decl.get("folder")
     if folder is not None and not (isinstance(folder, dict) and set(folder) == {"glob", "pattern"}
                                    and all(isinstance(folder[k], str) and folder[k] for k in folder)):
@@ -318,8 +339,10 @@ def missing_message(kind_of_pr, decl):
 def plan(root, central, title, base, head, name, number, at_base=False):
     """What the check does for the pull request: {result: pass|fail|run,
     type, message, tests: [{test, way, sandbox, spec}], setup: [commands]},
-    and, when it fails, its reason (#1149): `declaration` (the repository's,
-    none or not valid), `no-test`, `path` or `too-many` (the change's)."""
+    shards: [{id, tests}] (#1349: the tests spread over parallel jobs),
+    jobs (the declaration's cap on them), and, when it fails, its reason
+    (#1149): `declaration` (the repository's, none or not valid), `no-test`
+    or `path` (the change's)."""
     kind_of_pr, bang = pr_type(title)
     out = {"result": "pass", "type": kind_of_pr, "message": "", "tests": [], "setup": []}
     if kind_of_pr not in TESTED:
@@ -354,11 +377,6 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         out["reason"] = "path"
         out["message"] = f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it."
         return out
-    if len(tests) > MAX_TESTS:
-        out["reason"] = "too-many"
-        out["message"] = (f"Test first: this pull request adds or changes {len(tests)} tests, more than the {MAX_TESTS} the check "
-                          "runs at the base and at the head: split it.")
-        return out
     for path, way_name in tests:
         way = repro["ways"][way_name]
         # The kind goes with the test: the sandbox runs that kind's unit
@@ -367,9 +385,47 @@ def plan(root, central, title, base, head, name, number, at_base=False):
                              "spec": spec_of(way, path, number, central, kind), "kind": kind,
                              "folder": folder_of(root, head, decl.get("folder"))})
     out["setup"] = decl["setup"]
+    out["jobs"] = decl.get("jobs") or 1
+    out["shards"] = shards(out["tests"], out["jobs"])
     out["result"] = "run"
-    out["message"] = "Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head."
+    out["message"] = ("Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head"
+                      + (f", in {len(out['shards'])} jobs." if len(out["shards"]) > 1 else "."))
     return out
+
+
+def minutes_of(test):
+    """The most minutes TEST (a plan's entry) takes on one side: its way's
+    `minutes`, DEFAULT_MINUTES when it says none or nothing valid."""
+    try:
+        return max(1, int((test.get("spec") or {}).get("minutes") or DEFAULT_MINUTES))
+    except (TypeError, ValueError):
+        return DEFAULT_MINUTES
+
+
+def shards(tests, cap, budget=BUDGET_MINUTES):
+    """TESTS (a plan's entries) spread over parallel jobs (#1349):
+    [{id, tests}]. As many as their ways' minutes, at the base and at the
+    head, need within a job's BUDGET, at least 1, at most CAP (and never
+    more than the tests). Ordered by way, then folder, then path, and cut
+    in runs of about the same minutes, so tests of one way and folder stay
+    together (a job's setup is done once for them) and the split is the
+    same on every run. Pure."""
+    if not tests:
+        return []
+    order = sorted(tests, key=lambda t: (str(t.get("way") or ""), os.path.dirname(t["test"]), t["test"]))
+    costs = [2 * minutes_of(t) for t in order]
+    total = sum(costs)
+    try:
+        cap = max(1, int(cap or 1))
+    except (TypeError, ValueError):
+        cap = 1
+    n = max(1, min(cap, -(-total // max(1, budget)), len(order)))
+    parts = [[] for _ in range(n)]
+    done = 0
+    for test, cost in zip(order, costs):
+        parts[min(n - 1, int((done + cost / 2) * n / total))].append(test)
+        done += cost
+    return [{"id": i, "tests": part} for i, part in enumerate(p for p in parts if p)]
 
 
 TESTS_ALONE = "tests"  # the type a change to tests alone is judged as (#1264)
@@ -634,7 +690,8 @@ def main():
             with open(os.environ["PLAN_FILE"], "w", encoding="utf-8") as fh:
                 json.dump(p, fh)
         emit({"result": p["result"], "type": p["type"], "message": p["message"],
-              "tests": json.dumps(p["tests"], separators=(",", ":")), "setup": json.dumps(p["setup"], separators=(",", ":"))})
+              "tests": json.dumps(p["tests"], separators=(",", ":")), "setup": json.dumps(p["setup"], separators=(",", ":")),
+              "shards": json.dumps(p.get("shards") or [], separators=(",", ":")), "jobs": str(p.get("jobs") or 1)})
         if p["result"] == "fail":
             print(f"::error::{p['message']}")
             return 1
