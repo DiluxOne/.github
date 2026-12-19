@@ -62,4 +62,22 @@ def test_c1_decide_prompts_take_the_recommended_option_and_log_it():
     assert "go on" in w
     s = ap.prompt_spec("o/r", 7, PRD, mode="decide")
     assert "take the option you recommend" in s
-    assert "do not pick" not in s
+    # "do not pick" is only the exception (C2), after the rule to take it.
+    assert s.index("take the option you recommend") < s.index("do not pick")
+
+
+# --- C2 ----------------------------------------------------------------------
+
+def test_c2_decide_still_asks_on_scope_security_access_data_irreversible():
+    ap = autopilot()
+    w = work(ap, "decide")
+    assert "finish ask" in w
+    assert "the options, numbered, and the one you recommend, with why" in w
+    for what in ("changes the PRD's scope", "security", "permissions", "access", "deletes data", "cannot be undone"):
+        assert what in w, what
+    # Asking is the exception: the rule to take the option comes first.
+    assert w.index("take the option you recommend") < w.index("finish ask")
+    s = ap.prompt_spec("o/r", 7, PRD, mode="decide")
+    for what in ("changes the PRD's scope", "security", "permissions", "access", "deletes data", "cannot be undone"):
+        assert what in s, what
+    assert "The next step asks the maintainer" in s

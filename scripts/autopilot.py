@@ -4420,6 +4420,11 @@ ASK_NOW = ("\n\nThis is the moment for every question the work would raise: read
            "The work step decides within the PRD and this Spec, and stops to ask only for what neither could have foreseen.")
 
 
+# What `decide` still asks (#1346 C2): every other choice it takes itself.
+DECIDE_ASKS = ("Only when the choice changes the PRD's scope, touches security, permissions or access, deletes data, "
+               "or cannot be undone")
+
+
 def guided_spec(mode):
     if mode == "guided":
         return ("\n\nWhen there is more than one reasonable way to do it, and the choice is one a maintainer would care about "
@@ -4427,7 +4432,8 @@ def guided_spec(mode):
                 "Spec: approach, with the one you recommend and why. The next step asks the maintainer." + ASK_NOW)
     if mode == "decide":
         return ("\n\nWhen there is more than one reasonable way to do it, take the option you recommend: write in Spec: approach "
-                "the option taken, the options you left out, and why." + ASK_NOW)
+                "the option taken, the options you left out, and why. " + DECIDE_ASKS + ", do not pick: describe each option in "
+                "Spec: approach, with the one you recommend and why. The next step asks the maintainer." + ASK_NOW)
     return ("\n\nWhen there is more than one reasonable way to do it, pick the one that fits the repository best and say in "
             "Spec: approach which you chose and why." + ASK_NOW)
 
@@ -4455,7 +4461,9 @@ def guided_work(mode, env):
     if mode == "decide":
         return (f"\n\nThe Spec was the moment for questions: decide within the PRD and the Spec wherever they settle it. "
                 f"When the Spec leaves a choice open, or you meet one, and no answer above settles it: take the option you recommend, "
-                f"log it with `{env} {HELPER} decision \"<the option taken, the options you left out, and why>\"` and go on, with no question.")
+                f"log it with `{env} {HELPER} decision \"<the option taken, the options you left out, and why>\"` and go on, with no question. "
+                f"{DECIDE_ASKS}, and no answer above settles it: do not pick. Run "
+                f"`{env} {HELPER} finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"` and end.")
     return "\n\nWhen you meet a choice, pick the one that fits best and log it with decision; stop only when you cannot go on."
 
 
@@ -6092,6 +6100,9 @@ A class on html.
           ("take the option you recommend" in pd, "decision \"<the option taken, the options you left out, and why>\"" in pd,
            "take the option you recommend" in prompt_spec("o/r", 7, "x", mode="decide"), mode_of({"autopilot-mode": {"mode": "decide"}})),
           (True, True, True, "decide"))
+    check("#1346 C2 decide: still asks on scope, security, access, data or what cannot be undone, with the options and its recommendation",
+          (DECIDE_ASKS in pd, "finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"" in pd,
+           DECIDE_ASKS in prompt_spec("o/r", 7, "x", mode="decide")), (True, True, True))
     check("#247 spec: guided lists the options, full picks", ("do not pick" in prompt_spec("o/r", 7, "x", mode="guided"), "pick the one that fits" in prompt_spec("o/r", 7, "x", mode="full")), (True, True))
     check("C3: stopped when the agent said why", end_verdict("start", "5", True, True, 1, 2, False, 1, 5), "stopped")
     check("C3: silent when it just ended", end_verdict("start", "5", True, False, 1, 2, False, 1, 5), "silent")
