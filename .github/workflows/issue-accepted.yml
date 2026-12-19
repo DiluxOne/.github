@@ -819,7 +819,7 @@ jobs:
     needs: [ready, shape]
     if: >-
       !cancelled() && (needs.ready.outputs.fit == 'true' || needs.shape.outputs.fit == 'true')
-    runs-on: ubuntu-latest # fresh: a model reads the repository here
+    runs-on: ubuntu-latest # fresh: it holds the key beside a model reading the repository (#287)
     timeout-minutes: 20
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
