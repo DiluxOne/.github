@@ -2,6 +2,16 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.40.0](https://github.com/DiluxOne/.github/releases/tag/v7.40.0) · 2026-12-19
+
+### Features
+
+- the model's usage limit is taken for a failed review or round ([#1332](https://github.com/DiluxOne/.github/pull/1332))
+
+### Maintenance
+
+- release v7.39.0 ([#1337](https://github.com/DiluxOne/.github/pull/1337))
+
 ## [7.39.0](https://github.com/DiluxOne/.github/releases/tag/v7.39.0) · 2026-12-19
 
 ### Features
