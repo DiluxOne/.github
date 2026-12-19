@@ -32,6 +32,8 @@ def fake_github(head="h1", ref="chore/116-readme"):
 
     def call(*args, input_text=None):
         a = list(args)
+        if a[:2] == ["api", "graphql"] and "isInMergeQueue" in " ".join(a):
+            return '{"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "h", "isInMergeQueue": false}}}}'  # #1348: not in the merge queue
         calls.append(a)
         if a[:2] == ["api", "repos/DiluxOne/r/pulls/116"] or (a[:1] == ["api"] and a[1:2] and a[1].endswith("/pulls/116")):
             return json.dumps({"sha": head, "ref": ref})

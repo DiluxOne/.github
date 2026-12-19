@@ -1387,7 +1387,9 @@ def workflows_api_push(branch, workdir):
     """The commit at `workdir`'s HEAD pushed through the API (api-commit.py:
     signed by GitHub, onto the branch's head on GitHub only when it is the
     commit's parent, never over it), with WF_TOKEN, the token that may
-    write workflows, for this push alone. Returns the commit on GitHub."""
+    write workflows, for this push alone. Returns the commit on GitHub.
+    Its caller, `workflows-push`, takes the pull request out of the merge
+    queue first (leave_queue, #1348)."""
     env = dict(os.environ, GH_TOKEN=os.environ.get("WF_TOKEN") or os.environ.get("GH_TOKEN", ""))
     r = subprocess.run([sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch], cwd=workdir, env=env, capture_output=True, text=True)
     if r.returncode != 0:
@@ -6144,6 +6146,8 @@ A class on html.
     check("C2: C1 does not tick C10", tick(body.replace("**C2**", "**C10**"), "C1", ["feat: x (C10)"]), None)
     calls = []
     def fake(*args):
+        if args[1] == "graphql":  # #1348: not in the merge queue
+            return '{"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "h1", "isInMergeQueue": false}}}}'
         calls.append(args)
         if args[1].endswith("/pulls/7"):
             return '{"sha": "h1", "ref": "fix/7-x"}'
@@ -8363,6 +8367,67 @@ READY_COMMIT = "chore: ready for review"
 RETITLE_COMMIT = "chore: check the new title"
 
 
+# #1348 C4: GitHub refuses a push to a pull request in the merge queue, so
+# every push of a round takes it out first (leave_queue), writing
+# `queue_out_self` at the head it took out, so the `dequeued` event that
+# follows is read as the autopilot's own (queue_out `self`). A read or a
+# dequeue that fails stops the push with its reason (QUEUE_HOLD, on the
+# board as `queue_hold`), and the round's end is no `needs-human`: it is
+# still in the queue, whose end decides its next step.
+QUEUE_HOLD = "the merge queue holds it"
+QUEUED_QUERY = """query($o: String!, $n: String!, $p: Int!) {
+  repository(owner: $o, name: $n) { pullRequest(number: $p) { id headRefOid isInMergeQueue } }
+}"""
+DEQUEUE_MUTATION = """mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { mergeQueueEntry { id } } }"""
+
+
+def queue_held(line):
+    """Whether a refused push's line is leave_queue's (#1348). Pure."""
+    return QUEUE_HOLD in str(line or "")
+
+
+def leave_queue(repo, pr, call=None, board=None):
+    """The pull request taken out of the merge queue before a push (#1348
+    C4): the head it took out, or "" when it was not queued. `board`
+    writes keys on its board (set_board by default). Raises RuntimeError
+    with a `Not pushed:` line when a read or the dequeue fails, its reason
+    written on the board first."""
+    call = call or gh
+    board = board or (lambda **keys: set_board(repo, pr, "pr", **keys))
+    if not repo or not pr or "/" not in str(repo):
+        return ""
+    owner, name = str(repo).split("/", 1)
+
+    def held(what, err):
+        reason = f"{QUEUE_HOLD}: {what} ({str(err)[:200]}); nothing is pushed until it leaves the queue"
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                board(queue_hold=reason)
+        except RuntimeError as werr:
+            print(f"::warning::#{pr}'s board could not say why nothing was pushed: {str(werr)[:200]}", file=sys.stderr)
+        raise RuntimeError(f"Not pushed: {reason}")
+
+    try:
+        data = json.loads(call("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"))
+        node = data["data"]["repository"]["pullRequest"]
+        queued = node["isInMergeQueue"]
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        held(f"whether #{pr} is in the merge queue could not be read", err)
+    if not queued:
+        return ""
+    head = node.get("headRefOid") or ""
+    try:
+        # On the board first: the `dequeued` event may come before the
+        # mutation answers.
+        with contextlib.redirect_stdout(sys.stderr):
+            board(queue_out_self=head)
+        call("api", "graphql", "-f", f"query={DEQUEUE_MUTATION}", "-f", f"id={node['id']}")
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        held(f"#{pr} could not be taken out of the merge queue", err)
+    print(f"#{pr} was in the merge queue at {head[:12]}: the autopilot took it out to push; its new head is decided on its own.", file=sys.stderr)
+    return head
+
+
 def review_push(repo, pr, call=None, message=READY_COMMIT):
     """One empty commit on the branch once it is ready, made through the API
     so GitHub signs it (#269). The organisation's required workflow, which
@@ -8374,6 +8439,7 @@ def review_push(repo, pr, call=None, message=READY_COMMIT):
     commit locally and pushes it with the agent's commits, in one push, so
     one review run starts (#820)."""
     call = call or gh
+    leave_queue(repo, pr, call=call)
     head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
     tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
     sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
@@ -8411,7 +8477,9 @@ def checks_again(repo, pr, before, conf, call=None):
 
 def api_push(branch):
     """The local commits the branch lacks on GitHub, made again through the
-    API so GitHub signs them (api-commit.py, #190). Returns its exit code."""
+    API so GitHub signs them (api-commit.py, #190). Returns its exit code.
+    Its caller, push_branch, takes the pull request out of the merge queue
+    first (leave_queue, #1348)."""
     out = subprocess.run([sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch], capture_output=True, text=True)
     print((out.stdout + out.stderr).strip())
     return out.returncode
@@ -8452,6 +8520,12 @@ def push_branch(repo, pr, number):
         if rec:
             n = add_trailer(f"origin/{branch}", co_author(rec))
             print(f"{n} commit(s) carry {co_author(rec)} (adopted #{rec['pr']}).")
+    # #1348 C4: never a push into the merge queue.
+    try:
+        leave_queue(repo, pr)
+    except RuntimeError as err:
+        print(str(err))
+        return 1
     return api_push(branch)
 
 
@@ -11706,6 +11780,8 @@ def main(argv):
         if r.returncode != 0 or r.stdout.strip() != head:
             raise RuntimeError(f"the checked commit is not on {head}: nothing is pushed")
         try:
+            # #1348 C4: never a push into the merge queue.
+            leave_queue(repo, pr)
             commit = workflows_api_push(branch, workdir)
         except RuntimeError as err:
             # The branch moved on GitHub between the check and the push:
@@ -12083,6 +12159,13 @@ def main(argv):
             # never stands for one that did not start.
             if total and done == total and not held_back and not refused_ready:
                 gh("pr", "comment", str(pr), "--repo", repo, "--body", unfinished_comment(run_url))
+            said()
+        elif v == "silent" and queue_held(os.environ.get("PUSH_REFUSED", "")):
+            # #1348 C4: the push stopped because the pull request could not
+            # leave the merge queue (its board says why): it is still
+            # there, and its drop or its merge decides the next step. No
+            # `needs-human`.
+            print(f"#{pr}: {push_refused_why(os.environ.get('PUSH_REFUSED', ''))} It stays in the merge queue: no needs-human.")
             said()
         elif v == "silent":
             why = silent_why(mode, pr, os.environ.get("WHY", ""), os.environ.get("SPEC_OUTCOME", ""), limit, done, total, runs, cap,

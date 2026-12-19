@@ -250,3 +250,81 @@ def test_c3_the_waiting_view_says_it_stays_out(monkeypatch):
     assert "ann took it out of the merge queue" in what and "stays out" in what
     pr["commits"]["nodes"][0]["commit"]["oid"] = "e" * 40
     assert "took it out" not in w.blocker(pr, rounds=3)[0]
+
+
+class QueuedGitHub:
+    """GitHub's API for a pull request in the merge queue: a push to its
+    branch is refused while it is queued, as GitHub refuses it."""
+
+    def __init__(self, queued=True, fail=None):
+        self.queued, self.fail, self.calls = queued, fail, []
+
+    def __call__(self, *args, **_):
+        self.calls.append(args)
+        s = " ".join(str(a) for a in args)
+        if self.fail and self.fail in s:
+            raise RuntimeError(f"gh: {self.fail} failed (HTTP 502)")
+        if "dequeuePullRequest" in s:
+            self.queued = False
+            return json.dumps({"data": {"dequeuePullRequest": {"mergeQueueEntry": {"id": "MQE"}}}})
+        if "isInMergeQueue" in s:
+            return json.dumps({"data": {"repository": {"pullRequest": {"id": "PR_9", "headRefOid": HEAD, "isInMergeQueue": self.queued}}}})
+        if "/pulls/9" in s:
+            return json.dumps({"sha": HEAD, "ref": "fix/9-x"})
+        if "/git/commits/" in s:
+            return "t1\n"
+        if "POST" in args and "/git/commits" in s:
+            return "c2\n"
+        if "PATCH" in args and "/git/refs/heads/" in s:
+            if self.queued:
+                raise RuntimeError("gh: Changes must be made through the merge queue (HTTP 422)")
+            return "{}"
+        return "{}"
+
+    def index(self, text):
+        return next(i for i, c in enumerate(self.calls) if text in " ".join(str(a) for a in c))
+
+
+# C4: a round with something to push on a pull request in the queue takes it
+# out first; the push is accepted, and the drop that follows is its own.
+def test_c4_a_push_takes_it_out_of_the_queue_first(ap, github, monkeypatch, capsys):
+    need(ap, "queue_out", "leave_queue")
+    wire(ap, github, monkeypatch)
+    gh = QueuedGitHub()
+    sha = ap.review_push(REPO, 9, call=gh)
+    assert sha == "c2"
+    assert gh.index("dequeuePullRequest") < gh.index("/git/refs/heads/")
+    assert github.board.get("queue_out_self") == HEAD
+    # Not in the queue: nothing is dequeued, and the push goes as before.
+    calm = QueuedGitHub(queued=False)
+    assert ap.review_push(REPO, 9, call=calm) == "c2"
+    assert not any("dequeuePullRequest" in " ".join(map(str, c)) for c in calm.calls)
+    # The `dequeued` event that follows is the bot's own: no person's wait,
+    # no round, nothing put back, no `needs-human`.
+    for sender in (BOT, "ann"):
+        out = ap.queue_out("MANUAL", sender, BOT, HEAD, HEAD, github.board)
+        assert out == "self"
+        step = ap.next_step(state(queue_out=out, queue_out_by=sender))
+        assert step["action"] == "none"
+    rc, said = queue_back(ap, monkeypatch, capsys, "MANUAL", BOT)
+    assert rc == 0 and said["action"] == "none" and github.merges() == []
+
+
+@pytest.mark.parametrize("fail", ["isInMergeQueue", "dequeuePullRequest"])
+def test_c4_a_queue_that_cannot_be_left_stops_the_push_with_its_reason(ap, github, monkeypatch, fail):
+    need(ap, "queue_out", "leave_queue", "queue_held")
+    wire(ap, github, monkeypatch)
+    gh = QueuedGitHub(fail=fail)
+    with pytest.raises(RuntimeError) as err:
+        ap.review_push(REPO, 9, call=gh)
+    assert str(err.value).startswith("Not pushed:") and ap.queue_held(str(err.value))
+    assert not any("/git/refs/heads/" in " ".join(map(str, c)) for c in gh.calls)
+    assert "merge queue" in github.board.get("queue_hold", "")
+    # The api-commit.py push of a round stops the same way, before it runs.
+    ran = []
+    monkeypatch.setenv("BRANCH", "fix/9-x")
+    monkeypatch.setattr(ap, "leave_queue", lambda repo, pr, call=None, board=None: (_ for _ in ()).throw(RuntimeError(str(err.value))))
+    monkeypatch.setattr(ap, "api_push", lambda branch: ran.append(branch) or 0)
+    assert ap.push_branch(REPO, 9, "") != 0 and ran == []
+    # Its end is no needs-human: the pull request is still in the queue.
+    assert ap.queue_held(f"{str(err.value)}") and not ap.queue_held("Not pushed: abc: POST repos/o/r/git/trees: (HTTP 403)")
