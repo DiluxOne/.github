@@ -171,8 +171,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    (#741: a round from the failed jobs' log; a gate its time limit
    cancelled counts as failed, #1286, while one a newer commit's run or a
    person cancelled starts nothing; a check of the repository's own that
-   passes at the head of the default branch and fails on no transient
-   error or missing tool counts too, #1318: `autopilot.py own-fix` takes
+   passes at the head of the default branch and fails on no error of the
+   runner or missing tool counts too, #1318: `autopilot.py own-fix` takes
    it on the board once per head and asks for the continue, and the same
    failure after that round waits on the maintainer), the autopilot fixes and
    pushes, up to five rounds, then hands it to a
@@ -185,7 +185,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    not reach github.com, so the agent never ran) is re-run once, and its
    run does not count towards the cap; a second such failure gets
    `needs-human` with a stop that names the network, not the agent
-   (#1329). Every fetch from github.com in a workflow is tried 5 times,
+   (#1329). A check of the repository's own whose log shows the runner's
+   network or a registry failing (a clone cut short, a host that does not
+   resolve, a rate limit), or GitHub's transient error, runs again first,
+   twice at most, with no round spent (#1345). A round that ends without
+   a result starts another one from its log, up to two in a row within
+   the runs and rounds, before a person gets it with what each round
+   tried (#1345). Every fetch from github.com in a workflow is tried 5 times,
    10 to 80 seconds apart, before it fails, and a job whose central
    scripts could not be fetched says so. A review that says the description does not
    match starts a round too (#924): the autopilot rewrites its own
@@ -199,8 +205,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    decision writes the mismatch on the board (`description_mismatch_head`,
    #1318), which waits on the autopilot's round instead of a person's
    merge, and a continue runs it (`autopilot.py describe-fix`), under the
-   same rounds; a description edited after the review is still a person's
-   merge. Its prompt reaches the agent as a file the
+   same rounds. The merge decision (G7) does the same for every finding a
+   round can fix (#1345: a criterion the review does not find met, a
+   description that does not match, a criterion's test no required check
+   runs, which the round is told with the checks there are), once per head
+   (`autopilot.py refusal-fix`); a description edited after the review has
+   the review of the same head run again, once per change
+   (`autopilot.py rereview`). The rounds spent, it is a person's merge. Its prompt reaches the agent as a file the
    action is pointed at, and carries only the comments of those who decide
    since its last end, within 64 KiB. A sync run's pull request (lane `org-sync`)
    merges by policy too ([`scripts/autonomy.py`](../scripts/autonomy.py)

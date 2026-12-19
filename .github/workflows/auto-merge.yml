@@ -18,10 +18,16 @@ name: Auto-merge
 # one: <why>." and writes `person_merges` at the head on the board, which the
 # waiting view shows as "a person's merge: <why>" on the maintainer, not
 # "checks running"; turning auto-merge on clears it. On the autopilot's own
-# pull request, a description the review found not to match the code
-# (`description-mismatch`, #1318) is written as `description_mismatch_head`
-# too: the view waits on the autopilot's fix round that corrects it, not on
-# a person; one edited after the review is still a person's merge. The repository's .github/autonomy.yml and a reproduction
+# pull request, a refusal a round can fix (#1345 C3, C4: a criterion the
+# review does not find met, a description the review found not to match
+# the code, a criterion's test no required check runs) asks for that round
+# instead (scripts/autopilot.py refusal-fix): the finding on its board once
+# per head and `autopilot:continue` on its issue while rounds are left, and
+# the view waits on that round, not on a person. A description edited after
+# the review has the head's review job run again, once per change
+# (autopilot.py rereview, #1345 C5). Both use an App token of their own,
+# for those calls alone (issues, pull requests and actions: write); the
+# rounds spent, or anything else, is a person's merge. The repository's .github/autonomy.yml and a reproduction
 # test are read as raw files (never a decode of the API's base64), and only
 # a 404 reads as no file.
 #

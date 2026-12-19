@@ -70,6 +70,13 @@ name: Autopilot
 #                   apply cleanly, and is refused only when they do not;
 #                   a refusal still posts the agent's question or stop
 #                   comment on the pull request (#934).
+#                   A round that ends without a result (#1345) starts
+#                   another from its log within the caps, up to two in a
+#                   row (`silent_streak` on the board, a RETRY comment the
+#                   next prep writes to .dx-io/retry.md; on a ready pull
+#                   request, a counted fix round); the third, or one past
+#                   the caps or the run's budget, is a silent end with what
+#                   each round tried.
 #                   A maintainer's answer after a stop or a silent end
 #                   brings it back the same way: review-reply.yml takes
 #                   `needs-human` off and dilux-bot adds the continue (#561),
