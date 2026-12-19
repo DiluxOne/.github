@@ -328,3 +328,20 @@ def test_c4_a_queue_that_cannot_be_left_stops_the_push_with_its_reason(ap, githu
     assert ap.push_branch(REPO, 9, "") != 0 and ran == []
     # Its end is no needs-human: the pull request is still in the queue.
     assert ap.queue_held(f"{str(err.value)}") and not ap.queue_held("Not pushed: abc: POST repos/o/r/git/trees: (HTTP 403)")
+
+
+# C5: a person queued it; the queue dropped it for another pull request's
+# failure: their decision to merge that head stands, and it goes back.
+@pytest.mark.parametrize("sender", ["github-merge-queue[bot]", "ann"])
+def test_c5_one_a_person_queued_goes_back_after_anothers_failure(ap, github, monkeypatch, capsys, sender):
+    need(ap, "queue_out")
+    wire(ap, github, monkeypatch)
+    # ann had taken it out once, then queued it again by hand at this head.
+    github.board.update(queue_out_by="ann", queue_out_head=HEAD)
+    monkeypatch.setenv("FAKE_RUNS", json.dumps({"workflow_runs": [group_run("success")]}))
+    assert ap.queue_out("CI_FAILURE", sender, BOT, HEAD, HEAD, github.board) == "back"
+    rc, said = queue_back(ap, monkeypatch, capsys, "CI_FAILURE", sender)
+    assert rc == 0 and said["action"] == "requeue", said
+    merges = github.merges()
+    assert len(merges) == 1 and merges[0][merges[0].index("--match-head-commit") + 1] == HEAD
+    assert "queue_out_by" not in github.board
