@@ -245,3 +245,25 @@ def test_c3_the_review_brief_built_from_the_profile_carries_it(tmp_path):
     assert ran.returncode == 0, ran.stdout + ran.stderr
     brief = (tmp_path / "brief.md").read_text(encoding="utf-8")
     assert "history, not a claim about the code" in rule(brief)
+
+
+# C4
+
+def test_c4_pr135_bullets_2_and_5_superseded_pass_c1():
+    ap = autopilot()
+    body = (ROOT / "tests" / "workflows" / "fixtures" / "supersede" / "pr135.md").read_text(encoding="utf-8")
+    before = log(body)
+    assert len(before) == 6 and "copied" in before[1] and "copied" in before[4]
+    once, why = ap.supersede_decision(body, 2, "The go-back proposal is no longer copied: the earlier stage reads it where it was written.", DAY)
+    assert why == ""
+    twice, why = ap.supersede_decision(once, 5, "The approval is no longer copied: the stage run again reads it on the proposal.", DAY)
+    assert why == ""
+    after = log(twice)
+    assert after[1] == f"- ~~{before[1][2:]}~~ (superseded by line 7, {DAY})"
+    assert after[4] == f"- ~~{before[4][2:]}~~ (superseded by line 8, {DAY})"
+    assert after[6] == f"- {DAY}: Supersedes line 2: The go-back proposal is no longer copied: the earlier stage reads it where it was written."
+    assert after[7] == f"- {DAY}: Supersedes line 5: The approval is no longer copied: the stage run again reads it on the proposal."
+    assert [after[i] for i in (0, 2, 3, 5)] == [before[i] for i in (0, 2, 3, 5)] and len(after) == 8
+    # Everything else in the description is unchanged, byte for byte.
+    assert twice.replace("\n".join(after), "") == body.replace("\n".join(before), "")
+    assert ap.boxes(twice) == ap.boxes(body) and "Closes #128." in twice
