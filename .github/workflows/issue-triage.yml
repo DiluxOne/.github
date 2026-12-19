@@ -718,6 +718,7 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
+          permission-contents: read # the receipts branch, for the board (#1347)
 
       - name: Run their reproductions again
         env:
