@@ -12,6 +12,8 @@ import importlib.util
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -179,3 +181,32 @@ def test_c1_a_failed_enqueue_writes_merge_failed(ap, github, monkeypatch, capsys
     assert rc == 0 and said["action"] == "requeue"
     assert "could not" in said["why"]
     assert len(github.merges()) == 1
+
+
+# C2: dropped on a failed check of its own: the queue's fix round; its green
+# head goes back through auto-merge's decision, never the old head.
+def test_c2_a_drop_on_its_own_failed_check_is_the_fix_round_then_its_green_head_is_queued(ap, github, monkeypatch, capsys):
+    need(ap, "queue_out")
+    assert ap.queue_out("CI_FAILURE", "github-merge-queue[bot]", BOT, HEAD, HEAD, {}, failed=True) == "failed"
+    step = ap.next_step(state(queue_out="failed", queue_failed=True))
+    assert (step["action"], step.get("as")) == ("queue", "fix")
+    wire(ap, github, monkeypatch)
+    monkeypatch.setenv("FAKE_RUNS", json.dumps({"workflow_runs": [group_run("failure")]}))
+    rc, said = queue_back(ap, monkeypatch, capsys, "CI_FAILURE", "github-merge-queue[bot]")
+    assert rc == 1 and said["action"] == "queue"
+    assert github.merges() == []
+    # The round pushed a new head; a late drop event of the old one puts
+    # nothing back.
+    green = "d" * 40
+    base = json.loads(os.environ["FAKE_VIEW"])
+    monkeypatch.setenv("FAKE_VIEW", json.dumps({**base, "headRefOid": green}))
+    rc, said = queue_back(ap, monkeypatch, capsys, "CI_FAILURE", "github-merge-queue[bot]", head=HEAD)
+    assert rc == 0 and said["out"] == "moved" and said["action"] == "none"
+    assert github.merges() == []
+    # auto-merge.yml's decision at the green head is to merge: its path,
+    # merge-method.py merge, queues that head.
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "merge-method.py"), "merge"],
+                       env={**os.environ, "PR": "9", "HEAD": green, "BODY": "b", "BASE_REF": "main"}, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    merges = github.merges()
+    assert len(merges) == 1 and merges[0][merges[0].index("--match-head-commit") + 1] == green
