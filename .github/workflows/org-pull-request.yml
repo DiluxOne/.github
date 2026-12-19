@@ -233,8 +233,11 @@ jobs:
   # An autopilot pull request the merge queue dropped (#479): one round of
   # fixes, with the failed jobs' log of its last merge group, within the
   # rounds cap. autopilot.yml knows it from the event (`dequeued`), and runs
-  # it only when a check failed there (not for a conflict, nor for a person
-  # who took it out of the queue).
+  # it only when a check failed there. One dropped with no failed check of
+  # its own, at an unchanged head, it puts back in the queue (#1348,
+  # `autopilot.py queue-back`, from the event's reason, sender and head);
+  # one that conflicts gets the round that merges main; one a person took
+  # out stays out.
   autopilot-queue:
     if: github.event_name == 'pull_request' && github.event.action == 'dequeued' && github.repository != 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
     # The agent's jobs read the repository with the job's own token (#287).

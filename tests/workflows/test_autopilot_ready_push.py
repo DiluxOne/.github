@@ -72,6 +72,8 @@ def world(tmp_path, monkeypatch):
 
     def fake_gh(*args, input_text=None):
         a = list(args)
+        if a[:2] == ["api", "graphql"] and "isInMergeQueue" in " ".join(a):
+            return '{"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "h", "isInMergeQueue": false}}}}'  # #1348: not in the merge queue
         if a[:2] == ["pr", "view"] and "body" in a:
             return json.dumps({"body": state["body"]})
         if a[:2] == ["pr", "view"]:
