@@ -2,11 +2,27 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.45.0](https://github.com/DiluxOne/.github/releases/tag/v7.45.0) · 2026-12-19
+
+### Features
+
+- who merges is decided by what the change does, not by the files i… ([#1355](https://github.com/DiluxOne/.github/pull/1355))
+- a PRD is checked to be enough to build from before it is accepted ([#1354](https://github.com/DiluxOne/.github/pull/1354))
+
+### Fixes
+
+- a revert that is only proposed reopens its issue and holds back wh… ([#1382](https://github.com/DiluxOne/.github/pull/1382))
+- release scenario stop-edited-reaccepted-answered fails ([#1388](https://github.com/DiluxOne/.github/pull/1388))
+
 ## [7.44.0](https://github.com/DiluxOne/.github/releases/tag/v7.44.0) · 2026-12-19
 
 ### Features
 
 - a round or a review that fails is tried again before a person is… ([#1353](https://github.com/DiluxOne/.github/pull/1353))
+
+### Maintenance
+
+- release v7.44.0 ([#1380](https://github.com/DiluxOne/.github/pull/1380))
 
 ## [7.43.0](https://github.com/DiluxOne/.github/releases/tag/v7.43.0) · 2026-12-19
 
