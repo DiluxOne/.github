@@ -207,3 +207,41 @@ def test_c2_applied_with_the_key_a_line_a_person_changed_meanwhile_is_refused(tm
     assert ran.returncode != 0 and new is None
     assert "changed since it was asked" in ran.stdout
     assert not any(c[:2] == ["pr", "edit"] for c in calls), calls
+
+
+# C3
+
+def rule(text):
+    """The review's description-match rule (re-read What changes and
+    Decisions against the final diff)."""
+    return next(l for l in text.splitlines() if "re-read the description's What changes, Decisions" in l)
+
+
+def test_c3_the_review_reads_a_superseded_line_as_history():
+    line = rule((ROOT / "review-profiles" / "general.md").read_text(encoding="utf-8"))
+    assert "struck through" in line and "superseded by line" in line
+    assert "history, not a claim about the code" in line
+    assert "line that supersedes it" in line
+
+
+def test_c3_the_review_brief_built_from_the_profile_carries_it(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    git("config", "user.email", "t@t")
+    git("config", "user.name", "t")
+    (repo / "a.txt").write_text("a\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "chore: base")
+    base = git("rev-parse", "HEAD")
+    (repo / "a.txt").write_text("b\n")
+    git("commit", "-q", "-am", "fix(a): b")
+    head = git("rev-parse", "HEAD")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+    env.update({"REPO": "o/r", "TITLE": "fix(a): b", "BODY": BODY, "BASE": base, "HEAD": head, "FLOOR": "low", "REASONS": "why", "PR": "",
+                "PROFILE": "general", "CENTRAL": str(ROOT), "WORK": str(tmp_path / "work"), "OUT": str(tmp_path / "brief.md")})
+    ran = subprocess.run(["bash", str(ROOT / "scripts" / "review-brief.sh")], cwd=repo, capture_output=True, text=True, env=env)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    brief = (tmp_path / "brief.md").read_text(encoding="utf-8")
+    assert "history, not a claim about the code" in rule(brief)
