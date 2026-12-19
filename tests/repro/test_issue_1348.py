@@ -331,6 +331,73 @@ def test_c4_a_queue_that_cannot_be_left_stops_the_push_with_its_reason(ap, githu
     assert ap.queue_held(f"{str(err.value)}") and not ap.queue_held("Not pushed: abc: POST repos/o/r/git/trees: (HTTP 403)")
 
 
+# C4, review of #1352: a dequeue that fails leaves it in the queue at the same
+# head, so its next real drop there is no longer read as the autopilot's own.
+def test_c4_a_failed_dequeue_leaves_no_self_marker(ap, github, monkeypatch):
+    need(ap, "queue_out", "leave_queue", "queue_unleave")
+    wire(ap, github, monkeypatch)
+    with pytest.raises(RuntimeError):
+        ap.review_push(REPO, 9, call=QueuedGitHub(fail="dequeuePullRequest"))
+    assert "queue_out_self" not in github.board
+    out = ap.queue_out("CI_FAILURE", "github-merge-queue[bot]", BOT, HEAD, HEAD, github.board, failed=True)
+    assert out == "failed"
+    assert ap.next_step(state(queue_out=out, queue_failed=True))["action"] != "none"
+
+
+# C4, review of #1352: the dequeue went through but the push failed: the head
+# did not move, so the marker goes, on every push path.
+def test_c4_a_failed_push_after_the_dequeue_clears_the_self_marker(ap, github, monkeypatch, tmp_path):
+    need(ap, "leave_queue", "queue_unleave")
+    wire(ap, github, monkeypatch)
+    # review_push: the ref's update is refused.
+    with pytest.raises(RuntimeError):
+        ap.review_push(REPO, 9, call=QueuedGitHub(fail="/git/refs/heads/"))
+    assert "queue_out_self" not in github.board
+    assert ap.queue_out("MANUAL", BOT, BOT, HEAD, HEAD, github.board) == "back"
+    # push_branch: api-commit.py fails.
+    monkeypatch.setenv("BRANCH", "fix/9-x")
+    monkeypatch.setattr(ap, "leave_queue", lambda repo, pr, call=None, board=None: github.board.update(queue_out_self=HEAD) or HEAD)
+    monkeypatch.setattr(ap, "api_push", lambda branch: 1)
+    assert ap.push_branch(REPO, 9, "") == 1
+    assert "queue_out_self" not in github.board
+    # A push that goes keeps it: the drop that follows is the autopilot's own.
+    monkeypatch.setattr(ap, "api_push", lambda branch: 0)
+    assert ap.push_branch(REPO, 9, "") == 0 and github.board.get("queue_out_self") == HEAD
+    github.board.pop("queue_out_self")
+    # workflows-push: the branch moved, the push is refused.
+    work = tmp_path / "w"
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    for i in range(2):
+        subprocess.run(["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", f"c{i}"], check=True)
+    parent = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD^"], capture_output=True, text=True, check=True).stdout.strip()
+    monkeypatch.setenv("WORKDIR", str(work))
+    monkeypatch.setenv("HEAD", parent)
+    monkeypatch.setattr(ap, "workflows_api_push", lambda branch, workdir: (_ for _ in ()).throw(RuntimeError("the push was refused")))
+    assert ap.main(["workflows-push"]) == 0
+    assert "queue_out_self" not in github.board
+
+
+# C4, review of #1352: workflows-push says a queue's refusal as it is, never as
+# a moved branch.
+def test_c4_workflows_push_names_the_queue_not_a_moved_branch(ap, github, monkeypatch, tmp_path, capsys):
+    need(ap, "leave_queue", "queue_held")
+    wire(ap, github, monkeypatch)
+    work = tmp_path / "w"
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    for i in range(2):
+        subprocess.run(["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", f"c{i}"], check=True)
+    parent = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD^"], capture_output=True, text=True, check=True).stdout.strip()
+    monkeypatch.setenv("WORKDIR", str(work))
+    monkeypatch.setenv("HEAD", parent)
+    monkeypatch.setenv("BRANCH", "fix/9-x")
+    pushed = []
+    monkeypatch.setattr(ap, "leave_queue", lambda repo, pr, call=None, board=None: (_ for _ in ()).throw(RuntimeError(f"Not pushed: {ap.QUEUE_HOLD}: x")))
+    monkeypatch.setattr(ap, "workflows_api_push", lambda branch, workdir: pushed.append(branch) or "c")
+    assert ap.main(["workflows-push"]) == 0 and pushed == []
+    out = capsys.readouterr().out
+    assert ap.queue_held(out) and "moved" not in out
+
+
 # C5: a person queued it; the queue dropped it for another pull request's
 # failure: their decision to merge that head stands, and it goes back.
 @pytest.mark.parametrize("sender", ["github-merge-queue[bot]", "ann"])

@@ -8477,9 +8477,28 @@ def leave_queue(repo, pr, call=None, board=None):
             board(queue_out_self=head)
         call("api", "graphql", "-f", f"query={DEQUEUE_MUTATION}", "-f", f"id={node['id']}")
     except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        # Still in the queue at this head: its next drop is no longer ours.
+        queue_unleave(repo, pr, head, board=board)
         held(f"#{pr} could not be taken out of the merge queue", err)
     print(f"#{pr} was in the merge queue at {head[:12]}: the autopilot took it out to push; its new head is decided on its own.", file=sys.stderr)
     return head
+
+
+def queue_unleave(repo, pr, head, board=None):
+    """The `queue_out_self` leave_queue wrote at HEAD cleared, when the
+    head did not move after all (#1348): the dequeue or the push that
+    followed failed. Left on the board, the next real drop at that head
+    would be read as the autopilot's own (queue_out `self`) and nothing
+    would act on it. Nothing when HEAD is "" (it was not queued); a board
+    that cannot be written is a warning, never the push's error."""
+    if not head:
+        return
+    board = board or (lambda **keys: set_board(repo, pr, "pr", **keys))
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            board(queue_out_self=None)
+    except RuntimeError as err:
+        print(f"::warning::#{pr}'s board still says the autopilot took it out of the merge queue at {head[:12]}: {str(err)[:200]}", file=sys.stderr)
 
 
 def review_push(repo, pr, call=None, message=READY_COMMIT):
@@ -8493,12 +8512,16 @@ def review_push(repo, pr, call=None, message=READY_COMMIT):
     commit locally and pushes it with the agent's commits, in one push, so
     one review run starts (#820)."""
     call = call or gh
-    leave_queue(repo, pr, call=call)
-    head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
-    tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
-    sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
-               "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
-    call("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{head['ref']}", "-f", f"sha={sha}")
+    left = leave_queue(repo, pr, call=call)
+    try:
+        head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
+        tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
+        sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
+                   "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
+        call("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{head['ref']}", "-f", f"sha={sha}")
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        queue_unleave(repo, pr, left)
+        raise
     return sha
 
 
@@ -8576,11 +8599,14 @@ def push_branch(repo, pr, number):
             print(f"{n} commit(s) carry {co_author(rec)} (adopted #{rec['pr']}).")
     # #1348 C4: never a push into the merge queue.
     try:
-        leave_queue(repo, pr)
+        left = leave_queue(repo, pr)
     except RuntimeError as err:
         print(str(err))
         return 1
-    return api_push(branch)
+    rc = api_push(branch)
+    if rc != 0:
+        queue_unleave(repo, pr, left)
+    return rc
 
 
 def ready_in_outbox(path, verdict):
@@ -11837,12 +11863,18 @@ def main(argv):
         if r.returncode != 0 or r.stdout.strip() != head:
             raise RuntimeError(f"the checked commit is not on {head}: nothing is pushed")
         try:
-            # #1348 C4: never a push into the merge queue.
-            leave_queue(repo, pr)
+            # #1348 C4: never a push into the merge queue. Its refusal says
+            # its own reason (QUEUE_HOLD), never a moved branch.
+            left = leave_queue(repo, pr)
+        except RuntimeError as err:
+            print(f"::warning::{err}: the workflow patch stays for the next round.")
+            return 0
+        try:
             commit = workflows_api_push(branch, workdir)
         except RuntimeError as err:
             # The branch moved on GitHub between the check and the push:
             # nothing is written over, and the patch stays for the next round.
+            queue_unleave(repo, pr, left)
             print(f"::warning::{err}: the workflow patch stays for the next round.")
             return 0
         st, _ = board_state(repo, pr, "pr")
