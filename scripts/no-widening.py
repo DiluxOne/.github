@@ -56,7 +56,12 @@ What widens:
                                    0; exit 2 when it could not tell. LANE
                                    human-issue or delegated (#1229): a
                                    protected path that is code or words
-                                   counts only when it is `person-only`
+                                   counts only when it is `person-only`;
+                                   in a repository other than
+                                   DiluxOne/.github (GITHUB_REPOSITORY,
+                                   unnamed counts as it, #1344) no code
+                                   or words count, only what widens and a
+                                   line of AGENTS.md's dx:org block
   no-widening.py workflow-patch BASE HEAD
                                    an autopilot's workflow patch (#1304),
                                    the files under .github/workflows/ alone:

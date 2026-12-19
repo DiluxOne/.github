@@ -357,3 +357,10 @@ def test_c6_a_continuation_keeps_the_strictest_answer():
     yes = {"reasons": {"access": {"answer": "yes", "file": "src/b.php", "line": 1, "why": "!"}}}
     assert rx.merge([first, later, yes])["reasons"]["access"]["answer"] == "yes"
     assert rx.merge([first, {"reasons": {"access": dict(NO)}}, later])["reasons"]["access"]["answer"] == "unsure"
+
+
+def test_c6_a_blocking_review_is_a_fix_round_before_its_answers():
+    files = sorted(("src/player.php", TEST))
+    ok, why = ap.decide(THERE, SPEC, "low", "low", "true", "true", files, files, "", ap.BOT, "human-issue", issue_type="Bug",
+                        criteria_verdict={"C1": True}, widening=[], review_reasons=autonomy.review_reasons(None))
+    assert (ok, why) == (False, "the review is blocking")

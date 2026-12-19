@@ -4255,12 +4255,11 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, "the issue is marked Critical: a person merges it"
     person_lane = lane_name in autonomy.PERSON_LANES
     if person_lane:
-        # #1344: the four reasons, from git and GitHub first; the review's
-        # `no` never cancels one of them.
+        # #1344: the four reasons read from git and GitHub, before anything
+        # else (the review's answers come after its blocking and caps); the
+        # review's `no` never cancels one of them.
         reasons = autonomy.person_reasons(policy, files, list(issue_labels or []) + list(pr_labels or []),
                                           [] if widening is None else list(widening), sensitive)
-        if review_reasons is not False:
-            reasons += list(review_reasons or [])
         if reasons:
             return False, autonomy.say_reasons(reasons)
     held = [l for l in issue_labels if l in (policy.get("person-merges") or ["security"])]
@@ -4299,6 +4298,10 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, f"risk {risk} is above the lane's {caps.get('max-risk', 'none')}"
     if not within(complexity, caps.get("max-complexity", "none")):
         return False, f"complexity {complexity} is above the lane's {caps.get('max-complexity', 'none')}"
+    # #1344: the reasons the review answers (its record at this head): one
+    # answered yes or unsure, or not at all, is a person's.
+    if person_lane and review_reasons is not False and review_reasons:
+        return False, autonomy.say_reasons(list(review_reasons))
     # G3 again, by the issue's Type: a Feature's Spec has its phases (#193).
     g3 = schema.check(body, "spec", issue_type=issue_type or None, threats=list(threats or []))
     if not g3["ok"]:

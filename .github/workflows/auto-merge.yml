@@ -362,7 +362,8 @@ jobs:
       # issue that is not a Feature (#193), never while the review blocks,
       # never before the review found every acceptance criterion met (G6),
       # within the lane's caps, with a test for every criterion at the head
-      # whose required check concluded success there (#842).
+      # whose required check concluded success there (#842); for an issue a
+      # person accepted, none of the four reasons (#1344, the header).
       - name: An autopilot pull request
         id: autopilot
         env:
