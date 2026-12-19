@@ -198,19 +198,35 @@ OWN_BUG = "own-bug"
 ANSWER = "answer"
 
 
-def seal(number, body, accepted_by, policy_ref, at, how=None, answer_url=None):
+def seal(number, body, accepted_by, policy_ref, at, how=None, answer_url=None, answered_by=None):
     # The text too (#588, choice 5a): what changed since the seal can be
     # said; it is public on the issue already. `how` (#564): `own-bug` when
     # the triage accepted a maintainer's own Bug with its writing; `answer`
     # (#1347) when a decider's answer to the engine's question was written
-    # into the accepted PRD, with that answer's URL.
+    # into the accepted PRD, with that answer's URL. An answer on an own-bug
+    # acceptance keeps `own-bug` and its author (answer_seal_who), the
+    # answer's URL and who answered it apart (`answered_by`).
     s = {"kind": "prd-seal", "issue": number, "prd_sha256": prd_hash(body), "prd": schema_mod.part_text(body, "prd"),
          "accepted_by": accepted_by, "at": at, "policy": f"DiluxOne/.github@{policy_ref}" if policy_ref else None}
     if how:
         s["how"] = how
-    if how == ANSWER and answer_url:
+    if how in (ANSWER, OWN_BUG) and answer_url:
         s["answer"] = answer_url
+    if answered_by:
+        s["answered_by"] = answered_by
     return s
+
+
+def answer_seal_who(prev, answerer):
+    """(accepted_by, how, answered_by) of the seal of a decider's answer
+    (#1347) after PREV, the last seal. A maintainer's own Bug (#564) has the
+    bot's `accepted` label, so its `own-bug` seal in its author's name is its
+    only acceptance: the answer keeps it (`how` and `accepted_by`) and says
+    who answered apart; any other acceptance is resealed in the answerer's
+    name, `how: answer`. Pure."""
+    if prev and prev.get("how") == OWN_BUG and prev.get("accepted_by"):
+        return prev.get("accepted_by"), OWN_BUG, answerer
+    return answerer, ANSWER, None
 
 
 def own_bug_accepted(last_seal, body, author):
@@ -851,6 +867,9 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         # A maintainer's own Bug (#564): accepted with its writing.
         elif last_seal.get("how") == OWN_BUG:
             by = f"{by}, their own Bug, accepted with its writing,"
+            link = str(last_seal.get("answer") or "")
+            if link:
+                by = f"{by} with {clean(last_seal.get('answered_by') or '?')}'s answer ({link if link.startswith('https://github.com/') else 'a comment'}) written into the PRD,"
         # #1347: a decider's answer written into the accepted PRD, resealed.
         elif last_seal.get("how") == ANSWER:
             link = str(last_seal.get("answer") or "")
@@ -1345,7 +1364,17 @@ Normal
           (own_bug_accepted(ob, body, "boss"), own_bug_accepted(ob, body, "Boss"), own_bug_accepted(ob, body.replace("turns dark", "turns light"), "boss")), (True, True, False))
     check("C2 (#564): never for someone else, never from a person's seal, never with no seal",
           (own_bug_accepted(ob, body, "alice"), own_bug_accepted(ob, body, ""), own_bug_accepted(s, body, "soydiloreto"), own_bug_accepted(None, body, "boss")), (False, False, False, False))
-    check("C2 (#564): the board says it was the author's own Bug", "✓ by boss, their own Bug, accepted with its writing, at t" in board_text(7, True, ob, None), True)
+    # #1347 C5: an answer on a maintainer's own Bug keeps its acceptance.
+    who = answer_seal_who(ob, "carol")
+    check("#1347 C5: an answer after an own-bug seal keeps own-bug and its author; after any other, it is the answerer's",
+          (who, answer_seal_who(s, "carol"), answer_seal_who(None, "carol")),
+          (("boss", OWN_BUG, "carol"), ("carol", ANSWER, None), ("carol", ANSWER, None)))
+    oba = seal(7, body, who[0], "abc", "t2", who[1], "https://github.com/o/r/issues/7#issuecomment-9", who[2])
+    check("#1347 C5: that seal is still the author's own-bug acceptance, and the board names the answer",
+          (own_bug_accepted(oba, body, "boss"), oba["answer"], oba["answered_by"],
+           "their own Bug, accepted with its writing, with carol's answer (https://github.com/o/r/issues/7#issuecomment-9) written into the PRD," in board_text(7, True, oba, None)),
+          (True, "https://github.com/o/r/issues/7#issuecomment-9", "carol", True))
+    check("C2 (#564): the board says it was the author's own Bug","✓ by boss, their own Bug, accepted with its writing, at t" in board_text(7, True, ob, None), True)
     check("#188: a person whose login starts with policy is a person", "policyfoo at" in board_text(7, True, seal(7, body, "policyfoo", "x", "t"), None), True)
     check("#188: a lane's label alone is no acceptance", "not sealed" in board_text(7, True, None, None, None, ["lane:platform"]), True)
     mb = board_text(7, True, s, dict(receipt(7, body, s, pr, {}, "abc123", "t"), merged_by="policy"))
@@ -1771,9 +1800,17 @@ def main(argv):
             print(json.dumps(refused))
             print(f"#{number}'s Spec does not pass G3: its PRD is not sealed.", file=sys.stderr)
             return 3
+        by, how, answered_by = os.environ.get("ACCEPTED_BY", "?"), os.environ.get("ACCEPTED_HOW") or None, None
+        if how == ANSWER:
+            # #1347: an answer on a maintainer's own Bug keeps its own-bug
+            # acceptance; a last seal that cannot be read seals nothing.
+            try:
+                by, how, answered_by = answer_seal_who(last_seal(repo, number), by)
+            except Exception as e:  # noqa: BLE001
+                print(f"error: the last seal could not be read: {e}", file=sys.stderr)
+                return 2
         at = now()
-        s = seal(number, body, os.environ.get("ACCEPTED_BY", "?"), policy_ref, at, os.environ.get("ACCEPTED_HOW") or None,
-                 os.environ.get("ANSWER_URL") or None)
+        s = seal(number, body, by, policy_ref, at, how, os.environ.get("ANSWER_URL") or None, answered_by)
         write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD")
         print(json.dumps(s))
         return 0

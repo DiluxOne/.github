@@ -8,6 +8,8 @@ Driven through issue-accepted.yml's steps with a stub `gh`, the receipts
 branch and who decides read from fixtures."""
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
 
 from steps import ROOT, run, step
@@ -81,3 +83,29 @@ def test_the_answer_is_written_into_the_prd_and_sealed(tmp_path):
     assert un.code == 0, un.stdout + un.stderr
     assert "the acceptance stands" in un.stdout
     assert not any("--remove-label" in c for c in un.of("gh"))
+
+
+def test_an_answer_on_a_maintainers_own_bug_keeps_its_acceptance(tmp_path):
+    """A maintainer's own Bug (#564) is accepted by its `own-bug` seal only
+    (the bot added `accepted`): the answer's seal keeps it, so receipts.py
+    own-bug, which the autopilot and the pull request gate's own_bug run,
+    still reads it accepted."""
+    gh, env, fx = setup(tmp_path, login="carol")
+    r = receipts()
+    first = r.seal(5, PRD, "boss", "abc", "2026-01-01T00:00:00Z", r.OWN_BUG)
+    (Path(fx) / "issues" / "5" / "prd-2026-01-01T00:00:00Z.json").write_text(json.dumps(first), encoding="utf-8")
+    Path(env["DECIDERS_FIXTURE"]).write_text(json.dumps({"roles": {"boss": "admin", "carol": "maintain"}, "codeowners": None, "files": []}), encoding="utf-8")
+    ran = run(step(WF, "answer", job="answer"), tmp_path, stubs={"gh": gh}, env=env)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    edited = (tmp_path / "edited.md").read_text(encoding="utf-8")
+    names = seals(fx)
+    assert len(names) == 2, names
+    new = json.loads((Path(fx) / "issues" / "5" / names[-1]).read_text(encoding="utf-8"))
+    assert (new["how"], new["accepted_by"], new["answered_by"], new["answer"]) == ("own-bug", "boss", "carol", URL)
+    assert r.own_bug_accepted(new, edited, "boss")
+    body = tmp_path / "edited.md"
+    base = {**os.environ, "RECEIPTS_FIXTURE": str(fx), "GITHUB_REPOSITORY": "o/r", "NUMBER": "5", "BODY": str(body)}
+    got = subprocess.run(["python3", str(ROOT / "scripts" / "receipts.py"), "own-bug"], env={**base, "AUTHOR": "boss"},
+                         capture_output=True, text=True)
+    # What the pull request gate's own_bug (scripts/issue-gate.sh) runs.
+    assert (got.returncode, got.stdout.strip()) == (0, "yes"), got.stderr

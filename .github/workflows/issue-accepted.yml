@@ -947,7 +947,10 @@ jobs:
   # word for word, one bullet at the end of its Scope (issue-schema.py
   # add-answer, choice 2A: no model writes what gets sealed), and the new
   # text is sealed (receipts.py seal-prd, `how: answer`, the answer's URL)
-  # before the body is edited. So the acceptance stays: the `unseal` job
+  # before the body is edited; on a maintainer's own Bug (#564) the seal
+  # stays `own-bug` in its author's name, the answer's URL and who answered
+  # beside it, since that seal is its only acceptance (receipts.py
+  # answer_seal_who). So the acceptance stays: the `unseal` job
   # that runs on that edit, after this one (the same concurrency group),
   # reads the PRD as the one sealed. It refuses when the body's PRD is not
   # the sealed one already. Anyone else's comment is data, and changes
