@@ -83,7 +83,9 @@ name: Autopilot in step with main
 # decision failed under an engine older than the latest release, has the
 # decision job of its head's last pipeline run re-run once per head and
 # release (#1274, scripts/autopilot.py sweep decision-rerun, the step "Run
-# the merge decision again", with the token's actions: write).
+# the merge decision again", with the token's actions: write; it reads
+# the checks, statusCheckRollup, with its checks: read and statuses: read,
+# which a private repository needs, #1339).
 #
 # Until none is left (#802), it first moves the flow's old labels
 # (`autopilot:run-N`, `free-N`, `round-N`, `waiting`, `answered`, `catchup`,
@@ -324,6 +326,10 @@ jobs:
           permission-contents: write # update-branch
           permission-issues: write # autopilot:continue on the issue
           permission-pull-requests: write
+          # #1339: statusCheckRollup (the merge decision's re-run, OPEN_PRS) is
+          # unreadable in a private repository without these two reads.
+          permission-checks: read
+          permission-statuses: read
 
       - name: The organisation's scripts
         env:
