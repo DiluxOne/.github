@@ -1,0 +1,181 @@
+"""#1348: a pull request the merge queue drops stayed out until a person put
+it back. `next_step` answered `none` for a drop with no failed check of its
+own, and nothing queued again one a person had queued. The drop's reason,
+who made it and the head it dropped are read from GitHub's `dequeued`
+event (`queue_out`): one dropped for another pull request's failure, or a
+queue cleared, at an unchanged head, goes back (`requeue`, `autopilot.py
+queue-back`, through merge-method.py as auto-merge.yml does), one a person
+took out stays out, and no round pushes into the queue (`leave_queue`).
+`gh` is stood in by a script on PATH, which logs every call; the board by
+a dict."""
+import importlib.util
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+REPO = "o/r"
+BOT = "dilux-bot[bot]"
+HEAD = "a" * 40
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["GH_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(a) + "\n")
+s = " ".join(a)
+if a[:2] == ["pr", "merge"]:
+    sys.exit(int(os.environ.get("FAKE_MERGE_RC", "0")))
+if a[:2] == ["pr", "view"] and "closingIssuesReferences" in s:
+    print("")
+elif a[:2] == ["pr", "view"]:
+    print(os.environ["FAKE_VIEW"])
+elif "rules/branches" in s:
+    print(json.dumps({"type": "merge_queue"}))
+elif "actions/runs?event=merge_group" in s:
+    print(os.environ.get("FAKE_RUNS", '{"workflow_runs": []}'))
+elif a[:2] == ["api", "repos/o/r/pulls/9"]:
+    print(json.dumps({"body": "## What changes\n\nIt.", "user": {"login": "dilux-bot[bot]"}}))
+elif a[:1] == ["api"] and a[1].endswith("/pulls/9/commits"):
+    print("fix: it")
+else:
+    print("[]")
+'''
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture()
+def ap(monkeypatch):
+    monkeypatch.setenv("DX_BOT_LOGIN", BOT)
+    monkeypatch.setenv("DX_BOT_APP", "dilux-bot")
+    return load("autopilot_1348", "autopilot.py")
+
+
+def need(mod, *names):
+    """The change's functions are there: at the base, an assertion that
+    says which is missing, never an AttributeError."""
+    missing = [n for n in names if not hasattr(mod, n)]
+    assert not missing, f"missing: {', '.join(missing)}"
+
+
+def state(**pr):
+    base = {"number": 9, "author_is_bot": True, "draft": False, "labels": ["autopilot"], "merge": "clean", "head": HEAD,
+            "body": "", "dequeued": True}
+    return {"issue": {"state": "OPEN", "labels": ["accepted"]}, "prs": [], "lane": "human-issue", "may_start": [True, ""],
+            "seal": "match", "spec": True, "pr": {**base, **pr}, "runs": 1, "cap": 5, "round": 1, "rounds": 3}
+
+
+def group_run(conclusion, sha="b" * 40):
+    return {"id": 101, "name": "pipeline", "head_branch": f"gh-readonly-queue/main/pr-9-{sha}", "created_at": "2026-12-16T10:00:00Z",
+            "conclusion": conclusion, "html_url": "https://github.com/o/r/actions/runs/101"}
+
+
+@pytest.fixture()
+def github(tmp_path, monkeypatch):
+    """`gh` on PATH, its calls logged; the pull request's board a dict."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH, encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "gh.log"
+    log.write_text("", encoding="utf-8")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_LOG", str(log))
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("PR", "9")
+    monkeypatch.setenv("FAKE_VIEW", json.dumps({"state": "OPEN", "isDraft": False, "headRefOid": HEAD, "mergeStateStatus": "CLEAN",
+                                                "baseRefName": "main", "labels": [{"name": "autopilot"}]}))
+    board = {}
+
+    class G:
+        pass
+
+    g = G()
+    g.board = board
+    g.calls = lambda: [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
+    g.merges = lambda: [c for c in g.calls() if c[:2] == ["pr", "merge"]]
+    return g
+
+
+def wire(ap, github, monkeypatch):
+    monkeypatch.setattr(ap, "board_state", lambda repo, number, item="issue": (dict(github.board), True))
+
+    def set_board(repo, number, item="issue", body=None, **keys):
+        for k, v in keys.items():
+            if v is None:
+                github.board.pop(k, None)
+            else:
+                github.board[k] = v
+    monkeypatch.setattr(ap, "set_board", set_board)
+
+
+def queue_back(ap, monkeypatch, capsys, reason, sender, head=HEAD):
+    monkeypatch.setenv("QUEUE_REASON", reason)
+    monkeypatch.setenv("QUEUE_SENDER", sender)
+    monkeypatch.setenv("QUEUE_HEAD", head)
+    rc = ap.main(["queue-back"])
+    out = capsys.readouterr().out.strip().splitlines()
+    return rc, json.loads(out[-1]) if out else {}
+
+
+# C1: dropped with no failed check of its own, at an unchanged head.
+@pytest.mark.parametrize("reason", ["QUEUE_CLEARED", "CI_FAILURE"])
+def test_c1_a_drop_with_no_failed_check_of_its_own_goes_back(ap, github, monkeypatch, capsys, reason):
+    need(ap, "queue_out")
+    out = ap.queue_out(reason, "github-merge-queue[bot]", BOT, HEAD, HEAD, {}, failed=False)
+    assert out == "back"
+    step = ap.next_step(state(queue_out=out))
+    assert step["action"] == "requeue"
+    assert step["action"] in ap.BOT_ACTIONS
+    wire(ap, github, monkeypatch)
+    monkeypatch.setenv("FAKE_RUNS", json.dumps({"workflow_runs": [group_run("success")]}))
+    rc, said = queue_back(ap, monkeypatch, capsys, reason, "github-merge-queue[bot]")
+    assert rc == 0, said
+    assert said["action"] == "requeue"
+    merges = github.merges()
+    assert len(merges) == 1, github.calls()
+    m = merges[0]
+    assert "--auto" in m and m[m.index("--match-head-commit") + 1] == HEAD
+    assert "--body" in m and m[m.index("--body") + 1].startswith("## What changes")
+    assert github.board.get("queue_back", {}).get("head") == HEAD
+
+
+def test_c1_a_moved_head_is_not_put_back(ap, github, monkeypatch, capsys):
+    need(ap, "queue_out")
+    assert ap.queue_out("QUEUE_CLEARED", "x", BOT, HEAD, "c" * 40, {}) == "moved"
+    assert ap.next_step(state(queue_out="moved"))["action"] == "none"
+    wire(ap, github, monkeypatch)
+    rc, said = queue_back(ap, monkeypatch, capsys, "QUEUE_CLEARED", "github-merge-queue[bot]", head="c" * 40)
+    assert rc == 0 and said["action"] == "none"
+    assert github.merges() == []
+
+
+@pytest.mark.parametrize("view", [{"isDraft": True}, {"labels": [{"name": "autopilot"}, {"name": "needs-human"}]}, {"state": "CLOSED"}])
+def test_c1_queue_back_refuses_a_draft_needs_human_or_closed(ap, github, monkeypatch, capsys, view):
+    need(ap, "queue_out")
+    wire(ap, github, monkeypatch)
+    base = json.loads(os.environ["FAKE_VIEW"])
+    monkeypatch.setenv("FAKE_VIEW", json.dumps({**base, **view}))
+    rc, said = queue_back(ap, monkeypatch, capsys, "QUEUE_CLEARED", "github-merge-queue[bot]")
+    assert rc == 0 and said["action"] != "requeue"
+    assert github.merges() == []
+
+
+def test_c1_a_failed_enqueue_writes_merge_failed(ap, github, monkeypatch, capsys):
+    need(ap, "queue_out")
+    wire(ap, github, monkeypatch)
+    monkeypatch.setenv("FAKE_MERGE_RC", "1")
+    rc, said = queue_back(ap, monkeypatch, capsys, "QUEUE_CLEARED", "github-merge-queue[bot]")
+    assert rc == 0 and said["action"] == "requeue"
+    assert "could not" in said["why"]
+    assert len(github.merges()) == 1
