@@ -51,7 +51,13 @@ name: Claude review
 #      are answered by review-reply.yml. A review that does not finish (no
 #      structured verdict, or a changed file not examined, #953) is labelled
 #      risk:high and complexity:high, its type:* left as it is, and fails
-#      (#980).
+#      (#980). One the model refused for its usage limit (its answer says
+#      so, and when it resets: scripts/autopilot.py model_limit, #1330) is
+#      no review that did not finish: `model_limited` goes on the pull
+#      request's board, the summary comment says it waits until the reset,
+#      with no label and nobody mentioned, and the job fails; the fix round
+#      that starts ends with no round (autopilot.py model-wait), and the
+#      hourly sweep re-runs this run's failed jobs after the reset.
 #   5. After `max-auto-reviews` automatic reviews on one PR (default 5), the
 #      next push keeps the last verdict, with auto-merge off, until someone
 #      adds the `review:full` label (read live, so a re-run honours it).

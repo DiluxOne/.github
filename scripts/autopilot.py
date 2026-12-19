@@ -180,6 +180,20 @@
                              one new issue of Type Bug; the pull request's
                              board then waits on it (a role, nobody
                              mentioned); exit 2 when a read or write failed
+  autopilot.py model-limit FILE...
+                             the reset (epoch seconds) of the first execution
+                             file whose answer is the model's refusal for
+                             its usage limit, nothing otherwise (#1330)
+  autopilot.py model-limited `model_limited` (MODEL_RESET, MODEL_JOB,
+                             MODEL_RUN, MODEL_HEAD) and its wait on PR's
+                             board, else NUMBER's (#1330)
+  autopilot.py model-wait    exit 0 when PR's board says the model's usage
+                             limit refused its review at RUN_HEAD (#1330), 1
+                             when not, 2 when unread
+  autopilot.py sweep model-limited
+                             the hourly sweep's pass: a job the model's
+                             usage limit refused runs again once its reset
+                             passed, once (#1330)
   autopilot.py superseded    whether a newer run of the pipeline supersedes
                              the run GITHUB_RUN_ID (#820): the pull request's
                              head moved past RUN_HEAD, or its review was
@@ -236,7 +250,9 @@ tick, finish, end, may-continue: PR, BRANCH, RUNS (runs so far, this one
 included), STARTED (when this run's agent started, UTC ISO), WORK_LOG and
 WORK_OUTCOME (the work's execution log and the step's outcome: together they
 say whether the agent ran out of turns or time), HEAD_BEFORE (mode fix: the
-branch's head before the round), MODE; for work-log: WORK_LOG (the action's
+branch's head before the round), MODE, and for end SPEC_LOG (the Spec's
+execution log) and ROUND (a fix round's number), read when the model
+refused the agent for its usage limit (#1330); for work-log: WORK_LOG (the action's
 output), WORK_STARTED (when the work step started), GITHUB_WORKSPACE.
 """
 import base64
@@ -2530,7 +2546,9 @@ def next_step(state):
     ended there without a verdict, #741; queue_drops, the board's drops of
     the merge queue, #1179; description_mismatch, the review found at the
     head that the description does not match the code, #1318),
-    runs, cap, round, rounds. Returns {action, why} and, by action, `as`
+    runs, cap, round, rounds; model_limited, on pr or issue, the board's
+    key of a job the model refused for its usage limit, #1330, a wait for
+    `model`. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
     labels = issue.get("labels") or []

@@ -255,6 +255,15 @@ name: Autopilot
 # When it hands a pull request to a person at its cap, the issue says anyone
 # may `/claim` it.
 #
+# The model's usage limit (#1330) is a wait, never a failure: a run whose
+# agent the model refused for it (its answer, "You've hit your weekly limit
+# · resets …", scripts/autopilot.py model_limit) ends as `model_limited`,
+# free, a fix round's count put back, with no `needs-human` and no comment;
+# `model_limited` goes on the board, and the hourly sweep
+# (autopilot-sweep.yml) asks the continue once the reset passed. A fix round
+# whose review the model refused so ends in `may` with no round
+# (autopilot.py model-wait).
+#
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
 # `needs-human`), or, in `guided` mode (policy/autonomy.yml, autopilot-mode,
