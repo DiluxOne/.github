@@ -699,6 +699,11 @@ jobs:
   # A bug that blocked a reproduction (#247) closed as done: each issue it
   # blocked and that waits for it (`repro:blocked`) gets `repro:unblocked`
   # from dilux-bot, and its reproduction runs again (issue-repro.yml).
+  # Any issue closed as done (#1347): each accepted issue whose PRD depended
+  # on it (GitHub's blocked-by, written by the fit check) and that nothing
+  # else open blocks is started with no person's step: its board's
+  # `dependency` wait comes off and the sweep is asked for, whose start
+  # pass starts it; the hourly sweep is the fallback.
   unblock:
     name: What this unblocks
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}

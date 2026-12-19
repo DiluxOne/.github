@@ -27,9 +27,13 @@ name: Issue accepted
 # whether it is ready.
 # The check runs before the decision too (#353):
 # when a person opens an issue and every time a person edits one not
-# accepted yet, it labels it `awaiting-acceptance` (complete, it waits for a
-# maintainer) or `incomplete` (one comment, kept up to date, says exactly
-# what is missing); not a bug the reproduction confirmed, which a lane fixes
+# accepted yet, it labels it `incomplete` (one comment, kept up to date,
+# says exactly what is missing) or, complete, hands it to the fit check
+# (#1347, the `fit` job): a model that can only read the repository says
+# whether it can be built as written, and it is `awaiting-acceptance` (it
+# waits for a maintainer) or `incomplete` with every question and its
+# proposed answer, its dependencies on other open issues written on it; not
+# a bug the reproduction confirmed, which a lane fixes
 # with no acceptance (#427). Accepting it removes `awaiting-acceptance`; accepting an
 # `incomplete` one takes the label off with a comment that mentions who
 # added it and says what is missing. A maintainer's answer to an open
@@ -45,6 +49,10 @@ name: Issue accepted
 # (#588, the `unseal` job): `accepted` comes off, `awaiting-acceptance` or
 # `incomplete` goes on, and one comment says what changed since the seal
 # (receipts.py sealed-prd, issue-schema.py diff) and who may accept it again.
+# A decider's answer to the engine's question on an accepted issue is not
+# such an edit (#1347, the `answer` job): the engine writes it into the
+# PRD's Scope word for word and seals that text before it edits the body,
+# so the acceptance stays.
 #
 # A release issue (#82, "Release X.Y.Z", label `lane:release`) is not a PRD:
 # its acceptance is the decision to publish that version. Instead of G1 and
