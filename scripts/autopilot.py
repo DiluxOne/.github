@@ -1098,8 +1098,11 @@ def workflows_split(base, new, cwd=None, resolved=None):
     entry of the merge's first parent (the branch's file, or none), so the
     merge, both parents kept, writes no workflow, and the round's
     resolution is in the patch; each such path is appended to `resolved`
-    when given, once. A commit left empty by it is dropped. `head` is base
-    when nothing else changed."""
+    when given, once. A merge whose workflows would then be neither
+    parent's (the branch's own change and main's, #1338) keeps them all as
+    main has them, so it writes none either, and what the round's tree
+    has beyond main's is in the patch. A commit left empty by it is
+    dropped. `head` is base when nothing else changed."""
     def run(*args, env=None, data=None):
         r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, input=data, env=env)
         if r.returncode != 0:
@@ -1142,6 +1145,15 @@ def workflows_split(base, new, cwd=None, resolved=None):
                 for p in conflicted:
                     if resolved is not None and p not in resolved:
                         resolved.append(p)
+            if len(parents) > 1:
+                # #1338: workflows from both sides (the branch's, which the
+                # engine pushed, and main's sync) are neither parent's, and
+                # the bot's token may write neither: the merge is made on
+                # main's workflows, which writes none, and the branch's part
+                # goes into the patch, checked and pushed by the engine.
+                mine = {e for e in listed.split(b"\0") if e}
+                if mine not in ({e for e in wf_entries(head).split(b"\0") if e}, {e for e in wf_entries(parents[1]).split(b"\0") if e}):
+                    listed = wf_entries(parents[1])
             if listed:
                 run("update-index", "-z", "--index-info", env=env, data=listed)
             tree = run("write-tree", env=env).decode().strip()

@@ -95,12 +95,19 @@ def clean_merge(c, parents, api, repo, cwd=None):
     # #556: what differs from git's own merge is only the files it left in
     # conflict, resolved; nothing else slips in.
     differ = set(git("diff-tree", "-r", "--no-renames", "--name-only", "-z", tree, f"{c}^{{tree}}", cwd=cwd).split("\0")) - {""}
+    # #1338: a workflow kept byte for byte as main has it brings nothing
+    # main lacks and writes nothing (the merge is built on main's tree);
+    # the branch's part of it waits as the workflow patch.
+    def as_main(p):
+        return p.startswith(".github/workflows/") and \
+            git("ls-tree", "--full-tree", c, "--", p, cwd=cwd) == git("ls-tree", "--full-tree", parents[1], "--", p, cwd=cwd)
+    differ = {p for p in differ if p in conflicted or not as_main(p)}
     if differ - set(conflicted):
         return f"{c[:12]} is not the merge of its parents: it changes {sorted(differ - set(conflicted))[0]}, which the merge left alone; changed merges are not pushed"
     # #1308: a conflicted workflow left as the first parent has it (the
     # branch's file, or none) writes no workflow: its resolution waits as
     # the workflow patch (autopilot.py workflows_split).
-    workflows = sorted(p for p in differ if p.startswith(".github/workflows/")
+    workflows = sorted(p for p in differ if p.startswith(".github/workflows/") and not as_main(p)
                        and git("ls-tree", "--full-tree", c, "--", p, cwd=cwd) != git("ls-tree", "--full-tree", parents[0], "--", p, cwd=cwd))
     if workflows and os.environ.get("ENGINE") != "true":
         return f"{c[:12]} resolves {workflows[0]} by hand; .github/workflows is not pushed outside the organisation's own repository"
@@ -150,7 +157,8 @@ def merge_base_tree(c, parents, head, cwd=None):
         return [p for p in git("diff-tree", "-r", "--no-renames", "--name-only", "-z", other, c, "--", ".github/workflows", cwd=cwd).split("\0") if p]
     branch, main = differ(parents[1]), differ(parents[0])
     return head, (f"{c[:12]} keeps {', '.join(branch[:3])} from the branch and {', '.join(main[:3])} from main: GitHub does not let "
-                  "the bot's token write either; a person merges main into it")
+                  "the bot's token write either; the merge is split first (autopilot.py workflows-split: main's workflows, "
+                  "the branch's part in the workflow patch the engine checks and pushes)")
 
 
 def writing(entries):
@@ -522,6 +530,29 @@ def self_test():
         refused("push merge: workflows from both sides are refused, named", "feat/2-m",
                 ".github/workflows/kept.yml from the branch and .github/workflows/other.yml from main")
         check("push merge: refused before any request writes", [m for m, _ in calls if m in ("POST", "PATCH")], [])
+        # #1338: the same merge split first (autopilot.py workflows-split):
+        # every workflow as main has it, the branch's part left to the
+        # patch. It is pushed, built on main's tree, with no workflow path.
+        both = git("rev-parse", "HEAD", cwd=work).strip()
+        idx = os.path.join(d, "split-idx")
+        envi = {**os.environ, "GIT_INDEX_FILE": idx}
+        subprocess.run(["git", "read-tree", both], cwd=work, env=envi, check=True)
+        subprocess.run(["git", "rm", "-r", "-q", "--cached", "--", ".github/workflows"], cwd=work, env=envi, check=True)
+        subprocess.run(["git", "read-tree", "--prefix=.github/workflows/", "main:.github/workflows"], cwd=work, env=envi, check=True)
+        split_tree = subprocess.run(["git", "write-tree"], cwd=work, env=envi, capture_output=True, text=True, check=True).stdout.strip()
+        os.remove(idx)
+        split = git(*env, "commit-tree", split_tree, "-p", merged, "-p", "main", "-m", "Merge main (split)", cwd=work).strip()
+        git("reset", "-q", "--hard", split, cwd=work)
+        calls.clear()
+        sent.clear()
+        try:
+            got = push("o/r", "feat/2-m", api=api, cwd=work)
+        except RuntimeError as exc:
+            got = str(exc)
+        check("push merge: a merge split on main's workflows is pushed, at its tree",
+              git("rev-parse", f"{got}^{{tree}}", cwd=origin).strip() if len(got) == 40 else got, split_tree)
+        check("push merge: the split merge sends no workflow path", [p for p in sent if p.startswith(".github/workflows/")], [])
+        merged = got if len(got) == 40 else merged
         git("reset", "-q", "--hard", merged, cwd=work)
 
         third = git(*env, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "main", "-p", "side", "-m", "octopus", cwd=work).strip()

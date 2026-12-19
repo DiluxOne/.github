@@ -1,0 +1,148 @@
+"""#1338: a round merges `main` into an autopilot branch that already
+carries a workflow change the engine pushed (#1304), and `main` changed
+another workflow (the organisation's sync). git's own merge keeps
+workflows from both sides, which the work job's token may not write, so
+`api-commit.py` refused it (#1322) and the pull request got `needs-human`.
+Now `workflows_split` makes such a merge again on `main`'s workflows, the
+apply job pushes every commit in order with no workflow path, and the
+branch's part goes into the round's workflow patch, which the `workflows`
+job checks with `no-widening.py workflow-patch` and pushes itself. Real
+git repositories; GitHub stood in by a bare one (tests/repro/test_issue_1320.py's
+stand-in), which refuses any tree entry under `.github/workflows/` outside
+the engine's repository, as GitHub does for the bot's token."""
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+R1320 = _load("repro_1320_helpers_1338", ROOT / "tests/repro/test_issue_1320.py")
+GitHub, Repo, git = R1320.GitHub, R1320.Repo, R1320.git
+
+CI = ".github/workflows/plugin-checks.yml"
+ISSUES = ".github/workflows/issues.yml"
+CI_BASE = """name: Plugin checks
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo php 8.2
+      - run: make one
+      - run: make two
+      - run: make three
+      - run: make four
+      - run: make test
+"""
+ISSUES_BASE = """name: Issues
+on:
+  issues:
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo triage
+"""
+
+
+@pytest.fixture(autouse=True)
+def no_engine(monkeypatch):
+    monkeypatch.delenv("ENGINE", raising=False)
+    monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot")
+    monkeypatch.setenv("DX_BOT_ID", "1")
+
+
+def both_sides(tmp, branch_ci=None, before=True, after=True):
+    """The shape of DiluxOne/diluxone-mail-wordpress#107: `main` has two
+    workflows; the branch on GitHub changes plugin-checks.yml (PHP 8.3, the
+    change the engine pushed); `main` then changes issues.yml and another
+    line of plugin-checks.yml. A round commits (`before`), merges `main`
+    cleanly, commits again (`after`). Returns (repo, the branch on GitHub,
+    main, the round's last commit)."""
+    r = Repo(tmp)
+    r.commit("chore: base", {"a.txt": "a\n", CI: CI_BASE, ISSUES: ISSUES_BASE})
+    git(r.work, "push", "-q", "origin", "main")
+    r.checkout("-b", "feat/107-x")
+    r.commit("feat: the branch's work (C1)", {"b.txt": "b\n"})
+    r.commit("chore(autopilot): apply the workflow patch",
+             {CI: branch_ci if branch_ci is not None else CI_BASE.replace("php 8.2", "php 8.3")})
+    git(r.work, "push", "-q", "origin", "feat/107-x")
+    branch = r.head()
+    r.checkout("main")
+    main = r.commit("chore: sync the workflows", {"m.txt": "m\n", ISSUES: ISSUES_BASE.replace("echo triage", "echo triage v2"),
+                                                  CI: CI_BASE.replace("make test", "make test-all")})
+    git(r.work, "push", "-q", "origin", "main")
+    r.checkout("feat/107-x")
+    if before:
+        r.commit("feat: before the merge (C2)", {"c.txt": "c\n"})
+    git(r.work, "merge", "-q", "--no-edit", "main")
+    if after:
+        r.commit("feat: after the merge (C3)", {"d.txt": "d\n"})
+    git(r.work, "fetch", "-q", "origin")
+    return r, branch, main, r.head()
+
+
+def round_of(tmp, **kw):
+    """The apply job's part of a round (workflows-split, then api-commit.py
+    push with the work job's token, then the `workflows` job's check and
+    commit of the patch on the pushed head): a dict of what each step gave,
+    never raising, so the base fails on an assertion."""
+    ap = _load("autopilot_1338", ROOT / "scripts/autopilot.py")
+    commit = _load("api_commit_1338", ROOT / "scripts/api-commit.py")
+    r, branch, main, new = both_sides(tmp, **kw)
+    out = {"repo": r, "branch": branch, "main": main, "new": new, "api": GitHub(r.origin, tmp)}
+    try:
+        head, patch = ap.workflows_split("origin/feat/107-x", new, cwd=str(r.work))
+    except RuntimeError as exc:
+        out["refused"] = f"split: {exc}"
+        return out
+    out["patch"] = patch.decode("utf-8")
+    git(r.work, "checkout", "-q", "-B", "feat/107-x", head)
+    try:
+        out["pushed"] = commit.push("o/r", "feat/107-x", api=out["api"], cwd=str(r.work))
+    except RuntimeError as exc:
+        out["refused"] = str(exc)
+        return out
+    # The `workflows` job: a clone of the pushed head, the patch applied and
+    # committed there with git alone, then checked against that head.
+    work = tmp / "head"
+    git(tmp, "clone", "-q", str(r.origin), str(work))
+    git(work, "checkout", "-q", "--detach", out["pushed"])
+    if out["patch"]:
+        out["applied"] = ap.workflows_commit(str(work), out["patch"], 107)
+        out["widening"] = ap.workflows_widening(str(work), out["pushed"], out["applied"])
+    else:
+        out["applied"], out["widening"] = out["pushed"], ([], 0)
+    out["work"] = work
+    return out
+
+
+# --- C1: the merge is pushed, both parents, the same tree in the end ---------
+
+def test_c1_a_merge_with_workflows_from_both_sides_is_pushed_and_ends_at_the_same_tree(tmp_path):
+    got = round_of(tmp_path)
+    assert "refused" not in got, got.get("refused")
+    r, origin = got["repo"], got["repo"].origin
+    merges = [c for c in git(origin, "rev-list", "--merges", f"{got['branch']}..{got['pushed']}").split()]
+    assert len(merges) == 1
+    assert git(origin, "rev-parse", f"{merges[0]}^2").strip() == got["main"]
+    assert git(origin, "merge-base", "--is-ancestor", got["branch"], merges[0]).strip() == ""
+    # The engine's push of the patch leaves the branch at the local tree.
+    assert got["widening"] == ([], 0), got["widening"]
+    assert git(got["work"], "rev-parse", f"{got['applied']}^{{tree}}").strip() == r.head(f"{got['new']}^{{tree}}")
