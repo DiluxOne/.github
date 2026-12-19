@@ -455,6 +455,10 @@ jobs:
           body="<!-- dx-g1 -->"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then
+            # The fit check's dependency marks (#1347) stay: the engine reads
+            # them when GitHub's link was refused.
+            deps=$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/$id" --jq '.body' | grep -E '^<!-- dx-depends: #[0-9]+ -->$' || true)
+            [ -z "$deps" ] || body="<!-- dx-g1 -->"$'\n'"$deps"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
           elif [ "$ACTION" = labeled ] || [ "$ready" != true ]; then
             # A complete issue just opened needs no comment: its label says

@@ -277,6 +277,26 @@ def wait_verdict(get, tries, sleep):
     return v
 
 
+def wait_live(body, read_body, read_seal, tries, sleep):
+    """(verdict, body) as wait_verdict waits, the body read again from the
+    issue (READ_BODY) before every try after the first (#1347): a run that
+    read the body just before the engine wrote a decider's answer into the
+    PRD and sealed it meets that seal with the text it sealed. A body that
+    cannot be read again keeps the last one. Pure but for its callables."""
+    seen = {"n": 0, "body": body}
+
+    def get():
+        if seen["n"]:
+            try:
+                seen["body"] = read_body()
+            except RuntimeError:
+                pass
+        seen["n"] += 1
+        return verdict(seen["body"], read_seal())
+    v = wait_verdict(get, tries, sleep)
+    return v, seen["body"]
+
+
 # --- what the policy decided in a person's place (#804; pure, tested) -------
 # Once labels (`accepted-by:policy`, `merged-by:policy`) anyone with write
 # access could add or take off; now records on the receipts branch, which
@@ -1307,6 +1327,14 @@ Normal
     ls = seal(7, body, "policy (lane bugfix-reproduced)", "def456", "t")
     check("#188: a lane's sealed acceptance links the rule at its commit", "✓ by policy (lane bugfix-reproduced), [the rule](https://github.com/DiluxOne/.github/blob/def456/policy/autonomy.yml) at t" in board_text(7, True, ls, None), True)
     ob = seal(7, body, "boss", "abc123", "t", OWN_BUG)
+    old_body, new_body = "### Problem\n\nx\n", "### Problem\n\nx, answered\n"
+    bodies = iter([new_body])
+    check("#1347 C5: a wait reads the body again, and meets the answer's seal with the text it sealed",
+          wait_live(old_body, lambda: next(bodies), lambda: seal(5, new_body, "boss", "", "t"), 3, lambda: None), ("match", new_body))
+    def unreadable():
+        raise RuntimeError("HTTP 502")
+    check("#1347: a body that cannot be read again keeps the last one",
+          wait_live(old_body, unreadable, lambda: seal(5, new_body, "boss", "", "t"), 2, lambda: None), ("changed", old_body))
     sa = seal(5, "### Problem\n\nx\n", "boss", "abc", "2026-01-01T00:00:00Z", ANSWER, "https://github.com/o/r/issues/5#issuecomment-1")
     check("#1347 C5: an answer's seal says so, who answered and where; the board shows it",
           (sa["how"], sa["accepted_by"], sa["answer"], "whose answer (https://github.com/o/r/issues/5#issuecomment-1) was written into the PRD" in board_text(5, True, sa, None)),
@@ -1773,7 +1801,15 @@ def main(argv):
         tries = int(argv[2]) if argv[1:2] == ["--wait"] and len(argv) > 2 else 1
         try:
             import time
-            v = wait_verdict(lambda: verdict(body, last_seal(repo, number)), tries, lambda: time.sleep(10))
+            if tries > 1 and repo and number and not os.environ.get("RECEIPTS_FIXTURE"):
+                # #1347: the body read again on each try; the text that
+                # matched goes back to BODY, for the steps after this one.
+                v, live = wait_live(body, lambda: issue_body(repo, number), lambda: last_seal(repo, number), tries, lambda: time.sleep(10))
+                if v == "match" and live != body and os.environ.get("BODY"):
+                    with open(os.environ["BODY"], "w", encoding="utf-8") as fh:
+                        fh.write(live)
+            else:
+                v = wait_verdict(lambda: verdict(body, last_seal(repo, number)), tries, lambda: time.sleep(10))
         except Exception as e:  # noqa: BLE001 — any failure to read is "unknown", never "unsealed" nor "changed"
             print(f"error: {e}")
             return 2

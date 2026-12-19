@@ -67,3 +67,26 @@ def test_the_dependency_is_written_on_the_issue(tmp_path):
     # Enough otherwise: it waits for a maintainer, its dependency said.
     added = [c[c.index("--add-label") + 1] for c in calls if "--add-label" in c]
     assert added == ["awaiting-acceptance"], calls
+
+
+def test_the_acceptance_keeps_the_dependency_mark(tmp_path):
+    """The G1 comment the acceptance rewrites keeps the fit's `dx-depends`
+    mark, which the engine reads when GitHub's link was refused."""
+    fx, org = tmp_path / "deciders.json", tmp_path / "org.yml"
+    fx.write_text(json.dumps({"roles": {}, "codeowners": None, "files": []}), encoding="utf-8")
+    org.write_text("{}\n", encoding="utf-8")
+    gh = r"""
+case "$*" in
+  *graphql*) echo "2026-01-01T00:00:00Z" ;;
+  *dx-g1*) echo 99 ;;
+  "api repos/o/r/issues/comments/99 --jq .body") printf '<!-- dx-g1 -->\n<!-- dx-fit: %064d -->\n<!-- dx-depends: #7 -->\nold\n' 0 ;;
+  *"/comments"*) echo "[]" ;;
+esac
+"""
+    ran = run(step(WF, "check", job="ready"), tmp_path, stubs={"gh": gh}, env={
+        "GH_TOKEN": "t", "BODY": PRD, "NUMBER": "5", "LABEL": "accepted", "ACTION": "labeled", "SENDER": "boss", "AUTHOR": "alice",
+        "DX_BOT_APP": "dilux-bot", "DECIDERS_FIXTURE": str(fx), "DX_ORG_YML": str(org), "DX_REPOS_YML": str(org)})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    patched = next(c for c in ran.of("gh") if c[:3] == ["api", "-X", "PATCH"])
+    text = patched[patched.index("-f") + 1]
+    assert text.startswith("body=<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\n**Issue ready (G1):**"), text
