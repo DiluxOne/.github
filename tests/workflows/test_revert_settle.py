@@ -329,6 +329,7 @@ def test_c3_a_bug_issue_closed_as_not_planned_is_turned_down(monkeypatch, hub, t
     del hub.pulls[41]
     hub.issues[40].update(state="closed", state_reason="not_planned")
     plan = scan(monkeypatch, hub, tmp_path)
+    assert plan == [{"kind": "settle", "repo_id": 7, "issue": 40}]
     act(monkeypatch, hub, plan[0])
     assert hub.calls_of("issue", "close") == []  # already closed as not planned
     assert "reverted" not in hub.pulls[12]["labels"]
@@ -365,7 +366,9 @@ def test_c4_nothing_that_depends_on_it_waits_while_the_revert_is_proposed(monkey
 
 def test_c5_a_revert_turned_down_is_not_proposed_again(monkeypatch, hub, tmp_path):
     hub.revert_opened(merged=False)
-    act(monkeypatch, hub, scan(monkeypatch, hub, tmp_path)[0])
+    plan = scan(monkeypatch, hub, tmp_path)
+    assert plan == [{"kind": "settle", "repo_id": 7, "issue": 40}]
+    act(monkeypatch, hub, plan[0])
     assert "reverted" not in hub.pulls[12]["labels"] and hub.issues[40]["state_reason"] == "not_planned"
     # main is still red on #12's merge, red again on its re-run, as when the revert was proposed.
     red = {"id": 4, "status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": hub.merge, "workflow_id": 99,
