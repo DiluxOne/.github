@@ -2803,6 +2803,12 @@ def next_step(state):
             return none("the merge queue dropped it and its head moved since (or the autopilot took it out to push): the new head is decided on its own")
         if out == "back":
             return {"action": "requeue", "as": "fix", "why": "the merge queue dropped it with no failed check of its own, at the head decided on: it goes back to the queue"}
+        if out == "person":
+            return wait("queue", by or "a person", queue_out_why(by))
+        if out == "conflict":
+            if runs >= cap:
+                return wait("claim", "anyone", f"the merge queue dropped it on a conflict with main and the autopilot already ran {runs} times (the cap is {cap})")
+            return {"action": "merge-main", "how": "conflicted", "as": "fix", "why": "the merge queue dropped it on a conflict with main: a fix round merges main and resolves the conflict"}
         if out is None and not pr.get("queue_failed"):
             return none("the merge queue dropped it with no failed check (a conflict, or a person took it out)")
         # #1179: the same check dropped it more than QUEUE_REQUEUE_CAP times:
@@ -4819,7 +4825,8 @@ def queue_out(reason, sender, bot, head, now_head, board, failed=False, dirty=Fa
 def queue_out_why(by):
     """Why a pull request a person took out of the merge queue stays out
     (#1348). Pure."""
-    return f"@{inline_text(scrub(str(by)), 60)} took it out of the merge queue: it stays out until a person queues it again"
+    who = inline_text(scrub(str(by or "")), 60)
+    return f"{'@' + who if who else 'A person'} took it out of the merge queue: it stays out until a person queues it again"
 
 
 def queue_back(repo, pr, reason, sender, head, bot):
@@ -6790,6 +6797,7 @@ A class on html.
         ("dropped by the queue on no check", nsa(pr={**rpr, "dequeued": True}), ("none", None)),
         ("dropped by the queue for another's failure, at its head (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "back"}), ("requeue", "fix")),
         ("dropped by the queue, its head moved since (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "moved"}), ("none", None)),
+        ("dropped by the queue on a conflict with main (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "conflict"}), ("merge-main", "conflicted")),
         ("taken out of the queue by a person (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "person", "queue_out_by": "ann"}), ("wait", "queue")),
         ("taken out of the queue by a person, on its board at its head (#1348)", nsa(pr={**rpr, "queue_out_by": "ann", "queue_out_head": "h"}), ("wait", "queue")),
         ("dropped by the queue past the rounds", nsa(pr={**rpr, "dequeued": True, "queue_failed": True}, round=4), ("wait", "claim")),

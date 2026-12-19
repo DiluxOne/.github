@@ -378,3 +378,20 @@ def test_c6_the_queue_path_files_the_bug_before_anything_is_put_back():
         uses = [l.strip() for l in text.splitlines() if expr + " }}" in l]
         assert f"{key}: ${{{{ {expr} }}}}" in uses
         assert all(re.fullmatch(r"[A-Z_]+: \$\{\{ [^}]+ \}\}", u) for u in uses), uses
+
+
+def test_a_drop_on_a_conflict_is_the_round_that_merges_main(ap, github, monkeypatch, capsys):
+    need(ap, "queue_out")
+    assert ap.queue_out("MERGE_CONFLICT", "github-merge-queue[bot]", BOT, HEAD, HEAD, {}) == "conflict"
+    step = ap.next_step(state(queue_out="conflict"))
+    assert (step["action"], step.get("how"), step.get("as")) == ("merge-main", "conflicted", "fix")
+    wire(ap, github, monkeypatch)
+    rc, said = queue_back(ap, monkeypatch, capsys, "MERGE_CONFLICT", "github-merge-queue[bot]")
+    assert rc == 3 and said["action"] == "merge-main" and github.merges() == []
+
+
+def test_a_person_with_no_login_is_still_obeyed(ap):
+    need(ap, "queue_out")
+    assert ap.queue_out("MANUAL", "", BOT, HEAD, HEAD, {}) == "person"
+    step = ap.next_step(state(queue_out="person", queue_out_by=""))
+    assert (step["action"], step["for"]) == ("wait", "queue") and step["why"].startswith("A person took it out")
