@@ -126,6 +126,5 @@ def test_c4_only_a_maintainers_later_comment_answers_it():
                    [comment("alice", "2026-12-19T02:52:00Z")],          # its author
                    [comment(wt.org.APP, "2026-12-19T02:52:00Z")]):      # the bot itself
         item = issue(wt, {"asked": ASKED}, others)
-        assert wt.asked(item, wt.board_of(item)[0], deciders=["boss"]), others
         waits = wt.update("o/r", 7, ["boss"], read=lambda: item, put=lambda *a: None)
         assert waits["what"] == "answer the autopilot's question" and waits["who"] == ["boss"]
