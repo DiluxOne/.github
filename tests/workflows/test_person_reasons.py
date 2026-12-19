@@ -230,10 +230,25 @@ def test_c3_the_decision_reads_the_reviews_answers_from_its_record_at_the_head(t
     record.write_text('{"sha": "abc", "reasons": {"no-way-back": {"answer": "yes", "file": "m.sql", "line": 1, "why": "DROP TABLE"}}}', encoding="utf-8")
     assert ap.review_record(str(record))["reasons"]["no-way-back"]["answer"] == "yes"
     assert ap.review_record("") is None and ap.review_record(str(tmp_path / "none.json")) is None
-    src = (ROOT / "scripts" / "autopilot.py").read_text(encoding="utf-8")
-    main = src[src.index('    if argv[:1] == ["decide"]:'):]
-    assert 'review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", "")))' in main
-    assert 'pr_labels=read_lines("PR_LABELS")' in main
+
+
+def test_c3_the_decide_step_passes_the_answers_and_the_labels(tmp_path, monkeypatch, capsys):
+    record = tmp_path / "record.json"
+    record.write_text('{"sha": "abc", "reasons": {"no-way-back": {"answer": "yes", "file": "m.sql", "line": 1, "why": "DROP TABLE"}}}', encoding="utf-8")
+    labels = tmp_path / "pr-labels"
+    labels.write_text("accepted\nsecurity\n", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(ap, "decide", lambda *a, **k: (seen.update(k), (False, "held"))[1])
+    monkeypatch.setattr(ap, "check_evidence", lambda env, repo: {})
+    monkeypatch.setattr(ap, "g3_threats", lambda *a, **k: [])
+    for k, v in {"CRITERIA_VERDICT": str(record), "PR_LABELS": str(labels), "GITHUB_REPOSITORY": PRODUCT, "LANE": "human-issue"}.items():
+        monkeypatch.setenv(k, v)
+    for k in ("BODY", "FILES", "HEAD_FILES", "WIDENING", "SENSITIVE", "ISSUE_LABELS", "SURFACE", "THREATS"):
+        monkeypatch.delenv(k, raising=False)
+    assert ap.main(["decide"]) == 1
+    assert seen["pr_labels"] == ["accepted", "security"]
+    assert ("No way back", "m.sql:1", "the review says so: DROP TABLE") in seen["review_reasons"]
+    assert ("Access", "", "the review gave no answer for access") in seen["review_reasons"]
 
 
 def test_c3_auto_merge_gives_the_decision_the_pull_requests_labels():
