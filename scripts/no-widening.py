@@ -337,12 +337,48 @@ def person_only_paths():
     return autonomy.merge(org_policy(), repo if isinstance(repo, dict) else {}).get("person-only") or list(autonomy.PERSON_ONLY_ALWAYS)
 
 
-def check(base, head, protected=None, person_only=None):
+ORG_START = "<!-- dx:org:start"
+ORG_END = "<!-- dx:org:end -->"
+
+
+def org_block(text):
+    """The organisation's block of an AGENTS.md (between its dx:org
+    markers, those of scripts/agent-instructions.py), or None when TEXT
+    does not hold it once."""
+    if text is None or text.count(ORG_START) != 1 or text.count(ORG_END) != 1 or text.index(ORG_END) < text.index(ORG_START):
+        return None
+    return text[text.index(ORG_START):text.index(ORG_END) + len(ORG_END)]
+
+
+def org_block_changed(base, head):
+    """Whether a change from BASE to HEAD (texts, None when absent) touches
+    a line of the organisation's block (#1344 Rules): its lines, or its
+    markers added, removed or broken."""
+    if base == head:
+        return False
+    return org_block(base) != org_block(head) or (org_block(head) is None and (base or "").count(ORG_START) + (head or "").count(ORG_START) > 0)
+
+
+def text_at(ref, path):
+    """The text at REF:PATH; None when the file is not there."""
+    run = subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True, text=True)
+    if run.returncode != 0:
+        if "does not exist" in run.stderr or "exists on disk, but not in" in run.stderr:
+            return None
+        raise RuntimeError(run.stderr.strip()[:200])
+    return run.stdout
+
+
+def check(base, head, protected=None, person_only=None, engine=True):
     """The widenings of BASE..HEAD. PERSON_ONLY (#1229, a person's accepted
     issue): a protected path that is code or words counts only when it is
     one of these; the review and the release lane's scenarios read the rest
     of the engine's code. None (any other lane): every protected path
-    counts, as before."""
+    counts, as before. ENGINE False (#1344, a person's accepted issue in a
+    repository other than the organisation's own): only what widens
+    counts (a workflow's permission, secret or trigger, the policies),
+    not a workflow's steps nor any other code or words, and a change to a
+    line of AGENTS.md's organisation's block."""
     protected = protected_paths() if protected is None else protected
     fork = git("merge-base", base, head).strip()
     # NUL-separated: a path git would quote (a tab, a quote, a non-ASCII
@@ -361,6 +397,10 @@ def check(base, head, protected=None, person_only=None):
             continue
         if WORKFLOW.match(path):
             out += workflow_widens(at(fork, path), at(head, path), path)
+        if not engine:
+            if path == "AGENTS.md" and org_block_changed(text_at(fork, path), text_at(head, path)):
+                out.append(f"{path}: a line of the organisation's block (between its dx:org markers) changed")
+            continue
         if any(fnmatch.fnmatch(path, p) for p in protected) and (
                 person_only is None or any(fnmatch.fnmatch(path, p) for p in person_only)):
             out.append(f"{path}: a protected path that is code or words, which no check can read; a person reads what it changes")
@@ -734,7 +774,12 @@ def main(argv):
     if argv[:1] == ["check"] and len(argv) in (3, 4):
         try:
             lane = argv[3] if len(argv) == 4 else ""
-            found = check(argv[1], argv[2], person_only=person_only_paths() if lane in autonomy.PERSON_LANES else None)
+            person = lane in autonomy.PERSON_LANES
+            # #1344: the repository the change is in (GITHUB_REPOSITORY);
+            # unnamed counts as the organisation's own, the stricter.
+            where = os.environ.get("GITHUB_REPOSITORY") or autonomy.CENTRAL
+            found = check(argv[1], argv[2], person_only=person_only_paths() if person else None,
+                          engine=not person or where == autonomy.CENTRAL)
         except (RuntimeError, ValueError, OSError) as err:
             print(f"could not tell: {err}")
             return 2

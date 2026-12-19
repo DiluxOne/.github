@@ -4164,8 +4164,9 @@ def g6_verdict(path):
 
 
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
-           surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=("unknown",),
-           head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=()):
+           surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
+           head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
+           review_reasons=False):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -4198,7 +4199,15 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     threats (#958): why the change needs its Spec's threats section, the
     trigger on the Spec and on the change (g3_threats): G3 is checked
     again with it, so a Bug whose code turned out to touch a workflow is
-    refused without its threats."""
+    refused without its threats.
+    #1344: for a person's accepted issue (autonomy.PERSON_LANES) neither
+    risk nor a path leaves the merge to a person, but one of the four
+    reasons (autonomy.person_reasons, from git and GitHub: PR_LABELS the
+    pull request's labels beside the issue's; review_reasons, the record's
+    answers, autonomy.review_reasons, or False when not asked, the old
+    callers), named with its file; security-sensitive code holds there
+    only when it is about access. widening None (the old callers) is
+    "unknown" to the golden rule and asks no reason of its own."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -4231,6 +4240,16 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
                            f"({repro_outcome or 'not run'})")
     if criticality(body) == "critical":
         return False, "the issue is marked Critical: a person merges it"
+    person_lane = lane_name in autonomy.PERSON_LANES
+    if person_lane:
+        # #1344: the four reasons, from git and GitHub first; the review's
+        # `no` never cancels one of them.
+        reasons = autonomy.person_reasons(policy, files, list(issue_labels or []) + list(pr_labels or []),
+                                          [] if widening is None else list(widening), sensitive)
+        if review_reasons is not False:
+            reasons += list(review_reasons or [])
+        if reasons:
+            return False, autonomy.say_reasons(reasons)
     held = [l for l in issue_labels if l in (policy.get("person-merges") or ["security"])]
     if held:
         return False, f"the issue is labelled {held[0]}: a person merges it"
@@ -4242,13 +4261,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # The golden rule (#397, autonomy.py constitution_merge): a protected
     # path is a person's, but in the reproduced bug's lane when the change
     # widens no permission, lane or limit; then its own caps apply.
-    may, caps = autonomy.constitution_merge(policy, lane_name, protected, list(widening or []))
+    may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening))
     if not may:
         return False, caps
     # Security-sensitive code (#287): a permission, a nonce, SQL, what runs
     # or authenticates. Told by code, never by the review's risk; a person
     # merges it, whatever the issue's Type.
-    if sensitive:
+    if sensitive and not person_lane:
         return False, f"it touches security-sensitive code ({'; '.join(sensitive)[:200]}): a person merges it"
     # Escalation (#193): a change that adds to the kind's public surface (a
     # hook, an endpoint, a shortcode…) is a feature, whatever its issue said.
@@ -7221,7 +7240,10 @@ Clamp the value in Sum::add.
     check("#397 C2 decide: and says so", wdec("")[1], "the reproduction test tests/repro/test_issue_12.py did not pass when G7 ran it the python way at the head (not run)")
     check("#397 C3 decide: a unit test's fix needs no run of G7's own, as before", (lok(), decide(pol, lane_spec, "medium", "medium", "false", "true", lhead, lhead, "", BOT, REPRO, sha, repro_outcome="")[0]), (True, True))
     check("#397 C1 may start: a lane issue of another way, with its evidence", may_start(pol, way_prd, "", REPRO)[0], True)
-    check("#186 decide: human-issue merges up to medium risk, a person merges high", tuple(decide(pol, spec, r, "medium", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "")[0] for r in ("medium", "high")), (True, False))
+    check("#186, #1344 C1 decide: human-issue merges up to high risk; a repository that lowers it, a person merges high",
+          (tuple(decide(pol, spec, r, "medium", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "")[0] for r in ("medium", "high")),
+           decide(autonomy.merge(org, {"lanes": {LANE: {"merge": {"max-risk": "medium", "max-complexity": "high"}}}}), spec, "high", "medium", "false", "true",
+                  ["header.php", "tests/e2e/toggle.spec.ts"], head, "")[0]), ((True, True), False))
     plain = lambda **k: decide(pol, spec, "low", "low", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "", **k)[0]
     check("#193 decide: a Bug's change that adds public surface stops for a person", plain(surface=["a new action hook: dx_x"], issue_type="Bug"), False)
     fspec = spec + "\n### Spec: impact\n\nThe header.\n\n### Spec: threats\n\n- None: no input.\n\n### Spec: architecture\n\nA class on html.\n"
@@ -7260,8 +7282,8 @@ Clamp the value in Sum::add.
     sfiles = ["header.php", "tests/e2e/toggle.spec.ts", "scripts/x.py"]
     sdec = lambda where, repo_pol=None, **k: decide(autonomy.merge(org, repo_pol or {}, where), spec, k.get("risk", "low"), "low", "false", "true",
                                                     sfiles, head + ["scripts/x.py"], "", widening=[])
-    check("#561 C4 decide: scripts/ in a product repository that declares nothing merges by the lane's caps",
-          (sdec("o/product")[0], sdec("o/product", risk="high")[0]), (True, False))
+    check("#561 C4 decide: scripts/ in a product repository that declares nothing merges by the lane's caps (high, #1344)",
+          (sdec("o/product")[0], sdec("o/product", risk="high")[0]), (True, True))
     check("#561 C4 decide: scripts/ in a product repository that declares it protected is a person's; in the organisation's own it merges (#1229)",
           (sdec("o/product", {"constitution": ["scripts/**"]})[0], sdec(sys.modules["org"].CENTRAL)[0], "scripts/x.py" in sdec("o/product", {"constitution": ["scripts/**"]})[1]),
           (False, True, True))
@@ -7281,9 +7303,9 @@ Clamp the value in Sum::add.
     check("#1229 C4 decide: Critical or security is a person's",
           ("### Criticality\n\nNormal" in spec, cdec("scripts/x.py", body=spec.replace("### Criticality\n\nNormal", "### Criticality\n\nCritical"))[0],
            cdec("scripts/x.py", labels=["accepted", "security"])[0]), (True, False, False))
-    check("#561 C4 decide: a product repository's workflow or own policy is still a person's",
+    check("#561 C4, #1344 C5 decide: a product repository's workflow that widens nothing merges; its own policy is still a person's (Rules)",
           [decide(autonomy.merge(org, {}, "o/product"), spec, "low", "low", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts", f], head + [f], "", widening=[])[0]
-           for f in (".github/workflows/ci.yml", ".github/autonomy.yml")], [False, False])
+           for f in (".github/workflows/ci.yml", ".github/autonomy.yml")], [True, False])
     check("#84 decide: never under the lane without its evidence in the PRD", lok(body=spec, files=["header.php", "tests/e2e/toggle.spec.ts"], head=head), False)
     check("#84 decide: never when the repository switches the lane off", decide(autonomy.merge(org, {"lanes": {REPRO: {"enabled": False}}}), lane_spec, "low", "low", "false", "true", lhead, lhead, "", BOT, REPRO, sha)[0], False)
     check("#84 G6: the reproduction test is C1's test", criteria_evidence(lane_spec, set(lhead), set(lhead)), [])

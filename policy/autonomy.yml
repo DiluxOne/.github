@@ -296,13 +296,23 @@ lanes:
   # dilux-bot's token, the same App that writes the receipts branch, so a
   # misled agent could write a seal; an App of its own for receipts is the
   # next step. What it can never do is merge a person-only path, a change
-  # that widens autonomy, a protected path outside DiluxOne/.github or a
-  # Critical issue, nor merge while the review blocks.
+  # that widens autonomy, a protected path outside DiluxOne/.github (a
+  # workflow that widens nothing apart, #1344) or a Critical issue, nor
+  # merge while the review blocks.
+  # #1344: in this lane and `delegated`, neither risk nor a high-risk path
+  # leaves the merge to a person (`merge` up to high: high-risk paths still
+  # choose the stronger review), only one of four reasons, read from git
+  # and from the review's record (scripts/autonomy.py person_reasons,
+  # review_reasons): Security (a `person-merges` label, or the review),
+  # Access (a permission, a secret, a credential, who can get in), Rules
+  # (what the engine or the agents follow) and No way back (data deleted,
+  # a change that cannot be undone). A repository's .github/autonomy.yml
+  # can still lower `merge`.
   human-issue:
-    description: An issue a person accepted, worked by the autopilot (#83) to a merged pull request unless it is marked Critical, touches a person-only path or widens autonomy, or touches a protected path outside DiluxOne/.github.
+    description: An issue a person accepted, worked by the autopilot (#83) to a merged pull request unless it is marked Critical or one of the four reasons holds (Security, Access, Rules, No way back).
     accept: human
     repositories: ["*"]
-    merge: {max-risk: medium, max-complexity: high}
+    merge: {max-risk: high, max-complexity: high}
     ceiling: {max-risk: high, max-complexity: high}
     # #1229: in DiluxOne/.github only, a protected path outside `person-only`
     # merges within these caps when the change widens nothing. `high`
@@ -333,7 +343,7 @@ lanes:
       parent: accepted-by-a-person
     repositories: ["*"]
     evidence: The parent's acceptance by a person, read from its history, and the sub-issue's link to it.
-    merge: {max-risk: medium, max-complexity: high}
+    merge: {max-risk: high, max-complexity: high}
     ceiling: {max-risk: high, max-complexity: high}
     # #1229: as human-issue, in DiluxOne/.github only.
     constitution-merge: {max-risk: high, max-complexity: high}
