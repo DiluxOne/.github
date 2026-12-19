@@ -261,7 +261,7 @@ files:
     - key: autopilot-mode
       org: any
       repo: up-to-ceiling
-      limit: "`guided` or `full`, a repository up to `ceiling`"
+      limit: "`guided`, `decide` or `full`, a repository up to `ceiling`"
       read-by: [scripts/autonomy.py, scripts/autopilot.py]
       issue: "#247"
       says: How the autopilot settles a choice the Spec leaves open.

@@ -312,9 +312,10 @@ REPRO = repro.LANE
 
 
 def mode_of(policy):
-    """guided or full: the policy in force (#247); guided when unsure."""
+    """guided, decide or full: the policy in force (#247, #1346); guided
+    when unsure."""
     m = (policy.get("autopilot-mode") or {}).get("mode") or (policy.get("autopilot-mode") or {}).get("default")
-    return m if m in ("guided", "full") else "guided"
+    return m if m in ("guided", "decide", "full") else "guided"
 
 
 def within(level, cap):
@@ -886,8 +887,10 @@ def test_declaration(repo, policy, root=os.path.join(HERE, "..")):
 CHECKLIST_START = "<!-- dx-checklist -->"
 CHECKLIST_END = "<!-- /dx-checklist -->"
 STOP = "<!-- dx-autopilot-stop -->"
-# A question to a maintainer in `guided` mode (#247): the run waits for the
-# answer, `asked` on the issue's board (#802), and goes on once one comes.
+# A question to a maintainer in `guided` mode (#247), or in `decide` on a
+# choice of scope, security, access, data or one that cannot be undone
+# (#1346): the run waits for the answer, `asked` on the issue's board
+# (#802), and goes on once one comes.
 ASK = "<!-- dx-autopilot-ask -->"
 # The label that said so before #802: read only where an item not migrated
 # yet may still carry it (receipts.py migrate takes it off).
@@ -4419,10 +4422,19 @@ ASK_NOW = ("\n\nThis is the moment for every question the work would raise: read
            "The work step decides within the PRD and this Spec, and stops to ask only for what neither could have foreseen.")
 
 
+# What `decide` still asks (#1346 C2): every other choice it takes itself.
+DECIDE_ASKS = ("Only when the choice changes the PRD's scope, touches security, permissions or access, deletes data, "
+               "or cannot be undone")
+
+
 def guided_spec(mode):
     if mode == "guided":
         return ("\n\nWhen there is more than one reasonable way to do it, and the choice is one a maintainer would care about "
                 "(what a user sees or does, behaviour, stored data, a public interface), do not pick: describe each option in "
+                "Spec: approach, with the one you recommend and why. The next step asks the maintainer." + ASK_NOW)
+    if mode == "decide":
+        return ("\n\nWhen there is more than one reasonable way to do it, take the option you recommend: write in Spec: approach "
+                "the option taken, the options you left out, and why. " + DECIDE_ASKS + ", do not pick: describe each option in "
                 "Spec: approach, with the one you recommend and why. The next step asks the maintainer." + ASK_NOW)
     return ("\n\nWhen there is more than one reasonable way to do it, pick the one that fits the repository best and say in "
             "Spec: approach which you chose and why." + ASK_NOW)
@@ -4448,6 +4460,12 @@ def guided_work(mode, env):
                        f"behaviour, stored data, a public interface), and no answer above settles it: do not pick. Run "
                        f"`{env} {HELPER} finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"` and end. "
                        f"A choice of how, invisible to anyone (a name, an internal structure), is yours: log it with decision.")
+    if mode == "decide":
+        return (f"\n\nThe Spec was the moment for questions: decide within the PRD and the Spec wherever they settle it. "
+                f"When the Spec leaves a choice open, or you meet one, and no answer above settles it: take the option you recommend, "
+                f"log it with `{env} {HELPER} decision \"<the option taken, the options you left out, and why>\"` and go on, with no question. "
+                f"{DECIDE_ASKS}, and no answer above settles it: do not pick. Run "
+                f"`{env} {HELPER} finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"` and end.")
     return "\n\nWhen you meet a choice, pick the one that fits best and log it with decision; stop only when you cannot go on."
 
 
@@ -6079,6 +6097,14 @@ A class on html.
           ("finish ask" in pg, "finish ask" in pf, "boss: do A" in pa and "their answer decides it" in pa), (True, False, True))
     pb = prompt_work("o/r", "7", "8", "b", "x", [("C1", "a", None)], True, None, "guided", "\n \n")
     check("#459: a whitespace-only answer is no answer", ("their answer decides it" in pb, "<answer>" in pb, "<answer>\nboss: do A\n</answer>" in pa), (False, False, True))
+    pd = prompt_work("o/r", "7", "8", "b", "x", [("C1", "a", None)], False, None, "decide", "")
+    check("#1346 C1 decide: takes the option it recommends, logs it with decision, goes on; the Spec says what it took",
+          ("take the option you recommend" in pd, "decision \"<the option taken, the options you left out, and why>\"" in pd,
+           "take the option you recommend" in prompt_spec("o/r", 7, "x", mode="decide"), mode_of({"autopilot-mode": {"mode": "decide"}})),
+          (True, True, True, "decide"))
+    check("#1346 C2 decide: still asks on scope, security, access, data or what cannot be undone, with the options and its recommendation",
+          (DECIDE_ASKS in pd, "finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"" in pd,
+           DECIDE_ASKS in prompt_spec("o/r", 7, "x", mode="decide")), (True, True, True))
     check("#247 spec: guided lists the options, full picks", ("do not pick" in prompt_spec("o/r", 7, "x", mode="guided"), "pick the one that fits" in prompt_spec("o/r", 7, "x", mode="full")), (True, True))
     check("C3: stopped when the agent said why", end_verdict("start", "5", True, True, 1, 2, False, 1, 5), "stopped")
     check("C3: silent when it just ended", end_verdict("start", "5", True, False, 1, 2, False, 1, 5), "silent")
@@ -8170,6 +8196,26 @@ def pr_json(repo, pr, fields):
 
 def set_body(repo, pr, body):
     gh("pr", "edit", str(pr), "--repo", repo, "--body-file", "-", input_text=body)
+
+
+def ask_waits(repo, numbers):
+    """The mention of a question, as the run that asks ends (#1346 C3):
+    waiting.py's update (→ receipts.py waits, the one mention per step,
+    `its question@<asked>`) for the pull request and its issue, as the next
+    event of either would run it. Best effort: a failure is a warning, and
+    the question stands."""
+    try:
+        waiting = _load("waiting_ask", "waiting.py")
+    except Exception as err:  # noqa: BLE001  the question is already asked
+        print(f"::warning::the question's mention could not be made ({str(err)[:200]}); the next event of the issue makes it")
+        return
+    for n in numbers:
+        if not str(n or "").isdigit():
+            continue
+        try:
+            waiting.update(repo, int(n), org.MAINTAINERS)
+        except Exception as err:  # noqa: BLE001  the question is already asked
+            print(f"::warning::#{n}: whom it waits on could not be written ({str(err)[:200]}); the next event of it writes it")
 
 
 def refresh_board(repo, number):
@@ -10566,12 +10612,15 @@ def main(argv):
                 print("finish ask needs a question, and the draft pull request; without one, finish stop.")
                 return 1
             # Waiting first: an answer that comes right after the question
-            # must find it on the issue's board (#802: `asked`, when).
-            set_board(repo, number, asked=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            # must find it on the issue's board (#802: `asked`, when). A new
+            # question is not answered yet: a stale `answered` no run counted
+            # goes with it, else the question would wait on nobody (#1346).
+            set_board(repo, number, asked=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), answered=None)
             gh("pr", "comment", str(pr), "--repo", repo, "--body", ask_comment(question))
             print("Asked; the run ends here and goes on with the answer.")
             if number:
                 refresh_board(repo, number)
+            ask_waits(repo, (pr, number))
             return 0
         if how == "stop":
             return finish_stop(repo, number, pr, " ".join(argv[2:]).strip())

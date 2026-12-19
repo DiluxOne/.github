@@ -184,17 +184,20 @@ def merge(org, repo, where=""):
     more = [p for p in (repo.get("person-only") or []) if isinstance(p, str) and p]
     out["person-only"] = list(org.get("person-only") or []) + [p for p in more if p not in (org.get("person-only") or [])]
     out["engine"] = bool(where) and where == CENTRAL
-    # How the autopilot settles a choice (#247): `guided` asks a maintainer,
-    # `full` decides and logs it. A repository may choose up to the
-    # organisation's ceiling; guided is always allowed (it is stricter).
+    # How the autopilot settles a choice (#247, #1346): `guided` asks a
+    # maintainer, `decide` takes the option it recommends and asks only on
+    # scope, security, access, data or what cannot be undone, `full` decides
+    # and logs it. A repository may choose up to the organisation's ceiling;
+    # guided is always allowed (it is stricter).
     org_mode = dict(org.get("autopilot-mode") or {"default": "guided", "ceiling": "guided"})
     want = repo.get("autopilot-mode")
     mode = org_mode.get("default", "guided")
     if want in MODES:
-        if want == "guided" or org_mode.get("ceiling", mode) == "full":
+        ceiling = org_mode.get("ceiling", mode)
+        if MODES.index(want) <= MODES.index(ceiling if ceiling in MODES else "guided"):
             mode = want
         else:
-            warn("autopilot-mode: the organisation's ceiling is guided; a repository cannot choose full. Kept guided.")
+            warn(f"autopilot-mode: the organisation's ceiling is {ceiling}; a repository cannot choose {want}. Kept {mode}.")
     out["autopilot-mode"] = {**org_mode, "mode": mode}
     # Labels whose issue a person always merges (#194): a repository adds to
     # them, never takes one away.
@@ -258,7 +261,7 @@ def merge(org, repo, where=""):
 TOP_KEYS = {"claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes"}
 BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
-MODES = ("guided", "full")
+MODES = ("guided", "decide", "full")  # in order, the strictest first
 # What merge() lets a repository's own file do with each key, as
 # policy/settings-schema.yml says it (#568, its `repo:`); any other key is
 # never a repository's. The self-test holds the two together.
@@ -314,8 +317,8 @@ def problems(policy):
                 out.append(f"person-only: {path} is always there")
     am = policy.get("autopilot-mode", {"default": "guided", "ceiling": "guided"})
     if not isinstance(am, dict) or am.get("default") not in MODES or am.get("ceiling", am.get("default")) not in MODES:
-        out.append("autopilot-mode: default and ceiling, each guided or full")
-    elif am.get("default") == "full" and am.get("ceiling", "full") == "guided":
+        out.append("autopilot-mode: default and ceiling, each guided, decide or full")
+    elif MODES.index(am.get("ceiling", am.get("default"))) < MODES.index(am.get("default")):
         out.append("autopilot-mode: a ceiling below the default")
     held = policy.get("person-merges", [])
     if not isinstance(held, list) or not all(isinstance(l, str) and l for l in held):
@@ -1775,8 +1778,16 @@ def self_test():
           (merge(g, {})["autopilot-mode"]["mode"], merge(g, {"autopilot-mode": "full"})["autopilot-mode"]["mode"],
            merge({**org, "autopilot-mode": {"default": "full", "ceiling": "full"}}, {"autopilot-mode": "guided"})["autopilot-mode"]["mode"]), ("guided", "full", "guided"))
     check("#247 mode: never past a guided ceiling", merge({**org, "autopilot-mode": {"default": "guided", "ceiling": "guided"}}, {"autopilot-mode": "full"})["autopilot-mode"]["mode"], "guided")
+    d = {**org, "autopilot-mode": {"default": "decide", "ceiling": "full"}}
+    check("#1346 mode: decide is the default a repository takes; guided and full stay its choice",
+          (merge(d, {})["autopilot-mode"]["mode"], merge(d, {"autopilot-mode": "guided"})["autopilot-mode"]["mode"],
+           merge(d, {"autopilot-mode": "full"})["autopilot-mode"]["mode"], merge(d, {"autopilot-mode": "auto"})["autopilot-mode"]["mode"]),
+          ("decide", "guided", "full", "decide"))
+    check("#1346 mode: never past a decide ceiling", merge({**org, "autopilot-mode": {"default": "decide", "ceiling": "decide"}}, {"autopilot-mode": "full"})["autopilot-mode"]["mode"], "decide")
+    check("#1346 schema: decide is a mode, and a ceiling below it is refused",
+          (problems(d), problems({**org, "autopilot-mode": {"default": "decide", "ceiling": "guided"}})), ([], ["autopilot-mode: a ceiling below the default"]))
     check("#247 schema: modes and their order", (problems({**org, "autopilot-mode": {"default": "auto"}}), problems({**org, "autopilot-mode": {"default": "full", "ceiling": "guided"}})),
-          (["autopilot-mode: default and ceiling, each guided or full"], ["autopilot-mode: a ceiling below the default"]))
+          (["autopilot-mode: default and ceiling, each guided, decide or full"], ["autopilot-mode: a ceiling below the default"]))
     with tempfile.TemporaryDirectory() as tmp:
         bad_policy = os.path.join(tmp, "autonomy.yml")
         with open(bad_policy, "w", encoding="utf-8") as fh:
