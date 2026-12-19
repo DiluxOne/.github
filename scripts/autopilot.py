@@ -912,13 +912,18 @@ def with_run(state, entry):
     return sorted(runs, key=lambda r: r["n"])
 
 
-def free_end(mode, stopped, asked, lost, held_back, refused):
+def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False):
     """Whether the run that ends is free on the pull request's board: its
     runner was lost (#479), its `make pre-pr` held `ready` back (#673), or
     apply-and-end refused its commits because they do not build on the
     branch as GitHub has it (#856 C1: `refused`, the engine's race, never
     the agent's fault). Never a fix round (no run on the board) nor a run
-    the agent ended itself with a stop or a question. Pure."""
+    the agent ended itself with a stop or a question. A run the model
+    refused for its usage limit (#1330, `model_limited`) is free whatever
+    its mode: the agent never ran (a continue's fix round counts a run).
+    Pure."""
+    if model_limited:
+        return True
     return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused)
 
 
@@ -2191,8 +2196,8 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
 
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
-                prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False):
-    """ready | stopped | asked | continue | silent. A run never ends without
+                prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False):
+    """model_limited | ready | stopped | asked | continue | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
     (#482: nudged, the pull request already had that continue), for the
@@ -2207,7 +2212,12 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     `end_ready`) is ready, before the continue and the silent rules: the
     end marks it ready. A round that started in conflict with main and
     whose head still lacks main (#1292 C2, `conflict_left`) stops, ahead
-    of the ready and the silent rules: the end names what was left."""
+    of the ready and the silent rules: the end names what was left. A run
+    the model refused for its usage limit (#1330, `model_limited`) is
+    `model_limited` ahead of every other rule: it waits for the reset, and
+    the hourly sweep runs it again."""
+    if model_limited:
+        return "model_limited"
     if stopped:
         return "stopped"
     if asked:
@@ -9863,6 +9873,53 @@ def finish_stop(repo, number, pr, why, prepr=None):
     return 0
 
 
+def model_limited_end(repo, number, pr, mode, reset):
+    """The end of a run whose agent the model refused for its usage limit
+    (#1330): `model_limited` {reset, job: MODE} and its wait on the pull
+    request's board (the issue's when none exists yet), the run free (a
+    continue's fix round counts one), a fix round's `rounds` put back to
+    ROUND - 1, no `needs-human` and no comment: the hourly sweep asks the
+    continue once the reset passed. None when the board cannot be written:
+    the end goes on as before, and a person sees it."""
+    value = {"reset": int(reset), "job": mode or "run"}
+    try:
+        if pr:
+            st, intact = board_state(repo, pr, "pr")
+            changes = {}
+            if intact:
+                try:
+                    runs_n, round_n = int(os.environ.get("RUNS") or 0), int(os.environ.get("ROUND") or 0)
+                except ValueError:
+                    runs_n, round_n = 0, 0
+                freed = freed_runs(st, runs_n, free_end(mode, False, False, False, False, False, model_limited=True))
+                if freed is not None:
+                    changes["runs"] = freed
+                if mode == "fix" and round_n > 0 and st.get("rounds") == round_n:
+                    changes["rounds"] = round_n - 1
+            set_board(repo, pr, "pr", model_limited=value, waits=model_waits(reset), **changes)
+        elif number:
+            set_board(repo, number, model_limited=value, waits=model_waits(reset))
+        else:
+            return None
+    except RuntimeError as err:
+        print(f"::warning::The model's usage limit could not be written on the board ({str(err)[:200]}): the end goes on as before.")
+        return None
+    v = end_verdict(mode, pr, True, False, 0, 0, False, 0, 0, model_limited=True)
+    said = (f"The model refused this run's agent because its usage limit was reached: the run does not count, and nobody is "
+            f"asked. It runs again on its own after {model_when(reset)} (#1330).")
+    print(said)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(f"### The model's usage limit was reached\n\n{said}\n")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"verdict={v}\n")
+    print(v)
+    if number:
+        refresh_board(repo, number)
+    return 0
+
+
 def infra_end(repo, number, target, plan, attempt, line, run_url):
     """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
     `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
@@ -11370,6 +11427,13 @@ def main(argv):
                     fh.write("verdict=held\n")
             print("held")
             return 0
+        # #1330: the model refused the agent for its usage limit (the
+        # work's log, or the Spec's on a start): a wait, never a failure.
+        reset = model_limit_files([os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
+        if reset:
+            ended = model_limited_end(repo, number, pr, mode, reset)
+            if ended is not None:
+                return ended
         started = os.environ.get("STARTED", "")
         run_url = os.environ.get("RUN_URL", "")
         events_ = read_events(os.environ.get("WORK_LOG", ""))

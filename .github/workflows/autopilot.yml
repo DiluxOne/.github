@@ -2787,6 +2787,11 @@ jobs:
           # did not pass ends the run as it would, never behind a core wait.
           CORE_PREPR: ${{ needs.verify.result != 'skipped' && (needs.verify.outputs.verdict || 'lost') || '' }}
           WORK_LOG: .dx-out/transcript/2-work.json
+          # #1330: the Spec's log too, and the round's number: a run the
+          # model refused for its usage limit waits for the reset, free,
+          # and a fix round's count goes back to ROUND - 1.
+          SPEC_LOG: .dx-out-spec/transcript/1-spec.json
+          ROUND: ${{ needs.prep.outputs.round }}
           # #673: `apply` kept `ready` back on `verify`'s verdict: a comment
           # with the output's tail, the run free, and a fix round.
           PREPR: ${{ steps.applied.outputs.prepr }}

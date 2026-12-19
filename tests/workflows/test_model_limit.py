@@ -159,3 +159,85 @@ def test_c1_a_review_refused_for_the_limit_waits_with_no_round_and_no_needs_huma
     assert (got["action"], got["for"]) == ("wait", "model"), got
     assert when in got["why"] and "@" not in got["why"] + str(got.get("who")), got
     assert "model" in ap.BOT_WAITS
+
+
+class End:
+    """Issue #7 of o/r and its autopilot pull request #8, at the end of a
+    run (MODE) whose agent the model refused for its usage limit: the
+    board stood in, gh stood in and logging its calls."""
+
+    def __init__(self, tmp_path, monkeypatch, mode, log_text=REFUSAL, is_error=True):
+        self.tmp = tmp_path
+        fx = tmp_path / "fx"
+        fx.mkdir(parents=True)
+        log = execution_file(tmp_path / "2-work.json", log_text, is_error)
+        for k, v in (("RECEIPTS_FIXTURE", str(fx)), ("GITHUB_REPOSITORY", "o/r"), ("DX_BOT_APP", "dilux-bot"), ("DX_BOT_LOGIN", BOT),
+                     ("NUMBER", "7"), ("PR", "8"), ("MODE", mode), ("ROUND", "2"), ("RUNS", "2"), ("WORK_LOG", str(log)),
+                     ("RUN_URL", "https://github.com/o/r/actions/runs/55"), ("RUNNER_TEMP", str(tmp_path)), ("GITHUB_RUN_ID", "55"),
+                     ("GITHUB_RUN_ATTEMPT", "1"), ("WORK_RESULT", "failure"), ("AGENT_OUTCOME", "failure"), ("WORK_OUTCOME", "failure"),
+                     ("FAILED", "work"), ("GITHUB_OUTPUT", str(tmp_path / "out.txt")), ("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))):
+            monkeypatch.setenv(k, v)
+        for k in ("DX_IO", "REPO_AUTONOMY", "PREPR", "WHY", "HELD", "CORE", "REFUSED", "BRANCH", "HEAD_BEFORE", "STARTED", "PREPR_PASSED",
+                  "SPEC_RESULT", "SPEC_AGENT", "VERIFY_RESULT", "VERIFY_VERDICT", "SPEC_LOG", "CONFLICTED"):
+            monkeypatch.delenv(k, raising=False)
+        self.ap = ap = load()
+        self.calls = []
+        # What `count` wrote before the agent: the round, or the run.
+        if mode == "fix":
+            ap.set_board("o/r", 8, "pr", runs=[{"n": 1, "free": False}], rounds=2)
+        else:
+            ap.set_board("o/r", 8, "pr", runs=[{"n": 1, "free": False}, {"n": 2, "free": False}], rounds=0)
+        self.before = ap.board_state("o/r", 8, "pr")[0]
+
+        def fake_gh(*args, input_text=None):
+            a = [str(x) for x in args]
+            self.calls.append(a)
+            if a[:2] in (["pr", "view"], ["issue", "view"]) and "comments" in a:
+                return json.dumps({"comments": []})
+            if a[:2] == ["pr", "view"]:
+                return json.dumps({"body": "", "isDraft": mode != "fix", "headRefOid": SHA})
+            if a[:2] == ["issue", "view"]:
+                return json.dumps({"body": "", "labels": [{"name": "accepted"}], "comments": []})
+            if a[:1] == ["api"] and "/jobs" in a[1]:
+                return json.dumps({"jobs": []})
+            return ""
+
+        monkeypatch.setattr(ap, "gh", fake_gh)
+        monkeypatch.setattr(ap, "refresh_board", lambda repo, number: None)
+
+    def verdict(self):
+        out = self.tmp / "out.txt"
+        return outputs(out.read_text(encoding="utf-8")).get("verdict") if out.exists() else None
+
+    def for_a_person(self):
+        return [a for a in self.calls if "needs-human" in a or a[1:2] == ["comment"]]
+
+
+def test_c2_a_round_refused_for_the_limit_counts_nothing_and_adds_no_needs_human(tmp_path, monkeypatch):
+    ap = load()
+    need(ap, "model_limit")
+    assert ap.end_verdict("fix", "8", False, False, 1, 3, False, 2, 5, model_limited=True) == "model_limited"
+    assert ap.end_verdict("continue", "8", True, True, 1, 3, True, 2, 5, model_limited=True) == "model_limited"
+    assert ap.free_end("fix", False, False, False, False, False, model_limited=True) is True
+    assert ap.free_end("continue", False, False, False, False, False, model_limited=True) is True
+    assert ap.free_end("continue", False, False, False, False, False) is False
+
+    w = End(tmp_path / "fix", monkeypatch, "fix")
+    assert w.ap.main(["end"]) == 0
+    assert w.verdict() == "model_limited"
+    after, intact = w.ap.board_state("o/r", 8, "pr")
+    assert intact
+    assert after.get("rounds") == 1, "the round is not counted against the cap"
+    assert after.get("runs") == w.before.get("runs")
+    assert w.ap.model_reset(after.get("model_limited")) == next_seven_utc() and after["model_limited"].get("job") == "fix"
+    assert not w.for_a_person(), w.calls
+    assert not [a for a in w.calls if "autopilot:continue" in a], w.calls
+
+    # A run of the draft refused the same way: free, and nothing for a person.
+    w = End(tmp_path / "continue", monkeypatch, "continue")
+    assert w.ap.main(["end"]) == 0
+    assert w.verdict() == "model_limited"
+    after, _ = w.ap.board_state("o/r", 8, "pr")
+    assert [r for r in after["runs"] if r["n"] == 2] == [{"n": 2, "free": True}], after
+    assert w.ap.run_numbers(after)[1] == 1, "its runs count as before the run"
+    assert not w.for_a_person(), w.calls
