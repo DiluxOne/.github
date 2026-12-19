@@ -223,7 +223,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
     outputs:
       count: ${{ steps.left.outputs.count }}
       shards: ${{ steps.left.outputs.shards }}
@@ -352,7 +351,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
     outputs:
       ok: ${{ steps.verdict.outputs.ok }}
     steps:
