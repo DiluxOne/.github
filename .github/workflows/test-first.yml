@@ -36,13 +36,28 @@ name: Test first
 #         the autopilot quotes when it stops on it. A way's `relay:` runs the
 #         calls its run cannot make itself (scripts/repro-run.sh).
 #
-#   verdict  the one "Test first" check (#842), after both, on every pull
-#         request: green when the plan passed and the tests ran and passed,
-#         or did not run because the plan said nothing runs; red when the
-#         plan failed or was cancelled, or the tests failed, were cancelled
-#         or did not run while the plan said they would. So a branch rule
-#         can require it: it always reports, and is never green with its
-#         tests red.
+#         #1349: no limit on the number of tests. `run` is a matrix over the
+#         plan's `shards`, parallel jobs up to the declaration's `jobs:`
+#         (scripts/test-first.py says how they are cut), each its own setup
+#         once for its tests, each keeping to its budget from its start
+#         (STARTED): past its first, a test whose way's minutes no longer
+#         fit is not started, and is unreached, neither passed nor failed.
+#         Each job uploads its results file (`test-first-<shard>`).
+#   left  reads every job's results (this run's artifacts only) and spreads
+#         the tests none of them reached (a job out of time, cancelled or
+#         lost leaves them) into shards again.
+#   again runs those, as `run` does, once, never in a loop.
+#   gather   one verdict from the results of every job of both passes
+#         (test-first.py gather): a test still unreached fails it, named,
+#         as not run.
+#
+#   verdict  the one "Test first" check (#842), after them all, on every
+#         pull request: green when the plan passed and the gathered verdict
+#         of the tests passed, or nothing ran because the plan said nothing
+#         runs; red when the plan failed or was cancelled, or the tests
+#         failed, were cancelled or gave no verdict while the plan said they
+#         would run. So a branch rule can require it: it always reports, and
+#         is never green with its tests red.
 #
 #   Called by org-pull-request.yml, the organisation's required pipeline
 #   (and workflow-templates/test-pull-request.yml, job for job with it),
@@ -126,6 +141,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      # #1349: the job's start, from which its tests keep to its budget.
+      - name: The job's start
+        id: start
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -176,6 +195,7 @@ jobs:
           BASE: ${{ needs.plan.outputs.base }}
           HEAD: ${{ needs.plan.outputs.head }}
           CENTRAL: .dx-central
+          STARTED: ${{ steps.start.outputs.at }}
           RESULTS_FILE: ${{ runner.temp }}/test-first/results-${{ matrix.shard.id }}.json
         run: |
           mkdir -p "$(dirname "$RESULTS_FILE")"
@@ -191,11 +211,138 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # #1349: the tests no job of `run` reached (its time ran out, or it was
+  # cancelled or lost and left no results), as shards for `again`.
+  left:
+    name: Test first (the tests not reached)
+    needs: [plan, run]
+    if: always() && needs.plan.outputs.result == 'run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      count: ${{ steps.left.outputs.count }}
+      shards: ${{ steps.left.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
+      - name: The organisation's configuration (#197)
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-first-*
+          path: ${{ runner.temp }}/test-first
+          merge-multiple: true
+      - name: The tests no job reached
+        id: left
+        env:
+          TESTS: ${{ needs.plan.outputs.tests }}
+          JOBS: ${{ needs.plan.outputs.jobs }}
+          RESULTS_DIR: ${{ runner.temp }}/test-first
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS_DIR"
+          python3 .dx-central/scripts/test-first.py again
+
+  again:
+    name: Test first (the tests not reached, again) ${{ matrix.shard.id }}
+    needs: [plan, left]
+    if: always() && needs.plan.outputs.result == 'run' && needs.left.result == 'success' && needs.left.outputs.count != '0'
+    # #1349: what no job of `run` reached, spread again, as `run` does; once,
+    # never in a loop: what this does not reach stays unreached, and fails.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.left.outputs.shards) }}
+    # Untrusted code (a fork's tests): GitHub's fresh runner only.
+    runs-on: ubuntu-latest
+    # Each test's way bounds its setup and run (`minutes`); this is the
+    # job's outer limit (JOB_MINUTES in scripts/test-first.py).
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      # #1349: the job's start, from which its tests keep to its budget.
+      - name: The job's start
+        id: start
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # The repository's own dev tools, as its declaration says, while no
+      # test is in place and before the organisation's scripts are here, on
+      # the base's checkout: never the head's manifests, whose scripts would
+      # run unconfined in the job that gives the verdict.
+      - name: Setup (the declaration's, at the base)
+        env:
+          SETUP: ${{ needs.plan.outputs.setup }}
+          BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          git checkout --quiet --detach "$BASE"
+          jq -r '.[]' <<<"$SETUP" | while IFS= read -r cmd; do
+            [ -n "$cmd" ] || continue
+            echo "::group::$cmd"
+            bash -c "$cmd" </dev/null
+            echo "::endgroup::"
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
+      - name: The organisation's configuration (#197)
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+      # The tools the kind's unit suite prepares with (#1069, the pack's
+      # `unit:`, scripts/unit-suite.py: msgfmt for a plugin's translations),
+      # from the runner's apt, when a test runs in the unit sandbox: every
+      # one the kind declares, as the base's tree may lack what the head's
+      # needs.
+      - name: The unit suite's tools
+        env:
+          TESTS: ${{ toJSON(matrix.shard.tests) }}
+        run: |
+          set -euo pipefail
+          jq -e 'any(.[]; .sandbox == "php-unit")' <<<"$TESTS" >/dev/null || exit 0
+          need=$(KIND=$(jq -r '[.[] | .kind // empty][0] // ""' <<<"$TESTS") python3 .dx-central/scripts/unit-suite.py tools)
+          if [ -n "$need" ]; then sudo apt-get update -qq && xargs sudo apt-get install -y -qq <<<"$need"; fi
+      - name: Each test at the base and at the head
+        env:
+          TESTS: ${{ toJSON(matrix.shard.tests) }}
+          ALL_TESTS: ${{ needs.plan.outputs.tests }}
+          TYPE: ${{ needs.plan.outputs.type }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+          CENTRAL: .dx-central
+          STARTED: ${{ steps.start.outputs.at }}
+          RESULTS_FILE: ${{ runner.temp }}/test-first/results-again-${{ matrix.shard.id }}.json
+        run: |
+          mkdir -p "$(dirname "$RESULTS_FILE")"
+          python3 .dx-central/scripts/test-first.py run
+      # The shard's results, for the job that gathers every job's (#1349);
+      # a job cancelled or lost leaves none, and its tests count as unreached.
+      - name: The shard's results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-first-again-${{ matrix.shard.id }}
+          path: ${{ runner.temp }}/test-first/results-again-${{ matrix.shard.id }}.json
+          if-no-files-found: ignore
+          retention-days: 3
+
   # #1349: one verdict from the results of every job, this run's own
   # artifacts only; a test missing from them all is unreached, and fails.
   gather:
     name: Test first (every job's results)
-    needs: [plan, run]
+    needs: [plan, run, left, again]
     if: always() && needs.plan.outputs.result == 'run'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -233,7 +380,7 @@ jobs:
   # tests it starts are red, and `run` is skipped where nothing runs.
   verdict:
     name: Test first
-    needs: [plan, run, gather]
+    needs: [plan, run, left, again, gather]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5

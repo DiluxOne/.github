@@ -196,3 +196,65 @@ def test_c3_the_workflow_runs_the_shards_in_parallel_and_one_job_named_test_firs
     assert run["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.plan.outputs.shards) }}"
     assert set(jobs["verdict"]["needs"]) == set(jobs) - {"verdict"}
     assert jobs["verdict"]["permissions"] == {}
+
+
+# C4: a job that runs out of time; what it did not reach runs again.
+
+def entries(paths, minutes=2):
+    return [{"test": p, "way": "py", "sandbox": "", "spec": {"minutes": minutes}} for p in paths]
+
+
+def test_c4_a_run_past_its_deadline_leaves_the_rest_unreached_neither_passed_nor_failed(monkeypatch, tmp_path):
+    import time
+    paths = [f"tests/f/test_{i}.py" for i in range(4)]
+    ran = []
+    monkeypatch.setattr(TF, "changed", lambda *a: list(paths))
+    monkeypatch.setattr(TF, "run_one", lambda root, central, test, *a, **k: ran.append(test["test"]) or "passed")
+    reaching = getattr(TF, "run_reaching", None)
+    assert callable(reaching), "test-first.py has no run that keeps to a deadline"
+    saved = tmp_path / "results.json"
+    ok, message, results, unreached = reaching(str(tmp_path), str(ROOT), entries(paths, minutes=5), "fix", "b", "h",
+                                               deadline=time.time() + 5 * 60, saved=str(saved))
+    # The job's first test always starts; each next one only if its way's
+    # minutes, at the base and at the head, still fit.
+    assert [r["test"] for r in results] == paths[:1] and unreached == paths[1:]
+    assert set(ran) == set(paths[:1])
+    assert not ok and all(f"`{p}`" in message for p in paths[1:]) and "did not run" in message
+    assert json.loads(saved.read_text(encoding="utf-8"))["unreached"] == paths[1:]
+
+
+def test_c4_still_unreached_the_verdict_fails_naming_them_and_saying_they_did_not_run():
+    paths = [f"tests/f/test_{i}.py" for i in range(3)]
+    ok, message = TF.verdict("fix", results_of(paths[:1], proving={paths[0]}), paths[1:])
+    assert not ok
+    assert f"`{paths[1]}`, `{paths[2]}` did not run" in message
+    assert "neither as passed nor as failed" in message
+
+
+def test_c4_again_plans_the_tests_no_job_reached_and_the_check_names_those_still_unreached(tmp_path):
+    paths = [f"tests/f/test_{i}.py" for i in range(5)]
+    folder = shard_files(tmp_path, [{"results": results_of(paths[:2]), "unreached": paths[2:4]}])  # a job lost: paths[4]
+    out = tmp_path / "out.txt"
+    env = {**os.environ, "TESTS": json.dumps(entries(paths)), "JOBS": "3", "RESULTS_DIR": str(folder), "GITHUB_OUTPUT": str(out)}
+    done = subprocess.run(["python3", str(ROOT / "scripts" / "test-first.py"), "again"], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    said = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if "=" in line)
+    assert said.get("count") == "3"
+    assert sorted(t["test"] for s in json.loads(said["shards"]) for t in s["tests"]) == paths[2:]
+    (tmp_path / "g").mkdir()
+    done = gather(tmp_path / "g", paths, [{"results": results_of(paths[:2], proving={paths[0]}) + results_of(paths[2:4])}])
+    assert done.returncode == 1 and f"`{paths[4]}` did not run" in done.stdout
+
+
+def test_c4_the_workflow_runs_the_unreached_again_once_and_gathers_both_passes():
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "test-first.yml").read_text(encoding="utf-8"))["jobs"]
+    assert "again" in jobs and "left" in jobs, "no job runs again the tests no job reached"
+    again = jobs["again"]
+    assert again["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.left.outputs.shards) }}"
+    assert again["strategy"]["fail-fast"] is False and again["timeout-minutes"] == jobs["run"]["timeout-minutes"] == TF.JOB_MINUTES
+    assert "left" in again["needs"] and "again" in jobs["gather"]["needs"] and "left" in jobs["gather"]["needs"]
+    for job in ("run", "again"):
+        step = next(s for s in jobs[job]["steps"] if s.get("name") == "Each test at the base and at the head")
+        assert "STARTED" in step["env"], job
+    assert "again" not in jobs["left"]["needs"], "again runs once, never in a loop"
