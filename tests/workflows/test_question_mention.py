@@ -55,7 +55,7 @@ def test_c3_finish_ask_makes_the_mention_before_the_run_ends(monkeypatch, capsys
     real_load = ap._load
     monkeypatch.setattr(ap, "_load", lambda name, file: FakeWaiting(calls) if file == "waiting.py" else real_load(name, file))
     monkeypatch.setattr(ap, "gh", lambda *a, input_text=None: calls.append(("gh",) + tuple(a)) or "")
-    monkeypatch.setattr(ap, "set_board", lambda repo, number, **keys: calls.append(("board", number, sorted(keys))))
+    monkeypatch.setattr(ap, "set_board", lambda repo, number, **keys: calls.append(("board", number, keys)))
     monkeypatch.setattr(ap, "refresh_board", lambda repo, number: calls.append(("refresh", number)))
     for k, v in {"GITHUB_REPOSITORY": "o/r", "NUMBER": "7", "PR": "8"}.items():
         monkeypatch.setenv(k, v)
@@ -63,6 +63,10 @@ def test_c3_finish_ask_makes_the_mention_before_the_run_ends(monkeypatch, capsys
     assert ap.main(["finish", "ask", "1. this, 2. that; I recommend 1."]) == 0
     kinds = [c[0] for c in calls]
     asked_at = kinds.index("board")
+    # A new question is not answered yet: a stale `answered` (one no run
+    # counted) is cleared with it, so the question waits on the maintainers.
+    keys = calls[asked_at][2]
+    assert keys["asked"] and "answered" in keys and keys["answered"] is None
     commented = next(i for i, c in enumerate(calls) if c[0] == "gh" and "comment" in c)
     waits = [c for c in calls if c[0] == "waits"]
     # The pull request's and the issue's waits, after the question is posted.
@@ -108,12 +112,16 @@ def test_c4_a_question_answered_adds_no_mention():
     # waits on the maintainer for it.
     answered = issue(wt, {"asked": ASKED}, [comment("boss", "2026-12-19T02:52:00Z")])
     waits = wt.update("o/r", 7, ["boss"], read=lambda: answered, put=record)
-    assert not waits or waits.get("what") != "answer the autopilot's question"
+    assert waits and waits["what"] == "the autopilot's work" and "who" not in waits
     # Answered on the pull request (#326): its board adds no mention either.
     asked_issue = issue(wt, {"asked": ASKED})
     on_pr = pr_of(wt, asked_issue, [comment("boss", "2026-12-19T02:52:00Z")])
     waits = wt.update("o/r", 8, ["boss"], read=lambda: on_pr, put=record)
-    assert not waits or waits.get("what") != "answer the autopilot's question"
+    assert waits and waits["what"] == "the autopilot's work" and "who" not in waits
+    # The same pull request with no answer still waits on the maintainer.
+    unanswered = pr_of(wt, asked_issue)
+    waits = wt.update("o/r", 8, ["boss"], read=lambda: unanswered, put=record)
+    assert waits["what"] == "answer the autopilot's question" and waits["who"] == ["boss"]
     # `answered` on the board, as review-reply writes it.
     done = issue(wt, {"asked": ASKED, "answered": True})
     assert not wt.asked(done, wt.board_of(done)[0])

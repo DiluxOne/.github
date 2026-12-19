@@ -887,8 +887,10 @@ def test_declaration(repo, policy, root=os.path.join(HERE, "..")):
 CHECKLIST_START = "<!-- dx-checklist -->"
 CHECKLIST_END = "<!-- /dx-checklist -->"
 STOP = "<!-- dx-autopilot-stop -->"
-# A question to a maintainer in `guided` mode (#247): the run waits for the
-# answer, `asked` on the issue's board (#802), and goes on once one comes.
+# A question to a maintainer in `guided` mode (#247), or in `decide` on a
+# choice of scope, security, access, data or one that cannot be undone
+# (#1346): the run waits for the answer, `asked` on the issue's board
+# (#802), and goes on once one comes.
 ASK = "<!-- dx-autopilot-ask -->"
 # The label that said so before #802: read only where an item not migrated
 # yet may still carry it (receipts.py migrate takes it off).
@@ -10610,8 +10612,10 @@ def main(argv):
                 print("finish ask needs a question, and the draft pull request; without one, finish stop.")
                 return 1
             # Waiting first: an answer that comes right after the question
-            # must find it on the issue's board (#802: `asked`, when).
-            set_board(repo, number, asked=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            # must find it on the issue's board (#802: `asked`, when). A new
+            # question is not answered yet: a stale `answered` no run counted
+            # goes with it, else the question would wait on nobody (#1346).
+            set_board(repo, number, asked=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), answered=None)
             gh("pr", "comment", str(pr), "--repo", repo, "--body", ask_comment(question))
             print("Asked; the run ends here and goes on with the answer.")
             if number:
