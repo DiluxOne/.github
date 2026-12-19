@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1349,
+  "prd_sha256": "361fa94b7e94fdabc6dfdec688e23b1d7a61e303ecb1e02e2de09670f5a1ac95",
+  "prd": "### Problem\n\nTest first refuses a pull request that adds or changes more than 20 tests (`MAX_TESTS` in `scripts/test-first.py`) and runs none of them. It asks to split the pull request, which no fix round can do, and which makes no sense when most are one-line adjustments that follow the change.\n\nhttps://github.com/DiluxOne/diluxone-users-wordpress/pull/242 counts 61 tests and is held by it (run https://github.com/DiluxOne/diluxone-users-wordpress/actions/runs/50418571599), with its end-to-end and integration suites green.\n\n### Scope\n\n- Over 20 tests, the check runs 20 at the base and at the head: those that prove a criterion of the issue first, then the new files, then the ones that change most.\n- The check says which ran and which did not, and that the suites cover the rest.\n- A fix still needs at least one test that fails at the base and passes at the head.\n\n### Out of scope\n\n- The number 20 and the time the check may take.\n- What the suites run.\n\n### Acceptance criteria\n\nC1: Given a pull request with 61 tests changed, when Test first runs, then it runs 20 and its verdict comes from them.\nC2: Given more than 20, when they are chosen, then the ones the issue's criteria name come first, then new files, then the ones with most lines changed.\nC3: Given more criteria tests than 20, when the check runs, then it runs every one of them.\nC4: Given a fix whose chosen tests all pass at the base, when the check ends, then it fails, as today.\nC5: Given more than 20 tests, when the check ends, then its report names the ones it did not run.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-19T06:11:58Z",
+  "policy": "DiluxOne/.github@fc0a0bea82a44baaeef213c38ec051f839d8fb29",
+  "how": "own-bug"
+}
