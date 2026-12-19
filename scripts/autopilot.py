@@ -9920,6 +9920,58 @@ def model_limited_end(repo, number, pr, mode, reset):
     return 0
 
 
+def sweep_model_limited(repo, now=None):
+    """The hourly sweep's pass for the jobs the model refused for its usage
+    limit (#1330): every open autopilot pull request and accepted issue of
+    REPO whose board carries `model_limited`, model_limit_step's answer
+    acted on once the reset passed. The key (and its wait) comes off before
+    the action, so a job runs again once; a board that cannot be cleared is
+    left for the next pass, with nothing done. Returns what failed."""
+    failed = []
+    prs = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,closingIssuesReferences",
+                        "--limit", "100") or "[]")
+    issues = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--label", "accepted", "--json", "number", "--limit", "1000") or "[]")
+    items = [(p.get("number"), "pr", next((c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")), None))
+             for p in prs if isinstance(p, dict)]
+    items += [(i.get("number"), "issue", i.get("number")) for i in issues if isinstance(i, dict)]
+    for n, item, issue in items:
+        if not n:
+            continue
+        name = f"#{n}"
+        try:
+            st, intact = board_state(repo, n, item)
+        except RuntimeError as err:
+            print(f"::warning::{name}: {err}")
+            continue
+        if not intact or not st.get("model_limited"):
+            continue
+        what, why = model_limit_step(st, now)
+        print(f"{name}: {why}")
+        if not what:
+            continue
+        mine = st.get("waits") if isinstance(st.get("waits"), dict) and st["waits"].get("role") == MODEL_WHO else None
+        try:
+            set_board(repo, n, item, model_limited=None, **({"waits": None} if mine else {}))
+        except RuntimeError as err:
+            print(f"::warning::{name}: its board could not be cleared ({str(err)[:200]}): nothing is run again this hour.")
+            failed.append(name)
+            continue
+        try:
+            if what == "rerun":
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{st['model_limited']['run']}/rerun-failed-jobs")
+            elif what == "continue":
+                if not issue:
+                    raise RuntimeError("no issue to continue")
+                with contextlib.suppress(RuntimeError, OSError):
+                    gh("label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+                       "--description", "On an issue: the autopilot continues its draft pull request, or starts it")
+                gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+        except RuntimeError as err:
+            print(f"::error::{name}: the job the model's usage limit refused could not run again ({str(err)[:200]}).")
+            failed.append(name)
+    return failed
+
+
 def infra_end(repo, number, target, plan, attempt, line, run_url):
     """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
     `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
@@ -10820,6 +10872,18 @@ def main(argv):
         if what in ("rerun", "clear"):
             set_board(repo, number, infra_rerun=None)
         return 0
+    if argv[:2] == ["sweep", "model-limited"]:
+        # #1330: the open autopilot pull requests and the accepted issues of
+        # GITHUB_REPOSITORY whose board carries `model_limited`: once the
+        # reset passed, the key comes off first (once, whatever follows),
+        # then the review's failed jobs run again, or `autopilot:continue`
+        # goes on the issue. Exit 1 when something could not be done.
+        try:
+            failed = sweep_model_limited(repo)
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests and accepted issues could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
     if argv[:2] == ["sweep", "decision-rerun"]:
         # #1274: the open pull requests of GITHUB_REPOSITORY whose merge
         # decision runs again (decision_rerun), LATEST_REF the latest

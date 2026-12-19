@@ -59,6 +59,13 @@ name: Autopilot in step with main
 # issue's board once the limit reset) gets its
 # `autopilot:continue` once that reset passed (scripts/autopilot.py sweep
 # rate-limited); the run it starts clears the key.
+# A job the model refused for its usage limit (#1330: the review's verdict
+# step or the run's end wrote `model_limited` on the board of an open
+# autopilot pull request or an accepted issue) runs again once its reset
+# passed (scripts/autopilot.py sweep model-limited, the step "Run again a
+# job the model's limit refused"): the review's failed jobs re-run, with the
+# token's actions: write, or `autopilot:continue` on the issue for a round
+# or a run; the key comes off first, so it runs again once.
 # An accepted issue whose start was missed (#1002: an edit, a comment or a
 # refused run that started nothing) gets its `autopilot:continue` once,
 # with `swept_start` on its board, when next-step would start it, no run is
@@ -643,6 +650,27 @@ jobs:
           latest=$(python3 .dx-central/scripts/engine-ref.py latest) || { echo "::warning::The latest release could not be read: no failed decision is re-run this hour."; latest=""; }
           LATEST_REF="$latest" GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep decision-rerun \
             || { echo "::error::$REPO: a merge decision could not be re-run; the next sweep tries again."; exit 1; }
+
+      # #1330: a job the model refused for its usage limit (`model_limited`
+      # on the board of an open autopilot pull request or an accepted
+      # issue, written by the review's verdict step or the run's end) runs
+      # again once its reset passed: the review's failed jobs re-run, with
+      # this token's actions: write, or `autopilot:continue` on the issue
+      # for a round or a run. The key comes off first, whatever the action
+      # does, so the job runs again once; a refusal on that run writes a
+      # new one. A job cannot sleep through a weekly reset within its six
+      # hours (#925's way), so this hourly pass is the way back.
+      - name: Run again a job the model's limit refused
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1330 have no such pass.
+          grep -q '^def sweep_model_limited' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref run no refused job again."; exit 0; }
+          GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep model-limited \
+            || { echo "::error::$REPO: a job the model's usage limit refused could not run again; see above."; exit 1; }
 
       # #1002 C3: an accepted issue whose start was missed (an edit, a
       # comment or a refused run that started nothing) is started once. Only

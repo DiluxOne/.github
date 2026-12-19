@@ -241,3 +241,50 @@ def test_c2_a_round_refused_for_the_limit_counts_nothing_and_adds_no_needs_human
     assert [r for r in after["runs"] if r["n"] == 2] == [{"n": 2, "free": True}], after
     assert w.ap.run_numbers(after)[1] == 1, "its runs count as before the run"
     assert not w.for_a_person(), w.calls
+
+
+def test_c3_after_the_reset_the_sweep_runs_the_refused_job_again_once(tmp_path, fx, monkeypatch):
+    ap = load()
+    need(ap, "model_limit_step")
+    now = time.time()
+    review = {"model_limited": {"reset": int(now) + 600, "job": "review", "run": 55, "head": SHA}}
+    round_ = {"model_limited": {"reset": int(now) + 600, "job": "fix"}}
+    assert ap.model_limit_step(review, now)[0] == ""
+    assert ap.model_limit_step(round_, now)[0] == ""
+    assert ap.model_limit_step(review, now + 601)[0] == "rerun"
+    assert ap.model_limit_step(round_, now + 601)[0] == "continue"
+    assert ap.model_limit_step({}, now + 601)[0] == ""
+    assert "model_limited" in ap.SWEEP_HELD_KEYS, "an issue that waits is never taken for a missed start"
+
+    # The sweep's pass: pull request #8 (its review refused, reset passed),
+    # #9 (a round refused, not yet), and issue #7 (its Spec refused, passed).
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    ap.set_board("o/r", 8, "pr", model_limited={"reset": int(now) - 60, "job": "review", "run": 55, "head": SHA})
+    ap.set_board("o/r", 9, "pr", model_limited={"reset": int(now) + 600, "job": "fix"})
+    ap.set_board("o/r", 7, model_limited={"reset": int(now) - 60, "job": "start"})
+    calls = []
+
+    def fake_gh(*args, input_text=None):
+        a = [str(x) for x in args]
+        calls.append(a)
+        if a[:2] == ["pr", "list"]:
+            return json.dumps([{"number": 8, "closingIssuesReferences": [{"number": 6}]}, {"number": 9, "closingIssuesReferences": [{"number": 5}]}])
+        if a[:2] == ["issue", "list"]:
+            return json.dumps([{"number": 7}])
+        return ""
+
+    monkeypatch.setattr(ap, "gh", fake_gh)
+    monkeypatch.setattr(ap, "refresh_board", lambda repo, number: None)
+    assert ap.main(["sweep", "model-limited"]) == 0
+    assert ["api", "-X", "POST", "repos/o/r/actions/runs/55/rerun-failed-jobs"] in calls, calls
+    continues = [a for a in calls if a[:2] == ["issue", "edit"] and "autopilot:continue" in a]
+    assert [a[2] for a in continues] == ["7"], calls
+    assert not ap.board_state("o/r", 8, "pr")[0].get("model_limited")
+    assert not ap.board_state("o/r", 7)[0].get("model_limited")
+    assert ap.board_state("o/r", 9, "pr")[0].get("model_limited"), "before its reset, it still waits"
+    # Once: the key is gone, so the next pass does nothing more.
+    calls.clear()
+    assert ap.main(["sweep", "model-limited"]) == 0
+    assert not [a for a in calls if a[:1] == ["api"] or (a[:2] == ["issue", "edit"])], calls
+    text = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text()
+    assert "autopilot.py sweep model-limited" in text
