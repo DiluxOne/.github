@@ -19,6 +19,13 @@ name: Weekly failure
 # dilux-bot's token when the caller passes the bot's key; without it, the
 # caller's token still records the failure and a Type that did not stick is a
 # warning. The logic is scripts/weekly-failure.sh, with its self-test.
+# The issue is born as a PRD (#1328, scripts/main-red.py) read from the run:
+# its failed jobs and steps, and their `failure` annotations (each failing
+# test and its error), with the run as its reproduction, so it passes G1
+# and, opened by dilux-bot, the `bugfix-reproduced` lane accepts it
+# (issue-repro.yml's `run-bug`) and the autopilot works it. Without the key
+# the caller's token opens it: it is no App's, so no lane takes it and it
+# waits for a maintainer, as before.
 #
 #   weekly-failure:
 #     needs: [checks, tests]
@@ -54,16 +61,18 @@ jobs:
     env:
       HAS_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY != '' }}
     steps:
-      - name: The script
-        env:
-          REF: ${{ inputs.central-ref || job.workflow_sha }}
-        run: |
-          set -euo pipefail
-          mkdir -p .dx-central/scripts
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/DiluxOne/.github/$REF/scripts/weekly-failure.sh" -o .dx-central/scripts/weekly-failure.sh
+      # The scripts whole (#1328): weekly-failure.sh, main-red.py and
+      # issue-schema.py, at the commit this workflow runs from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
 
-      # The bot's token sets the Type; failing to mint it leaves the caller's,
-      # which still records the failure.
+      # The bot's token sets the Type and reads the run's jobs and
+      # annotations (#1328: actions and checks, read only); failing to mint
+      # it leaves the caller's, which still records the failure.
       - name: App token
         id: bot
         if: env.HAS_KEY == 'true'
@@ -74,6 +83,8 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
+          permission-actions: read
+          permission-checks: read
 
       - name: Record the failure
         env:

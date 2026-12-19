@@ -51,6 +51,10 @@ def written_marks():
     path = SCRIPTS / "wordpress-release.py"
     if path.exists():
         marks["dx-wordpress-release"] = load("wordpress_release_c1", "wordpress-release.py").mark("7.2")
+    # #1328: a failing nightly run's PRD.
+    path = SCRIPTS / "main-red.py"
+    if path.exists():
+        marks["dx-main-red"] = load("main_red_c1", "main-red.py").MARK
     return marks
 
 

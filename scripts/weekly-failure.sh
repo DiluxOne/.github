@@ -24,9 +24,22 @@
 # not stick is a warning, never a failed run: the record matters more than
 # its Type.
 #
+# The issue is born as a PRD (#1328) that passes `issue-schema.py check
+# --type Bug`, read from the run by scripts/main-red.py: its failed jobs and
+# steps and their `failure` annotations (the failing tests and the
+# assertions' errors), its run as the reproduction, so the
+# `bugfix-reproduced` lane can accept it (issue-repro.yml's `run-bug`). A
+# run it cannot read (no `actions: read` or `checks: read`, GitHub down)
+# still records the failure, with the run's link alone and a warning.
+#
 # Environment: GITHUB_REPOSITORY (owner/name), GH_TOKEN (issues: write; to
-# set a Type, dilux-bot's), RUN_URL (the failed run), SHA (the commit it ran).
+# set a Type, dilux-bot's; actions: read and checks: read to read the run),
+# RUN_URL (the failed run), SHA (the commit it ran).
 set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
 
 LABEL=ci:weekly
 TITLE="The nightly run on main failed"
@@ -40,8 +53,32 @@ set_bug() {
   else echo "::warning::#$1: GitHub did not set the Type Bug (no Bug type in the repository, or a token without push access: pass DILUX_BOT_PRIVATE_KEY); set it by hand so its fix passes the conventions gate."; fi
 }
 
+# The run's PRD (#1328): its title in $WORK/title, its body in
+# $WORK/prd.md, the run's jobs and annotations in $WORK/run/ (for
+# main-red.py new). Exit 1, with a warning, when the run could not be read.
+build_prd() {
+  local id ids
+  rm -rf "$WORK/run" "$WORK/prd.md" "$WORK/title"; mkdir -p "$WORK/run"
+  if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/${RUN_URL##*/}/jobs?per_page=100" > "$WORK/run/jobs.json" 2>/dev/null \
+     || ! ids=$(python3 "$HERE/main-red.py" failed-jobs "$WORK/run/jobs.json" 2>/dev/null); then
+    echo "::warning::Could not read the run's jobs (the token needs actions: read): the issue records the run's link alone, not its PRD."
+    rm -rf "$WORK/run"; return 1
+  fi
+  for id in $ids; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations?per_page=100" > "$WORK/run/annotations-$id.json" 2>/dev/null \
+      || { echo "::warning::Could not read the annotations of the job $id (the token needs checks: read): its failed steps stand for its tests."; echo '[]' > "$WORK/run/annotations-$id.json"; }
+  done
+  if ! python3 "$HERE/main-red.py" prd "$WORK/run" > "$WORK/prd.json"; then
+    echo "::warning::Could not write the run's PRD: the issue records the run's link alone."
+    rm -rf "$WORK/run"; return 1
+  fi
+  python3 -c 'import json, sys; p = json.load(open(sys.argv[1])); open(sys.argv[2], "w").write(p["title"]); open(sys.argv[3], "w").write(p["body"])' \
+    "$WORK/prd.json" "$WORK/title" "$WORK/prd.md"
+}
+
 record() {
-  local body open type answer number err
+  local body open type answer number err title
   gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color B60205 --description "The nightly run on main failed" --force >/dev/null || return 1
   body="The nightly run on \`main\` failed on $(date -u +%F) at \`${SHA:0:7}\`: $RUN_URL"
   open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[0].number // empty') || return 1
@@ -54,9 +91,21 @@ record() {
     if [ -n "$type" ]; then echo "#$open: keeps its Type $type."; else set_bug "$open"; fi
     return 0
   fi
-  body=$(printf '%s\n\n%s' "$body" "$NOTE")
+  title=$TITLE
+  if build_prd; then
+    title=$(cat "$WORK/title"); body=$(cat "$WORK/prd.md")
+  else
+    body=$(printf '%s\n\n%s' "$body" "$NOTE")
+  fi
+  open_issue "$title" "$body"
+}
+
+# Open the `ci:weekly` issue with title $1 and body $2, with the Type Bug,
+# or without one when GitHub refuses it.
+open_issue() {
+  local title=$1 body=$2 answer number err
   err=$(mktemp)
-  if answer=$(gh api -X POST "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -f body="$body" -f "labels[]=$LABEL" -f type=Bug --jq '"\(.number) \(.type.name // "")"' 2>"$err"); then
+  if answer=$(gh api -X POST "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" -f "labels[]=$LABEL" -f type=Bug --jq '"\(.number) \(.type.name // "")"' 2>"$err"); then
     number=${answer%% *}
     echo "Opened #$number."
     if [ "${answer#* }" = Bug ]; then echo "#$number: Type Bug."; else set_bug "$number"; fi
@@ -67,7 +116,7 @@ record() {
     # Only a refusal (the repository has no Bug type) is retried without the
     # Type: any other failure may have opened the issue already.
     echo "::warning::GitHub refused the issue with the Type Bug ($(head -c 200 <<<"$answer")); opening it without one."
-    gh issue create --repo "$GITHUB_REPOSITORY" --label "$LABEL" --title "$TITLE" --body "$body" || return 1
+    gh issue create --repo "$GITHUB_REPOSITORY" --label "$LABEL" --title "$title" --body "$body" || return 1
   else
     echo "::error::Could not open the issue: $(head -c 300 <<<"$answer")"; return 1
   fi
@@ -88,7 +137,7 @@ find_or_open() {
 
 if [ "${1:-}" = "--test" ]; then
   fail=0
-  export GITHUB_REPOSITORY=DiluxOne/example RUN_URL=https://github.com/DiluxOne/example/actions/runs/42 SHA=0123456789abcdef
+  export GITHUB_REPOSITORY=DiluxOne/example RUN_URL=https://github.com/DiluxOne/example/actions/runs/42 SHA=0123456789abcdef0123456789abcdef01234567
   is() { if [ "$2" = "$3" ]; then echo "ok   $1"; else printf 'FAIL %s\n  want: %s\n  got:  %s\n' "$1" "$3" "$2"; fail=1; fi; }
   has() { if grep -qF -- "$3" <<<"$2"; then echo "ok   $1"; else printf 'FAIL %s\n  want a line with: %s\n  got:\n%s\n' "$1" "$3" "$2"; fail=1; fi; }
   hasnt() { if grep -qF -- "$3" <<<"$2"; then printf 'FAIL %s\n  did not want: %s\n  got:\n%s\n' "$1" "$3" "$2"; fail=1; else echo "ok   $1"; fi; }
@@ -96,11 +145,17 @@ if [ "${1:-}" = "--test" ]; then
   # variables below. OPEN: the open ci:weekly issue's number (empty: none).
   # TYPE: its Type ("unreadable": the read fails). CREATE: the Type GitHub
   # keeps on create ("refuse": a 422, "down": a 502).
-  # PATCH: the Type GitHub keeps on a PATCH.
+  # PATCH: the Type GitHub keeps on a PATCH. JOBS=unreadable: the run's
+  # jobs cannot be read; otherwise one job failed, with one annotation.
   log=$(mktemp)
   gh() {
     echo "$*" >> "$log"
-    case "$1 $2 $3" in
+    case "$1 $2" in
+      "api repos/"*"/actions/runs/"*) [ "${JOBS:-}" = unreadable ] && return 1
+        echo '{"jobs":[{"id":5,"name":"E2E","conclusion":"failure","steps":[{"name":"Playwright","conclusion":"failure"}]}]}'; return 0 ;;
+      "api repos/"*"/check-runs/"*) echo '[{"path":"tests/a.spec.ts","start_line":9,"annotation_level":"failure","message":"Expected 200, received 404"}]'; return 0 ;;
+    esac
+    case "$1 $2 ${3:-}" in
       "issue list "*) echo "${OPEN:-}" ;;
       "api -X POST") case "${CREATE:-}" in refuse) echo "gh: Validation Failed (HTTP 422)" >&2; return 1 ;; down) echo "gh: Bad Gateway (HTTP 502)" >&2; return 1 ;; esac; echo "7 ${CREATE:-}" ;;
       "issue comment "*) [ "${COMMENT:-}" = fails ] && return 1; true ;;
@@ -115,10 +170,17 @@ if [ "${1:-}" = "--test" ]; then
   has "C1: no open issue, so it is opened with the Type Bug" "$calls" "api -X POST repos/$GITHUB_REPOSITORY/issues -f title=$TITLE"
   has "C1: with the Type Bug" "$calls" "-f type=Bug"
   has "C1: and the ci:weekly label" "$calls" "-f labels[]=ci:weekly"
-  has "C1: the body links the run" "$calls" "at \`0123456\`: $RUN_URL"
+  has "C1: the body links the run" "$calls" "at \`0123456\` ($RUN_URL)"
+  has "#1328 C1: the body is the run's PRD, its failing test and error" "$calls" "when \`tests/a.spec.ts:9\` runs, then it passes"
+  has "#1328 C1: with its error" "$calls" "Expected 200, received 404"
   hasnt "C1: a Type kept on create needs no PATCH" "$calls" "-X PATCH"
   is "C1: the run passes" "$status" 0
   is "C1: says what it did" "$out" "$(printf 'Opened #7.\n#7: Type Bug.')"
+
+  OPEN="" CREATE=Bug JOBS=unreadable run
+  has "#1328: a run it cannot read still opens the issue, with the run's link" "$calls" "at \`0123456\`: $RUN_URL"
+  has "#1328: and says why it is not a PRD" "$out" "::warning::Could not read the run's jobs"
+  is "#1328: and the run passes" "$status" 0
 
   OPEN="" CREATE="" PATCH="" run
   has "a Type dropped on create is set again" "$calls" "api -X PATCH repos/$GITHUB_REPOSITORY/issues/7 -f type=Bug"

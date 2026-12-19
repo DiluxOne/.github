@@ -95,6 +95,7 @@ LEADING_MARKS = (
     ("dx-nightly-finding", "scripts/nightly-review.py BUG_MARK (#694)", r"dx-nightly-finding:\s*" + _REPO),
     ("dx-repro-blocker", ".github/workflows/issue-repro.yml, the blocker's printf (#1068)", r"dx-repro-blocker:\s*#\d+"),
     ("dx-wordpress-release", "scripts/wordpress-release.py MARK (#1068)", r"dx-wordpress-release:\s*\d+\.\d+(?:\.\d+)?"),
+    ("dx-main-red", "scripts/main-red.py MARK (#1328)", r"dx-main-red"),
 )
 MARKER = re.compile(r"^\s*<!--\s*(?:" + "|".join(p for _, _, p in LEADING_MARKS) + r")\s*-->\s*$")
 # The AI line names a model and its maker, nothing else, and only closes the
