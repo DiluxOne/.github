@@ -75,3 +75,19 @@ def test_an_agent_skipped_for_another_reason_keeps_todays_way(tmp_path, monkeypa
     assert w.verdict() != "rerun"
     st, _ = w.ap.board_state("o/r", 7)
     assert not st.get("infra_rerun")
+
+
+def test_c3_a_second_attempt_that_never_starts_stops_naming_the_network(tmp_path, monkeypatch):
+    w = world(tmp_path, monkeypatch, 2)
+    w.end()
+    assert w.labelled("needs-human"), w.calls
+    assert any("--add-label" in a and a[a.index("--add-label") + 1] == "needs-human" for a in w.calls)
+    bodies = [a[a.index("--body") + 1] for a in w.said()]
+    assert len(bodies) == 1, bodies
+    assert "GitHub's network" in bodies[0]
+    assert "not the agent's failure" in bodies[0]
+    assert "Failed to connect to github.com port 443" in bodies[0]
+    assert "after two re-runs" not in bodies[0]
+    assert bodies[0].count("**Next:**") == 1
+    st, _ = w.ap.board_state("o/r", 7)
+    assert not st.get("infra_rerun")

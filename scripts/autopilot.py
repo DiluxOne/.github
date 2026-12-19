@@ -9756,9 +9756,14 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         if number and run_id.isdigit():
             set_board(repo, number, infra_rerun=int(run_id))
     else:
-        said = (f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs: "
-                f"a person has it (#1062). {quoted_line(line)}")
-        why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
+        if cause == "network":
+            why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt}, after one re-run). "
+                   f"It is not the agent's failure: nothing of the round ran, and the run does not count towards the cap (#1329).")
+            said = f"{why} {quoted_line(line)}"
+        else:
+            said = (f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs: "
+                    f"a person has it (#1062). {quoted_line(line)}")
+            why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
         print(f"::error::{why}")
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
            stop_body(why, line, "Re-run the run's failed jobs once the outage ends (Re-run failed jobs on the run's page), or take it over.", run_url))
@@ -9771,7 +9776,8 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     print(said)
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### The infrastructure failed a job\n\n{said}\n")
+            title = "GitHub's network kept the round from starting" if cause == "network" else "The infrastructure failed a job"
+            fh.write(f"### {title}\n\n{said}\n")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write(f"verdict={'rerun' if plan == 'rerun' else 'stopped'}\n")
