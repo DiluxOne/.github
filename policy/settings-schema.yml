@@ -730,8 +730,8 @@ files:
       repo: any
       limit: "read from the pull request's base; a repository's own adds tests and not-tests (scripts/test-first.py)"
       read-by: [scripts/test-first.py, scripts/sync-repos.py, scripts/autopilot.py]
-      issue: "#734, #842"
-      says: Where the kind's tests are, which reproduction way runs each, which required check runs them (`check`, for gate G7), and what is never a test, for the "Test first" check.
+      issue: "#734, #842, #1349"
+      says: Where the kind's tests are, which reproduction way runs each, which required check runs them (`check`, for gate G7), what is never a test, and how many parallel jobs its tests may spread over (`jobs:`, 1 to 20, 1 when left out), for the "Test first" check.
     - key: readme-block
       org: any
       repo: never

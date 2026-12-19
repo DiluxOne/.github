@@ -263,6 +263,21 @@ def test_c4_the_workflow_runs_the_unreached_again_once_and_gathers_both_passes()
     assert "again" not in jobs["left"]["needs"], "again runs once, never in a loop"
 
 
+def test_c4_a_cancelled_run_starts_no_tests_again():
+    # always() is true in a cancelled run too: `left` and `again` would read
+    # every test as unreached and start the whole suite again after the
+    # cancel. They run on !cancelled(); a job out of time is not a cancelled
+    # run, so its unreached tests still run again. gather and verdict keep
+    # always(), cheap, so the check still reports red.
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "test-first.yml").read_text(encoding="utf-8"))["jobs"]
+    for job in ("left", "again"):
+        cond = jobs[job]["if"]
+        assert "always()" not in cond and cond.startswith("${{ !cancelled() && "), (job, cond)
+    for job in ("gather", "verdict"):
+        assert jobs[job]["if"].startswith("always()"), job
+
+
 # C5: a fix whose tests all pass at the base fails, as today.
 
 def test_c5_a_fix_whose_tests_all_pass_at_the_base_across_shards_fails(tmp_path):

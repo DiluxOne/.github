@@ -45,8 +45,10 @@ name: Test first
 #         Each job uploads its results file (`test-first-<shard>`).
 #   left  reads every job's results (this run's artifacts only) and spreads
 #         the tests none of them reached (a job out of time, cancelled or
-#         lost leaves them) into shards again.
-#   again runs those, as `run` does, once, never in a loop.
+#         lost leaves them) into shards again; not when the run itself
+#         was cancelled (`!cancelled()`), so a cancel starts no tests again.
+#   again runs those, as `run` does, once, never in a loop; not in a
+#         cancelled run either.
 #   gather   one verdict from the results of every job of both passes
 #         (test-first.py gather): a test still unreached fails it, named,
 #         as not run.
@@ -220,7 +222,7 @@ jobs:
     needs:
       - plan
       - run  # order: it downloads the test-first-<shard> artifacts every job of run uploads.
-    if: always() && needs.plan.outputs.result == 'run'
+    if: ${{ !cancelled() && needs.plan.outputs.result == 'run' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -256,7 +258,7 @@ jobs:
   again:
     name: Test first (the tests not reached, again) ${{ matrix.shard.id }}
     needs: [plan, left]
-    if: always() && needs.plan.outputs.result == 'run' && needs.left.result == 'success' && needs.left.outputs.count != '0'
+    if: ${{ !cancelled() && needs.plan.outputs.result == 'run' && needs.left.result == 'success' && needs.left.outputs.count != '0' }}
     # #1349: what no job of `run` reached, spread again, as `run` does; once,
     # never in a loop: what this does not reach stays unreached, and fails.
     strategy:
