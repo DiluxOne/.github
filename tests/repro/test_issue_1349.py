@@ -271,3 +271,24 @@ def test_c5_a_fix_whose_tests_all_pass_at_the_base_across_shards_fails(tmp_path)
     (tmp_path / "feat").mkdir()
     done = gather(tmp_path / "feat", paths, docs, kind="feat")
     assert done.returncode == 1 and "A test that fails before the change is missing" in done.stdout
+
+
+def test_c3_one_job_of_several_never_fails_on_its_part_alone(repo, tmp_path):
+    """A shard's tests may all pass at the base while the one that fails
+    there is another job's: a red job of its own would be a failed
+    "test-first /" job the fix round reads, under a green check."""
+    base = repo.commit({".github/review-policy.yml": policy(), "src/a.txt": "old\n"}, "chore: base")
+    head = repo.commit({"src/a.txt": "new\n"}, "fix: x")
+    env = {**os.environ, "DIR": str(repo.path), "CENTRAL": str(ROOT), "TESTS": "[]", "TYPE": "fix", "BASE": base, "HEAD": head,
+           "RESULTS_FILE": str(tmp_path / "r.json")}
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    alone = subprocess.run(["python3", str(ROOT / "scripts" / "test-first.py"), "run"], env=env, capture_output=True, text=True)
+    assert alone.returncode == 1
+    part = subprocess.run(["python3", str(ROOT / "scripts" / "test-first.py"), "run"], env={**env, "GATHERED": "1"}, capture_output=True, text=True)
+    assert part.returncode == 0 and "the verdict comes from every job's results" in part.stdout
+    assert json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["results"] == []
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "test-first.yml").read_text(encoding="utf-8"))["jobs"]
+    for job in ("run", "again"):
+        step = next(s for s in jobs[job]["steps"] if s.get("name") == "Each test at the base and at the head")
+        assert step["env"].get("GATHERED") == "1", job

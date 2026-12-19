@@ -195,6 +195,7 @@ jobs:
           BASE: ${{ needs.plan.outputs.base }}
           HEAD: ${{ needs.plan.outputs.head }}
           CENTRAL: .dx-central
+          GATHERED: '1'
           STARTED: ${{ steps.start.outputs.at }}
           RESULTS_FILE: ${{ runner.temp }}/test-first/results-${{ matrix.shard.id }}.json
         run: |
@@ -209,6 +210,7 @@ jobs:
           name: test-first-${{ matrix.shard.id }}
           path: ${{ runner.temp }}/test-first/results-${{ matrix.shard.id }}.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 3
 
   # #1349: the tests no job of `run` reached (its time ran out, or it was
@@ -322,6 +324,7 @@ jobs:
           BASE: ${{ needs.plan.outputs.base }}
           HEAD: ${{ needs.plan.outputs.head }}
           CENTRAL: .dx-central
+          GATHERED: '1'
           STARTED: ${{ steps.start.outputs.at }}
           RESULTS_FILE: ${{ runner.temp }}/test-first/results-again-${{ matrix.shard.id }}.json
         run: |
@@ -336,6 +339,7 @@ jobs:
           name: test-first-again-${{ matrix.shard.id }}
           path: ${{ runner.temp }}/test-first/results-again-${{ matrix.shard.id }}.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 3
 
   # #1349: one verdict from the results of every job, this run's own

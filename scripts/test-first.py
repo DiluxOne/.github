@@ -78,7 +78,9 @@ The verdict:
                          kept out of the base's tree too), STARTED (#1349:
                          the job's start, epoch seconds; past the first, a
                          test whose way's minutes no longer fit the job's
-                         budget is not started, and is unreached): each test
+                         budget is not started, and is unreached), GATHERED
+                         (#1349: 1 for one job of several, which gives no
+                         verdict and exits 0): each test
                          at the base and at the head, then the verdict; exit 1
                          when it fails; RESULTS_FILE (#1149): {ok,
                          message, results, unreached} there
@@ -806,12 +808,19 @@ def main():
         ok, message, results, unreached = run_reaching(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1",
                                                        os.environ.get("HEAD") or "HEAD", others=others, deadline=deadline,
                                                        saved=os.environ.get("RESULTS_FILE") or None)
-        print(summary(message, results, unreached))
         if os.environ.get("RESULTS_FILE"):
             # #1149: the verdict and each test's outcomes, for the autopilot
             # and (#1349) for the job that gathers every job's.
             with open(os.environ["RESULTS_FILE"], "w", encoding="utf-8") as fh:
                 json.dump({"ok": ok, "message": message, "results": results, "unreached": unreached}, fh)
+        if os.environ.get("GATHERED") == "1":
+            # #1349: one job of several: its part alone has no verdict (the
+            # test that fails at the base may be another job's), so it never
+            # fails on it; the job that gathers every job's results does.
+            print(summary(f"Test first: this job's {len(tests)} tests ran, {len(unreached)} not reached; the verdict comes from "
+                          "every job's results, in the job \"Test first (every job's results)\".", results, unreached))
+            return 0
+        print(summary(message, results, unreached))
         if not ok:
             print(f"::error::{message}")
         return 0 if ok else 1
