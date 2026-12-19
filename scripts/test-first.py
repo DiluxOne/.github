@@ -73,12 +73,18 @@ The verdict:
                          (JSON), shards (JSON [{id, tests}]), jobs, to
                          $GITHUB_OUTPUT too; exit 1 on fail;
                          PLAN_FILE (#1149): the plan as JSON there too
-  test-first.py run      TESTS (plan's JSON), TYPE, BASE, HEAD, DIR,
-                         CENTRAL: each test at the base and at the head,
-                         then the verdict; exit 1 when it fails;
-                         RESULTS_FILE (#1149): {ok, message, results} there
+  test-first.py run      TESTS (plan's JSON, or a shard's), TYPE, BASE,
+                         HEAD, DIR, CENTRAL, ALL_TESTS (#1349: the plan's,
+                         kept out of the base's tree too): each test at the
+                         base and at the head, then the verdict; exit 1
+                         when it fails; RESULTS_FILE (#1149): {ok,
+                         message, results, unreached} there
   test-first.py verdict  TYPE, RESULTS (JSON [{test, base, head}]): the
                          verdict alone; exit 1 when it fails
+  test-first.py gather   (#1349) TESTS (plan's), TYPE, RESULTS_DIR (every
+                         job's results file): one verdict from them all,
+                         a test with no result counted as unreached;
+                         exit 1 when it fails
   test-first.py --test   self-test
 
 The message goes to the job summary ($GITHUB_STEP_SUMMARY) too.
@@ -431,9 +437,10 @@ def shards(tests, cap, budget=BUDGET_MINUTES):
 TESTS_ALONE = "tests"  # the type a change to tests alone is judged as (#1264)
 
 
-def verdict(kind_of_pr, results):
+def verdict(kind_of_pr, results, unreached=()):
     """(passed, message) from each test's outcome at the base and at the
-    head ({test, base, head}, each one of OUTCOMES)."""
+    head ({test, base, head}, each one of OUTCOMES), of every job; UNREACHED,
+    the tests no job reached (#1349)."""
     def names(rs):
         return ", ".join(f"`{r['test']}`" for r in rs)
     if not results:
@@ -470,6 +477,36 @@ def verdict(kind_of_pr, results):
                            "the feature adds. A feature's test asserts on what it runs (a script's exit code and output, a "
                            "function's result), so that the base fails an assertion.")
     return True, f"Test first: {names(proving)} fails at the base and passes at the head."
+
+
+def gathered(expected, docs):
+    """(results, unreached) of the tests EXPECTED (paths, the plan's) from
+    the results files of every job (DOCS, each {results, ...}) (#1349):
+    each test's first result, in the plan's order; a test no file has a
+    result for (its job ran out of time before it, or was cancelled or
+    lost and left no file) is unreached, never passed nor failed. A result
+    for a test the plan did not name is left out. Pure."""
+    found = {}
+    for doc in docs:
+        for r in (doc.get("results") if isinstance(doc, dict) else None) or []:
+            if isinstance(r, dict) and r.get("test") in expected and r["test"] not in found:
+                found[r["test"]] = r
+    return [found[p] for p in expected if p in found], [p for p in expected if p not in found]
+
+
+def read_results(folder):
+    """The results files (*.json) under FOLDER, the jobs' artifacts: those
+    that cannot be read are left out (their tests are then unreached)."""
+    docs = []
+    for here, _, names in sorted(os.walk(folder or ".")):
+        for name in sorted(names):
+            if name.endswith(".json"):
+                try:
+                    with open(os.path.join(here, name), encoding="utf-8") as fh:
+                        docs.append(json.load(fh))
+                except (OSError, ValueError):
+                    continue
+    return docs
 
 
 def outcome_of(text):
@@ -544,15 +581,25 @@ def run_one(root, central, test, ref, test_ref, out_dir, support=()):
     return found if found in OUTCOMES else "limit"
 
 
-def run(root, central, tests, kind_of_pr, base, head):
-    results = []
+def run(root, central, tests, kind_of_pr, base, head, others=()):
+    ok, message, results, _ = run_reaching(root, central, tests, kind_of_pr, base, head, others=others)
+    return ok, message, results
+
+
+def run_reaching(root, central, tests, kind_of_pr, base, head, others=(), deadline=None, saved=None):
+    """Each of TESTS at the base and at the head, then the verdict:
+    (ok, message, results, unreached). OTHERS, the paths of the plan's
+    other tests (another job's, #1349), stay out of the base's tree as
+    these do."""
+    results, unreached = [], []
     files = changed(root, base, head)
+    every = {t["test"] for t in tests} | set(others or ())
     with tempfile.TemporaryDirectory() as tmp:
         for i, test in enumerate(tests):
             if not SAFE_PATH.fullmatch(test["test"]) or ".." in test["test"].split("/"):
                 raise ValueError(f"not a test path: {test['test']!r}")
             at_base = run_one(root, central, test, base, head, os.path.join(tmp, f"{i}-base"),
-                              support_files(files, test["test"], {t["test"] for t in tests}))
+                              support_files(files, test["test"], every))
             at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
             result = {"test": test["test"], "base": at_base, "head": at_head}
             # #1047: why a side could not run, read before its folder goes.
@@ -561,15 +608,16 @@ def run(root, central, tests, kind_of_pr, base, head):
             if why:
                 result["why"] = why
             results.append(result)
-    ok, message = verdict(kind_of_pr, results)
-    return ok, message, results
+    ok, message = verdict(kind_of_pr, results, unreached)
+    return ok, message, results, unreached
 
 
-def summary(message, results=()):
+def summary(message, results=(), unreached=()):
     lines = ["### Test first", "", message, ""]
-    if results:
+    if results or unreached:
         lines += ["| Test | At the base | At the head |", "| --- | --- | --- |"]
         lines += [f"| `{r['test']}` | {r['base']} | {r['head']} |" for r in results]
+        lines += [f"| `{p}` | did not run | did not run |" for p in unreached]
         lines.append("")
         for r in results:
             for side, words in SIDES:
@@ -698,12 +746,25 @@ def main():
         return 0
     if args == ["run"]:
         tests = json.loads(os.environ.get("TESTS") or "[]")
-        ok, message, results = run(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1", os.environ.get("HEAD") or "HEAD")
-        print(summary(message, results))
+        # #1349: the plan's every test, when these are one job's of several.
+        others = [t["test"] for t in json.loads(os.environ.get("ALL_TESTS") or "[]") if isinstance(t, dict) and "test" in t]
+        ok, message, results, unreached = run_reaching(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1",
+                                                       os.environ.get("HEAD") or "HEAD", others=others)
+        print(summary(message, results, unreached))
         if os.environ.get("RESULTS_FILE"):
-            # #1149: the verdict and each test's outcomes, for the autopilot.
+            # #1149: the verdict and each test's outcomes, for the autopilot
+            # and (#1349) for the job that gathers every job's.
             with open(os.environ["RESULTS_FILE"], "w", encoding="utf-8") as fh:
-                json.dump({"ok": ok, "message": message, "results": results}, fh)
+                json.dump({"ok": ok, "message": message, "results": results, "unreached": unreached}, fh)
+        if not ok:
+            print(f"::error::{message}")
+        return 0 if ok else 1
+    if args == ["gather"]:
+        # #1349: one verdict from the results files of every job.
+        expected = [t["test"] for t in json.loads(os.environ.get("TESTS") or "[]") if isinstance(t, dict) and "test" in t]
+        results, unreached = gathered(expected, read_results(os.environ.get("RESULTS_DIR")))
+        ok, message = verdict(os.environ.get("TYPE") or "", results, unreached)
+        print(summary(message, results, unreached))
         if not ok:
             print(f"::error::{message}")
         return 0 if ok else 1

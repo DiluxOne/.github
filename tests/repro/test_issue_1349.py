@@ -143,3 +143,56 @@ def test_c2_every_pack_that_declares_test_first_caps_its_jobs(kind):
     pack = yaml.safe_load((ROOT / "kinds" / kind / "pack.yml").read_text(encoding="utf-8"))
     if "test-first" in pack:
         assert isinstance(pack["test-first"].get("jobs"), int) and 1 <= pack["test-first"]["jobs"] <= 20, kind
+
+
+# C3: one check, today's name, one verdict from every job.
+
+def shard_files(tmp_path, docs):
+    d = tmp_path / "results"
+    d.mkdir()
+    for i, doc in enumerate(docs):
+        (d / f"results-{i}.json").write_text(json.dumps(doc), encoding="utf-8")
+    return d
+
+
+def gather(tmp_path, tests, docs, kind="fix"):
+    env = {**os.environ, "TESTS": json.dumps([{"test": p, "way": "py", "spec": {"minutes": 2}} for p in tests]), "TYPE": kind,
+           "RESULTS_DIR": str(shard_files(tmp_path, docs)), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")}
+    env.pop("GITHUB_OUTPUT", None)
+    return subprocess.run(["python3", str(ROOT / "scripts" / "test-first.py"), "gather"], env=env, capture_output=True, text=True)
+
+
+def test_c3_the_results_of_several_shards_merge_into_one_verdict():
+    paths = [f"tests/f/test_{i}.py" for i in range(6)]
+    docs = [{"results": results_of(paths[:3], proving={paths[1]}), "unreached": []}, {"results": results_of(paths[3:]), "unreached": []}]
+    merged = getattr(TF, "gathered", lambda *a: ([], paths))(paths, docs)
+    assert merged == (results_of(paths, proving={paths[1]}), [])
+    docs[1]["results"][2]["head"] = "reproduced"
+    results, unreached = TF.gathered(paths, docs)
+    ok, message = TF.verdict("fix", results, unreached)
+    assert not ok and f"`{paths[5]}` does not pass at the head" in message
+
+
+def test_c3_the_cli_gives_one_verdict_from_every_shards_file(tmp_path):
+    paths = [f"tests/f/test_{i}.py" for i in range(4)]
+    good = [{"ok": True, "results": results_of(paths[:2], proving={paths[0]}), "unreached": []},
+            {"ok": True, "results": results_of(paths[2:]), "unreached": []}]
+    (tmp_path / "a").mkdir()
+    done = gather(tmp_path / "a", paths, good)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"`{paths[0]}` fails at the base and passes at the head" in (tmp_path / "a" / "summary.md").read_text(encoding="utf-8")
+    bad = [good[0], {"ok": False, "results": [results_of(paths[2:3])[0], {"test": paths[3], "base": "passed", "head": "broken"}], "unreached": []}]
+    (tmp_path / "b").mkdir()
+    done = gather(tmp_path / "b", paths, bad)
+    assert done.returncode == 1 and f"`{paths[3]}` does not pass at the head" in done.stdout
+
+
+def test_c3_the_workflow_runs_the_shards_in_parallel_and_one_job_named_test_first_needs_every_job():
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "test-first.yml").read_text(encoding="utf-8"))["jobs"]
+    assert [k for k, j in jobs.items() if j.get("name") == "Test first"] == ["verdict"]
+    run = jobs["run"]
+    assert run["strategy"]["fail-fast"] is False
+    assert run["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.plan.outputs.shards) }}"
+    assert set(jobs["verdict"]["needs"]) == set(jobs) - {"verdict"}
+    assert jobs["verdict"]["permissions"] == {}
