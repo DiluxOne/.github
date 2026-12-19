@@ -11,6 +11,7 @@ a dict."""
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -345,3 +346,35 @@ def test_c5_one_a_person_queued_goes_back_after_anothers_failure(ap, github, mon
     merges = github.merges()
     assert len(merges) == 1 and merges[0][merges[0].index("--match-head-commit") + 1] == HEAD
     assert "queue_out_by" not in github.board
+
+
+# C6: the cap of requeues spent on the same check: #1179's bug, as today.
+def test_c6_four_drops_on_one_check_open_the_bug_with_no_requeue(ap, github, monkeypatch, capsys):
+    need(ap, "queue_out")
+    drops = [{"group": f"gh-readonly-queue/main/pr-9-{i:03x}", "at": f"2026-12-1{i}T10:00:00Z", "checks": ["E2E"],
+              "runs": [f"https://github.com/o/r/actions/runs/{100 + i}"]} for i in range(4)]
+    out = ap.queue_out("CI_FAILURE", "github-merge-queue[bot]", BOT, HEAD, HEAD, {}, failed=True)
+    assert out == "failed"
+    step = ap.next_step(state(queue_out=out, queue_failed=True, queue_drops=drops))
+    assert (step["action"], step["check"]) == ("queue-bug", "E2E")
+    wire(ap, github, monkeypatch)
+    github.board["queue_drops"] = drops
+    monkeypatch.setenv("FAKE_RUNS", json.dumps({"workflow_runs": [group_run("failure")]}))
+    rc, said = queue_back(ap, monkeypatch, capsys, "CI_FAILURE", "github-merge-queue[bot]")
+    # Exit 1: the QUEUE path's queue-step and queue-bug have it, as today;
+    # nothing is put back, and no round starts from queue-back.
+    assert rc == 1 and said["action"] == "queue-bug"
+    assert github.merges() == []
+
+
+def test_c6_the_queue_path_files_the_bug_before_anything_is_put_back():
+    text = (ROOT / ".github" / "workflows" / "autopilot.yml").read_text(encoding="utf-8")
+    step_at, bug_at, back_at, failed_at = (text.index(f"python3 .dx-central/scripts/autopilot.py {c}")
+                                           for c in ("queue-step", "queue-bug", "queue-back", "queue-failed"))
+    assert step_at < bug_at < back_at < failed_at
+    # The event's untrusted text reaches the script through env alone.
+    for key, expr in (("QUEUE_REASON", "github.event.reason"), ("QUEUE_SENDER", "github.event.sender.login"),
+                      ("QUEUE_HEAD", "github.event.pull_request.head.sha")):
+        uses = [l.strip() for l in text.splitlines() if expr + " }}" in l]
+        assert f"{key}: ${{{{ {expr} }}}}" in uses
+        assert all(re.fullmatch(r"[A-Z_]+: \$\{\{ [^}]+ \}\}", u) for u in uses), uses
