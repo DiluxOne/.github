@@ -165,3 +165,18 @@ def test_c2_the_same_workflow_changed_on_both_sides_has_both_changes_once_pushed
 
 def patch_files(patch):
     return _load("autopilot_1338_files", ROOT / "scripts/autopilot.py").workflows_files(patch)
+
+
+# --- C3: the round's other commits, before and after the merge, in order ----
+
+def test_c3_the_commits_before_and_after_the_merge_reach_the_branch_in_order(tmp_path):
+    got = round_of(tmp_path)
+    assert "refused" not in got, got.get("refused")
+    origin = got["repo"].origin
+    line = git(origin, "log", "--first-parent", "--reverse", "--format=%s", f"{got['branch']}..{got['pushed']}").splitlines()
+    assert line[0] == "feat: before the merge (C2)"
+    assert line[1].startswith("Merge branch 'main'")
+    assert line[2] == "feat: after the merge (C3)"
+    assert len(line) == 3
+    for f, text in (("c.txt", "c\n"), ("d.txt", "d\n"), ("m.txt", "m\n"), ("b.txt", "b\n")):
+        assert git(origin, "show", f"{got['pushed']}:{f}") == text
