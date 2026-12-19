@@ -5,6 +5,7 @@ from git (autonomy.person_reasons, scripts/no-widening.py) and from the
 review's record (autonomy.review_reasons). Everything else merges on its
 own, up to high risk."""
 import importlib.util
+import inspect
 import os
 import subprocess
 import sys
@@ -24,6 +25,19 @@ def load(name, file):
 autonomy = load("autonomy_1344", "autonomy.py")
 ap = load("autopilot_1344", "autopilot.py")
 ORG = autonomy.load(str(ROOT / "policy" / "autonomy.yml"))
+
+
+def A(name):
+    """autonomy.NAME, asserted there (before #1344 it is not: an assertion
+    fails, not an AttributeError)."""
+    assert hasattr(autonomy, name), f"autonomy.{name} is missing"
+    return getattr(autonomy, name)
+
+
+def P(name):
+    """autopilot.NAME, asserted there."""
+    assert hasattr(ap, name), f"autopilot.{name} is missing"
+    return getattr(ap, name)
 PRODUCT = "DiluxOne/diluxone-fm"
 THERE = autonomy.merge(ORG, {}, PRODUCT)
 HERE = autonomy.merge(ORG, {}, autonomy.CENTRAL)
@@ -69,9 +83,11 @@ ALL_NO = {"sha": "a" * 40, "reasons": {k: dict(NO) for k in ("security", "access
 def decide(policy=THERE, files=("AGENTS.md", "src/player.php", TEST), risk="high", lane="human-issue", widening=(),
            sensitive=(), labels=(), pr_labels=(), record=ALL_NO, body=SPEC):
     files = sorted(files)
+    have = inspect.signature(ap.decide).parameters
+    assert "review_reasons" in have and "pr_labels" in have, "decide reads no reasons"
     return ap.decide(policy, body, risk, "medium", "false", "true", files, files, "", ap.BOT, lane,
                      issue_type="Bug", criteria_verdict={"C1": True}, issue_labels=list(labels), sensitive=list(sensitive),
-                     widening=list(widening), pr_labels=list(pr_labels), review_reasons=autonomy.review_reasons(record))
+                     widening=list(widening), pr_labels=list(pr_labels), review_reasons=A("review_reasons")(record))
 
 
 # --- a clone with two commits, for no-widening.py --------------------------
@@ -139,7 +155,7 @@ def test_c1_a_green_high_risk_pull_request_with_no_reason_merges():
     for lane in ("human-issue", "delegated"):
         ok, why = decide(lane=lane)
         assert ok, why
-        assert autonomy.person_reasons(THERE, ["AGENTS.md", "src/player.php", TEST], [], [], []) == []
+        assert A("person_reasons")(THERE, ["AGENTS.md", "src/player.php", TEST], [], [], []) == []
 
 
 def test_c1_a_repository_can_still_be_stricter():
@@ -228,8 +244,8 @@ def test_c3_data_deleted_or_a_migration_with_no_way_back_waits_named():
 def test_c3_the_decision_reads_the_reviews_answers_from_its_record_at_the_head(tmp_path):
     record = tmp_path / "record.json"
     record.write_text('{"sha": "abc", "reasons": {"no-way-back": {"answer": "yes", "file": "m.sql", "line": 1, "why": "DROP TABLE"}}}', encoding="utf-8")
-    assert ap.review_record(str(record))["reasons"]["no-way-back"]["answer"] == "yes"
-    assert ap.review_record("") is None and ap.review_record(str(tmp_path / "none.json")) is None
+    assert P("review_record")(str(record))["reasons"]["no-way-back"]["answer"] == "yes"
+    assert P("review_record")("") is None and P("review_record")(str(tmp_path / "none.json")) is None
 
 
 def test_c3_the_decide_step_passes_the_answers_and_the_labels(tmp_path, monkeypatch, capsys):
@@ -246,9 +262,9 @@ def test_c3_the_decide_step_passes_the_answers_and_the_labels(tmp_path, monkeypa
     for k in ("BODY", "FILES", "HEAD_FILES", "WIDENING", "SENSITIVE", "ISSUE_LABELS", "SURFACE", "THREATS"):
         monkeypatch.delenv(k, raising=False)
     assert ap.main(["decide"]) == 1
-    assert seen["pr_labels"] == ["accepted", "security"]
-    assert ("No way back", "m.sql:1", "the review says so: DROP TABLE") in seen["review_reasons"]
-    assert ("Access", "", "the review gave no answer for access") in seen["review_reasons"]
+    assert seen.get("pr_labels") == ["accepted", "security"]
+    assert ("No way back", "m.sql:1", "the review says so: DROP TABLE") in (seen.get("review_reasons") or [])
+    assert ("Access", "", "the review gave no answer for access") in (seen.get("review_reasons") or [])
 
 
 def test_c3_auto_merge_gives_the_decision_the_pull_requests_labels():
@@ -331,7 +347,7 @@ def test_c5_nothing_changes_in_the_organisations_repository_nor_in_another_lane(
 # --- C6 ----------------------------------------------------------------------
 
 def test_c6_an_answer_missing_or_unsure_waits():
-    for key, name in autonomy.REASONS:
+    for key, name in A("REASONS"):
         lacking = {**ALL_NO, "reasons": {k: v for k, v in ALL_NO["reasons"].items() if k != key}}
         ok, why = decide(record=lacking)
         assert not ok and why.startswith(f"{name}: the review gave no answer for {key}"), why
@@ -361,6 +377,7 @@ def test_c6_a_continuation_keeps_the_strictest_answer():
 
 def test_c6_a_blocking_review_is_a_fix_round_before_its_answers():
     files = sorted(("src/player.php", TEST))
+    assert "review_reasons" in inspect.signature(ap.decide).parameters
     ok, why = ap.decide(THERE, SPEC, "low", "low", "true", "true", files, files, "", ap.BOT, "human-issue", issue_type="Bug",
-                        criteria_verdict={"C1": True}, widening=[], review_reasons=autonomy.review_reasons(None))
+                        criteria_verdict={"C1": True}, widening=[], review_reasons=A("review_reasons")(None))
     assert (ok, why) == (False, "the review is blocking")

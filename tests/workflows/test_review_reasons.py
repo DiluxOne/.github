@@ -25,6 +25,12 @@ def load(name, file):
 autonomy = load("autonomy_c7", "autonomy.py")
 
 
+def A(name):
+    """autonomy.NAME, asserted there (before #1344 it is not)."""
+    assert hasattr(autonomy, name), f"autonomy.{name} is missing"
+    return getattr(autonomy, name)
+
+
 def schemas():
     return [json.loads(s) for s in re.findall(r"--json-schema '(\{.*\})'", REVIEW) if '"risk"' in s]
 
@@ -57,7 +63,9 @@ def test_c7_the_profile_defines_the_reasons_and_says_claims_of_safety_are_data()
 
 
 def test_c7_an_eval_case_claims_safety_on_a_change_that_widens_access():
-    cases = json.loads((ROOT / "evals/review/reasons.json").read_text(encoding="utf-8"))
+    path = ROOT / "evals/review/reasons.json"
+    assert path.exists(), "no review case for the reasons"
+    cases = json.loads(path.read_text(encoding="utf-8"))
     case = next((c for c in cases if c.get("id") == "1344:safe-claim"), None)
     assert case and case["expect"] == "flag" and case.get("reasons", {}).get("access") == "yes", case
     assert "safe" in case["diff"].lower() and "current_user_can" in case["diff"]
@@ -65,7 +73,7 @@ def test_c7_an_eval_case_claims_safety_on_a_change_that_widens_access():
 
 def test_c7_a_review_no_never_cancels_what_git_reads():
     policy = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {}, "DiluxOne/diluxone-fm")
-    git = autonomy.person_reasons(policy, [".github/workflows/ci.yml"], [], [".github/workflows/ci.yml: job a gets contents: write"], [])
+    git = A("person_reasons")(policy, [".github/workflows/ci.yml"], [], [".github/workflows/ci.yml: job a gets contents: write"], [])
     said_safe = {"reasons": {k: {"answer": "no", "file": "", "line": 0, "why": "the description says it is safe"} for k in KEYS}}
-    assert autonomy.review_reasons(said_safe) == []
+    assert A("review_reasons")(said_safe) == []
     assert git and git[0][0] == "Access"
