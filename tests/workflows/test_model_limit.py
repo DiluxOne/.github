@@ -160,6 +160,13 @@ def test_c1_a_review_refused_for_the_limit_waits_with_no_round_and_no_needs_huma
     assert (got["action"], got["for"]) == ("wait", "model"), got
     assert when in got["why"] and "@" not in got["why"] + str(got.get("who")), got
     assert "model" in ap.BOT_WAITS
+    # A push since the refused review: its key names the old head, so the
+    # board waits on the new head's own review, not on the model.
+    assert limited.get("head") == SHA, limited
+    moved = ap.next_step({"issue": {"state": "OPEN", "labels": ["accepted"]}, "lane": "human-issue",
+                          "pr": {"number": 9, "author_is_bot": True, "draft": False, "labels": ["autopilot"], "head": "b" * 40,
+                                 "model_limited": limited}})
+    assert moved.get("for") != "model", moved
 
 
 def test_c1_on_a_person_s_pull_request_the_comment_asks_for_a_re_run_and_the_board_is_untouched(tmp_path, fx):
@@ -270,21 +277,41 @@ def test_c3_after_the_reset_the_sweep_runs_the_refused_job_again_once(tmp_path, 
     assert ap.model_limit_step({}, now + 601)[0] == ""
     assert "model_limited" in ap.SWEEP_HELD_KEYS, "an issue that waits is never taken for a missed start"
 
+    # A review's key written for a head the pull request has left is
+    # cleared with nothing run: its run is the old head's.
+    assert ap.model_limit_step(review, now + 601, "b" * 40)[0] == "clear"
+    assert ap.model_limit_step(review, now, "b" * 40)[0] == "clear"
+    assert ap.model_limit_step(review, now + 601, SHA)[0] == "rerun"
+    assert ap.model_limit_step(round_, now + 601, "b" * 40)[0] == "continue"
+
+    # The labels an accepted issue carries: a person's and each policy
+    # lane's with no parent, as the sweep's core pass searches (#1231).
+    labels = ap.accepting_labels(ap.autonomy.policy_in_force())
+    assert labels[0] == "accepted" and "lane:bugfix-reproduced" in labels, labels
+    assert "lane:human-issue" not in labels and "lane:delegated" not in labels, labels
+
     # The sweep's pass: pull request #8 (its review refused, reset passed),
-    # #9 (a round refused, not yet), and issue #7 (its Spec refused, passed).
+    # #9 (a round refused, not yet), #10 (a review refused at an old head),
+    # issue #7 (its Spec refused, passed) and issue #4, accepted by a
+    # policy lane alone (`lane:bugfix-reproduced`, its Spec refused).
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     ap.set_board("o/r", 8, "pr", model_limited={"reset": int(now) - 60, "job": "review", "run": 55, "head": SHA})
     ap.set_board("o/r", 9, "pr", model_limited={"reset": int(now) + 600, "job": "fix"})
+    ap.set_board("o/r", 10, "pr", model_limited={"reset": int(now) + 600, "job": "review", "run": 56, "head": SHA})
     ap.set_board("o/r", 7, model_limited={"reset": int(now) - 60, "job": "start"})
+    ap.set_board("o/r", 4, model_limited={"reset": int(now) - 60, "job": "start"})
     calls = []
 
     def fake_gh(*args, input_text=None):
         a = [str(x) for x in args]
         calls.append(a)
         if a[:2] == ["pr", "list"]:
-            return json.dumps([{"number": 8, "closingIssuesReferences": [{"number": 6}]}, {"number": 9, "closingIssuesReferences": [{"number": 5}]}])
+            return json.dumps([{"number": 8, "closingIssuesReferences": [{"number": 6}], "headRefOid": SHA},
+                               {"number": 9, "closingIssuesReferences": [{"number": 5}], "headRefOid": SHA},
+                               {"number": 10, "closingIssuesReferences": [{"number": 3}], "headRefOid": "b" * 40}])
         if a[:2] == ["issue", "list"]:
-            return json.dumps([{"number": 7}])
+            label = a[a.index("--label") + 1]
+            return json.dumps({"accepted": [{"number": 7}], "lane:bugfix-reproduced": [{"number": 4}, {"number": 7}]}.get(label, []))
         return ""
 
     monkeypatch.setattr(ap, "gh", fake_gh)
@@ -292,9 +319,12 @@ def test_c3_after_the_reset_the_sweep_runs_the_refused_job_again_once(tmp_path, 
     assert ap.main(["sweep", "model-limited"]) == 0
     assert ["api", "-X", "POST", "repos/o/r/actions/runs/55/rerun-failed-jobs"] in calls, calls
     continues = [a for a in calls if a[:2] == ["issue", "edit"] and "autopilot:continue" in a]
-    assert [a[2] for a in continues] == ["7"], calls
+    assert sorted(a[2] for a in continues) == ["4", "7"], calls
+    assert not [a for a in calls if "runs/56/rerun-failed-jobs" in " ".join(a)], calls
     assert not ap.board_state("o/r", 8, "pr")[0].get("model_limited")
+    assert not ap.board_state("o/r", 10, "pr")[0].get("model_limited"), "an old head's review waits for nothing"
     assert not ap.board_state("o/r", 7)[0].get("model_limited")
+    assert not ap.board_state("o/r", 4)[0].get("model_limited"), "an issue a policy lane accepted is reached"
     assert ap.board_state("o/r", 9, "pr")[0].get("model_limited"), "before its reset, it still waits"
     # Once: the key is gone, so the next pass does nothing more.
     calls.clear()

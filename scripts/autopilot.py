@@ -2659,7 +2659,10 @@ def next_step(state):
     # on the pull request's board, or the issue's before one exists): it
     # waits on no person, and the hourly sweep runs that job again after
     # the reset. A pull request a person has (`needs-human`) is theirs.
-    limited = model_reset((pr or {}).get("model_limited")) or model_reset(issue.get("model_limited"))
+    pr_limited = (pr or {}).get("model_limited")
+    if model_limit_stale(pr_limited, (pr or {}).get("head") or ""):
+        pr_limited = None
+    limited = model_reset(pr_limited) or model_reset(issue.get("model_limited"))
     if limited and "needs-human" not in ((pr or {}).get("labels") or []):
         return wait("model", MODEL_WHO, model_wait_why(limited))
     if not pr:
@@ -2974,11 +2977,24 @@ def model_waits(reset):
     return {"role": MODEL_WHO, "what": model_wait_why(reset), "step": f"model@{int(reset)}"}
 
 
-def model_limit_step(board, now=None):
+def model_limit_stale(limited, head):
+    """Whether a review's `model_limited` (its `head`) was written for a
+    commit other than HEAD, the pull request's head now: a push since
+    starts a review of its own, so the refused one waits for nothing.
+    False when either is unknown, or for a round's or a run's key. Pure."""
+    if not isinstance(limited, dict) or limited.get("job") != "review":
+        return False
+    was = str(limited.get("head") or "")
+    return bool(was and head and was != head)
+
+
+def model_limit_step(board, now=None, head=""):
     """What the hourly sweep does for an item whose job the model's usage
     limit refused (#1330, `model_limited` on its board): "" until the reset
     passed; then `rerun` (the failed jobs of the review's run, `job:
     review`) or `continue` (`autopilot:continue`, for a round or a run).
+    `clear` (the key off, nothing run) for a review's key written for a
+    head other than HEAD (model_limit_stale): its run is the old head's.
     The sweep clears the key in the same pass, whatever the action did, so
     the job runs again once. Pure but for the clock. Returns (what, why)."""
     board = board if isinstance(board, dict) else {}
@@ -2986,6 +3002,8 @@ def model_limit_step(board, now=None):
     reset = model_reset(limited)
     if not reset:
         return "", "no job waits for the model's usage limit"
+    if model_limit_stale(limited, head):
+        return "clear", "the review the model's limit refused was of an earlier head: a push since starts its own"
     now = time.time() if now is None else now
     if reset > now:
         return "", f"the model's usage limit resets at {model_when(reset)}"
@@ -10088,21 +10106,36 @@ def model_limited_end(repo, number, pr, mode, reset):
     return 0
 
 
+def accepting_labels(policy):
+    """The labels an accepted issue carries: `accepted` (a person's) and
+    `lane:<name>` of each lane the policy accepts by policy with no parent
+    (#1231), the labels the sweep's core pass searches. Pure."""
+    lanes = (policy or {}).get("lanes") or {}
+    return ["accepted"] + [f"lane:{name}" for name, lane in lanes.items()
+                           if isinstance(lane, dict) and lane.get("accept") == "policy" and not (lane.get("origin") or {}).get("parent")]
+
+
 def sweep_model_limited(repo, now=None):
     """The hourly sweep's pass for the jobs the model refused for its usage
-    limit (#1330): every open autopilot pull request and accepted issue of
-    REPO whose board carries `model_limited`, model_limit_step's answer
+    limit (#1330): every open autopilot pull request and accepted issue (a
+    person's `accepted` or a policy lane's `lane:<name>`, accepting_labels)
+    of REPO whose board carries `model_limited`, model_limit_step's answer
     acted on once the reset passed. The key (and its wait) comes off before
     the action, so a job runs again once; a board that cannot be cleared is
     left for the next pass, with nothing done. Returns what failed."""
     failed = []
-    prs = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,closingIssuesReferences",
+    prs = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,closingIssuesReferences,headRefOid",
                         "--limit", "100") or "[]")
-    issues = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--label", "accepted", "--json", "number", "--limit", "1000") or "[]")
-    items = [(p.get("number"), "pr", next((c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")), None))
-             for p in prs if isinstance(p, dict)]
-    items += [(i.get("number"), "issue", i.get("number")) for i in issues if isinstance(i, dict)]
-    for n, item, issue in items:
+    items = [(p.get("number"), "pr", next((c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")), None),
+              str(p.get("headRefOid") or "")) for p in prs if isinstance(p, dict)]
+    seen = set()
+    for label in accepting_labels(autonomy.policy_in_force()):
+        issues = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--label", label, "--json", "number", "--limit", "1000") or "[]")
+        for i in issues:
+            if isinstance(i, dict) and i.get("number") and i["number"] not in seen:
+                seen.add(i["number"])
+                items.append((i["number"], "issue", i["number"], ""))
+    for n, item, issue, head in items:
         if not n:
             continue
         name = f"#{n}"
@@ -10113,7 +10146,7 @@ def sweep_model_limited(repo, now=None):
             continue
         if not intact or not st.get("model_limited"):
             continue
-        what, why = model_limit_step(st, now)
+        what, why = model_limit_step(st, now, head)
         print(f"{name}: {why}")
         if not what:
             continue

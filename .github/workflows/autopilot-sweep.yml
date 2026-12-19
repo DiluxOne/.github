@@ -653,7 +653,7 @@ jobs:
 
       # #1330: a job the model refused for its usage limit (`model_limited`
       # on the board of an open autopilot pull request or an accepted
-      # issue, written by the review's verdict step or the run's end) runs
+      # issue, `accepted` or a policy lane's `lane:<name>`, written by the review's verdict step or the run's end) runs
       # again once its reset passed: the review's failed jobs re-run, with
       # this token's actions: write, or `autopilot:continue` on the issue
       # for a round or a run. The key comes off first, whatever the action
