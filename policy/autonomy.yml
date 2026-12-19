@@ -281,10 +281,14 @@ lanes:
     # The release lane's own bug too (#699): dilux-bot opens it from a
     # failed release scenario, its run is the reproduction (the Problem's
     # `Reproduced by:` line), and with no test to check, a person merges it.
+    # And a failing nightly run on `main` (#1328): weekly-failure.yml opens
+    # the `ci:weekly` issue as dilux-bot, its PRD read from the run, the run
+    # its reproduction (`Reproduced by: <run> nightly run on main.`); same
+    # proofs, same caps, and a person merges its fix.
     origin:
-      workflows: [issue-repro.yml, release-lane.yml]
+      workflows: [issue-repro.yml, release-lane.yml, weekly-failure.yml]
     repositories: ["*"]
-    evidence: The failing test the reproduction wrote, named in the PRD with its SHA-256; the fix makes it pass in the sandbox, unchanged. For a bug the release lane opened, the lane's run and the scenario that failed in it (no test, so a person merges the fix).
+    evidence: The failing test the reproduction wrote, named in the PRD with its SHA-256; the fix makes it pass in the sandbox, unchanged. For a bug the release lane opened, the lane's run and the scenario that failed in it; for a failing nightly run on main, that run and the tests that failed in it (no test to check either way, so a person merges the fix).
     merge: {max-risk: medium, max-complexity: medium}
     constitution-merge: {max-risk: high, max-complexity: medium}
 
