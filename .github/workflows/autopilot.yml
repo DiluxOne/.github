@@ -278,9 +278,9 @@ name: Autopilot
 #
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
-# `needs-human`), or, in `guided` mode (policy/autonomy.yml, autopilot-mode,
-# #247), it asked a maintainer a question and waits (`asked` on the issue's
-# board, #802):
+# `needs-human`), or, when the autopilot asks (policy/autonomy.yml,
+# autopilot-mode, #247, #1346), it asked a maintainer a question and waits
+# (`asked` on the issue's board, #802):
 # their answer, in their own words, brings it back (review-reply.yml) and
 # reaches its prompt, on the issue before its pull request exists too
 # (#924); or the run continues; otherwise this workflow says so
@@ -1405,7 +1405,7 @@ jobs:
             exit 0
           fi
           AUTOPILOT_RUN="$RUN_URL" python3 .dx-central/scripts/autopilot.py board
-          # What maintainers answered its last question (#247, guided mode),
+          # What maintainers answered its last question (#247, when it asks),
           # or the hint they gave after a stop, a silent or an unfinished
           # run (#540): the comments after the last of those, or all of them
           # when there is none, on the pull request and the issue, by those
