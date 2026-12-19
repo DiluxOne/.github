@@ -133,6 +133,12 @@ Its `nightly` key (#1328) holds the tests a later nightly run on `main`
 failed that a `ci:weekly` issue's PRD does not name ({"also": [...],
 "run"}, scripts/weekly-failure.sh), shown as the board's Also failing row
 (nightly_row); the PRD itself is never edited.
+Its `parts` key (#1357) is the record of a split issue's parts, written only
+by scripts/split.py: rows {part, repo (owner/repo), issue, criteria,
+depends_on, state}, shown as the board's one Parts table (parts_table,
+parse_parts); `split` says whether it was split or coded whole and why (the
+Split row), `parts_extra` counts the parts opened for what G6 found unmet on
+main, and `split_end` whether the end closed it or asked a person.
 Its `repro` key (#801) is where a bug's reproduction stands, in place of
 the labels it kept: {"step", "layer", "reason", "at"}, `step` one of
 REPRO_STEPS, `layer` one of repro-ways.py's LAYERS; the triage writes it
@@ -790,6 +796,54 @@ def nightly_row(n):
     return f"| Also failing | {tests}{more}, not named in the PRD" + (f" ({run})" if run else "") + " |"
 
 
+# #1357: the record of a split issue's parts (`parts` on its board, written
+# only by scripts/split.py), shown as the board's one Parts table: each row
+# with its own repository (`owner/repo`), so a family of repositories can
+# share the format. Parsed back by parse_parts, matched by repository and
+# number, never by text.
+PARTS_HEAD = "| Part | Repository | Sub-issue | Criteria | Depends on | State |"
+PART_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PART_ROW = re.compile(r"^\| ([A-Za-z0-9_-]+) \| ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) \| \[#([0-9]+)\]\(https://github\.com/\2/issues/\3\) \| "
+                      r"([A-Za-z0-9, ]*) \| ([A-Za-z0-9_, -]*) \| ([a-z]+) \|$")
+
+
+def parts_table(rows):
+    """The Parts table of a split issue's record, None when it has none."""
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        if not (isinstance(r, dict) and PART_REPO.match(str(r.get("repo") or "")) and isinstance(r.get("issue"), int)
+                and re.fullmatch(r"[A-Za-z0-9_-]+", str(r.get("part") or ""))):
+            continue
+        crit = ", ".join(c for c in (r.get("criteria") or []) if re.fullmatch(r"C[0-9]+", str(c)))
+        deps = ", ".join(d for d in (r.get("depends_on") or []) if re.fullmatch(r"[A-Za-z0-9_-]+", str(d))) or "-"
+        state = str(r.get("state") or "waiting") if re.fullmatch(r"[a-z]+", str(r.get("state") or "waiting")) else "waiting"
+        out.append(f"| {r['part']} | {r['repo']} | [#{r['issue']}](https://github.com/{r['repo']}/issues/{r['issue']}) | {crit} | {deps} | {state} |")
+    if not out:
+        return None
+    return "**Parts**\n\n" + PARTS_HEAD + "\n| --- | --- | --- | --- | --- | --- |\n" + "\n".join(out)
+
+
+def parse_parts(text):
+    """The rows of the Parts table in TEXT (a board), [] when it has none."""
+    rows = []
+    for line in (text or "").split("\n"):
+        m = PART_ROW.match(line.strip())
+        if m:
+            rows.append({"part": m.group(1), "repo": m.group(2), "issue": int(m.group(3)),
+                         "criteria": [c.strip() for c in m.group(4).split(",") if c.strip()],
+                         "depends_on": [d.strip() for d in m.group(5).split(",") if d.strip() and d.strip() != "-"], "state": m.group(6)})
+    return rows
+
+
+def split_row(split):
+    """The board's Split row (#1357): coded whole and why, or split."""
+    if not isinstance(split, dict) or split.get("verdict") not in ("whole", "parts"):
+        return None
+    if split["verdict"] == "parts":
+        return "| Split | ✂ into parts that each ship alone (the Parts table below): it closes once every part merged and its criteria pass on main |"
+    return f"| Split | {clean(split.get('why') or 'coded whole')} |"
+
+
 def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held="", state=None, intact=True, raw_state="", lane=None):
     rows = ["| Gate | State |", "| --- | --- |"]
     rows.append(f"| G1 Issue ready | {'✓ the PRD follows the schema' if ready else '✗ see the G1 comment'} |")
@@ -842,14 +896,20 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         rows.append(f"| G7 Merged | ✓ #{merged.get('pull_request')} by {by} at {merged.get('at')}; receipt in `receipts/issues/{number}/merged-{merged.get('at')}.json` |")
     if not intact:
         rows.append("| State | ✗ the board's state was edited by hand: the bot sets nothing on it and mentions nobody; a maintainer restores it |")
+    row = split_row((state or {}).get("split")) if intact else None
+    if row:
+        rows.append(row)
     row = waits_row((state or {}).get("waits")) if intact else None
     if row:
         rows.append(row)
+    # #1357: a split issue's parts, its one Parts table.
+    parts = parts_table((state or {}).get("parts")) if intact else None
     # The state block, hidden (#564): carried as it was when it was edited
     # by hand, so a person's edit is never given a valid hash.
     block = raw_state if not intact else (state_block(state) if state else "")
     mark = f"{SEAL_MARK}\n" if last_seal else ""
-    return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + f"\n\n{AI}" + (f"\n{block}" if block else "")
+    return (f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + (f"\n\n{parts}" if parts else "") + f"\n\n{AI}"
+            + (f"\n{block}" if block else ""))
 
 
 def pr_board_text(state=None, intact=True, raw_state=""):
@@ -1387,6 +1447,11 @@ Normal
     check("C5 its state is carried, hidden, at the end", wb.rstrip().endswith(blk), True)
     check("C5 a role is named as one", waits_row({"role": "a maintainer", "what": "accept it", "url": "https://github.com/o/r/issues/7"}), "| Waits on | a maintainer: accept it ([link](https://github.com/o/r/issues/7)) |")
     check("C5 a link that is not GitHub's is not linked", "evil" in (waits_row({"who": "alice", "what": "x", "url": "https://evil.example"}) or ""), False)
+    split_rows = [{"part": "A", "repo": "o/a", "issue": 4, "criteria": ["C1", "C2"], "depends_on": [], "state": "merged"},
+                  {"part": "B", "repo": "o/b", "issue": 5, "criteria": ["C3"], "depends_on": ["A"], "state": "waiting"}]
+    check("#1357: the Parts table, each row's repository, parsed back unchanged",
+          (parse_parts(parts_table(split_rows)), parts_table([]), "| B | o/b | [#5](https://github.com/o/b/issues/5) | C3 | A | waiting |" in parts_table(split_rows)),
+          (split_rows, None, True))
     parts = open_parts([{"state": "OPEN", "url": "https://github.com/o/a/issues/1"}, {"state": "CLOSED", "url": "https://github.com/o/b/issues/2"},
                         {"state": "OPEN", "url": "https://github.com/o/c/issues/3"}, {"state": "OPEN", "url": "https://evil.example/4"}])
     check("#1304 C4 an issue's open parts are what it waits on, each with its URL, never a closed one or a link off GitHub",

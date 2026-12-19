@@ -800,6 +800,34 @@ def self_test():
     ok("slice: no heading, comment or mention", slice_text("## Title\n<!-- x --> for @me"), "Title for ＠me")
     body = part_body(prd(3), {"id": "B", "criteria": ["C3"], "slice": "B."}, "o/r#1", ["#4 (part A)"])
     ok("part: its criteria by id, and passes G1", (re.findall(r"C\d+:", body), schema.check(body)["ok"], "Depends on: #4 (part A)." in body), (["C3:"], True, True))
+    ok("check: a cycle and an unknown part are refused",
+       [any("cycle" in w for w in check({"parts": [{"id": "A", "criteria": ["C1"], "depends_on": ["B"]}, {"id": "B", "criteria": ["C2", "C3"], "depends_on": ["A"]}]}, prd(3))),
+        any("no part" in w for w in check({"parts": [{"id": "A", "criteria": ["C1"], "depends_on": ["Z"]}, {"id": "B", "criteria": ["C2", "C3"]}]}, prd(3)))], [True, True])
+    ok("verdict: twice again, then whole", [verdict([["x"]] * n) for n in (1, 2, 3)], ["retry", "retry", "whole"])
+    rows = [{"part": "A", "repo": "o/a", "issue": 1, "criteria": ["C1"], "depends_on": [], "state": "started"},
+            {"part": "B", "repo": "o/b", "issue": 2, "criteria": ["C2"], "depends_on": ["A"], "state": "waiting"}]
+    states = {("o/a", 1): "open", ("o/b", 2): "open"}
+
+    def state_of(repo, n):
+        if states[(repo, n)] == "fail":
+            raise RuntimeError("502")
+        return states[(repo, n)]
+    ok("ready: B waits on A, by A's own repository", ready(rows, "o/b", 2, state_of), "wait")
+    states[("o/a", 1)] = "fail"
+    ok("ready: unknown when GitHub does not answer", ready(rows, "o/b", 2, state_of), "unknown")
+    states[("o/a", 1)] = "merged"
+    started, saved, ended = [], [], []
+    io = {"rows": lambda: [dict(r) for r in rows], "state": state_of, "busy": lambda r, n: False, "start": lambda r, n: started.append((r, n)),
+          "save": saved.append, "end": ended.append}
+    advance("o/a", 9, io)
+    ok("advance: B starts once A merged", (started, saved[-1][0]["state"], ended), ([("o/b", 2)], "merged", []))
+    made = []
+    eio = {"body": lambda r, n: prd(2, "\n### Spec: tests\n\n- C1 → tests/a.py\n- C2 → tests/b.py\n"), "unmet": lambda b: [("C2", "no test")],
+           "create": lambda t, b: made.append(b) or 7, "type": lambda n: None, "link": lambda n: None, "save": lambda rs, x: None,
+           "close": lambda t: made.append("closed"), "ask": lambda t: made.append("asked")}
+    ok("end: one more part with what is unmet, then a person", (end("o/a", 9, {"title": "x", "body": prd(2)}, rows, 0, eio),
+                                                             re.findall(r"C\d+:", made[0]), end("o/a", 9, {"title": "x", "body": prd(2)}, rows, 2, eio)),
+       ("extra", ["C2:"], "asked"))
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 

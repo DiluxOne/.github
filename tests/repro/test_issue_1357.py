@@ -322,3 +322,31 @@ def test_c6_every_part_merged_validates_the_parent_on_main_and_closes_it_only_wh
     gh.states[(REPO, 43)] = "merged"
     s.advance(REPO, 30, gh.io())
     assert len(gh.ended) == 1
+
+
+def test_c7_a_record_of_two_repositories_is_answered_by_each_rows_repository_with_no_change_of_format():
+    s = split()
+    two = record(lambda part: "O/b" if part == "B" else "O/a")
+    gh = Parts(two, {("O/a", 41): "merged", ("O/b", 42): "open", ("O/a", 43): "open"})
+    # Each row is matched and asked by its own repository and number, never by text.
+    assert s.ready(two, "O/b", 42, gh.state) == "go"
+    assert s.ready(two, "O/a", 42, gh.state) == "", "O/a#42 is no part: the repository is part of the match"
+    assert ("O/a", 41) in gh.asked and all(r in ("O/a", "O/b") for r, _ in gh.asked)
+    gh.asked.clear()
+    assert [(r["repo"], r["issue"]) for r in s.next_parts(two, gh.state)] == [("O/b", 42), ("O/a", 43)]
+    assert set(gh.asked) <= {("O/a", 41), ("O/b", 42), ("O/a", 43)} and ("O/b", 42) in gh.asked
+    s.advance("O/a", 30, gh.io())
+    assert set(gh.started) == {("O/b", 42), ("O/a", 43)}
+    # A dependency in another repository: B depends on A of O/a, and waits while O/a#41 is open.
+    gh2 = Parts(two, {("O/a", 41): "open", ("O/b", 42): "open", ("O/a", 43): "open"})
+    assert s.ready(two, "O/b", 42, gh2.state) == "wait"
+    # The board's one Parts table renders each row's repository, and parses back to the same rows.
+    r = load("receipts_1357", "receipts.py")
+    table = r.parts_table(two)
+    assert "| Part | Repository | Sub-issue | Criteria | Depends on | State |" in table
+    assert "| B | O/b | [#42](https://github.com/O/b/issues/42) | C5, C6, C7, C8 | A | waiting |" in table
+    assert r.parse_parts(table) == [{k: v for k, v in row.items()} for row in two]
+    board = r.board_text(30, True, None, None, state={"parts": two})
+    assert board.count("| Part | Repository |") == 1 and r.parse_parts(board) == two
+    # The record a board holds is the same format, whatever the repositories (C1's rows are one repository).
+    assert r.parse_parts(r.parts_table(record())) == record()
