@@ -303,3 +303,33 @@ def test_c2_a_bug_issue_from_before_1381_is_never_settled(monkeypatch, hub, tmp_
     hub.revert_opened(merged=True)
     hub.issues[40]["body"] = re.sub(r"<!--[^>]*-->\n?", "", hub.issues[40]["body"])
     assert scan(monkeypatch, hub, tmp_path) == []
+
+
+def test_c3_a_revert_closed_without_merging_is_turned_down(monkeypatch, hub, tmp_path):
+    hub.revert_opened(merged=False)
+    plan = scan(monkeypatch, hub, tmp_path)
+    assert plan == [{"kind": "settle", "repo_id": 7, "issue": 40}]
+    act(monkeypatch, hub, plan[0])
+    # The Bug issue closes as not planned...
+    closes = hub.calls_of("issue", "close", "40")
+    assert len(closes) == 1 and "not planned" in closes[0]
+    assert (hub.issues[40]["state"], hub.issues[40]["state_reason"]) == ("closed", "not_planned")
+    # ...`reverted` comes off the original, and nothing reopens.
+    assert any("--remove-label" in c and "reverted" in c for c in hub.calls_of("pr", "edit", "12"))
+    assert "reverted" not in hub.pulls[12]["labels"]
+    assert hub.calls_of("issue", "reopen") == []
+    assert hub.issues[9]["state"] == "closed"
+    # Settled once.
+    assert scan(monkeypatch, hub, tmp_path) == []
+
+
+def test_c3_a_bug_issue_closed_as_not_planned_is_turned_down(monkeypatch, hub, tmp_path):
+    hub.revert_opened()
+    del hub.pulls[41]
+    hub.issues[40].update(state="closed", state_reason="not_planned")
+    plan = scan(monkeypatch, hub, tmp_path)
+    act(monkeypatch, hub, plan[0])
+    assert hub.calls_of("issue", "close") == []  # already closed as not planned
+    assert "reverted" not in hub.pulls[12]["labels"]
+    assert hub.calls_of("issue", "reopen") == []
+    assert scan(monkeypatch, hub, tmp_path) == []

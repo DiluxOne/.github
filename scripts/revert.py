@@ -810,8 +810,16 @@ def act_settle(planned):
                    f"Reopened: #{original} is reverted ({where}), the default branch went red after it merged; the cause is this issue's to fix.\n\n{AI_LINE}")
         said = f"The revert of #{original} merged: its issues are reopened."
     else:
-        print("A revert turned down is left to the next change.")
-        return 0
+        # Turned down: the Bug issue closes as not planned, and the original
+        # is no longer `reverted`. Its issue was never reopened. A later
+        # sweep still finds this Bug issue (issue_for, every state), so the
+        # same merge is not proposed again.
+        if issue.get("state") != "closed":
+            gh("issue", "close", str(n), "--repo", repo, "--reason", "not planned", "--comment",
+               f"Closed as not planned: the revert ({where}) was closed without merging, so #{original} stays.\n\n{AI_LINE}")
+        if "reverted" in labels:
+            gh("pr", "edit", str(original), "--repo", repo, "--remove-label", "reverted")
+        said = f"The revert of #{original} was turned down: #{original} is no longer `reverted`, and its issues stay closed."
     gh("issue", "comment", str(n), "--repo", repo, "--body", f"{SETTLED}\n{said}\n\n{AI_LINE}")
     print(said if not PRIVATE else "Settled.")
     return 0
