@@ -224,3 +224,82 @@ def test_c1_the_issue_stays_closed_and_says_where_the_revert_is(monkeypatch, hub
     said = [c["body"] for c in hub.issues[9]["comments"]]
     assert len(said) == 1
     assert REVERT_URL in said[0] and "reopens once" in said[0]
+
+
+def scan(monkeypatch, hub, tmp_path):
+    """`revert.py scan` over DiluxOne/x, whose default branch is green: the
+    plan it writes."""
+    api, lines = hub.api, hub.api_lines
+    monkeypatch.setattr(hub.mod, "api", lambda path, *a: {"workflow_runs": []} if "/actions/runs?" in path else api(path, *a))
+    monkeypatch.setattr(hub.mod, "api_lines", lambda path, jq: (
+        [json.dumps({"full_name": REPO, "name": "x", "id": 7, "private": False, "default_branch": "main"})]
+        if path.startswith("installation/repositories") else lines(path, jq)))
+    monkeypatch.setattr(hub.mod, "repo_policy", lambda repo, default: {"autopilot": True})
+    out = tmp_path / "out"
+    out.write_text("")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    monkeypatch.setenv("DX_AUTOPILOT", "on")
+    try:
+        assert hub.mod.scan() == 0
+    finally:
+        monkeypatch.setattr(hub.mod, "api", api)
+        monkeypatch.setattr(hub.mod, "api_lines", lines)
+    monkeypatch.setenv("DX_AUTOPILOT", "")
+    return json.loads(next(l for l in out.read_text().splitlines() if l.startswith("plan="))[len("plan="):])
+
+
+def test_c2_the_issue_reopens_once_the_revert_merges(monkeypatch, hub, tmp_path):
+    hub.revert_opened(merged=True)
+    plan = scan(monkeypatch, hub, tmp_path)
+    assert plan == [{"kind": "settle", "repo_id": 7, "issue": 40}]
+    act(monkeypatch, hub, plan[0])
+    assert hub.issues[9]["state"] == "open"
+    assert len(hub.calls_of("issue", "reopen", "9")) == 1
+    assert REVERT_URL in hub.issues[9]["comments"][-1]["body"]
+    # Settled: the next sweep plans nothing, and nothing reopens twice.
+    assert scan(monkeypatch, hub, tmp_path) == []
+    act(monkeypatch, hub, plan[0])
+    assert len(hub.calls_of("issue", "reopen", "9")) == 1
+
+
+def test_c2_a_revert_still_open_settles_nothing(monkeypatch, hub, tmp_path):
+    hub.revert_opened()
+    assert scan(monkeypatch, hub, tmp_path) == []
+    assert hub.issues[9]["state"] == "closed"
+
+
+def test_c2_a_merge_a_person_reverts_by_hand_reopens_the_issue(monkeypatch, hub, tmp_path):
+    hub.revert_opened()
+    del hub.pulls[41]
+    hub.pulls[12]["labels"].remove("reverted")
+    # The Bug issue a person closes as completed: they reverted it by hand.
+    hub.issues[40].update(state="closed", state_reason="completed")
+    plan = scan(monkeypatch, hub, tmp_path)
+    assert plan == [{"kind": "settle", "repo_id": 7, "issue": 40}]
+    act(monkeypatch, hub, plan[0])
+    assert hub.issues[9]["state"] == "open"
+    assert scan(monkeypatch, hub, tmp_path) == []
+
+
+def test_c2_the_settle_decision(hub):
+    settle = getattr(hub.mod, "settle", None)
+    assert callable(settle), "revert.py has no settle (#1381)"
+    issue = {"number": 40, "state": "closed", "state_reason": "completed", "settled": False}
+    merged = {"number": 41, "state": "closed", "merged": True}
+    closed = {"number": 41, "state": "closed", "merged": False}
+    assert settle(issue, merged) == "reopen"
+    assert settle(issue, closed) == "turned-down"
+    assert settle({**issue, "state": "open", "state_reason": None}, {**closed, "state": "open"}) == "none"
+    assert settle(issue, None) == "reopen"
+    assert settle({**issue, "state_reason": "not_planned"}, None) == "turned-down"
+    assert settle({**issue, "state": "open"}, None) == "none"
+    assert settle({**issue, "settled": True}, merged) == "none"
+
+
+def test_c2_a_bug_issue_from_before_1381_is_never_settled(monkeypatch, hub, tmp_path):
+    # Its issues were reopened when the revert was proposed: reopening them
+    # again now would undo a fix made since.
+    hub.revert_opened(merged=True)
+    hub.issues[40]["body"] = re.sub(r"<!--[^>]*-->\n?", "", hub.issues[40]["body"])
+    assert scan(monkeypatch, hub, tmp_path) == []
