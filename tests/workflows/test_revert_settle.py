@@ -227,11 +227,11 @@ def test_c1_the_issue_stays_closed_and_says_where_the_revert_is(monkeypatch, hub
     assert REVERT_URL in said[0] and "reopens once" in said[0]
 
 
-def scan(monkeypatch, hub, tmp_path):
-    """`revert.py scan` over DiluxOne/x, whose default branch is green: the
-    plan it writes."""
+def scan(monkeypatch, hub, tmp_path, runs=()):
+    """`revert.py scan` over DiluxOne/x, whose default branch is green (or
+    has RUNS): the plan it writes."""
     api, lines = hub.api, hub.api_lines
-    monkeypatch.setattr(hub.mod, "api", lambda path, *a: {"workflow_runs": []} if "/actions/runs?" in path else api(path, *a))
+    monkeypatch.setattr(hub.mod, "api", lambda path, *a: {"workflow_runs": list(runs)} if "/actions/runs?" in path else api(path, *a))
     monkeypatch.setattr(hub.mod, "api_lines", lambda path, jq: (
         [json.dumps({"full_name": REPO, "name": "x", "id": 7, "private": False, "default_branch": "main"})]
         if path.startswith("installation/repositories") else lines(path, jq)))
@@ -361,3 +361,24 @@ def test_c4_nothing_that_depends_on_it_waits_while_the_revert_is_proposed(monkey
     # #9 says where the revert is: the pull request, or the Bug issue a person reverts from.
     said = "".join(c["body"] for c in hub.issues[9]["comments"])
     assert (REVERT_URL if way == "pull request" else f"https://github.com/{REPO}/issues/40") in said
+
+
+def test_c5_a_revert_turned_down_is_not_proposed_again(monkeypatch, hub, tmp_path):
+    hub.revert_opened(merged=False)
+    act(monkeypatch, hub, scan(monkeypatch, hub, tmp_path)[0])
+    assert "reverted" not in hub.pulls[12]["labels"] and hub.issues[40]["state_reason"] == "not_planned"
+    # main is still red on #12's merge, red again on its re-run, as when the revert was proposed.
+    red = {"id": 4, "status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": hub.merge, "workflow_id": 99,
+           "name": "Checks", "head_branch": "main", "html_url": RUN_URL}
+    green = {**red, "id": 3, "conclusion": "success", "run_attempt": 1, "head_sha": "before"}
+    pr = {"number": 12, "title": "fix(sync): retry once", "url": PR_URL, "head_sha": "head12", "head_ref": "fix/9-retry", "labels": []}
+    monkeypatch.setattr(hub.mod, "find_pr", lambda repo, sha, default: dict(pr) if sha == hub.merge else None)
+    monkeypatch.setattr(hub.mod, "failed_jobs", lambda repo, run_id: ["checks / PHP 8.3"])
+    monkeypatch.setattr(hub.mod, "checks_at", lambda repo, sha: {"checks / PHP 8.3": "success"})
+    monkeypatch.setattr(hub.mod, "infra_line", lambda repo, run: "")
+    # The same red with no revert before it is proposed: the scan reads it.
+    assert hub.mod.assess(red, pr, ["checks / PHP 8.3"], {"checks / PHP 8.3": "success"})[0] == "revert"
+    plan = scan(monkeypatch, hub, tmp_path, runs=[red, green])
+    assert [p for p in plan if p["kind"] == "revert"] == []
+    assert "already reverted" in (tmp_path / "summary").read_text()
+    assert hub.calls_of("issue", "create") == []
