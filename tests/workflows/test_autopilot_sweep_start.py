@@ -71,6 +71,9 @@ elif cmd[:1] == ["may-start"]:
     if seen["ISSUE_TYPE"] == "Bug" and "reproduce:" not in (seen["REPO_POLICY_TEXT"] or ""):
         print("a bug needs a way to reproduce it"); sys.exit(2)
     print("ready")
+elif cmd[:1] == ["blockers"]:
+    # #1347: nothing it depends on is open.
+    print(os.environ.get("FAKE_BLOCKERS", "[]"))
 elif cmd[:1] == ["taken"]:
     sys.exit(0)
 elif cmd[:1] == ["runs-busy"]:
@@ -316,3 +319,18 @@ def test_a_repository_s_policy_that_cannot_be_read_starts_nothing(tmp_path):
 def test_the_step_reads_the_organisation_s_kill_switch():
     env = steps.step("autopilot-sweep.yml", "Start a missed one", job="sweep").get("env") or {}
     assert env.get("DX_AUTOPILOT") == "${{ vars.DX_AUTOPILOT }}", env
+
+
+def test_a_stale_dependency_wait_comes_off_once_nothing_blocks_it(tmp_path):
+    """#1347: a `dependency` key left on the board (its link removed, its
+    blocker closed as not planned, `unblock` failed) is cleared by the sweep
+    once no blocker is open, and the issue starts; an open one keeps it."""
+    ran, log = sweep(tmp_path / "none", FAKE_BOARD='{"dependency": "#7"}')
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "receipts.py state set dependency=" in log, log
+    assert continued(ran), ran.stdout
+    ran, log = sweep(tmp_path / "open", FAKE_BOARD='{"dependency": "#7"}', FAKE_BLOCKERS="[7]")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "receipts.py state set dependency=" not in log and not continued(ran), log
+    ran, log = sweep(tmp_path / "unset")
+    assert "receipts.py state set dependency=" not in log, log

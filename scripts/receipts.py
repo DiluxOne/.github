@@ -14,6 +14,14 @@ signed by GitHub and show as Verified.
                            Type from ISSUE_TYPE or GitHub, the kind from KIND):
                            one that fails is not sealed, exit 3, its errors
                            as JSON on stdout; a check that cannot run, exit 2
+  receipts.py last-seal    the last seal of the PRD, as JSON: exit 1, printing
+                           nothing, when never sealed, 2 when it could not
+                           be read (#1347: kept before an answer's seal)
+  receipts.py reseal-prd   SEAL (a file holding a seal last-seal printed)
+                           written again as the newest, with a new `at` and
+                           `restored` (the `at` it had): its PRD, who
+                           accepted, how and its policy unchanged (#1347:
+                           an answer whose body edit failed is undone)
   receipts.py sealed-at    when the PRD as it stands was first sealed (#1202):
                            the oldest of the last seals that share its hash,
                            so a re-acceptance of an unchanged PRD keeps it;
@@ -109,7 +117,8 @@ signed by GitHub and show as Verified.
 
 Environment: GH_TOKEN; GITHUB_REPOSITORY (owner/name); NUMBER (the issue);
 BODY (a file holding the issue's body); ACCEPTED_BY and ACCEPTED_HOW
-(seal-prd; `own-bug` for a maintainer's own Bug, #564); AUTHOR (own-bug); POLICY_REF
+(seal-prd; `own-bug` for a maintainer's own Bug, #564; `answer`, with
+ANSWER_URL, for a decider's answer written into the accepted PRD, #1347); AUTHOR (own-bug); POLICY_REF
 (the commit of DiluxOne/.github whose policy applied); RECEIPTS_FIXTURE (a
 directory standing in for the branch, and for the board's comment and the
 mentions, under comments/<n>/, for the self-test).
@@ -194,15 +203,48 @@ def now():
 OWN_BUG = "own-bug"
 
 
-def seal(number, body, accepted_by, policy_ref, at, how=None):
+ANSWER = "answer"
+
+
+def seal(number, body, accepted_by, policy_ref, at, how=None, answer_url=None, answered_by=None):
     # The text too (#588, choice 5a): what changed since the seal can be
     # said; it is public on the issue already. `how` (#564): `own-bug` when
-    # the triage accepted a maintainer's own Bug with its writing.
+    # the triage accepted a maintainer's own Bug with its writing; `answer`
+    # (#1347) when a decider's answer to the engine's question was written
+    # into the accepted PRD, with that answer's URL. An answer on an own-bug
+    # acceptance keeps `own-bug` and its author (answer_seal_who), the
+    # answer's URL and who answered it apart (`answered_by`).
     s = {"kind": "prd-seal", "issue": number, "prd_sha256": prd_hash(body), "prd": schema_mod.part_text(body, "prd"),
          "accepted_by": accepted_by, "at": at, "policy": f"DiluxOne/.github@{policy_ref}" if policy_ref else None}
     if how:
         s["how"] = how
+    if how in (ANSWER, OWN_BUG) and answer_url:
+        s["answer"] = answer_url
+    if answered_by:
+        s["answered_by"] = answered_by
     return s
+
+
+def answer_seal_who(prev, answerer):
+    """(accepted_by, how, answered_by) of the seal of a decider's answer
+    (#1347) after PREV, the last seal. A maintainer's own Bug (#564) has the
+    bot's `accepted` label, so its `own-bug` seal in its author's name is its
+    only acceptance: the answer keeps it (`how` and `accepted_by`) and says
+    who answered apart; any other acceptance is resealed in the answerer's
+    name, `how: answer`. Pure."""
+    if prev and prev.get("how") == OWN_BUG and prev.get("accepted_by"):
+        return prev.get("accepted_by"), OWN_BUG, answerer
+    return answerer, ANSWER, None
+
+
+def restored_seal(prev, at):
+    """PREV, a seal, written again at AT (#1347): the same PRD, who accepted
+    it, how and under which policy, so the acceptance it held holds again;
+    `restored` says the `at` it had. Pure."""
+    s = {k: v for k, v in (prev or {}).items() if k not in ("at", "restored")}
+    if s.get("kind") != "prd-seal" or not s.get("prd_sha256"):
+        raise ValueError("not a seal of a PRD")
+    return {**s, "at": at, "restored": (prev or {}).get("at")}
 
 
 def own_bug_accepted(last_seal, body, author):
@@ -267,6 +309,26 @@ def wait_verdict(get, tries, sleep):
         if i < tries - 1:
             sleep()
     return v
+
+
+def wait_live(body, read_body, read_seal, tries, sleep):
+    """(verdict, body) as wait_verdict waits, the body read again from the
+    issue (READ_BODY) before every try after the first (#1347): a run that
+    read the body just before the engine wrote a decider's answer into the
+    PRD and sealed it meets that seal with the text it sealed. A body that
+    cannot be read again keeps the last one. Pure but for its callables."""
+    seen = {"n": 0, "body": body}
+
+    def get():
+        if seen["n"]:
+            try:
+                seen["body"] = read_body()
+            except RuntimeError:
+                pass
+        seen["n"] += 1
+        return verdict(seen["body"], read_seal())
+    v = wait_verdict(get, tries, sleep)
+    return v, seen["body"]
 
 
 # --- what the policy decided in a person's place (#804; pure, tested) -------
@@ -823,6 +885,13 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         # A maintainer's own Bug (#564): accepted with its writing.
         elif last_seal.get("how") == OWN_BUG:
             by = f"{by}, their own Bug, accepted with its writing,"
+            link = str(last_seal.get("answer") or "")
+            if link:
+                by = f"{by} with {clean(last_seal.get('answered_by') or '?')}'s answer ({link if link.startswith('https://github.com/') else 'a comment'}) written into the PRD,"
+        # #1347: a decider's answer written into the accepted PRD, resealed.
+        elif last_seal.get("how") == ANSWER:
+            link = str(last_seal.get("answer") or "")
+            by = f"{by}, whose answer ({link if link.startswith('https://github.com/') else 'a comment'}) was written into the PRD,"
         rows.append(f"| G2 Accepted | ✓ by {by} at {last_seal.get('at')}; PRD sealed `{last_seal.get('prd_sha256', '')[:12]}` |")
     elif lane:
         # Every automatic decision links the rule it followed (#188).
@@ -1296,12 +1365,34 @@ Normal
     ls = seal(7, body, "policy (lane bugfix-reproduced)", "def456", "t")
     check("#188: a lane's sealed acceptance links the rule at its commit", "✓ by policy (lane bugfix-reproduced), [the rule](https://github.com/DiluxOne/.github/blob/def456/policy/autonomy.yml) at t" in board_text(7, True, ls, None), True)
     ob = seal(7, body, "boss", "abc123", "t", OWN_BUG)
+    old_body, new_body = "### Problem\n\nx\n", "### Problem\n\nx, answered\n"
+    bodies = iter([new_body])
+    check("#1347 C5: a wait reads the body again, and meets the answer's seal with the text it sealed",
+          wait_live(old_body, lambda: next(bodies), lambda: seal(5, new_body, "boss", "", "t"), 3, lambda: None), ("match", new_body))
+    def unreadable():
+        raise RuntimeError("HTTP 502")
+    check("#1347: a body that cannot be read again keeps the last one",
+          wait_live(old_body, unreadable, lambda: seal(5, new_body, "boss", "", "t"), 2, lambda: None), ("changed", old_body))
+    sa = seal(5, "### Problem\n\nx\n", "boss", "abc", "2026-01-01T00:00:00Z", ANSWER, "https://github.com/o/r/issues/5#issuecomment-1")
+    check("#1347 C5: an answer's seal says so, who answered and where; the board shows it",
+          (sa["how"], sa["accepted_by"], sa["answer"], "whose answer (https://github.com/o/r/issues/5#issuecomment-1) was written into the PRD" in board_text(5, True, sa, None)),
+          (ANSWER, "boss", "https://github.com/o/r/issues/5#issuecomment-1", True))
     check("C2 (#564): a maintainer's own Bug is sealed so, by its author", (ob["how"], ob["accepted_by"], "how" in s), (OWN_BUG, "boss", False))
     check("C2 (#564): it is accepted for its author, while the PRD is the sealed one",
           (own_bug_accepted(ob, body, "boss"), own_bug_accepted(ob, body, "Boss"), own_bug_accepted(ob, body.replace("turns dark", "turns light"), "boss")), (True, True, False))
     check("C2 (#564): never for someone else, never from a person's seal, never with no seal",
           (own_bug_accepted(ob, body, "alice"), own_bug_accepted(ob, body, ""), own_bug_accepted(s, body, "soydiloreto"), own_bug_accepted(None, body, "boss")), (False, False, False, False))
-    check("C2 (#564): the board says it was the author's own Bug", "✓ by boss, their own Bug, accepted with its writing, at t" in board_text(7, True, ob, None), True)
+    # #1347 C5: an answer on a maintainer's own Bug keeps its acceptance.
+    who = answer_seal_who(ob, "carol")
+    check("#1347 C5: an answer after an own-bug seal keeps own-bug and its author; after any other, it is the answerer's",
+          (who, answer_seal_who(s, "carol"), answer_seal_who(None, "carol")),
+          (("boss", OWN_BUG, "carol"), ("carol", ANSWER, None), ("carol", ANSWER, None)))
+    oba = seal(7, body, who[0], "abc", "t2", who[1], "https://github.com/o/r/issues/7#issuecomment-9", who[2])
+    check("#1347 C5: that seal is still the author's own-bug acceptance, and the board names the answer",
+          (own_bug_accepted(oba, body, "boss"), oba["answer"], oba["answered_by"],
+           "their own Bug, accepted with its writing, with carol's answer (https://github.com/o/r/issues/7#issuecomment-9) written into the PRD," in board_text(7, True, oba, None)),
+          (True, "https://github.com/o/r/issues/7#issuecomment-9", "carol", True))
+    check("C2 (#564): the board says it was the author's own Bug","✓ by boss, their own Bug, accepted with its writing, at t" in board_text(7, True, ob, None), True)
     check("#188: a person whose login starts with policy is a person", "policyfoo at" in board_text(7, True, seal(7, body, "policyfoo", "x", "t"), None), True)
     check("#188: a lane's label alone is no acceptance", "not sealed" in board_text(7, True, None, None, None, ["lane:platform"]), True)
     mb = board_text(7, True, s, dict(receipt(7, body, s, pr, {}, "abc123", "t"), merged_by="policy"))
@@ -1704,6 +1795,37 @@ Normal
                                env=dict(os.environ, RECEIPTS_FIXTURE=d1202, GITHUB_REPOSITORY="o/r", NUMBER="7", BODY=bf, ISSUE_TYPE="Bug", KIND="no-such-kind"))
         check("#1202 seal-prd: a check that cannot run exits 2, seals nothing and is no G3 verdict",
               (c1202.returncode, c1202.stdout, os.path.isdir(os.path.join(d1202, "issues"))), (2, "", False))
+    prev1347 = seal(9, prd1202, "policy (bugfix)", "abc", "2026-01-01T00:00:00Z", OWN_BUG, "u")
+    back = restored_seal(prev1347, "2026-01-02T00:00:00Z")
+    check("#1347 restored_seal: the same PRD, who and how, a new at, and the at it had",
+          ({k: v for k, v in back.items() if k not in ("at", "restored")} == {k: v for k, v in prev1347.items() if k != "at"},
+           back["at"], back["restored"]), (True, "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"))
+    try:
+        restored_seal({"kind": "receipt"}, "x")
+        bad = False
+    except ValueError:
+        bad = True
+    check("#1347 restored_seal: anything but a PRD's seal is refused", bad, True)
+    with tempfile.TemporaryDirectory() as d1347:
+        e1347 = dict(os.environ, RECEIPTS_FIXTURE=d1347, GITHUB_REPOSITORY="o/r", NUMBER="9")
+        cli = lambda *a, **env: subprocess.run([sys.executable, os.path.abspath(__file__), *a], capture_output=True, text=True, env=dict(e1347, **env))
+        none = cli("last-seal")
+        os.makedirs(os.path.join(d1347, "issues", "9"))
+
+        def put1347(name, obj):
+            with open(os.path.join(d1347, "issues", "9", name), "w", encoding="utf-8") as fh:
+                json.dump(obj, fh)
+        put1347("prd-2026-01-01T00:00:00Z.json", prev1347)
+        got = cli("last-seal")
+        sf = os.path.join(d1347, "seal.json")
+        with open(sf, "w", encoding="utf-8") as fh:
+            fh.write(got.stdout)
+        put1347("prd-2026-01-01T00:00:01Z.json", dict(prev1347, at="2026-01-01T00:00:01Z", how=ANSWER, accepted_by="carol"))
+        rs = cli("reseal-prd", SEAL=sf)
+        last = json.loads(cli("last-seal").stdout)
+        check("#1347 cli: last-seal exits 1 when never sealed, prints the last; reseal-prd writes it again as the newest",
+              (none.returncode, none.stdout, json.loads(got.stdout) == prev1347, rs.returncode,
+               (last["how"], last["accepted_by"], last["restored"])), (1, "", True, 0, (OWN_BUG, "policy (bugfix)", "2026-01-01T00:00:00Z")))
     if not failed:
         print("all tests passed")
     return failed
@@ -1727,9 +1849,43 @@ def main(argv):
             print(json.dumps(refused))
             print(f"#{number}'s Spec does not pass G3: its PRD is not sealed.", file=sys.stderr)
             return 3
+        by, how, answered_by = os.environ.get("ACCEPTED_BY", "?"), os.environ.get("ACCEPTED_HOW") or None, None
+        if how == ANSWER:
+            # #1347: an answer on a maintainer's own Bug keeps its own-bug
+            # acceptance; a last seal that cannot be read seals nothing.
+            try:
+                by, how, answered_by = answer_seal_who(last_seal(repo, number), by)
+            except Exception as e:  # noqa: BLE001
+                print(f"error: the last seal could not be read: {e}", file=sys.stderr)
+                return 2
         at = now()
-        s = seal(number, body, os.environ.get("ACCEPTED_BY", "?"), policy_ref, at, os.environ.get("ACCEPTED_HOW") or None)
+        s = seal(number, body, by, policy_ref, at, how, os.environ.get("ANSWER_URL") or None, answered_by)
         write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD")
+        print(json.dumps(s))
+        return 0
+    if mode == "last-seal":
+        try:
+            last = last_seal(repo, number)
+        except Exception as e:  # noqa: BLE001 — unknown, never "not sealed"
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        if last:
+            print(json.dumps(last))
+        return 0 if last else 1
+    if mode == "reseal-prd":
+        import time
+        try:
+            prev = json.load(open(os.environ["SEAL"], encoding="utf-8"))
+            newest = (last_seal(repo, number) or {}).get("at") or ""
+            at = now()
+            while at <= newest:  # the newest, after the seal it undoes
+                time.sleep(1)
+                at = now()
+            s = restored_seal(prev, at)
+            write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD again")
+        except Exception as e:  # noqa: BLE001
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         print(json.dumps(s))
         return 0
     if mode == "seal-spec":
@@ -1757,7 +1913,15 @@ def main(argv):
         tries = int(argv[2]) if argv[1:2] == ["--wait"] and len(argv) > 2 else 1
         try:
             import time
-            v = wait_verdict(lambda: verdict(body, last_seal(repo, number)), tries, lambda: time.sleep(10))
+            if tries > 1 and repo and number and not os.environ.get("RECEIPTS_FIXTURE"):
+                # #1347: the body read again on each try; the text that
+                # matched goes back to BODY, for the steps after this one.
+                v, live = wait_live(body, lambda: issue_body(repo, number), lambda: last_seal(repo, number), tries, lambda: time.sleep(10))
+                if v == "match" and live != body and os.environ.get("BODY"):
+                    with open(os.environ["BODY"], "w", encoding="utf-8") as fh:
+                        fh.write(live)
+            else:
+                v = wait_verdict(lambda: verdict(body, last_seal(repo, number)), tries, lambda: time.sleep(10))
         except Exception as e:  # noqa: BLE001 — any failure to read is "unknown", never "unsealed" nor "changed"
             print(f"error: {e}")
             return 2

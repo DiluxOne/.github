@@ -113,6 +113,9 @@ elif cmd[:1] == ["verify-prd"]:
     sys.exit(0 if seal == "match" else 1)
 elif cmd[:1] == ["may-start"]:
     print("ready")
+elif cmd[:1] == ["blockers"]:
+    # #1347: nothing it depends on is open.
+    print(os.environ.get("FAKE_BLOCKERS", "[]"))
 elif cmd[:1] == ["taken"]:
     sys.exit(1 if os.environ.get("FAKE_TAKEN") else 0)
 """

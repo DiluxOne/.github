@@ -76,6 +76,12 @@ And an issue (#564), the first that applies:
   completing it        `incomplete`: the G1 comment says what  its author
   the answer           `needs-info`: the triage asked          its author
   an acceptance        complete, not `accepted` yet            the maintainer
+  its dependency       accepted, and the start found another
+                       open issue its PRD depends on (#1347,
+                       `dependency` on its board, cleared by
+                       any start or sweep that finds none
+                       open; never once a pull request closes
+                       it)                                     that issue
   the autopilot's work accepted, nobody holds it               the autopilot
 
 "The maintainer" is org.yml's maintainers; an outside contributor is only
@@ -122,6 +128,9 @@ import org  # noqa: E402  the organisation's App, from org.yml (#568)
 MARKER = "<!-- dx-waiting -->"
 BOT_LOGINS = (org.APP, org.BOT, f"app/{org.APP}")
 MAINTAINER, AUTHOR, AUTOPILOT, CHECKS, CLAIMANT = "the maintainer", "its author", "the autopilot", "the checks", "the claimant"
+# #1347: an accepted issue whose PRD depends on another open issue's work
+# waits on that issue (its board's `dependency`, written by the start).
+DEPENDENCY, DEPENDS = "its dependency", "the issue it depends on"
 LABEL = "run:waiting"
 
 FIELDS = """__typename
@@ -133,6 +142,7 @@ FIELDS = """__typename
         assignees(first: 5) { nodes { login } }
         comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         timelineItems(itemTypes: [LABELED_EVENT], last: 30) { nodes { ... on LabeledEvent { createdAt label { name } } } }
+        closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
       }
       ... on PullRequest {
         number title url createdAt isDraft
@@ -486,6 +496,14 @@ def lane_accepted(item, read=None, judge=None):
     return item
 
 
+def started(issue):
+    """Whether an open pull request already closes ISSUE (#1347): its
+    `dependency` wait on the board is then over, whatever the key still
+    says (the start clears it, autopilot.yml and the sweep). Pure."""
+    refs = issue.get("closedByPullRequestsReferences") or {}
+    return bool(refs.get("totalCount") or refs.get("nodes"))
+
+
 def issue_blocker(issue, deciders=None):
     """(what blocks it, on whom it waits) for one issue, or None when
     nothing waits on anyone (the triage has not answered yet, or it is one
@@ -508,6 +526,9 @@ def issue_blocker(issue, deciders=None):
         return "the answer", AUTHOR
     if "accepted" not in labels and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
+    dep = str(board.get("dependency") or "")
+    if "accepted" in labels and re.fullmatch(r"#\d+", dep) and not started(issue):
+        return DEPENDENCY, DEPENDS
     if "accepted" in labels:
         return "the autopilot's work", AUTOPILOT
     return None
@@ -531,6 +552,7 @@ ACTIONS = {
     "the claimed work": "open the pull request for the claimed issue",
     "completing it": "complete the issue: the G1 comment says what is missing",
     "the answer": "answer what the triage asked",
+    DEPENDENCY: "the issue it depends on is done and closed: then it starts on its own",
 }
 
 
@@ -589,6 +611,11 @@ def waits_of(item, maintainers):
         url = str(board_of(item)[0].get("queue_bug") or url)
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
+    if what == DEPENDENCY:
+        # #1347: the issue it waits on, by its full URL (rule 7).
+        repo = (item.get("repository") or {}).get("nameWithOwner") or ""
+        dep = str(board_of(item)[0].get("dependency") or "").lstrip("#")
+        url = f"https://github.com/{repo}/issues/{dep}" if repo and dep.isdigit() else url
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if what == "needs-human" and is_pr(item):
         # #1196 C4: the agent's stop that could not be compared with main.
@@ -1024,6 +1051,12 @@ def self_test():
     check("C3 the step is when it began: the label's last time", wi["step"], "completing it@2026-10-29T10:00:00Z")
     pr_ready = next(p for p in fx["prs"] if p["want"] == ["a person's merge", "the maintainer"])
     check("C3 a pull request's step is its head commit", waits_of(pr_ready, boss)["step"].startswith("a person's merge@"), True)
+    dep = next(i for i in fx["issues"] if i["title"] == "accepted, its dependency open")
+    check("#1347 C3: an accepted issue waiting on its dependency names that issue's URL, and nobody to mention",
+          (waits_of(dep, boss)["url"], "who" in waits_of(dep, boss)), ("https://github.com/DiluxOne/diluxone-users-wordpress/issues/7", False))
+    started_dep = {**dep, "closedByPullRequestsReferences": {"totalCount": 1}}
+    check("#1347 C3: a dependency key left on the board of an issue an open pull request already closes is no wait: the autopilot's work",
+          (issue_blocker(started_dep), issue_blocker({**dep, "closedByPullRequestsReferences": {"totalCount": 0}})[0]), (("the autopilot's work", AUTOPILOT), DEPENDENCY))
     check("C3 the autopilot's work names nobody", "who" in waits_of(next(i for i in fx["issues"] if i["title"] == "accepted"), boss), False)
     rc = _receipts()
     st, said = {}, []
