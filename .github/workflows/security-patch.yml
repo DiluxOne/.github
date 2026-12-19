@@ -112,7 +112,7 @@ jobs:
           path: .dx-central
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The claims and their stage
         id: plan
@@ -224,7 +224,7 @@ jobs:
 
       - name: The organisation's configuration (#197)
         if: matrix.p.act != 'finish'
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The fix and the version in production
         if: matrix.p.act != 'finish'
@@ -292,7 +292,7 @@ jobs:
 
       - name: The organisation's configuration (#197)
         if: matrix.p.act != 'finish'
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The tree on the version in production
         id: tree
@@ -479,7 +479,7 @@ jobs:
           path: .dx-central
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The build
         continue-on-error: true

@@ -208,7 +208,7 @@ jobs:
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
       - name: Accept it with its writing, when it is one
         id: own
         env:
@@ -269,7 +269,7 @@ jobs:
           persist-credentials: false
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The low reviewer from the policy
         id: policy
@@ -677,7 +677,7 @@ jobs:
           persist-credentials: false
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: Its reproduction waits, on its board
         id: mark
@@ -783,7 +783,7 @@ jobs:
           persist-credentials: false
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The low reviewer from the policy
         id: policy
@@ -928,7 +928,7 @@ jobs:
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
       - name: The issue, as data
         env:
           TITLE: ${{ github.event.issue.title }}
@@ -1087,7 +1087,7 @@ jobs:
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
       # scripts/steer-guard.sh is the decision, for this read and the one
       # after GitHub's API rate limit resets (#1200): a rate limit is no
       # denial, so the label stays and the job reads again after the reset.
@@ -1209,7 +1209,7 @@ jobs:
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
       - name: What the edit starts
         id: step
         env:

@@ -230,7 +230,7 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         if: steps.issue.outputs.issue != ''
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
       # The way, from the PRD of the one issue it closes (scripts/repro-lane.py
       # evidence). G7 checks that PRD against its seal and the test's
       # SHA-256 at the head itself; this job only runs the test.
