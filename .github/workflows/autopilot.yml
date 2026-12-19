@@ -1041,6 +1041,20 @@ jobs:
                 no_round "#$PR waits for the newer run's review: $why" "the newer run's review starts its own round"
               fi
             fi
+            # #1330: the review this round comes from was refused by the
+            # model for its usage limit (`model_limited` on the board at
+            # this head, written by its verdict step): nothing to fix. No
+            # round counted, no comment, no `needs-human`, before the
+            # rounds cap; the hourly sweep runs the review again after the
+            # reset. A read that fails (exit 2), or scripts older than it,
+            # go on as before.
+            if [ "${QUEUE:-}" != true ] && grep -q '^def model_limit' .dx-central/scripts/autopilot.py; then
+              rc=0; why=$(python3 .dx-central/scripts/autopilot.py model-wait) || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                no_round "#$PR $why: its review did not run." "the review runs again on its own after the model's usage limit resets"
+              fi
+              [ "$rc" -ne 2 ] || echo "::warning::Whether the model's usage limit holds could not be read, so the round goes on as before: $why"
+            fi
             # #1068 C5: failed checks that fail at the head of the default
             # branch too (the same workflow and job, its latest run there)
             # are not the change's: no round, no agent, no `needs-human`,

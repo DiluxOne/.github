@@ -1233,6 +1233,32 @@ jobs:
             exit 0
           fi
 
+          # #1330: the model refused the review (L0, a continuation or the
+          # verifier) for its usage limit, which its answer says, with when
+          # it resets: no failed review. `model_limited` on the pull
+          # request's board, with this run, which the hourly sweep re-runs
+          # after the reset; the fix round this failure starts ends in its
+          # `may` step (`autopilot.py model-wait`). No risk:high nor
+          # complexity:high label, nobody mentioned; the step still fails,
+          # so nothing merges on a review that never ran. Scripts older
+          # than it go on as before.
+          reset=""
+          if grep -q '^def model_limit' .dx-central/scripts/autopilot.py; then
+            reset=$(python3 .dx-central/scripts/autopilot.py model-limit "${EXECUTION_FILE:-}" "${MORE1_EXECUTION_FILE:-}" "${MORE2_EXECUTION_FILE:-}" \
+              "${MORE3_EXECUTION_FILE:-}" "${VERIFY_EXECUTION_FILE:-}" 2>/dev/null) || reset=""
+          fi
+          case $reset in ''|*[!0-9]*) reset="" ;; esac
+          if [ -n "$reset" ]; then
+            { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; echo "model_limited=$reset"; } >> "$GITHUB_OUTPUT"
+            when=$(ITEM=pr NUMBER="$PR" MODEL_RESET="$reset" MODEL_JOB=review MODEL_RUN="$GITHUB_RUN_ID" MODEL_HEAD="$SHA" \
+              python3 .dx-central/scripts/autopilot.py model-limited | tail -n 1) \
+              || { echo "::warning::#$PR's board could not say that it waits for the model's usage limit."; when=$(date -u -d "@$reset" '+%Y-%m-%d %H:%M UTC'); }
+            echo "::error::The model's usage limit was reached: the review did not run. It runs again on its own after $when."
+            keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])} + (if (.spent | type) == "number" then {spent} else {} end)' "$previous")
+            post "$(printf '<!-- dx-review -->\n### Claude review · waits for the model'"'"'s usage limit until %s: it runs again on its own then\n\nThe model refused to review %s because its usage limit was reached, so nothing was reviewed and this pull request does not merge until the review runs. No fix round starts for it. The log is in [the run](%s).\n<!-- dx-review-record %s -->' "$when" "${SHA:0:7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
+            exit 1
+          fi
+
           if ! printf '%s' "$OUT" | jq -e . >/dev/null 2>&1; then
             echo "::error::The reviewer returned no structured verdict."
             { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"

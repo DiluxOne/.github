@@ -2239,7 +2239,9 @@ PERSON_DECISIONS = ("accept", "answer", "merge", "claim")
 # The waits on no person, but on the bot's own work elsewhere (#563):
 # `core`, another open autopilot pull request already changing the engine's
 # core (org.yml `core`), which this issue's Spec touches too.
-BOT_WAITS = ("core",)
+# `model`, the model's usage limit (#1330, `model_limited` on a board):
+# autopilot-sweep.yml runs the refused job again once it reset.
+BOT_WAITS = ("core", "model")
 # On an issue that waits for `core` (#563): `core_wait` on its board (#802),
 # the pull request it waits for; autopilot-sweep.yml starts it again
 # (`autopilot:continue`) once that pull request merges or closes; its
@@ -2544,6 +2546,13 @@ def next_step(state):
         return wait("accept", "a maintainer", f"the PRD is not the one sealed at its acceptance ({state.get('seal')}): a maintainer accepts it again")
     if issue.get("asked") or WAITING in labels:
         return wait("answer", "a maintainer", "the autopilot asked a question and waits for the answer")
+    # #1330: the model refused a job for its usage limit (`model_limited`
+    # on the pull request's board, or the issue's before one exists): it
+    # waits on no person, and the hourly sweep runs that job again after
+    # the reset. A pull request a person has (`needs-human`) is theirs.
+    limited = model_reset((pr or {}).get("model_limited")) or model_reset(issue.get("model_limited"))
+    if limited and "needs-human" not in ((pr or {}).get("labels") or []):
+        return wait("model", MODEL_WHO, model_wait_why(limited))
     if not pr:
         if state.get("prs"):
             return none("a pull request that is not the autopilot's already closes it")
@@ -2726,11 +2735,163 @@ def rate_limit_step(board, labels=(), now=None):
     return "continue", "a run stopped on the API's rate limit, which has reset since: the next run takes it"
 
 
+# #1330: the model's own refusal for a usage limit (the subscription's
+# session or weekly limit), as the `result` event of an execution file
+# says it, its whole text: "You've hit your weekly limit · resets 7am
+# (UTC)". The reset is optional; `<when>` is `7am`, `7:30pm` or `Dec 20,
+# 7am`, in the IANA zone in brackets.
+MODEL_LIMIT = re.compile(r"You[’']ve hit your (?:[\w-]+ ){0,3}limit(?:\s*[·•-]\s*resets\s+(?P<when>[^()]{1,40}?)\s*\((?P<zone>[A-Za-z0-9_+./-]{1,40})\))?\s*\.?")
+MODEL_WHEN = re.compile(r"(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)", re.I)
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+# A reset that cannot be read, or further than MODEL_LIMIT_MAX (a forged or
+# odd text), reads as now + MODEL_RETRY: the next hourly sweep tries again.
+MODEL_RETRY = 3600
+MODEL_LIMIT_MAX = 8 * 86400
+# Whom an item waits on while the model's limit holds (#1330, BOT_WAITS).
+MODEL_WHO = "the model's usage limit"
+
+
+def model_reset_at(when, zone, now):
+    """The next time WHEN (`7am`, `7:30pm`, `Dec 20, 7am`) comes after NOW
+    (epoch seconds) in the IANA ZONE, as epoch seconds; 0 when either
+    cannot be read. Pure."""
+    import zoneinfo
+    m = MODEL_WHEN.fullmatch((when or "").strip())
+    if not m:
+        return 0
+    try:
+        tz = zoneinfo.ZoneInfo(zone)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, TypeError, OSError):
+        return 0
+    hour, minute = int(m.group("h")), int(m.group("m") or 0)
+    if not (1 <= hour <= 12 and minute < 60):
+        return 0
+    hour = hour % 12 + (12 if m.group("ap").lower() == "pm" else 0)
+    local = datetime.datetime.fromtimestamp(now, tz)
+    try:
+        if m.group("mon"):
+            mon = m.group("mon").lower()
+            if mon not in MONTHS:
+                return 0
+            for year in (local.year, local.year + 1):
+                at = datetime.datetime(year, MONTHS.index(mon) + 1, int(m.group("day")), hour, minute, tzinfo=tz)
+                if at.timestamp() > now:
+                    return int(at.timestamp())
+            return 0
+        for days in (0, 1, 2):
+            d = local.date() + datetime.timedelta(days=days)
+            at = datetime.datetime(d.year, d.month, d.day, hour, minute, tzinfo=tz)
+            if at.timestamp() > now:
+                return int(at.timestamp())
+    except (ValueError, OverflowError):
+        return 0
+    return 0
+
+
+def model_limit(text, now=None):
+    """The reset (epoch seconds) of the model's refusal for a usage limit in
+    TEXT, an execution file's content (a JSON list of events, or one per
+    line), or 0 when it is not that refusal (#1330). Only a `result` event
+    marked `is_error` whose whole text is the refusal counts, never a tool's
+    output or the agent's words. A reset that names no time, or one that
+    cannot be read, is now + MODEL_RETRY; so is one further than
+    MODEL_LIMIT_MAX. Pure but for the clock."""
+    now = time.time() if now is None else now
+    if not isinstance(text, str) or not text.strip():
+        return 0
+    try:
+        events = json.loads(text)
+        events = events if isinstance(events, list) else [events]
+    except ValueError:
+        events = []
+        for line in text.splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+    for e in events:
+        if not (isinstance(e, dict) and e.get("type") == "result" and e.get("is_error") is True and isinstance(e.get("result"), str)):
+            continue
+        m = MODEL_LIMIT.fullmatch(e["result"].strip())
+        if not m:
+            continue
+        at = model_reset_at(m.group("when"), m.group("zone"), now) if m.group("when") else 0
+        if not at or at <= now or at - now > MODEL_LIMIT_MAX:
+            at = now + MODEL_RETRY
+        return int(at)
+    return 0
+
+
+def model_limit_files(paths, now=None):
+    """model_limit of the first of PATHS that shows the refusal; 0 when
+    none does, or none can be read."""
+    for path in paths or ():
+        if not path:
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        reset = model_limit(text, now)
+        if reset:
+            return reset
+    return 0
+
+
+def model_reset(value):
+    """The reset of a board's `model_limited` ({reset, job, …}), or 0. Pure."""
+    if not isinstance(value, dict):
+        return 0
+    try:
+        reset = int(value.get("reset") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return reset if reset > 0 else 0
+
+
+def model_when(reset):
+    """The reset as the board and the comments say it, in UTC. Pure."""
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(reset)))
+
+
+def model_wait_why(reset):
+    """Why an item waits for the model's limit, mentioning nobody. Pure."""
+    return f"the model's usage limit was reached: it runs again on its own after {model_when(reset)}"
+
+
+def model_waits(reset):
+    """The board's `waits` while the model's limit holds: on no person."""
+    return {"role": MODEL_WHO, "what": model_wait_why(reset), "step": f"model@{int(reset)}"}
+
+
+def model_limit_step(board, now=None):
+    """What the hourly sweep does for an item whose job the model's usage
+    limit refused (#1330, `model_limited` on its board): "" until the reset
+    passed; then `rerun` (the failed jobs of the review's run, `job:
+    review`) or `continue` (`autopilot:continue`, for a round or a run).
+    The sweep clears the key in the same pass, whatever the action did, so
+    the job runs again once. Pure but for the clock. Returns (what, why)."""
+    board = board if isinstance(board, dict) else {}
+    limited = board.get("model_limited")
+    reset = model_reset(limited)
+    if not reset:
+        return "", "no job waits for the model's usage limit"
+    now = time.time() if now is None else now
+    if reset > now:
+        return "", f"the model's usage limit resets at {model_when(reset)}"
+    if limited.get("job") == "review":
+        if not str(limited.get("run") or "").isdigit():
+            return "clear", "the review the model's limit refused names no run to re-run"
+        return "rerun", f"the model's usage limit has reset: the review's run {limited.get('run')} runs again"
+    return "continue", "the model's usage limit has reset: the refused round runs again"
+
+
 # #1002 C3: an autopilot pull request's text that closes issue N.
 CLOSES_NUMBER = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b")
 # The board's keys of the sweep's other passes (the core, the rate limit) and
 # of its own start: an issue that carries one is not a missed start.
-SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun")
+SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited")
 
 
 def closed_by_person(prs, number):
@@ -6612,6 +6773,23 @@ A class on html.
            rate_limit_step({}, now=200)[0], rate_limit_step({"rate_limited": 100}, ["autopilot:continue"], now=200)[0],
            rate_limit_step({"rate_limited": "x"}, now=200)[0]),
           ("continue", "", "", "", ""))
+    t1330 = 1766217600  # 2025-12-20 08:00 UTC
+    refusal = json.dumps([{"type": "result", "is_error": True, "result": "You've hit your weekly limit · resets 7am (UTC)"}], ensure_ascii=False)
+    check("#1330: the model's refusal for its usage limit reads as its next reset, nothing else does",
+          (model_limit(refusal, now=t1330), model_limit(refusal.replace("is_error\": true", "is_error\": false"), now=t1330),
+           model_limit(refusal.replace(" · resets 7am (UTC)", ""), now=t1330), model_limit("", now=t1330), model_limit("{", now=t1330),
+           model_limit(json.dumps([{"type": "result", "is_error": True, "result": "You've hit your session limit · resets Dec 21, 7:30pm (Europe/Madrid)"}]), now=t1330),
+           model_limit(json.dumps([{"type": "result", "is_error": True, "result": "You've hit your weekly limit · resets 7am (Mars/Base)"}]), now=t1330)),
+          (t1330 + 23 * 3600, 0, t1330 + MODEL_RETRY, 0, 0, t1330 + 34 * 3600 + 1800, t1330 + MODEL_RETRY))
+    ml = {"model_limited": {"reset": t1330 + 60, "job": "review", "run": 55}}
+    w1330 = next_step({"issue": {"state": "OPEN", "labels": []}, "lane": "human-issue",
+                       "pr": {"number": 9, "author_is_bot": True, "draft": False, "labels": [], "model_limited": ml["model_limited"]}})
+    check("#1330: next_step waits for the model's usage limit",
+          (w1330["action"], w1330["for"], "2025-12-20 08:01 UTC" in w1330["why"], "@" in w1330["why"]), ("wait", "model", True, False))
+    check("#1330: the sweep runs the refused job again once the reset passed",
+          (model_limit_step(ml, now=t1330)[0], model_limit_step(ml, now=t1330 + 61)[0],
+           model_limit_step({"model_limited": {"reset": t1330, "job": "fix"}}, now=t1330 + 1)[0], model_limit_step({}, now=t1330)[0]),
+          ("", "rerun", "continue", ""))
     s1002 = {"issue": {"state": "OPEN", "labels": ["accepted"]}, "lane": "human-issue", "may_start": [True, "ready"], "seal": "match", "spec": True}
     check("#1002 C3: the sweep starts a missed start once, with no run, no continue, no wait and no draft a person closed",
           (sweep_start(next_step(s1002), {}, ["accepted"])[0], sweep_start(next_step(dict(s1002, spec=False)), {})[0],
@@ -10312,6 +10490,51 @@ def main(argv):
             return 2
         print(why or "no newer run supersedes this one")
         return 0 if why else 1
+    if argv[:1] == ["model-limit"]:
+        # #1330: the reset (epoch seconds) of the first FILE (an execution
+        # file) the model refused for its usage limit; nothing otherwise.
+        reset = model_limit_files(argv[1:])
+        if reset:
+            print(reset)
+        return 0
+    if argv[:1] == ["model-limited"]:
+        # #1330: `model_limited` {reset: MODEL_RESET, job: MODEL_JOB, run:
+        # MODEL_RUN, head: MODEL_HEAD} on PR's board (else NUMBER's), and
+        # its wait, on no person; prints the reset as the board says it.
+        try:
+            reset = int(os.environ.get("MODEL_RESET") or 0)
+        except ValueError:
+            reset = 0
+        target, item = (pr, "pr") if pr else (number, "issue")
+        if reset <= 0 or not target:
+            print("model-limited needs MODEL_RESET and PR or NUMBER", file=sys.stderr)
+            return 64
+        value = {"reset": reset, "job": os.environ.get("MODEL_JOB") or "run"}
+        run_id, head = os.environ.get("MODEL_RUN", ""), os.environ.get("MODEL_HEAD", "")
+        if run_id.isdigit():
+            value["run"] = int(run_id)
+        if re.fullmatch(r"[0-9a-f]{7,40}", head):
+            value["head"] = head
+        set_board(repo, target, item, model_limited=value, waits=model_waits(reset))
+        print(model_when(reset))
+        return 0
+    if argv[:1] == ["model-wait"]:
+        # #1330: exit 0 when PR's board says the model's usage limit refused
+        # its review at RUN_HEAD (the commit the calling run checked; any,
+        # when none is given), printing until when; 1 when not; 2 unread.
+        try:
+            st, intact = board_state(repo, pr, "pr")
+        except RuntimeError as err:
+            print(f"whether the model's usage limit holds could not be read ({str(err)[:200]})")
+            return 2
+        limited = st.get("model_limited") if intact else None
+        reset = model_reset(limited)
+        head, run_head = str((limited or {}).get("head") or ""), os.environ.get("RUN_HEAD", "")
+        if not reset or (head and run_head and head != run_head):
+            print("no review waits for the model's usage limit at this head")
+            return 1
+        print(f"waits for the model's usage limit until {model_when(reset)}")
+        return 0
     if argv[:1] == ["rounds-spent"]:
         # MAX, the rounds cap; CHECKS, true on a check round (#741).
         print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true"))
