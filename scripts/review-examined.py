@@ -187,6 +187,11 @@ def next_round(shown, budget, turns, answers, logs):
             "missing": len(left), "prompt": continuation_prompt(left) if go else ""}
 
 
+# How strict a reason's answer is (#1344); anything else counts as the
+# strictest, which leaves the merge to a person.
+STRICT = {"no": 0, "unsure": 1, "yes": 2}
+
+
 def merge(answers):
     """The answers, in order, folded into one verdict (#986). Pure."""
     answers = [a for a in answers if isinstance(a, dict)]
@@ -199,7 +204,13 @@ def merge(answers):
     findings, fkeys = [], set()
     lessons, threads, summaries = [], [], []
     criteria = {}
+    # #1344: each reason's strictest answer across the rounds (yes, then
+    # unsure, then no): a later round never takes a person's merge away.
+    reasons = {}
     for a in answers:
+        for key, entry in (a.get("reasons") or {}).items() if isinstance(a.get("reasons"), dict) else []:
+            if isinstance(entry, dict) and STRICT.get(entry.get("answer"), 3) >= STRICT.get((reasons.get(key) or {}).get("answer"), -1):
+                reasons[key] = entry
         for e in a.get("examined") or []:
             if isinstance(e, dict) and norm(e.get("file")) not in seen:
                 seen.add(norm(e.get("file")))
@@ -233,6 +244,8 @@ def merge(answers):
                summary="\n\n".join(summaries), continuations=len(answers) - 1)
     if criteria:
         out["criteria"] = list(criteria.values())
+    if reasons:
+        out["reasons"] = reasons
     return out
 
 
@@ -365,6 +378,9 @@ def test():
           ([e["checked"] for e in two["examined"]], two["risk"], len(two["findings"]), two["summary"], two["continuations"]),
           (["x", "y"], "high", 1, "a\n\nb", 1))
     check("merge of nothing is None", merge([None]), None)
+    check("#1344 merge keeps each reason's strictest answer",
+          merge([{"reasons": {"access": {"answer": "no"}, "rules": {"answer": "yes"}}}, {"reasons": {"access": {"answer": "unsure"}, "rules": {"answer": "no"}}}])["reasons"],
+          {"access": {"answer": "unsure"}, "rules": {"answer": "yes"}})
     if fails:
         print("\n".join(fails))
         return 1

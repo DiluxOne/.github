@@ -311,3 +311,34 @@ def test_c5_nothing_changes_in_the_organisations_repository_nor_in_another_lane(
     assert rc == 1, lines
     assert not autonomy.constitution_merge(THERE, "bugfix-reproduced", [".github/workflows/ci.yml"], lines)[0]
     assert not autonomy.constitution_merge(autonomy.merge(ORG, {}), "human-issue", [".github/workflows/ci.yml"], [])[0]
+
+
+# --- C6 ----------------------------------------------------------------------
+
+def test_c6_an_answer_missing_or_unsure_waits():
+    for key, name in autonomy.REASONS:
+        lacking = {**ALL_NO, "reasons": {k: v for k, v in ALL_NO["reasons"].items() if k != key}}
+        ok, why = decide(record=lacking)
+        assert not ok and why.startswith(f"{name}: the review gave no answer for {key}"), why
+        unsure = {**ALL_NO, "reasons": {**ALL_NO["reasons"], key: {"answer": "unsure", "file": "src/x.php", "line": 4, "why": "cannot tell"}}}
+        ok, why = decide(record=unsure)
+        assert not ok and why.startswith(f"{name}: src/x.php:4: the review is unsure"), why
+        odd = {**ALL_NO, "reasons": {**ALL_NO["reasons"], key: {"answer": "maybe"}}}
+        assert not decide(record=odd)[0]
+
+
+def test_c6_no_record_or_no_reasons_waits():
+    for record in (None, {"sha": "a" * 40}, {"sha": "a" * 40, "reasons": []}, {"sha": "a" * 40, "reasons": {"security": "no"}}):
+        ok, why = decide(record=record)
+        assert not ok and "the review gave no answer for" in why, (record, why)
+
+
+def test_c6_a_continuation_keeps_the_strictest_answer():
+    rx = load("review_examined_1344", "review-examined.py")
+    first = {"risk": "low", "reasons": {k: dict(NO) for k in ("security", "access", "rules", "no-way-back")}}
+    later = {"risk": "low", "reasons": {"access": {"answer": "unsure", "file": "src/a.php", "line": 2, "why": "?"}}}
+    whole = rx.merge([first, later])
+    assert whole["reasons"]["access"]["answer"] == "unsure" and whole["reasons"]["rules"]["answer"] == "no", whole["reasons"]
+    yes = {"reasons": {"access": {"answer": "yes", "file": "src/b.php", "line": 1, "why": "!"}}}
+    assert rx.merge([first, later, yes])["reasons"]["access"]["answer"] == "yes"
+    assert rx.merge([first, {"reasons": {"access": dict(NO)}}, later])["reasons"]["access"]["answer"] == "unsure"
