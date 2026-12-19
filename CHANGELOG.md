@@ -2,6 +2,22 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.39.0](https://github.com/DiluxOne/.github/releases/tag/v7.39.0) · 2026-12-19
+
+### Features
+
+- the autopilot can supersede a Decisions line a later round made f… ([#1331](https://github.com/DiluxOne/.github/pull/1331))
+
+## [7.38.2](https://github.com/DiluxOne/.github/releases/tag/v7.38.2) · 2026-12-19
+
+### Fixes
+
+- a workflow patch recorded before #1305 never gets its push round ([#1326](https://github.com/DiluxOne/.github/pull/1326))
+
+### Maintenance
+
+- release v7.38.2 ([#1336](https://github.com/DiluxOne/.github/pull/1336))
+
 ## [7.38.1](https://github.com/DiluxOne/.github/releases/tag/v7.38.1) · 2026-12-18
 
 ### Fixes
@@ -14,6 +30,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.38.1 ([#1327](https://github.com/DiluxOne/.github/pull/1327))
 - release v7.38.0 ([#1325](https://github.com/DiluxOne/.github/pull/1325))
 
 ## [7.38.0](https://github.com/DiluxOne/.github/releases/tag/v7.38.0) · 2026-12-18

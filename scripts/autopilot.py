@@ -180,6 +180,20 @@
                              one new issue of Type Bug; the pull request's
                              board then waits on it (a role, nobody
                              mentioned); exit 2 when a read or write failed
+  autopilot.py model-limit FILE...
+                             the reset (epoch seconds) of the first execution
+                             file whose answer is the model's refusal for
+                             its usage limit, nothing otherwise (#1330)
+  autopilot.py model-limited `model_limited` (MODEL_RESET, MODEL_JOB,
+                             MODEL_RUN, MODEL_HEAD) and its wait on PR's
+                             board, else NUMBER's (#1330)
+  autopilot.py model-wait    exit 0 when PR's board says the model's usage
+                             limit refused its review at RUN_HEAD (#1330), 1
+                             when not, 2 when unread
+  autopilot.py sweep model-limited
+                             the hourly sweep's pass: a job the model's
+                             usage limit refused runs again once its reset
+                             passed, once (#1330)
   autopilot.py superseded    whether a newer run of the pipeline supersedes
                              the run GITHUB_RUN_ID (#820): the pull request's
                              head moved past RUN_HEAD, or its review was
@@ -206,6 +220,12 @@
                              lines rewritten where the review said the
                              description does not match (#924; the agent
                              runs it)
+  autopilot.py supersede N TEXT
+                             line N of the description's Decisions log,
+                             one the autopilot wrote, struck through with
+                             a pointer to a new dated line carrying TEXT,
+                             when a later round made it false (#1324; the
+                             agent runs it)
   autopilot.py apply FILE [KINDS]
                              the agent's outbox, applied with the key: each
                              intent through the command a person's run uses
@@ -219,7 +239,7 @@
   autopilot.py --test        self-test
 
 With DX_IO set (the agent's job, which holds no key, #287), push, check,
-decision, tick, reply, spec, credits, finish, title and describe (AGENT_COMMANDS) check what they can locally, as feedback to the
+decision, tick, reply, spec, credits, finish, title, describe and supersede (AGENT_COMMANDS) check what they can locally, as feedback to the
 agent, and leave an intent in DX_IO/outbox.jsonl instead of writing to
 GitHub; `apply` does it later, in a job with the key and no agent.
 
@@ -236,7 +256,9 @@ tick, finish, end, may-continue: PR, BRANCH, RUNS (runs so far, this one
 included), STARTED (when this run's agent started, UTC ISO), WORK_LOG and
 WORK_OUTCOME (the work's execution log and the step's outcome: together they
 say whether the agent ran out of turns or time), HEAD_BEFORE (mode fix: the
-branch's head before the round), MODE; for work-log: WORK_LOG (the action's
+branch's head before the round), MODE, and for end SPEC_LOG (the Spec's
+execution log) and ROUND (a fix round's number), read when the model
+refused the agent for its usage limit (#1330); for work-log: WORK_LOG (the action's
 output), WORK_STARTED (when the work step started), GITHUB_WORKSPACE.
 """
 import base64
@@ -913,13 +935,18 @@ def with_run(state, entry):
     return sorted(runs, key=lambda r: r["n"])
 
 
-def free_end(mode, stopped, asked, lost, held_back, refused):
+def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False):
     """Whether the run that ends is free on the pull request's board: its
     runner was lost (#479), its `make pre-pr` held `ready` back (#673), or
     apply-and-end refused its commits because they do not build on the
     branch as GitHub has it (#856 C1: `refused`, the engine's race, never
     the agent's fault). Never a fix round (no run on the board) nor a run
-    the agent ended itself with a stop or a question. Pure."""
+    the agent ended itself with a stop or a question. A run the model
+    refused for its usage limit (#1330, `model_limited`) is free whatever
+    its mode: the agent never ran (a continue's fix round counts a run).
+    Pure."""
+    if model_limited:
+        return True
     return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused)
 
 
@@ -1850,16 +1877,25 @@ NO_CRITERIA = "no criterion could be read from the issue's Acceptance criteria; 
 NO_DECISIONS = "_None yet: how the agent settles what the PRD leaves open, one line each._"
 
 
+DECISIONS_HEAD = "## 🧭 Decisions"
+
+
+def decision_text(text):
+    """A Decisions line's text: one line of 400 characters at most. It
+    reaches the merge commit: no @mention, and no closing keyword GitHub
+    would act on, whatever follows it (#N, GH-N, owner/repo#N, a URL).
+    Pure."""
+    text = " ".join((text or "").split())[:400].replace("@", "@\u200b").replace("#", "#\u200b")
+    return re.sub(r"(?i)\b(clos|fix|resolv)", lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
+
+
 def add_decision(pr_body, text, day):
     """The pull request's body with one more line in its Decisions log
     (#193): what the agent decided that the PRD does not say, and why. A
     draft opened before the log existed gets one, before "How I tested it".
     None when the text is empty."""
-    # Its text reaches the merge commit: no @mention, and no closing keyword
-    # GitHub would act on, whatever follows it (#N, GH-N, owner/repo#N, a URL).
-    text = " ".join((text or "").split())[:400].replace("@", "@\u200b").replace("#", "#\u200b")
-    text = re.sub(r"(?i)\b(clos|fix|resolv)", lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
-    head = "## 🧭 Decisions"
+    text = decision_text(text)
+    head = DECISIONS_HEAD
     if not text:
         return None
     if head not in pr_body:
@@ -1872,6 +1908,72 @@ def add_decision(pr_body, text, day):
     lines = [l for l in section.strip().split("\n") if l.strip() and l.strip() != NO_DECISIONS]
     lines.append(f"- {day}: {text}")
     return f"{before}{head}\n\n" + "\n".join(lines) + "\n" + rest
+
+
+# #1324: a Decisions line as `add_decision` writes it, the only shape the
+# autopilot may supersede: anything else (another shape, a nested bullet, a
+# line with no date, a struck line) is a person's, or already history.
+DECISION_LINE = re.compile(r"- (\d{4}-\d{2}-\d{2}): (\S.*)")
+SUPERSEDED = re.compile(r"^- ~~.*~~ \(superseded by line (\d+), \d{4}-\d{2}-\d{2}\)$")
+
+
+def decision_log(pr_body):
+    """[(offset, line)]: the Decisions log's lines, numbered as the agent
+    reads them (1-based, the non-empty lines `add_decision` keeps), each
+    with its offset in the body. None with no Decisions section. Pure."""
+    at = pr_body.find(DECISIONS_HEAD)
+    if at < 0:
+        return None
+    start = at + len(DECISIONS_HEAD)
+    nxt = pr_body.find("\n## ", start)
+    end = len(pr_body) if nxt < 0 else nxt
+    out, pos = [], start
+    for line in pr_body[start:end].split("\n"):
+        if line.strip() and line.strip() != NO_DECISIONS:
+            out.append((pos, line))
+        pos += len(line) + 1
+    return out
+
+
+def supersede_decision(pr_body, n, text, day, was=None):
+    """(new body, why): line n of the Decisions log (1-based) struck
+    through, with a pointer to a new dated line, appended as `add_decision`
+    writes one, that carries the text (#1324). Lines are never removed, so
+    the numbers stay stable. Only a line of the autopilot's shape
+    (DECISION_LINE) is superseded, and, with `was`, only while it still
+    reads so (a person may have edited the log meanwhile). Nothing outside
+    the log changes. why, and the body unchanged, when it is refused.
+    Pure."""
+    lines = decision_log(pr_body or "")
+    if lines is None:
+        return pr_body, "the description has no Decisions section"
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= len(lines):
+        return pr_body, f"the Decisions log has no line {n} (it has {len(lines)})"
+    pos, line = lines[n - 1]
+    struck = SUPERSEDED.match(line)
+    if struck:
+        return pr_body, f"line {n} is already superseded: supersede line {struck.group(1)} instead"
+    if was is not None and line != was:
+        return pr_body, f"line {n} changed since it was asked: it now reads `{line[:120]}`"
+    if not DECISION_LINE.fullmatch(line) or "~~" in line:
+        return pr_body, f"line {n} is not one the autopilot wrote (`- YYYY-MM-DD: text`): a person's line is theirs to change"
+    new_text = decision_text(text)
+    if not new_text:
+        return pr_body, "say the new text"
+    m = len(lines) + 1
+    old = f"- ~~{line[2:]}~~ (superseded by line {m}, {day})"
+    last_pos, last = lines[-1]
+    end = last_pos + len(last)
+    added = f"\n- {day}: Supersedes line {n}: {new_text}"
+    new = pr_body[:pos] + old + pr_body[pos + len(line):end] + added + pr_body[end:]
+    if boxes(new) != boxes(pr_body):
+        return pr_body, "it would change a criterion or a tick"
+    if sorted(CLOSES.findall(new)) != sorted(CLOSES.findall(pr_body)):
+        return pr_body, "it would drop or add a `Closes #n`"
+    credits_of = lambda b: b.split(credits.START, 1)[1].split(credits.END, 1)[0] if credits.START in b else ""
+    if credits_of(new) != credits_of(pr_body):
+        return pr_body, "it would change the Credits block"
+    return new, ""
 
 
 CC_PREFIX = re.compile(r"^\s*(feat|fix|docs|chore|refactor|perf|test|build|ci|style|revert)(\([^)]*\))?(!)?:\s*", re.I)
@@ -2192,8 +2294,8 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
 
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
-                prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False):
-    """ready | stopped | asked | continue | silent. A run never ends without
+                prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False):
+    """model_limited | ready | stopped | asked | continue | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
     (#482: nudged, the pull request already had that continue), for the
@@ -2208,7 +2310,12 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     `end_ready`) is ready, before the continue and the silent rules: the
     end marks it ready. A round that started in conflict with main and
     whose head still lacks main (#1292 C2, `conflict_left`) stops, ahead
-    of the ready and the silent rules: the end names what was left."""
+    of the ready and the silent rules: the end names what was left. A run
+    the model refused for its usage limit (#1330, `model_limited`) is
+    `model_limited` ahead of every other rule: it waits for the reset, and
+    the hourly sweep runs it again."""
+    if model_limited:
+        return "model_limited"
     if stopped:
         return "stopped"
     if asked:
@@ -2240,7 +2347,9 @@ PERSON_DECISIONS = ("accept", "answer", "merge", "claim")
 # The waits on no person, but on the bot's own work elsewhere (#563):
 # `core`, another open autopilot pull request already changing the engine's
 # core (org.yml `core`), which this issue's Spec touches too.
-BOT_WAITS = ("core",)
+# `model`, the model's usage limit (#1330, `model_limited` on a board):
+# autopilot-sweep.yml runs the refused job again once it reset.
+BOT_WAITS = ("core", "model")
 # On an issue that waits for `core` (#563): `core_wait` on its board (#802),
 # the pull request it waits for; autopilot-sweep.yml starts it again
 # (`autopilot:continue`) once that pull request merges or closes; its
@@ -2519,7 +2628,9 @@ def next_step(state):
     ended there without a verdict, #741; queue_drops, the board's drops of
     the merge queue, #1179; description_mismatch, the review found at the
     head that the description does not match the code, #1318),
-    runs, cap, round, rounds. Returns {action, why} and, by action, `as`
+    runs, cap, round, rounds; model_limited, on pr or issue, the board's
+    key of a job the model refused for its usage limit, #1330, a wait for
+    `model`. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
     labels = issue.get("labels") or []
@@ -2545,6 +2656,16 @@ def next_step(state):
         return wait("accept", "a maintainer", f"the PRD is not the one sealed at its acceptance ({state.get('seal')}): a maintainer accepts it again")
     if issue.get("asked") or WAITING in labels:
         return wait("answer", "a maintainer", "the autopilot asked a question and waits for the answer")
+    # #1330: the model refused a job for its usage limit (`model_limited`
+    # on the pull request's board, or the issue's before one exists): it
+    # waits on no person, and the hourly sweep runs that job again after
+    # the reset. A pull request a person has (`needs-human`) is theirs.
+    pr_limited = (pr or {}).get("model_limited")
+    if model_limit_stale(pr_limited, (pr or {}).get("head") or ""):
+        pr_limited = None
+    limited = model_reset(pr_limited) or model_reset(issue.get("model_limited"))
+    if limited and "needs-human" not in ((pr or {}).get("labels") or []):
+        return wait("model", MODEL_WHO, model_wait_why(limited))
     if not pr:
         if state.get("prs"):
             return none("a pull request that is not the autopilot's already closes it")
@@ -2727,11 +2848,178 @@ def rate_limit_step(board, labels=(), now=None):
     return "continue", "a run stopped on the API's rate limit, which has reset since: the next run takes it"
 
 
+# #1330: the model's own refusal for a usage limit (the subscription's
+# session or weekly limit), as the `result` event of an execution file
+# says it, its whole text: "You've hit your weekly limit · resets 7am
+# (UTC)". The reset is optional; `<when>` is `7am`, `7:30pm` or `Dec 20,
+# 7am`, in the IANA zone in brackets.
+MODEL_LIMIT = re.compile(r"You[’']ve hit your (?:[\w-]+ ){0,3}limit(?:\s*[·•-]\s*resets\s+(?P<when>[^()]{1,40}?)\s*\((?P<zone>[A-Za-z0-9_+./-]{1,40})\))?\s*\.?")
+MODEL_WHEN = re.compile(r"(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)", re.I)
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+# A reset that cannot be read, or further than MODEL_LIMIT_MAX (a forged or
+# odd text), reads as now + MODEL_RETRY: the next hourly sweep tries again.
+MODEL_RETRY = 3600
+MODEL_LIMIT_MAX = 8 * 86400
+# Whom an item waits on while the model's limit holds (#1330, BOT_WAITS).
+MODEL_WHO = "the model's usage limit"
+
+
+def model_reset_at(when, zone, now):
+    """The next time WHEN (`7am`, `7:30pm`, `Dec 20, 7am`) comes after NOW
+    (epoch seconds) in the IANA ZONE, as epoch seconds; 0 when either
+    cannot be read. Pure."""
+    import zoneinfo
+    m = MODEL_WHEN.fullmatch((when or "").strip())
+    if not m:
+        return 0
+    try:
+        tz = zoneinfo.ZoneInfo(zone)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, TypeError, OSError):
+        return 0
+    hour, minute = int(m.group("h")), int(m.group("m") or 0)
+    if not (1 <= hour <= 12 and minute < 60):
+        return 0
+    hour = hour % 12 + (12 if m.group("ap").lower() == "pm" else 0)
+    local = datetime.datetime.fromtimestamp(now, tz)
+    try:
+        if m.group("mon"):
+            mon = m.group("mon").lower()
+            if mon not in MONTHS:
+                return 0
+            for year in (local.year, local.year + 1):
+                at = datetime.datetime(year, MONTHS.index(mon) + 1, int(m.group("day")), hour, minute, tzinfo=tz)
+                if at.timestamp() > now:
+                    return int(at.timestamp())
+            return 0
+        for days in (0, 1, 2):
+            d = local.date() + datetime.timedelta(days=days)
+            at = datetime.datetime(d.year, d.month, d.day, hour, minute, tzinfo=tz)
+            if at.timestamp() > now:
+                return int(at.timestamp())
+    except (ValueError, OverflowError):
+        return 0
+    return 0
+
+
+def model_limit(text, now=None):
+    """The reset (epoch seconds) of the model's refusal for a usage limit in
+    TEXT, an execution file's content (a JSON list of events, or one per
+    line), or 0 when it is not that refusal (#1330). Only a `result` event
+    marked `is_error` whose whole text is the refusal counts, never a tool's
+    output or the agent's words. A reset that names no time, or one that
+    cannot be read, is now + MODEL_RETRY; so is one further than
+    MODEL_LIMIT_MAX. Pure but for the clock."""
+    now = time.time() if now is None else now
+    if not isinstance(text, str) or not text.strip():
+        return 0
+    try:
+        events = json.loads(text)
+        events = events if isinstance(events, list) else [events]
+    except ValueError:
+        events = []
+        for line in text.splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+    for e in events:
+        if not (isinstance(e, dict) and e.get("type") == "result" and e.get("is_error") is True and isinstance(e.get("result"), str)):
+            continue
+        m = MODEL_LIMIT.fullmatch(e["result"].strip())
+        if not m:
+            continue
+        at = model_reset_at(m.group("when"), m.group("zone"), now) if m.group("when") else 0
+        if not at or at <= now or at - now > MODEL_LIMIT_MAX:
+            at = now + MODEL_RETRY
+        return int(at)
+    return 0
+
+
+def model_limit_files(paths, now=None):
+    """model_limit of the first of PATHS that shows the refusal; 0 when
+    none does, or none can be read."""
+    for path in paths or ():
+        if not path:
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        reset = model_limit(text, now)
+        if reset:
+            return reset
+    return 0
+
+
+def model_reset(value):
+    """The reset of a board's `model_limited` ({reset, job, …}), or 0. Pure."""
+    if not isinstance(value, dict):
+        return 0
+    try:
+        reset = int(value.get("reset") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return reset if reset > 0 else 0
+
+
+def model_when(reset):
+    """The reset as the board and the comments say it, in UTC. Pure."""
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(reset)))
+
+
+def model_wait_why(reset):
+    """Why an item waits for the model's limit, mentioning nobody. Pure."""
+    return f"the model's usage limit was reached: it runs again on its own after {model_when(reset)}"
+
+
+def model_waits(reset):
+    """The board's `waits` while the model's limit holds: on no person."""
+    return {"role": MODEL_WHO, "what": model_wait_why(reset), "step": f"model@{int(reset)}"}
+
+
+def model_limit_stale(limited, head):
+    """Whether a review's `model_limited` (its `head`) was written for a
+    commit other than HEAD, the pull request's head now: a push since
+    starts a review of its own, so the refused one waits for nothing.
+    False when either is unknown, or for a round's or a run's key. Pure."""
+    if not isinstance(limited, dict) or limited.get("job") != "review":
+        return False
+    was = str(limited.get("head") or "")
+    return bool(was and head and was != head)
+
+
+def model_limit_step(board, now=None, head=""):
+    """What the hourly sweep does for an item whose job the model's usage
+    limit refused (#1330, `model_limited` on its board): "" until the reset
+    passed; then `rerun` (the failed jobs of the review's run, `job:
+    review`) or `continue` (`autopilot:continue`, for a round or a run).
+    `clear` (the key off, nothing run) for a review's key written for a
+    head other than HEAD (model_limit_stale): its run is the old head's.
+    The sweep clears the key in the same pass, whatever the action did, so
+    the job runs again once. Pure but for the clock. Returns (what, why)."""
+    board = board if isinstance(board, dict) else {}
+    limited = board.get("model_limited")
+    reset = model_reset(limited)
+    if not reset:
+        return "", "no job waits for the model's usage limit"
+    if model_limit_stale(limited, head):
+        return "clear", "the review the model's limit refused was of an earlier head: a push since starts its own"
+    now = time.time() if now is None else now
+    if reset > now:
+        return "", f"the model's usage limit resets at {model_when(reset)}"
+    if limited.get("job") == "review":
+        if not str(limited.get("run") or "").isdigit():
+            return "clear", "the review the model's limit refused names no run to re-run"
+        return "rerun", f"the model's usage limit has reset: the review's run {limited.get('run')} runs again"
+    return "continue", "the model's usage limit has reset: the refused round runs again"
+
+
 # #1002 C3: an autopilot pull request's text that closes issue N.
 CLOSES_NUMBER = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b")
 # The board's keys of the sweep's other passes (the core, the rate limit) and
 # of its own start: an issue that carries one is not a missed start.
-SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun")
+SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited")
 
 
 def closed_by_person(prs, number):
@@ -5365,6 +5653,9 @@ def describe_note(pr, description_ok):
             "and `## Tests` (one line per criterion whose `Test:` line is stale: `- C1: path/to/test (what it checks)`). Then run "
             f"`PR={pr} {HELPER} describe <file>`: the workflow sets it when you end, before your commits are pushed, so the next review "
             "reads it; `Closes`, the criteria, their ticks and the Credits stay as they are, and it refuses a rewrite that changes them. "
+            "A line of the Decisions log you wrote that a later round made false is not rewritten: run "
+            f"`PR={pr} {HELPER} supersede N \"<what holds now>\"` (N, its place in the log, from 1): it stays, struck through, with a pointer to "
+            "the new dated line. "
             "If the review found nothing else to fix, change no code: the rewrite alone is the round's work.")
 
 
@@ -5754,6 +6045,24 @@ A class on html.
     url = add_decision(d0, "Fixes https://github.com/o/r/issues/3 and resolves GH-4", "d")
     check("#193: no closing keyword survives, before a URL or GH-N", [k for k in ("Fixes", "resolves") if k in url], [])
     check("#193: no text, no decision", add_decision(d0, "  ", "d"), None)
+    # #1324 C1: a Decisions line of the autopilot's, superseded.
+    log1324 = add_decision(add_decision(d0, "a was chosen", "2026-12-01"), "b was chosen", "2026-12-02")
+    sup1324, why1324 = supersede_decision(log1324, 1, "c, not a", "2026-12-03")
+    check("#1324 C1: the line is struck with a pointer, the new one is dated and appended, the rest unchanged",
+          (why1324, decision_log(sup1324)[0][1], decision_log(sup1324)[2][1], sup1324.split("## 🧭 Decisions")[0] == log1324.split("## 🧭 Decisions")[0]),
+          ("", "- ~~2026-12-01: a was chosen~~ (superseded by line 3, 2026-12-03)", "- 2026-12-03: Supersedes line 1: c, not a", True))
+    # #1324 C2: refused, with why, and the body unchanged.
+    person1324 = log1324.replace("- 2026-12-02: b was chosen", "- 2026-12-02: b was chosen\n- b, as a person wrote it")
+    check("#1324 C2: a person's line, a missing one, one already superseded or one changed since it was asked is refused",
+          [(b == body, bool(why)) for body, (b, why) in ((person1324, supersede_decision(person1324, 3, "x", "d")),
+                                                       (log1324, supersede_decision(log1324, 3, "x", "d")),
+                                                       (sup1324, supersede_decision(sup1324, 1, "x", "d")),
+                                                       (log1324, supersede_decision(log1324, 1, "x", "d", was="- 2026-12-01: other")))],
+          [(True, True)] * 4)
+    check("#1324 C2: a supersede intent carries its line's number and how it read",
+          (valid_intent({"kind": "supersede", "n": 2, "text": "x", "was": "- d: y"}), valid_intent({"kind": "supersede", "n": 2, "text": "x"}),
+           valid_intent({"kind": "supersede", "n": True, "text": "x", "was": "y"})),
+          ({"kind": "supersede", "text": "x", "n": 2, "was": "- d: y"}, None, None))
     check("#190: the prompts never ask for git push, and name the helper", ("git push" not in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False).replace("Never `git push`", ""),
           f"{HELPER} push" in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False), f"{HELPER} push" in prompt_fix("o/r", "8", 1, 3)), (True, True, True))
     check("C3: a fix round that pushed nothing is silent", end_verdict("fix", "5", False, False, 2, 2, False, 1, 5, pushed=False), "silent")
@@ -6614,6 +6923,23 @@ A class on html.
            rate_limit_step({}, now=200)[0], rate_limit_step({"rate_limited": 100}, ["autopilot:continue"], now=200)[0],
            rate_limit_step({"rate_limited": "x"}, now=200)[0]),
           ("continue", "", "", "", ""))
+    t1330 = 1766217600  # 2025-12-20 08:00 UTC
+    refusal = json.dumps([{"type": "result", "is_error": True, "result": "You've hit your weekly limit · resets 7am (UTC)"}], ensure_ascii=False)
+    check("#1330: the model's refusal for its usage limit reads as its next reset, nothing else does",
+          (model_limit(refusal, now=t1330), model_limit(refusal.replace("is_error\": true", "is_error\": false"), now=t1330),
+           model_limit(refusal.replace(" · resets 7am (UTC)", ""), now=t1330), model_limit("", now=t1330), model_limit("{", now=t1330),
+           model_limit(json.dumps([{"type": "result", "is_error": True, "result": "You've hit your session limit · resets Dec 21, 7:30pm (Europe/Madrid)"}]), now=t1330),
+           model_limit(json.dumps([{"type": "result", "is_error": True, "result": "You've hit your weekly limit · resets 7am (Mars/Base)"}]), now=t1330)),
+          (t1330 + 23 * 3600, 0, t1330 + MODEL_RETRY, 0, 0, t1330 + 34 * 3600 + 1800, t1330 + MODEL_RETRY))
+    ml = {"model_limited": {"reset": t1330 + 60, "job": "review", "run": 55}}
+    w1330 = next_step({"issue": {"state": "OPEN", "labels": []}, "lane": "human-issue",
+                       "pr": {"number": 9, "author_is_bot": True, "draft": False, "labels": [], "model_limited": ml["model_limited"]}})
+    check("#1330: next_step waits for the model's usage limit",
+          (w1330["action"], w1330["for"], "2025-12-20 08:01 UTC" in w1330["why"], "@" in w1330["why"]), ("wait", "model", True, False))
+    check("#1330: the sweep runs the refused job again once the reset passed",
+          (model_limit_step(ml, now=t1330)[0], model_limit_step(ml, now=t1330 + 61)[0],
+           model_limit_step({"model_limited": {"reset": t1330, "job": "fix"}}, now=t1330 + 1)[0], model_limit_step({}, now=t1330)[0]),
+          ("", "rerun", "continue", ""))
     s1002 = {"issue": {"state": "OPEN", "labels": ["accepted"]}, "lane": "human-issue", "may_start": [True, "ready"], "seal": "match", "spec": True}
     check("#1002 C3: the sweep starts a missed start once, with no run, no continue, no wait and no draft a person closed",
           (sweep_start(next_step(s1002), {}, ["accepted"])[0], sweep_start(next_step(dict(s1002, spec=False)), {})[0],
@@ -7959,7 +8285,7 @@ IO_ENV = "DX_IO"
 OUTBOX = "outbox.jsonl"
 PR_TITLE = "pr-title.txt"  # the pull request's title, as `inputs` read it (#1311)
 # The most text an intent may carry, by kind.
-INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000}
+INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000, "supersede": 2000}
 # An intent after which nothing else is applied: the run ends there.
 FINAL = ("ask", "stop")
 
@@ -7984,6 +8310,12 @@ def valid_intent(obj):
     if kind == "ready" and obj.get("deferred") is True:
         # #673: `make pre-pr` ran out of the agent's step: `verify` runs it.
         out["deferred"] = True
+    if kind == "supersede":
+        # #1324: the line's place in the log and how it read when asked.
+        n, was = obj.get("n"), obj.get("was")
+        if not isinstance(n, int) or isinstance(n, bool) or n <= 0 or not isinstance(was, str) or len(was) > INTENTS["supersede"]:
+            return None
+        out.update(n=n, was=was)
     if kind == "reply":
         cid = obj.get("comment")
         if not isinstance(cid, int) or isinstance(cid, bool) or cid <= 0:
@@ -8837,6 +9169,22 @@ def agent_helper(argv, io):
             fh.write(new)
         print(f"Kept: the description is rewritten when you end (its copy in {IO_DIR}/pr.md already is), before your commits are pushed, so the next review reads it.")
         return 0
+    if cmd == ["supersede"]:
+        # #1324: a Decisions line of the autopilot's that a later round made
+        # false, struck through with a pointer to the new line. Set by the
+        # workflow when the agent ends, checked again there.
+        n = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
+        text = " ".join(argv[2:]).strip()
+        lines = decision_log(pr_body) or []
+        new, why = supersede_decision(pr_body, n, text, datetime.date.today().isoformat())
+        if why or len(text) > INTENTS["supersede"]:
+            print(f"No: {why or 'the text is too long'}. Run supersede N TEXT, N a line of the Decisions log in {IO_DIR}/pr.md that you wrote.")
+            return 1
+        queue(io, {"kind": "supersede", "n": n, "text": text, "was": lines[n - 1][1]})
+        with open(pr_file, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        print(f"Kept: line {n} is superseded when you end (its copy in {IO_DIR}/pr.md already is), before your commits are pushed, so the next review reads it.")
+        return 0
     if cmd == ["tick"]:
         cid = argv[1] if len(argv) > 1 else ""
         new = tick(pr_body, cid, local_subjects(os.environ.get("DX_BASE", "")))
@@ -8961,7 +9309,7 @@ def agent_helper(argv, io):
     return 64
 
 
-AGENT_COMMANDS = ("push", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe")
+AGENT_COMMANDS = ("push", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede")
 
 
 def reply_target(comment, pr, author):
@@ -9094,6 +9442,27 @@ def append_section(repo, number, text, tries=3):
     return True
 
 
+def supersede_on_github(repo, pr, n, text, was=None):
+    """#1324: line n of the pull request's Decisions log superseded on
+    GitHub (supersede_decision), with `review:full` first on a round that
+    pushes no commit (NO_COMMIT), as `describe` does, so the review reads
+    the new body. Returns 1 when refused, else 0."""
+    new, why = supersede_decision(pr_json(repo, pr, "body")["body"] or "", n, text, datetime.date.today().isoformat(), was)
+    if why:
+        print(f"::warning::Decisions line {n} is not superseded: {why}.")
+        return 1
+    if os.environ.get("NO_COMMIT") == "true":
+        gh("label", "create", "review:full", "--color", "5319E7", "--description", "Ask the Claude review for a full pass on the next push",
+           "--repo", repo, "--force")
+        gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "review:full")
+    set_body(repo, pr, new)
+    print(f"Decisions line {n} is superseded.")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("described=true\n")
+    return 0
+
+
 def _apply_intents(intents, repo, number, pr):
     failed = 0
     for it in intents:
@@ -9129,6 +9498,11 @@ def _apply_intents(intents, repo, number, pr):
             if os.environ.get("GITHUB_OUTPUT"):
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                     fh.write("described=true\n")
+            continue
+        if kind == "supersede":
+            # #1324: checked again against the body as GitHub has it, and
+            # only while line n still reads as the agent saw it.
+            failed += supersede_on_github(repo, pr, it["n"], text, it["was"])
             continue
         if kind == "title":
             # #699 C3: checked as the conventions check checks a title, then set.
@@ -9688,6 +10062,120 @@ def finish_stop(repo, number, pr, why, prepr=None):
     return 0
 
 
+def model_limited_end(repo, number, pr, mode, reset):
+    """The end of a run whose agent the model refused for its usage limit
+    (#1330): `model_limited` {reset, job: MODE} and its wait on the pull
+    request's board (the issue's when none exists yet), the run free (a
+    continue's fix round counts one), a fix round's `rounds` put back to
+    ROUND - 1, no `needs-human` and no comment: the hourly sweep asks the
+    continue once the reset passed. None when the board cannot be written:
+    the end goes on as before, and a person sees it."""
+    value = {"reset": int(reset), "job": mode or "run"}
+    try:
+        if pr:
+            st, intact = board_state(repo, pr, "pr")
+            changes = {}
+            if intact:
+                try:
+                    runs_n, round_n = int(os.environ.get("RUNS") or 0), int(os.environ.get("ROUND") or 0)
+                except ValueError:
+                    runs_n, round_n = 0, 0
+                freed = freed_runs(st, runs_n, free_end(mode, False, False, False, False, False, model_limited=True))
+                if freed is not None:
+                    changes["runs"] = freed
+                if mode == "fix" and round_n > 0 and st.get("rounds") == round_n:
+                    changes["rounds"] = round_n - 1
+            set_board(repo, pr, "pr", model_limited=value, waits=model_waits(reset), **changes)
+        elif number:
+            set_board(repo, number, model_limited=value, waits=model_waits(reset))
+        else:
+            return None
+    except RuntimeError as err:
+        print(f"::warning::The model's usage limit could not be written on the board ({str(err)[:200]}): the end goes on as before.")
+        return None
+    v = end_verdict(mode, pr, True, False, 0, 0, False, 0, 0, model_limited=True)
+    said = (f"The model refused this run's agent because its usage limit was reached: the run does not count, and nobody is "
+            f"asked. It runs again on its own after {model_when(reset)} (#1330).")
+    print(said)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(f"### The model's usage limit was reached\n\n{said}\n")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"verdict={v}\n")
+    print(v)
+    if number:
+        refresh_board(repo, number)
+    return 0
+
+
+def accepting_labels(policy):
+    """The labels an accepted issue carries: `accepted` (a person's) and
+    `lane:<name>` of each lane the policy accepts by policy with no parent
+    (#1231), the labels the sweep's core pass searches. Pure."""
+    lanes = (policy or {}).get("lanes") or {}
+    return ["accepted"] + [f"lane:{name}" for name, lane in lanes.items()
+                           if isinstance(lane, dict) and lane.get("accept") == "policy" and not (lane.get("origin") or {}).get("parent")]
+
+
+def sweep_model_limited(repo, now=None):
+    """The hourly sweep's pass for the jobs the model refused for its usage
+    limit (#1330): every open autopilot pull request and accepted issue (a
+    person's `accepted` or a policy lane's `lane:<name>`, accepting_labels)
+    of REPO whose board carries `model_limited`, model_limit_step's answer
+    acted on once the reset passed. The key (and its wait) comes off before
+    the action, so a job runs again once; a board that cannot be cleared is
+    left for the next pass, with nothing done. Returns what failed."""
+    failed = []
+    prs = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,closingIssuesReferences,headRefOid",
+                        "--limit", "100") or "[]")
+    items = [(p.get("number"), "pr", next((c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")), None),
+              str(p.get("headRefOid") or "")) for p in prs if isinstance(p, dict)]
+    seen = set()
+    for label in accepting_labels(autonomy.policy_in_force()):
+        issues = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--label", label, "--json", "number", "--limit", "1000") or "[]")
+        for i in issues:
+            if isinstance(i, dict) and i.get("number") and i["number"] not in seen:
+                seen.add(i["number"])
+                items.append((i["number"], "issue", i["number"], ""))
+    for n, item, issue, head in items:
+        if not n:
+            continue
+        name = f"#{n}"
+        try:
+            st, intact = board_state(repo, n, item)
+        except RuntimeError as err:
+            print(f"::warning::{name}: {err}")
+            continue
+        if not intact or not st.get("model_limited"):
+            continue
+        what, why = model_limit_step(st, now, head)
+        print(f"{name}: {why}")
+        if not what:
+            continue
+        mine = st.get("waits") if isinstance(st.get("waits"), dict) and st["waits"].get("role") == MODEL_WHO else None
+        try:
+            set_board(repo, n, item, model_limited=None, **({"waits": None} if mine else {}))
+        except RuntimeError as err:
+            print(f"::warning::{name}: its board could not be cleared ({str(err)[:200]}): nothing is run again this hour.")
+            failed.append(name)
+            continue
+        try:
+            if what == "rerun":
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{st['model_limited']['run']}/rerun-failed-jobs")
+            elif what == "continue":
+                if not issue:
+                    raise RuntimeError("no issue to continue")
+                with contextlib.suppress(RuntimeError, OSError):
+                    gh("label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+                       "--description", "On an issue: the autopilot continues its draft pull request, or starts it")
+                gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+        except RuntimeError as err:
+            print(f"::error::{name}: the job the model's usage limit refused could not run again ({str(err)[:200]}).")
+            failed.append(name)
+    return failed
+
+
 def infra_end(repo, number, target, plan, attempt, line, run_url):
     """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
     `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
@@ -9879,6 +10367,10 @@ def main(argv):
         # nothing of); `-describe`, all but it (applied before).
         arg = argv[2] if len(argv) > 2 else ""
         kinds = set(arg.lstrip("+-").split(",")) if arg else None
+        if kinds and "describe" in kinds:
+            # #1324: a superseded Decisions line is a rewrite of the
+            # description too, set at the same point of the run.
+            kinds.add("supersede")
         failed = apply_outbox(argv[1] if len(argv) > 1 else "", repo, number, pr, kinds,
                               skip=arg.startswith("-"), later=arg.startswith("+"))
         return 1 if failed else 0
@@ -9951,6 +10443,10 @@ def main(argv):
         set_body(repo, pr, new)
         print("Logged.")
         return 0
+    if argv[:1] == ["supersede"]:
+        # #1324: a Decisions line of the autopilot's, superseded.
+        n = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
+        return supersede_on_github(repo, pr, n, " ".join(argv[2:]))
     if argv[:1] == ["tick"]:
         cid = argv[1] if len(argv) > 1 else ""
         body = pr_json(repo, pr, "body")["body"]
@@ -10315,6 +10811,51 @@ def main(argv):
             return 2
         print(why or "no newer run supersedes this one")
         return 0 if why else 1
+    if argv[:1] == ["model-limit"]:
+        # #1330: the reset (epoch seconds) of the first FILE (an execution
+        # file) the model refused for its usage limit; nothing otherwise.
+        reset = model_limit_files(argv[1:])
+        if reset:
+            print(reset)
+        return 0
+    if argv[:1] == ["model-limited"]:
+        # #1330: `model_limited` {reset: MODEL_RESET, job: MODEL_JOB, run:
+        # MODEL_RUN, head: MODEL_HEAD} on PR's board (else NUMBER's), and
+        # its wait, on no person; prints the reset as the board says it.
+        try:
+            reset = int(os.environ.get("MODEL_RESET") or 0)
+        except ValueError:
+            reset = 0
+        target, item = (pr, "pr") if pr else (number, "issue")
+        if reset <= 0 or not target:
+            print("model-limited needs MODEL_RESET and PR or NUMBER", file=sys.stderr)
+            return 64
+        value = {"reset": reset, "job": os.environ.get("MODEL_JOB") or "run"}
+        run_id, head = os.environ.get("MODEL_RUN", ""), os.environ.get("MODEL_HEAD", "")
+        if run_id.isdigit():
+            value["run"] = int(run_id)
+        if re.fullmatch(r"[0-9a-f]{7,40}", head):
+            value["head"] = head
+        set_board(repo, target, item, model_limited=value, waits=model_waits(reset))
+        print(model_when(reset))
+        return 0
+    if argv[:1] == ["model-wait"]:
+        # #1330: exit 0 when PR's board says the model's usage limit refused
+        # its review at RUN_HEAD (the commit the calling run checked; any,
+        # when none is given), printing until when; 1 when not; 2 unread.
+        try:
+            st, intact = board_state(repo, pr, "pr")
+        except RuntimeError as err:
+            print(f"whether the model's usage limit holds could not be read ({str(err)[:200]})")
+            return 2
+        limited = st.get("model_limited") if intact else None
+        reset = model_reset(limited)
+        head, run_head = str((limited or {}).get("head") or ""), os.environ.get("RUN_HEAD", "")
+        if not reset or (head and run_head and head != run_head):
+            print("no review waits for the model's usage limit at this head")
+            return 1
+        print(f"waits for the model's usage limit until {model_when(reset)}")
+        return 0
     if argv[:1] == ["rounds-spent"]:
         # MAX, the rounds cap; CHECKS, true on a check round (#741).
         print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true"))
@@ -10543,6 +11084,18 @@ def main(argv):
         if what in ("rerun", "clear"):
             set_board(repo, number, infra_rerun=None)
         return 0
+    if argv[:2] == ["sweep", "model-limited"]:
+        # #1330: the open autopilot pull requests and the accepted issues of
+        # GITHUB_REPOSITORY whose board carries `model_limited`: once the
+        # reset passed, the key comes off first (once, whatever follows),
+        # then the review's failed jobs run again, or `autopilot:continue`
+        # goes on the issue. Exit 1 when something could not be done.
+        try:
+            failed = sweep_model_limited(repo)
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests and accepted issues could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
     if argv[:2] == ["sweep", "decision-rerun"]:
         # #1274: the open pull requests of GITHUB_REPOSITORY whose merge
         # decision runs again (decision_rerun), LATEST_REF the latest
@@ -11150,6 +11703,13 @@ def main(argv):
                     fh.write("verdict=held\n")
             print("held")
             return 0
+        # #1330: the model refused the agent for its usage limit (the
+        # work's log, or the Spec's on a start): a wait, never a failure.
+        reset = model_limit_files([os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
+        if reset:
+            ended = model_limited_end(repo, number, pr, mode, reset)
+            if ended is not None:
+                return ended
         started = os.environ.get("STARTED", "")
         run_url = os.environ.get("RUN_URL", "")
         events_ = read_events(os.environ.get("WORK_LOG", ""))
