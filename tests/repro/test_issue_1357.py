@@ -100,3 +100,28 @@ def test_c1_eleven_criteria_open_parts_as_sub_issues_with_the_parents_numbers_an
     gh2 = GitHub(first=50)
     again = s.open_parts(REPO, 30, {"title": "feat: eleven things", "body": body}, proposal(ELEVEN, {"B": ["A"]}), gh2.io(rows[:2]))
     assert [c["n"] for c in gh2.created] == [51] and [r["issue"] for r in again] == [41, 42, 51]
+
+
+ONE_MODULE = ("### Spec: approach\n\nA new screen.\n\n### Spec: files\n\n- `src/Admin/Screen.php`\n- `src/Admin/Form.php`\n\n"
+              "### Spec: tests\n\n" + "\n".join(f"- C{i} → tests/Admin/ScreenTest.php" for i in range(1, 6)) + "\n")
+
+
+def test_c2_five_criteria_in_one_module_are_coded_whole_as_today():
+    s = split()
+    assert s.need(prd(5), "Feature") == "" and s.need(prd(5, ONE_MODULE), "Feature") == ""
+    assert s.modules_of(prd(5, ONE_MODULE)) == {"src/Admin"}
+    # Bugs, Docs, Tasks, sub-issues and decisions are never split, whatever their size.
+    assert [s.need(prd(11), t) for t in ("Bug", "Docs", "Task")] == ["", "", ""]
+    assert s.need(prd(11), "Feature", sub=True) == ""
+    ap = load("autopilot_1357", "autopilot.py")
+    base = {"issue": {"state": "OPEN", "labels": []}, "lane": "human-issue", "seal": "match"}
+    assert ap.next_step(dict(base, spec=False))["action"] == "spec"
+    assert ap.next_step(dict(base, spec=True))["action"] == "draft"
+    assert ap.next_step(dict(base, spec=False, parts=[], parts_ready="go"))["action"] == "spec"
+    # More than three modules in the Spec, and it is a candidate for a split (the model may find no cut).
+    four = ONE_MODULE.replace("- `src/Admin/Form.php`", "- `src/Front/a.php`\n- `scripts/b.py`\n- `docs/c.md`")
+    assert s.need(prd(5, four), "Feature") == "modules"
+    # The board says nothing of parts for an issue coded whole.
+    r = load("receipts_1357", "receipts.py")
+    text = r.board_text(7, True, None, None, state={"waits": None})
+    assert "Parts" not in text
