@@ -184,8 +184,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    sweep. A review that says the description does not
    match starts a round too (#924): the autopilot rewrites its own
    description's What changes, How I tested it and `Test:` lines
-   (`autopilot.py describe`), never `Closes`, the criteria, their ticks or
-   the Credits; the new body is set before the round's commits are pushed,
+   (`autopilot.py describe`), and supersedes a Decisions line of its own
+   that a later round made false (`autopilot.py supersede`, #1324: struck
+   through, with a pointer to the new line), never `Closes`, the criteria,
+   their ticks or the Credits; the new body is set before the round's commits are pushed,
    and a round with no commit adds `review:full`, so the review reads the
    new description in full. When no pipeline round runs for it, the merge
    decision writes the mismatch on the board (`description_mismatch_head`,
