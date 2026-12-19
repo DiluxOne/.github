@@ -84,3 +84,48 @@ def test_c3_the_waits_of_an_asked_issue_mention_the_maintainers_at_its_step():
     assert waits == put[0]
     assert waits["who"] == ["boss"] and waits["what"] == "answer the autopilot's question"
     assert waits["step"] == f"its question@{ASKED}"
+
+
+# --- C4 ----------------------------------------------------------------------
+
+def comment(login, at, body="Go on."):
+    return {"author": {"login": login}, "body": body, "createdAt": at}
+
+
+def pr_of(wt, issue_node, extra=()):
+    return {"__typename": "PullRequest", "number": 8, "url": "https://github.com/o/r/pull/8", "state": "OPEN", "isDraft": True,
+            "author": {"login": wt.org.APP}, "repository": {"nameWithOwner": "o/r"},
+            "labels": {"nodes": [{"name": "autopilot"}]}, "comments": {"totalCount": len(extra), "nodes": list(extra)},
+            "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": None}}]},
+            "closingIssuesReferences": {"nodes": [issue_node]}}
+
+
+def test_c4_a_question_answered_adds_no_mention():
+    wt = load("waiting_1346_c4", "scripts/waiting.py")
+    put = []
+    record = lambda r, n, item, w: put.append(w)
+    # Answered on the issue, after the question, by a maintainer: nothing
+    # waits on the maintainer for it.
+    answered = issue(wt, {"asked": ASKED}, [comment("boss", "2026-12-19T02:52:00Z")])
+    waits = wt.update("o/r", 7, ["boss"], read=lambda: answered, put=record)
+    assert not waits or waits.get("what") != "answer the autopilot's question"
+    # Answered on the pull request (#326): its board adds no mention either.
+    asked_issue = issue(wt, {"asked": ASKED})
+    on_pr = pr_of(wt, asked_issue, [comment("boss", "2026-12-19T02:52:00Z")])
+    waits = wt.update("o/r", 8, ["boss"], read=lambda: on_pr, put=record)
+    assert not waits or waits.get("what") != "answer the autopilot's question"
+    # `answered` on the board, as review-reply writes it.
+    done = issue(wt, {"asked": ASKED, "answered": True})
+    assert not wt.asked(done, wt.board_of(done)[0])
+
+
+def test_c4_only_a_maintainers_later_comment_answers_it():
+    wt = load("waiting_1346_c4b", "scripts/waiting.py")
+    for others in ([comment("boss", "2026-12-19T02:00:00Z")],           # before the question
+                   [comment("mallory", "2026-12-19T02:52:00Z")],        # not someone who decides
+                   [comment("alice", "2026-12-19T02:52:00Z")],          # its author
+                   [comment(wt.org.APP, "2026-12-19T02:52:00Z")]):      # the bot itself
+        item = issue(wt, {"asked": ASKED}, others)
+        assert wt.asked(item, wt.board_of(item)[0], deciders=["boss"]), others
+        waits = wt.update("o/r", 7, ["boss"], read=lambda: item, put=lambda *a: None)
+        assert waits["what"] == "answer the autopilot's question" and waits["who"] == ["boss"]
