@@ -3727,13 +3727,28 @@ def silent_end_why(mode, why, why_env, failed, push_refused):
     return why
 
 
-def silent_comment(verdict_why, run_url, log_line="", check=False):
+def tried_list(tried, why, run_url, log_line=""):
+    """#1345 C2: "What each round tried", the retried silent ends of the
+    streak (retries_tried) and this last one, each with its run, its reason
+    and the line it quoted. Pure."""
+    rows = list(tried or []) + [{"run": run_url, "why": " ".join(str(why or "").split()), "line": quoted_line(log_line)}]
+    out = []
+    for i, t in enumerate(rows, 1):
+        run = f"[run]({t['run']})" if t.get("run") else "a run"
+        line = f" (`{inline_text(t['line'], 200)}`)" if t.get("line") else ""
+        out.append(f"{i}. {run}: {inline_text(t.get('why') or 'no reason was read', 400)}{line}")
+    return "\n\nWhat each round tried, in a row, each ending without a result:\n\n" + "\n".join(out)
+
+
+def silent_comment(verdict_why, run_url, log_line="", check=False, tried=None):
     """A run that ended without a result (#1062 C5: through stop_body, with
     the failed job's first error line, the last failing check's when CHECK
-    (#1259 C2), or the engine's own). Pure."""
+    (#1259 C2), or the engine's own). With the silent ends the engine
+    retried before it (#1345 C2, TRIED), what each round tried. Pure."""
     quote = " The line below is the run's last failing check." if check and quoted_line(log_line) else ""
+    rounds = tried_list(tried, verdict_why, run_url, log_line) if tried else ""
     return stop_body(f"{verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here. "
-                     f"The run's summary says what it did, and its transcript is an artifact.{quote}", log_line, STOP_NEXT, run_url,
+                     f"The run's summary says what it did, and its transcript is an artifact.{quote}{rounds}", log_line, STOP_NEXT, run_url,
                      mark=SILENT, lead="**The autopilot ended without a result.**")
 
 
@@ -3752,6 +3767,28 @@ def retry_comment(verdict_why, run_url, log_line="", tail="", n=1):
     return (f"{RETRY}\n**The round ended without a result, so the autopilot starts another one from its log** "
             f"(silent end {n} of {SILENT_RETRIES} it retries before a person has it). {why}{quote}{shown}\n\n"
             f"**Next:** the next round reads this first (`autopilot:continue`), within the pull request's runs and rounds.{run}\n\n{AI_LINE}")
+
+
+RETRY_WHY = re.compile(r"before a person has it\)\. (.*)$", re.M)
+RETRY_RUN = re.compile(r"\[The run\]\((https?://[^)\s]+)\)")
+RETRY_LINE = re.compile(r"^> Log: `(.*)`$", re.M)
+
+
+def retries_tried(comments, n=SILENT_RETRIES):
+    """The last N retried silent ends of the streak (#1345 C2): dilux-bot's
+    RETRY comments after its last other end of a run (RUN_ENDS), oldest
+    first, each {run, why, line} as retry_comment wrote them. Pure."""
+    own = sorted(((i, c) for i, c in enumerate(comments or []) if isinstance(c, dict) and _login(c) in BOT_LOGINS
+                  and str(c.get("body", "")).startswith(RUN_ENDS)), key=lambda ic: (_at(ic[1]), ic[0]))
+    streak = []
+    for _, c in own:
+        body = str(c.get("body") or "")
+        if not body.startswith(RETRY):
+            streak = []
+            continue
+        why, run, line = RETRY_WHY.search(body), RETRY_RUN.search(body), RETRY_LINE.search(body)
+        streak.append({"why": why.group(1).strip() if why else "", "run": run.group(1) if run else "", "line": line.group(1) if line else ""})
+    return streak[-n:] if n else []
 
 
 def silent_streak_of(board):
@@ -8248,6 +8285,11 @@ Clamp the value in Sum::add.
           (bool(retry_note(rc_)), retry_note([dict(rc_[0], author={"login": "x"})]), silent_streak_of({"silent_streak": "x"}),
            next_step({"issue": {}, "lane": "x", "round": 1, "pr": {"author_is_bot": True, "draft": False, "head": "h", "silent_retry": "h"}})["action"]),
           (True, "", SILENT_RETRIES, "fix"))
+    check("#1345 C2 retries_tried: the streak's retries after the last other end; the silent comment lists them",
+          ([t["why"] for t in retries_tried([dict(rc_[0], createdAt="2026-12-18T00:00:00Z"), {"author": {"login": BOT}, "createdAt": "2026-12-18T01:00:00Z",
+                                                                                              "body": STOP + "\nx"}] + rc_, 2)],
+           "What each round tried" in silent_comment("w", "u", tried=retries_tried(rc_, 1)), "What each round tried" in silent_comment("w", "u")),
+          (["why"], True, False))
     if not failed:
         print("all tests passed")
     return failed
@@ -12103,9 +12145,18 @@ def main(argv):
             gh("issue", "edit", str(number), "--repo", repo, "--add-label", "autopilot:continue")
             said()
         elif v == "silent":
-            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check))
+            # #1345 C2: after silent ends the engine retried, what each tried.
+            tried = retries_tried(comments, streak) if pr and 0 < streak <= SILENT_RETRIES else []
+            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check, tried))
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
+            # #1345: a person has it now; after their answer the streak
+            # starts again.
+            if pr and (st.get("silent_streak") or st.get("silent_retry")):
+                try:
+                    set_board(repo, pr, "pr", silent_streak=None, silent_retry=None)
+                except RuntimeError as err:
+                    print(f"::warning::#{pr}'s board: its silent ends could not be cleared ({str(err)[:200]}).")
             # #832 C1: stopped, it no longer holds the core's queue (the
             # sweep lets it go after CORE_HOLD_MINUTES when this fails).
             if number:

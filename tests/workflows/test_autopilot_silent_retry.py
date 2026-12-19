@@ -188,3 +188,43 @@ def test_the_workflow_writes_the_note_for_every_continue():
     note, fix = task.index("autopilot.py retry-note"), task.index('if [ "$MODE" = fix ]; then')
     # Before the fix round's prompt and the work's: both read it.
     assert note < fix
+
+
+# C2: the third silent end in a row goes to a person, with what each round tried.
+
+def retried(ap, n, why, url, at):
+    return {"author": {"login": BOT}, "createdAt": at, "body": ap.retry_comment(why, url, f"::error::line {n}", f"log {n}", n)}
+
+
+def test_two_silent_ends_after_the_first_go_to_a_person_with_what_each_tried(tmp_path, monkeypatch):
+    ap = autopilot()
+    comments = [retried(ap, 1, "It ran out of turns with 1 of 1 criteria left.", "https://github.com/o/r/actions/runs/53", "2026-12-19T01:00:00Z"),
+                retried(ap, 2, "The work job failed before the run could end on its own.", "https://github.com/o/r/actions/runs/54", "2026-12-19T02:00:00Z")]
+    e = End(tmp_path, monkeypatch, runs=3, board={"silent_streak": 2, "silent_retry": HEAD}, comments=comments)
+    assert e.verdict == "silent" and e.rc == 1
+    assert e.labelled("needs-human")
+    assert not [a for a in e.calls if a[:2] == ["issue", "edit"] and "autopilot:continue" in a]
+    bodies = e.bodies()
+    assert len(bodies) == 1 and bodies[0].startswith(e.ap.SILENT), bodies
+    body = bodies[0]
+    assert "What each round tried" in body
+    tried = body[body.index("What each round tried"):]
+    for want in ("It ran out of turns with 1 of 1 criteria left.", "runs/53", "The work job failed before the run could end on its own.", "runs/54",
+                 "line 1", "line 2"):
+        assert want in tried, (want, tried)
+    # And this one, the last.
+    assert RUN_URL in tried
+    # A person has it: the streak starts again after their answer.
+    assert not e.board.get("silent_streak") and not e.board.get("silent_retry")
+
+
+def test_only_the_retries_of_the_streak_are_listed(ap):
+    need(ap, "retries_tried")
+    older = retried(ap, 1, "Old.", "https://github.com/o/r/actions/runs/1", "2026-12-01T00:00:00Z")
+    stop = {"author": {"login": BOT}, "createdAt": "2026-12-02T00:00:00Z", "body": ap.STOP + "\nstopped"}
+    new = [retried(ap, 1, "New one.", "https://github.com/o/r/actions/runs/2", "2026-12-03T00:00:00Z"),
+           retried(ap, 2, "New two.", "https://github.com/o/r/actions/runs/3", "2026-12-04T00:00:00Z")]
+    fake = dict(new[1], author={"login": "mallory"}, createdAt="2026-12-05T00:00:00Z")
+    tried = ap.retries_tried([older, stop, *new, fake], 2)
+    assert [t["why"] for t in tried] == ["New one.", "New two."]
+    assert [t["run"] for t in tried] == ["https://github.com/o/r/actions/runs/2", "https://github.com/o/r/actions/runs/3"]
