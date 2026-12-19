@@ -180,3 +180,26 @@ def test_c3_the_commits_before_and_after_the_merge_reach_the_branch_in_order(tmp
     assert len(line) == 3
     for f, text in (("c.txt", "c\n"), ("d.txt", "d\n"), ("m.txt", "m\n"), ("b.txt", "b\n")):
         assert git(origin, "show", f"{got['pushed']}:{f}") == text
+
+
+# --- C4: a widening in the branch's part is not pushed, and is named --------
+
+WIDENINGS = {
+    "trigger": (CI_BASE.replace("on:\n  pull_request:\n", "on:\n  pull_request:\n  push:\n"), "trigger"),
+    "permission": (CI_BASE.replace("  contents: read\n", "  contents: write\n"), "contents"),
+    "secret": (CI_BASE.replace("      - run: echo php 8.2\n", "      - run: echo php 8.2\n        env:\n          T: ${{ secrets.DEPLOY_TOKEN }}\n"),
+               "DEPLOY_TOKEN"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(WIDENINGS))
+def test_c4_a_merge_whose_workflows_widen_main_s_is_refused_naming_the_file(tmp_path, kind):
+    branch_ci, named = WIDENINGS[kind]
+    got = round_of(tmp_path, branch_ci=branch_ci)
+    assert "refused" not in got, got.get("refused")
+    lines, rc = got["widening"]
+    assert rc != 0, lines
+    assert any(l.startswith(f"{CI}:") and named in l for l in lines), lines
+    # The workflows job refuses it: nothing of it is on the branch.
+    assert git(got["repo"].origin, "rev-parse", "refs/heads/feat/107-x").strip() == got["pushed"]
+    assert git(got["repo"].origin, "show", f"{got['pushed']}:{CI}") == CI_BASE.replace("make test", "make test-all")
