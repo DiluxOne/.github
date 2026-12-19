@@ -23,7 +23,7 @@ Every path [the model](model.md) describes, from an issue to its merge or its re
 What each row plays:
 
 - **A person's bug to its merge**: a bug the reproduction did not confirm, so no lane takes it, which a maintainer accepts; the autopilot's fix merges and closes it.
-- **A reproduced bug merged by policy**: the reproduction confirms it, and the `bugfix-reproduced` lane opens its own issue and fixes it.
+- **A reproduced bug merged by policy**: the reproduction confirms it, and the `bugfix-reproduced` lane opens its own issue and fixes it. The same lane accepts, with no test, a release lane's bug (#699) and a failing nightly run's `ci:weekly` issue (#1328): the run is the reproduction, and a person merges the fix.
 - **A feature accepted and built**: accepted after its triage, sealed, its Spec written and its draft worked to ready.
 - **A claim and its release**: `/claim` before the acceptance, so the autopilot steps aside, then `/unclaim`; and a claimant's own pull request.
 - **A stop answered**: the Spec stops (the test repository's fixed change asks on its pack's `fixed-change.ask` phrase), and an answer in a comment alone brings it back; with a hint and `autopilot:continue`; and a question answered.

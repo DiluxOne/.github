@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -386,3 +387,46 @@ def test_c4_the_board_names_the_tests_also_failing():
     row = [line for line in text.splitlines() if line.startswith("| Also failing |")]
     assert row and NEW_TEST in row[0] and RUN in row[0], text
     assert not [line for line in receipts.board_text(12, True, None, None, state={}).splitlines() if "Also failing" in line]
+
+
+# C5: the lane widens nothing beyond the reproduced bug's.
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_c5_no_widening_reports_only_the_lanes_origin(tmp_path):
+    import yaml
+    head_text = (ROOT / "policy" / "autonomy.yml").read_text(encoding="utf-8")
+    head = yaml.safe_load(head_text)
+    lanes = head["lanes"]
+    nightly = [n for n, lane in lanes.items() if "weekly-failure.yml" in ((lane.get("origin") or {}).get("workflows") or [])]
+    assert nightly, "no lane accepts the nightly run's issue"
+    # The policy as it was: the nightly run's workflow in no lane.
+    base = yaml.safe_load(head_text)
+    for name in nightly:
+        wfs = base["lanes"][name]["origin"]["workflows"]
+        wfs.remove("weekly-failure.yml")
+    repo = tmp_path / "repo"
+    (repo / "policy").mkdir(parents=True)
+    git(repo, "init", "-q")
+    (repo / "policy" / "autonomy.yml").write_text(yaml.safe_dump(base, sort_keys=False), encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
+    b = git(repo, "rev-parse", "HEAD")
+    (repo / "policy" / "autonomy.yml").write_text(yaml.safe_dump(head, sort_keys=False), encoding="utf-8")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "head")
+    h = git(repo, "rev-parse", "HEAD")
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "no-widening.py"), "check", b, h], cwd=repo, capture_output=True, text=True)
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    # A: the reproduced bug's own lane, its origin alone; B: one new lane.
+    assert lines in (["policy/autonomy.yml: lanes.bugfix-reproduced.origin changed"], [f"policy/autonomy.yml: lanes.{nightly[0]} added"]), proc.stdout + proc.stderr
+    ref = lanes["bugfix-reproduced"]
+    rank = {"none": 0, "low": 1, "medium": 2, "high": 3}
+    for name in nightly:
+        lane = lanes[name]
+        assert set(lane.get("repositories") or []) <= set(ref.get("repositories") or []), name
+        for part in ("merge", "ceiling", "constitution-merge"):
+            for key in ("max-risk", "max-complexity"):
+                got = (lane.get(part) or {}).get(key, "none")
+                assert rank[got] <= rank[(ref.get(part) or {}).get(key, "none")], (name, part, key)
