@@ -241,3 +241,39 @@ def test_c3_auto_merge_gives_the_decision_the_pull_requests_labels():
     assert '''gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$RUNNER_TEMP/pr-labels"''' in am
     assert 'PR_LABELS="$RUNNER_TEMP/pr-labels"' in am
     assert not decide(pr_labels=["security"])[0] and decide(pr_labels=["security"])[1].startswith("Security: ")
+
+
+# --- C4 ----------------------------------------------------------------------
+
+def test_c4_a_line_of_the_organisations_block_is_rules(tmp_path):
+    rc, lines = no_widening(tmp_path, {"AGENTS.md": AGENTS}, {"AGENTS.md": AGENTS.replace("Never push to main.", "Push to main when in a hurry.")})
+    assert rc == 1 and lines == ["AGENTS.md: a line of the organisation's block (between its dx:org markers) changed"], lines
+    ok, why = decide(widening=lines)
+    assert not ok and why.startswith("Rules: AGENTS.md: "), why
+
+
+def test_c4_the_block_taken_out_is_rules(tmp_path):
+    rc, lines = no_widening(tmp_path, {"AGENTS.md": AGENTS}, {"AGENTS.md": "# AGENTS.md\n\nThe player lives in src/player.php.\n"})
+    assert rc == 1 and lines and lines[0].startswith("AGENTS.md: "), lines
+
+
+def test_c4_a_rule_for_agents_outside_the_block_is_the_reviews_rules():
+    record = {**ALL_NO, "reasons": {**ALL_NO["reasons"], "rules": {"answer": "yes", "file": "AGENTS.md", "line": 9, "why": "agents may skip the tests"}}}
+    ok, why = decide(record=record)
+    assert not ok and why.startswith("Rules: AGENTS.md:9: "), why
+
+
+def test_c4_a_person_only_path_of_the_organisations_repository_is_rules():
+    for path in ("policy/autonomy.yml", "review-profiles/general.md", "rules/test-first.md", "scripts/autopilot.py", "AGENTS.md"):
+        ok, why = decide(policy=HERE, files=(path, "scripts/waiting.py", TEST))
+        assert not ok and why.startswith(f"Rules: {path}: "), (path, why)
+    assert decide(policy=HERE, files=("scripts/waiting.py", TEST))[0]
+
+
+def test_c4_a_product_repositorys_rules_files_are_rules():
+    for path in (".github/autonomy.yml", ".github/review-policy.yml", ".claude/settings.json", ".github/CODEOWNERS"):
+        ok, why = decide(files=(path, "src/player.php", TEST))
+        assert not ok and why.startswith(f"Rules: {path}: "), (path, why)
+    declared = autonomy.merge(ORG, {"constitution": ["src/billing/**"]}, PRODUCT)
+    ok, why = decide(policy=declared, files=("src/billing/pay.php", TEST))
+    assert not ok and why.startswith("Rules: src/billing/pay.php: "), why
