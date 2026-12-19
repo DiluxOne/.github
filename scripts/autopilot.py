@@ -5488,6 +5488,46 @@ def untested_text(refusal):
             "which checks the branch requires could fix it, that is a person's decision: stop and name it.")
 
 
+REREVIEW_RUNS = ("pull-request-edited.yml", "pull-request.yml")
+
+
+def rereview_job(runs, jobs_of):
+    """#1345 C5: the id of the review job to run again for a description
+    changed after the review: that of the head's latest pipeline run
+    (`runs`, newest first, as the API lists them, whose path ends with one
+    of REREVIEW_RUNS) that holds one (`jobs_of(run id)`, named REVIEW_JOB).
+    None when that run has not completed yet (its own decision comes) or no
+    run holds one. Pure but for jobs_of."""
+    for run in runs or []:
+        if not isinstance(run, dict) or os.path.basename(str(run.get("path") or "").split("@", 1)[0]) not in REREVIEW_RUNS:
+            continue
+        job = next((j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict) and str(j.get("name") or "").startswith(REVIEW_JOB)), None)
+        if job is None:
+            continue
+        return job.get("id") if run.get("status") == "completed" else None
+    return None
+
+
+def rereview_apply(repo, pr, head, body, board, runs, jobs_of):
+    """#1345 C5: G7 refused pull request `pr` at `head` because its
+    description changed after the review: the review job of the head's
+    latest pipeline run is run again (rereview_job), once per change (the
+    board's `rereview`, `<head>:<body_text(body)>`, written first). True
+    when it asked; False when that change was asked for already or there
+    is no job to re-run: a person merges, as before. Raises when the board
+    cannot be written or the job cannot be re-run."""
+    board = board if isinstance(board, dict) else {}
+    key = f"{head}:{body_text(body)}"
+    if not head or board.get("rereview") == key:
+        return False
+    job = rereview_job(runs, jobs_of)
+    if not job:
+        return False
+    set_board(repo, pr, "pr", rereview=key)
+    gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job}/rerun")
+    return True
+
+
 def main_red_waiting(prs, number):
     """The open pull requests (with their comments, as the REST API gives
     them) whose last dx-main-red mark of the bot names issue `number`: those
@@ -8462,6 +8502,12 @@ Clamp the value in Sum::add.
           (untested_of("### Spec: tests\n\n- C1 → tests/a.py\n- C2 → e2e/b.spec.ts\n", {"tests": [{"paths": ["tests/**"], "check": "u"}]}, "feat", ["u"]),
            "`e2e/b.spec.ts`" in untested_text({"untested": [{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], "required": ["u"]})),
           ([{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], True))
+    rr_jobs = {2: [{"id": 21, "name": "review / Claude review"}], 1: [{"id": 11, "name": "review / Claude review"}]}
+    check("#1345 C5 rereview_job: the review job of the head's latest pipeline run, completed",
+          (rereview_job([{"id": 3, "path": "x/autopilot.yml"}, {"id": 2, "path": ".github/workflows/pull-request-edited.yml", "status": "completed"},
+                         {"id": 1, "path": ".github/workflows/pull-request.yml", "status": "completed"}], lambda r: rr_jobs.get(r, [])),
+           rereview_job([{"id": 2, "path": ".github/workflows/pull-request-edited.yml", "status": "queued"}], lambda r: rr_jobs.get(r, []))),
+          (21, None))
     if not failed:
         print("all tests passed")
     return failed
@@ -11627,6 +11673,39 @@ def main(argv):
             return 2
         print(f"#{pr}: the round that corrects its description is asked for." if asked else f"#{pr}: already asked for at this head and description.")
         return 0 if asked else 1
+    if argv[:1] == ["rereview"]:
+        # #1345 C5, for auto-merge.yml's decision: G7 refused pull request
+        # PR at HEAD because its description changed after the review. The
+        # bot's own ready autopilot pull request gets the review of that
+        # head again, once per change (rereview_apply), with a token that
+        # may re-run a job. Exit 0 when asked, 1 when a person merges.
+        head = os.environ.get("HEAD", "")
+        try:
+            info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,body")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            if not head or info.get("headRefOid") != head:
+                print(f"#{pr}'s head moved past {head[:12]}: the new head is decided again")
+                return 1
+            board, intact = board_state(repo, pr, "pr")
+            if not intact:
+                print(f"#{pr}'s board was edited by hand: a person merges")
+                return 1
+            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") or "{}").get("workflow_runs") or []
+            runs.sort(key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
+            jobs_of = lambda run: json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100") or "{}").get("jobs") or []  # noqa: E731
+            with contextlib.redirect_stdout(sys.stderr):
+                asked = rereview_apply(repo, pr, head, info.get("body") or "", board, runs, jobs_of)
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the review could not be asked for again ({str(err)[:300]})")
+            return 1
+        if not asked:
+            print(f"#{pr}: the review was already asked for this description, or no review job could be found")
+            return 1
+        print(f"#{pr}: its description changed after the review: the review of {head[:12]} runs again.")
+        return 0
     if argv[:1] == ["refusal-fix"]:
         # #1345 C3, C4, for auto-merge.yml's decision: G7 refused pull
         # request PR at HEAD for WHY. When a round can fix it

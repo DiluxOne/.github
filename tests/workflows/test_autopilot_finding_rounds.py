@@ -203,3 +203,74 @@ def test_the_round_is_told_which_test_and_which_checks_exist(ap):
     for want in ("C2", "`e2e/flow.spec.ts`", "`unit / Unit`", "`e2e / Playwright`", "test-first:", "required"):
         assert want in fix, want
     assert "found blocking or major points" not in fix
+
+
+# C5: a description changed after the review asks for a review of the same head, once per change.
+
+def runs_and_jobs():
+    runs = [{"id": 30, "path": ".github/workflows/autopilot.yml", "status": "completed"},
+            {"id": 20, "path": ".github/workflows/pull-request-edited.yml", "status": "completed"},
+            {"id": 10, "path": ".github/workflows/pull-request.yml", "status": "completed"}]
+    jobs = {30: [{"id": 301, "name": "work"}], 20: [{"id": 201, "name": "conventions / Conventions"}, {"id": 202, "name": "review / Claude review"}],
+            10: [{"id": 102, "name": "review / Claude review"}]}
+    return runs, (lambda run: jobs.get(run, []))
+
+
+def test_the_review_job_of_the_heads_latest_pipeline_run(ap):
+    need(ap, "rereview_job")
+    runs, jobs_of = runs_and_jobs()
+    assert ap.rereview_job(runs, jobs_of) == 202
+    assert ap.rereview_job(runs[2:], jobs_of) == 102
+    # Still running: its own decision comes; nothing to re-run now.
+    assert ap.rereview_job([dict(runs[1], status="in_progress")] + runs[2:], jobs_of) is None
+    assert ap.rereview_job(runs[:1], jobs_of) is None
+
+
+def test_rereview_asks_once_per_change(ap, monkeypatch):
+    need(ap, "rereview_apply")
+    calls, boards = [], []
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: boards.append(k))
+    runs, jobs_of = runs_and_jobs()
+    reruns = lambda: [c for c in calls if c[:3] == ("api", "-X", "POST")]  # noqa: E731
+    assert ap.rereview_apply(REPO, 9, HEAD, "new text", {}, runs, jobs_of) is True
+    assert reruns() == [("api", "-X", "POST", f"repos/{REPO}/actions/jobs/202/rerun")]
+    key = boards[-1]["rereview"]
+    assert key == f"{HEAD}:{ap.body_text('new text')}"
+    # The same change: asked already, a person.
+    assert ap.rereview_apply(REPO, 9, HEAD, "new text", {"rereview": key}, runs, jobs_of) is False
+    # Another change of the same head: asked again.
+    assert ap.rereview_apply(REPO, 9, HEAD, "newer text", {"rereview": key}, runs, jobs_of) is True
+    assert len(reruns()) == 2
+    # No review job to re-run: a person.
+    assert ap.rereview_apply(REPO, 9, HEAD, "other", {}, runs[:1], jobs_of) is False
+
+
+def test_rereview_that_cannot_rerun_is_a_persons(ap, monkeypatch):
+    def gh(*a, **k):
+        if a[:3] == ("api", "-X", "POST"):
+            raise RuntimeError("HTTP 403")
+        return ""
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "set_board", lambda *a, **k: None)
+    runs, jobs_of = runs_and_jobs()
+    with pytest.raises(RuntimeError):
+        ap.rereview_apply(REPO, 9, HEAD, "new text", {}, runs, jobs_of)
+
+
+def test_the_decision_asks_for_the_review_with_a_token_for_that_alone():
+    import yaml
+    am = yaml.safe_load((ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8"))
+    steps_ = am["jobs"]["decide"]["steps"]
+    token = next(s for s in steps_ if s.get("id") == "round-bot")
+    assert token["with"]["permission-actions"].split("#")[0].strip() == "write"
+    assert "autopilot" in token["if"] and "DX_BOT_LOGIN" in token["if"]
+    auto = next(s for s in steps_ if s.get("id") == "autopilot")
+    assert auto["env"]["ROUND_TOKEN"] == "${{ steps.round-bot.outputs.token }}"
+    run = auto["run"]
+    other = run[run.index('if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide); then'):]
+    other = other[other.index("else"):]
+    assert "autopilot.py\" rereview" in other and "the description changed after the review" in other
+    assert other.index("rereview") < other.index('person "$why"')
+    # The round's token for those two calls alone.
+    assert run.count("$ROUND_TOKEN") == 2
