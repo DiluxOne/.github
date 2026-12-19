@@ -699,6 +699,11 @@ jobs:
   # A bug that blocked a reproduction (#247) closed as done: each issue it
   # blocked and that waits for it (`repro:blocked`) gets `repro:unblocked`
   # from dilux-bot, and its reproduction runs again (issue-repro.yml).
+  # Any issue closed as done (#1347): each accepted issue whose PRD depended
+  # on it (GitHub's blocked-by, written by the fit check) and that nothing
+  # else open blocks is started with no person's step: its board's
+  # `dependency` wait comes off and the sweep is asked for, whose start
+  # pass starts it; the hourly sweep is the fallback.
   unblock:
     name: What this unblocks
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
@@ -713,6 +718,7 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
+          permission-contents: read # the receipts branch, for the board (#1347)
 
       - name: Run their reproductions again
         env:
@@ -748,6 +754,69 @@ jobs:
             echo "#$n: its reproduction runs again."
           done
           exit "$failed"
+
+      # #1347 C3: an accepted issue that waited on this one (its PRD's
+      # dependency, written by the fit check) and that nothing else open
+      # blocks now starts with no person's step: its board's `dependency`
+      # wait comes off and the sweep is asked for, whose start pass starts
+      # it (next-step answers a start once its blockers are closed). A read
+      # that fails starts nothing: the hourly sweep reads it again.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
+      - name: The organisation's configuration (#197)
+        if: ${{ !cancelled() }}
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+      - name: The accepted issues it unblocked
+        id: unblocked
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          deps=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/dependencies/blocking" --jq '.[] | select(.state == "open") | .number') \
+            || { echo "::warning::Could not read what #$NUMBER blocks: the hourly sweep starts what it unblocked."; exit 0; }
+          start=""
+          for n in $deps; do
+            labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n" --jq '[.labels[].name] | join(",")') || { echo "::warning::Could not read #$n."; continue; }
+            case ",$labels," in *,accepted,*|*,accepted-by:policy,*) ;; *) echo "#$n is not accepted: nothing to start."; continue ;; esac
+            if ! open=$(NUMBER="$n" python3 .dx-central/scripts/autopilot.py blockers); then
+              echo "::warning::#$n: its other dependencies could not be read; the hourly sweep reads them again."; continue
+            fi
+            [ "$open" = "[]" ] || { echo "#$n still waits on $open."; continue; }
+            NUMBER="$n" python3 .dx-central/scripts/receipts.py state set dependency= >/dev/null 2>&1 || echo "::warning::#$n's board: its dependency wait could not be cleared."
+            echo "#$n: nothing blocks it now; the sweep starts it."
+            start="$start $n"
+          done
+          echo "start=${start# }" >> "$GITHUB_OUTPUT"
+      - name: App token (dispatch autopilot-sweep.yml)
+        id: central
+        if: ${{ !cancelled() && steps.unblocked.outputs.start != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: .github
+          permission-actions: write # dispatch autopilot-sweep.yml, nothing else
+          permission-metadata: read
+      - name: Ask for the sweep of what it unblocked
+        if: ${{ !cancelled() && steps.unblocked.outputs.start != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.central.outputs.token }}
+          REPO: ${{ github.repository }}
+          START: ${{ steps.unblocked.outputs.start }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          for n in $START; do
+            NUMBER="$n" python3 .dx-central/scripts/autopilot.py dispatch-sweep || echo "::warning::The sweep could not be asked for #$n; the hourly one starts it."
+          done
 
   # When the classifier read the paid add-on's roadmap: a fresh runner, where
   # that roadmap, the classifier's transcript and its execution file never
@@ -1232,12 +1301,15 @@ jobs:
           ok=true; may=$(LANE="$lane" python3 .dx-central/scripts/autopilot.py may-start) || ok=false
           taken=false; python3 .dx-central/scripts/autopilot.py taken >/dev/null || taken=true
           spec=false; ! grep -q '^### Spec: ' "$BODY" || spec=true
+          # #1347: the open issues it depends on; unread, it waits.
+          blocked=$(python3 .dx-central/scripts/autopilot.py blockers 2>/dev/null) || blocked='["unknown"]'
+          jq -e 'type == "array"' <<<"$blocked" >/dev/null 2>&1 || blocked='["unknown"]'
           # The state next-step reads (#561): who holds it reads as an
           # assignee's hold, a pull request already on its way as one.
           jq -n --arg lane "$lane" --arg holder "$holder" --arg seal "$seal" --argjson ok "$ok" --arg may "$may" \
-            --argjson taken "$taken" --argjson spec "$spec" \
-            '{issue: {state: "OPEN", labels: [], assignees: (if $holder == "" then [] else ["the person who holds it"] end)},
-              lane: (if $lane == "" then "" else $lane end), may_start: [$ok, $may], seal: $seal, spec: $spec,
+            --argjson taken "$taken" --argjson spec "$spec" --argjson blocked "$blocked" \
+            '{issue: {state: "OPEN", labels: [], assignees: (if $holder == "" then [] else ["the person who holds it"] end), blocked_by: $blocked},
+              repo: env.GITHUB_REPOSITORY, lane: (if $lane == "" then "" else $lane end), may_start: [$ok, $may], seal: $seal, spec: $spec,
               prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
           step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
           if BOARD="$board" python3 .dx-central/scripts/autopilot.py edit-starts <<<"$step"; then

@@ -45,6 +45,7 @@ esac""")
   *"autopilot.py lane"*) echo "$THE_LANE" ;;
   *"receipts.py state get"*) echo null ;;
   *"receipts.py seal-prd"*) touch "$SEALED" ;;
+  *"autopilot.py blockers"*) echo "[]" ;;
   *"receipts.py verify-prd"*) if [ -e "$SEALED" ]; then echo match; else echo unsealed; fi ;;
 esac""")
     stub(bin_dir, "git", "echo abcdef012345")

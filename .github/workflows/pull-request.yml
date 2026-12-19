@@ -238,6 +238,7 @@ jobs:
       - run: python3 scripts/fork-pr.py --test
       - run: python3 scripts/fork-approve.py --test
       - run: python3 scripts/issue-schema.py --test
+      - run: python3 scripts/prd-fit.py --test
       - run: bash scripts/review-type.sh --test
       - run: python3 scripts/issue-schema.py form --check
       - run: python3 scripts/decision.py --test

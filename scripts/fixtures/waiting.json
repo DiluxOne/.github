@@ -1230,6 +1230,49 @@
   },
   {
    "__typename": "Issue",
+   "number": 1347,
+   "title": "accepted, its dependency open",
+   "url": "https://github.com/DiluxOne/diluxone-users-wordpress/issues/1347",
+   "createdAt": "2026-10-29T08:00:00Z",
+   "author": {
+    "login": "someone"
+   },
+   "repository": {
+    "name": "diluxone-users-wordpress",
+    "nameWithOwner": "DiluxOne/diluxone-users-wordpress",
+    "isPrivate": false
+   },
+   "labels": {
+    "nodes": [
+     {
+      "name": "accepted"
+     }
+    ]
+   },
+   "assignees": {
+    "nodes": []
+   },
+   "timelineItems": {
+    "nodes": []
+   },
+   "want": [
+    "its dependency",
+    "the issue it depends on"
+   ],
+   "comments": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "author": {
+       "login": "dilux-bot"
+      },
+      "body": "<!-- dx-board -->\n**The issue's board**\n\n| Gate | State |\n| --- | --- |\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n<!-- dx-state v1 {\"dependency\":\"#7\",\"sha256\":\"ac2dced2494dd232afefbb1fb6b23e94d59ff0d7c85bf8a062aaacdbd022a7ae\"} -->"
+     }
+    ]
+   }
+  },
+  {
+   "__typename": "Issue",
    "number": 204,
    "title": "the triage asked",
    "url": "https://github.com/DiluxOne/diluxone-users-wordpress/issues/204",

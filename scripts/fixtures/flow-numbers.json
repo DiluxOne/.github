@@ -20,5 +20,13 @@
   {"repo": "diluxone-users-wordpress", "private": false, "spec": "tests/e2e/login.spec.ts", "line": 14},
   {"repo": "diluxone-users-wordpress", "private": false, "spec": "tests/e2e/media.spec.ts", "line": 3},
   {"repo": "secret", "private": true, "spec": "x.spec.ts", "line": 1}
+ ],
+ "stops": [
+  {"repo": "dilux-agentic-workflow", "private": false, "number": 91, "cause": "silent, retried"},
+  {"repo": "dilux-agentic-workflow", "private": false, "number": 91, "cause": "silent, retried"},
+  {"repo": "dilux-agentic-workflow", "private": false, "number": 91, "cause": "silent, to a person"},
+  {"repo": "diluxone-fm", "private": false, "number": 497, "cause": "a finding of the review or G6"},
+  {"repo": "hidden-repo", "private": true, "number": 3, "cause": "caps spent"},
+  {"repo": "diluxone-fm", "private": false, "number": 499, "cause": "something new"}
  ]
 }

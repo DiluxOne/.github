@@ -182,13 +182,17 @@ person-only:
   - "org.yml"
 
 # How the autopilot settles a choice the PRD and the Spec leave open, when
-# there is more than one reasonable way (#247): `guided` stops and asks a
-# maintainer, with the options and its recommendation, and goes on with
-# their answer, written as they like; `full` picks one, logs it on the pull
-# request and stops only when it is stuck. A repository's own file may
-# choose either, up to `ceiling`.
+# there is more than one reasonable way (#247, #1346): `guided` stops and
+# asks a maintainer, with the options and its recommendation, and goes on
+# with their answer, written as they like; `decide` takes the option it
+# recommends, logs it in the pull request's Decisions with the options it
+# left out and why, and asks only when the choice changes the PRD's scope,
+# touches security, permissions or access, deletes data or cannot be
+# undone; `full` picks one, logs it on the pull request and stops only when
+# it is stuck. A repository's own file may choose any of them, up to
+# `ceiling` (guided < decide < full).
 autopilot-mode:
-  default: guided
+  default: decide
   ceiling: full
 
 # An issue carrying one of these labels is always merged by a person,

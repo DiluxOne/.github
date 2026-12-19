@@ -70,6 +70,13 @@ name: Autopilot
 #                   apply cleanly, and is refused only when they do not;
 #                   a refusal still posts the agent's question or stop
 #                   comment on the pull request (#934).
+#                   A round that ends without a result (#1345) starts
+#                   another from its log within the caps, up to two in a
+#                   row (`silent_streak` on the board, a RETRY comment the
+#                   next prep writes to .dx-io/retry.md; on a ready pull
+#                   request, a counted fix round); the third, or one past
+#                   the caps or the run's budget, is a silent end with what
+#                   each round tried.
 #                   A maintainer's answer after a stop or a silent end
 #                   brings it back the same way: review-reply.yml takes
 #                   `needs-human` off and dilux-bot adds the continue (#561),
@@ -185,6 +192,15 @@ name: Autopilot
 #                   for the check opens in the repository, or its open one
 #                   gets a comment (`autopilot.py queue-bug`), and the
 #                   board says the pull request waits on that bug.
+#                   What the drop was is read from the event (#1348,
+#                   `autopilot.py queue-back`: its reason, sender and
+#                   head): one with no failed check of its own (another
+#                   pull request's failure, the queue cleared), at the head
+#                   it dropped, goes back to the queue with no round and no
+#                   person's step (merge-method.py merge), whoever had
+#                   queued it; one a person took out stays out, and its
+#                   board says so; one that conflicts with main gets a
+#                   continue, whose round merges main.
 #                   Called too when a gate of the pipeline or "Test
 #                   first" (#972) failed at the head, or its time limit
 #                   cancelled it (#1286, the job's annotation or log says
@@ -269,9 +285,9 @@ name: Autopilot
 #
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
-# `needs-human`), or, in `guided` mode (policy/autonomy.yml, autopilot-mode,
-# #247), it asked a maintainer a question and waits (`asked` on the issue's
-# board, #802):
+# `needs-human`), or, when the autopilot asks (policy/autonomy.yml,
+# autopilot-mode, #247, #1346), it asked a maintainer a question and waits
+# (`asked` on the issue's board, #802):
 # their answer, in their own words, brings it back (review-reply.yml) and
 # reaches its prompt, on the issue before its pull request exists too
 # (#924); or the run continues; otherwise this workflow says so
@@ -699,13 +715,23 @@ jobs:
               description_mismatch=$(RECORD="$RUNNER_TEMP/record.json" HEAD="$head" PR_BODY="$RUNNER_TEMP/pr-body.md" python3 .dx-central/scripts/autopilot.py description-mismatch) || description_mismatch=false
               [ "$description_mismatch" = true ] || description_mismatch=false
             fi
+            # #1345: the end sent a silent end back (`silent_retry`, the head
+            # it ended at), or G7 refused it for a finding a round fixes
+            # (`refusal_fix_head`): next-step answers a counted `fix` round.
+            # Unread, or edited by hand, it reads as none.
+            board_json=$(ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || board_json='{}'
+            jq -e 'type == "object"' <<<"$board_json" >/dev/null 2>&1 || board_json='{}'
+            silent_retry=$(jq -r '.silent_retry // "" | strings' <<<"$board_json")
+            refusal_fix_head=$(jq -r '.refusal_fix_head // "" | strings' <<<"$board_json")
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
               --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
-              --argjson checks_failed "$checks_failed" --argjson description_mismatch "$description_mismatch" \
+              --argjson checks_failed "$checks_failed" --argjson description_mismatch "$description_mismatch" --arg silent_retry "$silent_retry" \
+              --arg refusal_fix_head "$refusal_fix_head" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
                      labels: ($labels | split(",")), body: $body, answered: $answered, checks_failed: $checks_failed,
-                     description_mismatch: $description_mismatch}}' > "$RUNNER_TEMP/state.json"
+                     description_mismatch: $description_mismatch, silent_retry: $silent_retry,
+                     refusal_fix_head: $refusal_fix_head}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
@@ -779,6 +805,12 @@ jobs:
           # not an input, so the caller on main never names an input the
           # released major lacks.
           QUEUE: ${{ github.event_name == 'pull_request' && github.event.action == 'dequeued' }}
+          # #1348: what the drop was, from the `dequeued` event (GitHub's
+          # reason, who sent it, the head it dropped), read by
+          # `autopilot.py queue-back`; untrusted text, only through env.
+          QUEUE_REASON: ${{ github.event.reason }}
+          QUEUE_SENDER: ${{ github.event.sender.login }}
+          QUEUE_HEAD: ${{ github.event.pull_request.head.sha }}
           # #820: the commit the calling run checked, so a fix round knows
           # when a newer run superseded it.
           RUN_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -1010,6 +1042,30 @@ jobs:
             if [ "$open_prs" != 0 ]; then
               no_round "A pull request already closes #$ISSUE: nothing to start." "a person's pull request holds the issue; the autopilot's goes on by itself, from an answer, a merge into main or the end of its run"
             fi
+            # #1347: an issue whose PRD depends on another open issue's work
+            # (GitHub's blocked-by, the fit check's `dx-depends` marks) waits
+            # for it: next-step's own words, with that issue's URL, and a
+            # `dependency` wait on its board. The triage's `unblock` job asks
+            # for the sweep once it closes, which starts it. Unread, it waits.
+            if grep -q '^def open_blockers' .dx-central/scripts/autopilot.py; then
+              blocked=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py blockers 2>/dev/null) || blocked='["unknown"]'
+              jq -e 'type == "array"' <<<"$blocked" >/dev/null 2>&1 || blocked='["unknown"]'
+              if [ "$(jq 'length' <<<"$blocked")" != 0 ]; then
+                dep=$(jq -n --argjson b "$blocked" '{issue: {state: "OPEN", labels: [], blocked_by: $b}, repo: env.GITHUB_REPOSITORY, lane: "accepted", prs: []}' \
+                  | python3 .dx-central/scripts/autopilot.py next-step 2>/dev/null)
+                NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "dependency=$(jq -c '.who' <<<"$dep")" >/dev/null \
+                  || echo "::warning::#$ISSUE's board: its dependency wait could not be written."
+                no_round "#$ISSUE waits: $(jq -r .why <<<"$dep")." "the issue it depends on closes; the sweep then starts it" ""
+              fi
+              # None open: a `dependency` wait left on its board (its link
+              # removed, its blocker closed some other way, `unblock` failed)
+              # is over, and comes off as it starts.
+              left=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get dependency 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || left=
+              if [ -n "$left" ]; then
+                NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set dependency= >/dev/null \
+                  || echo "::warning::#$ISSUE's board: its dependency wait could not be cleared."
+              fi
+            fi
           else
             # A failed read stops the step: it must not count as "no label".
             human=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("needs-human") != null')
@@ -1108,6 +1164,30 @@ jobs:
               elif [ "$rc" -eq 2 ]; then
                 echo "::warning::The merge queue's drop could not be kept on the board, so the round goes on as before: $step"
               fi
+            fi
+            # #1348: what the drop was (`autopilot.py queue-back`, from the
+            # event's reason, sender and head), before the rounds: one with
+            # no failed check of its own, at the head it dropped, goes back
+            # to the queue (merge-method.py merge, as auto-merge.yml does),
+            # whoever had queued it; one a person took out stays out, and
+            # its board says so; one whose head moved, or the autopilot
+            # took out to push, is decided at its new head. No round, no
+            # agent, no `needs-human` for any of them (exit 0). One that
+            # conflicts with main (exit 3) gets a continue, whose round
+            # merges main and resolves it; a failed check of its own (1)
+            # goes on to the queue's round; unread (2), as before.
+            if [ "${QUEUE:-}" = true ] && grep -q '^def queue_back' .dx-central/scripts/autopilot.py; then
+              rc=0; back=$(python3 .dx-central/scripts/autopilot.py queue-back 2>/dev/null | tail -n 1) || rc=$?
+              why=$(jq -r '.why // empty' <<<"$back" 2>/dev/null || true)
+              case $rc in
+                0) no_round "#$PR: ${why:-the merge queue dropped it}" "$(jq -r '.next // "nothing"' <<<"$back" 2>/dev/null || echo nothing)" ;;
+                3)
+                  [ -z "${ISSUE:-}" ] || gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null \
+                    || echo "::warning::#$ISSUE: the continue that merges main could not be asked for."
+                  no_round "#$PR: $why" "a continue merges main into it and resolves the conflict" ;;
+                1) ;;
+                *) echo "::warning::What the merge queue's drop was could not be read, so the round goes on as before: $back" ;;
+              esac
             fi
             max=$(python3 .dx-central/scripts/autonomy.py policy | jq -r '."autopilot-rounds" // 3')
             if [ "$ROUND" -gt "$max" ]; then
@@ -1319,6 +1399,11 @@ jobs:
             exit 0
           fi
           python3 .dx-central/scripts/autopilot.py inputs "$MODE"
+          # #1345: the last round ended without a result and the end started
+          # this one (`silent_retry` on the board): its RETRY comment, with
+          # the failed run's log, in .dx-io/retry.md, which the work's and
+          # the fix round's prompts ask the agent to read first.
+          python3 .dx-central/scripts/autopilot.py retry-note || echo "::warning::The last round's log could not be read for the agent."
           # The pull requests' numbers and labels, for next-version.py in
           # `make pre-pr`: the work job's token does not read them (#585).
           # Most repositories' `make pre-pr` never asks, so a failure warns.
@@ -1366,7 +1451,7 @@ jobs:
             exit 0
           fi
           AUTOPILOT_RUN="$RUN_URL" python3 .dx-central/scripts/autopilot.py board
-          # What maintainers answered its last question (#247, guided mode),
+          # What maintainers answered its last question (#247, when it asks),
           # or the hint they gave after a stop, a silent or an unfinished
           # run (#540): the comments after the last of those, or all of them
           # when there is none, on the pull request and the issue, by those

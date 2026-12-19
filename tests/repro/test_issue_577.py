@@ -41,6 +41,7 @@ esac""")
     stub(bin_dir, "python3", """case "$*" in
   *"autopilot.py lane"*) echo human-issue ;;
   *"receipts.py state get"*) echo null ;;
+  *"autopilot.py blockers"*) echo "[]" ;;
   *"receipts.py verify-prd"*) echo match ;;
 esac""")
     stub(bin_dir, "sleep", "")

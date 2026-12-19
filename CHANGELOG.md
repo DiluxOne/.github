@@ -2,6 +2,57 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.44.0](https://github.com/DiluxOne/.github/releases/tag/v7.44.0) · 2026-12-19
+
+### Features
+
+- a round or a review that fails is tried again before a person is… ([#1353](https://github.com/DiluxOne/.github/pull/1353))
+
+## [7.43.0](https://github.com/DiluxOne/.github/releases/tag/v7.43.0) · 2026-12-19
+
+### Features
+
+- test first refuses a pull request that changes more than 20 tests ([#1350](https://github.com/DiluxOne/.github/pull/1350))
+
+### Fixes
+
+- a pull request the merge queue drops stays out until a person puts… ([#1352](https://github.com/DiluxOne/.github/pull/1352))
+
+### Maintenance
+
+- release v7.43.0 ([#1379](https://github.com/DiluxOne/.github/pull/1379))
+- release v7.42.0 ([#1376](https://github.com/DiluxOne/.github/pull/1376))
+
+## [7.42.0](https://github.com/DiluxOne/.github/releases/tag/v7.42.0) · 2026-12-19
+
+### Features
+
+- the autopilot takes the option it recommends instead of asking ([#1351](https://github.com/DiluxOne/.github/pull/1351))
+
+### Maintenance
+
+- release v7.41.2 ([#1371](https://github.com/DiluxOne/.github/pull/1371))
+
+## [7.41.2](https://github.com/DiluxOne/.github/releases/tag/v7.41.2) · 2026-12-19
+
+### Fixes
+
+- the sweep cannot read the checks of private repositories' pull req… ([#1343](https://github.com/DiluxOne/.github/pull/1343))
+
+### Maintenance
+
+- release v7.41.1 ([#1356](https://github.com/DiluxOne/.github/pull/1356))
+
+## [7.41.1](https://github.com/DiluxOne/.github/releases/tag/v7.41.1) · 2026-12-19
+
+### Fixes
+
+- a merge of main with workflow changes on both sides is handed to a… ([#1341](https://github.com/DiluxOne/.github/pull/1341))
+
+### Maintenance
+
+- release v7.41.0 ([#1342](https://github.com/DiluxOne/.github/pull/1342))
+
 ## [7.41.0](https://github.com/DiluxOne/.github/releases/tag/v7.41.0) · 2026-12-19
 
 ### Features
