@@ -83,6 +83,7 @@ def git(cwd, *args):
 def repo(tmp_path, base, head):
     """A repository whose first commit holds BASE ({path: text}) and its
     second HEAD; (base sha, head sha)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "config", "user.email", "t@example.com")
     git(tmp_path, "config", "user.name", "t")
@@ -145,3 +146,71 @@ def test_c1_a_repository_can_still_be_stricter():
     strict = autonomy.merge(ORG, {"lanes": {"human-issue": {"merge": {"max-risk": "medium", "max-complexity": "high"}}}}, PRODUCT)
     ok, why = decide(policy=strict)
     assert not ok and "risk high" in why, why
+
+
+# --- C2 ----------------------------------------------------------------------
+
+WF = """name: ci
+on: [push]
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+"""
+
+
+def test_c2_a_workflow_permission_or_secret_is_access_with_its_file(tmp_path):
+    rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": WF},
+                            {".github/workflows/ci.yml": WF.replace("contents: read", "contents: write")})
+    assert rc == 1 and lines and all(l.startswith(".github/workflows/ci.yml: ") for l in lines), lines
+    ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines)
+    assert not ok and why.startswith("Access: .github/workflows/ci.yml: "), why
+
+
+def test_c2_a_secret_passed_to_a_job_is_access(tmp_path):
+    rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": WF},
+                            {".github/workflows/ci.yml": WF.replace("- run: make test", "- run: make test\n        env:\n          T: ${{ secrets.DEPLOY }}")})
+    assert rc == 1, lines
+    ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines)
+    assert not ok and why.startswith("Access: .github/workflows/ci.yml"), why
+
+
+def sensitive(tmp_path, base, head):
+    b, h = repo(tmp_path, base, head)
+    run = subprocess.run([sys.executable, str(ROOT / "scripts" / "surface.py"), "--sensitive", "wordpress-plugin", b, h],
+                         cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode in (0, 1), run.stderr
+    return [l for l in run.stdout.splitlines() if l.strip()]
+
+
+def test_c2_an_access_check_in_the_code_is_access_with_its_file(tmp_path):
+    lines = sensitive(tmp_path, {"includes/a.php": "<?php\nfunction a() { return 1; }\n"},
+                      {"includes/a.php": "<?php\nfunction a() { if ( ! current_user_can( 'manage_options' ) ) { return 0; } return 1; }\n"})
+    assert lines and lines[0].startswith("access: "), lines
+    ok, why = decide(files=("includes/a.php", TEST), sensitive=lines)
+    assert not ok and why.startswith("Access: includes/a.php: "), why
+
+
+def test_c2_a_nonce_removed_is_access_one_added_or_sql_is_the_reviews(tmp_path):
+    form = "<?php\nfunction save() { check_admin_referer( 'dx_save' ); update(); }\n"
+    removed = sensitive(tmp_path / "r", {"includes/a.php": form}, {"includes/a.php": "<?php\nfunction save() { update(); }\n"})
+    assert any(l.startswith("access: ") for l in removed), removed
+    added = sensitive(tmp_path / "a", {"includes/a.php": "<?php\nfunction save() { update(); }\n"}, {"includes/a.php": form})
+    sql = sensitive(tmp_path / "s", {"includes/a.php": "<?php\n"}, {"includes/a.php": "<?php\n$wpdb->query( 'SELECT 1' );\n"})
+    assert added and sql and not any(l.startswith("access: ") for l in added + sql), (added, sql)
+    assert decide(files=("includes/a.php", TEST), sensitive=added + sql)[0]
+    assert not decide(files=("includes/a.php", TEST), sensitive=["unknown"])[0]
+
+
+def test_c2_the_review_answers_access_in_the_products_code():
+    record = {**ALL_NO, "reasons": {**ALL_NO["reasons"], "access": {"answer": "yes", "file": "src/login.php", "line": 12, "why": "the login skips the password"}}}
+    ok, why = decide(record=record)
+    assert not ok and why.startswith("Access: src/login.php:12: "), why
+
+
+def test_c2_the_board_gets_the_reason_through_person():
+    am = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
+    assert 'if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide)' in am and 'person "$why"' in am

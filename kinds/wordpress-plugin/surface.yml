@@ -197,10 +197,15 @@ surface:
 # holds fewer times after the change, so one moved to another line or added does
 # not stop a fix. Conservative on purpose: a person reading more is the
 # cost of a false hit, an unread change to who may do what is the cost of a
-# missed one.
+# missed one. `access: true` (#1344): an entry about who can get in (a
+# capability or a role, authentication, a nonce or referer check taken out);
+# for an issue a person accepted (lanes human-issue and delegated) only
+# these hold the merge, as the reason Access, and the review answers the
+# rest (SQL, a nonce added with a new form).
 sensitive:
   - id: capability
     what: a permission check or a capability (current_user_can, roles, caps)
+    access: true
     pattern: '(?i)\b(?:current_user_can|user_can|author_can|current_user_can_for_blog|map_meta_cap|add_cap|remove_cap|add_role|remove_role|set_role|grant_super_admin|is_super_admin|permission_callback|wp_ajax_nopriv_\w*|admin_post_nopriv_\w*)\b'
     fixtures:
       fail:
@@ -221,6 +226,20 @@ sensitive:
       pass:
         - base: "<?php\ncheck_admin_referer( 'dx_save' );\nsave();\n"
           head: "<?php\ncheck_admin_referer( 'dx_save' );\nsave_all();\n"
+  - id: nonce-removed
+    what: a nonce or a referer check taken out (wp_verify_nonce, check_admin_referer, check_ajax_referer)
+    when: removed
+    access: true
+    pattern: '(?i)\b(?:wp_verify_nonce|check_admin_referer|check_ajax_referer)\s*\('
+    fixtures:
+      fail:
+        - base: "<?php\ncheck_admin_referer( 'dx_save' );\nsave();\n"
+          head: "<?php\nsave();\n"
+      pass:
+        - base: "<?php\nsave();\n"
+          head: "<?php\ncheck_admin_referer( 'dx_save' );\nsave();\n"
+        - base: "<?php\ncheck_admin_referer( 'dx_save' );\nsave();\n"
+          head: "<?php\ncheck_admin_referer( 'dx_save' );\nsave_all();\n"
   - id: sql
     what: SQL ($wpdb)
     pattern: '(?i)\$wpdb\s*->|\bdbDelta\s*\('
@@ -233,6 +252,7 @@ sensitive:
           head: "<?php\n$posts = get_posts( array( 'numberposts' => 5 ) );\n"
   - id: auth
     what: authentication or a user's password (wp_set_auth_cookie, wp_set_current_user)
+    access: true
     pattern: '(?i)\b(?:wp_set_auth_cookie|wp_set_current_user|wp_signon|wp_authenticate|wp_set_password|wp_hash_password|wp_check_password|wp_clear_auth_cookie|is_user_logged_in|application_password)\b'
     fixtures:
       fail:
