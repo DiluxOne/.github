@@ -162,7 +162,8 @@
               "body": "<!-- dx-review -->\n### Claude review · risk **low**\n\n<!-- dx-review-record {\"risk\":\"low\",\"complexity\":\"low\",\"floor\":\"low\",\"blocking\":false,\"findings\":[]} -->"
             }
           ]
-        }
+        },
+        "lane": "platform"
       },
       "want": [
         "protected-path"
@@ -697,6 +698,316 @@
                 "login": "dilux-bot"
               },
               "body": "<!-- dx-review -->\n### Claude review · risk **high**\n\n<!-- dx-review-record {\"risk\":\"high\",\"complexity\":\"high\",\"floor\":\"low\",\"blocking\":false,\"findings\":[]} -->"
+            }
+          ]
+        }
+      },
+      "want": [
+        "unknown"
+      ]
+    },
+    {
+      "name": "a protected path is not a reason for a person's issue: its workflow widening nothing merges (#1344)",
+      "pr": {
+        "author": {
+          "__typename": "Bot",
+          "login": "dilux-bot"
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "autopilot"
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "dilux-bot"
+              },
+              "body": "<!-- dx-review -->\n### Claude review · risk **high**\n\n<!-- dx-review-record {\"risk\":\"high\",\"complexity\":\"high\",\"floor\":\"high\",\"blocking\":false,\"findings\":[],\"reasons\":{\"security\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"access\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"rules\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"no-way-back\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"}}} -->"
+            }
+          ]
+        },
+        "lane": "human-issue",
+        "files": {
+          "nodes": [
+            {
+              "path": ".github/workflows/ci.yml",
+              "additions": 3,
+              "deletions": 0
+            }
+          ]
+        },
+        "closingIssuesReferences": {
+          "nodes": [
+            {
+              "body": "### Criticality\n\nNormal\n",
+              "labels": {
+                "nodes": []
+              },
+              "number": 2
+            }
+          ]
+        }
+      },
+      "want": [
+        "unknown"
+      ]
+    },
+    {
+      "name": "one of the four reasons: the review answers Access yes (#1344)",
+      "pr": {
+        "author": {
+          "__typename": "Bot",
+          "login": "dilux-bot"
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "autopilot"
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "dilux-bot"
+              },
+              "body": "<!-- dx-review -->\n### Claude review · risk **high**\n\n<!-- dx-review-record {\"risk\":\"high\",\"complexity\":\"high\",\"floor\":\"high\",\"blocking\":false,\"findings\":[],\"reasons\":{\"security\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"access\":{\"answer\":\"yes\",\"file\":\"src/auth.php\",\"line\":3,\"why\":\"a capability check removed\"},\"rules\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"no-way-back\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"}}} -->"
+            }
+          ]
+        },
+        "lane": "delegated",
+        "files": {
+          "nodes": [
+            {
+              "path": "src/auth.php",
+              "additions": 3,
+              "deletions": 0
+            }
+          ]
+        },
+        "closingIssuesReferences": {
+          "nodes": [
+            {
+              "body": "### Criticality\n\nNormal\n",
+              "labels": {
+                "nodes": []
+              },
+              "number": 2
+            }
+          ]
+        }
+      },
+      "want": [
+        "four-reasons"
+      ]
+    },
+    {
+      "name": "one of the four reasons: the review unsure, or an answer missing (#1344)",
+      "pr": {
+        "author": {
+          "__typename": "Bot",
+          "login": "dilux-bot"
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "autopilot"
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "dilux-bot"
+              },
+              "body": "<!-- dx-review -->\n### Claude review · risk **high**\n\n<!-- dx-review-record {\"risk\":\"high\",\"complexity\":\"high\",\"floor\":\"high\",\"blocking\":false,\"findings\":[],\"reasons\":{\"security\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"access\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"rules\":{\"answer\":\"unsure\",\"file\":\"\",\"line\":0,\"why\":\"\"}}} -->"
+            }
+          ]
+        },
+        "lane": "human-issue",
+        "files": {
+          "nodes": [
+            {
+              "path": "src/x.php",
+              "additions": 3,
+              "deletions": 0
+            }
+          ]
+        },
+        "closingIssuesReferences": {
+          "nodes": [
+            {
+              "body": "### Criticality\n\nNormal\n",
+              "labels": {
+                "nodes": []
+              },
+              "number": 2
+            }
+          ]
+        }
+      },
+      "want": [
+        "four-reasons"
+      ]
+    },
+    {
+      "name": "one of the four reasons: the issue labelled security (#1344)",
+      "pr": {
+        "author": {
+          "__typename": "Bot",
+          "login": "dilux-bot"
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "autopilot"
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "dilux-bot"
+              },
+              "body": "<!-- dx-review -->\n### Claude review · risk **high**\n\n<!-- dx-review-record {\"risk\":\"high\",\"complexity\":\"high\",\"floor\":\"high\",\"blocking\":false,\"findings\":[],\"reasons\":{\"security\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"access\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"rules\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"no-way-back\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"}}} -->"
+            }
+          ]
+        },
+        "lane": "human-issue",
+        "files": {
+          "nodes": [
+            {
+              "path": "src/x.php",
+              "additions": 3,
+              "deletions": 0
+            }
+          ]
+        },
+        "closingIssuesReferences": {
+          "nodes": [
+            {
+              "body": "### Criticality\n\nNormal\n",
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "security"
+                  }
+                ]
+              },
+              "number": 2
+            }
+          ]
+        }
+      },
+      "want": [
+        "four-reasons"
+      ]
+    },
+    {
+      "name": "one of the four reasons: a product repository's own policy is Rules, read from its path (#1344)",
+      "pr": {
+        "author": {
+          "__typename": "Bot",
+          "login": "dilux-bot"
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "autopilot"
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "dilux-bot"
+              },
+              "body": "<!-- dx-review -->\n### Claude review · risk **high**\n\n<!-- dx-review-record {\"risk\":\"high\",\"complexity\":\"high\",\"floor\":\"high\",\"blocking\":false,\"findings\":[],\"reasons\":{\"security\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"access\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"rules\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"},\"no-way-back\":{\"answer\":\"no\",\"file\":\"\",\"line\":0,\"why\":\"\"}}} -->"
+            }
+          ]
+        },
+        "lane": "human-issue",
+        "files": {
+          "nodes": [
+            {
+              "path": ".github/autonomy.yml",
+              "additions": 3,
+              "deletions": 0
+            }
+          ]
+        },
+        "closingIssuesReferences": {
+          "nodes": [
+            {
+              "body": "### Criticality\n\nNormal\n",
+              "labels": {
+                "nodes": []
+              },
+              "number": 2
+            }
+          ]
+        }
+      },
+      "want": [
+        "four-reasons"
+      ]
+    },
+    {
+      "name": "a record from before #1344, with no reasons, is not read as unanswered",
+      "pr": {
+        "author": {
+          "__typename": "Bot",
+          "login": "dilux-bot"
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "autopilot"
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "dilux-bot"
+              },
+              "body": "<!-- dx-review -->\n### Claude review · risk **high**\n\n<!-- dx-review-record {\"risk\":\"high\",\"complexity\":\"high\",\"floor\":\"high\",\"blocking\":false,\"findings\":[]} -->"
+            }
+          ]
+        },
+        "lane": "human-issue",
+        "files": {
+          "nodes": [
+            {
+              "path": "src/x.php",
+              "additions": 3,
+              "deletions": 0
+            }
+          ]
+        },
+        "closingIssuesReferences": {
+          "nodes": [
+            {
+              "body": "### Criticality\n\nNormal\n",
+              "labels": {
+                "nodes": []
+              },
+              "number": 2
             }
           ]
         }

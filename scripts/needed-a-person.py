@@ -57,6 +57,7 @@ PROPOSE_AT = 5
 REASONS = {
     "high-risk": "high risk",
     "protected-path": "protected path",
+    "four-reasons": "one of the four reasons (Security, Access, Rules, No way back)",
     "critical": "Critical issue",
     "review-blocker": "review blocker",
     "rounds-exhausted": "autopilot rounds exhausted",
@@ -86,6 +87,8 @@ def policy():
     review = autonomy.load(os.environ.get("ORG_REVIEW_POLICY") or os.path.join(HERE, "..", "policy", "review-policy.default.yml"))
     return {
         "constitution": auto.get("constitution") or [],
+        "person-only": list(auto.get("person-only") or autonomy.PERSON_ONLY_ALWAYS),
+        "person-merges": list(auto.get("person-merges") or ["security"]),
         "lanes": auto.get("lanes") or {},
         # The organisation's maintainers are trusted too (#568, policy.py).
         "trusted": list(review.get("trusted-authors") or []) + [m for m in autonomy.org.MAINTAINERS if m not in (review.get("trusted-authors") or [])],
@@ -165,6 +168,29 @@ def changed_lines(pr):
     return sum((f.get("additions") or 0) + (f.get("deletions") or 0) for f in files if not UNCOUNTED.search(f.get("path") or ""))
 
 
+def four_reasons(pr, pol, labels, rec):
+    """Whether one of the four reasons (#1344) held a person's accepted
+    issue's pull request, as far as the digest can read it: a
+    `person-merges` label on it or its issue (Security), a Rules path
+    (autonomy.rules_paths, the organisation's own repository's `person-only`,
+    elsewhere its policies, code owners and agents' settings), or the
+    review's answers in a record that carries `reasons` (`yes`, `unsure`
+    or one missing, autonomy.review_reasons; a record from before #1344
+    carries none, and is not read as unanswered).
+    What only git reads (a workflow's widening, sensitive code about
+    access) is not in the search's data."""
+    issues = nodes(pr.get("closingIssuesReferences"))
+    held = set(labels) | {l.get("name") for i in issues for l in nodes(i.get("labels"))}
+    if held & set(pol.get("person-merges") or ["security"]):
+        return True
+    where = (pr.get("repository") or {}).get("nameWithOwner") or ""
+    rules = autonomy.rules_paths({"engine": where == autonomy.CENTRAL, "person-only": pol.get("person-only")})
+    if any(any(fnmatch.fnmatch(f.get("path") or "", p) for p in rules) for f in nodes(pr.get("files"))):
+        return True
+    answers = rec.get("reasons")
+    return isinstance(answers, dict) and bool(autonomy.review_reasons(rec))
+
+
 def classify(pr, pol):
     """The reasons a person had to decide this pull request, or ["unknown"]."""
     labels = {lab.get("name") for lab in nodes(pr.get("labels"))}
@@ -191,12 +217,19 @@ def classify(pr, pol):
     # A protected path: for the autopilot, the rules that govern autonomy
     # (`constitution`); for anyone else, a high-risk path of the review
     # policy, which sets the floor to high.
-    if is_autopilot:
+    # #1344: a person's accepted issue (autonomy.PERSON_LANES) waits for a
+    # person by the four reasons, not by a path: counted below instead.
+    person = is_autopilot and lane_of(pr) in autonomy.PERSON_LANES
+    if person:
+        protected = False
+    elif is_autopilot:
         protected = any(any(fnmatch.fnmatch(f.get("path") or "", p) for p in pol["constitution"]) for f in nodes(pr.get("files")))
     else:
         protected = floor == "high"
     if protected:
         reasons.append("protected-path")
+    if person and four_reasons(pr, pol, labels, rec):
+        reasons.append("four-reasons")
     if any(autopilot.criticality(i.get("body") or "") == "critical" for i in nodes(pr.get("closingIssuesReferences"))):
         reasons.append("critical")
     blocker = rec.get("blocking") is True or any((f or {}).get("severity") == "blocker" and not (f or {}).get("pre_existing") for f in rec.get("findings") or [])
@@ -323,6 +356,9 @@ def proposal(reason, n):
         return f"The review's high risk {found}. If the review rates too high, the review profile is what to change, by {after}."
     if reason == "protected-path":
         return f"A protected path {found}. If one of those paths is safer than the policy says, narrowing `high-risk` in policy/review-policy.default.yml (or a repository's .github/review-policy.yml) is {after}; the paths that govern autonomy (`constitution` in policy/autonomy.yml) stay with a person."
+    if reason == "four-reasons":
+        return (f"One of the four reasons (Security, Access, Rules, No way back) {found}. They are a person's by design (#1344); "
+                f"if the review answers them where they do not hold, its section \"Who merges\" in review-profiles/general.md is what to change, by {after}.")
     if reason == "critical":
         return f"A Critical issue {found}. Criticality is set on the issue: if they were not critical, what the issue form says about it is what to change, by {after}."
     if reason == "rounds-exhausted":

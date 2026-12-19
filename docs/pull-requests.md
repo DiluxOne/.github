@@ -163,7 +163,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    holds it, in any repository, but one of four reasons, named on its
    board with its file: **Security** (a `security` label on the issue or
    the pull request, or the review), **Access** (a workflow's permission,
-   secret or trigger read from git by `scripts/no-widening.py`, a sensitive
+   secret or trigger read from git by `scripts/no-widening.py`, and
+   outside DiluxOne/.github what it reads as an autopilot's workflow patch,
+   #1304: a changed step in a job that holds a secret or a write
+   permission, an action of a new owner or not pinned to a commit, a file
+   under `.github/workflows/` that is not a workflow; a sensitive
    entry about access, `access: true` in `surface.yml`, or the review),
    **Rules** (a `person-only` path in DiluxOne/.github; elsewhere the
    repository's policies, `.github/CODEOWNERS`, `.claude/**`, what its own
@@ -173,7 +177,7 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    that cannot be undone). The review answers each in its record
    (`reasons`); an answer missing or `unsure` is a person's, and its `no`
    never cancels what git reads. Other security-sensitive code is the
-   review's there, and a workflow that widens nothing merges with the
+   review's there, and a workflow that check finds clean merges with the
    rest. Then the review, an agent that
    did not write the code, found every acceptance criterion of the issue met
    at this head (G6, #193: the brief carries them, its record keeps the

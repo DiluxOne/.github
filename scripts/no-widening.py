@@ -60,8 +60,10 @@ What widens:
                                    in a repository other than
                                    DiluxOne/.github (GITHUB_REPOSITORY,
                                    unnamed counts as it, #1344) no code
-                                   or words count, only what widens and a
-                                   line of AGENTS.md's dx:org block
+                                   or words count, only what widens, a
+                                   line of AGENTS.md's dx:org block and,
+                                   under .github/workflows/, what
+                                   workflow-patch names
   no-widening.py workflow-patch BASE HEAD
                                    an autopilot's workflow patch (#1304),
                                    the files under .github/workflows/ alone:
@@ -381,16 +383,31 @@ def check(base, head, protected=None, person_only=None, engine=True):
     of the engine's code. None (any other lane): every protected path
     counts, as before. ENGINE False (#1344, a person's accepted issue in a
     repository other than the organisation's own): only what widens
-    counts (a workflow's permission, secret or trigger, the policies),
-    not a workflow's steps nor any other code or words, and a change to a
-    line of AGENTS.md's organisation's block."""
+    counts (the policies; under .github/workflows/ what workflow_patch
+    names: a permission, secret or trigger, a changed step in a job that
+    holds a secret or a write permission, a new owner, an unpinned
+    action, a file that is not a workflow), not any other code or words,
+    and a change to a line of AGENTS.md's organisation's block."""
     protected = protected_paths() if protected is None else protected
     fork = git("merge-base", base, head).strip()
     # NUL-separated: a path git would quote (a tab, a quote, a non-ASCII
     # letter) is matched as it is.
     changed = [p for p in git("diff", "-z", "--name-only", "--no-renames", fork, head).split("\0") if p]
     out = []
+    owners = None
     for path in changed:
+        if not engine and path.startswith(WF_DIR):
+            # #1344: a workflow outside the organisation's own repository is
+            # read as an autopilot's workflow patch (#1304): what runs with
+            # a secret or a write permission, a new owner, an unpinned
+            # action. What it names, or cannot read, is a person's.
+            if not WF_FILE.match(path):
+                out.append(f"{path}: not a workflow file, which no check can read")
+                continue
+            if owners is None:
+                owners = workflow_owners(fork)
+            out += workflow_patch_widens(at(fork, path), at(head, path), path, owners)
+            continue
         if path == ".github/autonomy.yml":
             out += repo_autonomy_widens(org_policy(), at(fork, path), at(head, path), path)
             continue
@@ -519,16 +536,22 @@ def workflow_patch_widens(base, head, where, owners=None):
     return out
 
 
+def workflow_owners(ref):
+    """The owners (images) the workflows at REF already use."""
+    owners = set()
+    for path in git("ls-tree", "-z", "-r", "--name-only", ref, "--", WF_DIR).split("\0"):
+        if WF_FILE.match(path):
+            wf = at(ref, path)
+            owners |= {owner(u) for u in uses_of(wf)} if isinstance(wf, dict) else set()
+    return owners
+
+
 def workflow_patch(base, head):
     """The widenings of BASE..HEAD under .github/workflows/ alone (#1304):
     what the engine checks before it pushes an autopilot's workflow patch.
     A file there that is not a workflow is code no check can read."""
     changed = [p for p in git("diff", "-z", "--name-only", "--no-renames", base, head, "--", WF_DIR).split("\0") if p]
-    owners = set()
-    for path in git("ls-tree", "-z", "-r", "--name-only", base, "--", WF_DIR).split("\0"):
-        if WF_FILE.match(path):
-            wf = at(base, path)
-            owners |= {owner(u) for u in uses_of(wf)} if isinstance(wf, dict) else set()
+    owners = workflow_owners(base)
     out = []
     for path in changed:
         if not WF_FILE.match(path):

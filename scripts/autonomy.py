@@ -403,7 +403,9 @@ def constitution_merge(policy, lane_name, protected, widening):
         # #1229: a person's accepted issue, only in the organisation's own
         # repository, and never a path that defines the controls. #1344:
         # elsewhere, a workflow that widens nothing (no-widening.py reads
-        # its permissions, secrets and triggers) merges with the rest; any
+        # it as an autopilot's workflow patch, #1304: its permissions,
+        # secrets, triggers, actions and what runs with a secret or a
+        # write permission) merges with the rest; any
         # other protected path there is still a person's.
         if not policy.get("engine"):
             if not policy.get("where") or not all(WORKFLOW_PATH.match(f) and f.startswith(".github/workflows/") for f in protected):
@@ -480,7 +482,8 @@ def person_reasons(policy, files, labels, widening, sensitive):
             out.append(("Access", "", "whether it widens a permission, a secret or a trigger could not be told"))
             continue
         path, what = _split(line)
-        reason = "Access" if WORKFLOW_PATH.match(path) and CODE_OR_WORDS not in what else "Rules"
+        workflow = WORKFLOW_PATH.match(path) or path.startswith(".github/workflows/")
+        reason = "Access" if workflow and CODE_OR_WORDS not in what else "Rules"
         out.append((reason, path, what))
     for line in sensitive or []:
         line = str(line).strip()

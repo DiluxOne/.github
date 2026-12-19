@@ -148,8 +148,9 @@ when you cannot tell, never `no`.
 - `access`, **Access**: it changes a permission, a secret, a credential, or
   who can get in: a capability or a role, a login or a password, an access
   check added, removed or weakened, a token's scope, a route opened to
-  visitors. The engine reads a workflow's permissions, secrets and triggers
-  from git; you answer it for the product's code. SQL or a nonce added with
+  visitors. The engine reads a workflow's permissions, secrets, triggers,
+  actions and the steps of a job that holds a secret or a write
+  permission from git; you answer it for the product's code. SQL or a nonce added with
   a new form is not access by itself: answer what it does.
 - `rules`, **Rules**: it changes the rules the engine or the agents follow.
   The engine reads the policies, `.claude/`, the organisation's block of
