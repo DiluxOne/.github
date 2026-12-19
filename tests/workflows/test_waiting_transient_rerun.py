@@ -74,8 +74,9 @@ def test_c3_a_check_that_failed_on_http_504_runs_again_and_nobody_is_mentioned(m
     assert "checks running" in waits["what"]
 
 
-def test_c3_only_once_a_second_failure_mentions_the_maintainer(monkeypatch):
-    waiting, waits, calls = run_update(monkeypatch, attempt=2)
+def test_c3_at_most_twice_a_third_failure_mentions_the_maintainer(monkeypatch):
+    # #1345 C6: a second attempt runs again too; a third, the maintainer.
+    waiting, waits, calls = run_update(monkeypatch, attempt=3)
     assert reruns(calls) == []
     assert waits["role"] == waiting.MAINTAINER and waits["who"] == ["boss"]
 
@@ -103,7 +104,8 @@ def test_c3_the_rules_are_pure():
     for log in (LOG_TEST, "gh: HTTP 404: Not Found", "HTTP 422", "", None):
         assert not transient(log), log
     assert rerun_plan([(1, LOG_504)], {1: 1}) == [1]
-    assert rerun_plan([(1, LOG_504)], {1: 2}) == []
+    assert rerun_plan([(1, LOG_504)], {1: 2}) == [1]
+    assert rerun_plan([(1, LOG_504)], {1: 3}) == []
     assert rerun_plan([(1, LOG_TEST)], {1: 1}) == []
     # Every failed check of its own transient on its first attempt, or none.
     assert rerun_plan([(1, LOG_504), (2, LOG_TEST)], {1: 1, 2: 1}) == []

@@ -9,8 +9,9 @@ name: What waits (update)
 # needs-human, an acceptance, the autopilot's question, a failed check, an
 # open thread, a person's merge; for an outside contributor their answer or
 # their claimed work; a failed check of the repository's own whose job log
-# shows a transient GitHub error, an HTTP 5xx or a time-out, is run again
-# once first, and waits on the checks, #928 C3; the failure on the default
+# shows an error of the runner (GitHub's transient error, an HTTP 5xx or a
+# time-out, #928 C3; the runner's network or a registry, #1345 C6) is run
+# again first, twice at most, and waits on the checks; the failure on the default
 # branch an autopilot pull request waits on, #1068 C5, asked of
 # autopilot.py main-red when a check no fix round runs failed, and whose
 # closed `ci:weekly` issue merges the default branch into those pull
@@ -103,7 +104,7 @@ jobs:
           permission-checks: read # the heads' checks, for a failed one
           permission-contents: read # the seals, for the board
           permission-statuses: read # the heads' commit statuses, in statusCheckRollup (#641)
-          permission-actions: write # a failed check's job log, and its one rerun on a transient error (#928 C3)
+          permission-actions: write # a failed check's job log, and its reruns on an error of the runner (#928 C3, #1345 C6)
           permission-metadata: read
       - name: The organisation's scripts
         env:

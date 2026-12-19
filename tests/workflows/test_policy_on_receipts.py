@@ -110,7 +110,9 @@ DECIDES = {
     "A sync run's pull request": {"autonomy.py lane-merge": [0, "the lane merges"]},
 }
 DECLINES = {
-    "An autopilot pull request": {"autopilot.py lane": [0, "platform"], "autopilot.py decide": [1, "the risk is high"]},
+    # #1345: no round fixes a high risk (refusal-fix, exit 1): a person.
+    "An autopilot pull request": {"autopilot.py lane": [0, "platform"], "autopilot.py decide": [1, "the risk is high"],
+                                  "autopilot.py refusal-fix": [1, "not a finding a round fixes"]},
     "A revert pull request (G8)": {"revert.py decide": [1, "not a revert"]},
     "A release pull request": {"release-issue.py verify": [0, '{"ok": false, "why": "not accepted"}']},
     "A sync run's pull request": {"autonomy.py lane-merge": [1, "the lane does not merge"]},

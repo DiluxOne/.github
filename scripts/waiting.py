@@ -11,8 +11,16 @@ What blocks a pull request, read from GitHub, the first that applies:
   needs-human          a person has it (`needs-human`)         the maintainer
   its board edited     the state on its board, or on an issue it closes,
                        was edited by hand (#802)               the maintainer
+  out of the queue     the autopilot's own, ready: a person
+                       took it out of the merge queue at its
+                       head (#1348, `queue_out_by`): it stays
+                       out until a person queues it again     the maintainer
+                       the autopilot took it out itself to
+                       push a fix (`queue_out_self`)          the autopilot
   its question         the autopilot asked (`asked` on the board of the
-                       issue it closes, #802)                   the maintainer
+                       issue it closes, #802), and no maintainer the maintainer
+                       answered it yet (#1346: no comment of
+                       theirs after it, here or on the issue)
   an acceptance        an issue it closes is not `accepted`   the maintainer
                        and no lane accepts it (a decision's
                        sub-issue, autonomy.lane_accepts, #1110)
@@ -30,8 +38,8 @@ What blocks a pull request, read from GitHub, the first that applies:
                        a check of the repository's own that
                        autopilot.py own-fix took at its head
                        (#1318, `own_fix_head`: it passes on the
-                       default branch, no transient error, no
-                       missing tool): the autopilot's fix round  the autopilot
+                       default branch, no error of the runner
+                       (#1345), no missing tool): the autopilot's fix round  the autopilot
                        the same failure after that round
                        (`own_fix_same`)                        the maintainer
                        only a check no fix round re-runs (a
@@ -63,6 +71,7 @@ And an issue (#564), the first that applies:
   needs-human          a person has it                         the maintainer
   its board edited     its board's state was edited by hand the maintainer
   its question         the autopilot asked (`asked` on its board) the maintainer
+                       and no maintainer answered it yet (#1346)
   the claimed work     a person claimed it (`claimed`)         the claimant
   completing it        `incomplete`: the G1 comment says what  its author
   the answer           `needs-info`: the triage asked          its author
@@ -128,7 +137,7 @@ FIELDS = """__typename
         repository { name nameWithOwner isPrivate }
         labels(first: 30) { nodes { name } }
         assignees(first: 5) { nodes { login } }
-        comments(first: 20) { totalCount nodes { author { login } body } } lastComments: comments(last: 20) { nodes { author { login } body } }
+        comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         timelineItems(itemTypes: [LABELED_EVENT], last: 30) { nodes { ... on LabeledEvent { createdAt label { name } } } }
       }
       ... on PullRequest {
@@ -137,12 +146,12 @@ FIELDS = """__typename
         repository { name nameWithOwner isPrivate }
         labels(first: 30) { nodes { name } }
         reviewThreads(first: 100) { nodes { isResolved } }
-        comments(first: 20) { totalCount nodes { author { login } body } } lastComments: comments(last: 20) { nodes { author { login } body } }
+        comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
           pageInfo { hasNextPage }
           nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } }
         closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } labels(first: 30) { nodes { name } } parent { number }
-          comments(first: 20) { totalCount nodes { author { login } body } } lastComments: comments(last: 20) { nodes { author { login } body } } } }
+          comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } } } }
       }"""
 QUERY = """query($q: String!, $first: Int!, $after: String) {
   search(query: $q, type: ISSUE, first: $first, after: $after) {
@@ -221,6 +230,11 @@ BOARD_EDITED = "its board edited by hand"
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
 # its board), a role: nobody is mentioned.
 QUEUE_BUG, BUG = "the bug of its failing check", "the bug of the failing check"
+# #1348: one a person took out of the merge queue stays out (`queue_out_by`
+# on its board, at its head), named without a mention; one the autopilot
+# took out itself to push a fix (`queue_out_self`) waits on that push.
+QUEUE_OUT = "{by} took it out of the merge queue: it stays out until a person queues it again"
+QUEUE_SELF = "the autopilot took it out of the merge queue to push a fix"
 # #1068 C5: one whose failed checks fail at the head of the default branch
 # too waits on the issue of that failure (autopilot.py main-red, `main_red`
 # on its board), a role too: nobody is mentioned.
@@ -283,11 +297,34 @@ def board_of(item, read_all=None):
     return rc.graphql_board(item, BOT_LOGINS, read_all)
 
 
-def asked(item, state=None):
+def answered_after(when, items, deciders):
+    """Whether someone who decides (the maintainers the question's mention
+    names) commented on one of the items after `when` (#1346 C4): their
+    answer, before review-reply clears `asked`. A bot's comment never is.
+    Pure."""
+    for it in items:
+        for c in list(((it or {}).get("comments") or {}).get("nodes") or []) + list(((it or {}).get("lastComments") or {}).get("nodes") or []):
+            login = ((c or {}).get("author") or {}).get("login") or ""
+            at = (c or {}).get("createdAt")
+            if login in deciders and login not in BOT_LOGINS and not login.endswith("[bot]") and isinstance(at, str) and at > when:
+                return True
+    return False
+
+
+def asked(item, state=None, deciders=None, also=()):
     """Whether the autopilot's question waits on the item: `asked` on its
-    board (#802), or the label an item not migrated yet carries. Pure."""
+    board (#802), or the label an item not migrated yet carries; not once
+    it is answered (#1346 C4): `answered` on the board, or a comment by
+    someone who decides (`deciders`, org.yml's maintainers when None) on the
+    item or on `also` (its pull request) after the board's `asked`. Pure."""
     state = board_of(item)[0] if state is None else state
-    return bool(state.get("asked")) or "autopilot:waiting" in names(item.get("labels"))
+    if state.get("answered"):
+        return False
+    when = state.get("asked")
+    if isinstance(when, str) and when:
+        items = [item] + list(also)
+        return not answered_after(when, items, org.MAINTAINERS if deciders is None else deciders)
+    return bool(when) or "autopilot:waiting" in names(item.get("labels"))
 
 
 def rounds_spent(labels, state=None):
@@ -315,9 +352,10 @@ def bug_open(url):
     return _BUGS[url]
 
 
-def blocker(pr, rounds=None):
+def blocker(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
-    autopilot-rounds (policy/autonomy.yml when None). Pure but for that."""
+    autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
+    comment answers a question (asked). Pure but for that."""
     labels = names(pr.get("labels"))
     author = ((pr.get("author") or {}).get("login") or "")
     autopilot = "autopilot" in labels and author in BOT_LOGINS
@@ -335,12 +373,21 @@ def blocker(pr, rounds=None):
     bug = str(board.get("queue_bug") or "")
     if autopilot and not pr.get("isDraft") and bug.startswith("https://github.com/") and head and board.get("queue_bug_head") == head and bug_open(bug):
         return QUEUE_BUG, BUG
+    # #1348: a person took it out of the merge queue at this head
+    # (autopilot.py queue-back, `queue_out_by`): it stays out until a
+    # person queues it again; the autopilot took it out itself to push a
+    # fix (`queue_out_self`): its round's push.
+    by = str(board.get("queue_out_by") or "")
+    if autopilot and not pr.get("isDraft") and by and head and board.get("queue_out_head") == head:
+        return QUEUE_OUT.format(by=by), MAINTAINER
+    if autopilot and head and board.get("queue_out_self") == head:
+        return QUEUE_SELF, AUTOPILOT
     red = str(board.get("main_red") or "")
     # #1196: a draft too, when the agent stopped on a failure main has too
     # (`main_red_stop`), at the head it stopped at.
     if autopilot and (not pr.get("isDraft") or board.get("main_red_stop") is True) and red.startswith("https://github.com/") and head and board.get("main_red_head") == head and bug_open(red):
         return MAIN_RED, MAIN_ISSUE
-    if any(asked(i, st) for i, (st, _) in zip(issues, boards)):
+    if any(asked(i, st, deciders, (pr,)) for i, (st, _) in zip(issues, boards)):
         return "its question", MAINTAINER
     if any("accepted" not in names(i.get("labels")) and i.get("laneAccepted") is not True for i in issues):
         return "an acceptance", MAINTAINER
@@ -366,8 +413,8 @@ def blocker(pr, rounds=None):
                 if rounds_spent(labels, board) >= (rounds_cap() if rounds is None else rounds):
                     return ROUNDS_SPENT, MAINTAINER
                 return FIX_ROUND, AUTOPILOT
-            # #928 C3: run again once on a transient error (update): the
-            # checks, not a person.
+            # #928 C3: run again on an error of the runner (update), twice
+            # at most since #1345 C6: the checks, not a person.
             return ("checks running", CHECKS) if pr.get("rerun") else (NOT_RERUN, MAINTAINER)
         if rounds_spent(labels, board) >= (rounds_cap() if rounds is None else rounds):
             return ROUNDS_SPENT, MAINTAINER
@@ -392,6 +439,15 @@ def blocker(pr, rounds=None):
         if done >= (rounds_cap() if rounds is None else rounds):
             return ROUNDS_SPENT, MAINTAINER
         return FIX_ROUND, AUTOPILOT
+    # #1345 C3: G7 refused it at this head for a finding a round fixes
+    # (autopilot.py refusal-fix, `refusal_fix_head`): that round, under the
+    # rounds' cap; once it ran at this head, the decision's own again.
+    if autopilot and not pr.get("isDraft") and head and board.get("refusal_fix_head") == head:
+        done, asked_at = rounds_spent(labels, board), board.get("refusal_fix_rounds")
+        if not isinstance(asked_at, int) or done <= asked_at:
+            if done >= (rounds_cap() if rounds is None else rounds):
+                return ROUNDS_SPENT, MAINTAINER
+            return FIX_ROUND, AUTOPILOT
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
@@ -436,7 +492,7 @@ def lane_accepted(item, read=None, judge=None):
     return item
 
 
-def issue_blocker(issue):
+def issue_blocker(issue, deciders=None):
     """(what blocks it, on whom it waits) for one issue, or None when
     nothing waits on anyone (the triage has not answered yet, or it is one
     of the bot's own run: issues). Pure."""
@@ -448,7 +504,7 @@ def issue_blocker(issue):
     board, intact = board_of(issue)
     if not intact:
         return BOARD_EDITED, MAINTAINER
-    if asked(issue, board):
+    if asked(issue, board, deciders):
         return "its question", MAINTAINER
     if "claimed" in labels:
         return "the claimed work", CLAIMANT
@@ -494,8 +550,8 @@ def action(what):
     return ACTIONS.get(what, what)
 
 
-def item_blocker(item):
-    return blocker(item) if is_pr(item) else issue_blocker(item)
+def item_blocker(item, deciders=None):
+    return blocker(item, deciders=deciders) if is_pr(item) else issue_blocker(item, deciders)
 
 
 def people(item, who, maintainers):
@@ -532,7 +588,7 @@ def step_of(item, what):
 def waits_of(item, maintainers):
     """What the item's board says it waits on (scripts/receipts.py waits),
     or None. Pure."""
-    found = item_blocker(item)
+    found = item_blocker(item, maintainers)
     if not found:
         return None
     what, who = found
@@ -705,13 +761,28 @@ def transient(log):
     return _AUTOPILOT[0].transient(log)
 
 
+def rerunnable(log):
+    """Whether a failed check's log shows the runner's failure and not the
+    change's (#1345 C6: a transient error, the runner's network, a
+    registry): autopilot.py's rerunnable, the one definition. Pure."""
+    if not _AUTOPILOT:
+        _AUTOPILOT.append(_module("autopilot", "autopilot.py"))
+    return _AUTOPILOT[0].rerunnable(log)
+
+
+# #1345 C6: the attempts on which a failed check runs again, so at most two
+# times (#928 C3 allowed one).
+RERUN_ATTEMPTS = (1, 2)
+
+
 def rerun_plan(failed, attempts):
     """The jobs to run again (#928 C3): `failed`, (job id, its log) for each
     failed check of the repository's own; `attempts`, each job's run
-    attempt. All of them, when every one failed on a transient error on
-    its run's first attempt (so once, with nothing stored); else none, and
-    the maintainer decides as before. Pure."""
-    if not failed or any(not transient(log) or attempts.get(job) != 1 for job, log in failed):
+    attempt. All of them, when every one failed on an error of the runner
+    (rerunnable: transient, its network or a registry, #1345 C6) on its
+    run's first or second attempt (so at most two times, with nothing
+    stored); else none, and the maintainer decides as before. Pure."""
+    if not failed or any(not rerunnable(log) or attempts.get(job) not in RERUN_ATTEMPTS for job, log in failed):
         return []
     return [job for job, _ in failed]
 
@@ -747,7 +818,7 @@ def rerun_transient(repo, pr):
         return
     try:
         failed = [(job, gh("api", f"repos/{repo}/actions/jobs/{job}/logs")) for job in ids]
-        attempts = {job: json.loads(gh("api", f"repos/{repo}/actions/jobs/{job}")).get("run_attempt") for job, log in failed if transient(log)}
+        attempts = {job: json.loads(gh("api", f"repos/{repo}/actions/jobs/{job}")).get("run_attempt") for job, log in failed if rerunnable(log)}
         plan = rerun_plan(failed, attempts)
         for job in plan:
             gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job}/rerun")
@@ -755,7 +826,7 @@ def rerun_transient(repo, pr):
         print(f"::warning::The failed check could not be run again: {err}")
         return
     if plan:
-        print(f"A transient error: job(s) {', '.join(map(str, plan))} run again, once.")
+        print(f"An error of the runner: job(s) {', '.join(map(str, plan))} run again, at most {len(RERUN_ATTEMPTS)} times.")
         pr["rerun"] = plan
 
 
@@ -1036,6 +1107,17 @@ def self_test():
     check("C3 (#802) a question's step is when it was asked, on the board",
           step_of({"comments": {"nodes": [{"author": {"login": org.APP}, "body": f"{rc.BOARD}\n" + rc.state_block({"asked": "2026-11-01T00:00:00Z"})}]}}, "its question"),
           "its question@2026-11-01T00:00:00Z")
+    q = {"comments": {"nodes": [{"author": {"login": org.APP}, "body": f"{rc.BOARD}\n" + rc.state_block({"asked": "2026-12-19T02:16:30Z"})}]}}
+    said = lambda who, at: {"author": {"login": who}, "body": "Go on.", "createdAt": at}
+    on = lambda *cs: {"comments": {"nodes": q["comments"]["nodes"] + list(cs)}}
+    is_asked = globals()["asked"]  # the self-test's own `asked` below is a list
+    check("#1346 C4 asked: a decider's comment after the question answers it, on the item or its pull request; `answered` too",
+          (is_asked(q, None, ["boss"]), is_asked(on(said("boss", "2026-12-19T02:52:00Z")), None, ["boss"]),
+           is_asked(q, None, ["boss"], ({"comments": {"nodes": [said("boss", "2026-12-19T02:52:00Z")]}},)),
+           is_asked(q, {"asked": "2026-12-19T02:16:30Z", "answered": True}, ["boss"])), (True, False, False, False))
+    check("#1346 C4 asked: never by a comment before it, a stranger's or the bot's",
+          [is_asked(on(c), None, ["boss", org.APP]) for c in (said("boss", "2026-12-19T02:00:00Z"), said("mallory", "2026-12-19T02:52:00Z"),
+                                                           said(org.APP, "2026-12-19T02:52:00Z"))], [True, True, True])
     # #966: a page GitHub answers 504 is asked again smaller.
     check("C1 (#966) gh's --include output: the last status, the body after the headers",
           (split_include("HTTP/2.0 504 Gateway Timeout\r\nA: b\r\n\r\n"), split_include("HTTP/1.1 100 Continue\n\nHTTP/2.0 200 OK\nA: b\n\n{}"), split_include("{}")),
@@ -1083,6 +1165,16 @@ def self_test():
             ready = {"number": 1, "isDraft": False, "author": own["author"], "labels": own["labels"], "body": "",
                      "commits": {"nodes": [{"commit": {"oid": own_head, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
             check(f"#1318 C5 its description, {sorted(keys)[:2]}: {want[0]}", blocker(ready, rounds=3), want)
+    finally:
+        globals()["board_of"] = real_board
+    # #1345 C3: G7 refused it at this head for a finding a round fixes.
+    try:
+        for keys, want in (({"refusal_fix_head": own_head, "refusal_fix_rounds": 1, "rounds": 1}, (FIX_ROUND, AUTOPILOT)),
+                           ({"refusal_fix_head": own_head, "refusal_fix_rounds": 1, "rounds": 2}, ("a person's merge", MAINTAINER))):
+            globals()["board_of"] = lambda item, read_all=None, k=keys: (dict(k), True)
+            ready = {"number": 1, "isDraft": False, "author": own["author"], "labels": own["labels"], "body": "",
+                     "commits": {"nodes": [{"commit": {"oid": own_head, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
+            check(f"#1345 C3 G7's finding, rounds {keys['rounds']}: {want[0]}", blocker(ready, rounds=3), want)
     finally:
         globals()["board_of"] = real_board
     # #1267: a merge the auto-merge could not turn on at this head waits on

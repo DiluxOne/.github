@@ -461,8 +461,9 @@ def parse_state(body):
 # many there are. The board is written early and edited in place, so it is
 # usually among the first; one that is in neither window is read from all
 # of dilux-bot's comments (graphql_board's read_all).
-COMMENTS_GQL = ("comments(first: 20) { totalCount nodes { author { login } body } } "
-                "lastComments: comments(last: 20) { nodes { author { login } body } }")
+# createdAt: when a comment came, for an answer after the question (#1346).
+COMMENTS_GQL = ("comments(first: 20) { totalCount nodes { author { login } body createdAt } } "
+                "lastComments: comments(last: 20) { nodes { author { login } body createdAt } }")
 
 
 def graphql_board(item, bots, read_all=None):
