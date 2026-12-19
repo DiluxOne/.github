@@ -663,10 +663,16 @@ jobs:
           { echo "$AUTHOR"; jq -r '.[].login' "$RUNNER_TEMP/comments.json" | sort -u | python3 .dx-central/scripts/deciders.py list answer || true; } | sort -u > "$RUNNER_TEMP/answerers.txt"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)))] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/answers.json"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)) | not)] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/others.json"
+          # The fit check's questions (#1347), from the bot's G1 comment
+          # when it holds its verdict: their answers go into the PRD too.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
+            --jq '[.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .body]' \
+            | jq -rs 'add // [] | last // ""' > "$RUNNER_TEMP/g1.md"
+          if grep -q '^<!-- dx-fit: ' "$RUNNER_TEMP/g1.md"; then cp "$RUNNER_TEMP/g1.md" "$RUNNER_TEMP/fit.md"; else : > "$RUNNER_TEMP/fit.md"; fi
           eof="DX_$(openssl rand -hex 16)"
           if grep -qxF "$LOGIN" "$RUNNER_TEMP/answerers.txt"; then
             echo "$LOGIN answers: the body is rewritten with the answers."
-            { echo "rewrite<<$eof"; BODY="$RUNNER_TEMP/body.md" ANSWERS="$RUNNER_TEMP/answers.json" python3 .dx-central/scripts/issue-schema.py shape-prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
+            { echo "rewrite<<$eof"; BODY="$RUNNER_TEMP/body.md" ANSWERS="$RUNNER_TEMP/answers.json" FIT="$RUNNER_TEMP/fit.md" python3 .dx-central/scripts/issue-schema.py shape-prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
           else
             echo "$LOGIN neither wrote the issue nor decides here: their comment is summarised apart, as data."
             { echo "others<<$eof"; BODY="$RUNNER_TEMP/body.md" OTHERS="$RUNNER_TEMP/others.json" python3 .dx-central/scripts/issue-schema.py shape-others; echo "$eof"; } >> "$GITHUB_OUTPUT"
@@ -727,7 +733,9 @@ jobs:
           # Written with a model's help: the AI line closes it (CONTRIBUTING.md).
           ai="🤖 AI-assisted · Claude Sonnet 5.5 (Anthropic)"
           if ! tail -n 1 "$RUNNER_TEMP/new.md" | grep -q '^🤖 AI-'; then printf '\n%s\n' "$ai" >> "$RUNNER_TEMP/new.md"; fi
-          rc=0; verdict=$(python3 .dx-central/scripts/issue-schema.py shape-check "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/new.md") || rc=$?
+          # Answering the fit's questions (#1347), a valid section may grow.
+          fit=(); [ ! -s "$RUNNER_TEMP/fit.md" ] || fit=(--fit)
+          rc=0; verdict=$(python3 .dx-central/scripts/issue-schema.py shape-check "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/new.md" "${fit[@]}") || rc=$?
           if [ "$rc" != 0 ]; then
             why=$(jq -r '.why // "the check failed"' <<<"$verdict" 2>/dev/null || echo "the check failed")
             gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers were not written into the issue:** the rewrite was refused (%s). The issue stays as it is; edit it by hand, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null

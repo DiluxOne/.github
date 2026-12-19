@@ -81,3 +81,27 @@ def test_a_criterion_on_data_nothing_records_is_named_and_not_awaiting(tmp_path)
     assert text.startswith("<!-- dx-g1 -->")
     assert "**C1**" in text and "nothing in the repository records" in text
     assert "Proposed answer: In CODEOWNERS" in text
+
+
+def test_the_author_s_answers_to_the_fit_questions_are_written_into_the_prd(tmp_path):
+    """The shaping (#588) reads the fit check's questions from the G1 comment,
+    so the author's answer goes into the PRD, and its check lets a valid
+    section grow by lines."""
+    from steps import ROOT
+    import subprocess
+    import sys
+    g1 = "<!-- dx-g1 -->\n<!-- dx-fit: " + "a" * 64 + " -->\n1. **C1**: the owner of a file, which nothing in the repository records"
+    gh = GH.replace('  *dx-g1*) ;;\n', '  *dx-g1*) cat "$DX_G1" ;;\n').replace('  *"/comments"*) echo "[]" ;;\n', '  *"/comments"*) echo \'[{"login": "alice", "body": "In CODEOWNERS.", "url": "u/1"}]\' ;;\n')
+    (tmp_path / "g1.json").write_text(json.dumps([g1]), encoding="utf-8")
+    ran = run(step(WF, "who", job="shape"), tmp_path, stubs={"gh": gh}, env={
+        "GH_TOKEN": "t", "NUMBER": "5", "LOGIN": "alice", "AUTHOR": "alice", "DX_BOT_APP": "dilux-bot",
+        "DX_BODY": body_file(tmp_path), "DX_G1": str(tmp_path / "g1.json"), **deciders(tmp_path)})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "nothing in the repository records" in ran.output.get("rewrite", "")
+    assert "check" in step(WF, "shaped", job="shape")["run"] and "--fit" in step(WF, "shaped", job="shape")["run"]
+    old, new = tmp_path / "old.md", tmp_path / "new.md"
+    old.write_text(PRD, encoding="utf-8")
+    new.write_text(PRD.replace("- Show each file's owner on the board.\n", "- Show each file's owner on the board.\n- Owners come from CODEOWNERS.\n"), encoding="utf-8")
+    script = str(ROOT / "scripts" / "issue-schema.py")
+    assert subprocess.run([sys.executable, script, "shape-check", str(old), str(new), "--fit"], capture_output=True).returncode == 0
+    assert subprocess.run([sys.executable, script, "shape-check", str(old), str(new)], capture_output=True).returncode == 1
