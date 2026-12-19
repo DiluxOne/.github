@@ -515,7 +515,10 @@ jobs:
           # The issue's labels: one the policy lists in person-merges
           # (security, #194) leaves the merge to a person.
           gh api "repos/$GITHUB_REPOSITORY/issues/$issue" --jq '.labels[].name' > "$RUNNER_TEMP/issue-labels"
-          export ISSUE_LABELS="$RUNNER_TEMP/issue-labels"
+          # #1344: and the pull request's, for a person's issue (Security);
+          # a read that fails stops the step, so nothing merges.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$RUNNER_TEMP/pr-labels"
+          export ISSUE_LABELS="$RUNNER_TEMP/issue-labels" PR_LABELS="$RUNNER_TEMP/pr-labels"
           # G6 (#193): the review's verdict on each acceptance criterion, from
           # its record on the pull request, only when it judged this head.
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \

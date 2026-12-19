@@ -214,3 +214,30 @@ def test_c2_the_review_answers_access_in_the_products_code():
 def test_c2_the_board_gets_the_reason_through_person():
     am = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
     assert 'if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide)' in am and 'person "$why"' in am
+
+
+# --- C3 ----------------------------------------------------------------------
+
+def test_c3_data_deleted_or_a_migration_with_no_way_back_waits_named():
+    for why in ("it drops the listeners table", "the migration deletes users' play history and has no down step"):
+        record = {**ALL_NO, "reasons": {**ALL_NO["reasons"], "no-way-back": {"answer": "yes", "file": "migrations/0042.php", "line": 3, "why": why}}}
+        ok, said = decide(record=record)
+        assert not ok and said.startswith("No way back: migrations/0042.php:3: "), said
+
+
+def test_c3_the_decision_reads_the_reviews_answers_from_its_record_at_the_head(tmp_path):
+    record = tmp_path / "record.json"
+    record.write_text('{"sha": "abc", "reasons": {"no-way-back": {"answer": "yes", "file": "m.sql", "line": 1, "why": "DROP TABLE"}}}', encoding="utf-8")
+    assert ap.review_record(str(record))["reasons"]["no-way-back"]["answer"] == "yes"
+    assert ap.review_record("") is None and ap.review_record(str(tmp_path / "none.json")) is None
+    src = (ROOT / "scripts" / "autopilot.py").read_text(encoding="utf-8")
+    main = src[src.index('    if argv[:1] == ["decide"]:'):]
+    assert 'review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", "")))' in main
+    assert 'pr_labels=read_lines("PR_LABELS")' in main
+
+
+def test_c3_auto_merge_gives_the_decision_the_pull_requests_labels():
+    am = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
+    assert '''gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$RUNNER_TEMP/pr-labels"''' in am
+    assert 'PR_LABELS="$RUNNER_TEMP/pr-labels"' in am
+    assert not decide(pr_labels=["security"])[0] and decide(pr_labels=["security"])[1].startswith("Security: ")

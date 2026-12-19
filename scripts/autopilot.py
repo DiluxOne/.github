@@ -4163,6 +4163,19 @@ def g6_verdict(path):
     return {c.get("id"): c.get("met") is True for c in crit if isinstance(c, dict)} or None
 
 
+def review_record(path):
+    """The review's record at the head (the dx-review-record JSON) from the
+    file PATH, as auto-merge.yml writes it; None without one (#1344: its
+    `reasons` are then unanswered, autonomy.review_reasons)."""
+    if not path:
+        return None
+    try:
+        record = json.loads(open(path, encoding="utf-8").read() or "null")
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
@@ -12158,7 +12171,9 @@ def main(argv):
                          g6_verdict(os.environ.get("CRITERIA_VERDICT", "")), read_lines("ISSUE_LABELS"), read_lines("SENSITIVE"),
                          os.environ.get("REPRO_OUTCOME", ""), read_lines("WIDENING") if os.environ.get("WIDENING") else ["unknown"],
                          **check_evidence(os.environ, repo),
-                         threats=g3_threats(body, read_lines("FILES"), os.environ.get("KIND", ""), read_lines("THREATS")))
+                         threats=g3_threats(body, read_lines("FILES"), os.environ.get("KIND", ""), read_lines("THREATS")),
+                         pr_labels=read_lines("PR_LABELS"),
+                         review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))))
         print(why)
         return 0 if ok else 1
     print(__doc__, file=sys.stderr)
