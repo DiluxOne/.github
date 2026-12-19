@@ -342,3 +342,24 @@ def test_a_job_reading_the_rollup_without_both_reads_fails_naming_it(tmp_path):
     # A known one fixed comes off the list, so it is never let back in.
     stale = [k for k in KNOWN_GAPS if not any(g.startswith(k + ":") for g in shipped)]
     assert stale == [], f"no longer a gap, take it off KNOWN_GAPS: {stale}"
+
+
+# C4 -------------------------------------------------------------------------
+
+def _permissions(with_):
+    return {k: str(v).strip() for k, v in with_.items() if str(k).startswith("permission-")}
+
+
+def test_only_the_two_reads_are_added_on_the_sweeps_token():
+    jobs = yaml.safe_load(SWEEP.read_text(encoding="utf-8"))["jobs"]
+    # The sweep's token: the four it had, plus checks and statuses read.
+    assert _permissions(app_tokens(jobs["sweep"])["bot"]) == {
+        "permission-actions": "write", "permission-contents": "write", "permission-issues": "write",
+        "permission-pull-requests": "write", "permission-checks": "read", "permission-statuses": "read"}
+    # The workflow's other tokens, as they were.
+    assert _permissions(app_tokens(jobs["dispatch"])["bot"]) == {"permission-actions": "write", "permission-metadata": "read"}
+    assert _permissions(app_tokens(jobs["repos"])["bot"]) == {
+        "permission-issues": "read", "permission-pull-requests": "read", "permission-metadata": "read"}
+    # One token per job, the repository it sweeps alone.
+    assert {n: list(app_tokens(j)) for n, j in jobs.items() if app_tokens(j)} == {"dispatch": ["bot"], "repos": ["bot"], "sweep": ["bot"]}
+    assert app_tokens(jobs["sweep"])["bot"]["repositories"] == "${{ steps.where.outputs.name }}"
