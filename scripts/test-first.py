@@ -807,7 +807,7 @@ def main():
         deadline = int(started) + BUDGET_MINUTES * 60 if started.isdigit() else None
         ok, message, results, unreached = run_reaching(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1",
                                                        os.environ.get("HEAD") or "HEAD", others=others, deadline=deadline,
-                                                       saved=os.environ.get("RESULTS_FILE") or None)
+                                                       saved=(os.environ.get("RESULTS_FILE") or None) if os.environ.get("GATHERED") == "1" else None)
         if os.environ.get("RESULTS_FILE"):
             # #1149: the verdict and each test's outcomes, for the autopilot
             # and (#1349) for the job that gathers every job's.
