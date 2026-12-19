@@ -947,9 +947,11 @@ jobs:
   # word for word, one bullet at the end of its Scope (issue-schema.py
   # add-answer, choice 2A: no model writes what gets sealed), and the new
   # text is sealed (receipts.py seal-prd, `how: answer`, the answer's URL)
-  # before the body is edited (if the edit still fails after 3 tries, the
+  # before the body is edited, from the body read again right before each
+  # edit try, so a Spec the continue appended meanwhile is kept (#1384);
+  # if the PRD changed meanwhile, or the edit still fails after 3 tries, the
   # seal it replaced is written again, receipts.py reseal-prd, and the issue
-  # says so); on a maintainer's own Bug (#564) the seal
+  # says so; on a maintainer's own Bug (#564) the seal
   # stays `own-bug` in its author's name, the answer's URL and who answered
   # beside it, since that seal is its only acceptance (receipts.py
   # answer_seal_who). So the acceptance stays: the `unseal` job
@@ -1036,13 +1038,21 @@ jobs:
           rc=0; sealed=$(BODY="$RUNNER_TEMP/new.md" ACCEPTED_BY="$LOGIN" ACCEPTED_HOW=answer ANSWER_URL="$COMMENT_URL" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
           [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's PRD with the answer could not be sealed (exit $rc): the body stays as it was. $sealed"; exit 0; }
           # (d) Only then the body: its `unseal` run reads it as sealed.
-          # GitHub may fail for a moment (#1329): 3 tries; if the body still
-          # is not edited, the seal it replaced is written again, so the
-          # body's PRD is the sealed one and a rerun or the next answer
-          # starts from there, and the issue says so.
-          edited=false
+          # Each try reads the body again and adds the answer to that
+          # (#1384): what was written meanwhile (the continue's Spec) stays,
+          # and the edit goes only when its PRD is exactly the sealed one
+          # (issue-schema.py add-answer with SEALED). GitHub may fail for a
+          # moment (#1329): 3 tries. If the PRD changed meanwhile, or the
+          # body still is not edited, the seal it replaced is written again,
+          # so a rerun or the next answer starts from there, and the issue
+          # says so.
+          edited=false; moved=false
           for t in 1 2 3; do
-            if gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null; then edited=true; break; fi
+            if gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/fresh.md"; then
+              rc=0; BODY="$RUNNER_TEMP/fresh.md" SEALED="$RUNNER_TEMP/new.md" ANSWER="$RUNNER_TEMP/answer.md" URL="$COMMENT_URL" python3 .dx-central/scripts/issue-schema.py add-answer > "$RUNNER_TEMP/edit.md" || rc=$?
+              if [ "$rc" = 3 ]; then moved=true; break; fi
+              if [ "$rc" = 0 ] && gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/edit.md" >/dev/null; then edited=true; break; fi
+            fi
             [ "$t" = 3 ] || { echo "::warning::#$NUMBER's body could not be edited (try $t of 3): trying again in $((10 * t)) s."; sleep $((10 * t)); }
           done
           if [ "$edited" != true ]; then
@@ -1051,6 +1061,11 @@ jobs:
               why="the PRD is sealed again as it was, so the acceptance stays as it was, and the answer is not in it"
             else
               why="and the seal it replaced could not be written again ($back): the PRD's newest seal holds the answer, the body does not"
+            fi
+            if [ "$moved" = true ]; then
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer was not written into the accepted PRD (G2):** the issue'"'"'s PRD changed after @%s'"'"'s answer (%s) was sealed, so the body was not edited over that change; %s. Answer again on the PRD as it is now.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
+              echo "::warning::#$NUMBER's PRD changed while the answer was sealed: the body is not edited, $why."
+              exit 0
             fi
             gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer was not written into the accepted PRD (G2):** GitHub refused to edit the issue'"'"'s body three times after @%s'"'"'s answer (%s) was sealed; %s.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
             echo "::error::#$NUMBER's body could not be edited with the answer: $why."

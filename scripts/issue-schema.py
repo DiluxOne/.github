@@ -60,7 +60,11 @@
         was already valid, word for word
   issue-schema.py add-answer                 BODY (a file) with a decider's
         ANSWER (a file) to the engine's question on the accepted issue, by
-        LOGIN at URL, as one bullet at the end of its Scope (#1347)
+        LOGIN at URL, as one bullet at the end of its Scope (#1347);
+        with SEALED (a file, the body whose PRD was sealed with the answer):
+        BODY is the body read again right before the edit, and the result
+        keeps all of it (a Spec appended meanwhile) only when its PRD is
+        exactly SEALED's, else exit 3: the PRD changed meanwhile (#1384)
   issue-schema.py --test                     self-test
 
 Environment: ISSUE_SCHEMA, the schema (default: policy/issue-schema.yml next
@@ -626,6 +630,18 @@ def add_answer(body, login, url, answer):
     return "\n".join(new)
 
 
+def answer_onto(fresh, sealed, login, url, answer):
+    """The body the `answer` job writes (#1384): the answer added to FRESH,
+    the body read again right before the edit, so what was appended
+    meanwhile (the continue's Spec) is kept; None when the PRD part of that
+    result is not exactly SEALED's, the body that was sealed (someone edited
+    the PRD meanwhile, or the answer cannot be written). Pure."""
+    new = add_answer(fresh, login, url, answer)
+    if new is None or part_text(new, "prd") != part_text(sealed or "", "prd"):
+        return None
+    return new
+
+
 FENCE = "~~~~~~~~"
 
 
@@ -962,6 +978,15 @@ A class on <html> and a cookie.
     check_("#1347 C5: nothing to write: no Scope, no answer, a bad login or URL",
            [add_answer(acc.replace("### Scope", "### Scop"), "boss", "https://github.com/o/r/issues/5", "a"), add_answer(acc, "boss", "https://github.com/o/r/issues/5", "🤖 AI-assisted · Claude Opus 5.5 (Anthropic)"),
             add_answer(acc, "bo ss", "https://github.com/o/r/issues/5", "a"), add_answer(acc, "boss", "javascript:x", "a")], [None, None, None, None])
+    spec = "\n### Spec: approach\n\nRead CODEOWNERS.\n\n### Spec: tests\n\n- C1 → t.py\n"
+    onto = answer_onto(acc + spec, ans, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS.")
+    check_("#1384 C1: the answer goes onto the body read again: a Spec appended meanwhile stays, the PRD is the sealed one",
+           (onto is not None and "### Spec: approach" in onto and "### Spec: tests" in onto, onto is not None and part_text(onto, "prd") == part_text(ans, "prd")),
+           (True, True))
+    check_("#1384 C1: a PRD edited meanwhile, or nothing sealed, gets no body",
+           [answer_onto(acc.replace("It breaks.", "It breaks often."), ans, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS."),
+            answer_onto(acc, acc, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS."),
+            answer_onto(acc, ans, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Something else.")], [None, None, None])
     grown = acc.replace("- Fix it.\n", "- Fix it.\n- Owners come from CODEOWNERS.\n")
     check_("#1347: answering the fit's questions, a valid section may grow by lines, never lose or change one",
            (shape_check(acc, grown)["ok"], shape_check(acc, grown, fit=True)["ok"], shape_check(acc, grown.replace("- Fix it.", "- Mend it."), fit=True)["ok"],
@@ -1117,6 +1142,15 @@ def main(argv):
         # cannot be.
         body = open(os.environ["BODY"], encoding="utf-8").read()
         answer = open(os.environ["ANSWER"], encoding="utf-8").read()
+        if os.environ.get("SEALED"):
+            # #1384: BODY is the body read again; SEALED, the one sealed.
+            sealed = open(os.environ["SEALED"], encoding="utf-8").read()
+            new = answer_onto(body, sealed, os.environ.get("LOGIN", ""), os.environ.get("URL", ""), answer)
+            if new is None:
+                print("The body's PRD is no longer the one sealed with the answer: it changed meanwhile.", file=sys.stderr)
+                return 3
+            sys.stdout.write(new)
+            return 0
         new = add_answer(body, os.environ.get("LOGIN", ""), os.environ.get("URL", ""), answer)
         if new is None:
             print("The answer cannot be written into the PRD (no Scope, no answer, or an invalid login or URL).", file=sys.stderr)
