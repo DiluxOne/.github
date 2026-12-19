@@ -258,3 +258,16 @@ def test_c4_the_workflow_runs_the_unreached_again_once_and_gathers_both_passes()
         step = next(s for s in jobs[job]["steps"] if s.get("name") == "Each test at the base and at the head")
         assert "STARTED" in step["env"], job
     assert "again" not in jobs["left"]["needs"], "again runs once, never in a loop"
+
+
+# C5: a fix whose tests all pass at the base fails, as today.
+
+def test_c5_a_fix_whose_tests_all_pass_at_the_base_across_shards_fails(tmp_path):
+    paths = [f"tests/f/test_{i}.py" for i in range(30)]
+    docs = [{"ok": True, "results": results_of(paths[:15]), "unreached": []}, {"ok": True, "results": results_of(paths[15:]), "unreached": []}]
+    done = gather(tmp_path, paths, docs)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "The test does not show the bug" in done.stdout
+    (tmp_path / "feat").mkdir()
+    done = gather(tmp_path / "feat", paths, docs, kind="feat")
+    assert done.returncode == 1 and "A test that fails before the change is missing" in done.stdout
