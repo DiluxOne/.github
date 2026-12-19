@@ -5434,10 +5434,58 @@ def refusal_of(board, head):
     return out
 
 
+def untested_of(body, decl, pr_type, required):
+    """#1345 C4: the criteria whose test no required check runs, from the
+    Spec's tests in BODY (the issue): [{id, test, check}], `check` the one
+    the `test-first:` declaration DECL maps the test to (check_of), "" for
+    none; a test whose check is one of REQUIRED is not one. Pure."""
+    sections, _ = schema.parse(body or "")
+    tests = next((t for h, t in sections if h == "Spec: tests"), "")
+    out = []
+    for line in tests.split("\n"):
+        m = re.search(r"\b(C\d{1,3})\b", line)
+        if not m:
+            continue
+        for p in (p for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", line) if TESTISH.search(p)):
+            check = check_of(decl, p, pr_type)
+            if check is None or check not in (required or []):
+                out.append({"id": m.group(1), "test": p, "check": check or ""})
+    return out
+
+
 def refusal_extra(why, env, repo):
-    """#1345 C4: what refusal-fix keeps for an `untested` refusal's round,
-    from the decide step's files (check_evidence): {} until C4."""
-    return {}
+    """#1345 C4: what refusal-fix keeps on the board for an `untested`
+    refusal's round, from the decide step's files (check_evidence, BODY):
+    the criteria's tests and their checks, the base branch's required
+    checks and the checks that ran at the head, each list bounded."""
+    ev = check_evidence(env, repo)
+    body = ""
+    if env.get("BODY") and os.path.exists(env["BODY"]):
+        with open(env["BODY"], encoding="utf-8") as fh:
+            body = fh.read()
+    return {"refusal_fix_untested": untested_of(body, ev["decl"], ev["pr_type"], ev["required_checks"])[:10],
+            "refusal_fix_required": sorted(ev["required_checks"])[:40], "refusal_fix_checks": sorted(ev["head_checks"])[:60]}
+
+
+def untested_text(refusal):
+    """#1345 C4: the prompt's part of an `untested` refusal: each
+    criterion's test and the check it maps to, the base branch's required
+    checks and the checks that ran at the head, and what to do. Pure."""
+    span = lambda t: "`" + str(t).replace("`", "'") + "`"  # noqa: E731
+    rows = []
+    for u in refusal.get("untested") or []:
+        if not isinstance(u, dict):
+            continue
+        to = (f"the `test-first:` declaration maps it to {span(u['check'])}, which the base branch does not require" if u.get("check")
+              else "no entry of the `test-first:` declaration maps it to a check")
+        rows.append(f"{u.get('id')}: its test {span(u.get('test'))}, and {to}")
+    req = ", ".join(span(c) for c in refusal.get("required") or []) or "none could be read"
+    ran = ", ".join(span(c) for c in refusal.get("checks") or []) or "none could be read"
+    found = (" " + "; ".join(rows) + ".") if rows else ""
+    return (f"{found} The base branch's required checks: {req}. The checks that ran at the head: {ran}. Make each such test one a required "
+            "check runs: put it under the paths the declaration (`test-first:`, in the kind's pack, repos.yml or the repository's "
+            ".github/review-policy.yml) maps to a required check, and say where it is in the description's Tests. When only a change to "
+            "which checks the branch requires could fix it, that is a person's decision: stop and name it.")
 
 
 def main_red_waiting(prs, number):
@@ -5921,7 +5969,7 @@ def refusal_note(refusal):
     `test-first:` declaration maps it to and the checks there are. Pure."""
     if not isinstance(refusal, dict) or not refusal.get("kind"):
         return ""
-    why = inline_text(refusal.get("why") or "", 500)
+    why = one_line(refusal.get("why") or "", 500)
     kind = refusal["kind"]
     if kind == "description":
         return f"G7, the merge decision, refused to merge it: {why}."
@@ -5930,7 +5978,7 @@ def refusal_note(refusal):
                 f"its summary in `{IO_DIR}/review.md` says what it did not find. Make each of those criteria met by the code and its test, "
                 "as the PRD and the Spec say it, and where the code already meets it, make that plain in the test and the description.")
     return (f"G7, the merge decision, refused to merge it: {why}. A criterion is met only when a required check of the base branch runs "
-            f"its test and passes at the head (#842).")
+            f"its test and passes at the head (#842).{untested_text(refusal)}")
 
 
 def prompt_fix(repo, pr, rnd, max_rounds, ev=None, queue=False, conflicts=False, default="main", checks=False, conventions="", description_ok="", failed="", answered="",
@@ -8410,6 +8458,10 @@ Clamp the value in Sum::add.
     check("#1345 C3 next-step: a fix round at the refused head only",
           [next_step({"issue": {}, "lane": "x", "round": 1, "pr": {"author_is_bot": True, "draft": False, "head": h, "refusal_fix_head": "h"}})["action"]
            for h in ("h", "g")], ["fix", "none"])
+    check("#1345 C4 untested_of: a test no check maps, or mapped to one the base does not require; the prompt names them",
+          (untested_of("### Spec: tests\n\n- C1 → tests/a.py\n- C2 → e2e/b.spec.ts\n", {"tests": [{"paths": ["tests/**"], "check": "u"}]}, "feat", ["u"]),
+           "`e2e/b.spec.ts`" in untested_text({"untested": [{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], "required": ["u"]})),
+          ([{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], True))
     if not failed:
         print("all tests passed")
     return failed

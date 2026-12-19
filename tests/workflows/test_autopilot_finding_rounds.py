@@ -155,3 +155,51 @@ def test_the_continue_reads_the_finding_from_the_board(ap):
     assert ap.refusal_of(board, NEWER) is None
     what = step("autopilot.yml", "what", job="prep")["run"]
     assert "refusal_fix_head: $refusal_fix_head" in what
+
+
+# C4: a criterion whose test no required check runs: the round is told which test and which checks.
+
+ISSUE = """### Spec: tests
+
+- C1 → tests/test_a.py
+- C2 → e2e/flow.spec.ts
+"""
+DECL = {"tests": [{"paths": ["tests/**"], "check": "unit / Unit"}]}
+
+
+def test_the_untested_criteria_name_their_test_and_its_check(ap):
+    need(ap, "untested_of")
+    got = ap.untested_of(ISSUE, DECL, "feat", ["unit / Unit", "conventions / Conventions"])
+    assert got == [{"id": "C2", "test": "e2e/flow.spec.ts", "check": ""}]
+    # A test mapped to a check the base does not require.
+    got = ap.untested_of(ISSUE, DECL, "feat", ["conventions / Conventions"])
+    assert {"id": "C1", "test": "tests/test_a.py", "check": "unit / Unit"} in got
+
+
+def test_refusal_fix_keeps_the_test_and_the_checks_for_the_round(ap, tmp_path, monkeypatch):
+    need(ap, "refusal_extra")
+    import json
+    (tmp_path / "body.md").write_text(ISSUE, encoding="utf-8")
+    (tmp_path / "head-checks").write_text("\n".join(json.dumps(r) for r in (
+        {"name": "unit / Unit", "status": "completed", "conclusion": "success", "id": 1, "check_suite": {"id": 5}},
+        {"name": "e2e / Playwright", "status": "completed", "conclusion": "success", "id": 2, "check_suite": {"id": 6}})), encoding="utf-8")
+    (tmp_path / "required").write_text(json.dumps({"type": "required_status_checks", "parameters": {
+        "required_status_checks": [{"context": "unit / Unit"}]}}), encoding="utf-8")
+    (tmp_path / "runs").write_text("", encoding="utf-8")
+    (tmp_path / "policy.yml").write_text("test-first:\n  tests:\n    - paths: ['tests/**']\n      check: unit / Unit\n", encoding="utf-8")
+    env = {"BODY": str(tmp_path / "body.md"), "HEAD_CHECKS": str(tmp_path / "head-checks"), "REQUIRED_CHECKS": str(tmp_path / "required"),
+           "HEAD_RUNS": str(tmp_path / "runs"), "TEST_FIRST_POLICY": str(tmp_path / "policy.yml"), "TITLE": "feat: x", "HEAD": HEAD}
+    extra = ap.refusal_extra("C2: no required check runs `e2e/flow.spec.ts` (G6)", env, "o/unlisted")
+    assert extra["refusal_fix_untested"] == [{"id": "C2", "test": "e2e/flow.spec.ts", "check": ""}]
+    assert extra["refusal_fix_required"] == ["unit / Unit"]
+    assert extra["refusal_fix_checks"] == ["e2e / Playwright", "unit / Unit"]
+
+
+def test_the_round_is_told_which_test_and_which_checks_exist(ap):
+    refusal = {"kind": "untested", "why": "C2: no required check runs `e2e/flow.spec.ts` (G6)",
+               "untested": [{"id": "C2", "test": "e2e/flow.spec.ts", "check": ""}],
+               "required": ["unit / Unit"], "checks": ["e2e / Playwright", "unit / Unit"]}
+    fix = ap.prompt_fix(REPO, 9, 1, 3, refusal=refusal)
+    for want in ("C2", "`e2e/flow.spec.ts`", "`unit / Unit`", "`e2e / Playwright`", "test-first:", "required"):
+        assert want in fix, want
+    assert "found blocking or major points" not in fix
