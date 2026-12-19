@@ -31,7 +31,10 @@ parent has it, so the push writes no workflow (#1308). Its tree is built
 on the parent whose .github/workflows it keeps (#1320): on main's, already
 on GitHub, when it keeps main's (a clean merge of main's sync), so only the
 branch's own files are sent; on the branch's otherwise; one that keeps
-workflows from both is refused, naming them. Every other merge is refused.
+workflows from both is refused, naming them: autopilot.py workflows-split
+makes such a merge again on main's workflows first (#1338), and a workflow
+kept byte for byte as main has it may differ from git's merge. Every other
+merge is refused.
 Run from the checkout.
 """
 import base64

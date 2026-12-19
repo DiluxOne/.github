@@ -2650,7 +2650,10 @@ jobs:
             # $changed, which skips merges) is split too. A clean merge of
             # main that brings main's own workflows is split as well, and
             # api-commit.py builds its tree on main's, so it sends no
-            # workflow (#1320).
+            # workflow (#1320). A merge whose workflows come from both
+            # sides (the branch's, which the engine pushed, and main's
+            # sync) is made on main's workflows, so it is pushed too, and
+            # the branch's part goes into the patch (#1338).
             if { grep -q '^\.github/workflows/' <<<"$changed" || ! git diff --quiet "origin/$BRANCH" "$new" -- .github/workflows/; } \
               && [ "$ENGINE" != true ]; then
               wf_patch="$RUNNER_TEMP/workflows.patch"

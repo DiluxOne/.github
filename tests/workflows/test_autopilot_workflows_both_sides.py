@@ -11,11 +11,12 @@ git repositories; GitHub stood in by a bare one (tests/repro/test_issue_1320.py'
 stand-in), which refuses any tree entry under `.github/workflows/` outside
 the engine's repository, as GitHub does for the bot's token."""
 import importlib.util
-import subprocess
-import sys
+import json
+import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -217,3 +218,43 @@ def test_c5_no_request_of_the_apply_job_carries_a_workflow_path(tmp_path, shape)
     # The workflow write is the engine's: the patch alone, under .github/workflows/.
     ap = _load("autopilot_1338_c5", ROOT / "scripts/autopilot.py")
     assert got["patch"] and all(p.startswith(".github/workflows/") for p in ap.workflows_paths(got["patch"]))
+
+
+# --- C6: no job gets a permission, secret or token it lacked ----------------
+
+ENGINE_ONLY = "${{ github.repository == format('{0}/.github', github.repository_owner) && 'write' || '' }}"
+
+
+def jobs_access():
+    """Each job of autopilot.yml: its `permissions:`, the secrets it names,
+    and the scopes of each App token it mints."""
+    wf = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8"))
+    out = {}
+    for name, job in wf["jobs"].items():
+        apps = [{k: v for k, v in (s.get("with") or {}).items() if k.startswith("permission-")}
+                for s in job.get("steps") or [] if "create-github-app-token" in str(s.get("uses", ""))]
+        out[name] = {"permissions": job.get("permissions"), "secrets": sorted(set(re.findall(r"secrets\.([A-Z_]+)", json.dumps(job)))),
+                     "apps": apps}
+    return wf.get("permissions"), out
+
+
+def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
+    top, jobs = jobs_access()
+    assert top == {}
+    # The jobs that run the agent hold no App key and read the code alone.
+    for agent in ("spec", "work"):
+        assert jobs[agent] == {"permissions": {"contents": "read"}, "secrets": ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "apps": []}
+    assert jobs["verify"] == {"permissions": {"contents": "read"}, "secrets": [], "apps": []}
+    # A token that may write workflows: the `workflows` job's, after the
+    # check, and the apply job's in the organisation's own repository alone.
+    writers = {(name, i, app["permission-workflows"]) for name, j in jobs.items() for i, app in enumerate(j["apps"]) if "permission-workflows" in app}
+    assert writers == {("workflows", 1, "write"), ("apply", 0, ENGINE_ONLY)}
+    assert jobs["workflows"]["apps"] == [
+        {"permission-contents": "read", "permission-issues": "write", "permission-pull-requests": "write"},
+        {"permission-contents": "write", "permission-workflows": "write"}]
+    bot = {"permission-actions": "read", "permission-checks": "read", "permission-contents": "write",
+           "permission-issues": "write", "permission-pull-requests": "write"}
+    assert jobs["apply"]["apps"] == [{**bot, "permission-workflows": ENGINE_ONLY}, bot]
+    for name in ("where", "prep", "draft", "apply", "workflows", "rate-limited"):
+        assert jobs[name]["permissions"] == {} and jobs[name]["secrets"] == ["DILUX_BOT_PRIVATE_KEY"], name
+    assert set(jobs) == {"where", "prep", "spec", "draft", "work", "verify", "apply", "workflows", "rate-limited"}
