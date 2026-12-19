@@ -58,6 +58,9 @@
         it may. It must have no text outside the schema's sections, no HTML
         comment outside code (no marker), no Spec, and keep every section of OLD that
         was already valid, word for word
+  issue-schema.py add-answer                 BODY (a file) with a decider's
+        ANSWER (a file) to the engine's question on the accepted issue, by
+        LOGIN at URL, as one bullet at the end of its Scope (#1347)
   issue-schema.py --test                     self-test
 
 Environment: ISSUE_SCHEMA, the schema (default: policy/issue-schema.yml next
@@ -562,6 +565,49 @@ def shape_check(old, new, sch=None):
     return {"ok": True, "why": "", "ready": ready, "add": add, "remove": remove}
 
 
+ANSWER_CAP = 3000
+
+
+def add_answer(body, login, url, answer):
+    """BODY with a decider's ANSWER to the engine's question on an accepted
+    issue written into its PRD (#1347, choice 2A): one bullet at the end of
+    `### Scope`, `- Answered by @LOGIN (URL): ANSWER`, the answer word for
+    word on one line (its AI line and any HTML comment left out). None when
+    there is no Scope, or no answer, to write. Pure."""
+    login, url = str(login or "").strip(), str(url or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login) or not re.fullmatch(r"https://github\.com/[^\s()]+", url):
+        return None
+    lines = [l for l in COMMENT.sub(" ", answer or "").splitlines() if not AI_LINE.match(l)]
+    text = " ".join(" ".join(lines).split())
+    if not text:
+        return None
+    if len(text) > ANSWER_CAP:
+        text = text[:ANSWER_CAP].rstrip() + "…"
+    out, fence, at, end = (body or "").replace("\r\n", "\n").split("\n"), None, None, None
+    for i, line in enumerate(out):
+        m = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+        if m and fence is None:
+            fence = m.group(1)[0] * len(m.group(1))
+            continue
+        if m and fence and m.group(1).startswith(fence):
+            fence = None
+            continue
+        if fence is None and re.match(r"^\s{0,3}#{1,3}\s", line):
+            if at is not None and end is None:
+                end = i
+            if re.match(r"^###\s+Scope\s*$", line):
+                at = i
+    if at is None:
+        return None
+    end = len(out) if end is None else end
+    last = end
+    while last > at + 1 and not out[last - 1].strip():
+        last -= 1
+    bullet = f"- Answered by @{login} ({url}): {text}"
+    new = out[:last] + ([""] if last == at + 1 else []) + [bullet] + out[last:]
+    return "\n".join(new)
+
+
 FENCE = "~~~~~~~~"
 
 
@@ -890,6 +936,14 @@ A class on <html> and a cookie.
                                                  model + "\n### Spec: approach\n\nx\n", "Hello.\n\n" + model)], [False, False, False])
     check_("C6: one that does not pass yet is taken, and the issue stays incomplete",
            (lambda r: (r["ok"], r["ready"], r["add"]))(shape_check(inc, model.split("### Out of scope")[0])), (True, False, ["incomplete"]))
+    acc = "### Problem\n\nIt breaks.\n\n### Scope\n\n- Fix it.\n\n### Out of scope\n\nNothing.\n\n### Acceptance criteria\n\nC1: Given a, when b, then c.\n\n### Criticality\n\nNormal\n"
+    ans = add_answer(acc, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS.\n\n<!-- x -->\n🤖 AI-assisted · Claude Opus 5.5 (Anthropic)")
+    check_("#1347 C5: the answer goes in as the Scope's last bullet, word for word, without its AI line or a comment",
+           (ans.split("### Out of scope")[0].rstrip().endswith("- Fix it.\n- Answered by @boss (https://github.com/o/r/issues/5#issuecomment-1): Use CODEOWNERS."), g1(ans)["ok"], "AI-assisted" in ans, "<!--" in ans),
+           (True, True, False, False))
+    check_("#1347 C5: nothing to write: no Scope, no answer, a bad login or URL",
+           [add_answer(acc.replace("### Scope", "### Scop"), "boss", "https://github.com/o/r/issues/5", "a"), add_answer(acc, "boss", "https://github.com/o/r/issues/5", "🤖 AI-assisted · Claude Opus 5.5 (Anthropic)"),
+            add_answer(acc, "bo ss", "https://github.com/o/r/issues/5", "a"), add_answer(acc, "boss", "javascript:x", "a")], [None, None, None, None])
     box = "### Who works on it\n\n- [X] I want to work on this myself\n"
     check_("C6: the form's claim checkbox stays", (shape_check(inc + "\n" + box, model)["ok"], shape_check(inc + "\n" + box, model + "\n" + box)["ok"]), (False, True))
     import tempfile
@@ -1031,6 +1085,18 @@ def main(argv):
         except ValueError:
             points = []
         print(ap.others_comment(others, points, "shaping"))
+        return 0
+    if argv[:1] == ["add-answer"]:
+        # #1347: the decider's answer (ANSWER, a file) written into the
+        # accepted PRD of BODY (a file), by LOGIN at URL; exit 1 when it
+        # cannot be.
+        body = open(os.environ["BODY"], encoding="utf-8").read()
+        answer = open(os.environ["ANSWER"], encoding="utf-8").read()
+        new = add_answer(body, os.environ.get("LOGIN", ""), os.environ.get("URL", ""), answer)
+        if new is None:
+            print("The answer cannot be written into the PRD (no Scope, no answer, or an invalid login or URL).", file=sys.stderr)
+            return 1
+        sys.stdout.write(new)
         return 0
     if argv[:1] == ["shape-check"] and len(argv) == 3:
         old, new = (open(p, encoding="utf-8").read() for p in argv[1:])

@@ -920,6 +920,99 @@ jobs:
           done
           jq -r '"#\(env.NUMBER): ran \(.ran), enough \(.enough), +\(.add | join(",")) -\(.remove | join(",")), depends on \(.dependencies | map("#\(.)") | join(" "))"' <<<"$verdict"
 
+  # A maintainer's answer written into the accepted PRD (#1347): when the
+  # engine asked on an accepted issue (its `dx-autopilot-stop` comment) and
+  # a person `who-decides` allows answers it (deciders.py may answer; the
+  # first such answer after the question), the answer goes into the PRD
+  # word for word, one bullet at the end of its Scope (issue-schema.py
+  # add-answer, choice 2A: no model writes what gets sealed), and the new
+  # text is sealed (receipts.py seal-prd, `how: answer`, the answer's URL)
+  # before the body is edited. So the acceptance stays: the `unseal` job
+  # that runs on that edit, after this one (the same concurrency group),
+  # reads the PRD as the one sealed. It refuses when the body's PRD is not
+  # the sealed one already. Anyone else's comment is data, and changes
+  # nothing; any other edit no longer matches the new seal and is withdrawn
+  # as before.
+  answer:
+    name: An answer written into the accepted PRD
+    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    if: >-
+      github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' && !startsWith(github.event.comment.body, '/') &&
+      contains(github.event.issue.labels.*.name, inputs.label) && !contains(github.event.issue.labels.*.name, 'lane:release')
+    concurrency:
+      group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions: {}
+    steps:
+      - name: The scripts
+        id: central
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+          if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then echo "ref=${REF:0:12}" >> "$GITHUB_OUTPUT"; else echo "ref=$(git ls-remote https://github.com/DiluxOne/.github "$REF" "$REF^{}" | tail -1 | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write # the body and the comment
+          permission-contents: write # the receipts branch
+          permission-pull-requests: read # the change's files, for who decides (#588)
+      - name: The answer, written into the PRD and sealed
+        id: answer
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          POLICY_REF: ${{ steps.central.outputs.ref }}
+        run: |
+          set -euo pipefail
+          # The engine's question on the issue, and whether a decider
+          # answered it before this comment: only the first answer goes in.
+          comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '[.[] | {id, login: .user.login, type: .user.type, body, created_at}]' | jq -s 'add // []')
+          stop=$(jq -r '[.[] | select(.type == "Bot" and (.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-autopilot-stop -->")))] | last | .id // empty' <<<"$comments")
+          [ -n "$stop" ] || { echo "The engine asked nothing on #$NUMBER: the comment changes nothing."; exit 0; }
+          earlier=$(jq -r --argjson s "$stop" --argjson me "$COMMENT_ID" '.[] | select(.id > $s and .id < $me and .type != "Bot" and (.body | startswith("/") | not)) | .login' <<<"$comments" | sort -u)
+          if [ -n "$earlier" ]; then
+            answered=$(python3 .dx-central/scripts/deciders.py list answer <<<"$earlier") || { echo "::warning::Who decides could not be read: nothing is written."; exit 0; }
+            [ -z "$answered" ] || { echo "A decider already answered the question on #$NUMBER: this comment changes nothing."; exit 0; }
+          fi
+          # Who decides (#588): anyone else's comment is data. A read that
+          # fails, or GitHub's rate limit, is "may not".
+          rc=0; why=$(python3 .dx-central/scripts/deciders.py may answer "$LOGIN") || rc=$?
+          [ "$rc" = 0 ] || { echo "@$LOGIN's comment is not a decider's answer (exit $rc): the PRD stays as sealed. $why"; exit 0; }
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
+          # (a) The body's PRD is still the sealed one; else nothing is written.
+          v=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py verify-prd) || true
+          [ "$v" = match ] || { echo "::warning::#$NUMBER's PRD is not the sealed one ($v): the answer is not written into it."; exit 0; }
+          # (b) The new body: the answer, word for word, in the Scope.
+          printf '%s' "$COMMENT_BODY" > "$RUNNER_TEMP/answer.md"
+          if ! BODY="$RUNNER_TEMP/body.md" ANSWER="$RUNNER_TEMP/answer.md" URL="$COMMENT_URL" python3 .dx-central/scripts/issue-schema.py add-answer > "$RUNNER_TEMP/new.md"; then
+            echo "::warning::The answer could not be written into #$NUMBER's PRD."; exit 0
+          fi
+          python3 .dx-central/scripts/issue-schema.py g1 < "$RUNNER_TEMP/new.md" >/dev/null || { echo "::warning::With the answer, #$NUMBER's PRD would not pass G1: nothing is written."; exit 0; }
+          # (c) Sealed first, by the decider, as an answer, with its URL.
+          rc=0; sealed=$(BODY="$RUNNER_TEMP/new.md" ACCEPTED_BY="$LOGIN" ACCEPTED_HOW=answer ANSWER_URL="$COMMENT_URL" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+          [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's PRD with the answer could not be sealed (exit $rc): the body stays as it was. $sealed"; exit 0; }
+          # (d) Only then the body: its `unseal` run reads it as sealed.
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null
+          echo "sealed=true" >> "$GITHUB_OUTPUT"
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer, written into the accepted PRD (G2):** @%s'"'"'s answer (%s) is now the last line of its Scope, word for word, and the PRD is sealed again with it, so the acceptance stays. Any other edit of the PRD still takes the acceptance off.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL")" >/dev/null
+          echo "#$NUMBER: @$LOGIN's answer is in the PRD, sealed."
+
   receipt:
     name: The merge's receipt
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}

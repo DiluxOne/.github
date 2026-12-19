@@ -109,7 +109,8 @@ signed by GitHub and show as Verified.
 
 Environment: GH_TOKEN; GITHUB_REPOSITORY (owner/name); NUMBER (the issue);
 BODY (a file holding the issue's body); ACCEPTED_BY and ACCEPTED_HOW
-(seal-prd; `own-bug` for a maintainer's own Bug, #564); AUTHOR (own-bug); POLICY_REF
+(seal-prd; `own-bug` for a maintainer's own Bug, #564; `answer`, with
+ANSWER_URL, for a decider's answer written into the accepted PRD, #1347); AUTHOR (own-bug); POLICY_REF
 (the commit of DiluxOne/.github whose policy applied); RECEIPTS_FIXTURE (a
 directory standing in for the branch, and for the board's comment and the
 mentions, under comments/<n>/, for the self-test).
@@ -194,14 +195,21 @@ def now():
 OWN_BUG = "own-bug"
 
 
-def seal(number, body, accepted_by, policy_ref, at, how=None):
+ANSWER = "answer"
+
+
+def seal(number, body, accepted_by, policy_ref, at, how=None, answer_url=None):
     # The text too (#588, choice 5a): what changed since the seal can be
     # said; it is public on the issue already. `how` (#564): `own-bug` when
-    # the triage accepted a maintainer's own Bug with its writing.
+    # the triage accepted a maintainer's own Bug with its writing; `answer`
+    # (#1347) when a decider's answer to the engine's question was written
+    # into the accepted PRD, with that answer's URL.
     s = {"kind": "prd-seal", "issue": number, "prd_sha256": prd_hash(body), "prd": schema_mod.part_text(body, "prd"),
          "accepted_by": accepted_by, "at": at, "policy": f"DiluxOne/.github@{policy_ref}" if policy_ref else None}
     if how:
         s["how"] = how
+    if how == ANSWER and answer_url:
+        s["answer"] = answer_url
     return s
 
 
@@ -822,6 +830,10 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         # A maintainer's own Bug (#564): accepted with its writing.
         elif last_seal.get("how") == OWN_BUG:
             by = f"{by}, their own Bug, accepted with its writing,"
+        # #1347: a decider's answer written into the accepted PRD, resealed.
+        elif last_seal.get("how") == ANSWER:
+            link = str(last_seal.get("answer") or "")
+            by = f"{by}, whose answer ({link if link.startswith('https://github.com/') else 'a comment'}) was written into the PRD,"
         rows.append(f"| G2 Accepted | ✓ by {by} at {last_seal.get('at')}; PRD sealed `{last_seal.get('prd_sha256', '')[:12]}` |")
     elif lane:
         # Every automatic decision links the rule it followed (#188).
@@ -1295,6 +1307,10 @@ Normal
     ls = seal(7, body, "policy (lane bugfix-reproduced)", "def456", "t")
     check("#188: a lane's sealed acceptance links the rule at its commit", "✓ by policy (lane bugfix-reproduced), [the rule](https://github.com/DiluxOne/.github/blob/def456/policy/autonomy.yml) at t" in board_text(7, True, ls, None), True)
     ob = seal(7, body, "boss", "abc123", "t", OWN_BUG)
+    sa = seal(5, "### Problem\n\nx\n", "boss", "abc", "2026-01-01T00:00:00Z", ANSWER, "https://github.com/o/r/issues/5#issuecomment-1")
+    check("#1347 C5: an answer's seal says so, who answered and where; the board shows it",
+          (sa["how"], sa["accepted_by"], sa["answer"], "whose answer (https://github.com/o/r/issues/5#issuecomment-1) was written into the PRD" in board_text(5, True, sa, None)),
+          (ANSWER, "boss", "https://github.com/o/r/issues/5#issuecomment-1", True))
     check("C2 (#564): a maintainer's own Bug is sealed so, by its author", (ob["how"], ob["accepted_by"], "how" in s), (OWN_BUG, "boss", False))
     check("C2 (#564): it is accepted for its author, while the PRD is the sealed one",
           (own_bug_accepted(ob, body, "boss"), own_bug_accepted(ob, body, "Boss"), own_bug_accepted(ob, body.replace("turns dark", "turns light"), "boss")), (True, True, False))
@@ -1727,7 +1743,8 @@ def main(argv):
             print(f"#{number}'s Spec does not pass G3: its PRD is not sealed.", file=sys.stderr)
             return 3
         at = now()
-        s = seal(number, body, os.environ.get("ACCEPTED_BY", "?"), policy_ref, at, os.environ.get("ACCEPTED_HOW") or None)
+        s = seal(number, body, os.environ.get("ACCEPTED_BY", "?"), policy_ref, at, os.environ.get("ACCEPTED_HOW") or None,
+                 os.environ.get("ANSWER_URL") or None)
         write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD")
         print(json.dumps(s))
         return 0
