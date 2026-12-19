@@ -398,6 +398,9 @@ statically:
   # #1179: four drops of the merge queue on one check take hours of queue
   # runs that fail on purpose, which no scenario's time allows.
   next_step:queue-bug: "scripts/autopilot.py --test: next_step's case 'dropped by the queue a 4th time on the same check (#1179)'; tests/workflows/test_queue_drop_bug.py"
+  # #1330: the model's refusal for its usage limit, which no scenario can
+  # cause in the test repository (it calls no model).
+  next_step:wait:model: "tests/workflows/test_model_limit.py; scripts/autopilot.py --test: '#1330: next_step waits for the model's usage limit'"
 
 # The scenarios set aside while their flakiness is fixed (#1178): each
 # `{id, issue, since, until}`, the issue that fixes it, and dates no more

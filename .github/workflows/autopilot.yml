@@ -255,6 +255,15 @@ name: Autopilot
 # When it hands a pull request to a person at its cap, the issue says anyone
 # may `/claim` it.
 #
+# The model's usage limit (#1330) is a wait, never a failure: a run whose
+# agent the model refused for it (its answer, "You've hit your weekly limit
+# · resets …", scripts/autopilot.py model_limit) ends as `model_limited`,
+# free, a fix round's count put back, with no `needs-human` and no comment;
+# `model_limited` goes on the board, and the hourly sweep
+# (autopilot-sweep.yml) asks the continue once the reset passed. A fix round
+# whose review the model refused so ends in `may` with no round
+# (autopilot.py model-wait).
+#
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
 # `needs-human`), or, in `guided` mode (policy/autonomy.yml, autopilot-mode,
@@ -1040,6 +1049,20 @@ jobs:
               if [ "$rc" -eq 0 ]; then
                 no_round "#$PR waits for the newer run's review: $why" "the newer run's review starts its own round"
               fi
+            fi
+            # #1330: the review this round comes from was refused by the
+            # model for its usage limit (`model_limited` on the board at
+            # this head, written by its verdict step): nothing to fix. No
+            # round counted, no comment, no `needs-human`, before the
+            # rounds cap; the hourly sweep runs the review again after the
+            # reset. A read that fails (exit 2), or scripts older than it,
+            # go on as before.
+            if [ "${QUEUE:-}" != true ] && grep -q '^def model_limit' .dx-central/scripts/autopilot.py; then
+              rc=0; why=$(python3 .dx-central/scripts/autopilot.py model-wait) || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                no_round "#$PR $why: its review did not run." "the review runs again on its own after the model's usage limit resets"
+              fi
+              [ "$rc" -ne 2 ] || echo "::warning::Whether the model's usage limit holds could not be read, so the round goes on as before: $why"
             fi
             # #1068 C5: failed checks that fail at the head of the default
             # branch too (the same workflow and job, its latest run there)
@@ -2773,6 +2796,11 @@ jobs:
           # did not pass ends the run as it would, never behind a core wait.
           CORE_PREPR: ${{ needs.verify.result != 'skipped' && (needs.verify.outputs.verdict || 'lost') || '' }}
           WORK_LOG: .dx-out/transcript/2-work.json
+          # #1330: the Spec's log too, and the round's number: a run the
+          # model refused for its usage limit waits for the reset, free,
+          # and a fix round's count goes back to ROUND - 1.
+          SPEC_LOG: .dx-out-spec/transcript/1-spec.json
+          ROUND: ${{ needs.prep.outputs.round }}
           # #673: `apply` kept `ready` back on `verify`'s verdict: a comment
           # with the output's tail, the run free, and a fix round.
           PREPR: ${{ steps.applied.outputs.prepr }}

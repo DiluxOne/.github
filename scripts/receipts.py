@@ -123,7 +123,10 @@ SHA-256 of its content. The flow's counts and waits live there (#802, once
 labels; FLOW_KEYS): a pull request's `runs` and `rounds`, an issue's `asked`,
 `answered`, `catchup`, `core_wait` and `rate_limited` (#925: the reset of
 GitHub's API rate limit a run could not wait for, scripts/gh-wait.sh), and
-a pull request's `answered_stop` (#1009, never a label). It is read only from dilux-bot's own board comment;
+a pull request's `answered_stop` (#1009, never a label). `model_limited`
+(#1330, on a pull request's board, or an issue's before one exists): {reset,
+job, run, head}, a job the model refused for its usage limit, which the
+hourly sweep runs again once the reset passed and then removes. It is read only from dilux-bot's own board comment;
 a block whose hash does not match was edited by hand and reads as the most
 restrictive state: nothing is set on it and nobody is mentioned from it.
 Its `repro` key (#801) is where a bug's reproduction stands, in place of
