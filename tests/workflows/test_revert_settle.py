@@ -119,7 +119,7 @@ class Hub:
         if m:
             return [json.dumps(c["body"]) for c in self.issues[int(m.group(1))]["comments"] if c["user"] == self.bot]
         if f"repos/{REPO}/commits/" in path:
-            return ["src/a.txt"]
+            return list(getattr(self, "files", ["src/a.txt"]))
         return []
 
     def gh(self, *args, input_text=None):
@@ -191,6 +191,7 @@ def hub(monkeypatch, tmp_path):
     sh("switch", "-q", "-c", "elsewhere")
     mod = load()
     h = Hub(mod, merge)
+    h.src, h.sh = src, sh
     monkeypatch.setattr(mod, "api", h.api)
     monkeypatch.setattr(mod, "api_lines", h.api_lines)
     monkeypatch.setattr(mod, "gh", h.gh)
@@ -333,3 +334,30 @@ def test_c3_a_bug_issue_closed_as_not_planned_is_turned_down(monkeypatch, hub, t
     assert "reverted" not in hub.pulls[12]["labels"]
     assert hub.calls_of("issue", "reopen") == []
     assert scan(monkeypatch, hub, tmp_path) == []
+
+
+def waits_on(hub, number):
+    """The open issues NUMBER waits on, as the autopilot reads them (#1347):
+    issue 30 depends on #9 through GitHub's `blocked_by` link."""
+    linked = [{"number": 9, "state": hub.issues[9]["state"]}] if number == 30 else []
+    return hub.mod.autopilot.open_blockers(linked, "<!-- dx-depends: #9 -->", lambda n: hub.issues[n]["state"])
+
+
+@pytest.mark.parametrize("way", ["pull request", "does not revert cleanly", "workflow files"])
+def test_c4_nothing_that_depends_on_it_waits_while_the_revert_is_proposed(monkeypatch, hub, way):
+    if way == "does not revert cleanly":
+        hub.sh("switch", "-q", "main")
+        (hub.src / "src" / "a.txt").write_text("three\n")
+        hub.sh("commit", "-q", "-am", "later")
+        hub.sh("switch", "-q", "elsewhere")
+    if way == "workflow files":
+        hub.files = ["src/a.txt", ".github/workflows/ci.yml"]
+    assert waits_on(hub, 30) == []
+    propose(monkeypatch, hub)
+    assert 40 in hub.issues and (41 in hub.pulls) == (way == "pull request")
+    # Proposed, not merged: #9 stays closed, and #30 waits on nothing.
+    assert hub.calls_of("issue", "reopen") == []
+    assert waits_on(hub, 30) == []
+    # #9 says where the revert is: the pull request, or the Bug issue a person reverts from.
+    said = "".join(c["body"] for c in hub.issues[9]["comments"])
+    assert (REVERT_URL if way == "pull request" else f"https://github.com/{REPO}/issues/40") in said
