@@ -49,7 +49,7 @@ class End:
     RUNS of the cap's 5 on its board and BOARD's other keys, no job failed,
     no ready and no stop: a run that would be silent."""
 
-    def __init__(self, tmp_path, monkeypatch, runs=1, board=None, mode="continue", ready=False, comments=(), rnd="1", check=CHECK):
+    def __init__(self, tmp_path, monkeypatch, runs=1, board=None, mode="continue", ready=False, comments=(), rnd="1", check=CHECK, events=None):
         fx = tmp_path / "fx"
         fx.mkdir()
         out = tmp_path / ".dx-out"
@@ -68,6 +68,9 @@ class End:
                   "WORK_OUTCOME", "PREPR_PASSED", "SPEC_RESULT", "SPEC_AGENT", "VERIFY_RESULT", "VERIFY_VERDICT", "PREPR_TAIL", "CONFLICTED",
                   "WORKFLOWS", "PUSH_REFUSED") + (() if mode == "fix" else ("HEAD_BEFORE",)):
             monkeypatch.delenv(k, raising=False)
+        if events is not None:
+            (out / "work.json").write_text(json.dumps(events), encoding="utf-8")
+            monkeypatch.setenv("WORK_LOG", str(out / "work.json"))
         self.ap = ap = autopilot()
         ap.set_board(REPO, 8, "pr", runs=[{"n": i, "free": False} for i in range(1, runs + 1)], **(board or {}))
         self.calls = calls = []
@@ -228,3 +231,40 @@ def test_only_the_retries_of_the_streak_are_listed(ap):
     tried = ap.retries_tried([older, stop, *new, fake], 2)
     assert [t["why"] for t in tried] == ["New one.", "New two."]
     assert [t["run"] for t in tried] == ["https://github.com/o/r/actions/runs/2", "https://github.com/o/r/actions/runs/3"]
+
+
+# C7: the caps spent, a person is asked, as today.
+
+def to_a_person(e):
+    assert e.verdict == "silent" and e.rc == 1
+    assert e.labelled("needs-human")
+    assert not [a for a in e.calls if a[:2] == ["issue", "edit"] and "autopilot:continue" in a]
+    bodies = e.bodies()
+    assert len(bodies) == 1 and bodies[0].startswith(e.ap.SILENT) and not bodies[0].startswith(e.ap.RETRY)
+    assert not e.board.get("silent_retry")
+
+
+def test_the_runs_cap_spent_goes_to_a_person(tmp_path, monkeypatch):
+    to_a_person(End(tmp_path, monkeypatch, runs=5))
+
+
+def test_the_rounds_spent_go_to_a_person(tmp_path, monkeypatch):
+    rounds = autopilot().board_rounds_cap()
+    to_a_person(End(tmp_path, monkeypatch, runs=2, mode="fix", ready=True, rnd=str(rounds)))
+
+
+def test_the_runs_budget_spent_goes_to_a_person(tmp_path, monkeypatch):
+    e = End(tmp_path, monkeypatch, runs=1, events=[{"type": "result", "subtype": "error_max_budget_usd"}])
+    to_a_person(e)
+    assert "budget" in e.bodies()[0]
+
+
+def test_a_board_edited_by_hand_goes_to_a_person(ap):
+    # Edited by hand, the most restrictive count: no retry.
+    assert ap.end_verdict("continue", "8", True, False, 0, 1, False, 5, 5, silent_streak=ap.SILENT_RETRIES) == "silent"
+
+
+def test_a_finding_of_g7_once_the_rounds_are_spent_is_a_persons(ap, monkeypatch):
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: pytest.fail("no continue once the rounds are spent"))
+    monkeypatch.setattr(ap, "set_board", lambda *a, **k: pytest.fail("nothing written once the rounds are spent"))
+    assert ap.refusal_fix_apply(REPO, 8, HEAD, "the review does not find C1 met (G6)", {"rounds": 3}, 7, [], cap=3) == ""

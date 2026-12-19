@@ -12270,7 +12270,10 @@ def main(argv):
         run_url = os.environ.get("RUN_URL", "")
         events_ = read_events(os.environ.get("WORK_LOG", ""))
         limit = limit_hit(events_, os.environ.get("WORK_OUTCOME", ""))
-        if budget_hit(events_) and not os.environ.get("WHY"):
+        # #1345 C7: a run that spent its budget is never retried: the money
+        # cap is spent, and a person looks, as before.
+        spent = budget_hit(events_)
+        if spent and not os.environ.get("WHY"):
             os.environ["WHY"] = "It spent its run's budget (policy/autonomy.yml, budgets-usd) before it finished."
         target = ("pr", pr) if pr else ("issue", number)
         comments = json.loads(gh(target[0], "view", str(target[1]), "--repo", repo, "--json", "comments"))["comments"]
@@ -12324,8 +12327,9 @@ def main(argv):
             if not intact:
                 # Edited by hand: the most restrictive count, no continue.
                 runs, frees = cap, cap + 1
-            elif not refused:
-                # #856's refused run stops as before: never retried.
+            elif not refused and not spent:
+                # #856's refused run stops as before, and one that spent its
+                # budget (C7): never retried.
                 streak = silent_streak_of(st)
                 # #856: the cap with this pull request's extensions.
                 cap = runs_cap(cap, st)
