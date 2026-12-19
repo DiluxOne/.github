@@ -904,7 +904,9 @@ def main(argv):
             print(f"::warning::{err}", file=sys.stderr)
             print("unknown")
             return 0
-        if parent is None:
+        if parent is None or parent[0] != full:
+            # No parent, or one in another repository (a decision's, #189):
+            # a split's parts are in its own repository.
             print("")
             return 0
         for attempt in range(7):
@@ -954,7 +956,14 @@ def main(argv):
     if argv == ["open"]:
         number = int(os.environ["NUMBER"])
         parent = json.loads(gh("issue", "view", str(number), "--repo", full, "--json", "title,body"))
-        rows = open_parts(full, number, parent, json.loads(read(os.environ["PROPOSAL"])), github_io(full, number))
+        prop = json.loads(read(os.environ["PROPOSAL"]))
+        why = check(prop, parent["body"])
+        if why:
+            raise ValueError("; ".join(why))
+        # The checked proposal first, so a run cut half way opens the parts
+        # still missing of this same cut, never asks the model again.
+        set_board(full, number, split={"verdict": "opening", "need": os.environ.get("NEED", ""), "proposal": prop})
+        rows = open_parts(full, number, parent, prop, github_io(full, number))
         set_board(full, number, split={"verdict": "parts", "need": os.environ.get("NEED", "")}, waits=waits_of(rows))
         print(f"{full}#{number}: {len(rows)} parts: " + ", ".join(f"{r['part']} #{r['issue']}" for r in rows))
         return 0

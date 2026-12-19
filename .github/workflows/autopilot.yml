@@ -1543,7 +1543,14 @@ jobs:
           esac
           # Already split: it goes on waiting on its parts. Already decided
           # whole: it is not asked again. A board that does not read goes on whole.
-          board=$(python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || board='{}'
+          board=$(python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "#$NUMBER's board could not be read, or was edited by hand: it is coded whole."; exit 0; }
+          # A cut whose parts were being opened when a run stopped: the same
+          # checked cut, its missing parts opened, with no model.
+          if jq -e '.split.verdict == "opening" and (.split.proposal | type) == "object"' <<<"$board" >/dev/null 2>&1; then
+            jq '.split.proposal' <<<"$board" > .dx-io/proposal.json
+            { echo "need=$(jq -r '.split.need // "criteria"' <<<"$board")"; echo "resume=true"; } >> "$GITHUB_OUTPUT"
+            echo "#$NUMBER's parts were being opened: the missing ones open now."; exit 0
+          fi
           if jq -e '(.parts // []) | length > 0' <<<"$board" >/dev/null 2>&1; then echo "split=parts" >> "$GITHUB_OUTPUT"; echo "#$NUMBER is already split."; exit 0; fi
           if jq -e '.split.verdict // empty' <<<"$board" >/dev/null 2>&1; then echo "#$NUMBER's split was decided: $(jq -r .split.verdict <<<"$board")."; exit 0; fi
           type=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.type.name // ""') || type=""
@@ -1556,11 +1563,11 @@ jobs:
           [ -n "$need" ] || { echo "#$NUMBER is coded whole."; exit 0; }
           echo '[]' > .dx-io/refused.json
           BODY=.dx-io/body.md NEED="$need" REFUSED=.dx-io/refused.json python3 .dx-central/scripts/autopilot.py prompt split > .dx-io/prompt.md
-          echo "prompt=Your task is in the file $GITHUB_WORKSPACE/.dx-io/prompt.md: read it whole, every line, before anything else, and follow it." >> "$GITHUB_OUTPUT"
+          { echo "ask=true"; echo "prompt=Your task is in the file $GITHUB_WORKSPACE/.dx-io/prompt.md: read it whole, every line, before anything else, and follow it."; } >> "$GITHUB_OUTPUT"
 
       - name: Claude proposes the parts (try 1)
         id: try1
-        if: steps.need.outputs.need != ''
+        if: steps.need.outputs.ask == 'true'
         continue-on-error: true
         timeout-minutes: 15
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -1586,7 +1593,7 @@ jobs:
 
       - name: The engine checks it (try 1)
         id: check1
-        if: steps.need.outputs.need != ''
+        if: steps.need.outputs.ask == 'true'
         env:
           LOG: ${{ steps.try1.outputs.execution_file }}
           NUMBER: ${{ needs.prep.outputs.issue }}
@@ -1697,12 +1704,15 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           NUMBER: ${{ needs.prep.outputs.issue }}
           NEED: ${{ steps.need.outputs.need }}
-          VERDICT: ${{ steps.check3.outputs.verdict || steps.check2.outputs.verdict || steps.check1.outputs.verdict }}
+          VERDICT: ${{ steps.need.outputs.resume == 'true' && 'split' || steps.check3.outputs.verdict || steps.check2.outputs.verdict || steps.check1.outputs.verdict }}
         run: |
           set -euo pipefail
           if [ "$VERDICT" = split ]; then
-            PROPOSAL=.dx-io/proposal.json python3 .dx-central/scripts/split.py open
+            # Held whatever happens: parts may be open, so the parent is
+            # never coded whole beside them; a run cut half way resumes the
+            # same cut on its next start.
             echo "split=parts" >> "$GITHUB_OUTPUT"
+            PROPOSAL=.dx-io/proposal.json python3 .dx-central/scripts/split.py open
           else
             [ -s .dx-io/why.txt ] || echo "split refused (the split job did not end its tries): coded whole" > .dx-io/why.txt
             WHY=.dx-io/why.txt python3 .dx-central/scripts/split.py whole || echo "::warning::#$NUMBER's board could not say its split was refused; it is coded whole."
