@@ -23,6 +23,9 @@ link markup, no HTML comment).
                         {ran, enough, add, remove, comment, dependencies},
                         the G1 comment (with its marks) and the open issues
                         it depends on; BODY, ISSUES, NUMBER, RUN_URL
+  prd-fit.py fixed      the fixed answer of the test repository (#1386), where
+                        no model is called (autopilot.py `fixed`): enough,
+                        no gap, no dependency
   prd-fit.py depends    the issue numbers of the `dx-depends` marks in the
                         text on stdin, one per line
   prd-fit.py --test     self-test
@@ -73,6 +76,9 @@ def _schema_mod():
 
 
 SCHEMA_MOD = _schema_mod()
+# The test repository's answer (#1386): there the release scenarios try the
+# flow, never a model, so its fit check takes this one.
+FIXED = {"enough": True, "gaps": [], "dependencies": []}
 
 
 def prd(body):
@@ -276,6 +282,10 @@ def self_test():
     p = prompt(body, issues + [{"number": 5, "title": "self"}], 5)
     check("the prompt holds the PRD and the other issues as data, and the maintainer's precision",
           ("C1, C2" in p, '"number": 7' in p, '"number": 5' in p, "size of a PRD is never a reason" in p), (True, True, False, True))
+    o = outcome(body, json.dumps(FIXED), issues, 5)
+    check("#1386: the fixed answer awaits acceptance, with its fit mark and no dependency",
+          (o["add"], o["remove"], o["ran"], o["dependencies"], depends(o["comment"]), cached(body, o["comment"])),
+          (["awaiting-acceptance"], ["incomplete"], True, [], [], True))
     print(f"{'FAILED' if failures else 'passed'}: {len(failures)} failure(s)")
     return 1 if failures else 0
 
@@ -311,6 +321,9 @@ def main(argv):
         return 0
     if mode == "outcome":
         print(json.dumps(outcome(read("BODY"), os.environ.get("OUT", ""), issues(), number, os.environ.get("RUN_URL", ""))))
+        return 0
+    if mode == "fixed":
+        print(json.dumps(FIXED))
         return 0
     if mode == "depends":
         for n in depends(sys.stdin.read()):
