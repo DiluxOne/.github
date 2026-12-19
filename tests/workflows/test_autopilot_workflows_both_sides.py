@@ -146,3 +146,22 @@ def test_c1_a_merge_with_workflows_from_both_sides_is_pushed_and_ends_at_the_sam
     # The engine's push of the patch leaves the branch at the local tree.
     assert got["widening"] == ([], 0), got["widening"]
     assert git(got["work"], "rev-parse", f"{got['applied']}^{{tree}}").strip() == r.head(f"{got['new']}^{{tree}}")
+
+
+# --- C2: both sides changed the same file: the pushed file has both ---------
+
+def test_c2_the_same_workflow_changed_on_both_sides_has_both_changes_once_pushed(tmp_path):
+    got = round_of(tmp_path)
+    assert "refused" not in got, got.get("refused")
+    # The merge as the apply job pushed it holds main's file; the patch
+    # holds the branch's line alone, and the engine's push both.
+    merge = git(got["repo"].origin, "rev-list", "--merges", "-n", "1", got["pushed"]).strip()
+    assert git(got["repo"].origin, "show", f"{merge}:{CI}") == CI_BASE.replace("make test", "make test-all")
+    assert [p for p, _ in patch_files(got["patch"])] == [CI]
+    pushed = git(got["work"], "show", f"{got['applied']}:{CI}")
+    assert "echo php 8.3" in pushed and "make test-all" in pushed and "php 8.2" not in pushed
+    assert git(got["work"], "show", f"{got['applied']}:{ISSUES}") == ISSUES_BASE.replace("echo triage", "echo triage v2")
+
+
+def patch_files(patch):
+    return _load("autopilot_1338_files", ROOT / "scripts/autopilot.py").workflows_files(patch)
