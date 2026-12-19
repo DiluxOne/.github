@@ -112,7 +112,7 @@ jobs:
           path: .dx-central
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The claims and their stage
         id: plan
@@ -224,7 +224,7 @@ jobs:
 
       - name: The organisation's configuration (#197)
         if: matrix.p.act != 'finish'
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The fix and the version in production
         if: matrix.p.act != 'finish'
@@ -234,10 +234,12 @@ jobs:
           GHSA: ${{ matrix.p.ghsa }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           mkdir -p "$RUNNER_TEMP/in"
           b="fix/$(tr '[:upper:]' '[:lower:]' <<<"$GHSA")"
           gh api "repos/$GITHUB_REPOSITORY/contents/fixes/$GHSA/fix.patch?ref=$b" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/in/fix.patch"
-          git clone -q --depth 1 "https://github.com/$REPO" "$RUNNER_TEMP/repo"
+          dx_retry git clone -q --depth 1 "https://github.com/$REPO" "$RUNNER_TEMP/repo"
           rel=$(ROOT="$RUNNER_TEMP/repo" VERSION=0.0.0 python3 .dx-central/scripts/security-patch.py release)
           # No version in production (exit 1) is an answer: the build says so.
           # Could not tell (exit 2, GitHub or wordpress.org failed): this leg
@@ -290,7 +292,7 @@ jobs:
 
       - name: The organisation's configuration (#197)
         if: matrix.p.act != 'finish'
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The tree on the version in production
         id: tree
@@ -301,6 +303,8 @@ jobs:
           WANT: ${{ matrix.p.version }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           mkdir -p "$RUNNER_TEMP/out"
           cp "$RUNNER_TEMP/in/fix.patch" "$RUNNER_TEMP/out/"
           # The policy's limits first (#287): a fix too large, or one that
@@ -314,7 +318,7 @@ jobs:
           # No version in production, or a fix that does not apply on it: a
           # result with no version, and the reason, which the act job tells.
           [ -n "$version" ] || { printf 'version=\nreason=no-production\n' > "$RUNNER_TEMP/out/build"; echo "::warning::No version in production to patch."; exit 0; }
-          git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/repo"
+          dx_retry git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/repo"
           cd "$RUNNER_TEMP/repo"
           default=$(git symbolic-ref --short refs/remotes/origin/HEAD); default=${default#origin/}
           # It was announced for one version; another one since (a release
@@ -393,9 +397,11 @@ jobs:
           REPO: ${{ matrix.p.repo }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           tag=$(jq -r '.tag // ""' "$RUNNER_TEMP/in/prod.json")
           [ -n "$tag" ] || { echo "No version in production: nothing to review."; exit 0; }
-          git clone -q "https://github.com/$REPO" code
+          dx_retry git clone -q "https://github.com/$REPO" code
           git -C code checkout -q "$tag"
           git -C code apply --index "$RUNNER_TEMP/in/fix.patch" || { echo "The fix does not apply: nothing to review."; exit 0; }
           cp "$RUNNER_TEMP/in/fix.patch" fix.patch
@@ -473,7 +479,7 @@ jobs:
           path: .dx-central
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The build
         continue-on-error: true
@@ -574,6 +580,8 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           sign="🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
           say() { GH_TOKEN="$ISSUE_TOKEN" gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$1"$'\n\n'"$sign, in a private repository" >/dev/null; }
           tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/in/build" | head -1)
@@ -601,7 +609,7 @@ jobs:
           branch="fix/$num-security-fix-not-released"
           pr_url=$(GH_TOKEN="$BOT_TOKEN" gh pr list --repo "$REPO" --state all --head "$branch" --author "app/$DX_BOT_APP" --json url --jq '.[0].url // empty')
           if [ -z "$pr_url" ]; then
-            git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/forward"
+            dx_retry git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/forward"
             onto=$(git -C "$RUNNER_TEMP/forward" rev-parse "origin/$default")
             if ! (cd "$RUNNER_TEMP/forward" \
                 && git config user.name "$DX_BOT_LOGIN" && git config user.email "$DX_BOT_ID+$DX_BOT_LOGIN@users.noreply.github.com" \
@@ -638,6 +646,8 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           sign="🤖 AI-generated · Claude Opus 5.5 (Anthropic), in a private repository"
           say() { GH_TOKEN="$ISSUE_TOKEN" gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$1"$'\n\n'"$sign" >/dev/null; }
           fail() { GH_TOKEN="$ISSUE_TOKEN" gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label patch:ready --add-label patch:failed >/dev/null; say "$1"; exit 0; }
@@ -664,7 +674,7 @@ jobs:
           # The tree again, here, with the organisation's scripts only: the
           # public repository's code does not run in a job with a key. It
           # must be the tree that was announced and approved.
-          git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/repo"
+          dx_retry git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/repo"
           cd "$RUNNER_TEMP/repo"
           bash "$GITHUB_WORKSPACE/.dx-central/scripts/security-patch-build.sh" "$tag" "$version" "$RUNNER_TEMP/in/fix.patch" "A security fix ($GHSA)."
           tree=$(git rev-parse 'HEAD^{tree}')
@@ -705,6 +715,8 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           sign="🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
           # Released when it is the version in production (#287): its GitHub
           # release exists (plugin-release-wp.yml) and, where the kind
@@ -714,7 +726,7 @@ jobs:
           if ! GH_TOKEN="$ISSUE_TOKEN" gh api "repos/$REPO/releases/tags/$VERSION" --jq .tag_name >/dev/null 2>&1; then
             echo "$VERSION is not released yet in $REPO: the next run looks again."; exit 0
           fi
-          git clone -q --depth 1 "https://github.com/$REPO" "$RUNNER_TEMP/repo"
+          dx_retry git clone -q --depth 1 "https://github.com/$REPO" "$RUNNER_TEMP/repo"
           rel=$(ROOT="$RUNNER_TEMP/repo" VERSION="$VERSION" python3 .dx-central/scripts/security-patch.py release)
           now=$(GH_TOKEN="$ISSUE_TOKEN" python3 .dx-central/scripts/production-version.py --repo "$REPO" --kind "$(jq -r .kind <<<"$rel")" --slug "$(jq -r .slug <<<"$rel")" --json 2>/dev/null | jq -r '.version // ""' || true)
           if [ "$now" != "$VERSION" ]; then
@@ -757,7 +769,7 @@ jobs:
           # died between the two opens it now).
           if [ -n "$num" ] && [ -z "$pr_url" ]; then
             url="$GITHUB_SERVER_URL/$REPO/issues/$num"
-            git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/carry"
+            dx_retry git clone -q "https://github.com/$REPO" "$RUNNER_TEMP/carry"
             branch="fix/$num-carry-security-fix-of-${VERSION//./-}"
             if (cd "$RUNNER_TEMP/carry" \
                 && git config user.name "$DX_BOT_LOGIN" && git config user.email "$DX_BOT_ID+$DX_BOT_LOGIN@users.noreply.github.com" \

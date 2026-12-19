@@ -1509,7 +1509,7 @@ def self_test():
         text = fh.read()
     lane_job = text[text.index("\n  lane:\n"):]
     lane_job = lane_job[:lane_job.index("\n  decision:\n")] if "\n  decision:\n" in lane_job else lane_job
-    whole = "git init -q .dx-central && git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github" in lane_job
+    whole = re.search(r"git init -q \.dx-central && (dx_retry )?git -C \.dx-central fetch -q --depth 1 https://github\.com/DiluxOne/\.github", lane_job) is not None
     fetched = next((l for l in lane_job.splitlines() if "for f in scripts/autonomy.py" in l), "")
     local = sorted(set(re.findall(r"^import (\w+)", open(__file__, encoding="utf-8").read(), re.M)) & {f[:-3] for f in os.listdir(HERE) if f.endswith(".py")})
     check("#191: the lane job has what autonomy.py imports from here, and org.yml",

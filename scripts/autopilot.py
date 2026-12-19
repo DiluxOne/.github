@@ -1571,6 +1571,48 @@ def infra_plan(run_attempt, matched):
     return "rerun" if attempt <= 2 else "stop"
 
 
+# #1329: the lines of a job that GitHub's network kept from starting: git
+# could not reach github.com (the working tree's fetch, the central
+# scripts'), or the central scripts are missing because of it. Never a bad
+# ref nor an auth error, which are not the network's.
+NETWORK = re.compile(r"unable to access 'https://github\.com/[^']*': (?:Failed to connect to github\.com|Could not resolve host: github\.com"
+                     r"|Connection timed out|Operation timed out|Failed to connect)"
+                     r"|Failed to connect to github\.com port 443|Could not resolve host: github\.com"
+                     r"|python3: can't open file '[^']*\.dx-central/scripts/"
+                     r"|The central scripts could not be fetched from DiluxOne/\.github")
+
+
+def network_failure(log):
+    """The log line that shows GitHub's network kept a job from starting
+    (#1329, NETWORK); "" when the log shows none. Pure."""
+    for line in str(log or "").splitlines():
+        if NETWORK.search(line):
+            return line.strip()
+    return ""
+
+
+def never_started(work_result, agent_outcome):
+    """Whether the work job failed before its agent's step ran (#1329): no
+    outcome, or `skipped` because a step before it failed. runner_lost
+    leaves the `skipped` case out. Pure."""
+    return work_result == "failure" and agent_outcome in ("", "skipped", None)
+
+
+def network_plan(run_attempt, matched):
+    """`rerun` on the run's first attempt, `stop` from the second, for a
+    round GitHub's network kept from starting (`matched`, network_failure's
+    line): queued again once (#1329), stricter than infra_plan's two; ""
+    when it did not. An attempt that cannot be read counts as the first.
+    Pure."""
+    if not matched:
+        return ""
+    try:
+        attempt = int(run_attempt)
+    except (TypeError, ValueError):
+        attempt = 1
+    return "rerun" if attempt <= 1 else "stop"
+
+
 def lost_jobs(env):
     """The jobs of the run that failed with no verdict (#1062 C4, runner_lost
     applied to each): the work job with no agent's outcome, the Spec's with
@@ -8044,6 +8086,14 @@ Clamp the value in Sum::add.
     check("#1062 C4 infra_rerun_step: once the run completed",
           [infra_rerun_step({"infra_rerun": 1}, r)[0] for r in (None, {"status": "queued"}, {"status": "completed", "conclusion": "failure"},
                                                                  {"status": "completed", "conclusion": "success"})], ["", "", "rerun", "clear"])
+    check("#1329 network_failure: github.com unreachable or the central scripts missing, never a bad ref or auth",
+          [bool(network_failure(x)) for x in ("fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 1 ms",
+                                              "python3: can't open file '/w/.dx-central/scripts/claim.py': [Errno 2] No such file or directory",
+                                              "fatal: couldn't find remote ref refs/heads/x", "fatal: Authentication failed for 'https://github.com/o/r/'", "")],
+          [True, True, False, False, False])
+    check("#1329 never_started and network_plan: once, then a stop",
+          ([never_started("failure", x) for x in ("skipped", "", "failure")], [network_plan(a, "x") for a in (1, 2, "?")], network_plan(1, "")),
+          ([True, True, False], ["rerun", "stop", "rerun"], ""))
     green = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING", "contexts": {
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
     check("#1274 decision_rerun: green, a check expected, once per head",
@@ -10176,22 +10226,35 @@ def sweep_model_limited(repo, now=None):
     return failed
 
 
-def infra_end(repo, number, target, plan, attempt, line, run_url):
+def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
     `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
     the log and the run's summary, and no `needs-human`; on `stop`, after
-    two re-runs, the stop with the log line and `needs-human`."""
+    two re-runs, the stop with the log line and `needs-human`. CAUSE
+    `network` (#1329): GitHub's network kept the round from starting,
+    queued again once (network_plan)."""
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if plan == "rerun":
+    if plan == "rerun" and cause == "network":
+        said = (f"GitHub's network kept this round from starting (attempt {attempt}): {quoted_line(line)}. "
+                f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked, "
+                f"and the run does not count towards the cap (#1329).")
+        if number and run_id.isdigit():
+            set_board(repo, number, infra_rerun=int(run_id))
+    elif plan == "rerun":
         said = (f"A job of this run failed for the infrastructure (attempt {attempt}): {quoted_line(line)}. "
                 f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked (#1062).")
         if number and run_id.isdigit():
             set_board(repo, number, infra_rerun=int(run_id))
     else:
-        said = (f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs: "
-                f"a person has it (#1062). {quoted_line(line)}")
-        why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
+        if cause == "network":
+            why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt}, after one re-run). "
+                   f"It is not the agent's failure: nothing of the round ran, and the run does not count towards the cap (#1329).")
+            said = f"{why} {quoted_line(line)}"
+        else:
+            said = (f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs: "
+                    f"a person has it (#1062). {quoted_line(line)}")
+            why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
         print(f"::error::{why}")
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
            stop_body(why, line, "Re-run the run's failed jobs once the outage ends (Re-run failed jobs on the run's page), or take it over.", run_url))
@@ -10204,7 +10267,8 @@ def infra_end(repo, number, target, plan, attempt, line, run_url):
     print(said)
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### The infrastructure failed a job\n\n{said}\n")
+            title = "GitHub's network kept the round from starting" if cause == "network" else "The infrastructure failed a job"
+            fh.write(f"### {title}\n\n{said}\n")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write(f"verdict={'rerun' if plan == 'rerun' else 'stopped'}\n")
@@ -11724,6 +11788,12 @@ def main(argv):
         lost, frees, held_back, free = False, 0, False, False
         prepr_verdict = verdict_of(os.environ.get("PREPR"))
         prepr_passed = False
+        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+        # #1329: the work job failed before its agent ran and its log shows
+        # github.com unreachable: the round never started.
+        network_line = ""
+        if not stopped and not asked and never_started(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
+            network_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["work"], network_failure)
         if pr:
             info = pr_json(repo, pr, "body,isDraft,headRefOid")
             draft_ = info["isDraft"]
@@ -11742,6 +11812,8 @@ def main(argv):
             # #479: a run whose runner was lost does not count: its entry on
             # the board (#802) becomes a free one.
             lost = mode != "fix" and not stopped and not asked and runner_lost(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", ""))
+            # #1329: nor does one GitHub's network kept from starting.
+            lost = lost or (mode != "fix" and bool(network_line))
             # #673: its `make pre-pr` did not pass in full after the agent's
             # step, so `apply` kept it a draft: a fix round, free as well.
             held_back = mode != "fix" and not stopped and not asked and bool(prepr_verdict)
@@ -11781,7 +11853,11 @@ def main(argv):
         # #1062 C4: a job with no verdict whose log shows the infrastructure
         # failed is run again by the hourly sweep, twice at most, before
         # anything is asked of a person.
-        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+        # #1329: first, a round the network kept from starting is queued
+        # again once, never taken for the agent's failure.
+        network = network_plan(attempt, network_line)
+        if network:
+            return infra_end(repo, number, target, network, attempt, network_line, run_url, cause="network")
         infra_line = "" if stopped or asked else infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, lost_jobs(os.environ))
         infra = infra_plan(attempt, infra_line)
         if infra:

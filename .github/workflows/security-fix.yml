@@ -111,7 +111,7 @@ jobs:
           path: .dx-central
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: Claims and their advisories
         id: plan
@@ -194,10 +194,12 @@ jobs:
           BRANCH: ${{ matrix.fix.branch }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           [ -s "$RUNNER_TEMP/in/$GHSA.json" ] || { echo "::warning::$GHSA: the plan could not read its advisory."; exit 1; }
           cp "$RUNNER_TEMP/in/$GHSA.json" "$RUNNER_TEMP/advisory.json"
           rm -rf "$RUNNER_TEMP/in"
-          git clone -q "https://github.com/$REPO" .
+          dx_retry git clone -q "https://github.com/$REPO" .
           echo "START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           git checkout -q -b "$BRANCH"
           git config user.name "$DX_BOT_LOGIN"
@@ -212,7 +214,7 @@ jobs:
           path: .dx-central
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The agent's task
         id: task
@@ -291,7 +293,7 @@ jobs:
           path: .dx-central
 
       - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
 
       - name: The agent's patch
         continue-on-error: true
