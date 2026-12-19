@@ -65,7 +65,7 @@ A maintainer accepts the PRD, and from there the work is autonomous; a feature o
 | Review (G5) | Yes | Yes |
 | Validation by an agent that did not write the code (G6) | Yes | Yes, also against impact and threats |
 
-With more than 5 to 7 criteria, or more than 2 or 3 modules, the work is split into sub-issues. A failed validation sends the change back to the code; nothing is patched in the validation. A request from outside is at least a bugfix or a feature, never minor.
+A large PRD is split by the engine, never by its author (#1357): a person brings a PRD of any size and accepts it once. After the acceptance is sealed and before any code, a Feature with more than 7 criteria, or whose Spec touches more than 3 modules when a cut exists whose parts each ship alone (both limits in `policy/split.yml`), is cut by a model that can only read into parts: each a vertical slice that reaches production alone and leaves `main` working, never a layer, at most 7 criteria each, as even as it can be. A script, not the model, refuses a cut that leaves out or repeats a criterion, names a part that does not exist, makes a cycle, or has one part; a refused cut is tried again with the reason twice, then the issue is coded whole and its board says so. Each part is a sub-issue in the same repository, accepted by the delegated lane, with the parent's criteria by their own numbers (C8 stays C8), its own Spec, pull request, review and merge. The parent's board holds the one record of the parts; a part starts when every part it depends on merged, and when all merged, G6 validates every criterion of the parent on `main`: it closes as completed, or one more part opens with what is missing, twice at most, before a person is asked. Bugs, Docs, Tasks, parts and decisions are never split. A failed validation sends the change back to the code; nothing is patched in the validation. A request from outside is at least a bugfix or a feature, never minor.
 
 ## Doubts
 
@@ -75,7 +75,7 @@ Doubts are settled before acceptance whenever possible: the PRD marks each with 
 | --- | --- | --- |
 | How, without contradicting the PRD | The agent, following the repository's conventions | The pull request's decision log |
 | It changes the scope or a criterion | A maintainer | An amendment to the PRD, accepted again |
-| It is bigger than it seemed | A maintainer: full PRD, go on, or split | The issue |
+| It is bigger than it seemed | The engine splits it into parts (more than 7 criteria, or more than 3 modules with a cut that ships alone), never its author | The parent's board, its Parts table |
 
 What the agent finds along the way never silently widens what was authorised: a finding the task does not need goes in a list for the maintainer, not into the change and not into a new issue.
 

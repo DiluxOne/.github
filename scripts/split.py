@@ -15,7 +15,8 @@ all merged, validates every criterion of the parent on `main` (G6) before
 it closes it. Nothing is asked of the author for its size.
 
   split.py need        BODY (the issue's body, a file), ISSUE_TYPE, SUB
-                       (`true` for a sub-issue): prints `criteria`,
+                       (`true` for a sub-issue), KIND (its pack's
+                       `split: {module-depth}`): prints `criteria`,
                        `modules` or nothing
   split.py try         one try of the split job: LOG (the model's execution
                        file), BODY, NEED, REFUSED, PROPOSAL, PROMPT, WHY;
@@ -73,6 +74,16 @@ def limits(path=POLICY, pack=None):
     if isinstance(depth, int) and depth > 0:
         out["module-depth"] = depth
     return out
+
+
+def pack_split(kind):
+    """The `split:` mapping of KIND's pack (kinds/<kind>/pack.yml), {} when
+    it has none."""
+    if not kind or not re.fullmatch(r"[a-z0-9-]+", kind):
+        return {}
+    path = os.path.join(HERE, "..", "kinds", kind, "pack.yml")
+    data = schema.read_yaml(path) if os.path.exists(path) else None
+    return (data or {}).get("split") if isinstance((data or {}).get("split"), dict) else {}
 
 
 # --- what the PRD says (pure, tested) ----------------------------------------
@@ -837,7 +848,7 @@ def main(argv):
         return self_test()
     full = os.environ.get("GITHUB_REPOSITORY", "")
     if argv == ["need"]:
-        print(need(read(os.environ["BODY"]), os.environ.get("ISSUE_TYPE", ""), os.environ.get("SUB") == "true"))
+        print(need(read(os.environ["BODY"]), os.environ.get("ISSUE_TYPE", ""), os.environ.get("SUB") == "true", limits(pack=pack_split(os.environ.get("KIND", "")))))
         return 0
     if argv == ["try"]:
         # One try of the split job (#1357): the model's proposal from its

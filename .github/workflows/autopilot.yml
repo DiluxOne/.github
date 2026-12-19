@@ -45,6 +45,17 @@ name: Autopilot
 #                   agent's commits not yet pushed, marks the pull request
 #                   ready, then pushes them with the empty `chore: ready for
 #                   review` commit on top, so one review run starts.
+#                   Before the Spec, the `split` job (#1357,
+#                   scripts/split.py, policy/split.yml) splits an accepted
+#                   Feature with more than 7 criteria, or whose Spec on the
+#                   issue touches more than 3 modules (a fresh Spec over it
+#                   opens no draft: the end asks for a continue, whose split
+#                   job decides): a model that can only read proposes the
+#                   parts, the script checks them (twice again with the
+#                   reason, then coded whole), and the parts open as
+#                   sub-issues with the record on the parent's board; no
+#                   Spec and no draft for the parent. A part waits there
+#                   until every part it depends on merged.
 #   mode: continue  called from issue-triage.yml when dilux-bot adds
 #                   `autopilot:continue` to the issue (a run ran out of turns
 #                   or time with criteria left, a maintainer answered, a
@@ -1539,7 +1550,8 @@ jobs:
           # A sub-issue is never split again; a parent that cannot be read counts as one.
           sub=true
           if out=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/parent" 2>&1); then sub=true; elif grep -q "HTTP 404" <<<"$out"; then sub=false; fi
-          need=$(BODY=.dx-io/body.md ISSUE_TYPE="$type" SUB="$sub" python3 .dx-central/scripts/split.py need)
+          kind=$(python3 .dx-central/scripts/impact.py kind 2>/dev/null || true)
+          need=$(BODY=.dx-io/body.md ISSUE_TYPE="$type" SUB="$sub" KIND="$kind" python3 .dx-central/scripts/split.py need)
           echo "need=$need" >> "$GITHUB_OUTPUT"
           [ -n "$need" ] || { echo "#$NUMBER is coded whole."; exit 0; }
           echo '[]' > .dx-io/refused.json
@@ -1998,7 +2010,7 @@ jobs:
             sub=true
             if out=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/parent" 2>&1); then sub=true; elif grep -q "HTTP 404" <<<"$out"; then sub=false; fi
             decided=$(python3 .dx-central/scripts/receipts.py state get split 2>/dev/null) || decided=unread
-            if [ "$decided" = null ] && [ "$(BODY="$RUNNER_TEMP/body.md" ISSUE_TYPE="$type" SUB="$sub" python3 .dx-central/scripts/split.py need)" = modules ]; then
+            if [ "$decided" = null ] && [ "$(BODY="$RUNNER_TEMP/body.md" ISSUE_TYPE="$type" SUB="$sub" KIND="$kind" python3 .dx-central/scripts/split.py need)" = modules ]; then
               echo "split=modules" >> "$GITHUB_OUTPUT"
               echo "#$NUMBER's Spec touches more modules than the limit: the next run decides its split, before any draft."
               exit 0

@@ -21,7 +21,10 @@ Each repository calls the workflows in this one instead of carrying its own copy
 flowchart LR
     A["📝 Issue<br/>a PRD: problem, scope, criteria"] --> B{"Maintainer<br/>accepts?<br/>(PRD sealed)"}
     B -- "no" --> X["Closed or<br/>kept for later"]
-    B -- "accepted" --> S["🤖 Autopilot writes the Spec<br/>on the issue (sealed)"]
+    B -- "accepted" --> SP{"More than 7 criteria,<br/>or 3 modules?"}
+    SP -- "yes" --> PT["✂ Parts: sub-issues by the engine<br/>each ships alone, accepted with it<br/>the parent closes once all merged"]
+    PT --> S
+    SP -- "no" --> S["🤖 Autopilot writes the Spec<br/>on the issue (sealed)"]
     P["🐞 Bug report"] --> Q{"Reproduced by<br/>a failing test?"}
     Q -- "no: what was tried,<br/>what is missing" --> X
     Q -- "yes" --> V["Fix issue opened by the bot<br/>accepted by policy (PRD sealed)<br/>the test is the spec"]

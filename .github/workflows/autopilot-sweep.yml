@@ -125,6 +125,13 @@ name: Autopilot in step with main
 #                   empty or OWNER/NAME of this organisation, and `number`
 #                   digits or empty (#1177 C3), both read through env.
 #
+# A split issue's parts (#1357, scripts/split.py sweep): each sweep asks
+# GitHub every part's state again (one it does not give is `unknown`, asked
+# again on the next pass), starts every part whose dependencies all merged
+# with the bot's `autopilot:continue`, and once every part merged validates
+# the parent's criteria on main: it closes it as completed, opens one more
+# part with what is unmet (twice at most), or asks a person.
+#
 # One sweep per repository at a time (#1177 C4): the `sweep` job is a matrix
 # over the `repos` job's list, one entry for a dispatched run, each in the
 # concurrency group autopilot-sweep-<owner/name>, never cancelled; a
