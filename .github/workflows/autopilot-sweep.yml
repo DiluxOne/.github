@@ -684,6 +684,24 @@ jobs:
           GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep model-limited \
             || { echo "::error::$REPO: a job the model's usage limit refused could not run again; see above."; exit 1; }
 
+      # #1357: the parts of every split issue (scripts/split.py sweep): each
+      # part's state asked of GitHub again (one it did not give is
+      # `unknown`, asked again on the next pass, never taken as merged),
+      # every part whose dependencies all merged started with the bot's
+      # `autopilot:continue`, and the record on its parent's board written.
+      # A merge into main runs it within minutes, the hour catches the rest.
+      - name: The parts of a split issue
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1357 split nothing.
+          test -f .dx-central/scripts/split.py || { echo "The scripts at this ref split nothing."; exit 0; }
+          GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/split.py sweep \
+            || { echo "::error::$REPO: the parts of a split issue could not all be advanced; see above."; exit 1; }
+
       # #1002 C3: an accepted issue whose start was missed (an edit, a
       # comment or a refused run that started nothing) is started once. Only
       # one the autopilot holds that next-step would start (scripts/
@@ -788,7 +806,7 @@ jobs:
               --argjson taken "$taken" --argjson spec "$spec" --argjson labels "$labels" --argjson board "$board" \
               '{issue: {state: "OPEN", labels: $labels, asked: ($board.asked // null),
                         assignees: (if $holder == "" then [] else ["the person who holds it"] end)},
-                lane: $lane, may_start: [$ok, $may], seal: $seal, spec: $spec,
+                lane: $lane, may_start: [$ok, $may], seal: $seal, spec: $spec, parts: ($board.parts // []),
                 prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json" 2>/dev/null) \
               || { echo "::warning::$repo#$n: next-step could not say its next phase."; continue; }

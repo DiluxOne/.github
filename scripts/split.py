@@ -24,6 +24,14 @@ it closes it. Nothing is asked of the author for its size.
   split.py open        PROPOSAL (the checked proposal, a file): opens the
                        parts of issue NUMBER that are missing and writes
                        the record on its board
+  split.py ready       whether issue NUMBER, a part, may start: `go`,
+                       `wait`, `unknown` (GitHub did not answer), or
+                       nothing when it is no part (the split job's gate)
+  split.py advance     one pass over issue NUMBER's record: states
+                       refreshed, the parts that became `go` started
+  split.py advance-of  the same over the parent of NUMBER, a part that
+                       closed (issues.yml)
+  split.py sweep       every open parent with a record (autopilot-sweep.yml)
   split.py --test      self-test, with stand-ins for GitHub
 
 Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), NUMBER.
@@ -393,6 +401,106 @@ def waits_of(rows):
             "parts": left, "step": "split@" + ",".join(str(r["issue"]) for r in rows_of(rows))}
 
 
+# --- the order (pure, tested; GitHub through `state_of`) ------------------------
+
+# A row's states on the record: `waiting` (not started), `started` (the
+# engine started it, or its run or pull request is on its way), `merged`
+# (its issue closed as completed by a merged pull request), `closed`
+# (closed otherwise), `unknown` (GitHub did not answer: asked again on the
+# next pass, never taken as merged or as not merged).
+STATES = ("waiting", "started", "merged", "closed", "unknown")
+
+
+def key(r):
+    return (r["repo"], int(r["issue"]))
+
+
+def states_of(rows, state_of, known=None):
+    """{(repo, issue): `merged`, `open`, `closed` or `unknown`} of the rows,
+    each asked of its own repository (STATE_OF(repo, number), which may
+    raise: `unknown`). A row the record holds as merged is not asked again.
+    KNOWN: answers already had in this pass."""
+    out = dict(known or {})
+    for r in rows_of(rows):
+        k = key(r)
+        if k in out:
+            continue
+        if r.get("state") == "merged":
+            out[k] = "merged"
+            continue
+        try:
+            got = state_of(r["repo"], r["issue"])
+        except (RuntimeError, OSError, ValueError, KeyError):
+            got = "unknown"
+        out[k] = got if got in ("merged", "open", "closed") else "unknown"
+    return out
+
+
+def ready(rows, repo, issue, state_of, known=None):
+    """Whether the part REPO#ISSUE may start (#1357): `go` when every part it
+    depends on merged, as GitHub says; `wait` while one is open or closed
+    unmerged; `unknown` when GitHub could not say for one; "" when the
+    record holds no such part (it is not held here). Matched by repository
+    and number, never by text; each dependency asked of its own repository."""
+    rows = rows_of(rows)
+    mine = next((r for r in rows if key(r) == (repo, int(issue))), None)
+    if mine is None:
+        return ""
+    by_part = {r["part"]: r for r in rows}
+    deps = [by_part[d] for d in mine.get("depends_on") or [] if d in by_part]
+    if len(deps) < len(mine.get("depends_on") or []):
+        return "unknown"
+    if not deps:
+        return "go"
+    states = states_of(deps, state_of, known)
+    if any(states[key(d)] == "unknown" for d in deps):
+        return "unknown"
+    return "go" if all(states[key(d)] == "merged" for d in deps) else "wait"
+
+
+def next_parts(rows, state_of, known=None):
+    """The parts to start now: open, not started, and `go`; each answered by
+    its own row's repository."""
+    rows = rows_of(rows)
+    states = states_of(rows, state_of, known)
+    return [r for r in rows if r.get("state") in ("waiting", "unknown") and states[key(r)] == "open"
+            and ready(rows, r["repo"], r["issue"], state_of, states) == "go"]
+
+
+def advance(full, number, io):
+    """One pass over the parent FULL#NUMBER's record: each row's state
+    refreshed (an unanswered one is `unknown`, asked again on the next
+    pass), every part that became `go` started (IO start(repo, n), the
+    bot's continue, with no person's step) unless its run or pull request
+    is already on its way (busy(repo, n); one that cannot be read counts
+    as busy), the record saved, and, once every part merged, end(rows).
+    Returns the parts started. IO: rows, state, busy, start, save, end."""
+    rows = rows_of(io["rows"]())
+    if not rows:
+        return []
+    states = states_of(rows, io["state"])
+    for r in rows:
+        st = states[key(r)]
+        if st in ("merged", "closed", "unknown"):
+            r["state"] = st
+        elif r.get("state") not in ("started",):
+            r["state"] = "waiting"
+    started = []
+    for r in next_parts(rows, io["state"], states):
+        try:
+            busy = io["busy"](r["repo"], r["issue"])
+        except (RuntimeError, OSError, ValueError):
+            busy = True
+        if not busy:
+            io["start"](r["repo"], r["issue"])
+            started.append(key(r))
+        r["state"] = "started"
+    io["save"](rows)
+    if all(r["state"] == "merged" for r in rows):
+        io["end"](rows)
+    return started
+
+
 # --- opening the parts ---------------------------------------------------------
 
 def open_parts(full, number, parent, proposal, io):
@@ -464,6 +572,80 @@ def github_io(full, number):
     return {"rows": lambda: (board(full, number).get("parts") or []),
             "create": create, "type": lambda n: gh("api", "-X", "PATCH", f"repos/{full}/issues/{n}", "-f", "type=Feature"),
             "link": link, "save": lambda rows: set_board(full, number, parts=rows)}
+
+
+STATE_GQL = ("query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { issue(number: $n) { state stateReason "
+             "closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { merged state } } } } }")
+
+
+def state_of_issue(repo, n):
+    """`merged` (closed as completed by a merged pull request), `open` or
+    `closed`, as GitHub says; raised when it does not answer."""
+    owner, name = repo.split("/", 1)
+    data = json.loads(gh("api", "graphql", "-f", f"query={STATE_GQL}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={n}"))
+    issue = ((data.get("data") or {}).get("repository") or {}).get("issue")
+    if not isinstance(issue, dict) or issue.get("state") not in ("OPEN", "CLOSED"):
+        raise RuntimeError(f"{repo}#{n}: GitHub gave no state")
+    if issue["state"] == "OPEN":
+        return "open"
+    prs = ((issue.get("closedByPullRequestsReferences") or {}).get("nodes")) or []
+    return "merged" if issue.get("stateReason") == "COMPLETED" and any(p and p.get("merged") for p in prs) else "closed"
+
+
+def busy_part(repo, n):
+    """Whether the part's run is queued or in progress, or its pull request
+    open (the engine does not start it twice); raised when unread."""
+    owner, name = repo.split("/", 1)
+    q = ("query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { issue(number: $n) { "
+         "closedByPullRequestsReferences(first: 20) { nodes { state } } } } }")
+    data = json.loads(gh("api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={n}"))
+    prs = (((((data.get("data") or {}).get("repository") or {}).get("issue") or {}).get("closedByPullRequestsReferences") or {}).get("nodes")) or []
+    if any(p and p.get("state") == "OPEN" for p in prs):
+        return True
+    return bool(module("autopilot_busy", "autopilot.py").runs_busy(repo, n))
+
+
+def start_part(repo, n):
+    """The engine's start: the bot's `autopilot:continue` on the part, as the
+    sweep starts a missed one (issue-triage.yml runs it)."""
+    subprocess.run(["gh", "label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+                    "--description", "On an issue: the autopilot continues its draft pull request, or starts it"], capture_output=True, text=True)
+    gh("issue", "edit", str(n), "--repo", repo, "--add-label", "autopilot:continue")
+
+
+def parent_of(full, number):
+    """(repo, number) of the issue's parent, None when it has none; raised
+    when GitHub does not answer."""
+    for attempt in range(3):
+        out = subprocess.run(["gh", "api", f"repos/{full}/issues/{number}/parent", "--jq", "[.repository_url, .number] | @json"],
+                             capture_output=True, text=True)
+        if out.returncode == 0 or "HTTP 404" in out.stderr:
+            break
+        if attempt < 2:
+            __import__("time").sleep(5)
+    if out.returncode != 0:
+        if "HTTP 404" in out.stderr:
+            return None
+        raise RuntimeError(f"{full}#{number}'s parent could not be read: {out.stderr.strip()[:200]}")
+    url, n = json.loads(out.stdout)
+    return "/".join(url.rstrip("/").split("/")[-2:]), int(n)
+
+
+def advance_io(full, number):
+    return {"rows": lambda: board(full, number).get("parts") or [], "state": state_of_issue, "busy": busy_part, "start": start_part,
+            "save": lambda rows: set_board(full, number, parts=rows, waits=waits_of(rows)),
+            "end": lambda rows: print(f"{full}#{number}: every part merged")}
+
+
+def parents(full):
+    """The open issues of FULL that have sub-issues (a split's parent, or a
+    decision's): their numbers."""
+    owner, name = full.split("/", 1)
+    q = ("query($o: String!, $r: String!) { repository(owner: $o, name: $r) { issues(states: OPEN, first: 100, "
+         "orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number subIssuesSummary { total } } } } }")
+    data = json.loads(gh("api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"r={name}"))
+    nodes = ((((data.get("data") or {}).get("repository") or {}).get("issues") or {}).get("nodes")) or []
+    return [n["number"] for n in nodes if isinstance(n, dict) and ((n.get("subIssuesSummary") or {}).get("total") or 0) > 0]
 
 
 def read(path):
@@ -550,6 +732,65 @@ def main(argv):
         set_board(full, number, split={"verdict": "whole", "need": os.environ.get("NEED", ""), "why": why[:400]})
         print(f"{full}#{number}: {why}")
         return 0
+    if argv == ["ready"]:
+        # Whether issue NUMBER, a part, may start (the split job's gate):
+        # `go`, `wait`, `unknown`, or nothing when it is no part. Its
+        # parent's record may still be being written by the run that
+        # opened it: read again, a minute at most, before `unknown`.
+        number = int(os.environ["NUMBER"])
+        try:
+            parent = parent_of(full, number)
+        except RuntimeError as err:
+            print(f"::warning::{err}", file=sys.stderr)
+            print("unknown")
+            return 0
+        if parent is None:
+            print("")
+            return 0
+        for attempt in range(7):
+            try:
+                st = board(*parent)
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::{err}", file=sys.stderr)
+                print("unknown")
+                return 0
+            rows = rows_of(st.get("parts"))
+            if not rows and st.get("split") is None and attempt == 0:
+                # A parent with no split at all: a decision's sub-issue, held by nothing here.
+                print("")
+                return 0
+            got = ready(rows, full, number, state_of_issue)
+            if got:
+                print(got)
+                return 0
+            if attempt < 6:
+                __import__("time").sleep(int(os.environ.get("SPLIT_WAIT", "10")))
+        print("unknown")
+        return 0
+    if argv in (["advance"], ["advance-of"]):
+        # One pass over issue NUMBER's record (`advance`), or over the
+        # parent of issue NUMBER, a part that just closed (`advance-of`).
+        number = int(os.environ["NUMBER"])
+        target = (full, number) if argv == ["advance"] else parent_of(full, number)
+        if target is None or not rows_of(board(*target).get("parts")):
+            print(f"{full}#{number}: no split's record to advance")
+            return 0
+        started = advance(target[0], target[1], advance_io(*target))
+        print(f"{target[0]}#{target[1]}: started " + (", ".join(f"{r}#{n}" for r, n in started) or "nothing"))
+        return 0
+    if argv == ["sweep"]:
+        # The hourly pass (autopilot-sweep.yml): every open parent with a
+        # record, which asks unknown states again and catches a missed event.
+        bad = 0
+        for n in parents(full):
+            try:
+                if rows_of(board(full, n).get("parts")):
+                    started = advance(full, n, advance_io(full, n))
+                    print(f"{full}#{n}: started " + (", ".join(f"{r}#{m}" for r, m in started) or "nothing"))
+            except (RuntimeError, ValueError) as err:
+                bad += 1
+                print(f"::warning::{full}#{n}: {str(err)[:200]}")
+        return 1 if bad else 0
     if argv == ["open"]:
         number = int(os.environ["NUMBER"])
         parent = json.loads(gh("issue", "view", str(number), "--repo", full, "--json", "title,body"))

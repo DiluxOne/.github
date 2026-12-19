@@ -1521,6 +1521,15 @@ jobs:
           test -f .dx-central/scripts/split.py || { echo "This engine does not split: the issue goes on whole."; exit 0; }
           mkdir -p .dx-io
           gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > .dx-io/body.md
+          # A part waits for the parts it depends on (split.py ready, from
+          # its parent's record, as GitHub says): `unknown` waits too, and
+          # is asked again on the next pass; the engine starts it once they
+          # merged (the sweep's split pass).
+          ready=$(python3 .dx-central/scripts/split.py ready) || ready=unknown
+          case $ready in
+            wait|unknown) echo "split=wait" >> "$GITHUB_OUTPUT"; echo "#$NUMBER is a part that waits ($ready) for the parts it depends on."; exit 0 ;;
+            go) echo "#$NUMBER is a part whose dependencies merged: it is coded whole, never split again."; exit 0 ;;
+          esac
           # Already split: it goes on waiting on its parts. Already decided
           # whole: it is not asked again. A board that does not read goes on whole.
           board=$(python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || board='{}'

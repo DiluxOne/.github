@@ -169,3 +169,74 @@ def test_c3_a_refused_split_opens_nothing_is_asked_again_with_its_reason_twice_t
     # With more modules than the limit, the model may find no cut whose parts ship alone: coded whole.
     assert s.no_cut({"parts": [], "whole": "one table, one screen"}, "modules") == "one table, one screen"
     assert s.no_cut({"parts": [], "whole": "x"}, "criteria") == ""
+
+
+def record(repo_of=lambda part: REPO):
+    return [{"part": "A", "repo": repo_of("A"), "issue": 41, "criteria": ["C1", "C2", "C3", "C4"], "depends_on": [], "state": "waiting"},
+            {"part": "B", "repo": repo_of("B"), "issue": 42, "criteria": ["C5", "C6", "C7", "C8"], "depends_on": ["A"], "state": "waiting"},
+            {"part": "C", "repo": repo_of("C"), "issue": 43, "criteria": ["C9", "C10", "C11"], "depends_on": [], "state": "waiting"}]
+
+
+class Parts:
+    """GitHub as the order reads it: each part's state, asked by (repo, number)."""
+
+    def __init__(self, rows, states, fail=()):
+        self.rows, self.states, self.fail = rows, dict(states), set(fail)
+        self.asked, self.started, self.saved, self.ended = [], [], [], []
+
+    def state(self, repo, n):
+        self.asked.append((repo, n))
+        if (repo, n) in self.fail:
+            raise RuntimeError("HTTP 502: GitHub did not answer")
+        return self.states[(repo, n)]
+
+    def io(self):
+        return {"rows": lambda: [dict(r) for r in self.rows], "state": self.state, "busy": lambda repo, n: False,
+                "start": lambda repo, n: self.started.append((repo, n)),
+                "save": lambda rows: (self.saved.append([dict(r) for r in rows]), setattr(self, "rows", [dict(r) for r in rows])),
+                "end": lambda rows: self.ended.append(rows)}
+
+
+def test_c4_a_part_starts_once_every_part_it_depends_on_merged_and_one_with_none_at_once():
+    s = split()
+    gh = Parts(record(), {(REPO, 41): "open", (REPO, 42): "open", (REPO, 43): "open"})
+    # B waits while A is open; A and C depend on none: they go at once.
+    assert s.ready(gh.rows, REPO, 42, gh.state) == "wait"
+    assert s.ready(gh.rows, REPO, 41, gh.state) == "go" and s.ready(gh.rows, REPO, 43, gh.state) == "go"
+    assert s.ready(gh.rows, REPO, 99, gh.state) == "", "an issue that is no part of the record is not held"
+    # A closed unmerged is no merge: B still waits.
+    gh.states[(REPO, 41)] = "closed"
+    assert s.ready(gh.rows, REPO, 42, gh.state) == "wait"
+    # A pass while A is open starts the parts that depend on none, never B.
+    gh.states[(REPO, 41)] = "open"
+    s.advance(REPO, 30, gh.io())
+    assert (REPO, 42) not in gh.started and {(REPO, 41), (REPO, 43)} <= set(gh.started)
+    assert {r["part"]: r["state"] for r in gh.rows} == {"A": "started", "B": "waiting", "C": "started"}
+    # A's pull request merged (its issue closed by it): the next pass starts B, with no person's step.
+    gh.started.clear()
+    gh.states[(REPO, 41)] = "merged"
+    assert s.ready(gh.rows, REPO, 42, gh.state) == "go"
+    s.advance(REPO, 30, gh.io())
+    assert gh.started == [(REPO, 42)]
+    assert {r["part"]: r["state"] for r in gh.rows} == {"A": "merged", "B": "started", "C": "started"}
+    # A part started already, or whose run is in progress, is not started twice.
+    gh.started.clear()
+    s.advance(REPO, 30, gh.io())
+    assert gh.started == []
+    # next-step, from a part's readiness: it waits, never a person's step, and starts once it is `go`.
+    ap = load("autopilot_1357", "autopilot.py")
+    base = {"issue": {"state": "OPEN", "labels": []}, "lane": "delegated", "seal": "match", "spec": False}
+    w = ap.next_step(dict(base, parts_ready="wait"))
+    assert (w["action"], w["for"]) == ("wait", "parts") and w["for"] not in ap.PERSON_DECISIONS and "parts" in ap.BOT_WAITS
+    assert ap.next_step(dict(base, parts_ready="go"))["action"] == "spec"
+    # The engine starts it as the sweep does: the bot's continue on the part, from issues.yml and the hourly sweep.
+    yaml = __import__("yaml")
+    # A part's pull request merging into main asks the sweep (issues.yml, and every repository's caller).
+    for caller in (".github/workflows/issues.yml", "workflow-templates/issues.yml"):
+        cond = yaml.safe_load((ROOT / caller).read_text(encoding="utf-8"))["jobs"]["autopilot-sweep"]["if"]
+        assert "github.event.pull_request.merged == true" in cond, caller
+    sweep = yaml.safe_load((ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8"))
+    assert any("split.py sweep" in (st.get("run") or "") for st in sweep["jobs"]["sweep"]["steps"])
+    wf = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8"))
+    need = next(st for st in wf["jobs"]["split"]["steps"] if st.get("id") == "need")["run"]
+    assert "split.py ready" in need and "split=wait" in need
