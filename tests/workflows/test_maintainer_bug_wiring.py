@@ -97,7 +97,9 @@ def test_the_g1_check_on_opening_leaves_it_to_the_triage(tmp_path):
 def test_the_g1_check_on_opening_labels_anyone_elses_complete_issue(tmp_path):
     ran = g1_on_opening(tmp_path, "write")
     assert ran.code == 0, ran.stderr
-    assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "awaiting-acceptance"] in ran.of("gh")
+    # #1347: complete, it goes to the fit check, which labels it.
+    assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "awaiting-acceptance"] not in ran.of("gh")
+    assert ran.output.get("fit") == "true", ran.output
 
 
 def test_the_gate_and_the_autopilot_read_the_seal_as_its_authors_acceptance():

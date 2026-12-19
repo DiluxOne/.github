@@ -435,7 +435,7 @@ DYNAMIC_LABELS = {
     (".github/workflows/claude-review.yml", "type:$t"): ("type:*",),
     (".github/workflows/claude-review.yml", "$missing"): ("risk:*", "complexity:*", "type:*"),
     (".github/workflows/issue-accepted.yml", "$ln"): ("|",),
-    # scripts/issue-schema.py g1-labels.
+    # scripts/issue-schema.py g1-labels, and prd-fit.py outcome (#1347).
     (".github/workflows/issue-accepted.yml", "$add"): ("awaiting-acceptance", "incomplete"),
     (".github/workflows/issue-repro.yml", "$name"): ("|",),
     (".github/workflows/security-patch.yml", "$name"): ("|",),

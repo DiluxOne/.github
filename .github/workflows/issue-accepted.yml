@@ -202,6 +202,9 @@ jobs:
     # `project` job, which sets Accepted only when it is true.
     outputs:
       ready: ${{ steps.check.outputs.ready }}
+      # A PRD that follows the schema before any acceptance (#1347): the
+      # `fit` job checks it can be built as written, and labels it.
+      fit: ${{ steps.check.outputs.fit }}
     # When a person accepts it: is the issue's PRD complete, as the issue
     # schema says (policy/issue-schema.yml, gate G1), with no comment after
     # its last edit left without a maintainer's answer (#287)? One comment,
@@ -416,6 +419,14 @@ jobs:
           if [ "$ACTION" = opened ] && [ "$ready" = true ] && [ "$(bash .dx-central/scripts/triage-act.sh own-bug-check)" = yes ]; then
             echo "A maintainer's own Bug: the triage accepts it with its writing."; exit 0
           fi
+          # The fit check (#1347): a PRD that follows the schema, before any
+          # acceptance, is `awaiting-acceptance` only once the `fit` job read
+          # the repository and found it can be built as written; that job
+          # writes the labels and this comment.
+          if [ "$ACTION" != labeled ] && [ "$ready" = true ]; then
+            echo "fit=true" >> "$GITHUB_OUTPUT"
+            echo "It follows the schema: the fit check decides whether it is awaiting-acceptance."; exit 0
+          fi
           # The state's labels (#353), one of the two at a time, created where
           # the repository does not have them yet (labels.yml has them).
           for l in "awaiting-acceptance|FBCA04|The issue follows the schema; it waits for a maintainer's decision" "incomplete|D4C5F9|The issue does not follow the schema yet; a comment says what is missing"; do
@@ -608,6 +619,9 @@ jobs:
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
+    # A rewrite that passes G1 goes to the fit check (#1347), which labels it.
+    outputs:
+      fit: ${{ steps.shaped.outputs.fit }}
     # The model's action reads the issue with the job's token, nothing more.
     permissions:
       issues: read
@@ -699,6 +713,7 @@ jobs:
             --disallowedTools "Bash,Read,Write,Edit,MultiEdit,Glob,Grep,WebFetch,WebSearch,NotebookEdit,Task"
             --json-schema '{"type":"object","additionalProperties":false,"required":["points"],"properties":{"points":{"type":"array","maxItems":30,"items":{"type":"object","additionalProperties":false,"required":["i","argument"],"properties":{"i":{"type":"integer"},"argument":{"type":"string","maxLength":400}}}}}}'
       - name: The rewrite, checked, on the issue
+        id: shaped
         if: steps.rewrite.outputs.structured_output != ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
@@ -720,13 +735,15 @@ jobs:
           fi
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/body.md" < "$RUNNER_TEMP/new.md")
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null
-          gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
           add=$(jq -r '.add | join(",")' <<<"$verdict")
           for l in $(jq -r '.remove[]' <<<"$verdict"); do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
+          [ -z "$add" ] || gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
+          g1=""
           if [ "$(jq -r .ready <<<"$verdict")" = true ]; then
-            state="It now follows the schema and is \`awaiting-acceptance\`: a maintainer reads it and decides; nothing is coded before."
-            g1="**Issue complete (G1):** the PRD has every section of the schema. It is \`awaiting-acceptance\`: the decision is a maintainer's."
+            # #1347: the fit check, next, reads it against the repository
+            # and labels it; it stays `incomplete` until then.
+            echo "fit=true" >> "$GITHUB_OUTPUT"
+            state="It now follows the schema: the fit check reads it against the repository next, and it is \`awaiting-acceptance\` once nothing is missing; a maintainer reads it and decides; nothing is coded before."
           else
             asked=$(python3 .dx-central/scripts/issue-schema.py questions < "$RUNNER_TEMP/new.md")
             state="It is still \`incomplete\`. What it still needs:"$'\n\n'"$asked"
@@ -739,7 +756,7 @@ jobs:
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/shaped.md" >/dev/null
           # The G1 comment, kept up to date: the bot's own edit runs no check.
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
-          if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="<!-- dx-g1 -->"$'\n'"$g1"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null; fi
+          if [ -n "$id" ] && [ -n "$g1" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="<!-- dx-g1 -->"$'\n'"$g1"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null; fi
       - name: The others' summary, on the issue
         if: steps.summary.outputs.structured_output != ''
         env:
@@ -754,6 +771,154 @@ jobs:
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-autopilot-others -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$RUNNER_TEMP/others.md" >/dev/null
           else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/others.md" >/dev/null; fi
+
+  # The fit check (#1347): G1 says the PRD has every section of the schema,
+  # not that the work can be built from it. Before an issue is
+  # `awaiting-acceptance`, after the `ready` job's check on a person's open
+  # or edit, or the `shape` job's rewrite, that passes G1, a model with
+  # Read, Glob and Grep only (no token in its environment, on a fresh
+  # runner) reads the repository's default branch and answers whether each
+  # criterion can be tested as written, whether the files, data and settings
+  # it names exist or are created by it, and what another open issue must
+  # bring first. scripts/prd-fit.py writes its task and checks its answer.
+  # With a gap, the issue is `incomplete` and the G1 comment asks every
+  # question together, each with a proposed answer, which the `shape` job
+  # writes into the PRD once the author answers; with none, it is
+  # `awaiting-acceptance` with no question. A dependency is written on the
+  # issue (GitHub's issue dependencies, and a `dx-depends` mark in the G1
+  # comment for a link the API refused): the autopilot waits for it, and
+  # the triage's `unblock` job starts the issue once it closes. The verdict
+  # holds the PRD's hash (`dx-fit`): an edit that leaves the PRD as it was
+  # runs no model. A model that cannot run (no key, a failed or invalid
+  # answer) leaves the issue `awaiting-acceptance`, the comment says the
+  # check did not run, with the run's link (choice 1A): a broken check never
+  # blocks an issue. It asks only for what is missing, never for the PRD's
+  # size.
+  fit:
+    name: Can it be built as written (G1)
+    needs: [ready, shape]
+    if: >-
+      !cancelled() && (needs.ready.outputs.fit == 'true' || needs.shape.outputs.fit == 'true')
+    runs-on: ubuntu-latest # fresh: a model reads the repository here
+    timeout-minutes: 20
+    concurrency:
+      group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    # The model's action reads the issue with the job's token, nothing more.
+    permissions:
+      issues: read
+    steps:
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # the checkout the model reads
+          permission-issues: write # the labels, the G1 comment, the dependency
+      # The repository as its default branch has it, never a fork's code:
+      # an issue's event carries none. The token is not kept on disk.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ steps.bot.outputs.token }}
+          persist-credentials: false
+      - name: The scripts
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          rm -rf .dx-central && git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+      # The PRD as it is now (the shaping may just have rewritten it), its
+      # G1 comment, and the other open issues the model may name.
+      - name: The fit's inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
+            --jq '[.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .body]' \
+            | jq -rs 'add // [] | last // ""' > "$RUNNER_TEMP/g1.md"
+          if BODY="$RUNNER_TEMP/body.md" COMMENT="$RUNNER_TEMP/g1.md" python3 .dx-central/scripts/prd-fit.py cached; then
+            echo "cached=true" >> "$GITHUB_OUTPUT"
+            echo "#$NUMBER: its PRD was checked as it is now; nothing to do."; exit 0
+          fi
+          # A list that cannot be read names no dependency: the PRD is still checked.
+          if ! gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --paginate \
+            --jq '[.[] | select(.pull_request | not) | {number, title, body: ((.body // "")[:600])}]' | jq -s 'add // [] | .[:200]' > "$RUNNER_TEMP/issues.json"; then
+            echo "::warning::The open issues could not be read: no dependency can be named."; echo '[]' > "$RUNNER_TEMP/issues.json"
+          fi
+          eof="DX_$(openssl rand -hex 16)"
+          { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" ISSUES="$RUNNER_TEMP/issues.json" python3 .dx-central/scripts/prd-fit.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
+      - name: A model with Read, Glob and Grep reads the repository
+        id: model
+        if: steps.inputs.outputs.prompt != ''
+        continue-on-error: true
+        timeout-minutes: 12
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          github_token: ${{ github.token }}
+          # The author may be anyone: this model can only read the checkout.
+          allowed_non_write_users: '*'
+          prompt: ${{ steps.inputs.outputs.prompt }}
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 30
+            --max-budget-usd 1
+            --allowedTools "Read,Glob,Grep"
+            --permission-mode dontAsk
+            --disallowedTools "Bash,Write,Edit,MultiEdit,WebFetch,WebSearch,NotebookEdit,Task"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["enough","gaps","dependencies"],"properties":{"enough":{"type":"boolean"},"gaps":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["criterion","missing","question","proposal"],"properties":{"criterion":{"type":"string","maxLength":400},"missing":{"type":"string","maxLength":400},"question":{"type":"string","maxLength":400},"proposal":{"type":"string","maxLength":400}}}},"dependencies":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":false,"required":["number","why"],"properties":{"number":{"type":"integer"},"why":{"type":"string","maxLength":400}}}}}}'
+      # What prd-fit.py decides, on the issue: the labels, the G1 comment
+      # (one, kept up to date) and each dependency. No answer from the model
+      # is the check not run (1A), said with the run's link.
+      - name: The fit, on the issue
+        id: apply
+        if: steps.inputs.outputs.cached != 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          OUT: ${{ steps.model.outputs.structured_output }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [ -s "$RUNNER_TEMP/body.md" ] || gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
+          [ -s "$RUNNER_TEMP/issues.json" ] || echo '[]' > "$RUNNER_TEMP/issues.json"
+          [ -n "$OUT" ] || echo "::warning::The fit check did not run (no answer from the model): #$NUMBER is awaiting-acceptance, and its comment says so."
+          verdict=$(BODY="$RUNNER_TEMP/body.md" ISSUES="$RUNNER_TEMP/issues.json" python3 .dx-central/scripts/prd-fit.py outcome)
+          for l in "awaiting-acceptance|FBCA04|The issue follows the schema; it waits for a maintainer's decision" "incomplete|D4C5F9|The issue does not follow the schema yet; a comment says what is missing"; do
+            IFS='|' read -r ln lc ld <<<"$l"
+            gh label create "$ln" --repo "$GITHUB_REPOSITORY" --color "$lc" --description "$ld" >/dev/null 2>&1 || true
+          done
+          for l in $(jq -r '.remove[]' <<<"$verdict"); do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
+          add=$(jq -r '.add | join(",")' <<<"$verdict")
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
+          text=$(jq -r .comment <<<"$verdict")
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
+          if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$text" >/dev/null
+          else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$text" >/dev/null; fi
+          # Each dependency, written on the issue: GitHub's link takes the
+          # blocking issue's id. A link refused keeps the comment's mark,
+          # which the engine reads too.
+          for n in $(jq -r '.dependencies[]' <<<"$verdict"); do
+            if dep=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n" --jq .id) && [ -n "$dep" ] \
+              && gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/dependencies/blocked_by" -F issue_id="$dep" >/dev/null; then
+              echo "#$NUMBER is blocked by #$n."
+            else
+              echo "::warning::#$NUMBER: the dependency on #$n could not be linked; the G1 comment's mark keeps it."
+            fi
+          done
+          jq -r '"#\(env.NUMBER): ran \(.ran), enough \(.enough), +\(.add | join(",")) -\(.remove | join(",")), depends on \(.dependencies | map("#\(.)") | join(" "))"' <<<"$verdict"
 
   receipt:
     name: The merge's receipt

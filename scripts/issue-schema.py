@@ -466,8 +466,9 @@ def open_conversation(comments, edited_at, maintainers):
 
 def g1_labels(action, ready, label="accepted"):
     """What the G1 check does to the labels (#353), as (add, remove). Opened
-    or edited: one of `awaiting-acceptance` (complete, the maintainer
-    decides) and `incomplete`, never the acceptance itself. Accepted: a
+    or edited: `incomplete`, or nothing when complete (the fit check labels
+    it `awaiting-acceptance` or `incomplete`, #1347), never the acceptance
+    itself. Accepted: a
     complete issue loses `awaiting-acceptance`; an incomplete one loses the
     acceptance and is marked `incomplete`. Pure."""
     if action == "labeled":
@@ -475,7 +476,10 @@ def g1_labels(action, ready, label="accepted"):
             return [], ["awaiting-acceptance", "incomplete"]
         return ["incomplete"], [label, "awaiting-acceptance"]
     if action in ("opened", "edited"):
-        return (["awaiting-acceptance"], ["incomplete"]) if ready else (["incomplete"], ["awaiting-acceptance"])
+        # Complete (#1347): the fit check (prd-fit.py, issue-accepted.yml's
+        # `fit` job) reads it against the repository and labels it; G1 alone
+        # never makes it `awaiting-acceptance`.
+        return ([], []) if ready else (["incomplete"], ["awaiting-acceptance"])
     if action == "unsealed":
         # Edited after its seal (#588): no longer accepted, whatever it is now.
         return (["awaiting-acceptance"], [label, "incomplete"]) if ready else (["incomplete"], [label, "awaiting-acceptance"])
@@ -848,9 +852,9 @@ A class on <html> and a cookie.
                ('--remove-label "$LABEL"' in chk["run"], "issue-schema.py conversation" in chk["run"], "steps.check.outputs.ready == 'true'" in seal.get("if", "")), (True, True, True))
     except ImportError:
         print("skip the ready job's wiring (no PyYAML here)")
-    check_("#353 C1: a complete issue opened waits for the maintainer", g1_labels("opened", True), (["awaiting-acceptance"], ["incomplete"]))
+    check_("#353 C1, #1347: a complete issue opened is left to the fit check", g1_labels("opened", True), ([], []))
     check_("#353 C2: an incomplete issue opened is marked so", g1_labels("opened", False), (["incomplete"], ["awaiting-acceptance"]))
-    check_("#353 C3: an edit that completes it moves it to awaiting-acceptance", g1_labels("edited", True), (["awaiting-acceptance"], ["incomplete"]))
+    check_("#353 C3, #1347: an edit that completes it is left to the fit check", g1_labels("edited", True), ([], []))
     check_("#353 C4: accepting a complete issue removes awaiting-acceptance", g1_labels("labeled", True), ([], ["awaiting-acceptance", "incomplete"]))
     check_("#353 C5: accepting an incomplete issue takes the acceptance off", g1_labels("labeled", False, "accepted"), (["incomplete"], ["accepted", "awaiting-acceptance"]))
     check_("#353: opened or edited never touches the acceptance", any("accepted" in a + r for a, r in (g1_labels(x, y) for x in ("opened", "edited") for y in (True, False))), False)
@@ -876,8 +880,8 @@ A class on <html> and a cookie.
     check_("C6: text outside any section is asked about", questions("Make it dark.\n\n" + good).startswith("- Text before the first section"), True)
     model = json.load(open(os.path.join(fx, "model-output.json"), encoding="utf-8"))["body"]
     sc = shape_check(inc, model)
-    check_("C6: a rewritten body that passes and keeps the author's sections is taken, and the issue awaits acceptance",
-           (sc["ok"], sc["ready"], sc["add"], sc["remove"]), (True, True, ["awaiting-acceptance"], ["incomplete"]))
+    check_("C6, #1347: a rewritten body that passes and keeps the author's sections is taken, and goes to the fit check",
+           (sc["ok"], sc["ready"], sc["add"], sc["remove"]), (True, True, [], []))
     check_("C6: one that changes the author's valid section is refused",
            shape_check(inc, model.replace("reading at night hurts", "the site is ugly"))["why"], "it changes ### Problem, which the person wrote and was already valid")
     check_("C6: one that drops the report is refused", shape_check(inc, model.split("### Problem", 1)[1].join(["### Problem", ""]))["ok"], False)
@@ -895,7 +899,7 @@ A class on <html> and a cookie.
             fh.write(model)
         r = subprocess.run([sys.executable, os.path.abspath(__file__), "shape-check", os.path.join(fx, "incomplete.md"), new], capture_output=True, text=True)
         labels = subprocess.run([sys.executable, os.path.abspath(__file__), "g1-labels", "edited", str(json.loads(r.stdout)["ready"]).lower(), "accepted"], capture_output=True, text=True).stdout
-        check_("C6 cli: with the fixture model output, shape-check passes and the labels end awaiting-acceptance", (r.returncode, labels), (0, "awaiting-acceptance\nincomplete\n"))
+        check_("C6 cli, #1347: with the fixture model output, shape-check passes and the labels wait for the fit check", (r.returncode, labels), (0, "\n\n"))
         p = subprocess.run([sys.executable, os.path.abspath(__file__), "shape-prompt"], capture_output=True, text=True,
                            env=dict(os.environ, BODY=os.path.join(fx, "incomplete.md"), ANSWERS=os.path.join(fx, "answers.json")))
         check_("C6 cli: the model's prompt holds the body and the answers, fenced, as data",
