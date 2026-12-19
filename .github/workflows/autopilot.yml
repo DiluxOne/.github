@@ -700,16 +700,22 @@ jobs:
               [ "$description_mismatch" = true ] || description_mismatch=false
             fi
             # #1345: the end sent a silent end back (`silent_retry`, the head
-            # it ended at): next-step answers a counted `fix` round from its
-            # log. Unread, it reads as none.
-            silent_retry=$(ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state get silent_retry 2>/dev/null | jq -r 'strings' 2>/dev/null || true)
+            # it ended at), or G7 refused it for a finding a round fixes
+            # (`refusal_fix_head`): next-step answers a counted `fix` round.
+            # Unread, or edited by hand, it reads as none.
+            board_json=$(ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || board_json='{}'
+            jq -e 'type == "object"' <<<"$board_json" >/dev/null 2>&1 || board_json='{}'
+            silent_retry=$(jq -r '.silent_retry // "" | strings' <<<"$board_json")
+            refusal_fix_head=$(jq -r '.refusal_fix_head // "" | strings' <<<"$board_json")
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
               --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
               --argjson checks_failed "$checks_failed" --argjson description_mismatch "$description_mismatch" --arg silent_retry "$silent_retry" \
+              --arg refusal_fix_head "$refusal_fix_head" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
                      labels: ($labels | split(",")), body: $body, answered: $answered, checks_failed: $checks_failed,
-                     description_mismatch: $description_mismatch, silent_retry: $silent_retry}}' > "$RUNNER_TEMP/state.json"
+                     description_mismatch: $description_mismatch, silent_retry: $silent_retry,
+                     refusal_fix_head: $refusal_fix_head}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             case $(jq -r '.as // ""' <<<"$step") in
               fix)

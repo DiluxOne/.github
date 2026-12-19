@@ -386,6 +386,15 @@ def blocker(pr, rounds=None):
         if done >= (rounds_cap() if rounds is None else rounds):
             return ROUNDS_SPENT, MAINTAINER
         return FIX_ROUND, AUTOPILOT
+    # #1345 C3: G7 refused it at this head for a finding a round fixes
+    # (autopilot.py refusal-fix, `refusal_fix_head`): that round, under the
+    # rounds' cap; once it ran at this head, the decision's own again.
+    if autopilot and not pr.get("isDraft") and head and board.get("refusal_fix_head") == head:
+        done, asked_at = rounds_spent(labels, board), board.get("refusal_fix_rounds")
+        if not isinstance(asked_at, int) or done <= asked_at:
+            if done >= (rounds_cap() if rounds is None else rounds):
+                return ROUNDS_SPENT, MAINTAINER
+            return FIX_ROUND, AUTOPILOT
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
@@ -1065,6 +1074,16 @@ def self_test():
             ready = {"number": 1, "isDraft": False, "author": own["author"], "labels": own["labels"], "body": "",
                      "commits": {"nodes": [{"commit": {"oid": own_head, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
             check(f"#1318 C5 its description, {sorted(keys)[:2]}: {want[0]}", blocker(ready, rounds=3), want)
+    finally:
+        globals()["board_of"] = real_board
+    # #1345 C3: G7 refused it at this head for a finding a round fixes.
+    try:
+        for keys, want in (({"refusal_fix_head": own_head, "refusal_fix_rounds": 1, "rounds": 1}, (FIX_ROUND, AUTOPILOT)),
+                           ({"refusal_fix_head": own_head, "refusal_fix_rounds": 1, "rounds": 2}, ("a person's merge", MAINTAINER))):
+            globals()["board_of"] = lambda item, read_all=None, k=keys: (dict(k), True)
+            ready = {"number": 1, "isDraft": False, "author": own["author"], "labels": own["labels"], "body": "",
+                     "commits": {"nodes": [{"commit": {"oid": own_head, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
+            check(f"#1345 C3 G7's finding, rounds {keys['rounds']}: {want[0]}", blocker(ready, rounds=3), want)
     finally:
         globals()["board_of"] = real_board
     # #1267: a merge the auto-merge could not turn on at this head waits on

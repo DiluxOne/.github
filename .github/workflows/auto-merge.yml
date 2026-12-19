@@ -553,6 +553,11 @@ jobs:
             # A description the review has not read (edited after it) is
             # not a wrong one: a person's merge, as before (#1318).
             [ "$why" != "the description does not match the code" ] || [ "$DESCRIPTION_MISMATCH" = true ] || why="the description changed after the review"
+            # #1345 C3, C4: a finding a round can fix (a criterion the review
+            # does not find met, a description that does not match, a test
+            # no required check runs) starts the autopilot's fix round, once
+            # per head and within its rounds; spent, or anything else, a person.
+            if WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" refusal-fix; then exit 0; fi
             person "$why"
           fi
 
