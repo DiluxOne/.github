@@ -125,3 +125,47 @@ def test_c2_five_criteria_in_one_module_are_coded_whole_as_today():
     r = load("receipts_1357", "receipts.py")
     text = r.board_text(7, True, None, None, state={"waits": None})
     assert "Parts" not in text
+
+
+def test_c3_a_refused_split_opens_nothing_is_asked_again_with_its_reason_twice_then_coded_whole():
+    s = split()
+    body = prd(11)
+    bad = {
+        "leaves out a criterion": proposal({"A": ["C1", "C2", "C3", "C4", "C5"], "B": ["C6", "C7", "C8", "C9", "C10"]}),
+        "repeats a criterion": proposal({"A": ["C1", "C2", "C3", "C4", "C5", "C6"], "B": ["C6", "C7", "C8", "C9", "C10", "C11"]}),
+        "has a cycle": proposal(ELEVEN, {"A": ["C"], "B": ["A"], "C": ["B"]}),
+        "names a part that does not exist": proposal(ELEVEN, {"B": ["Z"]}),
+    }
+    want = {"leaves out a criterion": "C11 is in no part", "repeats a criterion": "C6 is in more than one part",
+            "has a cycle": "cycle", "names a part that does not exist": "depends on Z, which is no part"}
+    for case, p in bad.items():
+        why = s.check(p, body)
+        assert why and any(want[case] in w for w in why), (case, why)
+        gh = GitHub()
+        try:
+            s.open_parts(REPO, 30, {"title": "feat: eleven", "body": body}, p, gh.io())
+            raise AssertionError(f"{case}: it opened parts")
+        except ValueError:
+            pass
+        assert gh.created == [] and gh.linked == [] and gh.saved == [], case
+        # The next try's task carries the reason.
+        task = s.task(body, "criteria", refused=[why])
+        assert want[case] in task and "slice" in task
+    # One part only, or a part over the limit with no reason, is refused too.
+    assert any("two parts" in w for w in s.check(proposal({"A": [f"C{i}" for i in range(1, 12)]}), body))
+    big = proposal({"A": [f"C{i}" for i in range(1, 10)], "B": ["C10", "C11"]})
+    assert any("does not say why" in w for w in s.check(big, body))
+    big["parts"][0]["why_larger"] = "One form: its nine fields ship together."
+    assert s.check(big, body) == []
+    # Tried again at most twice: three refusals, and it is coded whole; never a person.
+    lim = s.limits()
+    assert lim["tries"] == 2
+    assert [s.verdict([["x"]] * n) for n in (1, 2, 3)] == ["retry", "retry", "whole"]
+    assert s.verdict([]) == "retry" and s.verdict([[], ["x"]]) == "split"
+    # The model's answer is read from its last JSON block; one that does not read is refused, never opened.
+    text = 'Here it is:\n```json\n' + __import__("json").dumps(proposal(ELEVEN)) + '\n```\n'
+    assert s.check(s.proposal_of(text), body) == []
+    assert s.check(s.proposal_of("no json here"), body) != []
+    # With more modules than the limit, the model may find no cut whose parts ship alone: coded whole.
+    assert s.no_cut({"parts": [], "whole": "one table, one screen"}, "modules") == "one table, one screen"
+    assert s.no_cut({"parts": [], "whole": "x"}, "criteria") == ""

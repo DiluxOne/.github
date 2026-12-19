@@ -10256,6 +10256,31 @@ def sweep_model_limited(repo, now=None):
     return failed
 
 
+def split_end(repo, number, split, run=None):
+    """The end of a run the split job (#1357, scripts/split.py) or the draft
+    took over, None when it did not: `parts`, the issue is split and waits
+    on its parts; `wait`, a part waits for the parts it depends on (the
+    engine starts it once they merged); `modules`, a fresh Spec touches
+    more modules than the limit, and a continue (the bot's, free: no pull
+    request yet) runs the split job before any draft. Never a stop, never
+    `needs-human`. RUN stands in for gh."""
+    if split not in ("parts", "wait", "modules"):
+        return None
+    run = run or gh
+    if split == "modules":
+        with contextlib.suppress(RuntimeError, OSError):
+            run("label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+                "--description", "On an issue: the autopilot continues its draft pull request, or starts it")
+        run("issue", "edit", str(number), "--repo", repo, "--add-label", "autopilot:continue")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("verdict=split\n")
+    print({"parts": f"#{number} is split: it waits on its parts, which the engine starts",
+           "wait": f"#{number} is a part: it waits for the parts it depends on, and the engine starts it once they merged",
+           "modules": f"#{number}'s Spec touches more modules than the limit: a continue decides its split"}[split])
+    return 0
+
+
 def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
     `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
@@ -11757,6 +11782,9 @@ def main(argv):
         return 0 if ok else 1
     if argv[:1] == ["end"]:
         mode = os.environ.get("MODE", "start")
+        ended = split_end(repo, number, os.environ.get("SPLIT", ""))
+        if ended is not None:
+            return ended
         core_wait = os.environ.get("CORE", "")
         if core_wait and pr:
             # #1177 C6: a draft that waits on the core after the agent's
@@ -12118,6 +12146,17 @@ def main(argv):
         prd, kind = schema.part_text(body, "prd"), kind_notes()[0]
         print(prompt_spec(repo, number, prd, ev, os.environ.get("ISSUE_TYPE", ""), mode_of(pol), read_file_env("SETTLED"),
                           read_file_env("ANSWERS"), prd_threats(prd, kind), threat_watch(kind), os.environ.get("SEALED_AT", "")))
+        return 0
+    if argv[:2] == ["prompt", "split"]:
+        # #1357: the split model's task (scripts/split.py task): the sealed
+        # PRD, NEED (`criteria` or `modules`), and the reasons the tries
+        # before were refused (REFUSED, a JSON file of lists).
+        sp = _load("split_prompt", "split.py")
+        try:
+            refused = [r for r in json.loads(read_file_env("REFUSED") or "[]") if r]
+        except ValueError:
+            refused = []
+        print(sp.task(body, os.environ.get("NEED", "criteria"), refused, number=number, repo=repo))
         return 0
     if argv[:1] == ["g3-input"]:
         # #1007: what the `spec` helper checks G3 with, beside the Spec's
