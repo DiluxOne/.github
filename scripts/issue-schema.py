@@ -635,7 +635,12 @@ def answer_onto(fresh, sealed, login, url, answer):
     the body read again right before the edit, so what was appended
     meanwhile (the continue's Spec) is kept; None when the PRD part of that
     result is not exactly SEALED's, the body that was sealed (someone edited
-    the PRD meanwhile, or the answer cannot be written). Pure."""
+    the PRD meanwhile, or the answer cannot be written). FRESH whose PRD
+    already is SEALED's (an earlier try's edit landed though it reported a
+    failure) is returned as it is, so a retry adds no second answer. Pure."""
+    if add_answer(fresh, login, url, answer) is not None and part_text(fresh or "", "prd") == part_text(sealed or "", "prd") \
+            and f"- Answered by @{str(login).strip()} ({str(url).strip()}): " in part_text(fresh, "prd"):
+        return fresh
     new = add_answer(fresh, login, url, answer)
     if new is None or part_text(new, "prd") != part_text(sealed or "", "prd"):
         return None
@@ -987,6 +992,8 @@ A class on <html> and a cookie.
            [answer_onto(acc.replace("It breaks.", "It breaks often."), ans, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS."),
             answer_onto(acc, acc, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS."),
             answer_onto(acc, ans, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Something else.")], [None, None, None])
+    check_("#1384: a retry after an edit that landed but reported failure adds no second answer",
+           answer_onto(ans + spec, ans, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS."), ans + spec)
     grown = acc.replace("- Fix it.\n", "- Fix it.\n- Owners come from CODEOWNERS.\n")
     check_("#1347: answering the fit's questions, a valid section may grow by lines, never lose or change one",
            (shape_check(acc, grown)["ok"], shape_check(acc, grown, fit=True)["ok"], shape_check(acc, grown.replace("- Fix it.", "- Mend it."), fit=True)["ok"],

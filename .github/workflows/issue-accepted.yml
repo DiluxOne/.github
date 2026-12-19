@@ -1053,7 +1053,9 @@ jobs:
           # (#1384): what was written meanwhile (the continue's Spec) stays,
           # and the edit goes only when its PRD is exactly the sealed one
           # (issue-schema.py add-answer with SEALED). GitHub may fail for a
-          # moment (#1329): 3 tries. If the PRD changed meanwhile, or the
+          # moment (#1329): 3 tries; a try whose edit landed though it
+          # reported a failure leaves a body that already holds the answer,
+          # which the next try writes as it is. If the PRD changed meanwhile, or the
           # body still is not edited, the seal it replaced is written again,
           # so a rerun or the next answer starts from there, and the issue
           # says so.
