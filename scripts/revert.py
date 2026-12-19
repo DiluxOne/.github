@@ -16,7 +16,13 @@ is reverted, unless the red is a flaky job.
                           request and label the original `reverted` (a merge
                           that does not revert cleanly, or that changed
                           workflow files, gets the issue alone, saying who
-                          does what)
+                          does what); the issues the original closed stay
+                          closed, with a comment that links the revert
+                          (#1381); or settle a revert (kind `settle`): once
+                          it merged (or a person reverted by hand), reopen
+                          those issues; once turned down, close its Bug
+                          issue as not planned and take `reverted` off the
+                          original. A marker comment makes it happen once
   revert.py decide        whether a revert pull request merges on its own
                           (within the `platform` lane); prints why; exit 0
                           when it may
@@ -40,7 +46,8 @@ What is red, and when it is reverted (assess):
     autopilot.infra_plan allows it (to attempt 3), and then the report
     names the run and the line for a person;
   - never a revert's own merge, never twice (the `reverted` label, or the
-    Bug issue that names the commit), never with DX_AUTOPILOT=off or the
+    Bug issue that names the commit, in every state: a revert turned down
+    is not proposed again, #1381), never with DX_AUTOPILOT=off or the
     autopilot off in the policy (the repository's .github/autonomy.yml can
     turn it off for that repository).
 
