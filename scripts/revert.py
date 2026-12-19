@@ -800,17 +800,23 @@ def act_settle(planned):
         revert_pr = {"number": full["number"], "state": full.get("state"), "merged": bool(full.get("merged_at") or full.get("merged")),
                      "url": full.get("html_url", "")}
     what = settle({**issue, "settled": is_settled(repo, n)}, revert_pr)
-    original = original_of(issue.get("body"))
-    if what == "none" or original is None:
+    if what == "none":
         print("Nothing to settle now.")
         return 0
+    original = original_of(issue.get("body"))
+    if original is None:
+        # A refusal is a decision too: recorded with the marker, or every
+        # sweep plans this issue again and nothing ever shows it.
+        return refuse(repo, n, "the Bug issue no longer names its original pull request, so nothing is reopened or closed;"
+                               " a person settles it by hand")
     pr = api(f"repos/{repo}/pulls/{original}")
     labels = [l["name"] for l in pr.get("labels") or []]
     where = (revert_pr or {}).get("url") or f"https://github.com/{repo}/issues/{n}"
     if what == "reopen":
         if revert_pr is not None and "reverted" not in labels:
-            print("The original pull request is not labelled `reverted`: nothing is reopened.")
-            return 0
+            issues = ", ".join(f"#{i}" for i in closed_by(repo, original)) or "none"
+            return refuse(repo, n, f"the revert ({where}) merged, but #{original} is not labelled `reverted`, so nothing is"
+                                   f" reopened; a person reopens what it closed ({issues}) by hand if the revert is right")
         for i in closed_by(repo, original):
             if (api(f"repos/{repo}/issues/{i}") or {}).get("state") == "closed":
                 gh("issue", "reopen", str(i), "--repo", repo, "--comment",
@@ -829,6 +835,14 @@ def act_settle(planned):
         said = f"The revert of #{original} was turned down: #{original} is no longer `reverted`, and its issues stay closed."
     gh("issue", "comment", str(n), "--repo", repo, "--body", f"{SETTLED}\n{said}\n\n{AI_LINE}")
     print(said if not PRIVATE else "Settled.")
+    return 0
+
+
+def refuse(repo, n, why):
+    """Settle Bug issue N without acting: the marker, with why nothing was
+    done, so the next sweep does not plan it again; and a warning."""
+    print(f"::warning::A revert's Bug issue is settled without acting: {'see its comment' if PRIVATE else why}.")
+    gh("issue", "comment", str(n), "--repo", repo, "--body", f"{SETTLED}\nSettled without acting: {why}.\n\n{AI_LINE}")
     return 0
 
 

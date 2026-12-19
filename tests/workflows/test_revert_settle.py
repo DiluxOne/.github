@@ -284,6 +284,31 @@ def test_c2_a_merge_a_person_reverts_by_hand_reopens_the_issue(monkeypatch, hub,
     assert scan(monkeypatch, hub, tmp_path) == []
 
 
+def test_c2_a_merged_revert_whose_original_lost_reverted_is_settled_once(monkeypatch, hub, tmp_path):
+    """The tampering guard refuses the reopen; the refusal is a decision,
+    recorded with the marker, not a no-op the next sweep plans again."""
+    hub.revert_opened(merged=True)
+    hub.pulls[12]["labels"].remove("reverted")
+    plan = scan(monkeypatch, hub, tmp_path)
+    assert plan == [{"kind": "settle", "repo_id": 7, "issue": 40}]
+    act(monkeypatch, hub, plan[0])
+    assert hub.calls_of("issue", "reopen") == []
+    said = hub.issues[40]["comments"][-1]["body"]
+    assert said.startswith(hub.mod.SETTLED) and "not labelled `reverted`" in said and "#9" in said
+    assert scan(monkeypatch, hub, tmp_path) == []
+
+
+def test_c2_a_bug_issue_with_no_original_is_settled_once(monkeypatch, hub, tmp_path):
+    hub.revert_opened(merged=True)
+    hub.issues[40]["body"] = re.sub(r"\*\*Original pull request:\*\*", "Original:", hub.issues[40]["body"])
+    plan = scan(monkeypatch, hub, tmp_path)
+    assert plan == [{"kind": "settle", "repo_id": 7, "issue": 40}]
+    act(monkeypatch, hub, plan[0])
+    assert hub.calls_of("issue", "reopen") == []
+    assert hub.issues[40]["comments"][-1]["body"].startswith(hub.mod.SETTLED)
+    assert scan(monkeypatch, hub, tmp_path) == []
+
+
 def test_c2_the_settle_decision(hub):
     settle = getattr(hub.mod, "settle", None)
     assert callable(settle), "revert.py has no settle (#1381)"
