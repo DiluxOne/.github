@@ -30,8 +30,8 @@ What blocks a pull request, read from GitHub, the first that applies:
                        a check of the repository's own that
                        autopilot.py own-fix took at its head
                        (#1318, `own_fix_head`: it passes on the
-                       default branch, no transient error, no
-                       missing tool): the autopilot's fix round  the autopilot
+                       default branch, no error of the runner
+                       (#1345), no missing tool): the autopilot's fix round  the autopilot
                        the same failure after that round
                        (`own_fix_same`)                        the maintainer
                        only a check no fix round re-runs (a
@@ -360,8 +360,8 @@ def blocker(pr, rounds=None):
                 if rounds_spent(labels, board) >= (rounds_cap() if rounds is None else rounds):
                     return ROUNDS_SPENT, MAINTAINER
                 return FIX_ROUND, AUTOPILOT
-            # #928 C3: run again once on a transient error (update): the
-            # checks, not a person.
+            # #928 C3: run again on an error of the runner (update), twice
+            # at most since #1345 C6: the checks, not a person.
             return ("checks running", CHECKS) if pr.get("rerun") else (NOT_RERUN, MAINTAINER)
         if rounds_spent(labels, board) >= (rounds_cap() if rounds is None else rounds):
             return ROUNDS_SPENT, MAINTAINER
@@ -699,13 +699,28 @@ def transient(log):
     return _AUTOPILOT[0].transient(log)
 
 
+def rerunnable(log):
+    """Whether a failed check's log shows the runner's failure and not the
+    change's (#1345 C6: a transient error, the runner's network, a
+    registry): autopilot.py's rerunnable, the one definition. Pure."""
+    if not _AUTOPILOT:
+        _AUTOPILOT.append(_module("autopilot", "autopilot.py"))
+    return _AUTOPILOT[0].rerunnable(log)
+
+
+# #1345 C6: the attempts on which a failed check runs again, so at most two
+# times (#928 C3 allowed one).
+RERUN_ATTEMPTS = (1, 2)
+
+
 def rerun_plan(failed, attempts):
     """The jobs to run again (#928 C3): `failed`, (job id, its log) for each
     failed check of the repository's own; `attempts`, each job's run
-    attempt. All of them, when every one failed on a transient error on
-    its run's first attempt (so once, with nothing stored); else none, and
-    the maintainer decides as before. Pure."""
-    if not failed or any(not transient(log) or attempts.get(job) != 1 for job, log in failed):
+    attempt. All of them, when every one failed on an error of the runner
+    (rerunnable: transient, its network or a registry, #1345 C6) on its
+    run's first or second attempt (so at most two times, with nothing
+    stored); else none, and the maintainer decides as before. Pure."""
+    if not failed or any(not rerunnable(log) or attempts.get(job) not in RERUN_ATTEMPTS for job, log in failed):
         return []
     return [job for job, _ in failed]
 
@@ -741,7 +756,7 @@ def rerun_transient(repo, pr):
         return
     try:
         failed = [(job, gh("api", f"repos/{repo}/actions/jobs/{job}/logs")) for job in ids]
-        attempts = {job: json.loads(gh("api", f"repos/{repo}/actions/jobs/{job}")).get("run_attempt") for job, log in failed if transient(log)}
+        attempts = {job: json.loads(gh("api", f"repos/{repo}/actions/jobs/{job}")).get("run_attempt") for job, log in failed if rerunnable(log)}
         plan = rerun_plan(failed, attempts)
         for job in plan:
             gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job}/rerun")
@@ -749,7 +764,7 @@ def rerun_transient(repo, pr):
         print(f"::warning::The failed check could not be run again: {err}")
         return
     if plan:
-        print(f"A transient error: job(s) {', '.join(map(str, plan))} run again, once.")
+        print(f"An error of the runner: job(s) {', '.join(map(str, plan))} run again, at most {len(RERUN_ATTEMPTS)} times.")
         pr["rerun"] = plan
 
 

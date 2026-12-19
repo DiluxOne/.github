@@ -1549,10 +1549,13 @@ def runner_lost(work_result, agent_outcome):
 # reset connection), read from there. #1272: a registry's or package host's
 # rate limit or refusal too (an HTTP 429, Docker Hub's `toomanyrequests`,
 # `failed to fetch oauth token`), which revert on red reads as well.
+# A registry's rate limit or refusal (#1272), one of INFRA's lines, which
+# a check of the repository's own also runs again for (#1345 C6).
+REGISTRY_SRC = (r"\b429 Too Many Requests\b|\bHTTP[ /]*(?:1\.[01] |2 )?429\b|\bstatus(?: code)?:? 429\b|\berror: 429\b"
+                r"|token: 429\b|\btoomanyrequests\b|failed to fetch oauth token")
+REGISTRY = re.compile(REGISTRY_SRC, re.I)
 INFRA = re.compile(r"The runner has received a shutdown signal|lost communication with the server|The hosted runner\b.*\blost\b"
-                   r"|No space left on device|Process completed with exit code 143\b"
-                   r"|\b429 Too Many Requests\b|\bHTTP[ /]*(?:1\.[01] |2 )?429\b|\bstatus(?: code)?:? 429\b|\berror: 429\b"
-                   r"|token: 429\b|\btoomanyrequests\b|failed to fetch oauth token", re.I)
+                   r"|No space left on device|Process completed with exit code 143\b|" + REGISTRY_SRC, re.I)
 # The jobs of autopilot.yml whose failure with no verdict is read (#1062
 # C4), by the end of their name as the run lists them.
 LOST_JOBS = {"spec": " · the Spec", "draft": " · the draft", "work": " · the work", "verify": " · make pre-pr in full"}
@@ -5243,6 +5246,24 @@ def transient(log):
     return bool(TRANSIENT.search(log or ""))
 
 
+# #1345 C6: what the runner's network does to a job that ran: a clone cut
+# short, a host that did not resolve or answer, a connection reset or
+# timed out, npm's network error, curl's network exit codes.
+RUNNER_NETWORK = re.compile(r"\bRPC failed\b|^(?:\S+Z\s+)?fatal: early EOF\b|unexpected disconnect while reading sideband packet"
+                            r"|the remote end hung up unexpectedly|Could not resolve host\b|Failed to connect to \S+ port 443\b"
+                            r"|\bECONNRESET\b|\bETIMEDOUT\b|npm ERR! network\b|\bcurl: \((?:6|7|28|35|52|56)\)", re.I | re.M)
+
+
+def rerunnable(log):
+    """Whether a failed check's log shows a failure of the runner and not
+    of the change (#1345 C6), which runs again without spending a round:
+    GitHub's transient error (TRANSIENT, #928 C3), the runner's network
+    (RUNNER_NETWORK), or a registry's rate limit or refusal (REGISTRY,
+    INFRA's lines of #1272). Pure."""
+    log = log or ""
+    return bool(TRANSIENT.search(log) or RUNNER_NETWORK.search(log) or REGISTRY.search(log))
+
+
 EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
 
 
@@ -5255,7 +5276,8 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
     steps' log (failed_steps), None when it could not be read}; `board`:
     the pull request's. Not when none failed; when one fails on the default
     branch too (#1068's path), does not pass there, or has no readable log;
-    when a log shows a transient error (#928 C3's rerun) or a missing tool
+    when a log shows a transient, network or registry error (#928 C3's
+    rerun, twice since #1345 C6: rerunnable) or a missing tool
     (#682, the kind's pack). `same` when the failure has the signature the
     board took at an older head (`own_fix_sig` at `own_fix_sig_head`): the
     round did not fix it. Returns {fix, same, jobs, sig, why}. Pure."""
@@ -5279,8 +5301,9 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
         log = (logs or {}).get(j.get("id"))
         if log is None or not str(log).strip():
             return dict(out, why=f"{name}'s log could not be read")
-        if transient(log):
-            return dict(out, why=f"{name} failed on a transient error")
+        if rerunnable(log):
+            # #1345 C6: the runner's, which runs again, not the change's.
+            return dict(out, why=f"{name} failed on a transient, network or registry error")
         if NOT_FOUND.search(log):
             return dict(out, why=f"{name} failed on a missing tool")
     # GitHub's own last line of every failed step says nothing of which
@@ -8508,6 +8531,9 @@ Clamp the value in Sum::add.
                          {"id": 1, "path": ".github/workflows/pull-request.yml", "status": "completed"}], lambda r: rr_jobs.get(r, [])),
            rereview_job([{"id": 2, "path": ".github/workflows/pull-request-edited.yml", "status": "queued"}], lambda r: rr_jobs.get(r, []))),
           (21, None))
+    check("#1345 C6 rerunnable: the runner's network and the registries, as GitHub's transient errors; not the change's failure",
+          [rerunnable(l) for l in ("fatal: early EOF", "curl: (6) Could not resolve host: x", "toomanyrequests: rate", "gh: HTTP 502",
+                                   "FAILED tests/x.py", "curl: (22) 404")], [True, True, True, True, False, False])
     if not failed:
         print("all tests passed")
     return failed
