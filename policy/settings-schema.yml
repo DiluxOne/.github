@@ -286,7 +286,7 @@ files:
       limit: "`policy/**` and `rules/**` are always protected"
       read-by: [scripts/autonomy.py, scripts/no-widening.py]
       issue: "#78, #187, #561"
-      says: "The protected paths. The organisation's list holds in its own repository, where a person's accepted issue merges them on its own when green, widening nothing and outside person-only (#1229); in any other, G7 protects its workflows, its own policy files and the paths its own file declares here, always merged by a person."
+      says: "The protected paths. The organisation's list holds in its own repository, where a person's accepted issue merges them on its own when green, widening nothing and outside person-only (#1229); in any other, G7 protects its workflows, its own policy files and the paths its own file declares here, merged by a person, but a person's accepted issue's workflow that widens nothing (#1344); for a person's accepted issue, what a repository declares here is Rules."
     - key: person-only
       merge: add-only
       org: add-only
@@ -372,8 +372,8 @@ files:
       repo: up-to-ceiling
       limit: up to the lane's `ceiling`; the release lane never merges on its own; an issue marked Critical never does
       read-by: [scripts/autonomy.py]
-      issue: "#83, #188"
-      says: The most a pull request closing the lane's issue may be, as the review rates it, and still merge on its own.
+      issue: "#83, #188, #1344"
+      says: "The most a pull request closing the lane's issue may be, as the review rates it, and still merge on its own. human-issue and delegated: high (#1344), so a person merges them only for one of the four reasons (Security, Access, Rules, No way back); a repository's own file may still lower it."
     - key: lanes.*.ceiling
       default: the lane's `merge`
       org: any
@@ -385,10 +385,10 @@ files:
     - key: lanes.*.constitution-merge
       org: any
       repo: never
-      limit: only the bugfix-reproduced, human-issue and delegated lanes, and only a change that widens nothing (scripts/no-widening.py); a person's lane only in the organisation's own repository and never with a person-only path
+      limit: only the bugfix-reproduced, human-issue and delegated lanes, and only a change that widens nothing (scripts/no-widening.py); a person's lane in the organisation's own repository and never with a person-only path, or elsewhere a workflow alone (#1344)
       read-by: [scripts/autonomy.py]
-      issue: "#397, #1229"
-      says: The caps within which a reproduced bug's fix, or a person's accepted issue in the organisation's own repository, merges on its own in a protected path.
+      issue: "#397, #1229, #1344"
+      says: The caps within which a reproduced bug's fix, or a person's accepted issue in the organisation's own repository (or its workflow in any other), merges on its own in a protected path.
 
   # The review policy (scripts/policy.py): a repository's
   # .github/review-policy.yml is laid over it, lists added, values replaced,

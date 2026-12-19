@@ -78,6 +78,21 @@ name: Auto-merge
 # `constitution-merge`, and only when the change widens no permission, lane
 # or limit (scripts/no-widening.py, merge base against head, #397);
 # anything it widens or cannot tell, a person merges.
+# For an issue a person accepted (`human-issue`, `delegated`, #1344) in any
+# repository, neither risk (their `merge` goes up to high) nor a path
+# leaves the merge to a person, but one of four reasons, named on the
+# board with its file (`person`): Security (a `person-merges` label on the
+# issue or on the pull request, read here too, or the review), Access (a
+# workflow's permission, secret or trigger that no-widening.py reads as a
+# widening, or cannot tell; a sensitive entry about access, `access: true`
+# in surface.yml; or the review), Rules (a `person-only` path here; in
+# any other repository .github/autonomy.yml, .github/review-policy.yml,
+# .github/CODEOWNERS, .claude/** and what its own autonomy.yml protects,
+# a line of AGENTS.md's dx:org block, which no-widening.py compares from
+# base to head; or the review) and No way back (the review). The review's
+# answers are its record's `reasons` at this head: one missing or unsure
+# is a person's. A workflow outside DiluxOne/.github that widens nothing
+# merges with the rest; other security-sensitive code is the review's.
 # Its merge decision is written to the receipts (scripts/receipts.py
 # merge-decision, #804: the lane's `merge` rule, the head, the policy's commit),
 # never a label, before auto-merge is enabled; one in force is withdrawn first.

@@ -28,9 +28,9 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    board and its seal, read from the issue's edit history, #598), so one decision for several repositories
    needs one acceptance. A repository's own
    `.github/autonomy.yml` can make that stricter, or raise what a lane
-   merges on its own up to the lane's `ceiling` (human-issue: medium by
-   default, high at most, so a repository can let its high-risk pull
-   requests from accepted issues merge on its own; #188), and the organisation
+   merges on its own up to the lane's `ceiling` (#188; human-issue and
+   delegated: high by default since #1344, so a repository can only lower
+   it), and the organisation
    variable `DX_AUTOPILOT=off` stops every lane. When a person accepts an
    issue its PRD is sealed (its SHA-256 on the repository's `receipts`
    branch, [`scripts/receipts.py`](../scripts/receipts.py)); a PRD edited
@@ -158,7 +158,23 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    knowing counts as touching), the review does
    not block and its description is true, risk and complexity are within the
    caps of the lane it was worked under (`human-issue` for an issue a person
-   accepted, the lane's own for a lane's issue), the review, an agent that
+   accepted, the lane's own for a lane's issue). For an issue a person
+   accepted (`human-issue`, `delegated`, #1344) neither risk nor a path
+   holds it, in any repository, but one of four reasons, named on its
+   board with its file: **Security** (a `security` label on the issue or
+   the pull request, or the review), **Access** (a workflow's permission,
+   secret or trigger read from git by `scripts/no-widening.py`, a sensitive
+   entry about access, `access: true` in `surface.yml`, or the review),
+   **Rules** (a `person-only` path in DiluxOne/.github; elsewhere the
+   repository's policies, `.github/CODEOWNERS`, `.claude/**`, what its own
+   file protects and a line of the `dx:org` block of `AGENTS.md`; or the
+   review, for a rule for agents in the rest of `AGENTS.md` or in
+   `CLAUDE.md`) and **No way back** (the review: data deleted, a change
+   that cannot be undone). The review answers each in its record
+   (`reasons`); an answer missing or `unsure` is a person's, and its `no`
+   never cancels what git reads. Other security-sensitive code is the
+   review's there, and a workflow that widens nothing merges with the
+   rest. Then the review, an agent that
    did not write the code, found every acceptance criterion of the issue met
    at this head (G6, #193: the brief carries them, its record keeps the
    verdict), the Spec is complete and every criterion's test is a test
