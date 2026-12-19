@@ -49,9 +49,9 @@ prd:
     question: "How will we know it works? For each thing to check: the situation (given), what someone does (when), and what they see then (then)."
   - id: criticality
     heading: Criticality
-    description: Normal, or Critical (a person merges it).
+    description: Normal, or Critical (a person merges it), kept for the four reasons a person merges for (#1344) - a security fix, a change to access (a permission, a secret, a credential, who can get in), to the rules the engine or the agents follow, or one with no way back (users' or production data deleted, a change that cannot be undone).
     required: true
-    question: Is it Normal, or Critical (something a person must merge by hand, such as security or data loss)?
+    question: Is it Normal, or Critical? Critical only when it fixes a vulnerability, changes access (a permission, a secret, a credential, who can get in), changes the rules the engine or the agents follow, or has no way back (deletes users' or production data, or cannot be undone); anything else is Normal.
     format: one-of
     values: [Normal, Critical]
   # A decision several repositories carry out (#189): which ones, as rules

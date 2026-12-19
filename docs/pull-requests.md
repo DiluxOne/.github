@@ -28,9 +28,9 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    board and its seal, read from the issue's edit history, #598), so one decision for several repositories
    needs one acceptance. A repository's own
    `.github/autonomy.yml` can make that stricter, or raise what a lane
-   merges on its own up to the lane's `ceiling` (human-issue: medium by
-   default, high at most, so a repository can let its high-risk pull
-   requests from accepted issues merge on its own; #188), and the organisation
+   merges on its own up to the lane's `ceiling` (#188; human-issue and
+   delegated: high by default since #1344, so a repository can only lower
+   it), and the organisation
    variable `DX_AUTOPILOT=off` stops every lane. When a person accepts an
    issue its PRD is sealed (its SHA-256 on the repository's `receipts`
    branch, [`scripts/receipts.py`](../scripts/receipts.py)); a PRD edited
@@ -158,7 +158,27 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    knowing counts as touching), the review does
    not block and its description is true, risk and complexity are within the
    caps of the lane it was worked under (`human-issue` for an issue a person
-   accepted, the lane's own for a lane's issue), the review, an agent that
+   accepted, the lane's own for a lane's issue). For an issue a person
+   accepted (`human-issue`, `delegated`, #1344) neither risk nor a path
+   holds it, in any repository, but one of four reasons, named on its
+   board with its file: **Security** (a `security` label on the issue or
+   the pull request, or the review), **Access** (a workflow's permission,
+   secret or trigger read from git by `scripts/no-widening.py`, and
+   outside DiluxOne/.github what it reads as an autopilot's workflow patch,
+   #1304: a changed step in a job that holds a secret or a write
+   permission, an action of a new owner or not pinned to a commit, a file
+   under `.github/workflows/` that is not a workflow; a sensitive
+   entry about access, `access: true` in `surface.yml`, or the review),
+   **Rules** (a `person-only` path in DiluxOne/.github; elsewhere the
+   repository's policies, `.github/CODEOWNERS`, `.claude/**`, what its own
+   file protects and a line of the `dx:org` block of `AGENTS.md`; or the
+   review, for a rule for agents in the rest of `AGENTS.md` or in
+   `CLAUDE.md`) and **No way back** (the review: data deleted, a change
+   that cannot be undone). The review answers each in its record
+   (`reasons`); an answer missing or `unsure` is a person's, and its `no`
+   never cancels what git reads. Other security-sensitive code is the
+   review's there, and a workflow that check finds clean merges with the
+   rest. Then the review, an agent that
    did not write the code, found every acceptance criterion of the issue met
    at this head (G6, #193: the brief carries them, its record keeps the
    verdict), the Spec is complete and every criterion's test is a test
@@ -263,8 +283,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    names the run and the line for a person; red again otherwise, and
    dilux-bot opens a Bug issue linking the merge, the failing run and the
    original pull request, a pull request `revert: <original title>` that
-   closes it, labels the original `reverted` and reopens its issues (the
-   cause is theirs to fix). The revert goes through the same checks and
+   closes it, labels the original `reverted` and comments on its issues,
+   which stay closed while the revert is only proposed, so nothing that
+   depends on them waits (#1381). Once the revert merges, they reopen (the
+   cause is theirs to fix); once it is closed without merging, its Bug
+   issue closes as not planned, `reverted` comes off the original, and the
+   same merge is not proposed again. The revert goes through the same checks and
    review; it merges on its own only within the `platform` lane of
    [`policy/autonomy.yml`](../policy/autonomy.yml) (its repositories and
    caps, no protected path), and otherwise its issue says why it waits and
