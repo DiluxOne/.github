@@ -1383,6 +1383,33 @@ def workflows_read(entry, path, comments):
     return None
 
 
+def workflows_legacy(entry):
+    """Whether a board's `workflows` entry is one `workflows-patch` wrote
+    before #1305 (#1323 C1): it names dilux-bot's marked comment (`id`) and
+    its `sha256`, never `patch_b64`, which every entry written since
+    carries or replaces. Such an entry waited for a person's `/autopilot
+    workflows`, removed by #1305: the sweep gives it one round. Pure."""
+    return bool(isinstance(entry, dict) and entry.get("id") and entry.get("sha256") and not entry.get("patch_b64"))
+
+
+# #1323 C1: the start of the sweep's why for a pre-#1305 entry; the sweep
+# (autopilot-sweep.yml) reads it to mark the entry and count the round.
+WF_LEGACY_WHY = "a workflow patch from before #1305 waits on its board: a round checks it and pushes it or refuses it"
+
+
+def workflows_unswept(board):
+    """The pull request's board's pre-#1305 `workflows` entry when the
+    sweep has not continued it yet (`workflows_swept`, its sha256), else
+    None (#1323 C1). Pure."""
+    board = board if isinstance(board, dict) else {}
+    entry = board.get("workflows")
+    if not workflows_legacy(entry):
+        return None
+    swept = board.get("workflows_swept")
+    swept = swept if isinstance(swept, list) else [swept]
+    return None if entry.get("sha256") in swept else entry
+
+
 def workflows_done(st, entry, commit):
     """The board's `workflows_applied`, with this patch's push added."""
     done = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "sha256": entry.get("sha256", ""), "commit": commit}
@@ -2605,7 +2632,8 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
-def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False, idle_hours=None, own_failed=False):
+def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False, idle_hours=None, own_failed=False,
+               pr_board=None):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -2623,7 +2651,13 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     when next-step says it waits on something that is not a round. A ready
     one whose only failed check is the repository's own and fixable
     (`own_failed`, own-fix, #1318) is a `continue` whether or not main
-    moved: no pipeline round covers it. `pr` is
+    moved: no pipeline round covers it. A draft whose board (`pr_board`,
+    {} when unread) still holds a `workflows` entry from before #1305 not
+    continued yet (workflows_unswept) is a `continue` (#1323 C1): its
+    round's `workflows` job checks that patch and pushes it or refuses it.
+    Never a ready one: the run's may-continue refuses a continue on it
+    unless next-step answers `fix`, so the entry would be marked and no
+    round run; its next fix round's apply finds the patch pending. `pr` is
     `gh pr view --json number,isDraft,mergeStateStatus,labels,headRefOid,
     author,body` as GitHub gives it. Returns (what, why)."""
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]
@@ -2634,6 +2668,9 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
         # #1196: the agent stopped on a failure main had too, whose issue
         # closed (`red_closed`): its round runs again, catching up.
         return "continue", "the agent stopped on a failure of main whose issue is closed: its round runs again"
+    if (pr.get("isDraft", True) and workflows_unswept(pr_board) and "needs-human" not in labels
+            and "autopilot:continue" not in issue_labels):
+        return "continue", WF_LEGACY_WHY
     if pr.get("isDraft", True):
         # Only behind, with no conflicting hunk (#563 C13): GitHub's
         # update-branch merges main in, a step with no model, and no run is
@@ -6364,6 +6401,16 @@ A class on html.
            sweep_step(dict(idle_pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}]), idle_hours=99)[0],
            idle_hours(["2026-12-15T12:00:00Z", None], datetime.datetime(2026, 12, 17, 12, 0, tzinfo=datetime.timezone.utc))),
           ("continue", "", "note", 48))
+    legacy_wf = {"sha256": "a" * 64, "id": 1, "comment": "u", "head": "h"}
+    check("#1323 C1: a pre-#1305 workflows entry gets one continue from the sweep on a draft; a ready one, a new entry, a swept one or needs-human none",
+          (workflows_legacy(legacy_wf), workflows_legacy(dict(legacy_wf, patch_b64="eA==")), workflows_legacy(None),
+           sweep_step(idle_pr, idle_hours=1, pr_board={"workflows": legacy_wf})[0],
+           sweep_step(dict(idle_pr, isDraft=False), pr_board={"workflows": legacy_wf})[0],
+           sweep_step(idle_pr, idle_hours=1, pr_board={"workflows": legacy_wf, "workflows_swept": "a" * 64})[0],
+           sweep_step(idle_pr, idle_hours=1, pr_board={"workflows": dict(legacy_wf, patch_b64="eA==")})[0],
+           sweep_step(dict(idle_pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}]), idle_hours=1, pr_board={"workflows": legacy_wf})[0],
+           sweep_step(idle_pr, ["autopilot:continue"], idle_hours=1, pr_board={"workflows": legacy_wf})[0]),
+          (True, False, False, "continue", "", "", "", "", ""))
     check("#1304 C5: a continue that starts no round writes the next step and why, keyed by both, keeping whom as words",
           (no_round_waits("w", "n", {"who": ["boss"], "url": "https://github.com/o/r/pull/8"}), no_round_waits("w", "n", None)["role"]),
           ({"role": "boss", "what": "n; no round started: w", "url": "https://github.com/o/r/pull/8",
@@ -10542,11 +10589,12 @@ def main(argv):
         # #1292 C3: checks_failed (a gate failed at its head) and
         # main_moved (main has commits its head lacks), read by the sweep.
         # #1304 C6: head_at, board_at, issue_board_at, the dates its idle
-        # time is read from.
+        # time is read from. #1323 C1: pr_board, the pull request's board.
         what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []),
                                checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True,
                                own_failed=got.get("own_failed") is True,
-                               idle_hours=idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]))
+                               idle_hours=idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]),
+                               pr_board=got.get("pr_board") if isinstance(got.get("pr_board"), dict) else {})
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["merge-main"]:
@@ -10904,6 +10952,24 @@ def main(argv):
         with open(f"{argv[3]}.merged", "w", encoding="utf-8") as fh:
             fh.write("".join(f"{p}\n" for p in resolved))
         print(head)
+        return 0
+    if argv[:1] == ["workflows-swept"]:
+        # #1323 C1: the sweep continues PR for its pre-#1305 `workflows`
+        # entry: that entry's sha256 written as `workflows_swept` on its
+        # board first, so each entry gets one continue from the sweep. Exit
+        # 0 written (or nothing to write), 1 when the board is not intact
+        # or cannot be written: no continue then.
+        try:
+            st, intact = board_state(repo, pr, "pr")
+            entry = workflows_unswept(st) if intact else None
+            if not intact:
+                print(f"::warning::#{pr}'s board was edited by hand: nothing is marked.", file=sys.stderr)
+                return 1
+            if entry:
+                set_board(repo, pr, "pr", workflows_swept=entry["sha256"])
+        except RuntimeError as err:
+            print(f"::warning::{err}", file=sys.stderr)
+            return 1
         return 0
     if argv[:1] == ["workflows-patch"]:
         # #1045 #1304: PR's workflow patch (the file PATCH, empty or missing

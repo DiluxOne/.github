@@ -21,6 +21,11 @@ name: Issue claims
 #                   commit, to a branch of the repository, closes the pull
 #                   request with thanks and starts the autopilot from it; its
 #                   commits there carry `Co-authored-by` for the author.
+#                   A command that was removed (claim.py's `REMOVED`, #1323:
+#                   the workflow patch's command of #1305) gets one reply,
+#                   on an issue or a pull request, that says it was removed
+#                   and what happens instead; no label, board or claim
+#                   changes.
 #                   A maintainer is read from GitHub (write access), never
 #                   from author_association alone.
 #                   `/autopilot more [hint]` (#856, the `more` job, not

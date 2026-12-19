@@ -115,6 +115,26 @@ def config(policy):
 
 # --- what was said ----------------------------------------------------------
 
+# #1323 C2: each command that was removed, and what replaced it: a comment
+# that still names one is answered once, with no label, board or claim
+# changed. A later removal adds one line. The key is the command without
+# its slash (its first line, read by `parse`).
+REMOVED = {
+    "autopilot workflows": (
+        "was removed in #1305. The engine now checks a workflow patch itself "
+        "(`no-widening.py workflow-patch`) and pushes a safe one with no person's comment; "
+        "one that widens a permission, a secret or a trigger is not pushed, and goes on the pull request's board "
+        "for a fix round to drop. Nothing needs doing: on a draft, the hourly sweep starts a round on a patch an older board still holds (#1323); "
+        "on a pull request ready for review, its next fix round checks it."
+    ),
+}
+
+
+def removed_reply(command):
+    """The reply to a comment naming a removed command (#1323 C2). Pure."""
+    return f"`/{command}` {REMOVED[command]}"
+
+
 def is_bot(login):
     return bool(login) and (login in BOTS or login.endswith("[bot]"))
 
@@ -123,7 +143,8 @@ def parse(body):
     """The command in a comment: (name, login) or None. A command is its
     comment's first line (`/claim`, `/unclaim`, `/unclaim @x`, `/yield @x`,
     `/adopt`, `/adopt <sha>`: the head the maintainer read); "still on it"
-    anywhere in it asks for the one extension."""
+    anywhere in it asks for the one extension. A command REMOVED names
+    is `("removed", <it>)` (#1323 C2)."""
     text = (body or "").strip()
     first = text.splitlines()[0].strip() if text else ""
     m = re.fullmatch(r"/(claim|unclaim|yield|adopt)(?:\s+@?([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))?)?\s*", first)
@@ -134,6 +155,10 @@ def parse(body):
         if name == "yield" and not who:
             return None
         return name, who
+    for gone in REMOVED:
+        # #1323 C2: a removed command, with or without words after it.
+        if re.fullmatch(r"/" + re.escape(gone) + r"(?:\s.*)?", first):
+            return "removed", gone
     if re.search(r"\bstill on it\b", text, re.I):
         return "extend", ""
     return None
@@ -718,6 +743,11 @@ def on_comment(repo, event, cfg, when):
     number = iss["number"]
     is_pr = bool(iss.get("pull_request"))
     say = lambda text: gh("issue", "comment", str(number), "--repo", repo, "--body", f"{text}\n\n{SIGN}")
+    if name == "removed":
+        # #1323 C2: answered once, on an issue or a pull request, from
+        # anyone but a bot; nothing else changes.
+        say(f"@{login}, {removed_reply(who)}")
+        return []
     perm = permission(repo, login) if name in ("yield", "adopt", "unclaim") else "none"
     ok, why = may_act(name, login, perm, who)
     if not ok:
@@ -1224,6 +1254,10 @@ def self_test():
     # keeps the first one's deadline (choice 4a); 30 days from the clock's
     # start release it whatever happened since.
     check("C4 \"still on it\" is the extension, anywhere in the comment", parse("Sorry, still on it, back Monday"), ("extend", ""))
+    check("#1323 C2: a removed command is read, with words after it, and answered with what replaced it",
+          (parse("/autopilot " + "workflows"), parse("/autopilot " + "workflows now\nplease"), parse("x\n/autopilot " + "workflows"),
+           all(w in removed_reply("autopilot " + "workflows") for w in ("removed", "#1305", "pushes a safe one", "Nothing needs doing"))),
+          (("removed", "autopilot " + "workflows"), ("removed", "autopilot " + "workflows"), None, True))
     once, ok, why = extend(state, at(9), cfg)
     check("C4 the first extension restarts the clock once", (ok, once["clock"], once["extended"], day(deadlines(once, cfg)[1])), (True, iso(at(9)), True, "2026-11-20"))
     twice, ok2, why2 = extend(once, at(15), cfg)
