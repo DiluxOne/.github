@@ -263,8 +263,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    names the run and the line for a person; red again otherwise, and
    dilux-bot opens a Bug issue linking the merge, the failing run and the
    original pull request, a pull request `revert: <original title>` that
-   closes it, labels the original `reverted` and reopens its issues (the
-   cause is theirs to fix). The revert goes through the same checks and
+   closes it, labels the original `reverted` and comments on its issues,
+   which stay closed while the revert is only proposed, so nothing that
+   depends on them waits (#1381). Once the revert merges, they reopen (the
+   cause is theirs to fix); once it is closed without merging, its Bug
+   issue closes as not planned, `reverted` comes off the original, and the
+   same merge is not proposed again. The revert goes through the same checks and
    review; it merges on its own only within the `platform` lane of
    [`policy/autonomy.yml`](../policy/autonomy.yml) (its repositories and
    caps, no protected path), and otherwise its issue says why it waits and

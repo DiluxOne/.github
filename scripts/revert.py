@@ -16,7 +16,13 @@ is reverted, unless the red is a flaky job.
                           request and label the original `reverted` (a merge
                           that does not revert cleanly, or that changed
                           workflow files, gets the issue alone, saying who
-                          does what)
+                          does what); the issues the original closed stay
+                          closed, with a comment that links the revert
+                          (#1381); or settle a revert (kind `settle`): once
+                          it merged (or a person reverted by hand), reopen
+                          those issues; once turned down, close its Bug
+                          issue as not planned and take `reverted` off the
+                          original. A marker comment makes it happen once
   revert.py decide        whether a revert pull request merges on its own
                           (within the `platform` lane); prints why; exit 0
                           when it may
@@ -40,7 +46,8 @@ What is red, and when it is reverted (assess):
     autopilot.infra_plan allows it (to attempt 3), and then the report
     names the run and the line for a person;
   - never a revert's own merge, never twice (the `reverted` label, or the
-    Bug issue that names the commit), never with DX_AUTOPILOT=off or the
+    Bug issue that names the commit, in every state: a revert turned down
+    is not proposed again, #1381), never with DX_AUTOPILOT=off or the
     autopilot off in the policy (the repository's .github/autonomy.yml can
     turn it off for that repository).
 
@@ -79,6 +86,11 @@ BOT_EMAIL = f"{org.BOT_ID}+{org.BOT}@users.noreply.github.com"
 AI_LINE = autopilot.AI_LINE
 RED = ("failure", "timed_out")
 WAIT = "<!-- dx-revert-wait -->"
+# A Bug issue whose original issues reopen once the revert merges (#1381):
+# one from before, whose issues were reopened when it was proposed, is
+# never settled. SETTLED: the marker `act` leaves once it settled one.
+REOPENS = "<!-- dx-revert-reopens-on-merge -->"
+SETTLED = "<!-- dx-revert-settled -->"
 RUNS_READ = 100
 # Where `act` clones from; the self-test points it at a local repository.
 GIT_BASE = "https://github.com/"
@@ -167,6 +179,43 @@ def assess(run, pr, failed_jobs, pr_checks, already=False, infra=""):
     return "revert", f"{', '.join(green[:3])} passed on #{pr['number']}, failed after its merge and again on the re-run"
 
 
+def settle(issue, revert_pr):
+    """What a revert's Bug issue asks for now (#1381) -> reopen, turned-down
+    or none. ISSUE: {state, state_reason, settled}; REVERT_PR: its revert
+    pull request {state, merged}, None when there is none (a person reverts
+    by hand). Merged, or the Bug issue closed as completed with no pull
+    request (reverted by hand): the original issues reopen. Closed without
+    merging, or closed as not planned: turned down. Pure."""
+    if issue.get("settled"):
+        return "none"
+    if revert_pr is not None:
+        if revert_pr.get("merged"):
+            return "reopen"
+        return "turned-down" if revert_pr.get("state") == "closed" else "none"
+    if issue.get("state") != "closed":
+        return "none"
+    return "turned-down" if issue.get("state_reason") == "not_planned" else "reopen"
+
+
+def revert_pr_of(number, items):
+    """The revert pull request among ITEMS (the `revert` list, pull requests
+    included) that closes Bug issue NUMBER, or None."""
+    want = f"Closes #{number}."
+    return next((i for i in items if i.get("pull_request") is not None and want in (i.get("body") or "")), None)
+
+
+def as_pr(item):
+    """An item of the issues list that is a pull request, as settle reads it."""
+    return None if item is None else {"number": item["number"], "state": item.get("state"),
+                                      "merged": bool((item.get("pull_request") or {}).get("merged_at"))}
+
+
+def original_of(body):
+    """The original pull request's number, from the Bug issue's body."""
+    m = re.search(r"\*\*Original pull request:\*\* https://github\.com/[^/\s]+/[^/\s]+/pull/(\d+)", body or "")
+    return int(m.group(1)) if m else None
+
+
 def flaky(first_attempt_conclusion):
     return first_attempt_conclusion in RED
 
@@ -222,7 +271,7 @@ def issue_title(item):
     return short(f"Default branch red after #{item['pr']}: {item['pr_title']}", 100)
 
 
-def issue_body(item):
+def issue_body(item, reopens=True):
     repo = item["repo"]
     jobs = ", ".join(f"`{j}`" for j in item["failed"][:5])
     return f"""The default branch went red after #{item['pr']} merged, and stayed red when its failed jobs ran again, so it is not a flaky job (gate G8 of #78).
@@ -231,9 +280,9 @@ def issue_body(item):
 - **Failing run:** {item['run_url']} ({item['workflow']}: {jobs})
 - **Original pull request:** {item['pr_url']}, whose head passed the same checks.
 
-{org.APP} reverts the merge in a pull request that closes this issue, or says below why a person does. The revert goes through the gates like any change and merges on its own only within the `{LANE}` lane of policy/autonomy.yml; otherwise this issue says who does what. Fixing the cause is the original issue's, reopened.
+{org.APP} reverts the merge in a pull request that closes this issue, or says below why a person does. The revert goes through the gates like any change and merges on its own only within the `{LANE}` lane of policy/autonomy.yml; otherwise this issue says who does what. Fixing the cause is the original issue's: it stays closed while the revert is only proposed, and reopens once the revert merges.
 
-{AI_LINE}"""
+{AI_LINE}""" + (f"\n{REOPENS}" if reopens else "")
 
 
 def pr_body(item, issue):
@@ -272,6 +321,18 @@ def by_hand_comment(item, why):
     return f"""**{org.APP} did not open the revert:** {why}. A person reverts it by hand.
 
 Revert #{item['pr']} by hand: {item['pr_url']}
+
+{AI_LINE}"""
+
+
+def proposed_comment(item, url, by_hand=False):
+    """The comment on an issue the original pull request closed, once its
+    revert is proposed (#1381): where the revert is, and that the issue
+    reopens only once it merges."""
+    what = f"a person reverts it by hand, as {url} says" if by_hand else f"the revert is {url}"
+    return f"""**#{item['pr']} is to be reverted (G8):** the default branch went red after it merged; {what}.
+
+This issue stays closed while the revert is only proposed, so nothing that depends on it waits, and reopens once the revert merges. A revert turned down leaves it closed.
 
 {AI_LINE}"""
 
@@ -399,6 +460,38 @@ def issue_for(repo, sha):
     return already_issue(issues, sha)
 
 
+def revert_items(repo):
+    """Every issue and pull request labelled `revert` dilux-bot opened, in
+    every state."""
+    return [json.loads(l) for l in api_lines(
+        f"repos/{repo}/issues?state=all&labels=revert&creator={BOT}&per_page=100",
+        '.[] | {number, state, state_reason, body, pull_request, user: {login: .user.login}} | @json')]
+
+
+def is_settled(repo, number):
+    """Whether dilux-bot left its settled marker on the issue."""
+    bodies = [json.loads(l) for l in api_lines(f"repos/{repo}/issues/{number}/comments?per_page=100",
+                                               f'.[] | select(.user.login == "{BOT}") | .body | @json')]
+    return any((b or "").startswith(SETTLED) for b in bodies)
+
+
+def to_settle(repo):
+    """The Bug issues whose revert is settled now (#1381): numbers. Only a
+    closed one, or one whose revert pull request closed, has its comments
+    read, for the marker."""
+    items = revert_items(repo)
+    out = []
+    for i in items:
+        if i.get("pull_request") is not None or REOPENS not in (i.get("body") or ""):
+            continue
+        if (i.get("user") or {}).get("login", BOT) != BOT:
+            continue
+        pr = as_pr(revert_pr_of(i["number"], items))
+        if settle(i, pr) != "none" and not is_settled(repo, i["number"]):
+            out.append(i["number"])
+    return out
+
+
 def write_output(key, value):
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
@@ -491,6 +584,9 @@ def scan():
                     reverting.add(run["head_sha"])
                 if action in ("rerun", "revert"):
                     plan.append(plan_item(action, r, run, pr))
+            for n in to_settle(full):
+                say("a revert", "settle planned", f"its Bug issue #{n} is settled: the revert merged or was turned down")
+                plan.append({"kind": "settle", "repo_id": int(r["id"]), "issue": int(n)})
         except (RuntimeError, KeyError, ValueError) as e:
             say("every workflow", "not read", str(e)[:200])
     write_output("plan", json.dumps(plan, separators=(",", ":")))
@@ -539,10 +635,10 @@ def ensure_label(repo, name):
     gh("label", "create", name, "--repo", repo, "--color", spec.get("color", "B60205"), "--description", spec.get("description", ""))
 
 
-def open_issue(repo, item, tmp, comment=None):
+def open_issue(repo, item, tmp, comment=None, reopens=True):
     body = os.path.join(tmp, "issue.md")
     with open(body, "w", encoding="utf-8") as fh:
-        fh.write(issue_body(item))
+        fh.write(issue_body(item, reopens))
     issue = gh("issue", "create", "--repo", repo, "--title", issue_title(item), "--body-file", body, "--label", "revert").strip().rsplit("/", 1)[-1]
     try:
         gh("api", "-X", "PATCH", f"repos/{repo}/issues/{issue}", "-f", "type=Bug")
@@ -602,6 +698,8 @@ def act():
     if (os.environ.get("DX_AUTOPILOT", "") or "").strip().lower() == "off":
         print("Nothing is done: the organisation's DX_AUTOPILOT is off.")
         return 0
+    if planned["kind"] == "settle":
+        return act_settle(planned)
     repo, run, pr, item = read_item(planned)
     PRIVATE = item["private"]
     if planned["kind"] == "rerun":
@@ -628,6 +726,7 @@ def act():
         cannot = cannot_push(files)
         if cannot:
             issue = open_issue(repo, item, tmp, by_hand_comment(item, cannot))
+            announce(repo, item, f"https://github.com/{repo}/issues/{issue}", by_hand=True)
             print(f"The revert is a person's: the issue (#{issue}) says why.")
             return 0
         # The revert first, on a branch of its own; the issue only once it applies.
@@ -644,10 +743,11 @@ def act():
         if git("revert", "--no-edit", "--no-commit", *mainline, item["sha"], check=False).returncode != 0:
             git("revert", "--abort", check=False)
             issue = open_issue(repo, item, tmp, by_hand_comment(item, "it does not revert cleanly on today's default branch: later changes touch the same lines"))
+            announce(repo, item, f"https://github.com/{repo}/issues/{issue}", by_hand=True)
             print(f"The merge does not revert cleanly; the issue (#{issue}) says so.")
             return 0
         if git("diff", "--cached", "--quiet", check=False).returncode == 0:
-            issue = open_issue(repo, item, tmp, by_hand_comment(item, "reverting it changes nothing on today's default branch: the change is already undone, so the red has another cause"))
+            issue = open_issue(repo, item, tmp, by_hand_comment(item, "reverting it changes nothing on today's default branch: the change is already undone, so the red has another cause"), reopens=False)
             print(f"The revert would be empty; the issue (#{issue}) says so.")
             return 0
         title = revert_title(item["pr_title"])
@@ -659,7 +759,8 @@ def act():
             pbody = os.path.join(tmp, "pr.md")
             with open(pbody, "w", encoding="utf-8") as fh:
                 fh.write(pr_body(item, issue))
-            gh("pr", "create", "--repo", repo, "--base", item["default"], "--head", name, "--title", title, "--body-file", pbody, "--label", "revert")
+            revert_url = gh("pr", "create", "--repo", repo, "--base", item["default"], "--head", name, "--title", title,
+                            "--body-file", pbody, "--label", "revert").strip()
         except RuntimeError as e:
             # The issue stays, and stops the next sweep from trying again:
             # it says what failed and who does what.
@@ -670,16 +771,96 @@ def act():
                 print(f"::warning::The issue could not say so either: {detail(c)}")
             raise RuntimeError(f"the revert pull request could not be opened: {detail(e)}") from None
     gh("pr", "edit", str(item["pr"]), "--repo", repo, "--add-label", "reverted")
-    # The cause is the original issue's: it opens again for the autopilot or a person.
-    try:
-        closed = json.loads(gh("pr", "view", str(item["pr"]), "--repo", repo, "--json", "closingIssuesReferences"))
-        for ref in closed.get("closingIssuesReferences") or []:
-            gh("issue", "reopen", str(ref["number"]), "--repo", repo, "--comment",
-               f"Reopened: #{item['pr']} is reverted (#{issue}), the default branch went red after it merged.\n\n{AI_LINE}")
-    except RuntimeError as e:
-        print(f"::warning::The original issue was not reopened: {detail(e)}")
+    announce(repo, item, revert_url if revert_url.startswith("https://") else f"https://github.com/{repo}/issues/{issue}")
     print(f"The revert is open; it closes #{issue}.")
     return 0
+
+
+def act_settle(planned):
+    """A revert's Bug issue whose revert merged or was turned down (#1381),
+    read and decided again: the original issues reopen, or the revert is
+    turned down; then the settled marker, so it happens once."""
+    global PRIVATE
+    r = api(f"repositories/{planned['repo_id']}")
+    repo = r["full_name"]
+    PRIVATE = is_private(r)
+    n = int(planned["issue"])
+    issue = api(f"repos/{repo}/issues/{n}")
+    if ((issue.get("user") or {}).get("login") != BOT or issue.get("pull_request") is not None
+            or "revert" not in [l["name"] for l in issue.get("labels") or []] or REOPENS not in (issue.get("body") or "")):
+        print(f"Not a revert's Bug issue of {BOT}'s: nothing is done.")
+        return 0
+    found = revert_pr_of(n, revert_items(repo))
+    revert_pr = None
+    if found is not None:
+        full = api(f"repos/{repo}/pulls/{found['number']}")
+        if (full.get("user") or {}).get("login") != BOT or not (full.get("head") or {}).get("ref", "").startswith(f"revert/{n}-"):
+            print(f"The revert pull request is not {BOT}'s: nothing is done.")
+            return 0
+        revert_pr = {"number": full["number"], "state": full.get("state"), "merged": bool(full.get("merged_at") or full.get("merged")),
+                     "url": full.get("html_url", "")}
+    what = settle({**issue, "settled": is_settled(repo, n)}, revert_pr)
+    if what == "none":
+        print("Nothing to settle now.")
+        return 0
+    original = original_of(issue.get("body"))
+    if original is None:
+        # A refusal is a decision too: recorded with the marker, or every
+        # sweep plans this issue again and nothing ever shows it.
+        return refuse(repo, n, "the Bug issue no longer names its original pull request, so nothing is reopened or closed;"
+                               " a person settles it by hand")
+    pr = api(f"repos/{repo}/pulls/{original}")
+    labels = [l["name"] for l in pr.get("labels") or []]
+    where = (revert_pr or {}).get("url") or f"https://github.com/{repo}/issues/{n}"
+    if what == "reopen":
+        if revert_pr is not None and "reverted" not in labels:
+            issues = ", ".join(f"#{i}" for i in closed_by(repo, original)) or "none"
+            return refuse(repo, n, f"the revert ({where}) merged, but #{original} is not labelled `reverted`, so nothing is"
+                                   f" reopened; a person reopens what it closed ({issues}) by hand if the revert is right")
+        for i in closed_by(repo, original):
+            if (api(f"repos/{repo}/issues/{i}") or {}).get("state") == "closed":
+                gh("issue", "reopen", str(i), "--repo", repo, "--comment",
+                   f"Reopened: #{original} is reverted ({where}), the default branch went red after it merged; the cause is this issue's to fix.\n\n{AI_LINE}")
+        said = f"The revert of #{original} merged: its issues are reopened."
+    else:
+        # Turned down: the Bug issue closes as not planned, and the original
+        # is no longer `reverted`. Its issue was never reopened. A later
+        # sweep still finds this Bug issue (issue_for, every state), so the
+        # same merge is not proposed again.
+        if issue.get("state") != "closed":
+            gh("issue", "close", str(n), "--repo", repo, "--reason", "not planned", "--comment",
+               f"Closed as not planned: the revert ({where}) was closed without merging, so #{original} stays.\n\n{AI_LINE}")
+        if "reverted" in labels:
+            gh("pr", "edit", str(original), "--repo", repo, "--remove-label", "reverted")
+        said = f"The revert of #{original} was turned down: #{original} is no longer `reverted`, and its issues stay closed."
+    gh("issue", "comment", str(n), "--repo", repo, "--body", f"{SETTLED}\n{said}\n\n{AI_LINE}")
+    print(said if not PRIVATE else "Settled.")
+    return 0
+
+
+def refuse(repo, n, why):
+    """Settle Bug issue N without acting: the marker, with why nothing was
+    done, so the next sweep does not plan it again; and a warning."""
+    print(f"::warning::A revert's Bug issue is settled without acting: {'see its comment' if PRIVATE else why}.")
+    gh("issue", "comment", str(n), "--repo", repo, "--body", f"{SETTLED}\nSettled without acting: {why}.\n\n{AI_LINE}")
+    return 0
+
+
+def closed_by(repo, number):
+    """The numbers of the issues pull request NUMBER closed."""
+    refs = json.loads(gh("pr", "view", str(number), "--repo", repo, "--json", "closingIssuesReferences") or "{}")
+    return [int(r["number"]) for r in refs.get("closingIssuesReferences") or []]
+
+
+def announce(repo, item, url, by_hand=False):
+    """A revert proposed (#1381): each issue the original pull request
+    closed stays closed, so nothing that depends on it waits (#1347), and
+    says where the revert is. It reopens once the revert merges (settle)."""
+    try:
+        for n in closed_by(repo, item["pr"]):
+            gh("issue", "comment", str(n), "--repo", repo, "--body", proposed_comment(item, url, by_hand))
+    except RuntimeError as e:
+        print(f"::warning::The original issue was not told of the revert: {detail(e)}")
 
 
 
@@ -847,8 +1028,11 @@ def self_test():
     ror = open(os.path.join(HERE, "..", ".github", "workflows", "revert-on-red.yml"), encoding="utf-8").read()
     actjob = ror[ror.index("\n  act:"):]
     check("the act job reads no name from the plan", re.search(r"matrix\.item\.(repo|name|private)\b", actjob), None)
-    check("the act job's tokens are for the repository `locate` named", actjob.count("repositories: ${{ steps.where.outputs.name }}"), 2)
-    check("`locate` runs before any token for the repository", actjob.index("revert.py locate") < actjob.index("id: rerun") < actjob.index("id: revert"), True)
+    check("the act job's tokens are for the repository `locate` named", actjob.count("repositories: ${{ steps.where.outputs.name }}"), 3)
+    check("`locate` runs before any token for the repository", actjob.index("revert.py locate") < actjob.index("id: rerun") < actjob.index("id: revert") < actjob.index("id: settle"), True)
+    settle_step = actjob[actjob.index("id: settle"):actjob.index("- name: Act")]
+    check("#1381: the settle token asks for issues and pull requests alone",
+          sorted(re.findall(r"permission-([a-z-]+): (\w+)", settle_step)), [("issues", "write"), ("pull-requests", "write")])
 
     # scan and locate, offline, over a private repository: masked, counted, never named.
     def scan_private():

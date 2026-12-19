@@ -24,12 +24,19 @@ name: Revert on red
 #     (labelled `revert`) linking the merge, the failing run and the
 #     original pull request; a pull request `revert: <original title>` on a
 #     `revert/<issue>-…` branch, labelled `revert`, closing that issue; the
-#     label `reverted` on the original pull request; and its closed issues
-#     reopened, since the cause is still theirs. A merge that does not
+#     label `reverted` on the original pull request; and a comment on each
+#     issue it closed, which stays closed while the revert is only proposed
+#     (#1381), so nothing that depends on it waits. A merge that does not
 #     revert cleanly, or that changed workflow files (the App may not push
 #     them), gets the issue alone, saying who does what; so does a revert
 #     whose pull request could not be opened. That issue is what stops the
 #     next sweep from trying again.
+#   - a revert settled (#1381): once the revert pull request merges, or a
+#     person closes the Bug issue of a revert by hand as completed, the
+#     original issues reopen, since the cause is still theirs; once it is
+#     closed without merging, or the Bug issue as not planned, the Bug
+#     issue closes as not planned and `reverted` comes off the original.
+#     A marker comment on the Bug issue makes it happen once.
 # Nothing is reverted twice, a revert's own merge never, and nothing with
 # DX_AUTOPILOT=off or the autopilot off in the policy (the run says why).
 # The revert then goes through the gates like any change: the organisation's
@@ -155,9 +162,24 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
+      # #1381: a revert settled (merged, or turned down) reopens the
+      # original issues, or closes the Bug issue as not planned and takes
+      # `reverted` off the original pull request: a subset of the revert's.
+      - name: App token (settle, this repository)
+        id: settle
+        if: matrix.item.kind == 'settle'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.where.outputs.name }}
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Act
         env:
-          GH_TOKEN: ${{ steps.rerun.outputs.token || steps.revert.outputs.token }}
+          GH_TOKEN: ${{ steps.rerun.outputs.token || steps.revert.outputs.token || steps.settle.outputs.token }}
           ITEM: ${{ toJSON(matrix.item) }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
         run: python3 scripts/revert.py act
