@@ -23,7 +23,7 @@ What widens:
     or `constitution-merge` raised (or added); a lane's `origin` or `type`
     changed; the autopilot switched on; more rounds, runs or budget; a
     protected path (`constitution`) or a `person-merges` label removed;
-    `autopilot-mode` raised to full; `planned-release` set to auto; a
+    `autopilot-mode` raised (guided < decide < full); `planned-release` set to auto; a
     security patch's limits raised or a forbidden path removed; any other
     key added or changed
   policy/review-policy.default.yml, .github/review-policy.yml
@@ -135,12 +135,12 @@ def autonomy_widens(base, head, where):
         gone = [p for p in as_list(base.get(key)) if p not in as_list(head.get(key))]
         if gone:
             say(f"{key}: {', '.join(map(str, gone))} removed")
-    modes = {"guided": 0, "full": 1}
+    modes = {"guided": 0, "decide": 1, "full": 2}
     hm, bm = head.get("autopilot-mode") or {}, base.get("autopilot-mode") or {}
     # `mode`: the one in force once a repository's own file chose it (merge()).
     for key in ("default", "ceiling", "mode"):
         h, b = (hm or {}).get(key), (bm or {}).get(key, "guided")
-        if h is not None and modes.get(h, 2) > modes.get(b, 0):
+        if h is not None and modes.get(h, 3) > modes.get(b, 0):
             say(f"autopilot-mode.{key} raised to {h}")
     if head.get("planned-release", "confirm") != "confirm" and base.get("planned-release", "confirm") == "confirm":
         say("planned-release set to auto")
@@ -659,6 +659,11 @@ def self_test():
             ok("check: a repository choosing full in its own file widens",
                repo_autonomy_widens(full, {}, {"autopilot-mode": "full"}, "r"), ["r: autopilot-mode.mode raised to full"])
             ok("check: a repository choosing guided does not", repo_autonomy_widens(full, {"autopilot-mode": "full"}, {"autopilot-mode": "guided"}, "r"), [])
+            ok("#1346 check: guided to decide is a widening, decide to guided is not",
+               (autonomy_widens({"autopilot-mode": {"default": "guided"}}, {"autopilot-mode": {"default": "decide"}}, "p"),
+                autonomy_widens({"autopilot-mode": {"default": "decide"}}, {"autopilot-mode": {"default": "guided"}}, "p"),
+                autonomy_widens({"autopilot-mode": {"default": "decide"}}, {"autopilot-mode": {"default": "full"}}, "p")),
+               (["p: autopilot-mode.default raised to decide"], [], ["p: autopilot-mode.default raised to full"]))
             g("rm", "-q", ".github/autonomy.yml")
             g("commit", "-qm", "gone")
             ok("check: a repository deleting its own file widens", check(narrowed, g("rev-parse", "HEAD"), []),

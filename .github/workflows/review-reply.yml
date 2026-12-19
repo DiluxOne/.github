@@ -96,7 +96,7 @@ env:
   DX_BOT_ID: ${{ vars.DX_BOT_ID }}
 
 jobs:
-  # A maintainer's answer to the autopilot's question (#247, guided mode):
+  # A maintainer's answer to the autopilot's question (#247, when it asks):
   # a comment by someone with write access on an issue waiting for one
   # (`asked` on its board, #802), or on its pull request, brings the autopilot back
   # (`autopilot:continue`, added by dilux-bot, which issue-triage.yml

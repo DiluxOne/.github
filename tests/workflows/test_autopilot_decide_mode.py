@@ -1,0 +1,65 @@
+"""#1346: the autopilot takes the option it recommends, by default.
+
+C1: with no `autopilot-mode` of its own, a repository resolves to the
+organisation's default, `decide`; in that mode the Spec and the work prompts
+tell the agent to take the option it recommends for a choice inside the
+PRD's scope that can be undone, log it with `decision` (the option taken,
+the options left out, and why) and go on, with no question.
+C2: in `decide`, a choice that changes the PRD's scope, touches security,
+permissions or access, deletes data or cannot be undone is still asked with
+`finish ask`, the options numbered and the one it recommends.
+C5: a repository whose autonomy.yml says `guided` resolves to `guided`, and
+the guided prompts are today's, word for word: it asks."""
+import importlib.util
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def autopilot():
+    return load("autopilot_1346", "scripts/autopilot.py")
+
+
+def autonomy():
+    return load("autonomy_1346", "scripts/autonomy.py")
+
+
+PRD = ("### Problem\n\nThe label is long.\n\n### Scope\n\n- Shorten it.\n\n"
+       "### Acceptance criteria\n\n- C1: Given the admin, when it opens, then the label is short.\n")
+
+
+def work(ap, mode):
+    return ap.prompt_work("o/r", "7", "8", "feat/7-x", PRD, [("C1", "the label is short", None)], False, None, mode)
+
+
+# --- C1 ----------------------------------------------------------------------
+
+def test_c1_default_policy_resolves_to_decide():
+    au, ap = autonomy(), autopilot()
+    org = au.load(str(ROOT / "policy/autonomy.yml"))
+    assert org["autopilot-mode"]["default"] == "decide"
+    assert au.problems(org) == []
+    resolved = au.merge(org, {})
+    assert resolved["autopilot-mode"]["mode"] == "decide"
+    assert ap.mode_of(resolved) == "decide"
+    # Unknown modes still fall back to guided.
+    assert ap.mode_of({"autopilot-mode": {"mode": "auto"}}) == "guided"
+    assert ap.mode_of({}) == "guided"
+
+
+def test_c1_decide_prompts_take_the_recommended_option_and_log_it():
+    ap = autopilot()
+    w = work(ap, "decide")
+    assert "take the option you recommend" in w
+    assert "decision" in w and "the options you left out" in w
+    assert "go on" in w
+    s = ap.prompt_spec("o/r", 7, PRD, mode="decide")
+    assert "take the option you recommend" in s
+    assert "do not pick" not in s

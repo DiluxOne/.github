@@ -312,9 +312,10 @@ REPRO = repro.LANE
 
 
 def mode_of(policy):
-    """guided or full: the policy in force (#247); guided when unsure."""
+    """guided, decide or full: the policy in force (#247, #1346); guided
+    when unsure."""
     m = (policy.get("autopilot-mode") or {}).get("mode") or (policy.get("autopilot-mode") or {}).get("default")
-    return m if m in ("guided", "full") else "guided"
+    return m if m in ("guided", "decide", "full") else "guided"
 
 
 def within(level, cap):
@@ -4424,6 +4425,9 @@ def guided_spec(mode):
         return ("\n\nWhen there is more than one reasonable way to do it, and the choice is one a maintainer would care about "
                 "(what a user sees or does, behaviour, stored data, a public interface), do not pick: describe each option in "
                 "Spec: approach, with the one you recommend and why. The next step asks the maintainer." + ASK_NOW)
+    if mode == "decide":
+        return ("\n\nWhen there is more than one reasonable way to do it, take the option you recommend: write in Spec: approach "
+                "the option taken, the options you left out, and why." + ASK_NOW)
     return ("\n\nWhen there is more than one reasonable way to do it, pick the one that fits the repository best and say in "
             "Spec: approach which you chose and why." + ASK_NOW)
 
@@ -4448,6 +4452,10 @@ def guided_work(mode, env):
                        f"behaviour, stored data, a public interface), and no answer above settles it: do not pick. Run "
                        f"`{env} {HELPER} finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"` and end. "
                        f"A choice of how, invisible to anyone (a name, an internal structure), is yours: log it with decision.")
+    if mode == "decide":
+        return (f"\n\nThe Spec was the moment for questions: decide within the PRD and the Spec wherever they settle it. "
+                f"When the Spec leaves a choice open, or you meet one, and no answer above settles it: take the option you recommend, "
+                f"log it with `{env} {HELPER} decision \"<the option taken, the options you left out, and why>\"` and go on, with no question.")
     return "\n\nWhen you meet a choice, pick the one that fits best and log it with decision; stop only when you cannot go on."
 
 
@@ -6079,6 +6087,11 @@ A class on html.
           ("finish ask" in pg, "finish ask" in pf, "boss: do A" in pa and "their answer decides it" in pa), (True, False, True))
     pb = prompt_work("o/r", "7", "8", "b", "x", [("C1", "a", None)], True, None, "guided", "\n \n")
     check("#459: a whitespace-only answer is no answer", ("their answer decides it" in pb, "<answer>" in pb, "<answer>\nboss: do A\n</answer>" in pa), (False, False, True))
+    pd = prompt_work("o/r", "7", "8", "b", "x", [("C1", "a", None)], False, None, "decide", "")
+    check("#1346 C1 decide: takes the option it recommends, logs it with decision, goes on; the Spec says what it took",
+          ("take the option you recommend" in pd, "decision \"<the option taken, the options you left out, and why>\"" in pd,
+           "take the option you recommend" in prompt_spec("o/r", 7, "x", mode="decide"), mode_of({"autopilot-mode": {"mode": "decide"}})),
+          (True, True, True, "decide"))
     check("#247 spec: guided lists the options, full picks", ("do not pick" in prompt_spec("o/r", 7, "x", mode="guided"), "pick the one that fits" in prompt_spec("o/r", 7, "x", mode="full")), (True, True))
     check("C3: stopped when the agent said why", end_verdict("start", "5", True, True, 1, 2, False, 1, 5), "stopped")
     check("C3: silent when it just ended", end_verdict("start", "5", True, False, 1, 2, False, 1, 5), "silent")
