@@ -13,6 +13,8 @@ followed into the branch of `main` that matches the subcommand
 module-level function and constant that branch reaches, transitively. It
 reads the rollup when one of them holds the text `statusCheckRollup`."""
 import ast
+import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -189,3 +191,56 @@ def test_sweep_token_reads_the_checks_of_a_private_repository():
     # ...so in a private repository the token must ask both reads.
     assert with_.get("permission-checks") == "read", "the sweep's App token does not ask checks: read"
     assert with_.get("permission-statuses") == "read", "the sweep's App token does not ask statuses: read"
+
+
+# C2 -------------------------------------------------------------------------
+
+HEAD = "a" * 40
+
+
+def _autopilot():
+    spec = importlib.util.spec_from_file_location("autopilot_status_reads", SCRIPTS / "autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_private_repositorys_stalled_green_decision_runs_again(tmp_path, monkeypatch):
+    """A private repository: GitHub answers the rollup's query only to a
+    token that asks checks and statuses (read from the shipped step), and
+    the green pull request whose decision stalled has its decision job re-run."""
+    job = sweep_job()
+    step = step_named(job, "Run the merge decision again")
+    with_ = app_tokens(job)[TOKEN_REF.search(step["env"]["GH_TOKEN"]).group(1)]
+    assert with_.get("permission-actions") == "write"  # the re-run itself
+    reads = token_asks_status(with_)
+    fx = tmp_path / "fx"
+    fx.mkdir()
+    for k, v in (("RECEIPTS_FIXTURE", str(fx)), ("GITHUB_REPOSITORY", "o/private"), ("DX_BOT_APP", "dilux-bot"),
+                 ("DX_BOT_LOGIN", "dilux-bot[bot]"), ("LATEST_REF", "c" * 40)):
+        monkeypatch.setenv(k, v)
+    for k in ("PR", "NUMBER", "BODY"):
+        monkeypatch.delenv(k, raising=False)
+    ap = _autopilot()
+    node = {"number": 8, "isDraft": False, "headRefOid": HEAD,
+            "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {
+                "state": "PENDING", "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                    {"__typename": "CheckRun", "name": "Review", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+    calls = []
+
+    def fake_gh(*args, input_text=None):
+        a = [str(x) for x in args]
+        calls.append(a)
+        if a[:2] == ["api", "graphql"]:
+            if not reads:
+                raise RuntimeError("GraphQL: Resource not accessible by integration (repository.pullRequests.nodes.0.commits.nodes.0.commit.statusCheckRollup)")
+            return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [node]}}}})
+        if a[:1] == ["api"] and a[1].startswith("repos/o/private/actions/runs?"):
+            return json.dumps({"workflow_runs": [{"id": 55, "status": "completed", "head_sha": HEAD}]})
+        if a[:1] == ["api"] and a[1].startswith("repos/o/private/actions/runs/55/jobs"):
+            return json.dumps({"jobs": [{"id": 900, "name": "Pipeline / Auto-merge / Auto-merge decision"}]})
+        return ""
+
+    monkeypatch.setattr(ap, "gh", fake_gh)
+    assert ap.main(["sweep", "decision-rerun"]) == 0, "the step fails: its token cannot read the private repository's checks"
+    assert ["api", "-X", "POST", "repos/o/private/actions/jobs/900/rerun"] in calls, calls
