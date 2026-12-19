@@ -813,7 +813,9 @@ jobs:
   # answer) leaves the issue `awaiting-acceptance`, the comment says the
   # check did not run, with the run's link (choice 1A): a broken check never
   # blocks an issue. It asks only for what is missing, never for the PRD's
-  # size.
+  # size. The test repository (#1386, autopilot.py `fixed`) calls no model:
+  # its release scenarios try the flow, never a model, so its fit check
+  # takes prd-fit.py's fixed answer (enough, no gap, no dependency).
   fit:
     name: Can it be built as written (G1)
     needs: [ready, shape]
@@ -876,6 +878,12 @@ jobs:
             --jq '[.[] | select(.pull_request | not) | {number, title, body: ((.body // "")[:600])}]' | jq -s 'add // [] | .[:200]' > "$RUNNER_TEMP/issues.json"; then
             echo "::warning::The open issues could not be read: no dependency can be named."; echo '[]' > "$RUNNER_TEMP/issues.json"
           fi
+          # The test repository (#1386): no model, the fixed answer. A read
+          # that fails is not the test repository: the model runs as ever.
+          if fixed=$(python3 .dx-central/scripts/autopilot.py fixed) && [ -n "$fixed" ]; then
+            echo "fixed=true" >> "$GITHUB_OUTPUT"
+            echo "The test repository: the fit check's fixed answer, no model."; exit 0
+          fi
           eof="DX_$(openssl rand -hex 16)"
           { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" ISSUES="$RUNNER_TEMP/issues.json" python3 .dx-central/scripts/prd-fit.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
       - name: A model with Read, Glob and Grep reads the repository
@@ -909,9 +917,12 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           NUMBER: ${{ github.event.issue.number }}
           OUT: ${{ steps.model.outputs.structured_output }}
+          FIXED: ${{ steps.inputs.outputs.fixed }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # The test repository's fixed answer (#1386), in place of the model's.
+          if [ -z "$OUT" ] && [ "$FIXED" = true ]; then OUT=$(python3 .dx-central/scripts/prd-fit.py fixed); export OUT; fi
           [ -s "$RUNNER_TEMP/body.md" ] || gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
           [ -s "$RUNNER_TEMP/issues.json" ] || echo '[]' > "$RUNNER_TEMP/issues.json"
           [ -n "$OUT" ] || echo "::warning::The fit check did not run (no answer from the model): #$NUMBER is awaiting-acceptance, and its comment says so."
