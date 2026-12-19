@@ -6,8 +6,9 @@ the callers for a permission they did not grant, and every repository's
 `Issues` run ended in `startup_failure` (#585). This holds every reusable
 workflow of .github/workflows to its shipped callers (workflow-templates/,
 which `sync-repos.py callers` writes into every repository, and
-org-pull-request.yml, the organisation's required workflow), and to the
-reusable workflows that call it in turn:
+org-pull-request.yml, the organisation's required workflow), to this
+repository's own callers (its workflows that are not reusable, #1349), and
+to the reusable workflows that call it in turn:
 
   - each job's `permissions` (its own, else its workflow's) within what the
     calling job grants (its own, else its workflow's; a caller that names
@@ -199,20 +200,23 @@ def check(root=ROOT, central=None):
     workflows = {os.path.basename(p): load(p) for p in paths}
     reusables = {n: d for n, d in workflows.items() if reusable(d)}
     out = []
-    for pattern in SHIPPED:
-        for path in sorted(glob.glob(os.path.join(root, pattern))):
-            doc = load(path)
-            top = perms(doc.get("permissions"))
-            rel = os.path.relpath(path, root)
-            for jname, job in (doc.get("jobs") or {}).items():
-                name = callee(job.get("uses"), central)
-                if not name:
-                    continue
-                if name not in reusables:
-                    out.append(f"{rel} job `{jname}`: calls {name}, which is not a reusable workflow here")
-                    continue
-                granted = perms(job.get("permissions")) if "permissions" in job else top
-                out += contract(name, reusables[name], job, reusables, granted, central, (f"{rel} job `{jname}`",))
+    # The shipped callers, and this repository's own (#1349: pull-request.yml
+    # gave test-first.yml less than it asked, and its run never started).
+    callers = [p for pattern in SHIPPED for p in sorted(glob.glob(os.path.join(root, pattern)))]
+    callers += [p for p in paths if not reusable(workflows[os.path.basename(p)]) and p not in callers]
+    for path in callers:
+        doc = load(path)
+        top = perms(doc.get("permissions"))
+        rel = os.path.relpath(path, root)
+        for jname, job in (doc.get("jobs") or {}).items():
+            name = callee(job.get("uses"), central)
+            if not name:
+                continue
+            if name not in reusables:
+                out.append(f"{rel} job `{jname}`: calls {name}, which is not a reusable workflow here")
+                continue
+            granted = perms(job.get("permissions")) if "permissions" in job else top
+            out += contract(name, reusables[name], job, reusables, granted, central, (f"{rel} job `{jname}`",))
     out += tokens(workflows)
     out += one_ref(workflows, central)
     out += refused(root)
@@ -307,6 +311,11 @@ def self_test():
         open(os.path.join(wf, "triage.yml"), "a").write("  more:\n    permissions: {contents: read}\n    uses: ./.github/workflows/inner.yml\n")
         ok("#585: a nested call asks no more than the outer caller grants",
            check(root, "O/.github"), ["inner.yml job `go` (called by triage.yml job `more`): asks actions: write (granted none)"])
+        # #1349: this repository's own caller (not shipped) is held too.
+        open(os.path.join(wf, "own.yml"), "w").write("on: pull_request\njobs:\n  t:\n    permissions: {contents: read}\n    uses: ./.github/workflows/inner.yml\n")
+        ok("#1349: a job asks no more than this repository's own caller grants",
+           "inner.yml job `go` (called by .github/workflows/own.yml job `t`): asks actions: write (granted none)" in check(root, "O/.github"), True)
+        os.unlink(os.path.join(wf, "own.yml"))
         os.unlink(os.path.join(wf, "inner.yml"))
         open(os.path.join(wf, "triage.yml"), "w").write("on: {workflow_call: {}}\njobs:\n  a:\n    runs-on: x\n    steps: []\n")
         open(os.path.join(wf, "issues.yml"), "w").write("on: issues\njobs:\n  t:\n    uses: O/.github/.github/workflows/triage.yml@v7\n")

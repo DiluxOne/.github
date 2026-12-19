@@ -37,6 +37,12 @@ request cannot exempt itself:
              slug); left out, the checkout's own name
   not-tests  [globs]: never a test, whatever `tests` says (release
              scenarios, fixtures, expected outputs)
+  jobs       (#1349) the most parallel jobs the tests are spread over, an
+             integer from 1 to 20; left out, 1. There is no limit on the
+             number of tests: the plan's `shards` cut them in as many jobs
+             as their ways' `minutes` (base and head) need within a job's
+             budget (BUDGET_MINUTES), up to `jobs`; tests of one way and
+             folder stay together, so a job's setup runs once for them
 
 The verdict:
   - a pull request whose type is neither `fix` nor `feat` (`docs`, `style`,
@@ -64,14 +70,29 @@ The verdict:
                          (1: read kinds/ and repos.yml at BASE in DIR too,
                          the organisation's own repository): result=pass|
                          fail|run, type, message, tests (JSON), setup
-                         (JSON), to $GITHUB_OUTPUT too; exit 1 on fail;
+                         (JSON), shards (JSON [{id, tests}]), jobs, to
+                         $GITHUB_OUTPUT too; exit 1 on fail;
                          PLAN_FILE (#1149): the plan as JSON there too
-  test-first.py run      TESTS (plan's JSON), TYPE, BASE, HEAD, DIR,
-                         CENTRAL: each test at the base and at the head,
-                         then the verdict; exit 1 when it fails;
-                         RESULTS_FILE (#1149): {ok, message, results} there
+  test-first.py run      TESTS (plan's JSON, or a shard's), TYPE, BASE,
+                         HEAD, DIR, CENTRAL, ALL_TESTS (#1349: the plan's,
+                         kept out of the base's tree too), STARTED (#1349:
+                         the job's start, epoch seconds; past the first, a
+                         test whose way's minutes no longer fit the job's
+                         budget is not started, and is unreached), GATHERED
+                         (#1349: 1 for one job of several, which gives no
+                         verdict and exits 0): each test
+                         at the base and at the head, then the verdict; exit 1
+                         when it fails; RESULTS_FILE (#1149): {ok,
+                         message, results, unreached} there
   test-first.py verdict  TYPE, RESULTS (JSON [{test, base, head}]): the
                          verdict alone; exit 1 when it fails
+  test-first.py again    (#1349) TESTS (plan's), JOBS, RESULTS_DIR: the
+                         tests no job reached, as shards again (count,
+                         shards, to $GITHUB_OUTPUT)
+  test-first.py gather   (#1349) TESTS (plan's), TYPE, RESULTS_DIR (every
+                         job's results file): one verdict from them all,
+                         a test with no result counted as unreached;
+                         exit 1 when it fails
   test-first.py --test   self-test
 
 The message goes to the job summary ($GITHUB_STEP_SUMMARY) too.
@@ -84,6 +105,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -92,9 +114,18 @@ import repos_conf  # noqa: E402
 # The types whose pull request alters behaviour the check tests.
 TESTED = ("fix", "feat")
 KEY = "test-first"
-KEYS = {"setup", "tests", "not-tests", "folder"}
-# A pull request with more tests than this is asked to split (Spec: threats).
-MAX_TESTS = 20
+KEYS = {"setup", "tests", "not-tests", "folder", "jobs"}
+# #1349: no limit on the number of tests; they are spread over parallel jobs
+# (`shards`), as many as their ways' minutes need, up to the declaration's
+# `jobs:` (1 when it has none, at most JOBS_MAX).
+JOBS_MAX = 20
+# The `run` job's timeout-minutes in .github/workflows/test-first.yml, and
+# the margin kept for its setup and its upload: a job's budget for its tests.
+JOB_MINUTES = 90
+MARGIN_MINUTES = 15
+BUDGET_MINUTES = JOB_MINUTES - MARGIN_MINUTES
+# A way's `minutes` when it says none, as scripts/repro-run.sh reads it.
+DEFAULT_MINUTES = 15
 # What a test's path may hold: it reaches a shell through the scripts.
 SAFE_PATH = re.compile(r"[A-Za-z0-9_@+.-]+(?:/[A-Za-z0-9_@+.-]+)*")
 OUTCOMES = ("reproduced", "passed", "broken", "limit")
@@ -145,6 +176,8 @@ def merged(*layers):
         out["not-tests"] += list(layer.get("not-tests") or [])
         if "folder" in layer:
             out["folder"] = layer["folder"]
+        if "jobs" in layer:
+            out["jobs"] = layer["jobs"]
         out["unknown"] = sorted(set(out.get("unknown", [])) | (set(layer) - KEYS))
     return out
 
@@ -172,6 +205,9 @@ def problems(decl, ways):
             out.append(f"{KEY}.tests[{i}].way: '{entry.get('way')}' is no way of its `repro:` ({', '.join(ways) or 'none'})")
     if not all(isinstance(g, str) and g for g in decl["not-tests"]):
         out.append(f"{KEY}.not-tests: a list of globs")
+    jobs = decl.get("jobs")
+    if jobs is not None and not (isinstance(jobs, int) and not isinstance(jobs, bool) and 1 <= jobs <= JOBS_MAX):
+        out.append(f"{KEY}.jobs: an integer from 1 to {JOBS_MAX}, the most jobs the tests are spread over")
     folder = decl.get("folder")
     if folder is not None and not (isinstance(folder, dict) and set(folder) == {"glob", "pattern"}
                                    and all(isinstance(folder[k], str) and folder[k] for k in folder)):
@@ -318,8 +354,10 @@ def missing_message(kind_of_pr, decl):
 def plan(root, central, title, base, head, name, number, at_base=False):
     """What the check does for the pull request: {result: pass|fail|run,
     type, message, tests: [{test, way, sandbox, spec}], setup: [commands]},
-    and, when it fails, its reason (#1149): `declaration` (the repository's,
-    none or not valid), `no-test`, `path` or `too-many` (the change's)."""
+    shards: [{id, tests}] (#1349: the tests spread over parallel jobs),
+    jobs (the declaration's cap on them), and, when it fails, its reason
+    (#1149): `declaration` (the repository's, none or not valid), `no-test`
+    or `path` (the change's)."""
     kind_of_pr, bang = pr_type(title)
     out = {"result": "pass", "type": kind_of_pr, "message": "", "tests": [], "setup": []}
     if kind_of_pr not in TESTED:
@@ -354,11 +392,6 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         out["reason"] = "path"
         out["message"] = f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it."
         return out
-    if len(tests) > MAX_TESTS:
-        out["reason"] = "too-many"
-        out["message"] = (f"Test first: this pull request adds or changes {len(tests)} tests, more than the {MAX_TESTS} the check "
-                          "runs at the base and at the head: split it.")
-        return out
     for path, way_name in tests:
         way = repro["ways"][way_name]
         # The kind goes with the test: the sandbox runs that kind's unit
@@ -367,19 +400,68 @@ def plan(root, central, title, base, head, name, number, at_base=False):
                              "spec": spec_of(way, path, number, central, kind), "kind": kind,
                              "folder": folder_of(root, head, decl.get("folder"))})
     out["setup"] = decl["setup"]
+    out["jobs"] = decl.get("jobs") or 1
+    out["shards"] = shards(out["tests"], out["jobs"])
     out["result"] = "run"
-    out["message"] = "Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head."
+    out["message"] = ("Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head"
+                      + (f", in {len(out['shards'])} jobs." if len(out["shards"]) > 1 else "."))
     return out
+
+
+def minutes_of(test):
+    """The most minutes TEST (a plan's entry) takes on one side: its way's
+    `minutes`, DEFAULT_MINUTES when it says none or nothing valid."""
+    try:
+        return max(1, int((test.get("spec") or {}).get("minutes") or DEFAULT_MINUTES))
+    except (TypeError, ValueError):
+        return DEFAULT_MINUTES
+
+
+def shards(tests, cap, budget=BUDGET_MINUTES):
+    """TESTS (a plan's entries) spread over parallel jobs (#1349):
+    [{id, tests}]. As many as their ways' minutes, at the base and at the
+    head, need within a job's BUDGET, at least 1, at most CAP (and never
+    more than the tests). Ordered by way, then folder, then path, and cut
+    in runs of about the same minutes, so tests of one way and folder stay
+    together (a job's setup is done once for them) and the split is the
+    same on every run. Pure."""
+    if not tests:
+        return []
+    order = sorted(tests, key=lambda t: (str(t.get("way") or ""), os.path.dirname(t["test"]), t["test"]))
+    costs = [2 * minutes_of(t) for t in order]
+    total = sum(costs)
+    try:
+        cap = max(1, int(cap or 1))
+    except (TypeError, ValueError):
+        cap = 1
+    n = max(1, min(cap, -(-total // max(1, budget)), len(order)))
+    parts = [[] for _ in range(n)]
+    done = 0
+    for test, cost in zip(order, costs):
+        parts[min(n - 1, int((done + cost / 2) * n / total))].append(test)
+        done += cost
+    return [{"id": i, "tests": part} for i, part in enumerate(p for p in parts if p)]
 
 
 TESTS_ALONE = "tests"  # the type a change to tests alone is judged as (#1264)
 
 
-def verdict(kind_of_pr, results):
+def verdict(kind_of_pr, results, unreached=()):
     """(passed, message) from each test's outcome at the base and at the
-    head ({test, base, head}, each one of OUTCOMES)."""
+    head ({test, base, head}, each one of OUTCOMES), of every job; UNREACHED,
+    the tests no job reached (#1349)."""
     def names(rs):
         return ", ".join(f"`{r['test']}`" for r in rs)
+    if unreached:
+        # #1349: a test no job reached is neither passed nor failed, and
+        # without it there is no verdict, which never passes the check.
+        said = (f"Test first: {', '.join(f'`{p}`' for p in unreached)} did not run: no job reached "
+                f"{'it' if len(unreached) == 1 else 'them'} before its time ran out, the job that runs again what was not reached "
+                "included. A test that did not run counts neither as passed nor as failed, and the check has no verdict without it, "
+                "which never passes it: the repository's `jobs:` (its `test-first:` declaration) spreads the tests over more jobs.")
+        if results:
+            said += " " + verdict(kind_of_pr, results)[1]
+        return False, said
     if not results:
         return False, "A test that fails before the change is missing: no test ran."
     limited = [r for r in results if "limit" in (r["base"], r["head"]) or r["base"] not in OUTCOMES or r["head"] not in OUTCOMES]
@@ -414,6 +496,36 @@ def verdict(kind_of_pr, results):
                            "the feature adds. A feature's test asserts on what it runs (a script's exit code and output, a "
                            "function's result), so that the base fails an assertion.")
     return True, f"Test first: {names(proving)} fails at the base and passes at the head."
+
+
+def gathered(expected, docs):
+    """(results, unreached) of the tests EXPECTED (paths, the plan's) from
+    the results files of every job (DOCS, each {results, ...}) (#1349):
+    each test's first result, in the plan's order; a test no file has a
+    result for (its job ran out of time before it, or was cancelled or
+    lost and left no file) is unreached, never passed nor failed. A result
+    for a test the plan did not name is left out. Pure."""
+    found = {}
+    for doc in docs:
+        for r in (doc.get("results") if isinstance(doc, dict) else None) or []:
+            if isinstance(r, dict) and r.get("test") in expected and r["test"] not in found:
+                found[r["test"]] = r
+    return [found[p] for p in expected if p in found], [p for p in expected if p not in found]
+
+
+def read_results(folder):
+    """The results files (*.json) under FOLDER, the jobs' artifacts: those
+    that cannot be read are left out (their tests are then unreached)."""
+    docs = []
+    for here, _, names in sorted(os.walk(folder or ".")):
+        for name in sorted(names):
+            if name.endswith(".json"):
+                try:
+                    with open(os.path.join(here, name), encoding="utf-8") as fh:
+                        docs.append(json.load(fh))
+                except (OSError, ValueError):
+                    continue
+    return docs
 
 
 def outcome_of(text):
@@ -488,15 +600,42 @@ def run_one(root, central, test, ref, test_ref, out_dir, support=()):
     return found if found in OUTCOMES else "limit"
 
 
-def run(root, central, tests, kind_of_pr, base, head):
-    results = []
+def run(root, central, tests, kind_of_pr, base, head, others=()):
+    ok, message, results, _ = run_reaching(root, central, tests, kind_of_pr, base, head, others=others)
+    return ok, message, results
+
+
+def run_reaching(root, central, tests, kind_of_pr, base, head, others=(), deadline=None, saved=None):
+    """Each of TESTS at the base and at the head, then the verdict:
+    (ok, message, results, unreached). OTHERS, the paths of the plan's
+    other tests (another job's, #1349), stay out of the base's tree as
+    these do. DEADLINE (epoch seconds): a test past the job's first whose
+    way's minutes, at the base and at the head, no longer fit is not
+    started, and is unreached. SAVED: a file the results so far are
+    written to after each test, the rest as unreached."""
+    results, unreached = [], []
     files = changed(root, base, head)
+    every = {t["test"] for t in tests} | set(others or ())
+
+    def keep():
+        # #1349: what the job has so far, so a job cut short still says it.
+        if saved:
+            with open(saved, "w", encoding="utf-8") as fh:
+                json.dump({"ok": False, "message": "", "results": results,
+                           "unreached": unreached + [t["test"] for t in tests[len(results) + len(unreached):]]}, fh)
+    keep()
     with tempfile.TemporaryDirectory() as tmp:
         for i, test in enumerate(tests):
             if not SAFE_PATH.fullmatch(test["test"]) or ".." in test["test"].split("/"):
                 raise ValueError(f"not a test path: {test['test']!r}")
+            # #1349: past the first, a test whose way's minutes (both sides)
+            # no longer fit before DEADLINE is not started: unreached.
+            if deadline is not None and results and time.time() + 2 * 60 * minutes_of(test) > deadline:
+                unreached.append(test["test"])
+                keep()
+                continue
             at_base = run_one(root, central, test, base, head, os.path.join(tmp, f"{i}-base"),
-                              support_files(files, test["test"], {t["test"] for t in tests}))
+                              support_files(files, test["test"], every))
             at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
             result = {"test": test["test"], "base": at_base, "head": at_head}
             # #1047: why a side could not run, read before its folder goes.
@@ -505,15 +644,17 @@ def run(root, central, tests, kind_of_pr, base, head):
             if why:
                 result["why"] = why
             results.append(result)
-    ok, message = verdict(kind_of_pr, results)
-    return ok, message, results
+            keep()
+    ok, message = verdict(kind_of_pr, results, unreached)
+    return ok, message, results, unreached
 
 
-def summary(message, results=()):
+def summary(message, results=(), unreached=()):
     lines = ["### Test first", "", message, ""]
-    if results:
+    if results or unreached:
         lines += ["| Test | At the base | At the head |", "| --- | --- | --- |"]
         lines += [f"| `{r['test']}` | {r['base']} | {r['head']} |" for r in results]
+        lines += [f"| `{p}` | did not run | did not run |" for p in unreached]
         lines.append("")
         for r in results:
             for side, words in SIDES:
@@ -578,6 +719,23 @@ def self_test():
     check("#1047 one that could not run says why, side by side, and never asks for a re-run",
           (ok, "`t.py` could not run at the base: The run ended before any test reported" in msg, "again" in msg), (False, True, False))
     check("#1047 its last error lines are fenced longer than any backticks in them", fence(["a ``` b"]), "````\na ``` b\n````")
+    many = [{"test": f"tests/{d}/test_{i}.py", "way": "py", "spec": {"minutes": 2}} for d in ("a", "b") for i in range(3)]
+    check("#1349 C2: three tests are one shard", [len(x["tests"]) for x in shards(many[:3], 6)], [3])
+    check("#1349 C1: the shards hold every test once, a folder together, the same every run",
+          ([[t["test"][6] for t in x["tests"]] for x in shards(many[::-1], 6, budget=12)], shards(many, 6, budget=12) == shards(many[::-1], 6, budget=12)),
+          ([["a", "a", "a"], ["b", "b", "b"]], True))
+    check("#1349 the shards never pass the cap", len(shards(many, 2, budget=1)), 2)
+    check("#1349 no test, no shard", shards([], 3), [])
+    check("#1349 a way with no minutes counts DEFAULT_MINUTES", minutes_of({"spec": {}}), DEFAULT_MINUTES)
+    check("#1349 the cap is an integer from 1 to JOBS_MAX",
+          [bool(problems(merged({"tests": [{"paths": ["t/*.py"], "way": "py"}], "jobs": j}), {"py": {}})) for j in (1, 20, 0, 21, True, "3")],
+          [False, False, True, True, True, True])
+    docs = [{"results": [{"test": "a", "base": "reproduced", "head": "passed"}, {"test": "z", "base": "passed", "head": "passed"}]},
+            {"results": [{"test": "a", "base": "passed", "head": "passed"}]}, "not a dict"]
+    check("#1349 C3: every job's results gathered, each test's first, a test with none unreached, one not planned left out",
+          gathered(["a", "b"], docs), ([{"test": "a", "base": "reproduced", "head": "passed"}], ["b"]))
+    ok, msg = verdict("fix", [{"test": "a", "base": "reproduced", "head": "passed"}], ["b"])
+    check("#1349 C4: a test no job reached fails the check, named, as not run", (ok, "`b` did not run" in msg, "`a` fails at the base" in msg), (False, True, True))
 
     with tempfile.TemporaryDirectory() as d:
         def sh(*args, cwd=d):
@@ -634,19 +792,54 @@ def main():
             with open(os.environ["PLAN_FILE"], "w", encoding="utf-8") as fh:
                 json.dump(p, fh)
         emit({"result": p["result"], "type": p["type"], "message": p["message"],
-              "tests": json.dumps(p["tests"], separators=(",", ":")), "setup": json.dumps(p["setup"], separators=(",", ":"))})
+              "tests": json.dumps(p["tests"], separators=(",", ":")), "setup": json.dumps(p["setup"], separators=(",", ":")),
+              "shards": json.dumps(p.get("shards") or [], separators=(",", ":")), "jobs": str(p.get("jobs") or 1)})
         if p["result"] == "fail":
             print(f"::error::{p['message']}")
             return 1
         return 0
     if args == ["run"]:
         tests = json.loads(os.environ.get("TESTS") or "[]")
-        ok, message, results = run(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1", os.environ.get("HEAD") or "HEAD")
-        print(summary(message, results))
+        # #1349: the plan's every test, when these are one job's of several.
+        others = [t["test"] for t in json.loads(os.environ.get("ALL_TESTS") or "[]") if isinstance(t, dict) and "test" in t]
+        # #1349: the job's start (epoch seconds): its tests keep to its budget.
+        started = os.environ.get("STARTED") or ""
+        deadline = int(started) + BUDGET_MINUTES * 60 if started.isdigit() else None
+        ok, message, results, unreached = run_reaching(root, central, tests, os.environ.get("TYPE") or "", os.environ.get("BASE") or "HEAD^1",
+                                                       os.environ.get("HEAD") or "HEAD", others=others, deadline=deadline,
+                                                       saved=(os.environ.get("RESULTS_FILE") or None) if os.environ.get("GATHERED") == "1" else None)
         if os.environ.get("RESULTS_FILE"):
-            # #1149: the verdict and each test's outcomes, for the autopilot.
+            # #1149: the verdict and each test's outcomes, for the autopilot
+            # and (#1349) for the job that gathers every job's.
             with open(os.environ["RESULTS_FILE"], "w", encoding="utf-8") as fh:
-                json.dump({"ok": ok, "message": message, "results": results}, fh)
+                json.dump({"ok": ok, "message": message, "results": results, "unreached": unreached}, fh)
+        if os.environ.get("GATHERED") == "1":
+            # #1349: one job of several: its part alone has no verdict (the
+            # test that fails at the base may be another job's), so it never
+            # fails on it; the job that gathers every job's results does.
+            print(summary(f"Test first: this job's {len(tests)} tests ran, {len(unreached)} not reached; the verdict comes from "
+                          "every job's results, in the job \"Test first (every job's results)\".", results, unreached))
+            return 0
+        print(summary(message, results, unreached))
+        if not ok:
+            print(f"::error::{message}")
+        return 0 if ok else 1
+    if args == ["again"]:
+        # #1349: the tests no job reached, spread again over at most JOBS.
+        plan_tests = [t for t in json.loads(os.environ.get("TESTS") or "[]") if isinstance(t, dict) and "test" in t]
+        _, unreached = gathered([t["test"] for t in plan_tests], read_results(os.environ.get("RESULTS_DIR")))
+        left = [t for t in plan_tests if t["test"] in unreached]
+        jobs = os.environ.get("JOBS") or ""
+        split = shards(left, int(jobs) if jobs.isdigit() else 1)
+        print("Test first: " + (f"{', '.join(f'`{p}`' for p in unreached)} not reached: they run again." if unreached else "every test was reached."))
+        emit({"count": str(len(left)), "shards": json.dumps(split, separators=(",", ":"))})
+        return 0
+    if args == ["gather"]:
+        # #1349: one verdict from the results files of every job.
+        expected = [t["test"] for t in json.loads(os.environ.get("TESTS") or "[]") if isinstance(t, dict) and "test" in t]
+        results, unreached = gathered(expected, read_results(os.environ.get("RESULTS_DIR")))
+        ok, message = verdict(os.environ.get("TYPE") or "", results, unreached)
+        print(summary(message, results, unreached))
         if not ok:
             print(f"::error::{message}")
         return 0 if ok else 1

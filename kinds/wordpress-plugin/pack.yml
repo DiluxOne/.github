@@ -533,6 +533,9 @@ repro:
 # tests site, the one `tests-cli` changes (#1144). A fixture or a
 # screenshot is never a test.
 test-first:
+  # #1349: the most parallel jobs its tests are spread over (no limit on
+  # how many tests: as many jobs as their ways' minutes need, up to this).
+  jobs: 6
   setup:
     - composer install --no-interaction --prefer-dist --no-progress
   tests:
