@@ -224,7 +224,9 @@ def test_c2_the_run_is_its_reproduction_and_the_autopilot_may_start():
 
 def repro_jobs():
     import yaml
-    return yaml.safe_load((ROOT / ".github/workflows/issue-repro.yml").read_text(encoding="utf-8"))["jobs"]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/issue-repro.yml").read_text(encoding="utf-8"))["jobs"]
+    assert "run-bug" in jobs and "run-autopilot" in jobs, sorted(jobs)
+    return jobs
 
 
 def event(action="opened", author=BOT, sender=BOT, body=None):

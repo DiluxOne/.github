@@ -73,6 +73,7 @@ def test_issue_repro_accepts_it_with_no_attempt():
     wf = yaml.safe_load((ROOT / ".github/workflows/issue-repro.yml").read_text(encoding="utf-8"))["jobs"]
     write_if = " ".join(str(wf["write"]["if"]).split())
     assert "Reproduced by: https://github.com/" in write_if and "!(" in write_if
+    assert "run-bug" in wf and "run-autopilot" in wf, sorted(wf)
     job = wf["run-bug"]
     cond = " ".join(str(job["if"]).split())
     assert "startsWith(github.event.issue.body, '<!-- dx-release-lane')" in cond and "vars.DX_BOT_LOGIN" in cond
