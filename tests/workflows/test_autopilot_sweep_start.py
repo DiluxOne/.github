@@ -71,6 +71,9 @@ elif cmd[:1] == ["may-start"]:
     if seen["ISSUE_TYPE"] == "Bug" and "reproduce:" not in (seen["REPO_POLICY_TEXT"] or ""):
         print("a bug needs a way to reproduce it"); sys.exit(2)
     print("ready")
+elif cmd[:1] == ["blockers"]:
+    # #1347: nothing it depends on is open.
+    print(os.environ.get("FAKE_BLOCKERS", "[]"))
 elif cmd[:1] == ["taken"]:
     sys.exit(0)
 elif cmd[:1] == ["runs-busy"]:

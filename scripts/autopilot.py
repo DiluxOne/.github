@@ -2411,6 +2411,54 @@ BOT_WAITS = ("core", "model")
 CORE_MARK = "<!-- dx-autopilot-core -->"
 
 
+DEPENDS_MARK = re.compile(r"^<!-- dx-depends: #(\d+) -->$", re.M)
+
+
+def open_blockers(linked, marks_text, state_of):
+    """#1347: the open issues an issue waits on, in order: LINKED (GitHub's
+    `blocked_by` dependencies, [{number, state}]) and the `dx-depends` marks
+    of the fit check in MARKS_TEXT (the bot's G1 comment), whose state
+    STATE_OF(number) reads ("open" or "closed"). A read that fails raises:
+    the caller waits, never takes it for none."""
+    out, seen = [], set()
+    for d in linked or []:
+        n = d.get("number") if isinstance(d, dict) else None
+        if isinstance(n, int) and n not in seen:
+            seen.add(n)
+            if str(d.get("state") or "").lower() == "open":
+                out.append(n)
+    for m in DEPENDS_MARK.findall(marks_text or ""):
+        n = int(m)
+        if n not in seen:
+            seen.add(n)
+            if str(state_of(n) or "").lower() == "open":
+                out.append(n)
+    return out
+
+
+def dependency_wait(blocked, repo=""):
+    """#1347: the wait of an issue whose dependency is open (BLOCKED, its
+    numbers, or "unknown" when they could not be read): (who, why), the
+    blocking issue's full URL in the words (rule 7). Pure."""
+    first = str((blocked or ["unknown"])[0]).lstrip("#")
+    if not first.isdigit():
+        return "its dependencies", "its dependencies could not be read: it waits, and the sweep reads them again"
+    url = f"https://github.com/{repo}/issues/{first}" if repo else f"#{first}"
+    return f"#{first}", f"it depends on #{first} ({url}), still open: it starts on its own once #{first} closes"
+
+
+def blockers(repo, number):
+    """#1347: the open issues NUMBER waits on, read from GitHub: its
+    `blocked_by` dependencies and the `dx-depends` marks of the bot's G1
+    comment. Raises when a read fails."""
+    linked = json.loads(gh("api", f"repos/{repo}/issues/{number}/dependencies/blocked_by", "--jq", "[.[] | {number, state}]") or "[]")
+    bot = os.environ.get("DX_BOT_APP") or ""
+    marks = "\n".join(str(c.get("body") or "") for c in issue_comments(repo, number)
+                      if (c.get("user") or {}).get("type") == "Bot" and str((c.get("user") or {}).get("login") or "").startswith(bot)
+                      and str(c.get("body") or "").startswith("<!-- dx-g1 -->"))
+    return open_blockers(linked, marks, lambda n: gh("api", f"repos/{repo}/issues/{n}", "--jq", ".state").strip())
+
+
 def core_busy(spec_files, core, others, mine=0):
     """The open autopilot pull request an issue waits for (#563): when the
     Spec's files touch the core (globs), the lowest-numbered other one
@@ -2684,7 +2732,8 @@ def next_step(state):
     head that the description does not match the code, #1318),
     runs, cap, round, rounds; model_limited, on pr or issue, the board's
     key of a job the model refused for its usage limit, #1330, a wait for
-    `model`. Returns {action, why} and, by action, `as`
+    `model`; issue.blocked_by, the open issues it depends on (#1347,
+    `blockers`), and repo, for their URL. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
     labels = issue.get("labels") or []
@@ -2723,6 +2772,12 @@ def next_step(state):
     if not pr:
         if state.get("prs"):
             return none("a pull request that is not the autopilot's already closes it")
+        # #1347: an open dependency (another issue's work its PRD needs)
+        # comes first; the triage's `unblock` job asks for the sweep once
+        # it closes, which starts this one.
+        if issue.get("blocked_by"):
+            who, why = dependency_wait(issue.get("blocked_by"), state.get("repo") or "")
+            return wait("dependency", who, why)
         if state.get("spec"):
             busy = core_busy(state.get("spec_files"), state.get("core"), state.get("others"))
             if busy:
@@ -6817,6 +6872,16 @@ A class on html.
           "| Held | 🙋 @ana holds it with #40, which closes it: the autopilot does not start |" in board9, True)
     check("#561 C9: an autopilot pull request's own row replaces it once the autopilot works it",
           "| Held |" in _load("receipts_board", "receipts.py").board_text(561, True, None, None, {"pr": 9, "url": "u", "draft": True}, [], "x"), False)
+    # #1347 C3: an open dependency comes before any start, with its URL;
+    # once it closes, the start goes on.
+    dep = ns(issue={"state": "OPEN", "labels": ["accepted"], "blocked_by": [7]}, repo="o/r")
+    check("#1347 C3: an accepted issue with an open dependency waits for it, its URL named",
+          (dep["action"], dep["for"], dep["who"], "https://github.com/o/r/issues/7" in dep["why"]), ("wait", "dependency", "#7", True))
+    check("#1347 C3: unread dependencies wait too; none, it starts",
+          (ns(issue={"state": "OPEN", "labels": [], "blocked_by": ["unknown"]})["for"], nsa(issue={"state": "OPEN", "labels": [], "blocked_by": []})), ("dependency", ("spec", "start")))
+    states = {7: "closed", 9: "open"}
+    check("#1347 C3: the open blockers: the linked open ones and the marks' open ones, once each",
+          open_blockers([{"number": 3, "state": "open"}, {"number": 4, "state": "closed"}], "<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\n<!-- dx-depends: #9 -->\n<!-- dx-depends: #3 -->", states.get), [3, 9])
     # C11 (#563): one change to the core at a time.
     core = ["scripts/autopilot.py", ".github/workflows/*.yml"]
     busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": [".github/workflows/issues.yml"]}]}
@@ -11092,6 +11157,16 @@ def main(argv):
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                     fh.write(f"core={busy}\ncore_files={','.join(undeclared)}\n")
         print(busy or "")
+        return 0
+    if argv[:1] == ["blockers"]:
+        # #1347: the open issues NUMBER depends on, as a JSON list, for
+        # next-step's issue.blocked_by; exit 2 when they cannot be read
+        # (the caller waits, never takes it for none).
+        try:
+            print(json.dumps(blockers(repo, number)))
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"::warning::#{number}'s dependencies could not be read: {err}", file=sys.stderr)
+            return 2
         return 0
     if argv[:1] == ["dispatch-sweep"]:
         # #1177 C1, C2: asks DiluxOne/.github's autopilot-sweep.yml to sweep

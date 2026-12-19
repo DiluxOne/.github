@@ -67,6 +67,9 @@ And an issue (#564), the first that applies:
   completing it        `incomplete`: the G1 comment says what  its author
   the answer           `needs-info`: the triage asked          its author
   an acceptance        complete, not `accepted` yet            the maintainer
+  its dependency       accepted, and the start found another
+                       open issue its PRD depends on (#1347,
+                       `dependency` on its board)              that issue
   the autopilot's work accepted, nobody holds it               the autopilot
 
 "The maintainer" is org.yml's maintainers; an outside contributor is only
@@ -113,6 +116,9 @@ import org  # noqa: E402  the organisation's App, from org.yml (#568)
 MARKER = "<!-- dx-waiting -->"
 BOT_LOGINS = (org.APP, org.BOT, f"app/{org.APP}")
 MAINTAINER, AUTHOR, AUTOPILOT, CHECKS, CLAIMANT = "the maintainer", "its author", "the autopilot", "the checks", "the claimant"
+# #1347: an accepted issue whose PRD depends on another open issue's work
+# waits on that issue (its board's `dependency`, written by the start).
+DEPENDENCY, DEPENDS = "its dependency", "the issue it depends on"
 LABEL = "run:waiting"
 
 FIELDS = """__typename
@@ -452,6 +458,9 @@ def issue_blocker(issue):
         return "the answer", AUTHOR
     if "accepted" not in labels and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
+    dep = str(board.get("dependency") or "")
+    if "accepted" in labels and re.fullmatch(r"#\d+", dep):
+        return DEPENDENCY, DEPENDS
     if "accepted" in labels:
         return "the autopilot's work", AUTOPILOT
     return None
@@ -475,6 +484,7 @@ ACTIONS = {
     "the claimed work": "open the pull request for the claimed issue",
     "completing it": "complete the issue: the G1 comment says what is missing",
     "the answer": "answer what the triage asked",
+    DEPENDENCY: "the issue it depends on is done and closed: then it starts on its own",
 }
 
 
@@ -533,6 +543,11 @@ def waits_of(item, maintainers):
         url = str(board_of(item)[0].get("queue_bug") or url)
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
+    if what == DEPENDENCY:
+        # #1347: the issue it waits on, by its full URL (rule 7).
+        repo = (item.get("repository") or {}).get("nameWithOwner") or ""
+        dep = str(board_of(item)[0].get("dependency") or "").lstrip("#")
+        url = f"https://github.com/{repo}/issues/{dep}" if repo and dep.isdigit() else url
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if what == "needs-human" and is_pr(item):
         # #1196 C4: the agent's stop that could not be compared with main.
@@ -953,6 +968,9 @@ def self_test():
     check("C3 the step is when it began: the label's last time", wi["step"], "completing it@2026-10-29T10:00:00Z")
     pr_ready = next(p for p in fx["prs"] if p["want"] == ["a person's merge", "the maintainer"])
     check("C3 a pull request's step is its head commit", waits_of(pr_ready, boss)["step"].startswith("a person's merge@"), True)
+    dep = next(i for i in fx["issues"] if i["title"] == "accepted, its dependency open")
+    check("#1347 C3: an accepted issue waiting on its dependency names that issue's URL, and nobody to mention",
+          (waits_of(dep, boss)["url"], "who" in waits_of(dep, boss)), ("https://github.com/DiluxOne/diluxone-users-wordpress/issues/7", False))
     check("C3 the autopilot's work names nobody", "who" in waits_of(next(i for i in fx["issues"] if i["title"] == "accepted"), boss), False)
     rc = _receipts()
     st, said = {}, []
