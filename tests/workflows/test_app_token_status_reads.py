@@ -1,0 +1,191 @@
+"""#1339: a job whose script reads `statusCheckRollup` with an App token must
+ask that token for `checks: read` and `statuses: read`; in a private
+repository GitHub answers `Resource not accessible by integration` without
+them (public ones pass, so the gap shows only there). The sweep's token asks
+both (C1, C2), nothing else is added (C4), and a guard walks every workflow
+and fails naming a job whose token lacks them (C3).
+
+The guard is static: workflows are read with yaml.safe_load, the scripts
+with ast (never imported, never run). For each `run:` step whose GH_TOKEN is
+an App token's output, the `scripts/<name>.py [subcommand...]` it calls is
+followed into the branch of `main` that matches the subcommand
+(`argv[:k] == [...]`; the whole module when none does), then every
+module-level function and constant that branch reaches, transitively. It
+reads the rollup when one of them holds the text `statusCheckRollup`."""
+import ast
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github/workflows"
+SCRIPTS = ROOT / "scripts"
+SWEEP = WORKFLOWS / "autopilot-sweep.yml"
+ROLLUP = "statusCheckRollup"
+APP_TOKEN = "actions/create-github-app-token"
+TOKEN_REF = re.compile(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.token\s*\}\}")
+# A script run by python, its path quoted or not: `python3 .dx-central/scripts/x.py sub`,
+# `python3 "$central/scripts/x.py" sub` (never a grep of it, never prose).
+CALL = re.compile(r"""\bpython3?\s+(?:-\S+\s+)*["']?[^\s"']*scripts/([\w-]+)\.py["']?([^\n]*)""")
+WORD = re.compile(r"[a-z][a-z0-9-]*")
+
+
+# The static reading -------------------------------------------------------
+
+def _subcommand(rest):
+    """The leading plain words after `script.py` on its line: `sweep
+    decision-rerun \\` gives ["sweep", "decision-rerun"], `head-gates-failed
+    "$head" --own` gives ["head-gates-failed"]."""
+    words = []
+    for tok in rest.split():
+        bare = tok.rstrip(")\"';|&")
+        if not WORD.fullmatch(bare):
+            break
+        words.append(bare)
+        if bare != tok:
+            break
+    return words
+
+
+def _str_list(node):
+    if isinstance(node, ast.List) and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
+        return [e.value for e in node.elts]
+    return None
+
+
+def _argv_lists(test):
+    """The subcommands an if's test matches: `argv[:k] == [...]`, `argv ==
+    [...]`, `argv[:k] in ([...], [...])`, and argparse's `a.mode == "x"`."""
+    for node in ast.walk(test):
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1):
+            continue
+        left, op, right = node.left, node.ops[0], node.comparators[0]
+        is_argv = (isinstance(left, ast.Name) and left.id == "argv") or (
+            isinstance(left, ast.Subscript) and isinstance(left.value, ast.Name) and left.value.id == "argv"
+            and isinstance(left.slice, ast.Slice) and left.slice.lower is None)
+        if is_argv and isinstance(op, ast.Eq) and _str_list(right):
+            yield _str_list(right)
+        elif is_argv and isinstance(op, ast.In) and isinstance(right, (ast.Tuple, ast.List)):
+            yield from (lst for lst in map(_str_list, right.elts) if lst)
+        elif (isinstance(left, ast.Attribute) and left.attr == "mode" and isinstance(op, ast.Eq)
+              and isinstance(right, ast.Constant) and isinstance(right.value, str)):
+            yield [right.value]
+
+
+# Never followed: the script's own self-test (its fixtures name the rollup),
+# and main itself, which a subcommand re-enters only for another subcommand.
+NOT_FOLLOWED = {"main", "self_test", "test"}
+
+
+class Script:
+    def __init__(self, path):
+        self.tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+        self.defs = {}
+        for node in self.tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.defs[node.name] = node
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        self.defs[t.id] = node
+
+    def entry(self, words):
+        """The statements the subcommand runs: the body of the first
+        top-level `if` of main whose test matches it (never its else), or
+        the whole module."""
+        main = self.defs.get("main")
+        if isinstance(main, ast.FunctionDef) and words:
+            for node in main.body:
+                if isinstance(node, ast.If) and any(lst == words[:len(lst)] for lst in _argv_lists(node.test)):
+                    return node.body
+        return [self.tree]
+
+    def reached(self, words):
+        """The names of the module-level definitions the entry reaches."""
+        seen, todo = set(), list(self.entry(words))
+        while todo:
+            for node in ast.walk(todo.pop()):
+                if isinstance(node, ast.Name) and node.id in self.defs and node.id not in seen | NOT_FOLLOWED:
+                    seen.add(node.id)
+                    todo.append(self.defs[node.id])
+        return seen
+
+    def reads_rollup(self, words):
+        def holds(node):
+            return any(isinstance(n, ast.Constant) and isinstance(n.value, str) and ROLLUP in n.value for n in ast.walk(node))
+        return any(holds(n) for n in self.entry(words)) or any(holds(self.defs[name]) for name in self.reached(words))
+
+
+def _asks(perm):
+    return str(perm or "").strip().lower() in ("read", "write")
+
+
+def token_asks_status(with_):
+    """An App token minted without any permission-* has all the App holds."""
+    with_ = with_ or {}
+    if not any(str(k).startswith("permission-") for k in with_):
+        return True
+    return _asks(with_.get("permission-checks")) and _asks(with_.get("permission-statuses"))
+
+
+def app_tokens(job):
+    return {s["id"]: s.get("with") or {} for s in job.get("steps") or []
+            if isinstance(s, dict) and s.get("id") and str(s.get("uses", "")).startswith(APP_TOKEN)}
+
+
+def gaps(workflows_dir, scripts_dir):
+    """`<workflow> job `<job>`: ...` for every job that reads the rollup
+    with an App token that does not ask checks: read / statuses: read."""
+    cache, found = {}, []
+    for wf in sorted(Path(workflows_dir).glob("*.y*ml")):
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8")) or {}
+        for name, job in (doc.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            tokens = app_tokens(job)
+            if not tokens:
+                continue
+            job_token = TOKEN_REF.search(str((job.get("env") or {}).get("GH_TOKEN", "")))
+            for step in job.get("steps") or []:
+                if not isinstance(step, dict) or "run" not in step:
+                    continue
+                ref = TOKEN_REF.search(str((step.get("env") or {}).get("GH_TOKEN", ""))) or job_token
+                if not ref or ref.group(1) not in tokens or token_asks_status(tokens[ref.group(1)]):
+                    continue
+                for script, rest in CALL.findall(str(step["run"])):
+                    path = Path(scripts_dir) / f"{script}.py"
+                    if not path.exists():
+                        continue
+                    words = _subcommand(rest)
+                    if path not in cache:
+                        cache[path] = Script(path)
+                    if cache[path].reads_rollup(words):
+                        what = " ".join([f"{script}.py", *words])
+                        found.append(f"{wf.name} job `{name}`: reads {ROLLUP} ({what}) and its App token does not ask checks: read / statuses: read")
+                        break
+    return sorted(set(found))
+
+
+def sweep_job():
+    return yaml.safe_load(SWEEP.read_text(encoding="utf-8"))["jobs"]["sweep"]
+
+
+def step_named(job, name):
+    return next(s for s in job["steps"] if s.get("name") == name)
+
+
+# C1 -------------------------------------------------------------------------
+
+def test_sweep_token_reads_the_checks_of_a_private_repository():
+    job = sweep_job()
+    step = step_named(job, "Run the merge decision again")
+    ref = TOKEN_REF.search(step["env"]["GH_TOKEN"]).group(1)
+    with_ = app_tokens(job)[ref]
+    # The step reads statusCheckRollup (OPEN_PRS) with this token...
+    assert Script(SCRIPTS / "autopilot.py").reads_rollup(["sweep", "decision-rerun"])
+    assert "sweep decision-rerun" in step["run"]
+    # ...so in a private repository the token must ask both reads.
+    assert with_.get("permission-checks") == "read", "the sweep's App token does not ask checks: read"
+    assert with_.get("permission-statuses") == "read", "the sweep's App token does not ask statuses: read"
