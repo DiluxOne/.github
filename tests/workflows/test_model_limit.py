@@ -72,7 +72,7 @@ def fx(tmp_path, monkeypatch):
     return board
 
 
-def verdict_step(tmp_path, fx, log):
+def verdict_step(tmp_path, fx, log, own=True):
     """claude-review.yml's verdict step, as a full review that ran and
     ended with no answer, on pull request #9 at SHA."""
     s = step("claude-review.yml", "verdict")
@@ -81,7 +81,8 @@ def verdict_step(tmp_path, fx, log):
     gh = 'case "$*" in *"/comments --paginate"*) echo "[]" ;; *"--json labels"*) echo "" ;; esac'
     exprs = {"steps.scope.outputs.mode": "full", "github.event.pull_request.number": "9", "github.event.pull_request.head.sha": SHA,
              "steps.claude.outputs.execution_file": str(log), "steps.bot.outputs.app-slug": "dilux-bot", "steps.scope.outputs.count": "1",
-             "inputs.max-auto-reviews": "5", "steps.policy.outputs.floor": "low", "steps.scope.outputs.model": "claude-opus-5-5"}
+             "inputs.max-auto-reviews": "5", "steps.policy.outputs.floor": "low", "steps.scope.outputs.model": "claude-opus-5-5",
+             "steps.scope.outputs.own": "true" if own else "false"}
     return run(s, tmp_path, stubs={"gh": gh}, exprs=exprs,
                env={"RECEIPTS_FIXTURE": str(fx), "DX_BOT_LOGIN": BOT, "DX_BOT_APP": "dilux-bot", "GITHUB_SERVER_URL": "https://github.com"})
 
@@ -159,6 +160,19 @@ def test_c1_a_review_refused_for_the_limit_waits_with_no_round_and_no_needs_huma
     assert (got["action"], got["for"]) == ("wait", "model"), got
     assert when in got["why"] and "@" not in got["why"] + str(got.get("who")), got
     assert "model" in ap.BOT_WAITS
+
+
+def test_c1_on_a_person_s_pull_request_the_comment_asks_for_a_re_run_and_the_board_is_untouched(tmp_path, fx):
+    """The sweep re-runs the autopilot's own pull requests only: on any
+    other, the comment says to re-run the job after the reset."""
+    ap = load()
+    need(ap, "model_limit")
+    ran = verdict_step(tmp_path / "review", fx, execution_file(tmp_path / "review-log.json"), own=False)
+    assert ran.code == 1 and "no structured verdict" not in ran.stdout
+    body = next(c for c in ran.calls if c[:3] == ["gh", "pr", "comment"])
+    body = body[body.index("--body") + 1]
+    assert "waits for the model's usage limit until " in body and "re-run the job then" in body, body
+    assert not ap.board_state("o/r", 9, "pr")[0].get("model_limited")
 
 
 class End:

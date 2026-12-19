@@ -53,11 +53,12 @@ name: Claude review
 #      risk:high and complexity:high, its type:* left as it is, and fails
 #      (#980). One the model refused for its usage limit (its answer says
 #      so, and when it resets: scripts/autopilot.py model_limit, #1330) is
-#      no review that did not finish: `model_limited` goes on the pull
-#      request's board, the summary comment says it waits until the reset,
-#      with no label and nobody mentioned, and the job fails; the fix round
-#      that starts ends with no round (autopilot.py model-wait), and the
-#      hourly sweep re-runs this run's failed jobs after the reset.
+#      no review that did not finish: the summary comment says it waits
+#      until the reset, with no label and nobody mentioned, and the job
+#      fails. On the autopilot's own pull request, `model_limited` goes on
+#      its board: the fix round that starts ends with no round (autopilot.py
+#      model-wait), and the hourly sweep re-runs this run's failed jobs
+#      after the reset; on any other, the comment asks for that re-run.
 #   5. After `max-auto-reviews` automatic reviews on one PR (default 5), the
 #      next push keeps the last verdict, with auto-merge off, until someone
 #      adds the `review:full` label (read live, so a re-run honours it).
@@ -1256,12 +1257,19 @@ jobs:
           case $reset in ''|*[!0-9]*) reset="" ;; esac
           if [ -n "$reset" ]; then
             { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; echo "model_limited=$reset"; } >> "$GITHUB_OUTPUT"
-            when=$(ITEM=pr NUMBER="$PR" MODEL_RESET="$reset" MODEL_JOB=review MODEL_RUN="$GITHUB_RUN_ID" MODEL_HEAD="$SHA" \
-              python3 .dx-central/scripts/autopilot.py model-limited | tail -n 1) \
-              || { echo "::warning::#$PR's board could not say that it waits for the model's usage limit."; when=$(date -u -d "@$reset" '+%Y-%m-%d %H:%M UTC'); }
-            echo "::error::The model's usage limit was reached: the review did not run. It runs again on its own after $when."
+            when=$(date -u -d "@$reset" '+%Y-%m-%d %H:%M UTC')
+            # The hourly sweep re-runs the autopilot's own pull requests
+            # (OWN); on any other, a person re-runs the job after the reset.
+            again="re-run the job then"
+            if [ "${OWN:-false}" = true ]; then
+              again="it runs again on its own then"
+              ITEM=pr NUMBER="$PR" MODEL_RESET="$reset" MODEL_JOB=review MODEL_RUN="$GITHUB_RUN_ID" MODEL_HEAD="$SHA" \
+                python3 .dx-central/scripts/autopilot.py model-limited \
+                || { echo "::warning::#$PR's board could not say that it waits for the model's usage limit: re-run the job after $when."; again="re-run the job then"; }
+            fi
+            echo "::error::The model's usage limit was reached: the review did not run. It waits until $when: $again."
             keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])} + (if (.spent | type) == "number" then {spent} else {} end)' "$previous")
-            post "$(printf '<!-- dx-review -->\n### Claude review · waits for the model'"'"'s usage limit until %s: it runs again on its own then\n\nThe model refused to review %s because its usage limit was reached, so nothing was reviewed and this pull request does not merge until the review runs. No fix round starts for it. The log is in [the run](%s).\n<!-- dx-review-record %s -->' "$when" "${SHA:0:7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
+            post "$(printf '<!-- dx-review -->\n### Claude review · waits for the model'"'"'s usage limit until %s: %s\n\nThe model refused to review %s because its usage limit was reached, so nothing was reviewed and this pull request does not merge until the review runs. No fix round starts for it. The log is in [the run](%s).\n<!-- dx-review-record %s -->' "$when" "$again" "${SHA:0:7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
             exit 1
           fi
 
