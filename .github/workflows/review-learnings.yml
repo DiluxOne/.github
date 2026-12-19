@@ -76,6 +76,8 @@ jobs:
           ORG: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           since=$(date -u -d '90 days ago' +%Y-%m-%dT%H:%M:%SZ)
           recent=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
           # The token goes in a header for clone and push, never in .git/config.
@@ -117,7 +119,7 @@ jobs:
             done
             if [ "$(jq --arg r "$repo" '[.[] | select(.repo == $r)] | length' learnings.json)" -gt 0 ] && [ "$repo" != "${GITHUB_REPOSITORY#*/}" ]; then
               # A working copy the proposals can edit; pushed by this workflow.
-              git -c "http.extraheader=$auth" clone -q --depth 1 "https://github.com/$ORG/$repo.git" "work/$repo"
+              dx_retry git -c "http.extraheader=$auth" clone -q --depth 1 "https://github.com/$ORG/$repo.git" "work/$repo"
               repos="$repos $repo"
             fi
           done

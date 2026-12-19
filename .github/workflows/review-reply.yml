@@ -648,10 +648,12 @@ jobs:
           TIMEOUT: 15
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           c="$RUNNER_TEMP/dx-gh-central"
           # Not fetched, the job goes on as before: a call that hits the
           # limit fails instead of waiting.
-          if git init -q "$c" && git -C "$c" fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C "$c" checkout -q FETCH_HEAD \
+          if git init -q "$c" && dx_retry git -C "$c" fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C "$c" checkout -q FETCH_HEAD \
             && { test ! -f "$c/scripts/config-overlay.sh" || bash "$c/scripts/config-overlay.sh" "$c"; }; then
             test ! -f "$c/scripts/gh-wait.sh" || bash "$c/scripts/gh-wait.sh" --install "$TIMEOUT"
           else
@@ -794,11 +796,13 @@ jobs:
           DEFAULT_POLICY: .dx-central/policy/review-policy.default.yml
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           base=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json baseRefOid --jq .baseRefOid)
           REPO_POLICY="$RUNNER_TEMP/repo-policy.yml"
           : > "$REPO_POLICY"
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          if git -c "http.extraheader=$auth" fetch -q --depth 1 origin "$base"; then
+          if dx_retry git -c "http.extraheader=$auth" fetch -q --depth 1 origin "$base"; then
             git show "$base:.github/review-policy.yml" > "$REPO_POLICY" 2>/dev/null || : > "$REPO_POLICY"
           fi
           export REPO_POLICY CHANGED_FILES=""
