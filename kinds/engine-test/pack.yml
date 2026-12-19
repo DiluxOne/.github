@@ -118,6 +118,9 @@ repro:
 # organisation's gates alone (org.yml `pipeline-gates`). G7 asks no required
 # check of that file (#860); any other test here still needs its own green.
 test-first:
+  # #1349: the most parallel jobs its tests are spread over (no limit on
+  # how many tests: as many jobs as their ways' minutes need, up to this).
+  jobs: 3
   setup: []
   tests:
     - paths: ["tests/repro/test_*.py"]

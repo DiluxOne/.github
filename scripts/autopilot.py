@@ -180,6 +180,17 @@
                              one new issue of Type Bug; the pull request's
                              board then waits on it (a role, nobody
                              mentioned); exit 2 when a read or write failed
+  autopilot.py queue-back    what the merge queue's drop was (#1348,
+                             queue_out, from QUEUE_REASON, QUEUE_SENDER and
+                             QUEUE_HEAD, the `dequeued` event's), then
+                             next_step's answer for it (JSON): `requeue`
+                             puts the same head back in the queue
+                             (merge-method.py merge, credits.py body);
+                             exit 0 when no round follows (requeued, a wait
+                             or nothing to do: its `why` for the board), 1
+                             when a check of its own failed (the queue's
+                             round), 3 when it conflicts with main (a
+                             continue merges main), 2 when unread
   autopilot.py model-limit FILE...
                              the reset (epoch seconds) of the first execution
                              file whose answer is the model's refusal for
@@ -312,9 +323,10 @@ REPRO = repro.LANE
 
 
 def mode_of(policy):
-    """guided or full: the policy in force (#247); guided when unsure."""
+    """guided, decide or full: the policy in force (#247, #1346); guided
+    when unsure."""
     m = (policy.get("autopilot-mode") or {}).get("mode") or (policy.get("autopilot-mode") or {}).get("default")
-    return m if m in ("guided", "full") else "guided"
+    return m if m in ("guided", "decide", "full") else "guided"
 
 
 def within(level, cap):
@@ -886,8 +898,10 @@ def test_declaration(repo, policy, root=os.path.join(HERE, "..")):
 CHECKLIST_START = "<!-- dx-checklist -->"
 CHECKLIST_END = "<!-- /dx-checklist -->"
 STOP = "<!-- dx-autopilot-stop -->"
-# A question to a maintainer in `guided` mode (#247): the run waits for the
-# answer, `asked` on the issue's board (#802), and goes on once one comes.
+# A question to a maintainer in `guided` mode (#247), or in `decide` on a
+# choice of scope, security, access, data or one that cannot be undone
+# (#1346): the run waits for the answer, `asked` on the issue's board
+# (#802), and goes on once one comes.
 ASK = "<!-- dx-autopilot-ask -->"
 # The label that said so before #802: read only where an item not migrated
 # yet may still carry it (receipts.py migrate takes it off).
@@ -1377,7 +1391,9 @@ def workflows_api_push(branch, workdir):
     """The commit at `workdir`'s HEAD pushed through the API (api-commit.py:
     signed by GitHub, onto the branch's head on GitHub only when it is the
     commit's parent, never over it), with WF_TOKEN, the token that may
-    write workflows, for this push alone. Returns the commit on GitHub."""
+    write workflows, for this push alone. Returns the commit on GitHub.
+    Its caller, `workflows-push`, takes the pull request out of the merge
+    queue first (leave_queue, #1348)."""
     env = dict(os.environ, GH_TOKEN=os.environ.get("WF_TOKEN") or os.environ.get("GH_TOKEN", ""))
     r = subprocess.run([sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch], cwd=workdir, env=env, capture_output=True, text=True)
     if r.returncode != 0:
@@ -2428,8 +2444,8 @@ def _end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, p
 # What next_step returns (#561): the bot's own actions, each run by
 # autopilot.yml, and the decisions only a person makes. A stuck state is
 # always a `wait` on one of these, never a label someone must add.
-BOT_ACTIONS = ("spec", "draft", "work", "merge-main", "finish", "fix", "queue", "queue-bug")
-PERSON_DECISIONS = ("accept", "answer", "merge", "claim")
+BOT_ACTIONS = ("spec", "draft", "work", "merge-main", "finish", "fix", "queue", "queue-bug", "requeue")
+PERSON_DECISIONS = ("accept", "answer", "merge", "claim", "queue")
 # The waits on no person, but on the bot's own work elsewhere (#563):
 # `core`, another open autopilot pull request already changing the engine's
 # core (org.yml `core`), which this issue's Spec touches too.
@@ -2710,6 +2726,7 @@ def next_step(state):
     request, or null: number, author_is_bot, draft, body, labels, merge
     (clean, behind, dirty, unknown), head, record, answered (a decider
     answered its stop, ready only, #1009), dequeued, queue_failed,
+    queue_out (what the drop was, queue_out, #1348),
     checks_failed: a gate of the pipeline failed at the head, or the review
     ended there without a verdict, #741; queue_drops, the board's drops of
     the merge queue, #1179; description_mismatch, the review found at the
@@ -2785,6 +2802,13 @@ def next_step(state):
             b = boxes(body)
             return {"action": "work", "as": "continue", "left": [c for c, t in b.items() if not t], "why": why}
         return {"action": "finish", "as": "continue", "why": why}
+    # #1348: a person took it out of the merge queue (the drop's
+    # `queue_out`, or `queue_out_by` on its board at this head, which the
+    # hourly sweep reads): it stays out, and nothing puts it back.
+    by = pr.get("queue_out_by")
+    if by and ((pr.get("dequeued") and pr.get("queue_out") == "person")
+               or (not pr.get("dequeued") and pr.get("queue_out_head") and pr.get("queue_out_head") == pr.get("head"))):
+        return wait("queue", by, queue_out_why(by))
     if merge == "dirty":
         if runs >= cap:
             return wait("claim", "anyone", f"main conflicts with it and the autopilot already ran {runs} times (the cap is {cap})")
@@ -2806,7 +2830,21 @@ def next_step(state):
     if merge == "behind":
         return {"action": "merge-main", "how": "clean", "as": "update", "why": "ready, and behind main: the bot merges main into it"}
     if pr.get("dequeued"):
-        if not pr.get("queue_failed"):
+        # #1348: what the drop was (queue_out, from the `dequeued` event):
+        # one with no failed check of its own, at the head it dropped, goes
+        # back; a moved head has its own pipeline and decision.
+        out = pr.get("queue_out")
+        if out in ("moved", "self"):
+            return none("the merge queue dropped it and its head moved since (or the autopilot took it out to push): the new head is decided on its own")
+        if out == "back":
+            return {"action": "requeue", "as": "fix", "why": "the merge queue dropped it with no failed check of its own, at the head decided on: it goes back to the queue"}
+        if out == "person":
+            return wait("queue", by or "a person", queue_out_why(by))
+        if out == "conflict":
+            if runs >= cap:
+                return wait("claim", "anyone", f"the merge queue dropped it on a conflict with main and the autopilot already ran {runs} times (the cap is {cap})")
+            return {"action": "merge-main", "how": "conflicted", "as": "fix", "why": "the merge queue dropped it on a conflict with main: a fix round merges main and resolves the conflict"}
+        if out is None and not pr.get("queue_failed"):
             return none("the merge queue dropped it with no failed check (a conflict, or a person took it out)")
         # #1179: the same check dropped it more than QUEUE_REQUEUE_CAP times:
         # the check is the cause, not the change. Before the rounds, so it
@@ -2911,7 +2949,9 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     step = next_step({"issue": {"state": "OPEN", "labels": list(issue_labels)}, "lane": "swept", "runs": runs, "cap": cap,
                       "pr": {"number": pr.get("number"), "author_is_bot": True, "draft": False, "labels": labels,
                              "merge": str(pr.get("mergeStateStatus") or "unknown").lower(), "head": pr.get("headRefOid") or "",
-                             "checks_failed": bool(checks_failed or own_failed)}})
+                             "checks_failed": bool(checks_failed or own_failed),
+                             # #1348: a person took it out of the queue at this head.
+                             "queue_out_by": (pr_board or {}).get("queue_out_by"), "queue_out_head": (pr_board or {}).get("queue_out_head")}})
     if step["action"] == "merge-main":
         return ("update" if step.get("how") == "clean" else "continue"), step["why"]
     if step["action"] == "fix" and own_failed and not checks_failed:
@@ -4574,10 +4614,19 @@ ASK_NOW = ("\n\nThis is the moment for every question the work would raise: read
            "The work step decides within the PRD and this Spec, and stops to ask only for what neither could have foreseen.")
 
 
+# What `decide` still asks (#1346 C2): every other choice it takes itself.
+DECIDE_ASKS = ("Only when the choice changes the PRD's scope, touches security, permissions or access, deletes data, "
+               "or cannot be undone")
+
+
 def guided_spec(mode):
     if mode == "guided":
         return ("\n\nWhen there is more than one reasonable way to do it, and the choice is one a maintainer would care about "
                 "(what a user sees or does, behaviour, stored data, a public interface), do not pick: describe each option in "
+                "Spec: approach, with the one you recommend and why. The next step asks the maintainer." + ASK_NOW)
+    if mode == "decide":
+        return ("\n\nWhen there is more than one reasonable way to do it, take the option you recommend: write in Spec: approach "
+                "the option taken, the options you left out, and why. " + DECIDE_ASKS + ", do not pick: describe each option in "
                 "Spec: approach, with the one you recommend and why. The next step asks the maintainer." + ASK_NOW)
     return ("\n\nWhen there is more than one reasonable way to do it, pick the one that fits the repository best and say in "
             "Spec: approach which you chose and why." + ASK_NOW)
@@ -4603,6 +4652,12 @@ def guided_work(mode, env):
                        f"behaviour, stored data, a public interface), and no answer above settles it: do not pick. Run "
                        f"`{env} {HELPER} finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"` and end. "
                        f"A choice of how, invisible to anyone (a name, an internal structure), is yours: log it with decision.")
+    if mode == "decide":
+        return (f"\n\nThe Spec was the moment for questions: decide within the PRD and the Spec wherever they settle it. "
+                f"When the Spec leaves a choice open, or you meet one, and no answer above settles it: take the option you recommend, "
+                f"log it with `{env} {HELPER} decision \"<the option taken, the options you left out, and why>\"` and go on, with no question. "
+                f"{DECIDE_ASKS}, and no answer above settles it: do not pick. Run "
+                f"`{env} {HELPER} finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"` and end.")
     return "\n\nWhen you meet a choice, pick the one that fits best and log it with decision; stop only when you cannot go on."
 
 
@@ -4914,6 +4969,102 @@ def queue_failed(runs, pr):
     last = max(mine, key=lambda r: str(r.get("created_at") or ""))["head_branch"]
     return [r for r in sorted(mine, key=lambda r: str(r.get("created_at") or ""), reverse=True)
             if r["head_branch"] == last and r.get("conclusion") in ("failure", "timed_out")]
+
+
+# What the merge queue's drop of a pull request was (#1348), from GitHub's
+# `dequeued` event: its reason (MANUAL, MERGE_CONFLICT, CI_FAILURE,
+# QUEUE_CLEARED, ...), who sent it, and the head it dropped.
+QUEUE_OUTS = ("self", "moved", "person", "conflict", "failed", "back")
+
+
+def queue_out(reason, sender, bot, head, now_head, board, failed=False, dirty=False):
+    """One of QUEUE_OUTS: `self`, the autopilot took it out itself to push
+    (`queue_out_self` it wrote on the board at that head, leave_queue);
+    `moved`, its head is no longer the one dropped; `person`, a person took
+    it out (MANUAL by anyone but the bot); `conflict`, it conflicts with
+    main (MERGE_CONFLICT, or `dirty`); `failed`, a check of its own failed
+    in its last group (queue_failed); `back`, anything else (another pull
+    request's failure, the queue cleared, a timeout). Pure."""
+    reason = str(reason or "").upper()
+    if head and (board or {}).get("queue_out_self") == head:
+        return "self"
+    if head and now_head and head != now_head:
+        return "moved"
+    if reason == "MANUAL" and sender not in {bot, *BOT_LOGINS} - {""}:
+        return "person"
+    if reason == "MERGE_CONFLICT" or dirty:
+        return "conflict"
+    if failed:
+        return "failed"
+    return "back"
+
+
+def queue_out_why(by):
+    """Why a pull request a person took out of the merge queue stays out
+    (#1348). Pure."""
+    who = inline_text(scrub(str(by or "")), 60)
+    return f"{'@' + who if who else 'A person'} took it out of the merge queue: it stays out until a person queues it again"
+
+
+def queue_back(repo, pr, reason, sender, head, bot):
+    """`queue-back` (#1348): (exit code, next_step's answer) for the drop
+    of PR at HEAD. `requeue` puts that head back in the queue the way
+    auto-merge.yml does (credits.py body, merge-method.py merge, tied to
+    the head with --match-head-commit), whoever had queued it; never for a
+    draft, one with `needs-human`, one no longer open or whose head moved.
+    The drop is written on the board with its head and reason."""
+    view = pr_json(repo, pr, "state,isDraft,labels,headRefOid,mergeStateStatus,baseRefName")
+    labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in view.get("labels") or []]
+    now_head = view.get("headRefOid") or ""
+    if (view.get("state") or "OPEN") != "OPEN":
+        return 0, {"action": "none", "why": f"the merge queue dropped #{pr}, which is no longer open: nothing to put back"}
+    if view.get("isDraft"):
+        return 0, {"action": "none", "why": f"the merge queue dropped #{pr}, which is a draft again: its own run goes on, nothing is put back"}
+    st, intact = board_state(repo, pr, "pr")
+    board = st if intact else {}
+    runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
+    failed = bool(queue_failed(runs, pr))
+    out = queue_out(reason, sender, bot, head or now_head, now_head, board, failed, str(view.get("mergeStateStatus") or "").upper() == "DIRTY")
+    step = next_step({"issue": {"state": "OPEN"}, "lane": "queue",
+                      "pr": {"number": pr, "author_is_bot": True, "draft": bool(view.get("isDraft")), "labels": labels, "merge": "clean",
+                             "body": "", "head": now_head, "dequeued": True, "queue_failed": failed, "queue_out": out,
+                             "queue_out_by": sender if out == "person" else None, "queue_drops": st.get("queue_drops")}})
+    step["out"] = out
+    step["next"] = {"requeue": "the merge queue runs it again", "wait": "a person queues it again",
+                    "merge-main": "a continue merges main into it and resolves the conflict"}.get(step["action"], "nothing: its head is decided on its own")
+    at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if out == "person" and step["action"] == "wait":
+        # Kept on the board at this head, so the hourly sweep answers the
+        # same and never puts it back.
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", queue_out_by=sender, queue_out_head=now_head, queue_out_at=at)
+        return 0, step
+    if board.get("queue_out_by"):
+        # Queued again by a person since, and dropped for something else:
+        # their removal no longer holds.
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", queue_out_by=None, queue_out_head=None, queue_out_at=None)
+    if step["action"] == "requeue":
+        env = dict(os.environ, GITHUB_REPOSITORY=repo, PR=str(pr))
+        r = subprocess.run([sys.executable, os.path.join(HERE, "credits.py"), "body", repo, str(pr)], env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            step["why"] = f"the merge queue dropped it, and its squash body could not be read ({(r.stderr or r.stdout).strip()[:200]}): it was not put back"
+            return 0, step
+        env.update(HEAD=now_head, BODY=r.stdout, BASE_REF=view.get("baseRefName") or "")
+        m = subprocess.run([sys.executable, os.path.join(HERE, "merge-method.py"), "merge"], env=env, capture_output=True, text=True)
+        print((m.stdout + m.stderr).strip(), file=sys.stderr)
+        if m.returncode != 0:
+            step["why"] = "the merge queue dropped it, and it could not be put back: the board's merge failure says why"
+            return 0, step
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", queue_back={"head": now_head, "reason": inline_text(scrub(reason), 40), "at": at}, queue_out_self=None)
+        step["why"] = f"the merge queue dropped it ({inline_text(scrub(reason), 40) or 'no reason given'}) with no failed check of its own: it is back in the queue at {now_head[:12]}"
+        return 0, step
+    if out == "failed" or step["action"] in ("queue", "queue-bug"):
+        return 1, step
+    if out == "conflict" and step["action"] == "merge-main":
+        return 3, step
+    return 0, step
 
 
 # A job's log as the jobs/{id}/logs API gives it (#1056): each line after
@@ -6420,6 +6571,8 @@ A class on html.
     check("C2: C1 does not tick C10", tick(body.replace("**C2**", "**C10**"), "C1", ["feat: x (C10)"]), None)
     calls = []
     def fake(*args):
+        if args[1] == "graphql":  # #1348: not in the merge queue
+            return '{"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "h1", "isInMergeQueue": false}}}}'
         calls.append(args)
         if args[1].endswith("/pulls/7"):
             return '{"sha": "h1", "ref": "fix/7-x"}'
@@ -6479,6 +6632,14 @@ A class on html.
           ("finish ask" in pg, "finish ask" in pf, "boss: do A" in pa and "their answer decides it" in pa), (True, False, True))
     pb = prompt_work("o/r", "7", "8", "b", "x", [("C1", "a", None)], True, None, "guided", "\n \n")
     check("#459: a whitespace-only answer is no answer", ("their answer decides it" in pb, "<answer>" in pb, "<answer>\nboss: do A\n</answer>" in pa), (False, False, True))
+    pd = prompt_work("o/r", "7", "8", "b", "x", [("C1", "a", None)], False, None, "decide", "")
+    check("#1346 C1 decide: takes the option it recommends, logs it with decision, goes on; the Spec says what it took",
+          ("take the option you recommend" in pd, "decision \"<the option taken, the options you left out, and why>\"" in pd,
+           "take the option you recommend" in prompt_spec("o/r", 7, "x", mode="decide"), mode_of({"autopilot-mode": {"mode": "decide"}})),
+          (True, True, True, "decide"))
+    check("#1346 C2 decide: still asks on scope, security, access, data or what cannot be undone, with the options and its recommendation",
+          (DECIDE_ASKS in pd, "finish ask \"<the question: the options, numbered, and the one you recommend, with why>\"" in pd,
+           DECIDE_ASKS in prompt_spec("o/r", 7, "x", mode="decide")), (True, True, True))
     check("#247 spec: guided lists the options, full picks", ("do not pick" in prompt_spec("o/r", 7, "x", mode="guided"), "pick the one that fits" in prompt_spec("o/r", 7, "x", mode="full")), (True, True))
     check("C3: stopped when the agent said why", end_verdict("start", "5", True, True, 1, 2, False, 1, 5), "stopped")
     check("C3: silent when it just ended", end_verdict("start", "5", True, False, 1, 2, False, 1, 5), "silent")
@@ -6557,6 +6718,13 @@ A class on html.
              {"id": 4, "head_branch": "gh-readonly-queue/main/pr-81-ccc", "created_at": "2026-10-30T11:00:00Z", "conclusion": "failure", "name": "another's"}]
     check("#479 C6: the failed runs of the last merge group the pull request was in, never another's or an older group's",
           ([r["id"] for r in queue_failed(qruns, 8)], queue_failed(qruns[2:3], 8), queue_failed(qruns, 9)), ([2], [], []))
+    check("#1348: what the merge queue's drop was, from its reason, sender, head and board",
+          [queue_out(*a) for a in (("QUEUE_CLEARED", "x", "b", "h", "h", {}), ("CI_FAILURE", "x", "b", "h", "h", {}, False),
+                                   ("CI_FAILURE", "x", "b", "h", "h", {}, True), ("MANUAL", "ann", "b", "h", "h", {}),
+                                   ("MANUAL", "b", "b", "h", "h", {}), ("MANUAL", "ann", "b", "h", "h", {"queue_out_self": "h"}),
+                                   ("MERGE_CONFLICT", "x", "b", "h", "h", {}), ("QUEUE_CLEARED", "x", "b", "h", "h2", {}),
+                                   ("QUEUE_CLEARED", "x", "b", "h", "h", {}, False, True))],
+          ["back", "back", "failed", "person", "back", "self", "conflict", "moved", "conflict"])
     qlog = queue_log_text(8, [(qruns[1], "\n".join(f"line {i}" for i in range(1000)) + "\nghp_" + "a" * 30 + "\n```")])
     check("#479 C6: the agent reads the failed jobs' log: the run, its link, the end of the log, scrubbed, no fence broken",
           ("## Plugin tests (u2)" in qlog, "line 999" in qlog, "line 1\n" in qlog, "ghp_" in qlog, qlog.count("```"), len(qlog) < QUEUE_CHARS + 2000), (True, True, False, False, 2, True))
@@ -7053,6 +7221,11 @@ A class on html.
         ("ready, behind main", nsa(pr={**rpr, "merge": "behind"}), ("merge-main", "clean")),
         ("dropped by the queue on a failed check", nsa(pr={**rpr, "dequeued": True, "queue_failed": True}), ("queue", "fix")),
         ("dropped by the queue on no check", nsa(pr={**rpr, "dequeued": True}), ("none", None)),
+        ("dropped by the queue for another's failure, at its head (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "back"}), ("requeue", "fix")),
+        ("dropped by the queue, its head moved since (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "moved"}), ("none", None)),
+        ("dropped by the queue on a conflict with main (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "conflict"}), ("merge-main", "conflicted")),
+        ("taken out of the queue by a person (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "person", "queue_out_by": "ann"}), ("wait", "queue")),
+        ("taken out of the queue by a person, on its board at its head (#1348)", nsa(pr={**rpr, "queue_out_by": "ann", "queue_out_head": "h"}), ("wait", "queue")),
         ("dropped by the queue past the rounds", nsa(pr={**rpr, "dequeued": True, "queue_failed": True}, round=4), ("wait", "claim")),
         ("dropped by the queue a 4th time on the same check (#1179)", nsa(pr={**rpr, "dequeued": True, "queue_failed": True, "queue_drops": drops4}, round=4), ("queue-bug", "fix")),
         ("ready, the review blocks at its head", nsa(pr={**rpr, "record": blk("h")}), ("fix", "fix")),
@@ -7074,6 +7247,7 @@ A class on html.
         {"pr": {**dpr, "workflows": {"sha256": "s", "comment": "u"}}},
         {"pr": {**dpr, "merge": "dirty"}}, {"pr": {**dpr, "body": all2}}, {"pr": {**rpr, "merge": "dirty"}}, {"pr": {**rpr, "merge": "dirty"}, "runs": 5},
         {"pr": {**rpr, "merge": "behind"}}, {"pr": {**rpr, "dequeued": True, "queue_failed": True}}, {"pr": {**rpr, "dequeued": True}},
+        {"pr": {**rpr, "dequeued": True, "queue_out": "back"}}, {"pr": {**rpr, "dequeued": True, "queue_out": "person", "queue_out_by": "ann"}},
         {"pr": {**rpr, "dequeued": True, "queue_failed": True}, "round": 4}, {"pr": {**rpr, "dequeued": True, "queue_failed": True, "queue_drops": drops4}},
         {"pr": {**rpr, "record": blk("h")}}, {"pr": {**rpr, "record": blk("h")}, "round": 4},
         {"pr": {**rpr, "record": {"sha": "h", "blocking": False, "findings": []}}}, {"pr": {**rpr, "record": blk("old")}},
@@ -8614,6 +8788,26 @@ def set_body(repo, pr, body):
     gh("pr", "edit", str(pr), "--repo", repo, "--body-file", "-", input_text=body)
 
 
+def ask_waits(repo, numbers):
+    """The mention of a question, as the run that asks ends (#1346 C3):
+    waiting.py's update (→ receipts.py waits, the one mention per step,
+    `its question@<asked>`) for the pull request and its issue, as the next
+    event of either would run it. Best effort: a failure is a warning, and
+    the question stands."""
+    try:
+        waiting = _load("waiting_ask", "waiting.py")
+    except Exception as err:  # noqa: BLE001  the question is already asked
+        print(f"::warning::the question's mention could not be made ({str(err)[:200]}); the next event of the issue makes it")
+        return
+    for n in numbers:
+        if not str(n or "").isdigit():
+            continue
+        try:
+            waiting.update(repo, int(n), org.MAINTAINERS)
+        except Exception as err:  # noqa: BLE001  the question is already asked
+            print(f"::warning::#{n}: whom it waits on could not be written ({str(err)[:200]}); the next event of it writes it")
+
+
 def refresh_board(repo, number):
     """The issue's board, rebuilt by receipts.py (which reads the autopilot's
     pull request and its progress) and written to its one comment. Best
@@ -8669,6 +8863,86 @@ READY_COMMIT = "chore: ready for review"
 RETITLE_COMMIT = "chore: check the new title"
 
 
+# #1348 C4: GitHub refuses a push to a pull request in the merge queue, so
+# every push of a round takes it out first (leave_queue), writing
+# `queue_out_self` at the head it took out, so the `dequeued` event that
+# follows is read as the autopilot's own (queue_out `self`). A read or a
+# dequeue that fails stops the push with its reason (QUEUE_HOLD, on the
+# board as `queue_hold`), and the round's end is no `needs-human`: it is
+# still in the queue, whose end decides its next step.
+QUEUE_HOLD = "the merge queue holds it"
+QUEUED_QUERY = """query($o: String!, $n: String!, $p: Int!) {
+  repository(owner: $o, name: $n) { pullRequest(number: $p) { id headRefOid isInMergeQueue } }
+}"""
+DEQUEUE_MUTATION = """mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { mergeQueueEntry { id } } }"""
+
+
+def queue_held(line):
+    """Whether a refused push's line is leave_queue's (#1348). Pure."""
+    return QUEUE_HOLD in str(line or "")
+
+
+def leave_queue(repo, pr, call=None, board=None):
+    """The pull request taken out of the merge queue before a push (#1348
+    C4): the head it took out, or "" when it was not queued. `board`
+    writes keys on its board (set_board by default). Raises RuntimeError
+    with a `Not pushed:` line when a read or the dequeue fails, its reason
+    written on the board first."""
+    call = call or gh
+    board = board or (lambda **keys: set_board(repo, pr, "pr", **keys))
+    if not repo or not pr or "/" not in str(repo):
+        return ""
+    owner, name = str(repo).split("/", 1)
+
+    def held(what, err):
+        reason = f"{QUEUE_HOLD}: {what} ({str(err)[:200]}); nothing is pushed until it leaves the queue"
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                board(queue_hold=reason)
+        except RuntimeError as werr:
+            print(f"::warning::#{pr}'s board could not say why nothing was pushed: {str(werr)[:200]}", file=sys.stderr)
+        raise RuntimeError(f"Not pushed: {reason}")
+
+    try:
+        data = json.loads(call("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"))
+        node = data["data"]["repository"]["pullRequest"]
+        queued = node["isInMergeQueue"]
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        held(f"whether #{pr} is in the merge queue could not be read", err)
+    if not queued:
+        return ""
+    head = node.get("headRefOid") or ""
+    try:
+        # On the board first: the `dequeued` event may come before the
+        # mutation answers.
+        with contextlib.redirect_stdout(sys.stderr):
+            board(queue_out_self=head)
+        call("api", "graphql", "-f", f"query={DEQUEUE_MUTATION}", "-f", f"id={node['id']}")
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        # Still in the queue at this head: its next drop is no longer ours.
+        queue_unleave(repo, pr, head, board=board)
+        held(f"#{pr} could not be taken out of the merge queue", err)
+    print(f"#{pr} was in the merge queue at {head[:12]}: the autopilot took it out to push; its new head is decided on its own.", file=sys.stderr)
+    return head
+
+
+def queue_unleave(repo, pr, head, board=None):
+    """The `queue_out_self` leave_queue wrote at HEAD cleared, when the
+    head did not move after all (#1348): the dequeue or the push that
+    followed failed. Left on the board, the next real drop at that head
+    would be read as the autopilot's own (queue_out `self`) and nothing
+    would act on it. Nothing when HEAD is "" (it was not queued); a board
+    that cannot be written is a warning, never the push's error."""
+    if not head:
+        return
+    board = board or (lambda **keys: set_board(repo, pr, "pr", **keys))
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            board(queue_out_self=None)
+    except RuntimeError as err:
+        print(f"::warning::#{pr}'s board still says the autopilot took it out of the merge queue at {head[:12]}: {str(err)[:200]}", file=sys.stderr)
+
+
 def review_push(repo, pr, call=None, message=READY_COMMIT):
     """One empty commit on the branch once it is ready, made through the API
     so GitHub signs it (#269). The organisation's required workflow, which
@@ -8680,11 +8954,16 @@ def review_push(repo, pr, call=None, message=READY_COMMIT):
     commit locally and pushes it with the agent's commits, in one push, so
     one review run starts (#820)."""
     call = call or gh
-    head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
-    tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
-    sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
-               "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
-    call("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{head['ref']}", "-f", f"sha={sha}")
+    left = leave_queue(repo, pr, call=call)
+    try:
+        head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
+        tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
+        sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
+                   "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
+        call("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{head['ref']}", "-f", f"sha={sha}")
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        queue_unleave(repo, pr, left)
+        raise
     return sha
 
 
@@ -8717,7 +8996,9 @@ def checks_again(repo, pr, before, conf, call=None):
 
 def api_push(branch):
     """The local commits the branch lacks on GitHub, made again through the
-    API so GitHub signs them (api-commit.py, #190). Returns its exit code."""
+    API so GitHub signs them (api-commit.py, #190). Returns its exit code.
+    Its caller, push_branch, takes the pull request out of the merge queue
+    first (leave_queue, #1348)."""
     out = subprocess.run([sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch], capture_output=True, text=True)
     print((out.stdout + out.stderr).strip())
     return out.returncode
@@ -8758,7 +9039,16 @@ def push_branch(repo, pr, number):
         if rec:
             n = add_trailer(f"origin/{branch}", co_author(rec))
             print(f"{n} commit(s) carry {co_author(rec)} (adopted #{rec['pr']}).")
-    return api_push(branch)
+    # #1348 C4: never a push into the merge queue.
+    try:
+        left = leave_queue(repo, pr)
+    except RuntimeError as err:
+        print(str(err))
+        return 1
+    rc = api_push(branch)
+    if rc != 0:
+        queue_unleave(repo, pr, left)
+    return rc
 
 
 def ready_in_outbox(path, verdict):
@@ -11008,12 +11298,15 @@ def main(argv):
                 print("finish ask needs a question, and the draft pull request; without one, finish stop.")
                 return 1
             # Waiting first: an answer that comes right after the question
-            # must find it on the issue's board (#802: `asked`, when).
-            set_board(repo, number, asked=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            # must find it on the issue's board (#802: `asked`, when). A new
+            # question is not answered yet: a stale `answered` no run counted
+            # goes with it, else the question would wait on nobody (#1346).
+            set_board(repo, number, asked=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), answered=None)
             gh("pr", "comment", str(pr), "--repo", repo, "--body", ask_comment(question))
             print("Asked; the run ends here and goes on with the answer.")
             if number:
                 refresh_board(repo, number)
+            ask_waits(repo, (pr, number))
             return 0
         if how == "stop":
             return finish_stop(repo, number, pr, " ".join(argv[2:]).strip())
@@ -11151,6 +11444,17 @@ def main(argv):
             return 2
         print(json.dumps(step))
         return 0
+    if argv[:1] == ["queue-back"]:
+        # #1348: what the merge queue's drop was, and the step for it (JSON
+        # on stdout's last line); exit codes as the usage says.
+        try:
+            rc, step = queue_back(repo, pr, os.environ.get("QUEUE_REASON", ""), os.environ.get("QUEUE_SENDER", ""),
+                                  os.environ.get("QUEUE_HEAD", ""), org.BOT)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(json.dumps({"action": "unread", "why": f"the merge queue's drop could not be read ({str(err)[:200]})"}))
+            return 2
+        print(json.dumps(step))
+        return rc
     if argv[:1] == ["queue-bug"]:
         # #1179: the Bug for CHECK, which dropped PR more than
         # QUEUE_REQUEUE_CAP times (RUNS, its runs' links, JSON): a comment
@@ -12093,10 +12397,18 @@ def main(argv):
         if r.returncode != 0 or r.stdout.strip() != head:
             raise RuntimeError(f"the checked commit is not on {head}: nothing is pushed")
         try:
+            # #1348 C4: never a push into the merge queue. Its refusal says
+            # its own reason (QUEUE_HOLD), never a moved branch.
+            left = leave_queue(repo, pr)
+        except RuntimeError as err:
+            print(f"::warning::{err}: the workflow patch stays for the next round.")
+            return 0
+        try:
             commit = workflows_api_push(branch, workdir)
         except RuntimeError as err:
             # The branch moved on GitHub between the check and the push:
             # nothing is written over, and the patch stays for the next round.
+            queue_unleave(repo, pr, left)
             print(f"::warning::{err}: the workflow patch stays for the next round.")
             return 0
         st, _ = board_state(repo, pr, "pr")
@@ -12484,13 +12796,21 @@ def main(argv):
             if total and done == total and not held_back and not refused_ready:
                 gh("pr", "comment", str(pr), "--repo", repo, "--body", unfinished_comment(run_url))
             said()
+        # #1348 C4: the push stopped because the pull request could not
+        # leave the merge queue (its board says why): it is still there,
+        # and its drop or its merge decides the next step. No `needs-human`,
+        # and no retry (#1345).
+        in_queue = v in ("silent", "retry") and queue_held(os.environ.get("PUSH_REFUSED", ""))
         # #1345: a verdict other than a silent end's starts the streak again.
         if pr and v not in ("silent", "retry") and (st.get("silent_streak") or st.get("silent_retry")):
             try:
                 set_board(repo, pr, "pr", silent_streak=None, silent_retry=None)
             except RuntimeError as err:
                 print(f"::warning::#{pr}'s board: its silent ends could not be cleared ({str(err)[:200]}).")
-        if v in ("silent", "retry"):
+        if in_queue:
+            print(f"#{pr}: {push_refused_why(os.environ.get('PUSH_REFUSED', ''))} It stays in the merge queue: no needs-human.")
+            said()
+        if v in ("silent", "retry") and not in_queue:
             why = silent_why(mode, pr, os.environ.get("WHY", ""), os.environ.get("SPEC_OUTCOME", ""), limit, done, total, runs, cap,
                              os.environ.get("FAILED", ""))
             # #1320: GitHub refused the push (`applied`'s `push_refused`).
@@ -12502,7 +12822,9 @@ def main(argv):
             # agent's own (CHECK_LOG, kept by the work job).
             check_log = os.environ.get("CHECK_LOG", "")
             line, is_check = silent_log_line(line, tail, last_check_line(check_log) if check_log and not line else None)
-        if v == "retry":
+        if in_queue:
+            pass
+        elif v == "retry":
             # #1345: another round, from this run's log: the failed job's
             # failed steps, else `verify`'s output, else the agent's check.
             log = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, [failed_job], failed_steps) if failed_job else ""

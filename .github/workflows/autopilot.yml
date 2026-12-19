@@ -192,6 +192,15 @@ name: Autopilot
 #                   for the check opens in the repository, or its open one
 #                   gets a comment (`autopilot.py queue-bug`), and the
 #                   board says the pull request waits on that bug.
+#                   What the drop was is read from the event (#1348,
+#                   `autopilot.py queue-back`: its reason, sender and
+#                   head): one with no failed check of its own (another
+#                   pull request's failure, the queue cleared), at the head
+#                   it dropped, goes back to the queue with no round and no
+#                   person's step (merge-method.py merge), whoever had
+#                   queued it; one a person took out stays out, and its
+#                   board says so; one that conflicts with main gets a
+#                   continue, whose round merges main.
 #                   Called too when a gate of the pipeline or "Test
 #                   first" (#972) failed at the head, or its time limit
 #                   cancelled it (#1286, the job's annotation or log says
@@ -276,9 +285,9 @@ name: Autopilot
 #
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
-# `needs-human`), or, in `guided` mode (policy/autonomy.yml, autopilot-mode,
-# #247), it asked a maintainer a question and waits (`asked` on the issue's
-# board, #802):
+# `needs-human`), or, when the autopilot asks (policy/autonomy.yml,
+# autopilot-mode, #247, #1346), it asked a maintainer a question and waits
+# (`asked` on the issue's board, #802):
 # their answer, in their own words, brings it back (review-reply.yml) and
 # reaches its prompt, on the issue before its pull request exists too
 # (#924); or the run continues; otherwise this workflow says so
@@ -796,6 +805,12 @@ jobs:
           # not an input, so the caller on main never names an input the
           # released major lacks.
           QUEUE: ${{ github.event_name == 'pull_request' && github.event.action == 'dequeued' }}
+          # #1348: what the drop was, from the `dequeued` event (GitHub's
+          # reason, who sent it, the head it dropped), read by
+          # `autopilot.py queue-back`; untrusted text, only through env.
+          QUEUE_REASON: ${{ github.event.reason }}
+          QUEUE_SENDER: ${{ github.event.sender.login }}
+          QUEUE_HEAD: ${{ github.event.pull_request.head.sha }}
           # #820: the commit the calling run checked, so a fix round knows
           # when a newer run superseded it.
           RUN_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -1126,6 +1141,30 @@ jobs:
                 echo "::warning::The merge queue's drop could not be kept on the board, so the round goes on as before: $step"
               fi
             fi
+            # #1348: what the drop was (`autopilot.py queue-back`, from the
+            # event's reason, sender and head), before the rounds: one with
+            # no failed check of its own, at the head it dropped, goes back
+            # to the queue (merge-method.py merge, as auto-merge.yml does),
+            # whoever had queued it; one a person took out stays out, and
+            # its board says so; one whose head moved, or the autopilot
+            # took out to push, is decided at its new head. No round, no
+            # agent, no `needs-human` for any of them (exit 0). One that
+            # conflicts with main (exit 3) gets a continue, whose round
+            # merges main and resolves it; a failed check of its own (1)
+            # goes on to the queue's round; unread (2), as before.
+            if [ "${QUEUE:-}" = true ] && grep -q '^def queue_back' .dx-central/scripts/autopilot.py; then
+              rc=0; back=$(python3 .dx-central/scripts/autopilot.py queue-back 2>/dev/null | tail -n 1) || rc=$?
+              why=$(jq -r '.why // empty' <<<"$back" 2>/dev/null || true)
+              case $rc in
+                0) no_round "#$PR: ${why:-the merge queue dropped it}" "$(jq -r '.next // "nothing"' <<<"$back" 2>/dev/null || echo nothing)" ;;
+                3)
+                  [ -z "${ISSUE:-}" ] || gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:continue" >/dev/null \
+                    || echo "::warning::#$ISSUE: the continue that merges main could not be asked for."
+                  no_round "#$PR: $why" "a continue merges main into it and resolves the conflict" ;;
+                1) ;;
+                *) echo "::warning::What the merge queue's drop was could not be read, so the round goes on as before: $back" ;;
+              esac
+            fi
             max=$(python3 .dx-central/scripts/autonomy.py policy | jq -r '."autopilot-rounds" // 3')
             if [ "$ROUND" -gt "$max" ]; then
               gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
@@ -1388,7 +1427,7 @@ jobs:
             exit 0
           fi
           AUTOPILOT_RUN="$RUN_URL" python3 .dx-central/scripts/autopilot.py board
-          # What maintainers answered its last question (#247, guided mode),
+          # What maintainers answered its last question (#247, when it asks),
           # or the hint they gave after a stop, a silent or an unfinished
           # run (#540): the comments after the last of those, or all of them
           # when there is none, on the pull request and the issue, by those

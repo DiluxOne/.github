@@ -55,41 +55,45 @@ def test_the_check_named_test_first_is_the_verdict_of_the_plan_and_the_tests():
     assert named == ["verdict"]
     assert jobs["plan"]["name"] == "Test first (plan)"
     job = verdict_job()
-    assert job["needs"] == ["plan", "run"]
+    # #1349: the tests run in parallel jobs, gathered into one verdict;
+    # the check waits on every job of the workflow.
+    assert set(job["needs"]) == set(jobs) - {"verdict"}
     assert " ".join(str(job["if"]).split()) == "always() && github.event_name == 'pull_request'"
     assert job["runs-on"] == "ubuntu-latest"
 
 
-def verdict(plan, result, run):
+def verdict(plan, result, gather, ok=""):
     """The verdict step's exit code for the plan's job result, the plan's
-    `result` output and the tests' job result."""
+    `result` output, the gathering job's result and its `ok` output."""
     step = next(s for s in verdict_job()["steps"] if "run" in s)
     env = {k: v for k, v in step["env"].items()}
-    assert env == {"PLAN": "${{ needs.plan.result }}", "RESULT": "${{ needs.plan.outputs.result }}", "RUN": "${{ needs.run.result }}"}
-    out = subprocess.run(["bash", "-c", step["run"]], env={"PATH": "/usr/bin:/bin", "PLAN": plan, "RESULT": result, "RUN": run},
+    assert env == {"PLAN": "${{ needs.plan.result }}", "RESULT": "${{ needs.plan.outputs.result }}",
+                   "GATHER": "${{ needs.gather.result }}", "OK": "${{ needs.gather.outputs.ok }}"}
+    out = subprocess.run(["bash", "-c", step["run"]], env={"PATH": "/usr/bin:/bin", "PLAN": plan, "RESULT": result, "GATHER": gather, "OK": ok},
                          capture_output=True, text=True)
     return out.returncode
 
 
-@pytest.mark.parametrize("plan,result,run", [
-    ("success", "run", "success"),     # the tests ran and passed
-    ("success", "pass", "skipped"),    # nothing to check: a docs pull request
-    ("success", "", "skipped"),
+@pytest.mark.parametrize("plan,result,gather,ok", [
+    ("success", "run", "success", "true"),  # the tests ran and passed
+    ("success", "pass", "skipped", ""),     # nothing to check: a docs pull request
+    ("success", "", "skipped", ""),
 ])
-def test_the_verdict_is_green_when_the_tests_passed_or_there_was_nothing_to_run(plan, result, run):
-    assert verdict(plan, result, run) == 0
+def test_the_verdict_is_green_when_the_tests_passed_or_there_was_nothing_to_run(plan, result, gather, ok):
+    assert verdict(plan, result, gather, ok) == 0
 
 
-@pytest.mark.parametrize("plan,result,run", [
-    ("success", "run", "failure"),     # the tests are red
-    ("success", "run", "cancelled"),
-    ("success", "run", "skipped"),     # the plan said run, yet nothing ran
-    ("failure", "", "skipped"),        # a fix with no test, or no declaration
-    ("cancelled", "", "skipped"),
-    ("skipped", "", "skipped"),
+@pytest.mark.parametrize("plan,result,gather,ok", [
+    ("success", "run", "failure", "false"),  # the tests are red
+    ("success", "run", "success", ""),       # green with no verdict said
+    ("success", "run", "cancelled", ""),
+    ("success", "run", "skipped", ""),       # the plan said run, yet nothing was gathered
+    ("failure", "", "skipped", ""),          # a fix with no test, or no declaration
+    ("cancelled", "", "skipped", ""),
+    ("skipped", "", "skipped", ""),
 ])
-def test_the_verdict_is_red_otherwise(plan, result, run):
-    assert verdict(plan, result, run) != 0
+def test_the_verdict_is_red_otherwise(plan, result, gather, ok):
+    assert verdict(plan, result, gather, ok) != 0
 
 
 # pull-request.yml: both checks run on every pull request.

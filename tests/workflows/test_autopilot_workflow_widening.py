@@ -127,6 +127,8 @@ class Round:
 
         def fake_gh(*args, input_text=None):
             self.calls.append(" ".join(str(a) for a in args))
+            if args[:2] == ("api", "graphql") and "isInMergeQueue" in " ".join(map(str, args)):
+                return '{"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "h", "isInMergeQueue": false}}}}'  # #1348: not in the merge queue
             if args[:2] == ("pr", "view"):
                 return json.dumps(self.pr)
             if args[:2] == ("api", "repos/o/r/issues/8/comments"):

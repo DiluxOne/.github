@@ -55,7 +55,7 @@ QUERY = """query($q: String!, $after: String) {
       author { login }
       repository { name nameWithOwner isPrivate }
       labels(first: 50) { nodes { name } }
-      comments(first: 20) { totalCount nodes { author { login } body } } lastComments: comments(last: 20) { nodes { author { login } body } }
+      comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
       closingIssuesReferences(first: 5) { nodes { createdAt } }
     } }
   }

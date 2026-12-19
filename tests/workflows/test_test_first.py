@@ -420,7 +420,11 @@ def test_the_setup_runs_on_the_bases_checkout_never_the_heads():
     of the declaration's runs, and the tests read both commits from git."""
     import yaml
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "test-first.yml").read_text(encoding="utf-8"))
-    steps = wf["jobs"]["run"]["steps"]
+    for job in ("run", "again"):
+        setup_on_the_base(wf["jobs"][job]["steps"])
+
+
+def setup_on_the_base(steps):
     setup = [s for s in steps if "SETUP" in (s.get("env") or {})]
     assert len(setup) == 1
     step = setup[0]
@@ -432,5 +436,6 @@ def test_the_setup_runs_on_the_bases_checkout_never_the_heads():
     assert not any("git checkout" in (s.get("run") or "") for s in after)
     assert not any((s.get("with") or {}).get("ref") in ("${{ needs.plan.outputs.head }}",) for s in after)
     # The checkout before the setup is the merge commit with its base: no
-    # step before the setup runs anything.
-    assert all("run" not in s for s in steps[:steps.index(step)])
+    # step before the setup runs anything but the job's start (#1349: the
+    # clock its tests keep to).
+    assert all("run" not in s or s["run"] == 'echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"' for s in steps[:steps.index(step)])
