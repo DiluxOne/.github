@@ -87,7 +87,7 @@ sys.exit(0)
 '''
 
 
-def record(tmp_path, jobs=JOBS, annotations=None, open_="", issue=None, bot=BOT, args=()):
+def record(tmp_path, jobs=JOBS, annotations=None, open_="", issue=None, bot=BOT, args=(), extra=None):
     """Run weekly-failure.sh against the stand-in; (exit code, output, calls)."""
     tmp_path = Path(tmp_path)
     bin_dir, fx = tmp_path / "bin", tmp_path / "fx"
@@ -106,6 +106,7 @@ def record(tmp_path, jobs=JOBS, annotations=None, open_="", issue=None, bot=BOT,
     env.update({"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "DX_CALLS": str(calls), "FIXTURES": str(fx),
                 "GITHUB_REPOSITORY": REPO, "RUN_URL": RUN, "SHA": SHA, "OPEN": open_, "BOT_LOGIN": bot or "",
                 "NUMBER": "", "GH_TOKEN": "x"})
+    env.update(extra or {})
     proc = subprocess.run(["bash", str(ROOT / "scripts" / "weekly-failure.sh"), *args], env=env, capture_output=True, text=True, timeout=120)
     return proc.returncode, proc.stdout + proc.stderr, [json.loads(line) for line in calls.read_text().splitlines() if line.strip()]
 
@@ -344,3 +345,44 @@ def test_c3_an_edit_after_the_lane_accepted_it_does_nothing(tmp_path):
               env={"NUMBER": "7", "RUN_URL": "u", "BT": "`", "ACTION": "edited"})
     assert ran.code == 0, ran.stdout + ran.stderr
     assert not [c for c in ran.calls if c[:1] == ["autonomy.py"]] and "issue" not in ran.output, ran.calls
+
+
+# C4: a later failure on an issue that is a PRD is a comment, never an edit.
+
+NEW_TEST = "tests/E2E/new.spec.ts:7"
+
+
+def prd_issue():
+    return {"number": 12, "user": {"login": BOT}, "body": nightly_prd(), "type": {"name": "Bug"}}
+
+
+def test_c4_a_later_failure_on_the_prd_is_a_comment_only(tmp_path):
+    fixture = tmp_path / "receipts"
+    code, out, calls = record(tmp_path, open_="12", issue=prd_issue(), extra={"RECEIPTS_FIXTURE": str(fixture)})
+    assert code == 0, out
+    assert patched_bodies(calls) == [] and opened(calls) == [] and not [c for c in calls if c[:2] == ["issue", "close"]]
+    said = comments(calls)
+    assert len(said) == 1 and RUN in said[0]
+    # The same tests failing again add nothing to the board.
+    assert not (fixture / "comments" / "12" / "board.md").exists()
+
+
+def test_c4_a_test_the_prd_does_not_name_goes_in_the_comment_and_on_the_board(tmp_path):
+    fixture = tmp_path / "receipts"
+    more = ANNOTATIONS + [{"path": "tests/E2E/new.spec.ts", "start_line": 7, "annotation_level": "failure", "message": "Timeout"}]
+    code, out, calls = record(tmp_path, annotations=more, open_="12", issue=prd_issue(), extra={"RECEIPTS_FIXTURE": str(fixture)})
+    assert code == 0, out
+    assert patched_bodies(calls) == []
+    said = comments(calls)
+    assert len(said) == 1 and NEW_TEST in said[0] and f"`{TEST}`" not in said[0], said
+    board = (fixture / "comments" / "12" / "board.md").read_text(encoding="utf-8")
+    assert "Also failing" in board and NEW_TEST in board, board
+
+
+def test_c4_the_board_names_the_tests_also_failing():
+    receipts = load("receipts_1328", "receipts.py")
+    state = {"nightly": {"also": [NEW_TEST], "run": RUN}}
+    text = receipts.board_text(12, True, None, None, state=state)
+    row = [line for line in text.splitlines() if line.startswith("| Also failing |")]
+    assert row and NEW_TEST in row[0] and RUN in row[0], text
+    assert not [line for line in receipts.board_text(12, True, None, None, state={}).splitlines() if "Also failing" in line]

@@ -87,7 +87,7 @@ build_prd() {
 }
 
 record() {
-  local body open type author runs title
+  local body open type author runs title also list n state
   gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color B60205 --description "The nightly run on main failed" --force >/dev/null || return 1
   body="The nightly run on \`main\` failed on $(date -u +%F) at \`${SHA:0:7}\`: $RUN_URL"
   open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[0].number // empty') || return 1
@@ -103,9 +103,26 @@ record() {
     author=$(sed -n 1p "$WORK/open.txt"); type=$(sed -n 2p "$WORK/open.txt")
     if python3 "$HERE/issue-schema.py" check --type Bug < "$WORK/open.md" >/dev/null 2>&1; then
       # A PRD already (ours or a person's, accepted or not): a comment
-      # only, its body never edited.
+      # only, its body never edited (#1328 C4). The failing tests it does
+      # not name go in the comment and on its board.
+      also=""
+      if build_prd; then also=$(python3 "$HERE/main-red.py" new "$WORK/open.md" "$WORK/run" || true); fi
+      if [ -n "$also" ]; then
+        list=$(head -n 10 <<<"$also" | sed 's/^/- `/; s/$/`/')
+        n=$(wc -l <<<"$also")
+        [ "$n" -le 10 ] || list=$(printf '%s\n- and %s more: the run lists them' "$list" "$((n - 10))")
+        body=$(printf '%s\n\nAlso failing, not named in this issue'"'"'s PRD:\n\n%s' "$body" "$list")
+      fi
       gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null || return 1
       echo "Added to #$open."
+      if [ -n "$also" ]; then
+        state=$(python3 -c 'import json, sys; print(json.dumps({"also": sys.argv[1].splitlines(), "run": sys.argv[2]}))' "$also" "$RUN_URL")
+        if NUMBER="$open" BODY="$WORK/open.md" python3 "$HERE/receipts.py" state set "nightly=$state" >/dev/null; then
+          echo "#$open: its board names the tests also failing."
+        else
+          echo "::warning::#$open: could not set the tests also failing on its board (the comment names them)."
+        fi
+      fi
     elif [ -n "${BOT_LOGIN:-}" ] && build_prd; then
       title=$(cat "$WORK/title")
       if [ "$author" != "$BOT_LOGIN" ]; then

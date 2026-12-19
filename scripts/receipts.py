@@ -126,6 +126,10 @@ GitHub's API rate limit a run could not wait for, scripts/gh-wait.sh), and
 a pull request's `answered_stop` (#1009, never a label). It is read only from dilux-bot's own board comment;
 a block whose hash does not match was edited by hand and reads as the most
 restrictive state: nothing is set on it and nobody is mentioned from it.
+Its `nightly` key (#1328) holds the tests a later nightly run on `main`
+failed that a `ci:weekly` issue's PRD does not name ({"also": [...],
+"run"}, scripts/weekly-failure.sh), shown as the board's Also failing row
+(nightly_row); the PRD itself is never edited.
 Its `repro` key (#801) is where a bug's reproduction stands, in place of
 the labels it kept: {"step", "layer", "reason", "at"}, `step` one of
 REPRO_STEPS, `layer` one of repro-ways.py's LAYERS; the triage writes it
@@ -771,6 +775,18 @@ def rule_named(rule, policy):
     return f"{name} ({rule_link(policy)})" if (rule or "").startswith("policy/autonomy.yml") else name
 
 
+def nightly_row(n):
+    """The Also failing row (#1328): the tests a later nightly run failed
+    that the issue's PRD does not name, from the state's `nightly`
+    ({also, run}, weekly-failure.sh), cleaned; none when there are none."""
+    if not isinstance(n, dict) or not isinstance(n.get("also"), list) or not n["also"]:
+        return None
+    tests = ", ".join(f"`{clean(str(t)).replace('`', '')}`" for t in n["also"][:10])
+    more = f" and {len(n['also']) - 10} more" if len(n["also"]) > 10 else ""
+    run = clean(n.get("run"))
+    return f"| Also failing | {tests}{more}, not named in the PRD" + (f" ({run})" if run else "") + " |"
+
+
 def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held="", state=None, intact=True, raw_state="", lane=None):
     rows = ["| Gate | State |", "| --- | --- |"]
     rows.append(f"| G1 Issue ready | {'✓ the PRD follows the schema' if ready else '✗ see the G1 comment'} |")
@@ -785,6 +801,9 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
     # Where the reproduction stands (#801), from the state, never from a
     # state edited by hand.
     row = repro_row((state or {}).get("repro")) if intact else None
+    if row:
+        rows.append(row)
+    row = nightly_row((state or {}).get("nightly")) if intact else None
     if row:
         rows.append(row)
     # The lane in force (#804), from its decision on the receipts, never
