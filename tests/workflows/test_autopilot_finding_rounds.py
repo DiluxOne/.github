@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from steps import step  # noqa: E402
+from steps import run, step  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "o/r"
@@ -120,12 +120,60 @@ def test_the_round_is_told_the_finding(ap):
     assert "describe <file>" in desc
 
 
-def test_the_decision_asks_for_the_round_before_a_person():
-    run = step("auto-merge.yml", "autopilot", job="decide")["run"]
-    tail = run[run.index('if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide); then'):]
-    other = tail[tail.index("else"):]
-    assert "autopilot.py\" refusal-fix" in other
-    assert other.index("refusal-fix") < other.index('person "$why"')
+# The organisation's scripts the decide step calls, as fakes that record
+# their call (the script, its arguments, WHY and GH_TOKEN) and answer as
+# the test says: `decide` refuses with FAKE_WHY, `refusal-fix` and
+# `rereview` exit FAKE_REFUSAL_FIX and FAKE_REREVIEW.
+FAKE = """import json, os, sys
+with open(os.environ["DX_CALLS"], "a") as f:
+    f.write(json.dumps([os.path.basename(__file__), *sys.argv[1:], "WHY=" + os.environ.get("WHY", ""),
+                        "GH_TOKEN=" + os.environ.get("GH_TOKEN", "")]) + "\\n")
+sub = sys.argv[1] if len(sys.argv) > 1 else ""
+if os.path.basename(__file__) == "autopilot.py":
+    if sub == "decide":
+        print(os.environ["FAKE_WHY"])
+        sys.exit(1)
+    if sub == "lane":
+        print("x")
+    if sub == "refusal-fix":
+        sys.exit(int(os.environ.get("FAKE_REFUSAL_FIX", "1")))
+    if sub == "rereview":
+        sys.exit(int(os.environ.get("FAKE_REREVIEW", "1")))
+"""
+
+
+def decide(tmp_path, why, refusal_fix=1, rereview=1, round_token="round-token", mismatch="false"):
+    """Run auto-merge.yml's decide step for an autopilot pull request whose
+    decision refuses with WHY; the scripts it calls in the organisation's
+    checkout are fakes (FAKE). [(script, args...)] of their calls, in order."""
+    scripts = tmp_path / "temp" / "central" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("autopilot.py", "receipts.py", "merge-method.py", "credits.py", "repro-lane.py"):
+        (scripts / name).write_text(FAKE, encoding="utf-8")
+    s = step("auto-merge.yml", "autopilot", job="decide")
+    ran = run(s, tmp_path, central=False,
+              stubs={"gh": 'case "$*" in *closingIssuesReferences*) echo 7 ;; esac', "git": ":", "yq": ":", "sleep": ":"},
+              env={"LABELS": "autopilot", "AUTHOR": BOT, "DX_BOT_LOGIN": BOT, "PR": "9", "HEAD": HEAD, "BASE": "b" * 40,
+                   "BASE_REF": "main", "TITLE": "feat: x", "GH_TOKEN": "bot-token", "CHECKS_TOKEN": "checks-token",
+                   "ROUND_TOKEN": round_token, "DESCRIPTION_MISMATCH": mismatch, "REPRO_RUN": "", "REPRO_RUN_ISSUE": "",
+                   "FAKE_WHY": why, "FAKE_REFUSAL_FIX": str(refusal_fix), "FAKE_REREVIEW": str(rereview)})
+    assert ran.code == 0, ran.stderr
+    return [c for c in ran.calls if c[0] in ("autopilot.py", "merge-method.py") and c[1] not in ("lane",)]
+
+
+def test_the_decision_asks_for_the_round_before_a_person(tmp_path):
+    why = "the review does not find C1 met (G6)"
+    # The round is asked for, with the round's token: no person.
+    calls = decide(tmp_path / "asked", why, refusal_fix=0)
+    assert [c[:2] for c in calls] == [["autopilot.py", "decide"], ["autopilot.py", "refusal-fix"]]
+    assert calls[1][2:] == [f"WHY={why}", "GH_TOKEN=round-token"]
+    # No round (spent, or nothing a round fixes): a person, after the ask.
+    calls = decide(tmp_path / "person", why, refusal_fix=1)
+    assert [c[:2] for c in calls] == [["autopilot.py", "decide"], ["autopilot.py", "refusal-fix"], ["merge-method.py", "person"]]
+    assert calls[2][2] == f"WHY={why}"
+    # Without the round's token, a person, as before.
+    calls = decide(tmp_path / "token", why, refusal_fix=0, round_token="")
+    assert [c[:2] for c in calls] == [["autopilot.py", "decide"], ["merge-method.py", "person"]]
 
 
 def test_the_board_waits_on_the_round(wt):
@@ -263,14 +311,24 @@ def test_the_decision_asks_for_the_review_with_a_token_for_that_alone():
     am = yaml.safe_load((ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8"))
     steps_ = am["jobs"]["decide"]["steps"]
     token = next(s for s in steps_ if s.get("id") == "round-bot")
-    assert token["with"]["permission-actions"].split("#")[0].strip() == "write"
+    assert token["with"]["permission-actions"] == "write"
     assert "autopilot" in token["if"] and "DX_BOT_LOGIN" in token["if"]
     auto = next(s for s in steps_ if s.get("id") == "autopilot")
     assert auto["env"]["ROUND_TOKEN"] == "${{ steps.round-bot.outputs.token }}"
-    run = auto["run"]
-    other = run[run.index('if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide); then'):]
-    other = other[other.index("else"):]
-    assert "autopilot.py\" rereview" in other and "the description changed after the review" in other
-    assert other.index("rereview") < other.index('person "$why"')
     # The round's token for those two calls alone.
-    assert run.count("$ROUND_TOKEN") == 2
+    assert auto["run"].count("$ROUND_TOKEN") == 2
+
+
+def test_a_description_changed_after_the_review_asks_for_the_review_again(tmp_path):
+    changed = "the description changed after the review"
+    # A mismatch the review did not write (the text edited after it) is a changed description.
+    calls = decide(tmp_path / "asked", "the description does not match the code", rereview=0, mismatch="false")
+    assert [c[:2] for c in calls] == [["autopilot.py", "decide"], ["autopilot.py", "refusal-fix"], ["autopilot.py", "rereview"]]
+    assert calls[1][2] == f"WHY={changed}" and calls[2][-1] == "GH_TOKEN=round-token"
+    # The review not asked again: a person, after the ask.
+    calls = decide(tmp_path / "person", changed, rereview=1)
+    assert [c[:2] for c in calls][-2:] == [["autopilot.py", "rereview"], ["merge-method.py", "person"]]
+    assert calls[-1][2] == f"WHY={changed}"
+    # Any other refusal never asks for the review.
+    calls = decide(tmp_path / "other", "the review is blocking")
+    assert "rereview" not in [c[1] for c in calls] and calls[-1][:2] == ["merge-method.py", "person"]

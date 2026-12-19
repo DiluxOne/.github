@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from steps import outputs, step  # noqa: E402
+from steps import numbered, outputs, step  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "o/r"
@@ -217,12 +217,15 @@ def test_two_silent_ends_after_the_first_go_to_a_person_with_what_each_tried(tmp
     assert len(bodies) == 1 and bodies[0].startswith(e.ap.SILENT), bodies
     body = bodies[0]
     assert "What each round tried" in body
-    tried = body[body.index("What each round tried"):]
-    for want in ("It ran out of turns with 1 of 1 criteria left.", "runs/53", "The work job failed before the run could end on its own.", "runs/54",
-                 "line 1", "line 2"):
-        assert want in tried, (want, tried)
+    # One numbered row per round, in order: its run, its reason, its line.
+    rows = [r for r in numbered(body) if r.startswith("[run](")]
+    assert len(rows) == 3, rows
+    for row, wants in zip(rows, (("runs/53", "It ran out of turns with 1 of 1 criteria left.", "line 1"),
+                                 ("runs/54", "The work job failed before the run could end on its own.", "line 2"))):
+        for want in wants:
+            assert want in row, (want, row)
     # And this one, the last.
-    assert RUN_URL in tried
+    assert RUN_URL in rows[2]
     # A person has it: the streak starts again after their answer.
     assert not e.board.get("silent_streak") and not e.board.get("silent_retry")
 
