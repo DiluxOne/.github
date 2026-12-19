@@ -787,6 +787,13 @@ jobs:
             # #1347: the open issues it depends on; unread, it waits.
             blocked=$("${on[@]}" python3 .dx-central/scripts/autopilot.py blockers 2>/dev/null) || blocked='["unknown"]'
             jq -e 'type == "array"' <<<"$blocked" >/dev/null 2>&1 || blocked='["unknown"]'
+            # None open: a `dependency` wait left on its board (its link
+            # removed, its blocker closed some other way, `unblock` failed)
+            # is over, whether or not it starts now.
+            if [ "$(jq -c . <<<"$blocked")" = "[]" ] && [ -n "$(jq -r '.dependency // "" | strings' <<<"$board")" ]; then
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set dependency= >/dev/null \
+                || echo "::warning::$repo#$n's board: its dependency wait could not be cleared."
+            fi
             jq -n --arg lane "$lane" --arg holder "$holder" --arg seal "$seal" --argjson ok "$ok" --arg may "$may" \
               --argjson taken "$taken" --argjson spec "$spec" --argjson labels "$labels" --argjson board "$board" \
               --argjson blocked "$blocked" --arg repo "$repo" \

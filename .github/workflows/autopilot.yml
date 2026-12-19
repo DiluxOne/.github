@@ -1057,6 +1057,14 @@ jobs:
                   || echo "::warning::#$ISSUE's board: its dependency wait could not be written."
                 no_round "#$ISSUE waits: $(jq -r .why <<<"$dep")." "the issue it depends on closes; the sweep then starts it" ""
               fi
+              # None open: a `dependency` wait left on its board (its link
+              # removed, its blocker closed some other way, `unblock` failed)
+              # is over, and comes off as it starts.
+              left=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get dependency 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || left=
+              if [ -n "$left" ]; then
+                NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set dependency= >/dev/null \
+                  || echo "::warning::#$ISSUE's board: its dependency wait could not be cleared."
+              fi
             fi
           else
             # A failed read stops the step: it must not count as "no label".
