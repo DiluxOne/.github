@@ -268,3 +268,57 @@ def test_c5_a_state_github_does_not_give_is_unknown_nothing_after_it_starts_and_
     gh2 = Parts(record(), {(REPO, 41): "open", (REPO, 42): "open", (REPO, 43): "open"}, fail={(REPO, 43)})
     s.advance(REPO, 30, gh2.io())
     assert (REPO, 43) not in gh2.started and (REPO, 41) in gh2.started
+
+
+def part_spec(criteria, test):
+    return "\n### Spec: tests\n\n" + "\n".join(f"- {c} → {test}" for c in criteria) + "\n"
+
+
+class Main:
+    """GitHub at the end: the parts' issues (with their Specs), main's G6, and what the end does."""
+
+    def __init__(self, rows, unmet=()):
+        self.rows, self.unmet_ids = rows, list(unmet)
+        self.bodies = {(r["repo"], r["issue"]): prd(11) + part_spec(r["criteria"], f"tests/test_part_{r['part'].lower()}.py") for r in rows}
+        self.checked, self.closed, self.asked, self.saved = [], [], [], []
+        self.gh = GitHub(first=60)
+
+    def io(self):
+        def unmet(body):
+            self.checked.append(body)
+            return [(c, f"no test at the head for {c}") for c in self.unmet_ids]
+        io = self.gh.io(self.rows)
+        io.update({"body": lambda repo, n: self.bodies[(repo, n)], "unmet": unmet, "close": lambda text: self.closed.append(text),
+                   "ask": lambda text: self.asked.append(text), "save": lambda rows, extra: self.saved.append(([dict(r) for r in rows], extra))})
+        return io
+
+
+def test_c6_every_part_merged_validates_the_parent_on_main_and_closes_it_only_when_all_are_met():
+    s = split()
+    parent = {"title": "feat: eleven things", "body": prd(11)}
+    merged = [dict(r, state="merged") for r in record()]
+    # All met: the parent closes as completed, after G6 checked every criterion, each with its part's test.
+    m = Main(merged)
+    assert s.end(REPO, 30, parent, merged, 0, m.io()) == "closed"
+    assert len(m.closed) == 1 and m.gh.created == [] and m.asked == []
+    checked = m.checked[-1]
+    assert sorted(re.findall(r"(?m)^- (C\d+):", checked), key=lambda i: int(i[1:])) == [f"C{i}" for i in range(1, 12)]
+    assert "- C9 → tests/test_part_c.py" in checked and "- C1 → tests/test_part_a.py" in checked
+    # C9 unmet on main: no close; one more part opens with C9 alone, by its own number, counted.
+    m = Main(merged, unmet=["C9"])
+    assert s.end(REPO, 30, parent, merged, 0, m.io()) == "extra"
+    assert m.closed == [] and len(m.gh.created) == 1 and ids_in(m.gh.created[0]["body"]) == ["C9"]
+    assert m.gh.linked == [61] and m.gh.typed == [61]
+    rows, extra = m.saved[-1]
+    assert extra == 1 and rows[-1]["criteria"] == ["C9"] and rows[-1]["issue"] == 61 and rows[-1]["part"] not in ("A", "B", "C")
+    # After `extra-parts` (2) more parts, a person is asked; nothing else opens and it stays open.
+    m = Main(merged, unmet=["C9"])
+    assert s.end(REPO, 30, parent, merged, s.limits()["extra-parts"], m.io()) == "asked"
+    assert m.closed == [] and m.gh.created == [] and len(m.asked) == 1 and "C9" in m.asked[0]
+    # The end runs only once every part merged: advance calls it then, never before.
+    gh = Parts([dict(r, state="started") for r in record()], {(REPO, 41): "merged", (REPO, 42): "merged", (REPO, 43): "open"})
+    s.advance(REPO, 30, gh.io())
+    assert gh.ended == []
+    gh.states[(REPO, 43)] = "merged"
+    s.advance(REPO, 30, gh.io())
+    assert len(gh.ended) == 1

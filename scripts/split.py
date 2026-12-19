@@ -532,6 +532,69 @@ def open_parts(full, number, parent, proposal, io):
     return rows
 
 
+# --- the end: the parent's criteria on main (G6) -------------------------------
+
+def validation_body(parent_body, rows, body_of):
+    """What G6 checks the parent with: its PRD, and a Spec: tests section
+    with each criterion's line from the Spec of the part that holds it
+    (BODY_OF(repo, n), each part read from its own repository)."""
+    lines = []
+    for r in rows_of(rows):
+        tests = sections(body_of(r["repo"], r["issue"])).get("Spec: tests", "")
+        for c in r["criteria"]:
+            line = next((l.strip() for l in tests.split("\n") if re.search(rf"\b{c}\b", l)), "")
+            if line:
+                lines.append(line)
+    return schema.part_text(parent_body, "prd").rstrip() + "\n\n### Spec: tests\n\n" + "\n".join(lines) + "\n"
+
+
+def next_name(rows):
+    names = {r["part"] for r in rows_of(rows)}
+    for i in range(26 * 27):
+        name = chr(65 + i % 26) + (str(i // 26) if i >= 26 else "")
+        if name not in names:
+            return name
+    return f"X{len(names)}"
+
+
+def end(full, number, parent, rows, extra, io, lim=None):
+    """Once every part merged (#1357): G6 for the parent on `main`, every
+    criterion with the test the Spec of its part names (IO unmet(body),
+    autopilot.criteria_unmet at main's head). All met: the parent closes as
+    completed (close(text)), `closed`. Some unmet, and fewer than
+    `extra-parts` extra parts so far (EXTRA): one more part with exactly
+    those criteria, opened as the others were, saved with the count
+    (save(rows, extra)), `extra`. After that, a person is asked
+    (ask(text)), `asked`. IO also: body(repo, n), create, type, link."""
+    lim = lim or limits()
+    rows = rows_of(rows)
+    unmet = io["unmet"](validation_body(parent["body"], rows, io["body"]))
+    if not unmet:
+        merged = ", ".join(url_of(r) for r in rows)
+        io["close"](f"Every part of the split merged ({merged}), and every criterion of {full}#{number} passes on main (G6): "
+                    f"it closes as completed.\n\n{AI}")
+        return "closed"
+    ids = []
+    for c, _ in unmet:
+        if c not in ids:
+            ids.append(c)
+    whys = "; ".join(w for _, w in unmet)[:400]
+    if extra >= lim["extra-parts"]:
+        io["ask"](f"Every part of the split merged, and these criteria of the PRD still do not pass on main: {', '.join(ids)} ({whys}). "
+                  f"The engine already opened {extra} more part(s) for what was missing. How should it go on?")
+        return "asked"
+    part = {"id": next_name(rows), "title": "what is still unmet on main", "criteria": ids, "depends_on": [],
+            "slice": f"the criteria G6 found unmet on main once every part merged ({whys})"}
+    body = part_body(parent["body"], part, f"{full}#{number}")
+    module("engine_post", "engine-post.py").refuse("issue", body)
+    n = io["create"](part_title(parent.get("title"), part), body)
+    io["type"](n)
+    io["link"](n)
+    rows.append(row(part, full, n))
+    io["save"](rows, extra + 1)
+    return "extra"
+
+
 # --- GitHub --------------------------------------------------------------------
 
 def gh(*args, input_text=None):
@@ -631,10 +694,68 @@ def parent_of(full, number):
     return "/".join(url.rstrip("/").split("/")[-2:]), int(n)
 
 
+def lines_of(*args):
+    return [json.loads(l) for l in gh(*args).splitlines() if l.strip()]
+
+
+def unmet_on_main(full, body):
+    """autopilot.criteria_unmet for BODY at the head of FULL's default
+    branch: each criterion's test there, and the required check that runs
+    it green at that commit (changed=None: the code is on main, not in one
+    pull request). Raised when GitHub does not answer: never met."""
+    ap = module("autopilot_g6", "autopilot.py")
+    branch = gh("api", f"repos/{full}", "--jq", ".default_branch").strip()
+    sha = gh("api", f"repos/{full}/commits/{branch}", "--jq", ".sha").strip()
+    files = set(gh("api", f"repos/{full}/git/trees/{sha}?recursive=1", "--jq", ".tree[] | select(.type == \"blob\") | .path").split())
+    rows = lines_of("api", f"repos/{full}/commits/{sha}/check-runs", "--paginate", "--jq", ".check_runs[] | @json")
+    rules = lines_of("api", f"repos/{full}/rules/branches/{branch}", "--paginate", "--jq", ".[] | @json")
+    runs = lines_of("api", f"repos/{full}/actions/runs?head_sha={sha}", "--paginate", "--jq", ".workflow_runs[] | @json")
+    raw = subprocess.run(["gh", "api", f"repos/{full}/contents/.github/review-policy.yml?ref={sha}", "-H", "Accept: application/vnd.github.raw"],
+                         capture_output=True, text=True)
+    policy = {}
+    if raw.returncode == 0 and raw.stdout.strip():
+        import yaml
+        policy = yaml.safe_load(raw.stdout) or {}
+    elif raw.returncode != 0 and "HTTP 404" not in raw.stderr:
+        raise RuntimeError(f"{full}'s review policy could not be read: {raw.stderr.strip()[:200]}")
+    return ap.criteria_unmet(body, files, None, ap.head_checks(rows), ap.required_of(rules, runs, rows),
+                             ap.test_declaration(full, policy), "feat", sha)
+
+
+def end_github(full, number, rows):
+    """The end of a split on GitHub (end's IO), once per state: a parent a
+    person was already asked about is not asked again."""
+    st = board(full, number)
+    if st.get("split_end") == "asked":
+        print(f"{full}#{number}: a person was asked already; nothing more")
+        return None
+    parent = json.loads(gh("issue", "view", str(number), "--repo", full, "--json", "title,body"))
+    io = github_io(full, number)
+
+    def close(text):
+        gh("issue", "comment", str(number), "--repo", full, "--body", text)
+        set_board(full, number, waits=None, split_end="closed")
+        gh("issue", "close", str(number), "--repo", full, "--reason", "completed")
+
+    def ask(text):
+        ap = module("autopilot_ask", "autopilot.py")
+        gh("issue", "comment", str(number), "--repo", full, "--body", ap.ask_comment(text))
+        subprocess.run(["gh", "label", "create", "needs-human", "--repo", full, "--color", "D93F0B", "--force"], capture_output=True, text=True)
+        gh("issue", "edit", str(number), "--repo", full, "--add-label", "needs-human")
+        set_board(full, number, split_end="asked", asked=__import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime()),
+                  waits={"role": "a maintainer", "what": "the split's parts all merged and some criteria still do not pass on main: a maintainer answers"})
+    io.update({"body": lambda repo, n: json.loads(gh("issue", "view", str(n), "--repo", repo, "--json", "body"))["body"] or "",
+               "unmet": lambda body: unmet_on_main(full, body), "close": close, "ask": ask,
+               "save": lambda rs, extra: set_board(full, number, parts=rs, parts_extra=extra, waits=waits_of(rs))})
+    got = end(full, number, parent, rows, int(st.get("parts_extra") or 0), io)
+    print(f"{full}#{number}: {got}")
+    return got
+
+
 def advance_io(full, number):
     return {"rows": lambda: board(full, number).get("parts") or [], "state": state_of_issue, "busy": busy_part, "start": start_part,
             "save": lambda rows: set_board(full, number, parts=rows, waits=waits_of(rows)),
-            "end": lambda rows: print(f"{full}#{number}: every part merged")}
+            "end": lambda rows: end_github(full, number, rows)}
 
 
 def parents(full):
