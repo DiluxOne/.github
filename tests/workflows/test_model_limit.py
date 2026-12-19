@@ -288,3 +288,34 @@ def test_c3_after_the_reset_the_sweep_runs_the_refused_job_again_once(tmp_path, 
     assert not [a for a in calls if a[:1] == ["api"] or (a[:2] == ["issue", "edit"])], calls
     text = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text()
     assert "autopilot.py sweep model-limited" in text
+
+
+@pytest.mark.parametrize("case", ["api-error", "max-turns", "empty", "broken", "quoted", "not-an-error", "tool-output"])
+def test_c4_any_other_failure_is_handled_as_today(tmp_path, fx, case):
+    ap = load()
+    need(ap, "model_limit")
+    log = tmp_path / "log.json"
+    if case == "api-error":
+        execution_file(log, "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}")
+    elif case == "max-turns":
+        execution_file(log, "", is_error=True, subtype="error_max_turns")
+    elif case == "empty":
+        log.write_text("", encoding="utf-8")
+    elif case == "broken":
+        log.write_text('[{"type": "result", "is_error": true, "result": "You', encoding="utf-8")
+    elif case == "quoted":
+        execution_file(log, "The reviewer said: " + REFUSAL + ", and stopped at the limit of its turns.")
+    elif case == "not-an-error":
+        execution_file(log, REFUSAL, is_error=False)
+    else:
+        # The refusal only in a tool's output the agent read: never the answer's.
+        log.write_text(json.dumps([{"type": "user", "message": {"content": [{"type": "tool_result", "content": REFUSAL}]}},
+                                   {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": ""}]), encoding="utf-8")
+    assert ap.model_limit(log.read_text(encoding="utf-8")) == 0
+    assert ap.model_limit_files([str(log), str(tmp_path / "missing.json")]) == 0
+    ran = verdict_step(tmp_path / "review", fx, log)
+    assert ran.code == 1
+    assert "The reviewer returned no structured verdict" in ran.stdout, ran.stdout + ran.stderr
+    assert [c for c in ran.calls if any("risk:high" in str(a) for a in c)], "as today: the risk:high label"
+    board, _ = ap.board_state("o/r", 9, "pr")
+    assert not board.get("model_limited")
