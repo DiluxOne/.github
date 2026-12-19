@@ -193,6 +193,7 @@ jobs:
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
       - name: App token (dispatch autopilot-sweep.yml)
         id: bot
@@ -326,6 +327,7 @@ jobs:
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
       # GitHub's API rate limit (#925, #1177): gh waits for the reset of the
       # search limit the matrix's entries share, within this job's time.

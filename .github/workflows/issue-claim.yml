@@ -157,6 +157,7 @@ jobs:
           # is the merge commit, which no branch holds.
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
       - name: The claim
         id: claim
@@ -213,6 +214,7 @@ jobs:
           # is the merge commit, which no branch holds.
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
       # Who commented, the comment and its link from the event's file. Who
       # decides is read live (`deciders.py may continue`, as for adding
@@ -269,6 +271,7 @@ jobs:
           # is the merge commit, which no branch holds.
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
       - name: Reminders, releases, stalled pull requests and the daily list
         id: daily
