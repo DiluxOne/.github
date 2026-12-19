@@ -210,3 +210,43 @@ def test_c2_a_drop_on_its_own_failed_check_is_the_fix_round_then_its_green_head_
     assert r.returncode == 0, r.stderr
     merges = github.merges()
     assert len(merges) == 1 and merges[0][merges[0].index("--match-head-commit") + 1] == green
+
+
+# C3: a person took it out of the queue: it stays out, and the board says so.
+def test_c3_a_person_who_took_it_out_is_obeyed(ap, github, monkeypatch, capsys):
+    need(ap, "queue_out")
+    assert ap.queue_out("MANUAL", "ann", BOT, HEAD, HEAD, {}) == "person"
+    step = ap.next_step(state(queue_out="person", queue_out_by="ann"))
+    assert (step["action"], step["for"], step["who"]) == ("wait", "queue", "ann")
+    assert "@ann took it out of the merge queue: it stays out until a person queues it again" in step["why"]
+    assert "queue" in ap.PERSON_DECISIONS
+    wire(ap, github, monkeypatch)
+    rc, said = queue_back(ap, monkeypatch, capsys, "MANUAL", "ann")
+    assert rc == 0 and said["action"] == "wait" and said["who"] == "ann"
+    assert github.merges() == []
+    assert (github.board.get("queue_out_by"), github.board.get("queue_out_head")) == ("ann", HEAD)
+    # The hourly sweep reads the same from the board, and never puts it back.
+    swept = ap.next_step(state(dequeued=False, queue_out_by="ann", queue_out_head=HEAD))
+    assert (swept["action"], swept["for"], swept["who"]) == ("wait", "queue", "ann")
+    pr = {"number": 9, "isDraft": False, "mergeStateStatus": "CLEAN", "labels": [{"name": "autopilot"}], "author": {"login": BOT},
+          "headRefOid": HEAD}
+    what, why = ap.sweep_step(pr, ["accepted"], pr_board={"queue_out_by": "ann", "queue_out_head": HEAD})
+    assert what == "" and "stays out" in why
+    # At a new head, or once the queue drops it again for another reason,
+    # the removal no longer holds.
+    assert ap.next_step(state(dequeued=False, queue_out_by="ann", queue_out_head="e" * 40))["action"] != "wait"
+    rc, said = queue_back(ap, monkeypatch, capsys, "QUEUE_CLEARED", "github-merge-queue[bot]")
+    assert said["action"] == "requeue" and "queue_out_by" not in github.board
+
+
+def test_c3_the_waiting_view_says_it_stays_out(monkeypatch):
+    monkeypatch.setenv("DX_BOT_LOGIN", BOT)
+    monkeypatch.setenv("DX_BOT_APP", "dilux-bot")
+    w = load("waiting_1348", "waiting.py")
+    monkeypatch.setattr(w, "board_of", lambda item, read_all=None: ({"queue_out_by": "ann", "queue_out_head": HEAD}, True))
+    pr = {"number": 9, "isDraft": False, "author": {"login": BOT}, "labels": {"nodes": [{"name": "autopilot"}]},
+          "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
+    what, who = w.blocker(pr, rounds=3)
+    assert "ann took it out of the merge queue" in what and "stays out" in what
+    pr["commits"]["nodes"][0]["commit"]["oid"] = "e" * 40
+    assert "took it out" not in w.blocker(pr, rounds=3)[0]

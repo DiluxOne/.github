@@ -401,6 +401,7 @@ statically:
   # #1348: the merge queue dropping a pull request for another's failure,
   # which no scenario can cause in the test repository on demand.
   next_step:requeue: "scripts/autopilot.py --test: next_step's case 'dropped by the queue for another's failure, at its head (#1348)'; tests/repro/test_issue_1348.py"
+  next_step:wait:queue: "scripts/autopilot.py --test: next_step's case 'taken out of the queue by a person (#1348)'; tests/repro/test_issue_1348.py"
   # #1330: the model's refusal for its usage limit, which no scenario can
   # cause in the test repository (it calls no model).
   next_step:wait:model: "tests/workflows/test_model_limit.py; scripts/autopilot.py --test: '#1330: next_step waits for the model's usage limit'"

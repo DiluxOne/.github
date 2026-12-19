@@ -2408,7 +2408,7 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
 # autopilot.yml, and the decisions only a person makes. A stuck state is
 # always a `wait` on one of these, never a label someone must add.
 BOT_ACTIONS = ("spec", "draft", "work", "merge-main", "finish", "fix", "queue", "queue-bug", "requeue")
-PERSON_DECISIONS = ("accept", "answer", "merge", "claim")
+PERSON_DECISIONS = ("accept", "answer", "merge", "claim", "queue")
 # The waits on no person, but on the bot's own work elsewhere (#563):
 # `core`, another open autopilot pull request already changing the engine's
 # core (org.yml `core`), which this issue's Spec touches too.
@@ -2765,6 +2765,13 @@ def next_step(state):
             b = boxes(body)
             return {"action": "work", "as": "continue", "left": [c for c, t in b.items() if not t], "why": why}
         return {"action": "finish", "as": "continue", "why": why}
+    # #1348: a person took it out of the merge queue (the drop's
+    # `queue_out`, or `queue_out_by` on its board at this head, which the
+    # hourly sweep reads): it stays out, and nothing puts it back.
+    by = pr.get("queue_out_by")
+    if by and ((pr.get("dequeued") and pr.get("queue_out") == "person")
+               or (not pr.get("dequeued") and pr.get("queue_out_head") and pr.get("queue_out_head") == pr.get("head"))):
+        return wait("queue", by, queue_out_why(by))
     if merge == "dirty":
         if runs >= cap:
             return wait("claim", "anyone", f"main conflicts with it and the autopilot already ran {runs} times (the cap is {cap})")
@@ -2887,7 +2894,9 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     step = next_step({"issue": {"state": "OPEN", "labels": list(issue_labels)}, "lane": "swept", "runs": runs, "cap": cap,
                       "pr": {"number": pr.get("number"), "author_is_bot": True, "draft": False, "labels": labels,
                              "merge": str(pr.get("mergeStateStatus") or "unknown").lower(), "head": pr.get("headRefOid") or "",
-                             "checks_failed": bool(checks_failed or own_failed)}})
+                             "checks_failed": bool(checks_failed or own_failed),
+                             # #1348: a person took it out of the queue at this head.
+                             "queue_out_by": (pr_board or {}).get("queue_out_by"), "queue_out_head": (pr_board or {}).get("queue_out_head")}})
     if step["action"] == "merge-main":
         return ("update" if step.get("how") == "clean" else "continue"), step["why"]
     if step["action"] == "fix" and own_failed and not checks_failed:
@@ -4805,6 +4814,12 @@ def queue_out(reason, sender, bot, head, now_head, board, failed=False, dirty=Fa
     return "back"
 
 
+def queue_out_why(by):
+    """Why a pull request a person took out of the merge queue stays out
+    (#1348). Pure."""
+    return f"@{inline_text(scrub(str(by)), 60)} took it out of the merge queue: it stays out until a person queues it again"
+
+
 def queue_back(repo, pr, reason, sender, head, bot):
     """`queue-back` (#1348): (exit code, next_step's answer) for the drop
     of PR at HEAD. `requeue` puts that head back in the queue the way
@@ -4827,11 +4842,22 @@ def queue_back(repo, pr, reason, sender, head, bot):
     step = next_step({"issue": {"state": "OPEN"}, "lane": "queue",
                       "pr": {"number": pr, "author_is_bot": True, "draft": bool(view.get("isDraft")), "labels": labels, "merge": "clean",
                              "body": "", "head": now_head, "dequeued": True, "queue_failed": failed, "queue_out": out,
-                             "queue_out_by": sender, "queue_drops": st.get("queue_drops")}})
+                             "queue_out_by": sender if out == "person" else None, "queue_drops": st.get("queue_drops")}})
     step["out"] = out
     step["next"] = {"requeue": "the merge queue runs it again", "wait": "a person queues it again",
                     "merge-main": "a continue merges main into it and resolves the conflict"}.get(step["action"], "nothing: its head is decided on its own")
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if out == "person" and step["action"] == "wait":
+        # Kept on the board at this head, so the hourly sweep answers the
+        # same and never puts it back.
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", queue_out_by=sender, queue_out_head=now_head, queue_out_at=at)
+        return 0, step
+    if board.get("queue_out_by"):
+        # Queued again by a person since, and dropped for something else:
+        # their removal no longer holds.
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", queue_out_by=None, queue_out_head=None, queue_out_at=None)
     if step["action"] == "requeue":
         env = dict(os.environ, GITHUB_REPOSITORY=repo, PR=str(pr))
         r = subprocess.run([sys.executable, os.path.join(HERE, "credits.py"), "body", repo, str(pr)], env=env, capture_output=True, text=True)
@@ -6760,6 +6786,8 @@ A class on html.
         ("dropped by the queue on no check", nsa(pr={**rpr, "dequeued": True}), ("none", None)),
         ("dropped by the queue for another's failure, at its head (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "back"}), ("requeue", "fix")),
         ("dropped by the queue, its head moved since (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "moved"}), ("none", None)),
+        ("taken out of the queue by a person (#1348)", nsa(pr={**rpr, "dequeued": True, "queue_out": "person", "queue_out_by": "ann"}), ("wait", "queue")),
+        ("taken out of the queue by a person, on its board at its head (#1348)", nsa(pr={**rpr, "queue_out_by": "ann", "queue_out_head": "h"}), ("wait", "queue")),
         ("dropped by the queue past the rounds", nsa(pr={**rpr, "dequeued": True, "queue_failed": True}, round=4), ("wait", "claim")),
         ("dropped by the queue a 4th time on the same check (#1179)", nsa(pr={**rpr, "dequeued": True, "queue_failed": True, "queue_drops": drops4}, round=4), ("queue-bug", "fix")),
         ("ready, the review blocks at its head", nsa(pr={**rpr, "record": blk("h")}), ("fix", "fix")),
@@ -6781,7 +6809,7 @@ A class on html.
         {"pr": {**dpr, "workflows": {"sha256": "s", "comment": "u"}}},
         {"pr": {**dpr, "merge": "dirty"}}, {"pr": {**dpr, "body": all2}}, {"pr": {**rpr, "merge": "dirty"}}, {"pr": {**rpr, "merge": "dirty"}, "runs": 5},
         {"pr": {**rpr, "merge": "behind"}}, {"pr": {**rpr, "dequeued": True, "queue_failed": True}}, {"pr": {**rpr, "dequeued": True}},
-        {"pr": {**rpr, "dequeued": True, "queue_out": "back"}},
+        {"pr": {**rpr, "dequeued": True, "queue_out": "back"}}, {"pr": {**rpr, "dequeued": True, "queue_out": "person", "queue_out_by": "ann"}},
         {"pr": {**rpr, "dequeued": True, "queue_failed": True}, "round": 4}, {"pr": {**rpr, "dequeued": True, "queue_failed": True, "queue_drops": drops4}},
         {"pr": {**rpr, "record": blk("h")}}, {"pr": {**rpr, "record": blk("h")}, "round": 4},
         {"pr": {**rpr, "record": {"sha": "h", "blocking": False, "findings": []}}}, {"pr": {**rpr, "record": blk("old")}},

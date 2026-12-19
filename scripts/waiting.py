@@ -11,6 +11,12 @@ What blocks a pull request, read from GitHub, the first that applies:
   needs-human          a person has it (`needs-human`)         the maintainer
   its board edited     the state on its board, or on an issue it closes,
                        was edited by hand (#802)               the maintainer
+  out of the queue     the autopilot's own, ready: a person
+                       took it out of the merge queue at its
+                       head (#1348, `queue_out_by`): it stays
+                       out until a person queues it again     the maintainer
+                       the autopilot took it out itself to
+                       push a fix (`queue_out_self`)          the autopilot
   its question         the autopilot asked (`asked` on the board of the
                        issue it closes, #802)                   the maintainer
   an acceptance        an issue it closes is not `accepted`   the maintainer
@@ -215,6 +221,11 @@ BOARD_EDITED = "its board edited by hand"
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
 # its board), a role: nobody is mentioned.
 QUEUE_BUG, BUG = "the bug of its failing check", "the bug of the failing check"
+# #1348: one a person took out of the merge queue stays out (`queue_out_by`
+# on its board, at its head), named without a mention; one the autopilot
+# took out itself to push a fix (`queue_out_self`) waits on that push.
+QUEUE_OUT = "{by} took it out of the merge queue: it stays out until a person queues it again"
+QUEUE_SELF = "the autopilot took it out of the merge queue to push a fix"
 # #1068 C5: one whose failed checks fail at the head of the default branch
 # too waits on the issue of that failure (autopilot.py main-red, `main_red`
 # on its board), a role too: nobody is mentioned.
@@ -329,6 +340,15 @@ def blocker(pr, rounds=None):
     bug = str(board.get("queue_bug") or "")
     if autopilot and not pr.get("isDraft") and bug.startswith("https://github.com/") and head and board.get("queue_bug_head") == head and bug_open(bug):
         return QUEUE_BUG, BUG
+    # #1348: a person took it out of the merge queue at this head
+    # (autopilot.py queue-back, `queue_out_by`): it stays out until a
+    # person queues it again; the autopilot took it out itself to push a
+    # fix (`queue_out_self`): its round's push.
+    by = str(board.get("queue_out_by") or "")
+    if autopilot and not pr.get("isDraft") and by and head and board.get("queue_out_head") == head:
+        return QUEUE_OUT.format(by=by), MAINTAINER
+    if autopilot and head and board.get("queue_out_self") == head:
+        return QUEUE_SELF, AUTOPILOT
     red = str(board.get("main_red") or "")
     # #1196: a draft too, when the agent stopped on a failure main has too
     # (`main_red_stop`), at the head it stopped at.
