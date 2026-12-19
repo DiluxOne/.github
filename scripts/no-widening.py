@@ -545,6 +545,14 @@ def self_test():
             failed = 1
 
     org = autonomy.load(os.path.join(HERE, "..", "policy", "autonomy.yml"))
+    block = "# A\n\n<!-- dx:org:start -->\nNever push to main.\n<!-- dx:org:end -->\n\nThe product.\n"
+    ok("#1344 dx:org: a line outside the block is not a change of it",
+       org_block_changed(block, block + "More of the product.\n"), False)
+    ok("#1344 dx:org: a line inside it, the block taken out or its markers broken is",
+       (org_block_changed(block, block.replace("Never", "Always")), org_block_changed(block, "# A\n"),
+        org_block_changed(block, block.replace("<!-- dx:org:end -->", "")), org_block_changed(None, block)), (True, True, True, True))
+    ok("#1344 dx:org: an AGENTS.md with no block, before and after, has none to change",
+       (org_block_changed(None, "# A\n"), org_block_changed("# A\n", "# B\n")), (False, False))
     import copy
     w = lambda change: autonomy_widens(org, change(copy.deepcopy(org)) or None, "p")
 

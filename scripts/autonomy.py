@@ -1809,6 +1809,12 @@ def self_test():
         check(f"#1229 C1 {lane}: scripts/ or kinds/ in the organisation's own repository, widening nothing, within constitution-merge",
               (constitution_merge(here_pol, lane, ["scripts/waiting.py", "kinds/wordpress-plugin/pack.yml"], []),),
               ((True, org["lanes"][lane]["constitution-merge"]),))
+        there_pol = merge(org, {}, "o/product")
+        check(f"#1344 C5 {lane}: a product repository's workflow merges when it widens nothing; widening, its own policy or an unnamed repository is a person's",
+              (constitution_merge(there_pol, lane, [".github/workflows/ci.yml"], [])[0],
+               constitution_merge(there_pol, lane, [".github/workflows/ci.yml"], [".github/workflows/ci.yml: job a gets contents: write"])[0],
+               constitution_merge(there_pol, lane, [".github/workflows/ci.yml", ".github/autonomy.yml"], [])[0],
+               constitution_merge(merge(org, {}), lane, [".github/workflows/ci.yml"], [])[0]), (True, False, False, False))
         check(f"#1229 C2 {lane}: a person-only path is a person's, named",
               [constitution_merge(here_pol, lane, [f], [])[0] for f in ("policy/autonomy.yml", "review-profiles/general.md", "rules/test-first.md",
                                                                        ".github/workflows/claude-review.yml", "scripts/autonomy.py", "scripts/review-type.sh",

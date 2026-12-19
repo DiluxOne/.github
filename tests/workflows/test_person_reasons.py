@@ -277,3 +277,37 @@ def test_c4_a_product_repositorys_rules_files_are_rules():
     declared = autonomy.merge(ORG, {"constitution": ["src/billing/**"]}, PRODUCT)
     ok, why = decide(policy=declared, files=("src/billing/pay.php", TEST))
     assert not ok and why.startswith("Rules: src/billing/pay.php: "), why
+
+
+# --- C5 ----------------------------------------------------------------------
+
+STEPS = WF.replace("- run: make test", "- run: make test\n      - run: make lint")
+
+
+def test_c5_a_product_workflow_that_widens_nothing_merges(tmp_path):
+    rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": STEPS})
+    assert (rc, lines) == (0, []), lines
+    for lane in ("human-issue", "delegated"):
+        ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines, lane=lane)
+        assert ok, why
+
+
+def test_c5_one_that_widens_waits(tmp_path):
+    rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": WF},
+                            {".github/workflows/ci.yml": WF.replace("on: [push]", "on: [push, pull_request_target]")})
+    assert rc == 1 and lines, lines
+    ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines)
+    assert not ok and why.startswith("Access: .github/workflows/ci.yml: "), why
+    ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=["unknown"])
+    assert not ok and why.startswith("Access: "), why
+
+
+def test_c5_nothing_changes_in_the_organisations_repository_nor_in_another_lane(tmp_path):
+    rc, lines = no_widening(tmp_path / "here", {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": STEPS}, where=autonomy.CENTRAL)
+    assert rc == 1 and any("code or words" in l for l in lines), lines
+    ok, why = decide(policy=HERE, files=(".github/workflows/ci.yml", "scripts/waiting.py", TEST), widening=lines)
+    assert not ok and why.startswith("Rules: .github/workflows/ci.yml: "), why
+    rc, lines = no_widening(tmp_path / "lane", {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": STEPS}, lane="bugfix-reproduced")
+    assert rc == 1, lines
+    assert not autonomy.constitution_merge(THERE, "bugfix-reproduced", [".github/workflows/ci.yml"], lines)[0]
+    assert not autonomy.constitution_merge(autonomy.merge(ORG, {}), "human-issue", [".github/workflows/ci.yml"], [])[0]
