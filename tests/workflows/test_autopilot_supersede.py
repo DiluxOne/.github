@@ -18,6 +18,7 @@ def autopilot():
     spec = importlib.util.spec_from_file_location("autopilot_1324", ROOT / "scripts" / "autopilot.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    assert callable(getattr(mod, "supersede_decision", None)), "autopilot.py has no supersede_decision"
     return mod
 
 
