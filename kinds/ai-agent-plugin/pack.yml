@@ -139,6 +139,9 @@ repro:
 # base and passes at its head, run by the unit way. A fixture is never a
 # test.
 test-first:
+  # #1349: the most parallel jobs its tests are spread over (no limit on
+  # how many tests: as many jobs as their ways' minutes need, up to this).
+  jobs: 3
   setup: []
   tests:
     - paths: ["tests/**/test_*.py"]

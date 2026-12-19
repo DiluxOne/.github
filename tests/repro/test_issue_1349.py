@@ -108,3 +108,38 @@ def test_c1_the_testing_document_no_longer_asks_to_split():
     text = (ROOT / "docs" / "testing-and-quality.md").read_text(encoding="utf-8")
     assert "asked to split" not in text
     assert "too-many" not in (ROOT / "scripts" / "test-first.py").read_text(encoding="utf-8")
+
+
+# C2: three tests are one job, as today.
+
+def test_c2_three_tests_of_one_way_are_one_shard(repo):
+    plan, paths = planned(repo, 3, jobs=6)
+    assert plan["result"] == "run", plan["message"]
+    assert [[t["test"] for t in s["tests"]] for s in plan.get("shards") or []] == [paths]
+
+
+def test_c2_without_jobs_the_tests_run_in_one_job(repo):
+    plan, paths = planned(repo, 30)
+    assert plan["result"] == "run", plan["message"]
+    assert len(plan.get("shards") or []) == 1 and plan.get("jobs") == 1
+
+
+def test_c2_the_split_keeps_a_folder_together_and_is_the_same_every_run():
+    tests = [{"test": f"tests/{d}/test_{i}.py", "way": "py", "spec": {"minutes": 2}} for d in ("a", "b") for i in range(3)]
+    split = getattr(TF, "shards", lambda *a, **k: [])(tests[::-1], 6, budget=12)
+    assert [[t["test"] for t in s["tests"]] for s in split] == [[t["test"] for t in tests[:3]], [t["test"] for t in tests[3:]]]
+    assert split == TF.shards(tests, 6, budget=12)
+
+
+@pytest.mark.parametrize("jobs", [0, 21, True, "3"])
+def test_c2_the_cap_is_an_integer_from_1_to_20(jobs):
+    decl = TF.merged({"setup": [], "tests": [{"paths": ["t/*.py"], "way": "py"}], "jobs": jobs})
+    assert any(p.startswith("test-first.jobs:") for p in TF.problems(decl, {"py": {}}))
+
+
+@pytest.mark.parametrize("kind", sorted(p.parent.name for p in (ROOT / "kinds").glob("*/pack.yml")))
+def test_c2_every_pack_that_declares_test_first_caps_its_jobs(kind):
+    import yaml
+    pack = yaml.safe_load((ROOT / "kinds" / kind / "pack.yml").read_text(encoding="utf-8"))
+    if "test-first" in pack:
+        assert isinstance(pack["test-first"].get("jobs"), int) and 1 <= pack["test-first"]["jobs"] <= 20, kind
