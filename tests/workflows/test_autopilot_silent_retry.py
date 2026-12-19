@@ -152,6 +152,12 @@ def test_any_other_verdict_resets_the_streak(tmp_path, monkeypatch):
     assert not e.board.get("silent_streak") and not e.board.get("silent_retry")
 
 
+def test_a_pending_workflow_patch_continues_it_instead(ap):
+    # The `workflows` job continues the autopilot (#1304): no second continue.
+    assert ap.workflows_verdict("retry", True) == "workflows"
+    assert ap.workflows_verdict("retry", False) == "retry"
+
+
 def test_the_retry_is_no_end_that_waits_on_a_person(ap):
     need(ap, "RETRY")
     assert ap.RETRY in ap.RUN_ENDS and all(ap.RETRY != m for m, _ in ap.PERSON_ENDS)

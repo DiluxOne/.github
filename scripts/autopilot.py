@@ -1302,7 +1302,8 @@ def workflows_verdict(v, waiting):
     `workflows`, neither `needs-human` nor a continue of its own, since the
     `workflows` job that pushes or refuses the patch continues the
     autopilot; unless the agent stopped or asked. Pure."""
-    return "workflows" if waiting and v in ("continue", "silent", "ready") else v
+    # #1345: a retry too, which that job's continue already is.
+    return "workflows" if waiting and v in ("continue", "silent", "retry", "ready") else v
 
 
 def workflows_paths(patch):
