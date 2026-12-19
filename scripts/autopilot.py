@@ -5842,6 +5842,18 @@ A class on html.
     check("#1324 C1: the line is struck with a pointer, the new one is dated and appended, the rest unchanged",
           (why1324, decision_log(sup1324)[0][1], decision_log(sup1324)[2][1], sup1324.split("## 🧭 Decisions")[0] == log1324.split("## 🧭 Decisions")[0]),
           ("", "- ~~2026-12-01: a was chosen~~ (superseded by line 3, 2026-12-03)", "- 2026-12-03: Supersedes line 1: c, not a", True))
+    # #1324 C2: refused, with why, and the body unchanged.
+    person1324 = log1324.replace("- 2026-12-02: b was chosen", "- 2026-12-02: b was chosen\n- b, as a person wrote it")
+    check("#1324 C2: a person's line, a missing one, one already superseded or one changed since it was asked is refused",
+          [(b == body, bool(why)) for body, (b, why) in ((person1324, supersede_decision(person1324, 3, "x", "d")),
+                                                       (log1324, supersede_decision(log1324, 3, "x", "d")),
+                                                       (sup1324, supersede_decision(sup1324, 1, "x", "d")),
+                                                       (log1324, supersede_decision(log1324, 1, "x", "d", was="- 2026-12-01: other")))],
+          [(True, True)] * 4)
+    check("#1324 C2: a supersede intent carries its line's number and how it read",
+          (valid_intent({"kind": "supersede", "n": 2, "text": "x", "was": "- d: y"}), valid_intent({"kind": "supersede", "n": 2, "text": "x"}),
+           valid_intent({"kind": "supersede", "n": True, "text": "x", "was": "y"})),
+          ({"kind": "supersede", "text": "x", "n": 2, "was": "- d: y"}, None, None))
     check("#190: the prompts never ask for git push, and name the helper", ("git push" not in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False).replace("Never `git push`", ""),
           f"{HELPER} push" in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False), f"{HELPER} push" in prompt_fix("o/r", "8", 1, 3)), (True, True, True))
     check("C3: a fix round that pushed nothing is silent", end_verdict("fix", "5", False, False, 2, 2, False, 1, 5, pushed=False), "silent")

@@ -157,3 +157,53 @@ def test_c1_the_fix_round_for_a_mismatch_names_supersede(tmp_path):
     out = subprocess.run(["python3", str(ROOT / "scripts" / "autopilot.py"), "prompt", "fix"], capture_output=True, text=True, env=env)
     assert out.returncode == 0, out.stderr
     assert "PR=8 python3 .dx-central/scripts/autopilot.py supersede N" in out.stdout
+
+
+# C2
+
+PERSON = BODY.replace("- 2026-12-12: Names are kebab-case, as the other helpers.",
+                      "- 2026-12-12: Names are kebab-case, as the other helpers.\n"
+                      "- Kept the old name, as @alice asked.\n"
+                      "  - a nested note\n"
+                      "* 2026-12-13: a star bullet\n"
+                      "- 2026-12-14 the date without its colon")
+
+
+def test_c2_a_persons_line_or_a_missing_one_is_refused_with_why_and_nothing_changes():
+    ap = autopilot()
+    for n in (4, 5, 6, 7):
+        new, why = ap.supersede_decision(PERSON, n, "x", DAY)
+        assert new == PERSON and "not one the autopilot wrote" in why, (n, why)
+    for n in (0, 8, -1, "2"):
+        new, why = ap.supersede_decision(PERSON, n, "x", DAY)
+        assert new == PERSON and "has no line" in why, (n, why)
+    new, why = ap.supersede_decision(BODY.replace("## 🧭 Decisions", "## Notes"), 1, "x", DAY)
+    assert "no Decisions section" in why and new == BODY.replace("## 🧭 Decisions", "## Notes")
+    new, why = ap.supersede_decision(BODY, 1, "  ", DAY)
+    assert new == BODY and "new text" in why
+    # An empty log (the draft's placeholder) has no line 1.
+    empty = BODY.split("## 🧭 Decisions")[0] + "## 🧭 Decisions\n\n" + ap.NO_DECISIONS + "\n\n## 🙌 Credits" + BODY.split("## 🙌 Credits")[1]
+    new, why = ap.supersede_decision(empty, 1, "x", DAY)
+    assert new == empty and "has no line 1" in why
+
+
+def test_c2_a_superseded_line_is_refused_and_names_its_replacement():
+    ap = autopilot()
+    once, _ = ap.supersede_decision(BODY, 2, "y", DAY)
+    new, why = ap.supersede_decision(once, 2, "z", DAY)
+    assert new == once and "already superseded" in why and "line 4" in why
+
+
+def test_c2_the_helper_refuses_with_why_and_queues_nothing(tmp_path):
+    for args in (("4", "x"), ("9", "x"), ("two", "x"), ("1",)):
+        ran, queued, copy = helper(tmp_path, *args, body=PERSON)
+        assert ran.returncode == 1 and ran.stdout.startswith("No: "), (args, ran.stdout)
+        assert queued == [] and copy == PERSON
+
+
+def test_c2_applied_with_the_key_a_line_a_person_changed_meanwhile_is_refused(tmp_path):
+    edited = BODY.replace("so the review reads it.", "so the review reads it (edited).")
+    ran, calls, new = apply(tmp_path, SUPERSEDE, body=edited)
+    assert ran.returncode != 0 and new is None
+    assert "changed since it was asked" in ran.stdout
+    assert not any(c[:2] == ["pr", "edit"] for c in calls), calls
