@@ -2403,7 +2403,12 @@ PERSON_DECISIONS = ("accept", "answer", "merge", "claim")
 # core (org.yml `core`), which this issue's Spec touches too.
 # `model`, the model's usage limit (#1330, `model_limited` on a board):
 # autopilot-sweep.yml runs the refused job again once it reset.
-BOT_WAITS = ("core", "model")
+# `parts`, an issue the engine split (#1357, scripts/split.py): the parent
+# waits on its parts, and a part on the parts it depends on; the engine
+# starts each, never a person.
+BOT_WAITS = ("core", "model", "parts")
+# Whom an issue waits on while its parts are worked (#1357).
+PARTS_WHO = "its parts"
 # On an issue that waits for `core` (#563): `core_wait` on its board (#802),
 # the pull request it waits for; autopilot-sweep.yml starts it again
 # (`autopilot:continue`) once that pull request merges or closes; its
@@ -2684,7 +2689,9 @@ def next_step(state):
     head that the description does not match the code, #1318),
     runs, cap, round, rounds; model_limited, on pr or issue, the board's
     key of a job the model refused for its usage limit, #1330, a wait for
-    `model`. Returns {action, why} and, by action, `as`
+    `model`; parts, the record of the parts on the issue's board (#1357,
+    scripts/split.py), and parts_ready, a part's `go`, `wait` or `unknown`
+    (split.py ready), both a wait for `parts`. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
     labels = issue.get("labels") or []
@@ -2723,6 +2730,17 @@ def next_step(state):
     if not pr:
         if state.get("prs"):
             return none("a pull request that is not the autopilot's already closes it")
+        # #1357: an issue the engine split opens no pull request of its own:
+        # it waits on its parts (the record on its board), which the engine
+        # starts; it closes once every part merged and G6 passed on main.
+        parts = [p for p in state.get("parts") or [] if isinstance(p, dict)]
+        if parts:
+            urls = [f"https://github.com/{p.get('repo')}/issues/{p.get('issue')}" for p in parts if p.get("state") != "merged"]
+            return dict(wait("parts", PARTS_WHO, f"split into {len(parts)} parts, worked by the engine: it closes once every part merged"
+                             " and its criteria pass on main"), parts=urls)
+        if state.get("parts_ready") in ("wait", "unknown"):
+            return wait("parts", PARTS_WHO, "a part of a split issue: it starts once every part it depends on merged"
+                        + (" (a state GitHub did not give: asked again on the next pass)" if state.get("parts_ready") == "unknown" else ""))
         if state.get("spec"):
             busy = core_busy(state.get("spec_files"), state.get("core"), state.get("others"))
             if busy:

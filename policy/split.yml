@@ -1,0 +1,21 @@
+# When and how the engine splits an accepted Feature into parts (#1357,
+# scripts/split.py; docs/model.md, "Who splits a large PRD"). Data, read by
+# the script; a kind's pack may set its own `split: {module-depth: N}`.
+
+# More criteria than this, and the PRD is split before any code.
+max-criteria: 7
+# More modules than this in the Spec's files, and the PRD is split when a
+# cut exists whose parts each ship alone.
+max-modules: 3
+# The criteria of one part, at most, unless the part says why it cannot be
+# smaller (`why_larger`).
+part-max-criteria: 7
+# The retries of a refused proposal, each with the reason; after them, the
+# issue is coded whole.
+tries: 2
+# The parts opened for the criteria G6 finds unmet on `main` once every part
+# merged; after them, a person is asked.
+extra-parts: 2
+# A module is the first N directories of a path in Spec: files
+# (`scripts/x.py` -> `scripts`, `src/Admin/x.php` -> `src/Admin`).
+module-depth: 2

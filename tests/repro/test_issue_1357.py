@@ -1,0 +1,102 @@
+"""#1357: the engine splits a large PRD into parts, inside one repository.
+
+An accepted Feature with more than `max-criteria` criteria (policy/split.yml),
+or whose Spec touches more than `max-modules` modules, is cut by a model into
+parts that each ship alone; scripts/split.py checks the cut (code, never the
+model), opens each part as a native sub-issue with the parent's criteria by
+their own numbers, keeps one record of the parts on the parent's board,
+starts each part once every part it depends on merged, and, once all merged,
+validates the parent's criteria on `main` before it closes it. GitHub is
+stood in by fakes, as in decision.py --test. The script is loaded through a
+helper that returns None while it is missing, so each test fails on an
+assertion at the base, never on an ImportError."""
+import importlib.util
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+REPO = "DiluxOne/app"
+AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+
+
+def load(name, file):
+    path = ROOT / "scripts" / file
+    if not path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def split():
+    mod = load("split_1357", "split.py")
+    assert mod is not None, "scripts/split.py is missing: nothing splits a large PRD"
+    return mod
+
+
+def prd(n, spec=""):
+    crit = "\n".join(f"- C{i}: Given a user of part {i}, when they use it, then thing {i} happens." for i in range(1, n + 1))
+    return (f"### Problem\n\nThe app lacks {n} things.\n\n### Scope\n\n- The {n} things.\n\n### Out of scope\n\n- Themes.\n\n"
+            f"### Acceptance criteria\n\n{crit}\n\n### Criticality\n\nNormal\n\n{AI}\n" + spec)
+
+
+def ids_in(body):
+    return re.findall(r"(?m)^- (C\d+):", body)
+
+
+def proposal(groups, deps=None):
+    deps = deps or {}
+    return {"parts": [{"id": pid, "title": f"Slice {pid}", "slice": f"A user can do the {pid} things.",
+                       "criteria": crit, "depends_on": deps.get(pid, [])} for pid, crit in groups.items()]}
+
+
+class GitHub:
+    """The calls split.py makes to open parts and keep the record."""
+
+    def __init__(self, first=40):
+        self.next = first
+        self.created, self.typed, self.linked, self.saved = [], [], [], []
+
+    def io(self, rows=None):
+        def create(title, body):
+            self.next += 1
+            self.created.append({"n": self.next, "title": title, "body": body})
+            return self.next
+        return {"rows": lambda: list(rows or []), "create": create, "type": lambda n: self.typed.append(n),
+                "link": lambda n: self.linked.append(n), "save": lambda rs: self.saved.append([dict(r) for r in rs])}
+
+
+ELEVEN = {"A": ["C1", "C2", "C3", "C4"], "B": ["C5", "C6", "C7", "C8"], "C": ["C9", "C10", "C11"]}
+
+
+def test_c1_eleven_criteria_open_parts_as_sub_issues_with_the_parents_numbers_and_no_pull_request():
+    s = split()
+    body = prd(11)
+    assert s.need(body, "Feature") == "criteria"
+    gh = GitHub()
+    rows = s.open_parts(REPO, 30, {"title": "feat: eleven things", "body": body}, proposal(ELEVEN, {"B": ["A"]}), gh.io())
+    # Every part a native sub-issue, typed Feature, opened with no question.
+    assert len(gh.created) == 3 and gh.linked == [c["n"] for c in gh.created] and gh.typed == gh.linked
+    # Each criterion in exactly one part, with the parent's number and text.
+    seen = [i for c in gh.created for i in ids_in(c["body"])]
+    assert sorted(seen, key=lambda i: int(i[1:])) == [f"C{i}" for i in range(1, 12)]
+    b = next(c for c in gh.created if "C8:" in c["body"])
+    assert "- C8: Given a user of part 8, when they use it, then thing 8 happens." in b["body"]
+    assert "C1:" not in b["body"] and "C9:" not in b["body"]
+    # Each part's PRD passes the schema as a person's does (no second acceptance needed: the delegated lane).
+    schema = load("schema_1357", "issue-schema.py")
+    assert all(schema.check(c["body"])["ok"] for c in gh.created)
+    # The record: one row per part, by repository and number.
+    assert [(r["part"], r["repo"], r["issue"], r["criteria"]) for r in rows] == [
+        ("A", REPO, 41, ELEVEN["A"]), ("B", REPO, 42, ELEVEN["B"]), ("C", REPO, 43, ELEVEN["C"])]
+    assert gh.saved and gh.saved[-1] == rows
+    # No pull request for the parent: next-step waits on its parts, never spec or draft.
+    ap = load("autopilot_1357", "autopilot.py")
+    for spec in (False, True):
+        step = ap.next_step({"issue": {"state": "OPEN", "labels": []}, "lane": "human-issue", "seal": "match", "spec": spec, "parts": rows})
+        assert step["action"] == "wait" and step["for"] == "parts", step
+    # A run cut half way opens only the parts that are missing.
+    gh2 = GitHub(first=50)
+    again = s.open_parts(REPO, 30, {"title": "feat: eleven things", "body": body}, proposal(ELEVEN, {"B": ["A"]}), gh2.io(rows[:2]))
+    assert [c["n"] for c in gh2.created] == [51] and [r["issue"] for r in again] == [41, 42, 51]

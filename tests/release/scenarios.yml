@@ -401,6 +401,9 @@ statically:
   # #1330: the model's refusal for its usage limit, which no scenario can
   # cause in the test repository (it calls no model).
   next_step:wait:model: "tests/workflows/test_model_limit.py; scripts/autopilot.py --test: '#1330: next_step waits for the model's usage limit'"
+  # #1357: a split needs a Feature of more than seven criteria and a
+  # model's cut, which the test repository does not call (it calls no model).
+  next_step:wait:parts: "tests/repro/test_issue_1357.py; scripts/split.py --test"
 
 # The scenarios set aside while their flakiness is fixed (#1178): each
 # `{id, issue, since, until}`, the issue that fixes it, and dates no more
