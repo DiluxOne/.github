@@ -96,8 +96,9 @@ class Hub:
             return self.issue_json(int(m.group(1)))
         if path == f"repos/{REPO}/commits/{self.merge}":
             return {"parents": [{"sha": "p"}]}
-        if path.startswith(f"repos/{REPO}/labels/"):
-            return {"name": path.rsplit("/", 1)[-1]}
+        m = re.match(rf"repos/{REPO}/labels/([^/]+)$", path)
+        if m:
+            return {"name": m.group(1)}
         raise AssertionError(f"unexpected api {path}")
 
     def api_lines(self, path, jq):
