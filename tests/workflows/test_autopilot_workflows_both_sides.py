@@ -203,3 +203,17 @@ def test_c4_a_merge_whose_workflows_widen_main_s_is_refused_naming_the_file(tmp_
     # The workflows job refuses it: nothing of it is on the branch.
     assert git(got["repo"].origin, "rev-parse", "refs/heads/feat/107-x").strip() == got["pushed"]
     assert git(got["repo"].origin, "show", f"{got['pushed']}:{CI}") == CI_BASE.replace("make test", "make test-all")
+
+
+# --- C5: the work job's token writes no workflow -----------------------------
+
+@pytest.mark.parametrize("shape", [{}, {"before": False, "after": False}, {"branch_ci": WIDENINGS["trigger"][0]}])
+def test_c5_no_request_of_the_apply_job_carries_a_workflow_path(tmp_path, shape):
+    got = round_of(tmp_path, **shape)
+    assert "refused" not in got, got.get("refused")
+    workflows = [git(got["repo"].work, "show", f"{got['new']}:{p}").encode() for p in (CI, ISSUES)]
+    assert got["api"].workflow_sent(workflows) == ([], False)
+    assert all(m in ("GET", "POST", "PATCH") for m, _ in got["api"].calls)
+    # The workflow write is the engine's: the patch alone, under .github/workflows/.
+    ap = _load("autopilot_1338_c5", ROOT / "scripts/autopilot.py")
+    assert got["patch"] and all(p.startswith(".github/workflows/") for p in ap.workflows_paths(got["patch"]))
