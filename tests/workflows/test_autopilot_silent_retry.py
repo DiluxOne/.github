@@ -268,3 +268,13 @@ def test_a_finding_of_g7_once_the_rounds_are_spent_is_a_persons(ap, monkeypatch)
     monkeypatch.setattr(ap, "gh", lambda *a, **k: pytest.fail("no continue once the rounds are spent"))
     monkeypatch.setattr(ap, "set_board", lambda *a, **k: pytest.fail("nothing written once the rounds are spent"))
     assert ap.refusal_fix_apply(REPO, 8, HEAD, "the review does not find C1 met (G6)", {"rounds": 3}, 7, [], cap=3) == ""
+
+
+def test_every_prompt_says_what_a_stop_is_for(ap):
+    need(ap, "STOP_ONLY")
+    assert "only a person can take" in ap.STOP_ONLY and "run it again" in ap.STOP_ONLY
+    prompts = [ap.prompt_work(REPO, 7, 8, "b", "prd", [], True), ap.prompt_fix(REPO, 8, 1, 3), ap.prompt_fix(REPO, 8, 1, 3, checks=True),
+               ap.prompt_fix(REPO, 8, 1, 3, queue=True), ap.prompt_fix(REPO, 8, 1, 3, answered="do it"), ap.prompt_fix(REPO, 8, 1, 3, retry=True),
+               ap.prompt_fix(REPO, 8, 1, 3, refusal={"kind": "criteria", "why": "the review does not find C1 met (G6)"})]
+    for p in prompts:
+        assert p.count(ap.STOP_ONLY) == 1, p[:80]
