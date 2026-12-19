@@ -181,7 +181,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    the one the engine printed for the stop) and names one action
    (`**Next:**`), #1062. A job of the autopilot's run that the
    infrastructure failed is re-run first, twice at most, by the hourly
-   sweep. A review that says the description does not
+   sweep. A round GitHub's network kept from starting (its checkout could
+   not reach github.com, so the agent never ran) is re-run once, and its
+   run does not count towards the cap; a second such failure gets
+   `needs-human` with a stop that names the network, not the agent
+   (#1329). Every fetch from github.com in a workflow is tried 5 times,
+   10 to 80 seconds apart, before it fails, and a job whose central
+   scripts could not be fetched says so. A review that says the description does not
    match starts a round too (#924): the autopilot rewrites its own
    description's What changes, How I tested it and `Test:` lines
    (`autopilot.py describe`), never `Closes`, the criteria, their ticks or

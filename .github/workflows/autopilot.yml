@@ -57,7 +57,10 @@ name: Autopilot
 #                   runner was lost, is free and does not count (#479; one
 #                   whose job's log shows the infrastructure failed is
 #                   re-run by the hourly sweep, twice at most, before
-#                   `needs-human`, #1062 C4), and
+#                   `needs-human`, #1062 C4; one GitHub's network kept from
+#                   starting, its agent never run, is re-run once, free,
+#                   and then stops naming the network, #1329; every fetch
+#                   from github.com is tried 5 times, 10 to 80 s apart), and
 #                   so is one whose `make pre-pr` failed after the agent's
 #                   step (#673), or whose commits `apply` refused because
 #                   they do not build on the branch as GitHub has it (#856:
