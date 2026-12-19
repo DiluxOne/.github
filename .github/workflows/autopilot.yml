@@ -45,6 +45,17 @@ name: Autopilot
 #                   agent's commits not yet pushed, marks the pull request
 #                   ready, then pushes them with the empty `chore: ready for
 #                   review` commit on top, so one review run starts.
+#                   Before the Spec, the `split` job (#1357,
+#                   scripts/split.py, policy/split.yml) splits an accepted
+#                   Feature with more than 7 criteria, or whose Spec on the
+#                   issue touches more than 3 modules (a fresh Spec over it
+#                   opens no draft: the end asks for a continue, whose split
+#                   job decides): a model that can only read proposes the
+#                   parts, the script checks them (twice again with the
+#                   reason, then coded whole), and the parts open as
+#                   sub-issues with the record on the parent's board; no
+#                   Spec and no draft for the parent. A part waits there
+#                   until every part it depends on merged.
 #   mode: continue  called from issue-triage.yml when dilux-bot adds
 #                   `autopilot:continue` to the issue (a run ran out of turns
 #                   or time with criteria left, a maintainer answered, a
@@ -1438,11 +1449,303 @@ jobs:
           f="${DX_RATE_NOTE:-}"
           if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
 
+  # --- start: whether the issue is split, before any code (#1357) ----------
+  # An accepted Feature (never a part, never a decision) with more than
+  # `max-criteria` criteria, or whose Spec on the issue touches more than
+  # `max-modules` modules (policy/split.yml), is cut into parts: a model
+  # that can only read proposes them, scripts/split.py (code, never the
+  # model) checks the proposal, and a refused one is asked again with the
+  # reason, twice; then the issue is coded whole and its board says why.
+  # Only once a proposal passed is the App's token minted, to open the
+  # parts as sub-issues and write the record on the parent's board; the
+  # Spec and the draft then do not run for the parent. A part waits here
+  # for the parts it depends on (split.py ready): the engine starts it
+  # once they merged. An issue already split goes on waiting on its parts.
+  # Nothing is asked of anyone, and a job that fails leaves the issue to be
+  # coded whole, as today.
+  split:
+    name: Autopilot · the split
+    needs: [where, prep]
+    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.mode == 'start' && needs.prep.outputs.fixed != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      # `parts`: the issue is split, or already was; `wait`: a part waits for
+      # the parts it depends on; empty: it goes on whole.
+      split: ${{ steps.apply.outputs.split || steps.need.outputs.split }}
+      rate-limited: ${{ steps.rate.outputs.reset }}
+    steps:
+      - name: The working tree
+        env:
+          TOKEN: ${{ github.token }}
+          DEFAULT: ${{ needs.prep.outputs.default }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          dx_retry git -c "http.extraheader=$auth" fetch -q --depth 1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
+          git checkout -q -B "$DEFAULT" "origin/$DEFAULT"
+
+      - name: The organisation's scripts and policy
+        env:
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+          printf '%s\n' /.dx-central/ /.dx-io/ >> .git/info/exclude
+
+      # GitHub's API rate limit (#925): gh waits for its reset, within this
+      # job's time (scripts/gh-wait.sh), before the job's first gh.
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 60
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      # The issue, its Type, its parent and its board, read with a token
+      # that only reads issues (the job's own reads the code alone); the
+      # model's steps never get it.
+      - name: App token (reads)
+        id: reads
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: read
+
+      - name: Whether it splits
+        id: need
+        env:
+          GH_TOKEN: ${{ steps.reads.outputs.token }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+        run: |
+          set -euo pipefail
+          test -f .dx-central/scripts/split.py || { echo "This engine does not split: the issue goes on whole."; exit 0; }
+          mkdir -p .dx-io
+          gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > .dx-io/body.md
+          # A part waits for the parts it depends on (split.py ready, from
+          # its parent's record, as GitHub says): `unknown` waits too, and
+          # is asked again on the next pass; the engine starts it once they
+          # merged (the sweep's split pass).
+          ready=$(python3 .dx-central/scripts/split.py ready) || ready=unknown
+          case $ready in
+            wait|unknown) echo "split=wait" >> "$GITHUB_OUTPUT"; echo "#$NUMBER is a part that waits ($ready) for the parts it depends on."; exit 0 ;;
+            go) echo "#$NUMBER is a part whose dependencies merged: it is coded whole, never split again."; exit 0 ;;
+          esac
+          # Already split: it goes on waiting on its parts. Already decided
+          # whole: it is not asked again. A board that does not read goes on whole.
+          board=$(python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "#$NUMBER's board could not be read, or was edited by hand: it is coded whole."; exit 0; }
+          # A cut whose parts were being opened when a run stopped: the same
+          # checked cut, its missing parts opened, with no model.
+          if jq -e '.split.verdict == "opening" and (.split.proposal | type) == "object"' <<<"$board" >/dev/null 2>&1; then
+            jq '.split.proposal' <<<"$board" > .dx-io/proposal.json
+            { echo "need=$(jq -r '.split.need // "criteria"' <<<"$board")"; echo "resume=true"; } >> "$GITHUB_OUTPUT"
+            echo "#$NUMBER's parts were being opened: the missing ones open now."; exit 0
+          fi
+          if jq -e '(.parts // []) | length > 0' <<<"$board" >/dev/null 2>&1; then echo "split=parts" >> "$GITHUB_OUTPUT"; echo "#$NUMBER is already split."; exit 0; fi
+          if jq -e '.split.verdict // empty' <<<"$board" >/dev/null 2>&1; then echo "#$NUMBER's split was decided: $(jq -r .split.verdict <<<"$board")."; exit 0; fi
+          type=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.type.name // ""') || type=""
+          # A sub-issue is never split again; a parent that cannot be read counts as one.
+          sub=true
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/parent" 2>&1); then sub=true; elif grep -q "HTTP 404" <<<"$out"; then sub=false; fi
+          kind=$(python3 .dx-central/scripts/impact.py kind 2>/dev/null || true)
+          need=$(BODY=.dx-io/body.md ISSUE_TYPE="$type" SUB="$sub" KIND="$kind" python3 .dx-central/scripts/split.py need)
+          echo "need=$need" >> "$GITHUB_OUTPUT"
+          [ -n "$need" ] || { echo "#$NUMBER is coded whole."; exit 0; }
+          echo '[]' > .dx-io/refused.json
+          BODY=.dx-io/body.md NEED="$need" REFUSED=.dx-io/refused.json python3 .dx-central/scripts/autopilot.py prompt split > .dx-io/prompt.md
+          { echo "ask=true"; echo "prompt=Your task is in the file $GITHUB_WORKSPACE/.dx-io/prompt.md: read it whole, every line, before anything else, and follow it."; } >> "$GITHUB_OUTPUT"
+
+      - name: Claude proposes the parts (try 1)
+        id: try1
+        if: steps.need.outputs.ask == 'true'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          # The job's own token, which only reads (#287): the model reads
+          # the tree and the PRD, and holds nothing that writes.
+          github_token: ${{ github.token }}
+          bot_name: ${{ vars.DX_BOT_LOGIN }}
+          bot_id: ${{ vars.DX_BOT_ID }}
+          allowed_bots: ${{ vars.DX_BOT_APP }}
+          prompt: ${{ steps.need.outputs.prompt }}
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 30
+            --max-budget-usd ${{ needs.prep.outputs.budget-spec || '3' }}
+            --allowedTools "Read,Glob,Grep"
+            --permission-mode dontAsk
+            --disallowedTools "Bash,Write,Edit,Monitor"
+
+      - name: The engine checks it (try 1)
+        id: check1
+        if: steps.need.outputs.ask == 'true'
+        env:
+          LOG: ${{ steps.try1.outputs.execution_file }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+          NEED: ${{ steps.need.outputs.need }}
+        run: |
+          set -euo pipefail
+          v=$(BODY=.dx-io/body.md REFUSED=.dx-io/refused.json PROPOSAL=.dx-io/proposal.json PROMPT=.dx-io/prompt.md WHY=.dx-io/why.txt \
+            python3 .dx-central/scripts/split.py try)
+          echo "Try 1: $v ($(jq -c '.[-1]' .dx-io/refused.json))"
+          echo "verdict=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Claude proposes the parts (try 2)
+        id: try2
+        if: steps.check1.outputs.verdict == 'retry'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          # The job's own token, which only reads (#287): the model reads
+          # the tree and the PRD, and holds nothing that writes.
+          github_token: ${{ github.token }}
+          bot_name: ${{ vars.DX_BOT_LOGIN }}
+          bot_id: ${{ vars.DX_BOT_ID }}
+          allowed_bots: ${{ vars.DX_BOT_APP }}
+          prompt: ${{ steps.need.outputs.prompt }}
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 30
+            --max-budget-usd ${{ needs.prep.outputs.budget-spec || '3' }}
+            --allowedTools "Read,Glob,Grep"
+            --permission-mode dontAsk
+            --disallowedTools "Bash,Write,Edit,Monitor"
+
+      - name: The engine checks it (try 2)
+        id: check2
+        if: steps.check1.outputs.verdict == 'retry'
+        env:
+          LOG: ${{ steps.try2.outputs.execution_file }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+          NEED: ${{ steps.need.outputs.need }}
+        run: |
+          set -euo pipefail
+          v=$(BODY=.dx-io/body.md REFUSED=.dx-io/refused.json PROPOSAL=.dx-io/proposal.json PROMPT=.dx-io/prompt.md WHY=.dx-io/why.txt \
+            python3 .dx-central/scripts/split.py try)
+          echo "Try 2: $v ($(jq -c '.[-1]' .dx-io/refused.json))"
+          echo "verdict=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Claude proposes the parts (try 3)
+        id: try3
+        if: steps.check2.outputs.verdict == 'retry'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          # The job's own token, which only reads (#287): the model reads
+          # the tree and the PRD, and holds nothing that writes.
+          github_token: ${{ github.token }}
+          bot_name: ${{ vars.DX_BOT_LOGIN }}
+          bot_id: ${{ vars.DX_BOT_ID }}
+          allowed_bots: ${{ vars.DX_BOT_APP }}
+          prompt: ${{ steps.need.outputs.prompt }}
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 30
+            --max-budget-usd ${{ needs.prep.outputs.budget-spec || '3' }}
+            --allowedTools "Read,Glob,Grep"
+            --permission-mode dontAsk
+            --disallowedTools "Bash,Write,Edit,Monitor"
+
+      - name: The engine checks it (try 3)
+        id: check3
+        if: steps.check2.outputs.verdict == 'retry'
+        env:
+          LOG: ${{ steps.try3.outputs.execution_file }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+          NEED: ${{ steps.need.outputs.need }}
+        run: |
+          set -euo pipefail
+          v=$(BODY=.dx-io/body.md REFUSED=.dx-io/refused.json PROPOSAL=.dx-io/proposal.json PROMPT=.dx-io/prompt.md WHY=.dx-io/why.txt \
+            python3 .dx-central/scripts/split.py try)
+          echo "Try 3: $v ($(jq -c '.[-1]' .dx-io/refused.json))"
+          echo "verdict=$v" >> "$GITHUB_OUTPUT"
+
+      # The App's token, only now: after the model, for the engine's own
+      # writes (the parts, the record, the board).
+      - name: App token
+        id: bot
+        if: steps.need.outputs.need != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+
+      - name: The parts, or the issue whole
+        id: apply
+        if: steps.need.outputs.need != ''
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+          NEED: ${{ steps.need.outputs.need }}
+          VERDICT: ${{ steps.need.outputs.resume == 'true' && 'split' || steps.check3.outputs.verdict || steps.check2.outputs.verdict || steps.check1.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          if [ "$VERDICT" = split ]; then
+            # Held whatever happens: parts may be open, so the parent is
+            # never coded whole beside them; a run cut half way resumes the
+            # same cut on its next start.
+            echo "split=parts" >> "$GITHUB_OUTPUT"
+            PROPOSAL=.dx-io/proposal.json python3 .dx-central/scripts/split.py open
+          else
+            [ -s .dx-io/why.txt ] || echo "split refused (the split job did not end its tries): coded whole" > .dx-io/why.txt
+            WHY=.dx-io/why.txt python3 .dx-central/scripts/split.py whole || echo "::warning::#$NUMBER's board could not say its split was refused; it is coded whole."
+          fi
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token || steps.reads.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
+      # GitHub's API rate limit (#925): a reset past this job's time, noted
+      # by scripts/gh-wait.sh with no API call (the limit is spent then),
+      # for the `rate-limited` job.
+      - name: The rate limit's reset (#925)
+        id: rate
+        if: always()
+        run: |
+          f="${DX_RATE_NOTE:-}"
+          if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
+
   # --- start: the Spec, by the agent, with no key ---------------------------
   spec:
     name: Autopilot · the Spec
-    needs: [where, prep]
-    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.mode == 'start' && needs.prep.outputs.spec != 'present' }}
+    needs: [where, prep, split]
+    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.mode == 'start' && needs.prep.outputs.spec != 'present' && needs.split.outputs.split == '' }}
     runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
@@ -1590,8 +1893,8 @@ jobs:
   # --- start: the Spec on the issue, and the draft, with the key ------------
   draft:
     name: Autopilot · the draft
-    needs: [prep, spec]
-    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.mode == 'start' }}
+    needs: [prep, spec, split]
+    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.mode == 'start' && needs.split.outputs.split == '' }}
     runs-on: ubuntu-latest # fresh: it holds the key beside an agent's work (#287)
     timeout-minutes: 15
     permissions: {}
@@ -1602,6 +1905,7 @@ jobs:
       why: ${{ steps.draft.outputs.why }}
       held: ${{ steps.draft.outputs.held }}
       core: ${{ steps.draft.outputs.core }}
+      split: ${{ steps.draft.outputs.split }}
     steps:
       - name: App token
         id: bot
@@ -1682,6 +1986,7 @@ jobs:
           REPRO_BRANCH: ${{ needs.prep.outputs.repro-branch }}
           DEFAULT: ${{ needs.prep.outputs.default }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
+          SPEC_PRESENT: ${{ needs.prep.outputs.spec }}
         run: |
           set -euo pipefail
           gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
@@ -1706,6 +2011,20 @@ jobs:
           if ! python3 .dx-central/scripts/issue-schema.py check --stage spec --type "$type" --kind "$kind" < "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/g3.json"; then
             echo "::warning::The Spec does not pass G3: $(jq -c .errors "$RUNNER_TEMP/g3.json")"
             echo "why=The Spec on the issue does not pass G3: $(jq -r '.errors | join("; ")' "$RUNNER_TEMP/g3.json" | head -c 300)" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # #1357: a Spec written in this run whose files touch more modules
+          # than the limit (policy/split.yml), and no split decided yet: no
+          # draft; the end asks for a continue, whose split job cuts it
+          # into parts, or finds no cut that ships alone and goes on whole.
+          if [ "${SPEC_PRESENT:-}" != present ] && [ -f .dx-central/scripts/split.py ]; then
+            sub=true
+            if out=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/parent" 2>&1); then sub=true; elif grep -q "HTTP 404" <<<"$out"; then sub=false; fi
+            decided=$(python3 .dx-central/scripts/receipts.py state get split 2>/dev/null) || decided=unread
+            if [ "$decided" = null ] && [ "$(BODY="$RUNNER_TEMP/body.md" ISSUE_TYPE="$type" SUB="$sub" KIND="$kind" python3 .dx-central/scripts/split.py need)" = modules ]; then
+              echo "split=modules" >> "$GITHUB_OUTPUT"
+              echo "#$NUMBER's Spec touches more modules than the limit: the next run decides its split, before any draft."
+              exit 0
+            fi
           fi
           # One change to the engine's core at a time (#563, org.yml `core`):
           # while an open autopilot pull request already touches a core file
@@ -2432,7 +2751,7 @@ jobs:
   # --- every mode: the agent's work on GitHub, and the verdict --------------
   apply:
     name: Autopilot (${{ inputs.mode }}) · apply and end
-    needs: [prep, spec, draft, work, verify]
+    needs: [prep, split, spec, draft, work, verify]
     if: ${{ always() && needs.prep.outputs.go == 'true' }}
     runs-on: ubuntu-latest # fresh: it holds the key beside an agent's work (#287)
     timeout-minutes: 30
@@ -2812,6 +3131,11 @@ jobs:
           # outcome to report.
           SPEC_OUTCOME: ${{ needs.prep.outputs.spec != 'present' && (needs.spec.outputs.outcome || needs.spec.result) || '' }}
           WHY: ${{ needs.draft.outputs.why }}
+          # #1357: `parts`, the issue was split (or already was) and waits
+          # on its parts; `wait`, a part waits for those it depends on;
+          # `modules`, a fresh Spec touches more modules than the limit:
+          # the next run (a continue the end asks for) splits it, or not.
+          SPLIT: ${{ needs.split.outputs.split || needs.draft.outputs.split }}
           # A job that failed is reported as itself (#561), not as silence.
           FAILED: ${{ needs.spec.result == 'failure' && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '') && 'work' || '' }}
           HELD: ${{ needs.draft.outputs.held || steps.applied.outputs.held }}
@@ -3057,8 +3381,8 @@ jobs:
   # behind it (the workflow's concurrency), as it would wait on the limit.
   rate-limited:
     name: "Autopilot · left to the rate limit · #${{ needs.prep.outputs.issue || inputs.issue }}"
-    needs: [prep, spec, draft, work, verify, apply, workflows]
-    if: ${{ always() && (needs.prep.outputs.issue || inputs.issue) != '' && format('{0}{1}{2}{3}{4}{5}{6}', needs.prep.outputs.rate-limited, needs.spec.outputs.rate-limited, needs.draft.outputs.rate-limited, needs.work.outputs.rate-limited, needs.verify.outputs.rate-limited, needs.apply.outputs.rate-limited, needs.workflows.outputs.rate-limited) != '' }}
+    needs: [prep, split, spec, draft, work, verify, apply, workflows]
+    if: ${{ always() && (needs.prep.outputs.issue || inputs.issue) != '' && format('{0}{1}{2}{3}{4}{5}{6}{7}', needs.prep.outputs.rate-limited, needs.split.outputs.rate-limited, needs.spec.outputs.rate-limited, needs.draft.outputs.rate-limited, needs.work.outputs.rate-limited, needs.verify.outputs.rate-limited, needs.apply.outputs.rate-limited, needs.workflows.outputs.rate-limited) != '' }}
     runs-on: ubuntu-latest # fresh: it holds the key, and sleeps on no shared runner (#287)
     timeout-minutes: 80
     permissions: {}
@@ -3078,7 +3402,7 @@ jobs:
       - name: Until the limit resets
         id: reset
         env:
-          RESETS: ${{ needs.prep.outputs.rate-limited }} ${{ needs.spec.outputs.rate-limited }} ${{ needs.draft.outputs.rate-limited }} ${{ needs.work.outputs.rate-limited }} ${{ needs.verify.outputs.rate-limited }} ${{ needs.apply.outputs.rate-limited }} ${{ needs.workflows.outputs.rate-limited }}
+          RESETS: ${{ needs.prep.outputs.rate-limited }} ${{ needs.split.outputs.rate-limited }} ${{ needs.spec.outputs.rate-limited }} ${{ needs.draft.outputs.rate-limited }} ${{ needs.work.outputs.rate-limited }} ${{ needs.verify.outputs.rate-limited }} ${{ needs.apply.outputs.rate-limited }} ${{ needs.workflows.outputs.rate-limited }}
         run: |
           set -euo pipefail
           at=0
