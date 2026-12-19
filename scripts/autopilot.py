@@ -8196,6 +8196,26 @@ def set_body(repo, pr, body):
     gh("pr", "edit", str(pr), "--repo", repo, "--body-file", "-", input_text=body)
 
 
+def ask_waits(repo, numbers):
+    """The mention of a question, as the run that asks ends (#1346 C3):
+    waiting.py's update (→ receipts.py waits, the one mention per step,
+    `its question@<asked>`) for the pull request and its issue, as the next
+    event of either would run it. Best effort: a failure is a warning, and
+    the question stands."""
+    try:
+        waiting = _load("waiting_ask", "waiting.py")
+    except Exception as err:  # noqa: BLE001  the question is already asked
+        print(f"::warning::the question's mention could not be made ({str(err)[:200]}); the next event of the issue makes it")
+        return
+    for n in numbers:
+        if not str(n or "").isdigit():
+            continue
+        try:
+            waiting.update(repo, int(n), org.MAINTAINERS)
+        except Exception as err:  # noqa: BLE001  the question is already asked
+            print(f"::warning::#{n}: whom it waits on could not be written ({str(err)[:200]}); the next event of it writes it")
+
+
 def refresh_board(repo, number):
     """The issue's board, rebuilt by receipts.py (which reads the autopilot's
     pull request and its progress) and written to its one comment. Best
@@ -10596,6 +10616,7 @@ def main(argv):
             print("Asked; the run ends here and goes on with the answer.")
             if number:
                 refresh_board(repo, number)
+            ask_waits(repo, (pr, number))
             return 0
         if how == "stop":
             return finish_stop(repo, number, pr, " ".join(argv[2:]).strip())
