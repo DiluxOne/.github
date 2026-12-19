@@ -192,6 +192,7 @@ def test_c3_the_workflow_runs_the_shards_in_parallel_and_one_job_named_test_firs
     jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "test-first.yml").read_text(encoding="utf-8"))["jobs"]
     assert [k for k, j in jobs.items() if j.get("name") == "Test first"] == ["verdict"]
     run = jobs["run"]
+    assert "strategy" in run, "the tests run in one job"
     assert run["strategy"]["fail-fast"] is False
     assert run["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.plan.outputs.shards) }}"
     assert set(jobs["verdict"]["needs"]) == set(jobs) - {"verdict"}
@@ -224,6 +225,8 @@ def test_c4_a_run_past_its_deadline_leaves_the_rest_unreached_neither_passed_nor
 
 
 def test_c4_still_unreached_the_verdict_fails_naming_them_and_saying_they_did_not_run():
+    import inspect
+    assert "unreached" in inspect.signature(TF.verdict).parameters, "the verdict knows no test that did not run"
     paths = [f"tests/f/test_{i}.py" for i in range(3)]
     ok, message = TF.verdict("fix", results_of(paths[:1], proving={paths[0]}), paths[1:])
     assert not ok
