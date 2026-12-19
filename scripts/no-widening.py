@@ -56,7 +56,14 @@ What widens:
                                    0; exit 2 when it could not tell. LANE
                                    human-issue or delegated (#1229): a
                                    protected path that is code or words
-                                   counts only when it is `person-only`
+                                   counts only when it is `person-only`;
+                                   in a repository other than
+                                   DiluxOne/.github (GITHUB_REPOSITORY,
+                                   unnamed counts as it, #1344) no code
+                                   or words count, only what widens, a
+                                   line of AGENTS.md's dx:org block and,
+                                   under .github/workflows/, what
+                                   workflow-patch names
   no-widening.py workflow-patch BASE HEAD
                                    an autopilot's workflow patch (#1304),
                                    the files under .github/workflows/ alone:
@@ -337,19 +344,70 @@ def person_only_paths():
     return autonomy.merge(org_policy(), repo if isinstance(repo, dict) else {}).get("person-only") or list(autonomy.PERSON_ONLY_ALWAYS)
 
 
-def check(base, head, protected=None, person_only=None):
+ORG_START = "<!-- dx:org:start"
+ORG_END = "<!-- dx:org:end -->"
+
+
+def org_block(text):
+    """The organisation's block of an AGENTS.md (between its dx:org
+    markers, those of scripts/agent-instructions.py), or None when TEXT
+    does not hold it once."""
+    if text is None or text.count(ORG_START) != 1 or text.count(ORG_END) != 1 or text.index(ORG_END) < text.index(ORG_START):
+        return None
+    return text[text.index(ORG_START):text.index(ORG_END) + len(ORG_END)]
+
+
+def org_block_changed(base, head):
+    """Whether a change from BASE to HEAD (texts, None when absent) touches
+    a line of the organisation's block (#1344 Rules): its lines, or its
+    markers added, removed or broken."""
+    if base == head:
+        return False
+    return org_block(base) != org_block(head) or (org_block(head) is None and (base or "").count(ORG_START) + (head or "").count(ORG_START) > 0)
+
+
+def text_at(ref, path):
+    """The text at REF:PATH; None when the file is not there."""
+    run = subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True, text=True)
+    if run.returncode != 0:
+        if "does not exist" in run.stderr or "exists on disk, but not in" in run.stderr:
+            return None
+        raise RuntimeError(run.stderr.strip()[:200])
+    return run.stdout
+
+
+def check(base, head, protected=None, person_only=None, engine=True):
     """The widenings of BASE..HEAD. PERSON_ONLY (#1229, a person's accepted
     issue): a protected path that is code or words counts only when it is
     one of these; the review and the release lane's scenarios read the rest
     of the engine's code. None (any other lane): every protected path
-    counts, as before."""
+    counts, as before. ENGINE False (#1344, a person's accepted issue in a
+    repository other than the organisation's own): only what widens
+    counts (the policies; under .github/workflows/ what workflow_patch
+    names: a permission, secret or trigger, a changed step in a job that
+    holds a secret or a write permission, a new owner, an unpinned
+    action, a file that is not a workflow), not any other code or words,
+    and a change to a line of AGENTS.md's organisation's block."""
     protected = protected_paths() if protected is None else protected
     fork = git("merge-base", base, head).strip()
     # NUL-separated: a path git would quote (a tab, a quote, a non-ASCII
     # letter) is matched as it is.
     changed = [p for p in git("diff", "-z", "--name-only", "--no-renames", fork, head).split("\0") if p]
     out = []
+    owners = None
     for path in changed:
+        if not engine and path.startswith(WF_DIR):
+            # #1344: a workflow outside the organisation's own repository is
+            # read as an autopilot's workflow patch (#1304): what runs with
+            # a secret or a write permission, a new owner, an unpinned
+            # action. What it names, or cannot read, is a person's.
+            if not WF_FILE.match(path):
+                out.append(f"{path}: not a workflow file, which no check can read")
+                continue
+            if owners is None:
+                owners = workflow_owners(fork)
+            out += workflow_patch_widens(at(fork, path), at(head, path), path, owners)
+            continue
         if path == ".github/autonomy.yml":
             out += repo_autonomy_widens(org_policy(), at(fork, path), at(head, path), path)
             continue
@@ -361,6 +419,10 @@ def check(base, head, protected=None, person_only=None):
             continue
         if WORKFLOW.match(path):
             out += workflow_widens(at(fork, path), at(head, path), path)
+        if not engine:
+            if path == "AGENTS.md" and org_block_changed(text_at(fork, path), text_at(head, path)):
+                out.append(f"{path}: a line of the organisation's block (between its dx:org markers) changed")
+            continue
         if any(fnmatch.fnmatch(path, p) for p in protected) and (
                 person_only is None or any(fnmatch.fnmatch(path, p) for p in person_only)):
             out.append(f"{path}: a protected path that is code or words, which no check can read; a person reads what it changes")
@@ -474,16 +536,22 @@ def workflow_patch_widens(base, head, where, owners=None):
     return out
 
 
+def workflow_owners(ref):
+    """The owners (images) the workflows at REF already use."""
+    owners = set()
+    for path in git("ls-tree", "-z", "-r", "--name-only", ref, "--", WF_DIR).split("\0"):
+        if WF_FILE.match(path):
+            wf = at(ref, path)
+            owners |= {owner(u) for u in uses_of(wf)} if isinstance(wf, dict) else set()
+    return owners
+
+
 def workflow_patch(base, head):
     """The widenings of BASE..HEAD under .github/workflows/ alone (#1304):
     what the engine checks before it pushes an autopilot's workflow patch.
     A file there that is not a workflow is code no check can read."""
     changed = [p for p in git("diff", "-z", "--name-only", "--no-renames", base, head, "--", WF_DIR).split("\0") if p]
-    owners = set()
-    for path in git("ls-tree", "-z", "-r", "--name-only", base, "--", WF_DIR).split("\0"):
-        if WF_FILE.match(path):
-            wf = at(base, path)
-            owners |= {owner(u) for u in uses_of(wf)} if isinstance(wf, dict) else set()
+    owners = workflow_owners(base)
     out = []
     for path in changed:
         if not WF_FILE.match(path):
@@ -505,6 +573,14 @@ def self_test():
             failed = 1
 
     org = autonomy.load(os.path.join(HERE, "..", "policy", "autonomy.yml"))
+    block = "# A\n\n<!-- dx:org:start -->\nNever push to main.\n<!-- dx:org:end -->\n\nThe product.\n"
+    ok("#1344 dx:org: a line outside the block is not a change of it",
+       org_block_changed(block, block + "More of the product.\n"), False)
+    ok("#1344 dx:org: a line inside it, the block taken out or its markers broken is",
+       (org_block_changed(block, block.replace("Never", "Always")), org_block_changed(block, "# A\n"),
+        org_block_changed(block, block.replace("<!-- dx:org:end -->", "")), org_block_changed(None, block)), (True, True, True, True))
+    ok("#1344 dx:org: an AGENTS.md with no block, before and after, has none to change",
+       (org_block_changed(None, "# A\n"), org_block_changed("# A\n", "# B\n")), (False, False))
     import copy
     w = lambda change: autonomy_widens(org, change(copy.deepcopy(org)) or None, "p")
 
@@ -739,7 +815,12 @@ def main(argv):
     if argv[:1] == ["check"] and len(argv) in (3, 4):
         try:
             lane = argv[3] if len(argv) == 4 else ""
-            found = check(argv[1], argv[2], person_only=person_only_paths() if lane in autonomy.PERSON_LANES else None)
+            person = lane in autonomy.PERSON_LANES
+            # #1344: the repository the change is in (GITHUB_REPOSITORY);
+            # unnamed counts as the organisation's own, the stricter.
+            where = os.environ.get("GITHUB_REPOSITORY") or autonomy.CENTRAL
+            found = check(argv[1], argv[2], person_only=person_only_paths() if person else None,
+                          engine=not person or where == autonomy.CENTRAL)
         except (RuntimeError, ValueError, OSError) as err:
             print(f"could not tell: {err}")
             return 2

@@ -102,6 +102,10 @@ def answer(sid, title, floor, ids, shown=()):
         "findings": [], "lessons": [], "resolved_threads": [],
         "criteria": [{"id": c, "met": True, "evidence": f"fixed review of scenario {sid} (#943)"} for c in ids],
         "examined": [{"file": f, "checked": "fixed review (#943)"} for f in shown],
+        # #1344: the fixed change touches none of the four reasons a person
+        # merges for; the reasons G7 reads from git still hold.
+        "reasons": {k: {"answer": "no", "file": "", "line": 0, "why": f"fixed review of scenario {sid} (#943)"}
+                    for k in ("security", "access", "rules", "no-way-back")},
     }
 
 

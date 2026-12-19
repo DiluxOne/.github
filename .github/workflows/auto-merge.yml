@@ -86,6 +86,25 @@ name: Auto-merge
 # `constitution-merge`, and only when the change widens no permission, lane
 # or limit (scripts/no-widening.py, merge base against head, #397);
 # anything it widens or cannot tell, a person merges.
+# For an issue a person accepted (`human-issue`, `delegated`, #1344) in any
+# repository, neither risk (their `merge` goes up to high) nor a path
+# leaves the merge to a person, but one of four reasons, named on the
+# board with its file (`person`): Security (a `person-merges` label on the
+# issue or on the pull request, read here too, or the review), Access (a
+# workflow's permission, secret or trigger that no-widening.py reads as a
+# widening, or cannot tell, and outside DiluxOne/.github what it reads as
+# an autopilot's workflow patch does (`workflow-patch`, #1304: a changed
+# step in a job that holds a secret or a write permission, an action of a
+# new owner or not pinned to a commit, a file there that is not a
+# workflow); a sensitive entry about access, `access: true`
+# in surface.yml; or the review), Rules (a `person-only` path here; in
+# any other repository .github/autonomy.yml, .github/review-policy.yml,
+# .github/CODEOWNERS, .claude/** and what its own autonomy.yml protects,
+# a line of AGENTS.md's dx:org block, which no-widening.py compares from
+# base to head; or the review) and No way back (the review). The review's
+# answers are its record's `reasons` at this head: one missing or unsure
+# is a person's. A workflow outside DiluxOne/.github that check finds
+# clean merges with the rest; other security-sensitive code is the review's.
 # Its merge decision is written to the receipts (scripts/receipts.py
 # merge-decision, #804: the lane's `merge` rule, the head, the policy's commit),
 # never a label, before auto-merge is enabled; one in force is withdrawn first.
@@ -372,7 +391,8 @@ jobs:
       # issue that is not a Feature (#193), never while the review blocks,
       # never before the review found every acceptance criterion met (G6),
       # within the lane's caps, with a test for every criterion at the head
-      # whose required check concluded success there (#842).
+      # whose required check concluded success there (#842); for an issue a
+      # person accepted, none of the four reasons (#1344, the header).
       - name: An autopilot pull request
         id: autopilot
         env:
@@ -542,7 +562,10 @@ jobs:
           # The issue's labels: one the policy lists in person-merges
           # (security, #194) leaves the merge to a person.
           gh api "repos/$GITHUB_REPOSITORY/issues/$issue" --jq '.labels[].name' > "$RUNNER_TEMP/issue-labels"
-          export ISSUE_LABELS="$RUNNER_TEMP/issue-labels"
+          # #1344: and the pull request's, for a person's issue (Security);
+          # a read that fails stops the step, so nothing merges.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$RUNNER_TEMP/pr-labels"
+          export ISSUE_LABELS="$RUNNER_TEMP/issue-labels" PR_LABELS="$RUNNER_TEMP/pr-labels"
           # G6 (#193): the review's verdict on each acceptance criterion, from
           # its record on the pull request, only when it judged this head.
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \

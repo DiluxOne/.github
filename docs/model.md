@@ -20,8 +20,8 @@ Five types are enough; everything else (refactor, docs, performance, hotfix, mig
 | --- | --- | --- | --- | --- |
 | Maintenance | Dependencies (majors included), the runner image, the organisation's templates and files | The kind's checks | Nobody: the rule is accepted once | Yes, on a schedule |
 | Minor | The change fits in one sentence and does not change behaviour: text, a button, docs, a small refactor, a revert | Code, checks, review | A maintainer accepts the issue | Yes |
-| Bugfix | Something behaves differently from what is expected, a performance regression included | A test that reproduces it, a test of what must not change, code, review, validation | The policy, if the bug was reproduced on its own; otherwise a maintainer | Up to medium risk |
-| Feature | Something new, a public API or hook, a migration, a deprecation, a breaking change | PRD, impact, threats, architecture, code, review, independent validation | A maintainer accepts the PRD | Up to medium risk |
+| Bugfix | Something behaves differently from what is expected, a performance regression included | A test that reproduces it, a test of what must not change, code, review, validation | The policy, if the bug was reproduced on its own; otherwise a maintainer | Up to medium risk when reproduced on its own; when a maintainer accepted it, at any risk unless one of the four reasons holds (#1344) |
+| Feature | Something new, a public API or hook, a migration, a deprecation, a breaking change | PRD, impact, threats, architecture, code, review, independent validation | A maintainer accepts the PRD | At any risk, unless one of the four reasons holds (#1344) |
 | Security | A vulnerability reported privately | In a public repository, a private advisory, never a public issue; in a private one, an issue labelled `security` | A maintainer | No: a person merges the fix |
 
 **Not a type:** a spike produces no pull request. It is a step of the triage, when an issue cannot be classified or a maintainer asks for one: the agent investigates read-only, for a capped time, and ends in doing (the issue becomes a bug, a minor change or a feature), clarifying (it asks what is missing) or discarding (it closes with the reason). Release has its own flow.
@@ -91,7 +91,7 @@ A change moves only if it passes each gate in order. The deterministic gates alw
 | G4 The kind's checks | Conventions, lint, static analysis, tests; and test first, enforced by the "Test first" check (a `fix` or `feat` carries a test that fails at the base and passes at the head, [docs/testing-and-quality.md](testing-and-quality.md)), which the review checks too | The agent fixes and pushes again (a round) |
 | G5 Clean review | No open blocker or major | The agent fixes; after 5 rounds, a person |
 | G6 Meets the issue | Every criterion with its evidence, nothing out of scope | Back to the loop; a scope problem goes to a person |
-| G7 Merge | G1 to G6 green, not Critical, not labelled `security`, no protected path (but a reproduced bug's fix that widens nothing, and in DiluxOne/.github a person's accepted issue that widens nothing and touches no `person-only` path), within budget; a reproduced bug's test passes again, run the way it was written | A person merges, with the reason and the URL |
+| G7 Merge | G1 to G6 green, not Critical, not labelled `security`, no protected path (but a reproduced bug's fix that widens nothing, and in DiluxOne/.github a person's accepted issue that widens nothing and touches no `person-only` path), within budget; a reproduced bug's test passes again, run the way it was written. For an issue a person accepted (#1344), in any repository: none of the four reasons holds (Security, Access, Rules, No way back), read from git and answered by the review, whatever the risk | A person merges, with the reason, its file and the URL |
 | G8 Healthy main | The default branch's CI green after the merge | An automatic revert pull request and an issue |
 
 Limits that always cut: rounds per pull request (5), runs per issue (5), what one agent's run may cost (`budgets-usd`), how many strangers' reports are reproduced a day and by one author, the agent's jobs in parallel, and an organisation switch (`DX_AUTOPILOT=off`) that stops everything autonomous without touching code, a planned release's approval by policy included.
@@ -101,7 +101,7 @@ Limits that always cut: rounds per pull request (5), runs per issue (5), what on
 | What | On its own | A maintainer |
 | --- | --- | --- |
 | Maintenance | Always, within its lanes | Only if a gate fails |
-| Product changes and organisation decisions | Low and medium risk | High risk, an issue marked Critical, or a security fix |
+| Product changes and organisation decisions | Accepted by a person: any risk, unless one of the four reasons holds; a lane's own issue: low and medium risk | A security fix, a change to access (a permission, a secret, a credential, who can get in), to the rules the engine or the agents follow, one with no way back (data deleted, a change that cannot be undone), an issue marked Critical; a lane's own issue at high risk |
 | The autonomy policy, the gates, the workflows that apply them, and the rules | Never | Always |
 | Publishing a version | Never | Always |
 | Reverting what broke the default branch | Within its lane | The rest |

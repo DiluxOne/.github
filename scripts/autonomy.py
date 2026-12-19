@@ -184,6 +184,10 @@ def merge(org, repo, where=""):
     more = [p for p in (repo.get("person-only") or []) if isinstance(p, str) and p]
     out["person-only"] = list(org.get("person-only") or []) + [p for p in more if p not in (org.get("person-only") or [])]
     out["engine"] = bool(where) and where == CENTRAL
+    out["where"] = where or ""
+    # #1344: what the repository's own file protects or keeps with a
+    # person, which is Rules there (rules_paths), as stricter as today.
+    out["repo-rules"] = [p for p in dict.fromkeys(extra + more) if p]
     # How the autopilot settles a choice (#247, #1346): `guided` asks a
     # maintainer, `decide` takes the option it recommends and asks only on
     # scope, security, access, data or what cannot be undone, `full` decides
@@ -397,9 +401,15 @@ def constitution_merge(policy, lane_name, protected, widening):
     caps = lane.get("constitution-merge") if lane_name in CONSTITUTION_LANES else None
     if caps and lane_name in PERSON_LANES:
         # #1229: a person's accepted issue, only in the organisation's own
-        # repository, and never a path that defines the controls.
+        # repository, and never a path that defines the controls. #1344:
+        # elsewhere, a workflow that widens nothing (no-widening.py reads
+        # it as an autopilot's workflow patch, #1304: its permissions,
+        # secrets, triggers, actions and what runs with a secret or a
+        # write permission) merges with the rest; any
+        # other protected path there is still a person's.
         if not policy.get("engine"):
-            caps = None
+            if not policy.get("where") or not all(WORKFLOW_PATH.match(f) and f.startswith(".github/workflows/") for f in protected):
+                caps = None
         else:
             held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in policy.get("person-only") or PERSON_ONLY_ALWAYS)]
             if held:
@@ -409,6 +419,125 @@ def constitution_merge(policy, lane_name, protected, widening):
     if widening:
         return False, f"it touches rules that govern autonomy ({shown}) and widens them ({'; '.join(widening)[:300]}): a person merges it"
     return True, caps
+
+
+# #1344: the four reasons a pull request of an issue a person accepted (the
+# PERSON_LANES) waits for a person; anything else merges on its own. Each
+# key as the review's record names it, with the name the board shows.
+REASONS = (("security", "Security"), ("access", "Access"), ("rules", "Rules"), ("no-way-back", "No way back"))
+REASON_NAME = dict(REASONS)
+# What changes the rules the engine or the agents follow in a repository
+# other than the organisation's own (#1344 Rules, read from git): its
+# policies, its code owners (who decides there) and its agents' settings.
+# The organisation's block of AGENTS.md is read by scripts/no-widening.py.
+RULES_ELSEWHERE = (".github/autonomy.yml", ".github/review-policy.yml", ".github/CODEOWNERS", ".claude/**")
+# The line scripts/no-widening.py writes for a protected path whose
+# meaning it cannot read: a rule, not an access.
+CODE_OR_WORDS = "a protected path that is code or words"
+# The prefix scripts/surface.py --sensitive gives an entry about access
+# (`access: true` in a kind's surface.yml: a capability or a role,
+# authentication, a credential, a nonce or permission check removed).
+ACCESS_PREFIX = "access: "
+WORKFLOW_PATH = re.compile(r"^(\.github/workflows|workflow-templates)/[^/]+\.ya?ml$")
+
+
+def rules_paths(policy):
+    """The paths whose change is Rules (#1344) where POLICY is in force:
+    in the organisation's own repository (`engine`), its `person-only`;
+    elsewhere RULES_ELSEWHERE and what the repository's own
+    .github/autonomy.yml protects or keeps with a person (`repo-rules`,
+    merge())."""
+    if policy.get("engine"):
+        return list(policy.get("person-only") or PERSON_ONLY_ALWAYS)
+    return list(RULES_ELSEWHERE) + [p for p in policy.get("repo-rules") or [] if p not in RULES_ELSEWHERE]
+
+
+def _split(line):
+    """(file, what) of a line `path: what`; ("", line) when it names none."""
+    head, sep, rest = line.partition(": ")
+    if sep and ("/" in head or "." in head) and " " not in head:
+        return head, rest
+    return "", line
+
+
+def person_reasons(policy, files, labels, widening, sensitive):
+    """The reasons read from git and GitHub (#1344) that leave a pull
+    request of an issue a person accepted to a person, as (reason, file,
+    why), reason one of REASONS' names. LABELS: the issue's and the pull
+    request's (`person-merges`, `security` among them: Security). WIDENING:
+    scripts/no-widening.py's lines (["unknown"] when it could not tell): a
+    workflow's permission, secret or trigger is Access, a policy or a rule
+    is Rules. SENSITIVE: scripts/surface.py --sensitive's lines, of which
+    only those about access (ACCESS_PREFIX) hold, and "unknown", which
+    fails closed. FILES: a Rules path (rules_paths) is Rules. Pure."""
+    out = []
+    held = list(policy.get("person-merges") or ["security"])
+    for label in dict.fromkeys(l for l in labels or [] if l in held):
+        out.append(("Security", "", f"the issue or the pull request is labelled {label}"))
+    for line in widening or []:
+        line = str(line).strip()
+        if not line:
+            continue
+        if line == "unknown" or line.startswith("could not tell"):
+            out.append(("Access", "", "whether it widens a permission, a secret or a trigger could not be told"))
+            continue
+        path, what = _split(line)
+        workflow = WORKFLOW_PATH.match(path) or path.startswith(".github/workflows/")
+        reason = "Access" if workflow and CODE_OR_WORDS not in what else "Rules"
+        out.append((reason, path, what))
+    for line in sensitive or []:
+        line = str(line).strip()
+        if line == "unknown":
+            out.append(("Access", "", "whether it touches a permission check, authentication or a credential could not be told"))
+        elif line.startswith(ACCESS_PREFIX):
+            m = re.search(r"\(([^():]+?)(?::\s.*)?\)\s*$", line)
+            out.append(("Access", m.group(1) if m else "", line[len(ACCESS_PREFIX):]))
+    patterns = rules_paths(policy)
+    shown = {(r, f) for r, f, _ in out}
+    for f in files or []:
+        if any(fnmatch.fnmatch(f, p) for p in patterns) and ("Rules", f) not in shown:
+            out.append(("Rules", f, "it changes a rule the engine or the agents follow"))
+            shown.add(("Rules", f))
+    return out
+
+
+def review_reasons(record):
+    """The reasons the review's record (dx-review-record, at the head)
+    answers (#1344): (reason, file, why) for each of REASONS answered
+    `yes` or `unsure`, or not answered at all; None or no `reasons` in
+    RECORD is no answer for any. The review's `no` never cancels a reason
+    read from git (person_reasons). Pure."""
+    given = (record or {}).get("reasons") if isinstance(record, dict) else None
+    given = given if isinstance(given, dict) else {}
+    out = []
+    for key, name in REASONS:
+        entry = given.get(key)
+        answer = entry.get("answer") if isinstance(entry, dict) else None
+        if answer == "no":
+            continue
+        where = str(entry.get("file") or "") if isinstance(entry, dict) else ""
+        line = entry.get("line") if isinstance(entry, dict) else None
+        if where and isinstance(line, int) and not isinstance(line, bool) and line > 0:
+            where = f"{where}:{line}"
+        why = str(entry.get("why") or "").strip()[:200] if isinstance(entry, dict) else ""
+        if answer == "yes":
+            out.append((name, where, f"the review says so{': ' + why if why else ''}"))
+        elif answer == "unsure":
+            out.append((name, where, f"the review is unsure{': ' + why if why else ''}"))
+        else:
+            out.append((name, "", f"the review gave no answer for {key}"))
+    return out
+
+
+def say_reasons(reasons):
+    """The board's why for REASONS: each starts with its name and its
+    file, `Access: .github/workflows/x.yml: job a gets contents: write`."""
+    parts = []
+    for reason, path, why in reasons:
+        part = f"{reason}: {path}: {why}" if path else f"{reason}: {why}"
+        if part not in parts:
+            parts.append(part)
+    return "; ".join(parts)[:600] + ": a person merges it"
 
 
 def lane_app(origin):
@@ -1686,6 +1815,12 @@ def self_test():
         check(f"#1229 C1 {lane}: scripts/ or kinds/ in the organisation's own repository, widening nothing, within constitution-merge",
               (constitution_merge(here_pol, lane, ["scripts/waiting.py", "kinds/wordpress-plugin/pack.yml"], []),),
               ((True, org["lanes"][lane]["constitution-merge"]),))
+        there_pol = merge(org, {}, "o/product")
+        check(f"#1344 C5 {lane}: a product repository's workflow merges when it widens nothing; widening, its own policy or an unnamed repository is a person's",
+              (constitution_merge(there_pol, lane, [".github/workflows/ci.yml"], [])[0],
+               constitution_merge(there_pol, lane, [".github/workflows/ci.yml"], [".github/workflows/ci.yml: job a gets contents: write"])[0],
+               constitution_merge(there_pol, lane, [".github/workflows/ci.yml", ".github/autonomy.yml"], [])[0],
+               constitution_merge(merge(org, {}), lane, [".github/workflows/ci.yml"], [])[0]), (True, False, False, False))
         check(f"#1229 C2 {lane}: a person-only path is a person's, named",
               [constitution_merge(here_pol, lane, [f], [])[0] for f in ("policy/autonomy.yml", "review-profiles/general.md", "rules/test-first.md",
                                                                        ".github/workflows/claude-review.yml", "scripts/autonomy.py", "scripts/review-type.sh",
@@ -1723,7 +1858,7 @@ def self_test():
     m = merge(org, {"lanes": {"platform": {"merge": {"max-risk": "high"}}}})
     check("a repository cannot raise what a lane without a ceiling merges", m["lanes"]["platform"]["merge"]["max-risk"], "medium")
     check("#188: the organisation's policy holds to its schema", problems(org), [])
-    check("#188: human-issue merges up to medium by default, high at most", (org["lanes"]["human-issue"]["merge"]["max-risk"], org["lanes"]["human-issue"]["ceiling"]["max-risk"]), ("medium", "high"))
+    check("#188, #1344: human-issue merges up to high by default, high at most", (org["lanes"]["human-issue"]["merge"]["max-risk"], org["lanes"]["human-issue"]["ceiling"]["max-risk"]), ("high", "high"))
     m = merge(org, {"lanes": {"human-issue": {"merge": {"max-risk": "high"}}}})
     check("#188: a repository raises a lane up to its ceiling", m["lanes"]["human-issue"]["merge"]["max-risk"], "high")
     capped = merge({**org, "lanes": {**org["lanes"], "human-issue": {**org["lanes"]["human-issue"], "merge": {"max-risk": "low", "max-complexity": "low"}, "ceiling": {"max-risk": "medium", "max-complexity": "medium"}}}},
@@ -1767,7 +1902,7 @@ def self_test():
           [[], []] + [sp_err] * 5)
     check("#188 schema: a lane's unknown key", problems({**org, **lane(budget=5)}), ["lanes.human-issue.budget: not a key of a lane"])
     check("#188 schema: an unknown level", problems({**org, **lane(merge={"max-risk": "huge", "max-complexity": "low"})}), ["lanes.human-issue.merge.max-risk: one of none, low, medium, high"])
-    check("#188 schema: a ceiling below the default", problems({**org, **lane(ceiling={"max-risk": "low", "max-complexity": "high"})}), ["lanes.human-issue.ceiling.max-risk: low is below the lane's merge (medium)"])
+    check("#188 schema: a ceiling below the default", problems({**org, **lane(ceiling={"max-risk": "low", "max-complexity": "high"})}), ["lanes.human-issue.ceiling.max-risk: low is below the lane's merge (high)"])
     check("#188 schema: merge names both caps", problems({**org, **lane(merge={"max-risk": "low"})}), ["lanes.human-issue.merge: max-risk and max-complexity"])
     check("#188 schema: the policy and the rules are always protected", problems({**org, "constitution": [".github/**"]}), ["constitution: policy/** is always protected", "constitution: rules/** is always protected"])
     check("#194 schema: security is always a label a person merges", (problems({**org, "person-merges": []}), problems({**org, "person-merges": "security"})), (["person-merges: security is always there"], ["person-merges: a list of labels"]))

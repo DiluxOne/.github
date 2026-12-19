@@ -40,9 +40,12 @@ moved from one file to another, or changed in place, is not new.
 Security-sensitive code (#287) is another list in the same pack,
 `sensitive`: entries (`id`, `what`, `pattern` over one line, `when`: changed,
 the default, for a line added or removed, or removed, for one that only
-weakens when it goes; not `on`, which YAML reads as true, and `fixtures`) a change may not touch without a
+weakens when it goes; not `on`, which YAML reads as true, `access: true`
+for one about who can get in, whose line starts with `access: `, #1344,
+and `fixtures`) a change may not touch without a
 person merging it, whatever its issue's Type: what a line the diff adds or
-removes matches. It is read by the auto-merge decision on the autopilot's
+removes matches. For an issue a person accepted (lanes human-issue and
+delegated) only the `access` entries hold the merge (#1344). It is read by the auto-merge decision on the autopilot's
 pull requests, never by the accepted-issue gate. A kind with no list has
 nothing sensitive to touch.
 
@@ -239,7 +242,7 @@ def sensitive_findings(pack, changed, base_files, head_files):
             else:
                 hit = next((l for l in removed + added if rx.search(l)), None)
             if hit is not None:
-                found.append((entry["what"], p, hit.strip()[:80]))
+                found.append((("access: " if entry.get("access") is True else "") + entry["what"], p, hit.strip()[:80]))
     return found
 
 
@@ -316,7 +319,8 @@ def self_test():
             eid = entry.get("id", "?")
             fx = entry.get("fixtures") or {}
             ok(f"{kind}/sensitive/{eid}: has what, a pattern, a `when` it knows, and fail and pass fixtures",
-               bool(entry.get("what")) and bool(entry.get("pattern")) and entry.get("when", "changed") in ("changed", "removed") and bool(fx.get("fail")) and bool(fx.get("pass")))
+               bool(entry.get("what")) and bool(entry.get("pattern")) and entry.get("when", "changed") in ("changed", "removed") and bool(fx.get("fail")) and bool(fx.get("pass"))
+               and entry.get("access", False) in (True, False))
             one = dict(pack, sensitive=[entry])
             for i, f in enumerate(fx.get("fail") or []):
                 files = fixture_files(pack, entry, f)
