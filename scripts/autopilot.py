@@ -206,6 +206,12 @@
                              lines rewritten where the review said the
                              description does not match (#924; the agent
                              runs it)
+  autopilot.py supersede N TEXT
+                             line N of the description's Decisions log,
+                             one the autopilot wrote, struck through with
+                             a pointer to a new dated line carrying TEXT,
+                             when a later round made it false (#1324; the
+                             agent runs it)
   autopilot.py apply FILE [KINDS]
                              the agent's outbox, applied with the key: each
                              intent through the command a person's run uses
@@ -219,7 +225,7 @@
   autopilot.py --test        self-test
 
 With DX_IO set (the agent's job, which holds no key, #287), push, check,
-decision, tick, reply, spec, credits, finish, title and describe (AGENT_COMMANDS) check what they can locally, as feedback to the
+decision, tick, reply, spec, credits, finish, title, describe and supersede (AGENT_COMMANDS) check what they can locally, as feedback to the
 agent, and leave an intent in DX_IO/outbox.jsonl instead of writing to
 GitHub; `apply` does it later, in a job with the key and no agent.
 
@@ -1849,16 +1855,25 @@ NO_CRITERIA = "no criterion could be read from the issue's Acceptance criteria; 
 NO_DECISIONS = "_None yet: how the agent settles what the PRD leaves open, one line each._"
 
 
+DECISIONS_HEAD = "## 🧭 Decisions"
+
+
+def decision_text(text):
+    """A Decisions line's text: one line of 400 characters at most. It
+    reaches the merge commit: no @mention, and no closing keyword GitHub
+    would act on, whatever follows it (#N, GH-N, owner/repo#N, a URL).
+    Pure."""
+    text = " ".join((text or "").split())[:400].replace("@", "@\u200b").replace("#", "#\u200b")
+    return re.sub(r"(?i)\b(clos|fix|resolv)", lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
+
+
 def add_decision(pr_body, text, day):
     """The pull request's body with one more line in its Decisions log
     (#193): what the agent decided that the PRD does not say, and why. A
     draft opened before the log existed gets one, before "How I tested it".
     None when the text is empty."""
-    # Its text reaches the merge commit: no @mention, and no closing keyword
-    # GitHub would act on, whatever follows it (#N, GH-N, owner/repo#N, a URL).
-    text = " ".join((text or "").split())[:400].replace("@", "@\u200b").replace("#", "#\u200b")
-    text = re.sub(r"(?i)\b(clos|fix|resolv)", lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
-    head = "## 🧭 Decisions"
+    text = decision_text(text)
+    head = DECISIONS_HEAD
     if not text:
         return None
     if head not in pr_body:
@@ -1871,6 +1886,72 @@ def add_decision(pr_body, text, day):
     lines = [l for l in section.strip().split("\n") if l.strip() and l.strip() != NO_DECISIONS]
     lines.append(f"- {day}: {text}")
     return f"{before}{head}\n\n" + "\n".join(lines) + "\n" + rest
+
+
+# #1324: a Decisions line as `add_decision` writes it, the only shape the
+# autopilot may supersede: anything else (another shape, a nested bullet, a
+# line with no date, a struck line) is a person's, or already history.
+DECISION_LINE = re.compile(r"- (\d{4}-\d{2}-\d{2}): (\S.*)")
+SUPERSEDED = re.compile(r"^- ~~.*~~ \(superseded by line (\d+), \d{4}-\d{2}-\d{2}\)$")
+
+
+def decision_log(pr_body):
+    """[(offset, line)]: the Decisions log's lines, numbered as the agent
+    reads them (1-based, the non-empty lines `add_decision` keeps), each
+    with its offset in the body. None with no Decisions section. Pure."""
+    at = pr_body.find(DECISIONS_HEAD)
+    if at < 0:
+        return None
+    start = at + len(DECISIONS_HEAD)
+    nxt = pr_body.find("\n## ", start)
+    end = len(pr_body) if nxt < 0 else nxt
+    out, pos = [], start
+    for line in pr_body[start:end].split("\n"):
+        if line.strip() and line.strip() != NO_DECISIONS:
+            out.append((pos, line))
+        pos += len(line) + 1
+    return out
+
+
+def supersede_decision(pr_body, n, text, day, was=None):
+    """(new body, why): line n of the Decisions log (1-based) struck
+    through, with a pointer to a new dated line, appended as `add_decision`
+    writes one, that carries the text (#1324). Lines are never removed, so
+    the numbers stay stable. Only a line of the autopilot's shape
+    (DECISION_LINE) is superseded, and, with `was`, only while it still
+    reads so (a person may have edited the log meanwhile). Nothing outside
+    the log changes. why, and the body unchanged, when it is refused.
+    Pure."""
+    lines = decision_log(pr_body or "")
+    if lines is None:
+        return pr_body, "the description has no Decisions section"
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= len(lines):
+        return pr_body, f"the Decisions log has no line {n} (it has {len(lines)})"
+    pos, line = lines[n - 1]
+    struck = SUPERSEDED.match(line)
+    if struck:
+        return pr_body, f"line {n} is already superseded: supersede line {struck.group(1)} instead"
+    if was is not None and line != was:
+        return pr_body, f"line {n} changed since it was asked: it now reads `{line[:120]}`"
+    if not DECISION_LINE.fullmatch(line) or "~~" in line:
+        return pr_body, f"line {n} is not one the autopilot wrote (`- YYYY-MM-DD: text`): a person's line is theirs to change"
+    new_text = decision_text(text)
+    if not new_text:
+        return pr_body, "say the new text"
+    m = len(lines) + 1
+    old = f"- ~~{line[2:]}~~ (superseded by line {m}, {day})"
+    last_pos, last = lines[-1]
+    end = last_pos + len(last)
+    added = f"\n- {day}: Supersedes line {n}: {new_text}"
+    new = pr_body[:pos] + old + pr_body[pos + len(line):end] + added + pr_body[end:]
+    if boxes(new) != boxes(pr_body):
+        return pr_body, "it would change a criterion or a tick"
+    if sorted(CLOSES.findall(new)) != sorted(CLOSES.findall(pr_body)):
+        return pr_body, "it would drop or add a `Closes #n`"
+    credits_of = lambda b: b.split(credits.START, 1)[1].split(credits.END, 1)[0] if credits.START in b else ""
+    if credits_of(new) != credits_of(pr_body):
+        return pr_body, "it would change the Credits block"
+    return new, ""
 
 
 CC_PREFIX = re.compile(r"^\s*(feat|fix|docs|chore|refactor|perf|test|build|ci|style|revert)(\([^)]*\))?(!)?:\s*", re.I)
@@ -5363,6 +5444,9 @@ def describe_note(pr, description_ok):
             "and `## Tests` (one line per criterion whose `Test:` line is stale: `- C1: path/to/test (what it checks)`). Then run "
             f"`PR={pr} {HELPER} describe <file>`: the workflow sets it when you end, before your commits are pushed, so the next review "
             "reads it; `Closes`, the criteria, their ticks and the Credits stay as they are, and it refuses a rewrite that changes them. "
+            "A line of the Decisions log you wrote that a later round made false is not rewritten: run "
+            f"`PR={pr} {HELPER} supersede N \"<what holds now>\"` (N, its place in the log, from 1): it stays, struck through, with a pointer to "
+            "the new dated line. "
             "If the review found nothing else to fix, change no code: the rewrite alone is the round's work.")
 
 
@@ -5752,6 +5836,24 @@ A class on html.
     url = add_decision(d0, "Fixes https://github.com/o/r/issues/3 and resolves GH-4", "d")
     check("#193: no closing keyword survives, before a URL or GH-N", [k for k in ("Fixes", "resolves") if k in url], [])
     check("#193: no text, no decision", add_decision(d0, "  ", "d"), None)
+    # #1324 C1: a Decisions line of the autopilot's, superseded.
+    log1324 = add_decision(add_decision(d0, "a was chosen", "2026-12-01"), "b was chosen", "2026-12-02")
+    sup1324, why1324 = supersede_decision(log1324, 1, "c, not a", "2026-12-03")
+    check("#1324 C1: the line is struck with a pointer, the new one is dated and appended, the rest unchanged",
+          (why1324, decision_log(sup1324)[0][1], decision_log(sup1324)[2][1], sup1324.split("## 🧭 Decisions")[0] == log1324.split("## 🧭 Decisions")[0]),
+          ("", "- ~~2026-12-01: a was chosen~~ (superseded by line 3, 2026-12-03)", "- 2026-12-03: Supersedes line 1: c, not a", True))
+    # #1324 C2: refused, with why, and the body unchanged.
+    person1324 = log1324.replace("- 2026-12-02: b was chosen", "- 2026-12-02: b was chosen\n- b, as a person wrote it")
+    check("#1324 C2: a person's line, a missing one, one already superseded or one changed since it was asked is refused",
+          [(b == body, bool(why)) for body, (b, why) in ((person1324, supersede_decision(person1324, 3, "x", "d")),
+                                                       (log1324, supersede_decision(log1324, 3, "x", "d")),
+                                                       (sup1324, supersede_decision(sup1324, 1, "x", "d")),
+                                                       (log1324, supersede_decision(log1324, 1, "x", "d", was="- 2026-12-01: other")))],
+          [(True, True)] * 4)
+    check("#1324 C2: a supersede intent carries its line's number and how it read",
+          (valid_intent({"kind": "supersede", "n": 2, "text": "x", "was": "- d: y"}), valid_intent({"kind": "supersede", "n": 2, "text": "x"}),
+           valid_intent({"kind": "supersede", "n": True, "text": "x", "was": "y"})),
+          ({"kind": "supersede", "text": "x", "n": 2, "was": "- d: y"}, None, None))
     check("#190: the prompts never ask for git push, and name the helper", ("git push" not in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False).replace("Never `git push`", ""),
           f"{HELPER} push" in prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False), f"{HELPER} push" in prompt_fix("o/r", "8", 1, 3)), (True, True, True))
     check("C3: a fix round that pushed nothing is silent", end_verdict("fix", "5", False, False, 2, 2, False, 1, 5, pushed=False), "silent")
@@ -7956,7 +8058,7 @@ IO_ENV = "DX_IO"
 OUTBOX = "outbox.jsonl"
 PR_TITLE = "pr-title.txt"  # the pull request's title, as `inputs` read it (#1311)
 # The most text an intent may carry, by kind.
-INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000}
+INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000, "supersede": 2000}
 # An intent after which nothing else is applied: the run ends there.
 FINAL = ("ask", "stop")
 
@@ -7981,6 +8083,12 @@ def valid_intent(obj):
     if kind == "ready" and obj.get("deferred") is True:
         # #673: `make pre-pr` ran out of the agent's step: `verify` runs it.
         out["deferred"] = True
+    if kind == "supersede":
+        # #1324: the line's place in the log and how it read when asked.
+        n, was = obj.get("n"), obj.get("was")
+        if not isinstance(n, int) or isinstance(n, bool) or n <= 0 or not isinstance(was, str) or len(was) > INTENTS["supersede"]:
+            return None
+        out.update(n=n, was=was)
     if kind == "reply":
         cid = obj.get("comment")
         if not isinstance(cid, int) or isinstance(cid, bool) or cid <= 0:
@@ -8834,6 +8942,22 @@ def agent_helper(argv, io):
             fh.write(new)
         print(f"Kept: the description is rewritten when you end (its copy in {IO_DIR}/pr.md already is), before your commits are pushed, so the next review reads it.")
         return 0
+    if cmd == ["supersede"]:
+        # #1324: a Decisions line of the autopilot's that a later round made
+        # false, struck through with a pointer to the new line. Set by the
+        # workflow when the agent ends, checked again there.
+        n = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
+        text = " ".join(argv[2:]).strip()
+        lines = decision_log(pr_body) or []
+        new, why = supersede_decision(pr_body, n, text, datetime.date.today().isoformat())
+        if why or len(text) > INTENTS["supersede"]:
+            print(f"No: {why or 'the text is too long'}. Run supersede N TEXT, N a line of the Decisions log in {IO_DIR}/pr.md that you wrote.")
+            return 1
+        queue(io, {"kind": "supersede", "n": n, "text": text, "was": lines[n - 1][1]})
+        with open(pr_file, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        print(f"Kept: line {n} is superseded when you end (its copy in {IO_DIR}/pr.md already is), before your commits are pushed, so the next review reads it.")
+        return 0
     if cmd == ["tick"]:
         cid = argv[1] if len(argv) > 1 else ""
         new = tick(pr_body, cid, local_subjects(os.environ.get("DX_BASE", "")))
@@ -8958,7 +9082,7 @@ def agent_helper(argv, io):
     return 64
 
 
-AGENT_COMMANDS = ("push", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe")
+AGENT_COMMANDS = ("push", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede")
 
 
 def reply_target(comment, pr, author):
@@ -9091,6 +9215,27 @@ def append_section(repo, number, text, tries=3):
     return True
 
 
+def supersede_on_github(repo, pr, n, text, was=None):
+    """#1324: line n of the pull request's Decisions log superseded on
+    GitHub (supersede_decision), with `review:full` first on a round that
+    pushes no commit (NO_COMMIT), as `describe` does, so the review reads
+    the new body. Returns 1 when refused, else 0."""
+    new, why = supersede_decision(pr_json(repo, pr, "body")["body"] or "", n, text, datetime.date.today().isoformat(), was)
+    if why:
+        print(f"::warning::Decisions line {n} is not superseded: {why}.")
+        return 1
+    if os.environ.get("NO_COMMIT") == "true":
+        gh("label", "create", "review:full", "--color", "5319E7", "--description", "Ask the Claude review for a full pass on the next push",
+           "--repo", repo, "--force")
+        gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "review:full")
+    set_body(repo, pr, new)
+    print(f"Decisions line {n} is superseded.")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("described=true\n")
+    return 0
+
+
 def _apply_intents(intents, repo, number, pr):
     failed = 0
     for it in intents:
@@ -9126,6 +9271,11 @@ def _apply_intents(intents, repo, number, pr):
             if os.environ.get("GITHUB_OUTPUT"):
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                     fh.write("described=true\n")
+            continue
+        if kind == "supersede":
+            # #1324: checked again against the body as GitHub has it, and
+            # only while line n still reads as the agent saw it.
+            failed += supersede_on_github(repo, pr, it["n"], text, it["was"])
             continue
         if kind == "title":
             # #699 C3: checked as the conventions check checks a title, then set.
@@ -9876,6 +10026,10 @@ def main(argv):
         # nothing of); `-describe`, all but it (applied before).
         arg = argv[2] if len(argv) > 2 else ""
         kinds = set(arg.lstrip("+-").split(",")) if arg else None
+        if kinds and "describe" in kinds:
+            # #1324: a superseded Decisions line is a rewrite of the
+            # description too, set at the same point of the run.
+            kinds.add("supersede")
         failed = apply_outbox(argv[1] if len(argv) > 1 else "", repo, number, pr, kinds,
                               skip=arg.startswith("-"), later=arg.startswith("+"))
         return 1 if failed else 0
@@ -9948,6 +10102,10 @@ def main(argv):
         set_body(repo, pr, new)
         print("Logged.")
         return 0
+    if argv[:1] == ["supersede"]:
+        # #1324: a Decisions line of the autopilot's, superseded.
+        n = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
+        return supersede_on_github(repo, pr, n, " ".join(argv[2:]))
     if argv[:1] == ["tick"]:
         cid = argv[1] if len(argv) > 1 else ""
         body = pr_json(repo, pr, "body")["body"]
