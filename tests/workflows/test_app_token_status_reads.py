@@ -244,3 +244,101 @@ def test_a_private_repositorys_stalled_green_decision_runs_again(tmp_path, monke
     monkeypatch.setattr(ap, "gh", fake_gh)
     assert ap.main(["sweep", "decision-rerun"]) == 0, "the step fails: its token cannot read the private repository's checks"
     assert ["api", "-X", "POST", "repos/o/private/actions/jobs/900/rerun"] in calls, calls
+
+
+# C3 -------------------------------------------------------------------------
+
+# Jobs that read the rollup with a token short of the two reads before #1339,
+# left as they are (#1339 adds no permission but the sweep's): each one
+# named here is reported for a maintainer to decide; a new one fails.
+KNOWN_GAPS = {
+    # needed-a-person.py reads the organisation's pull requests' rollup; its
+    # token asks checks: read but not statuses: read.
+    "autonomy-digest.yml job `digest`",
+}
+
+PEEK = '''
+import sys
+QUERY = "query { repository { pullRequests { nodes { commits { nodes { commit { statusCheckRollup { state } } } } } } } }"
+def rollup():
+    return QUERY
+def show():
+    return rollup()
+def labels():
+    return "labels"
+def main(argv):
+    if argv[:1] == ["status"]:
+        return show()
+    if argv[:1] == ["labels"]:
+        return labels()
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+'''
+
+LOOKUP = '''
+on: workflow_dispatch
+jobs:
+  short:
+    runs-on: ubuntu-latest
+    steps:
+      - id: bot
+        uses: actions/create-github-app-token@0000000000000000000000000000000000000000 # v3
+        with:
+          permission-issues: read
+          permission-checks: read
+      - name: Read
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          python3 .dx-central/scripts/peek.py labels
+          out=$(python3 "$central/scripts/peek.py" status --all)
+  labels-only:
+    runs-on: ubuntu-latest
+    steps:
+      - id: bot
+        uses: actions/create-github-app-token@0000000000000000000000000000000000000000 # v3
+        with:
+          permission-issues: read
+      - env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: python3 scripts/peek.py labels
+  asks-both:
+    runs-on: ubuntu-latest
+    steps:
+      - id: bot
+        uses: actions/create-github-app-token@0000000000000000000000000000000000000000 # v3
+        with:
+          permission-checks: read
+          permission-statuses: read
+      - env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: python3 scripts/peek.py status
+  all-it-holds:
+    runs-on: ubuntu-latest
+    steps:
+      - id: bot
+        uses: actions/create-github-app-token@0000000000000000000000000000000000000000 # v3
+        with:
+          owner: o
+      - env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: python3 scripts/peek.py status
+'''
+
+
+def test_a_job_reading_the_rollup_without_both_reads_fails_naming_it(tmp_path):
+    # Shown on a synthetic tree first: only the job whose subcommand reaches
+    # the rollup and whose token is short of the two reads is named.
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "workflows/lookup.yml").write_text(LOOKUP, encoding="utf-8")
+    (tmp_path / "scripts/peek.py").write_text(PEEK, encoding="utf-8")
+    assert gaps(tmp_path / "workflows", tmp_path / "scripts") == [
+        "lookup.yml job `short`: reads statusCheckRollup (peek.py status) and its App token does not ask checks: read / statuses: read"]
+    # Then the shipped workflows: none but the known ones.
+    shipped = gaps(WORKFLOWS, SCRIPTS)
+    found = [g for g in shipped if not any(g.startswith(k + ":") for k in KNOWN_GAPS)]
+    assert found == [], "\n".join(found)
+    # A known one fixed comes off the list, so it is never let back in.
+    stale = [k for k in KNOWN_GAPS if not any(g.startswith(k + ":") for g in shipped)]
+    assert stale == [], f"no longer a gap, take it off KNOWN_GAPS: {stale}"
