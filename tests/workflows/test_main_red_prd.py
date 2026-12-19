@@ -20,6 +20,7 @@ ERROR = "Expected 200, received 404"
 
 
 def load(name, file):
+    assert (ROOT / "scripts" / file).exists(), f"no scripts/{file}"
     spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -173,3 +174,98 @@ def test_c1_the_text_from_the_run_cannot_hide_or_break_the_prd(tmp_path):
     result = schema.check(body, issue_type="Bug")
     assert result["ok"], result["errors"]
     assert "<!-- dx-lane: x" not in body and "x" * 400 not in body
+
+
+# C2: the lane accepts it by policy, and the autopilot starts on it.
+
+def nightly_prd():
+    main_red = load("main_red_1328", "main-red.py")
+    failed = [{"id": 502, "name": "E2E", "steps": ["Run Playwright"]}]
+    return main_red.prd(RUN, SHA, "2026-12-15", failed, main_red.failing_tests(failed, {"502": ANNOTATIONS}))["body"]
+
+
+def lane_issue(body, labeller="dilux-bot"):
+    actor = {"__typename": "Bot" if labeller == "dilux-bot" else "User", "login": labeller}
+    return {"author": {"login": "dilux-bot"}, "body": body, "labels": {"nodes": [{"name": "lane:bugfix-reproduced"}]},
+            "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "lane:bugfix-reproduced"}, "actor": actor}]}}
+
+
+NIGHTLY_RUN = {"id": 42, "path": ".github/workflows/pull-request.yml",
+               "referenced_workflows": [{"path": "DiluxOne/.github/.github/workflows/weekly-failure.yml@refs/tags/v7"}]}
+
+
+def test_c2_the_lane_accepts_the_nightly_issue_the_app_opened_and_labelled():
+    autonomy = load("autonomy_1328", "autonomy.py")
+    pol = autonomy.merge(autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {})
+    body = nightly_prd()
+    ok, why = autonomy.lane_accepts(pol, lane_issue(body), NIGHTLY_RUN, REPO, "")
+    assert ok is True, why
+    # A person's label is no proof, nor a run of another workflow.
+    assert autonomy.lane_accepts(pol, lane_issue(body, "someone"), NIGHTLY_RUN, REPO, "")[0] is False
+    other = dict(NIGHTLY_RUN, referenced_workflows=[{"path": "DiluxOne/.github/.github/workflows/claude-review.yml@refs/tags/v7"}])
+    assert autonomy.lane_accepts(pol, lane_issue(body), other, REPO, "")[0] is False
+
+
+def test_c2_the_run_is_its_reproduction_and_the_autopilot_may_start():
+    repro = load("repro_lane_1328", "repro-lane.py")
+    autopilot = load("autopilot_1328", "autopilot.py")
+    body = nightly_prd()
+    assert getattr(repro, "nightly_evidence", lambda b: None)(body) == {"run": RUN}
+    policy = {"autopilot": True, "lanes": {repro.LANE: {"enabled": True}}}
+    assert autopilot.may_start(policy, body, "on", repro.LANE)[0] is True
+    # Its fix finishes with no reproduction test to run, and a person merges it.
+    assert autopilot.repro_needed(body, [f"lane:{repro.LANE}"], "match") == ("", "")
+    ok, why = autopilot.decide({"autopilot": True, "lanes": {repro.LANE: {"enabled": True, "merge": {"max-risk": "medium", "max-complexity": "medium"}}}},
+                               body, "low", "low", "false", "true", ["src/a.php"], ["src/a.php"], "on", lane_name=repro.LANE)
+    assert ok is False and "person merges" in why
+
+
+def repro_jobs():
+    import yaml
+    return yaml.safe_load((ROOT / ".github/workflows/issue-repro.yml").read_text(encoding="utf-8"))["jobs"]
+
+
+def event(action="opened", author=BOT, sender=BOT, body=None):
+    return {"github.event_name": "issues", "inputs.trigger": "label", "github.event.action": action,
+            "github.event.issue.user.login": author, "vars.DX_BOT_LOGIN": BOT, "github.event.sender.login": sender,
+            "github.event.issue.body": nightly_prd() if body is None else body}
+
+
+def test_c2_issue_repro_takes_the_bots_nightly_issue_and_starts_the_autopilot():
+    from steps import evaluate
+    jobs = repro_jobs()
+    assert "run-bug" in jobs and "run-autopilot" in jobs, sorted(jobs)
+    cond = jobs["run-bug"]["if"]
+    assert evaluate(cond, event()) is True
+    # Not one a person opened, nor one with no run as its reproduction.
+    assert evaluate(cond, event(author="someone")) is False
+    assert evaluate(cond, event(body=nightly_prd().replace("Reproduced by: ", "Seen in: "))) is False
+    # The reproduction is never tried on it.
+    write = {**event(), "github.event.label.name": "", "github.event.sender.type": "Bot"}
+    assert evaluate(jobs["write"]["if"], write) is False
+    start = jobs["run-autopilot"]
+    assert start["needs"] == "run-bug" and start["with"]["mode"] == "start"
+    assert start["uses"] == "DiluxOne/.github/.github/workflows/autopilot.yml@v7"
+
+
+STAND_IN = """import json, os, sys
+with open(os.environ["DX_CALLS"], "a") as f:
+    f.write(json.dumps([{name!r}, *sys.argv[1:], os.environ.get("EVIDENCE_JSON", "")]) + "\\n")
+{body}
+"""
+
+
+def test_c2_the_lanes_decision_names_the_nightly_run(tmp_path):
+    from steps import run, step
+    s = step("issue-repro.yml", "Accept it by policy", "run-bug")
+    files = {".dx-central/scripts/repro-lane.py": STAND_IN.format(name="repro-lane.py", body=(
+                 "if sys.argv[1] == 'nightly': print(json.dumps({'run': %r}))\nelse: sys.exit(1)" % RUN)),
+             ".dx-central/scripts/autonomy.py": STAND_IN.format(name="autonomy.py", body="print('accepted by policy: lane bugfix-reproduced')"),
+             ".dx-central/scripts/receipts.py": STAND_IN.format(name="receipts.py", body="print('board' if sys.argv[1] == 'board' else '{}')")}
+    ran = run(s, tmp_path, stubs={"gh": "echo ''", "git": "echo 0123456789ab"}, files=files, central=False,
+              env={"NUMBER": "7", "RUN_URL": "https://github.com/o/r/actions/runs/100", "BT": "`", "ACTION": "opened"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    decision = next(c for c in ran.calls if c[:2] == ["receipts.py", "lane-decision"])
+    evidence = json.loads(decision[-1])
+    assert evidence["kind"] == "nightly" and evidence["reproduced_by"] == RUN, evidence
+    assert ran.output.get("issue") == "7"

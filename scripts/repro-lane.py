@@ -27,9 +27,13 @@ the autopilot and G7 run the test exactly as the reproduction did.
                            report, test, sha256, branch; and, for a way that
                            is a command, way, spec and theme); exit 1 when
                            it names none. A release lane's bug (#699) gives
-                           its run and scenario, with no test nor branch
+                           its run and scenario, and a failing nightly
+                           run's (#1328) its run, with no test nor branch
   repro-lane.py scenario   the release scenario's run named in BODY's PRD
                            (JSON: run, scenario, #699); exit 1 when none
+  repro-lane.py nightly    the failing nightly run named in BODY's PRD
+                           (JSON: run, #1328, scripts/main-red.py writes
+                           it); exit 1 when none
   repro-lane.py --test     self-test
 
 Environment: BODY (a file holding the issue's body) for evidence.
@@ -196,6 +200,27 @@ def scenario_evidence(body):
     return {"run": found[0].group(1), "scenario": found[0].group(2)}
 
 
+# The third (#1328): a failing nightly run on `main`, whose issue
+# scripts/main-red.py writes; the run is the reproduction, no test.
+NIGHTLY_EVIDENCE = re.compile(r"^Reproduced by: (https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/runs/[0-9]+) nightly run on main\.?$")
+
+
+def nightly_evidence(body):
+    """{run} from the PRD's Problem (#1328), or None: once, in the Problem
+    only, as scenario_evidence()."""
+    problem = dict(schema.parse(body)[0]).get("Problem", "")
+    found = [m for m in (NIGHTLY_EVIDENCE.match(line.strip()) for line in problem.split("\n")) if m]
+    if len(found) != 1:
+        return None
+    return {"run": found[0].group(1)}
+
+
+def run_evidence(body):
+    """A bug reproduced by its run, with no test (#699 C6, #1328): the
+    release scenario's evidence or the nightly run's, or None."""
+    return scenario_evidence(body) or nightly_evidence(body)
+
+
 def evidence(body):
     """{report, test, sha256, branch} from the PRD's Problem, or None; and,
     for a way that is a command (#397), its way, spec and theme. Read from
@@ -255,6 +280,17 @@ def self_test():
            scenario_evidence(f"### Problem\n\nReproduced by: {run} scenario `a`.\nReproduced by: {run} scenario `b`.\n"),
            evidence(f"### Problem\n\nReproduced by: {run} scenario `edit-starts`.\n")),
           ({"run": run, "scenario": "edit-starts"}, None, None, None))
+    check("#1328: a failing nightly run is the third evidence form, in the Problem only, once, and no test",
+          (nightly_evidence(f"### Problem\n\nIt fails.\nReproduced by: {run} nightly run on main.\n"),
+           nightly_evidence(f"### Scope\n\nReproduced by: {run} nightly run on main.\n"),
+           nightly_evidence(f"### Problem\n\nReproduced by: {run} nightly run on main.\nReproduced by: {run} nightly run on main.\n"),
+           evidence(f"### Problem\n\nReproduced by: {run} nightly run on main.\n"),
+           run_evidence(f"### Problem\n\nReproduced by: {run} nightly run on main.\n"),
+           run_evidence(f"### Problem\n\nReproduced by: {run} scenario `a`.\n")),
+          ({"run": run}, None, None, None, {"run": run}, {"run": run, "scenario": "a"}))
+    main_red = _load("main_red", "main-red.py")
+    mr = main_red.prd(run, "c" * 40, "2026-12-15", [], [{"test": "t/a.php:1", "error": "boom", "job": "Unit"}])["body"]
+    check("#1328: main-red.py's PRD names its run as the reproduction", nightly_evidence(mr), {"run": run})
     check("no evidence when the test and the branch disagree", evidence(p["body"].replace("test/repro-issue-12", "test/repro-issue-13")), None)
     check("no evidence outside the Problem", evidence("### Scope\n\n" + "Reproduction test: `tests/Unit/Repro/Issue12Test.php`, SHA-256 `" + sha + "`, on the branch `test/repro-issue-12`."), None)
     check("no evidence for a path outside tests/Unit/Repro", evidence(p["body"].replace("tests/Unit/Repro/Issue12Test.php", "src/Issue12Test.php")), None)
@@ -369,13 +405,23 @@ def main(argv):
             return 1
         print(json.dumps(ev))
         return 0
+    if argv[:1] == ["nightly"]:
+        # #1328: a failing nightly run's issue, its run the reproduction.
+        with open(os.environ["BODY"], encoding="utf-8") as fh:
+            ev = nightly_evidence(fh.read())
+        if not ev:
+            print("the PRD names no nightly run", file=sys.stderr)
+            return 1
+        print(json.dumps(ev))
+        return 0
     if argv[:1] == ["evidence"]:
         with open(os.environ["BODY"], encoding="utf-8") as fh:
             text = fh.read()
         ev = evidence(text)
-        if not ev and scenario_evidence(text):
-            # #699 C6: no test, no branch: the release scenario's run.
-            ev = dict(scenario_evidence(text), test="", sha256="", branch="")
+        if not ev and run_evidence(text):
+            # #699 C6, #1328: no test, no branch: the release scenario's run,
+            # or the failing nightly run's.
+            ev = dict(run_evidence(text), test="", sha256="", branch="")
         if not ev:
             print("the PRD names no reproduction test", file=sys.stderr)
             return 1

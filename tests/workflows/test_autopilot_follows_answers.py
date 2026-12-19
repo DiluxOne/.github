@@ -457,7 +457,7 @@ def test_the_lanes_seal_says_what_g3_needs(tmp_path):
         "autonomy.py": "print('the lane accepts it')",
         "receipts.py": f"if sys.argv[1:] == ['seal-prd']:\n    print({refusal!r}); sys.exit(3)\nprint('')",
     })
-    ran = run(step("issue-repro.yml", "Accept it by policy", "release-bug"), tmp_path, stubs={"gh": "echo ''"}, files=files, central=False,
+    ran = run(step("issue-repro.yml", "Accept it by policy", "run-bug"), tmp_path, stubs={"gh": "echo ''"}, files=files, central=False,
               env={"NUMBER": "7", "RUN_URL": "u", "BT": "`"})
     assert ran.code == 0, ran.stdout + ran.stderr
     said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
