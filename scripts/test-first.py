@@ -717,6 +717,23 @@ def self_test():
     check("#1047 one that could not run says why, side by side, and never asks for a re-run",
           (ok, "`t.py` could not run at the base: The run ended before any test reported" in msg, "again" in msg), (False, True, False))
     check("#1047 its last error lines are fenced longer than any backticks in them", fence(["a ``` b"]), "````\na ``` b\n````")
+    many = [{"test": f"tests/{d}/test_{i}.py", "way": "py", "spec": {"minutes": 2}} for d in ("a", "b") for i in range(3)]
+    check("#1349 C2: three tests are one shard", [len(x["tests"]) for x in shards(many[:3], 6)], [3])
+    check("#1349 C1: the shards hold every test once, a folder together, the same every run",
+          ([[t["test"][6] for t in x["tests"]] for x in shards(many[::-1], 6, budget=12)], shards(many, 6, budget=12) == shards(many[::-1], 6, budget=12)),
+          ([["a", "a", "a"], ["b", "b", "b"]], True))
+    check("#1349 the shards never pass the cap", len(shards(many, 2, budget=1)), 2)
+    check("#1349 no test, no shard", shards([], 3), [])
+    check("#1349 a way with no minutes counts DEFAULT_MINUTES", minutes_of({"spec": {}}), DEFAULT_MINUTES)
+    check("#1349 the cap is an integer from 1 to JOBS_MAX",
+          [bool(problems(merged({"tests": [{"paths": ["t/*.py"], "way": "py"}], "jobs": j}), {"py": {}})) for j in (1, 20, 0, 21, True, "3")],
+          [False, False, True, True, True, True])
+    docs = [{"results": [{"test": "a", "base": "reproduced", "head": "passed"}, {"test": "z", "base": "passed", "head": "passed"}]},
+            {"results": [{"test": "a", "base": "passed", "head": "passed"}]}, "not a dict"]
+    check("#1349 C3: every job's results gathered, each test's first, a test with none unreached, one not planned left out",
+          gathered(["a", "b"], docs), ([{"test": "a", "base": "reproduced", "head": "passed"}], ["b"]))
+    ok, msg = verdict("fix", [{"test": "a", "base": "reproduced", "head": "passed"}], ["b"])
+    check("#1349 C4: a test no job reached fails the check, named, as not run", (ok, "`b` did not run" in msg, "`a` fails at the base" in msg), (False, True, True))
 
     with tempfile.TemporaryDirectory() as d:
         def sh(*args, cwd=d):
