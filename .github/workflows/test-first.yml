@@ -217,7 +217,9 @@ jobs:
   # cancelled or lost and left no results), as shards for `again`.
   left:
     name: Test first (the tests not reached)
-    needs: [plan, run]
+    needs:
+      - plan
+      - run  # order: it downloads the test-first-<shard> artifacts every job of run uploads.
     if: always() && needs.plan.outputs.result == 'run'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -345,7 +347,11 @@ jobs:
   # artifacts only; a test missing from them all is unreached, and fails.
   gather:
     name: Test first (every job's results)
-    needs: [plan, run, left, again]
+    needs:
+      - plan
+      - run  # order: it downloads the test-first-<shard> artifacts every job of run uploads.
+      - left  # order: again's matrix comes from left; gather waits for it to know again's jobs ran or were skipped.
+      - again  # order: it downloads the test-first-again-<shard> artifacts every job of again uploads.
     if: always() && needs.plan.outputs.result == 'run'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -382,7 +388,12 @@ jobs:
   # tests it starts are red, and `run` is skipped where nothing runs.
   verdict:
     name: Test first
-    needs: [plan, run, left, again, gather]
+    needs:
+      - plan
+      - run  # order: the one check reports only after every job of the tests ended (#1349).
+      - left  # order: the one check reports only after every job of the tests ended (#1349).
+      - again  # order: the one check reports only after every job of the tests ended (#1349).
+      - gather
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
