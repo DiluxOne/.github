@@ -676,7 +676,7 @@
       ]
     },
     {
-      "name": "high risk from a person's issue: human-issue merges only up to medium (#186)",
+      "name": "high risk from a person's issue is not a reason: human-issue merges up to high (#1344)",
       "pr": {
         "author": {
           "__typename": "Bot",
@@ -702,7 +702,7 @@
         }
       },
       "want": [
-        "high-risk"
+        "unknown"
       ]
     },
     {
