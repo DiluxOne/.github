@@ -7,6 +7,7 @@ what holds now, and nothing else in the description changes."""
 import importlib.util
 import json
 import os
+import re
 import subprocess
 
 from steps import ROOT
@@ -61,7 +62,9 @@ The test note.
 
 
 def log(body):
-    return body.split("## 🧭 Decisions", 1)[1].split("\n## ", 1)[0].strip().split("\n")
+    """The Decisions log's lines, read independently of autopilot.py."""
+    section = re.search(r"^## 🧭 Decisions\n(.*?)(?=^## |\Z)", body, re.S | re.M)
+    return [l for l in section.group(1).splitlines() if l.strip()]
 
 
 # C1
@@ -183,7 +186,8 @@ def test_c2_a_persons_line_or_a_missing_one_is_refused_with_why_and_nothing_chan
     new, why = ap.supersede_decision(BODY, 1, "  ", DAY)
     assert new == BODY and "new text" in why
     # An empty log (the draft's placeholder) has no line 1.
-    empty = BODY.split("## 🧭 Decisions")[0] + "## 🧭 Decisions\n\n" + ap.NO_DECISIONS + "\n\n## 🙌 Credits" + BODY.split("## 🙌 Credits")[1]
+    empty = BODY.replace("\n".join(log(BODY)), ap.NO_DECISIONS)
+    assert ap.NO_DECISIONS in empty and not any(l.startswith("- 2026") for l in log(empty))
     new, why = ap.supersede_decision(empty, 1, "x", DAY)
     assert new == empty and "has no line 1" in why
 
