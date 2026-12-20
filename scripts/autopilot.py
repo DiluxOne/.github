@@ -3819,8 +3819,70 @@ def stop_body(why, log_line, action, run_url="", mark=None, lead="**The autopilo
         print(line, file=sys.stderr)
     run = f"\n\n<sub>[The run]({run_url}): its log and its summary.</sub>" if run_url else ""
     head = f"{lead} {why}".strip()
-    return (f"{mark or STOP}\n{head}\n\n> Log: `{line}`\n\n"
+    red = red_checks_line(red_checks_now())
+    red = f"\n\n{red}" if red and red not in head else ""
+    return (f"{mark or STOP}\n{head}{red}\n\n> Log: `{line}`\n\n"
             f"**Next:** {' '.join(str(action or '').split())}{run}\n\n{AI_LINE}")
+
+
+# #1392 C5: the checks red at the pull request's head after their re-runs,
+# as the sweep wrote them on the issue's board (`red_checks`), handed to a
+# round's prompt and to its stops through the environment (DX_RED_CHECKS,
+# JSON), set by `prompt fix` and `end` from that board.
+RED_CHECKS_ENV = "DX_RED_CHECKS"
+RED_CHECKS_LOG = "red-checks.md"
+
+
+def red_checks_now():
+    """The red checks of this round (RED_CHECKS_ENV), [] when none or
+    unread. Pure but for the environment."""
+    try:
+        got = json.loads(os.environ.get(RED_CHECKS_ENV) or "[]")
+    except ValueError:
+        return []
+    return [c for c in got if isinstance(c, dict) and c.get("check")] if isinstance(got, list) else []
+
+
+def _red_check_text(c):
+    name = inline_text(c.get("check"), 100)
+    bits = [str(c.get("conclusion") or "red").replace("_", " ")]
+    if c.get("limit"):
+        bits.append(f"its limit {c.get('limit')} min")
+    if c.get("minutes") is not None and str(c.get("minutes")).isdigit():
+        bits.append(f"it ran {c.get('minutes')} min")
+    url = str(c.get("url") or "")
+    link = f", {url}" if url.startswith("https://github.com/") else ""
+    return f"`{name}` ({', '.join(bits)}{link})"
+
+
+def red_checks_line(red):
+    """The one line a stop gives every check red at the head (#1392 C5):
+    "" when none. Pure."""
+    red = [c for c in red or [] if isinstance(c, dict) and c.get("check")]
+    if not red:
+        return ""
+    return "Red at its head: " + "; ".join(_red_check_text(c) for c in red) + "."
+
+
+def red_checks_note(red):
+    """What a fix round reads first when checks are red at its head
+    (#1392 C5), before the review's findings: each check, and where its
+    output is. "" when none. Pure."""
+    red = [c for c in red or [] if isinstance(c, dict) and c.get("check")]
+    if not red:
+        return ""
+    return ("First, the checks that are red at the head after their re-runs, which come before anything else this round fixes: "
+            + "; ".join(_red_check_text(c) for c in red)
+            + f". Their output is in `{IO_DIR}/{RED_CHECKS_LOG}`. A check that ran out of time is made to finish within its limit "
+            "(the slow test or step, not the limit, is the change's to fix). Then the rest below. ")
+
+
+def red_checks_of_board(board, head):
+    """The red checks on an issue's board (`red_checks`) at `head`
+    (`red_checks_head`); [] at another head or none. Pure."""
+    if not isinstance(board, dict) or not head or board.get("red_checks_head") != head or not isinstance(board.get("red_checks"), list):
+        return []
+    return [c for c in board["red_checks"] if isinstance(c, dict) and c.get("check")]
 
 
 def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, failed=""):
@@ -6499,7 +6561,20 @@ def refusal_note(refusal):
 
 
 def prompt_fix(repo, pr, rnd, max_rounds, ev=None, queue=False, conflicts=False, default="main", checks=False, conventions="", description_ok="", failed="", answered="",
-               retry=False, refusal=None):
+               retry=False, refusal=None, red_checks=None):
+    """The fix round's prompt; with `red_checks` (#1392 C5), the checks red
+    at the head come first, before the review's findings and anything
+    else."""
+    text = _prompt_fix(repo, pr, rnd, max_rounds, ev, queue, conflicts, default, checks, conventions, description_ok, failed, answered, retry, refusal)
+    note = red_checks_note(red_checks)
+    lead = "Follow the repository's AGENTS.md. "
+    if note and lead in text:
+        text = text.replace(lead, lead + note, 1)
+    return text
+
+
+def _prompt_fix(repo, pr, rnd, max_rounds, ev=None, queue=False, conflicts=False, default="main", checks=False, conventions="", description_ok="", failed="", answered="",
+                retry=False, refusal=None):
     # A whitespace-only answers file is no answer (#459).
     answered = (answered or "").strip()
     if answered:
@@ -11298,6 +11373,25 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     return 0 if plan == "rerun" else 1
 
 
+def red_checks_load(repo, issue, pr, io=""):
+    """The red checks the sweep wrote on issue's board at pull request
+    pr's head (#1392 C5), set in RED_CHECKS_ENV for the stops, and with
+    `io` their output written to RED_CHECKS_LOG there. [] when none or
+    unread (a warning)."""
+    try:
+        board, intact = board_state(repo, issue)
+        head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::#{issue}'s red checks could not be read ({str(err)[:200]}).", file=sys.stderr)
+        return []
+    red = red_checks_of_board(board, head) if intact else []
+    os.environ[RED_CHECKS_ENV] = json.dumps(red)
+    if red and io:
+        with open(os.path.join(io, RED_CHECKS_LOG), "w", encoding="utf-8") as fh:
+            fh.write(scrub(str(board.get("red_checks_log") or "Their output could not be read: each check's run holds it.")))
+    return red
+
+
 def job_limit(workflow_text, job_name):
     """The `timeout-minutes` of the job named `job_name` (its key or its
     `name:`, a reusable caller's "caller / job" by its last part) in a
@@ -13034,6 +13128,9 @@ def main(argv):
         print(why)
         return 0 if ok else 1
     if argv[:1] == ["end"]:
+        # #1392 C5: a stop of a round on checks red at the head names them.
+        if pr and number:
+            red_checks_load(repo, number, pr)
         mode = os.environ.get("MODE", "start")
         core_wait = os.environ.get("CORE", "")
         if core_wait and pr:
@@ -13483,13 +13580,15 @@ def main(argv):
                 refusal = refusal_of(st, pr_json(repo, os.environ["PR"], "headRefOid").get("headRefOid") or "")
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"::warning::#{os.environ.get('PR')}'s board could not be read for G7's finding ({str(err)[:200]}).", file=sys.stderr)
+        red = red_checks_load(repo, number, os.environ.get("PR", ""), os.environ.get(IO_ENV, ""))
         print(prompt_fix(os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ.get("ROUND", "1"), pol.get("autopilot-rounds", 3), ev,
                          queue=os.environ.get("QUEUE") == "true", conflicts=os.environ.get("CONFLICTS") == "true",
                          default=os.environ.get("DEFAULT") or "main",
                          checks=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], CHECKS_LOG)),
                          conventions=read_io(CONVENTIONS_LOG), description_ok=os.environ.get("DESCRIPTION_OK", ""),
                          failed=read_io(CHECKS_LOG), answered=read_file_env("ANSWERS"),
-                         retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal))
+                         retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal,
+                         red_checks=red))
         return 0
     if argv[:1] == ["decide"]:
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
