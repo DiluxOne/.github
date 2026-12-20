@@ -67,30 +67,31 @@ def reruns(calls):
 
 
 def test_c3_a_check_that_failed_on_http_504_runs_again_and_nobody_is_mentioned(monkeypatch):
+    # #1392: the hourly sweep runs it again (autopilot.py head-checks, its
+    # attempts at the head), not the board's update, which mentions nobody.
     waiting, waits, calls = run_update(monkeypatch)
-    assert len(reruns(calls)) == 1, calls
-    assert waits["role"] == waiting.CHECKS, waits
-    assert "who" not in waits
-    assert "checks running" in waits["what"]
+    assert reruns(calls) == [], calls
+    assert waits["role"] == waiting.AUTOPILOT and "who" not in waits
+    ap = load("autopilot_c3_928", "autopilot.py")
+    run = {"id": JOB, "name": "Plugin Check", "status": "completed", "conclusion": "failure", "app": "github-actions", "log": LOG_504}
+    assert [s["step"] for s in ap.head_check_steps([], [run], [])] == ["rerun"]
 
 
-def test_c3_at_most_twice_a_third_failure_mentions_the_maintainer(monkeypatch):
-    # #1345 C6: a second attempt runs again too; a third, the maintainer.
-    waiting, waits, calls = run_update(monkeypatch, attempt=3)
-    assert reruns(calls) == []
-    assert waits["role"] == waiting.MAINTAINER and waits["who"] == ["boss"]
+def test_c3_at_most_twice_then_a_round_never_the_maintainer(monkeypatch):
+    # #1345 C6: a second attempt runs again too; a third, a fix round.
+    ap = load("autopilot_c3_928_cap", "autopilot.py")
+    tries = [{"id": JOB + i, "name": "Plugin Check", "status": "completed", "conclusion": "failure", "app": "github-actions", "log": LOG_504}
+             for i in range(3)]
+    assert ap.head_check_steps([], tries[:2], [])[0]["step"] == "rerun"
+    assert ap.head_check_steps([], tries, [])[0]["step"] == "fix"
 
 
-def test_c3_a_failure_that_is_not_transient_mentions_the_maintainer(monkeypatch):
-    waiting, waits, calls = run_update(monkeypatch, log=LOG_TEST)
-    assert reruns(calls) == []
-    assert waits["role"] == waiting.MAINTAINER and waits["who"] == ["boss"]
-
-
-def test_c3_a_rerun_the_api_refuses_falls_back_to_the_maintainer(monkeypatch):
-    waiting, waits, calls = run_update(monkeypatch, refuse=True)
-    assert len(reruns(calls)) == 1
-    assert waits["role"] == waiting.MAINTAINER and waits["who"] == ["boss"]
+def test_c3_a_failure_that_is_not_transient_runs_once_more():
+    ap = load("autopilot_c3_928_test", "autopilot.py")
+    tries = [{"id": JOB + i, "name": "Plugin Check", "status": "completed", "conclusion": "failure", "app": "github-actions", "log": LOG_TEST}
+             for i in range(2)]
+    assert ap.head_check_steps([], tries[:1], [])[0]["step"] == "rerun"
+    assert ap.head_check_steps([], tries, [])[0]["step"] == "fix"
 
 
 def test_c3_the_rules_are_pure():

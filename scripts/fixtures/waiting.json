@@ -576,8 +576,8 @@
     ]
    },
    "want": [
-    "a check no fix round runs again",
-    "the maintainer"
+    "its own check, for the autopilot's next sweep",
+    "the autopilot"
    ]
   },
   {

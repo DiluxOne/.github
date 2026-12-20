@@ -5756,10 +5756,14 @@ def head_check_steps(required, runs, busy):
                 steps.append(dict(base, step="passed-second", failed_url=red[-1].get("url") or "",
                                   why=f"`{name}` failed, then passed at the same head"))
             continue
-        if concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False:
+        # A cancellation with no test failed, or a failure of the runner and
+        # not of the change (rerunnable: GitHub's 5xx, the runner's network,
+        # a registry, #928 C3, #1345 C6), gets the cancelled one's tries.
+        runner = concl in FAILED_CONCLUSIONS and rerunnable(last.get("log")) and test_failed(last.get("log")) is False
+        if (concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False) or runner:
             if len(tries) < CANCELLED_TRIES:
                 steps.append(dict(base, step="rerun", target="job", id=last.get("id"),
-                                  why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'was cancelled'} with no test failed "
+                                  why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'failed on an error of the runner' if runner else 'was cancelled'} with no test failed "
                                       f"(attempt {len(tries)} of {CANCELLED_TRIES}): it runs again"))
             else:
                 minutes = _minutes(last.get("started_at"), last.get("completed_at"))
@@ -11384,7 +11388,7 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
             why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
         print(f"::error::{why}")
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
-           stop_body(why, line, "Re-run the run's failed jobs once the outage ends (Re-run failed jobs on the run's page), or take it over.", run_url))
+           stop_body(why, line, "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", run_url))
         gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
         if number:
             try:
@@ -12506,7 +12510,7 @@ def main(argv):
                 print(f"::error::{why}")
                 url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
                 gh("issue", "comment", str(number), "--repo", repo, "--body",
-                   stop_body(why, f"::error::{why}", "Re-run the run's failed jobs from its page, or take it over.", url))
+                   stop_body(why, f"::error::{why}", "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", url))
                 gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
         if what in ("rerun", "clear"):
             set_board(repo, number, infra_rerun=None)

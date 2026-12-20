@@ -98,13 +98,14 @@ def test_only_when_every_own_check_is_fixable(ap):
 def test_the_board_waits_on_the_fix_round_not_the_maintainer(wt):
     need(wt, "OWN_SAME")
     today = pr_item(wt)
-    assert wt.blocker(today, rounds=3) == (wt.NOT_RERUN, wt.MAINTAINER)
+    # #1392 C9: the sweep's (a re-run, or a fix round), never a person's to run again.
+    assert wt.blocker(today, rounds=3) == (wt.NOT_RERUN, wt.AUTOPILOT)
     item = pr_item(wt, {"own_fix_head": HEAD, "own_fix_sig": "a" * 16, "own_fix_sig_head": HEAD})
     assert wt.blocker(item, rounds=3) == (wt.FIX_ROUND, wt.AUTOPILOT)
     waits = wt.waits_of(item, ["boss"])
     assert waits["role"] == wt.AUTOPILOT and "who" not in waits
     # At a newer head, what was decided at the old one no longer holds.
-    assert wt.blocker(pr_item(wt, {"own_fix_head": HEAD}, head=NEWER), rounds=3) == (wt.NOT_RERUN, wt.MAINTAINER)
+    assert wt.blocker(pr_item(wt, {"own_fix_head": HEAD}, head=NEWER), rounds=3) == (wt.NOT_RERUN, wt.AUTOPILOT)
     # Past the rounds, the maintainer, as with a gate.
     rounds = {"own_fix_head": HEAD, "rounds": 3}
     assert wt.blocker(pr_item(wt, rounds), rounds=3) == (wt.ROUNDS_SPENT, wt.MAINTAINER)
@@ -244,21 +245,17 @@ def test_the_transient_regex_is_one_definition(ap, wt):
     assert wt.transient("HTTP 504 Gateway Timeout") is True and wt.transient("Expected: 121") is False
 
 
-def test_update_keeps_the_order_transient_then_main_red_then_own_fix(wt, monkeypatch):
+def test_update_keeps_the_order_main_red_then_own_fix(wt, monkeypatch):
     need(wt, "own_fix_own")
-    item = pr_item(wt)
     asked = []
-    # A transient error: run again once, and neither main-red nor own-fix is asked.
-    monkeypatch.setattr(wt, "rerun_transient", lambda repo, it: it.update(rerun=[1]))
-    got = wt.update(REPO, 9, ["boss"], read=lambda: item, put=lambda *a: None,
-                    red=lambda r, n: asked.append("main-red"), own=lambda r, n: asked.append("own-fix"))
-    assert asked == [] and got["role"] == wt.CHECKS
-    # A failure own-fix does not take (main has not run it, a missing tool): the maintainer, as today.
-    monkeypatch.setattr(wt, "rerun_transient", lambda repo, it: None)
+    # #1392: an error of the runner is the sweep's to run again
+    # (autopilot.py head-checks, its attempts at the head), not update's.
+    assert not hasattr(wt, "rerun_transient")
     got = wt.update(REPO, 9, ["boss"], read=lambda: pr_item(wt), put=lambda *a: None,
                     red=lambda r, n: asked.append("main-red") or False, own=lambda r, n: asked.append("own-fix") or False)
     assert asked == ["main-red", "own-fix"]
-    assert got["who"] == ["boss"] and got["what"] == wt.action(wt.NOT_RERUN)
+    # A failure own-fix does not take: the sweep's next step, no one mentioned.
+    assert "who" not in got and got["what"] == wt.action(wt.NOT_RERUN)
 
 
 class Done:
