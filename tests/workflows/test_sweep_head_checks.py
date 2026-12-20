@@ -224,3 +224,23 @@ def test_c10_checks_that_cannot_be_read_start_nothing_and_the_log_says_why():
 def test_c10_the_sweep_reads_a_failed_head_checks_as_unreadable():
     run_ = step("autopilot-sweep.yml", "Bring each one in step")["run"]
     assert re.search(r"head-checks \"\$\(jq -r \.headRefOid <<<\"\$pr\"\)\"\) \\\s*\|\| head_steps='\[\{\"step\": \"unreadable\"", run_)
+
+
+def wf(i, status="completed", conclusion="cancelled", attempt=1):
+    return {"id": i, "status": status, "conclusion": conclusion, "run_attempt": attempt, "url": f"https://github.com/o/r/actions/runs/{i}"}
+
+
+def test_c11_a_required_check_absent_at_the_head_runs_again_as_a_cancelled_one():
+    ap = autopilot()
+    # The whole run was cancelled before any job: no check run of `unit`.
+    steps = ap.head_check_steps(["unit", "e2e"], [run(1, name="lint", conclusion="success")], [wf(77)])
+    assert {(s["step"], s["target"], s["id"]) for s in steps} == {("rerun", "run", 77)}
+    assert ap.sweep_step(PR, [], head_steps=steps)[0] == "rerun"
+    calls = []
+    ap.head_checks_apply("o/r", 7, 3, "abc", steps, call=lambda *a: calls.append(a) or "", board=lambda *a, **k: None)
+    # Re-run as a run, once, not job by job.
+    assert calls == [("api", "-X", "POST", "repos/o/r/actions/runs/77/rerun")]
+    # Something queued or running may still bring it: nothing yet.
+    assert ap.head_check_steps(["unit"], [], [wf(77), wf(78, status="in_progress", conclusion=None)]) == []
+    # Its run's third attempt still brought nothing: a fix round, as a cancelled one.
+    assert ap.head_check_steps(["unit"], [], [wf(77, attempt=3)])[0]["step"] == "fix"
