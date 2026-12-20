@@ -53,6 +53,18 @@ def test_c6_a_draft_whose_issue_is_not_accepted_or_is_blocked_lets_go(monkeypatc
     assert others(ap, [], [], {"core_released": True})[2] == []
 
 
+def test_c7_a_draft_whose_issue_is_accepted_and_not_blocked_holds(monkeypatch):
+    ap = autopilot()
+    monkeypatch.setattr(ap.org, "core_key", lambda f, core: "core" if str(f).startswith(".github/workflows/") else None)
+    for labels in (["accepted"], ["lane:adopt"]):
+        got, _, written = others(ap, labels, [])
+        assert [(o["holds"], o["released"]) for o in got] == [(True, False)] and written == []
+        assert ap.core_busy([".github/workflows/x.yml"], CORE, got) == 1359
+    # A dependency that cannot be read keeps it holding, never released.
+    got, _, written = others(ap, ["accepted"], None)
+    assert got[0]["holds"] is True and written == []
+
+
 def test_the_rule_itself():
     ap = autopilot()
     assert ap.core_can_move(False, [], [], [5]) is True
