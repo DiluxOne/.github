@@ -5802,7 +5802,7 @@ def head_check_steps(required, runs, busy):
     return steps
 
 
-EXIT_LINE =re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
+EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
 
 
 def own_fixable(head_jobs, main_jobs, logs, board, head=""):
