@@ -119,3 +119,25 @@ def test_c4_agents_md_carries_the_new_block_word_for_word():
     assert copied == block().strip("\n")
     rule(copied, 14)
     rule(copied, 15)
+
+
+def test_c5_rule_15_shapes_the_idea_reads_first_and_asks_before_it_creates():
+    fifteen = rule(block(), 15)
+    for said in (
+        "the person's idea",
+        "PRD",
+        "Before it writes, the agent reads",
+        "`AGENTS.md`",
+        "its docs",
+        "the code the idea touches",
+        "the open and closed issues",
+        "`policy/issue-schema.yml`",
+        "ambiguous",
+        "before it creates anything",
+        "each with a proposed answer",
+        "What the repository already answers it looks up and does not ask",
+        "`issue-schema.py check`",
+    ):
+        assert said in fifteen, said
+    # It reads before it asks, and asks before it creates the issue.
+    assert fifteen.index("reads the context") < fifteen.index("ambiguous") < fifteen.index("creates the issue")

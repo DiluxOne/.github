@@ -138,6 +138,20 @@ step-by-step flow with its commands is in
    words and language, and never need to know the issue's schema or fill
    it in. The agent turns it into the issue's PRD, with the steps of
    [DiluxOne/.github, `docs/agents.md`](https://github.com/DiluxOne/.github/blob/main/docs/agents.md#from-an-idea-to-an-issue).
+   Before it writes, the agent reads the context: the repository's
+   `AGENTS.md`, its docs, the code the idea touches, the open and closed
+   issues about the same, and the schema (`policy/issue-schema.yml` in
+   DiluxOne/.github). Then it asks the person, before it creates anything,
+   what is ambiguous and only they can decide: what they want to happen,
+   for whom, what stays out, how they would know it works. Few questions,
+   together, each with a proposed answer. What the repository already
+   answers it looks up and does not ask. It then writes the PRD in the
+   repository's language, with criteria a test can check, says back in a
+   few plain lines what it understood, runs `issue-schema.py check` and
+   creates the issue with the Type that fits. When the bot's check asks
+   for something more, the agent answers it from what the person already
+   said and the repository, and goes back to the person only for a
+   decision that is theirs.
 <!-- dx:org:end -->
 
 Rules for any coding agent working in `DiluxOne/.github`.
