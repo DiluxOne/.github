@@ -98,3 +98,51 @@ def test_the_reads_go_to_github_with_every_attempt():
     required, runs, busy = ap.read_head_checks("o/r", "abc", "main", read=read)
     assert required == ["e2e", "unit"] and runs[0]["run_id"] == 77 and runs[0]["log"] and busy == []
     assert any("filter=all" in s for s in seen)
+
+
+TIMED_OUT = "Run npm run e2e\n##[error]The job running on runner r1 has exceeded the maximum execution time of 30 minutes."
+WORKFLOW = """on: pull_request
+jobs:
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps: []
+  unit:
+    runs-on: ubuntu-latest
+    steps: []
+"""
+
+
+def test_c2_three_times_out_of_time_is_a_fix_round_with_its_limit_and_time():
+    ap = autopilot()
+    tries = [run(i, name="e2e", conclusion="timed_out", log=TIMED_OUT, limit=30) for i in (1, 2, 3)]
+    assert ap.head_check_steps(["e2e"], tries[:2], [])[0]["step"] == "rerun"
+    steps = ap.head_check_steps(["e2e"], tries, [])
+    fix = steps[0]
+    assert (fix["step"], fix["check"], fix["limit"], fix["minutes"], fix["conclusion"]) == ("fix", "e2e", 30, 30, "timed_out")
+    assert "e2e" in fix["why"] and "30 min" in fix["why"]
+    # The sweep asks for the round, whatever main did, and writes the red
+    # checks on the issue's board for it to read.
+    what, why = ap.sweep_step(PR, [], head_steps=steps)
+    assert what == "continue" and why.startswith("red at its head after its re-runs")
+    written = {}
+    ap.head_checks_apply("o/r", 7, 3, "abc", steps, call=lambda *a: "", board=lambda repo, n, *a, **k: written.update({n: k}))
+    assert written[3]["red_checks"] == [{"check": "e2e", "url": tries[2]["url"], "conclusion": "timed_out", "limit": 30, "minutes": 30}]
+    assert written[3]["red_checks_head"] == "abc" and "exceeded the maximum execution time" in written[3]["red_checks_log"]
+    # A continue already asked for is not asked again.
+    assert ap.sweep_step(PR, ["autopilot:continue"], head_steps=steps)[0] == ""
+
+
+def test_c2_the_limit_is_read_from_the_workflow():
+    ap = autopilot()
+    assert ap.job_limit(WORKFLOW, "e2e") == 30
+    assert ap.job_limit(WORKFLOW, "ci / e2e") == 30
+    assert ap.job_limit(WORKFLOW, "unit") == 360
+    assert ap.job_limit(WORKFLOW, "lint") is None and ap.job_limit(": not yaml [", "e2e") is None
+
+
+def test_c2_the_sweep_writes_the_red_checks_before_the_continue():
+    run_ = step("autopilot-sweep.yml", "Bring each one in step")["run"]
+    assert re.search(r'"red at its head after its re-runs"\*\) free=false; heads=true', run_)
+    assert re.search(r'heads" = true.*head-checks .*--apply.*--add-label "autopilot:continue"', run_, re.S)
