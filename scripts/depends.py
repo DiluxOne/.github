@@ -471,7 +471,7 @@ class Reader:
             if r in out:
                 continue
             repo, n = parse(r, self.home)
-            if not in_org(r):
+            if not in_org(r, self.home.split("/")[0]):
                 out[r] = {"exists": False, "blocked_by": []}
                 continue
             try:
@@ -621,7 +621,7 @@ def main(argv):
         except RuntimeError as err:
             print(f"::warning::{me}'s dependencies could not be read: {str(err)[:200]}", file=sys.stderr)
             return 2
-        names = sorted({parse(r, repo)[0].split("/")[1] for r in live if in_org(r) and parse(r, repo)[0].lower() != repo.lower()})
+        names = sorted({parse(r, repo)[0].split("/")[1] for r in live if in_org(r, repo.split("/")[0]) and parse(r, repo)[0].lower() != repo.lower()})
         print(" ".join(names))
         return 0
     if mode == "check":
@@ -633,7 +633,7 @@ def main(argv):
             live, bad = [], bad + [f"(its relation could not be read: {str(err)[:120]})"]
         wanted = live + [r for r in refs if r not in live]
         graph = reader.graph([r for r in wanted if r != me])
-        reasons = [f"`{b}` under `{HEADING}` is not an issue (`#12` or `owner/repo#12`)" for b in bad] + check(me, wanted, graph)
+        reasons = [f"`{b}` under `{HEADING}` is not an issue (`#12` or `owner/repo#12`)" for b in bad] + check(me, wanted, graph, repo.split("/")[0])
         print(json.dumps({"link": [r for r in refs if r not in live and r != me], "refused": reasons}))
         _out(refused=json.dumps(reasons), link=" ".join(r for r in refs if r not in live and r != me))
         return 1 if reasons else 0
