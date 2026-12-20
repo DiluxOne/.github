@@ -30,12 +30,16 @@ a private repository", never its name, number or link.
                         release, unreadable, changed, not planned,
                         reverted); exit 2 when the relation cannot be read
   depends.py repos      the organisation's other repositories the relation
-                        of NUMBER names, space-separated (the second,
-                        read-only token's REPOSITORIES)
+                        of NUMBER (and BODY's `Depends on`, when given)
+                        names, space-separated (the second, read-only
+                        token's repositories)
   depends.py check      the G1 check of the relation: the `Depends on`
-                        entries of BODY and the live relation, as JSON
+                        entries of BODY (and EXTRA, the fit check's
+                        model-found ones) and the live relation, as JSON
                         {link: [refs], refused: [reasons]}; exit 1 when
                         refused
+  depends.py live       the relation of NUMBER now, as a JSON list of refs
+                        (the acceptance's seal, receipts.py BLOCKED_BY)
   depends.py link       each ref of LINK (space-separated) written as a
                         `blocked_by` of NUMBER; exit 1, saying which, when
                         GitHub refuses one
@@ -652,18 +656,33 @@ def main(argv):
             print(f"::warning::{me}'s dependencies could not be read: {str(err)[:200]}", file=sys.stderr)
             return 2
         return 0
+    if mode == "live":
+        try:
+            print(json.dumps([d["ref"] for d in reader.relation(repo, number)]))
+        except RuntimeError as err:
+            print(f"::warning::{me}'s dependencies could not be read: {str(err)[:200]}", file=sys.stderr)
+            return 2
+        return 0
     if mode == "repos":
         try:
             live = [d["ref"] for d in reader.relation(repo, number)]
         except RuntimeError as err:
             print(f"::warning::{me}'s dependencies could not be read: {str(err)[:200]}", file=sys.stderr)
             return 2
+        if os.environ.get("BODY"):
+            # The G1 check reads its `Depends on` ones too, before they are linked.
+            live += depends_on(open(os.environ["BODY"], encoding="utf-8").read(), repo)[0]
         names = sorted({parse(r, repo)[0].split("/")[1] for r in live if in_org(r, repo.split("/")[0]) and parse(r, repo)[0].lower() != repo.lower()})
         print(" ".join(names))
         return 0
     if mode == "check":
         body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
         refs, bad = depends_on(body, repo)
+        # The fit check's model-found dependencies (EXTRA), linked the same way.
+        for x in (os.environ.get("EXTRA") or "").split():
+            r = norm(x, repo)
+            if r and r not in refs:
+                refs.append(r)
         try:
             live = [d["ref"] for d in reader.relation(repo, number)]
         except RuntimeError as err:

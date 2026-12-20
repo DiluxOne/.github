@@ -21,13 +21,13 @@ link markup, no HTML comment).
   prd-fit.py outcome    what the fit decides from the model's answer (OUT, its
                         structured output, empty when it did not run): JSON
                         {ran, enough, add, remove, comment, dependencies},
-                        the G1 comment (with its marks) and the open issues
-                        it depends on; BODY, ISSUES, NUMBER, RUN_URL
+                        the G1 comment (with its fit mark) and the open
+                        issues it depends on, which issue-accepted.yml
+                        links as GitHub's relation (#1363, depends.py);
+                        BODY, ISSUES, NUMBER, RUN_URL
   prd-fit.py fixed      the fixed answer of the test repository (#1386), where
                         no model is called (autopilot.py `fixed`): enough,
                         no gap, no dependency
-  prd-fit.py depends    the issue numbers of the `dx-depends` marks in the
-                        text on stdin, one per line
   prd-fit.py --test     self-test
 
 The maintainer's precision (#1347): the check asks only for information that
@@ -44,6 +44,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
 G1_MARK = "<!-- dx-g1 -->"
 FIT_MARK = re.compile(r"^<!-- dx-fit: ([0-9a-f]{64}) -->$", re.M)
+# #1363: no mark keeps a dependency any more; the model's become GitHub's
+# relation (depends.py link), the one place it is kept.
 DEPENDS_MARK = re.compile(r"^<!-- dx-depends: #(\d+) -->$", re.M)
 # What the model may say, at most: the comment stays readable.
 MAX_GAPS = 12
@@ -87,7 +89,12 @@ def prd(body):
 
 
 def prd_hash(body):
-    return hashlib.sha256(prd(body).encode("utf-8")).hexdigest()
+    """The PRD's SHA-256, its `Depends on` entries with it (#1363): an edit
+    of either runs the check again, which turns them into the relation."""
+    m = re.search(r"^#{1,6}\s+Depends on\s*\n(.*?)(?=^#{1,6}\s|\Z)", body or "", re.M | re.S | re.I)
+    deps = m.group(1).strip() if m else ""
+    text = prd(body) + (f"\n\nDepends on:\n{deps}" if deps else "")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def criteria(body):
@@ -102,7 +109,8 @@ def cached(body, comment):
 
 
 def depends(text):
-    """The issue numbers of the `dx-depends` marks in TEXT, in order. Pure."""
+    """The `dx-depends` marks of #1347 in TEXT, in order: none is written
+    now, and only the self-test reads them (that none is). Pure."""
     out = []
     for n in DEPENDS_MARK.findall(text or ""):
         if int(n) not in out:
@@ -215,7 +223,6 @@ def outcome(body, answer, issues, number, run_url=""):
         return {"ran": False, "enough": True, "add": ["awaiting-acceptance"], "remove": ["incomplete"],
                 "comment": "\n".join([G1_MARK, text, "", AI]), "dependencies": []}
     deps = got["dependencies"]
-    marks += [f"<!-- dx-depends: #{d['number']} -->" for d in deps]
     lines = []
     if got["gaps"]:
         lines.append(f"**Issue incomplete (G1):** the PRD has every section of the schema ({n} acceptance criteria), but it cannot be built from it as written. "
@@ -233,7 +240,7 @@ def outcome(body, answer, issues, number, run_url=""):
         add, remove = ["awaiting-acceptance"], ["incomplete"]
     if deps:
         lines.append("")
-        lines.append("It depends on the work of another open issue, written on it as its dependency: an accepted issue waits for it, and starts on its own once it closes.")
+        lines.append("It depends on the work of another open issue, written on it as its dependency (GitHub's \"blocked by\"): an accepted issue waits for it, and starts on its own once it closes as completed.")
         lines.append("")
         lines += [f"- #{d['number']}: {d['why'] or 'it must land first'}" for d in deps]
     lines.append("")
@@ -264,7 +271,7 @@ def self_test():
     check("C1: the comment is the G1 one, with the PRD's hash", (o["comment"].startswith(G1_MARK + "\n"), cached(body, o["comment"])), (True, True))
     dep = {"enough": True, "gaps": [], "dependencies": [{"number": 7, "why": "it records the owners"}, {"number": 5, "why": "itself"}, {"number": 99, "why": "not listed"}]}
     o = outcome(body, dep, issues, 5)
-    check("C2: a listed open issue is a dependency; itself and an unlisted one are dropped", (o["dependencies"], depends(o["comment"])), ([7], [7]))
+    check("C2: a listed open issue is a dependency; itself and an unlisted one are dropped; no mark (#1363)", (o["dependencies"], depends(o["comment"]), "#7: it records" in o["comment"]), ([7], [], True))
     o = outcome(body, {"enough": True, "gaps": [], "dependencies": []}, issues, 5)
     check("C4: enough: awaiting-acceptance, no question", (o["add"], o["remove"], "Question" in o["comment"], o["ran"]), (["awaiting-acceptance"], ["incomplete"], False, True))
     o = outcome(body, "", issues, 5, "https://run/1")
@@ -277,6 +284,7 @@ def self_test():
     edited = body.replace("It breaks.", "It breaks often.")
     with_spec = body + "\n### Spec: approach\n\nHow.\n"
     check("an edit of the PRD is not cached; a Spec added below it is", (cached(edited, o["comment"]), cached(with_spec, o["comment"])), (False, True))
+    check("#1363: an edit of its Depends on is not cached", cached("### Depends on\n\n#7\n\n" + body, o["comment"]), False)
     many = [{"number": n, "title": "t", "body": "x" * 1000} for n in range(10, 400)]
     check("the prompt stays well under the runner's limit for one variable", len(prompt(body, many, 5).encode()) < 70000, True)
     p = prompt(body, issues + [{"number": 5, "title": "self"}], 5)
@@ -324,10 +332,6 @@ def main(argv):
         return 0
     if mode == "fixed":
         print(json.dumps(FIXED))
-        return 0
-    if mode == "depends":
-        for n in depends(sys.stdin.read()):
-            print(n)
         return 0
     print(__doc__, file=sys.stderr)
     return 64
