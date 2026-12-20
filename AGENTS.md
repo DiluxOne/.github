@@ -116,6 +116,13 @@ step-by-step flow with its commands is in
    in words on the pull request; when it stalls, open one issue in
    DiluxOne/.github with the full URL of the stalled item (rule 11). Only a
    claim (`/claim` on the issue) hands the work to a person.
+14. **An agent answers for its own repository.** It looks after one
+   repository: the repository its session was opened in. There it works,
+   reports, and asks the person only for what that repository needs. It
+   never asks the person for anything of another repository (to accept,
+   answer, try, review, close or decide it), and it never lists that
+   repository's links as pending. It holds for whoever the agent works
+   for: the maintainer, or someone on a clone or a fork.
 <!-- dx:org:end -->
 
 Rules for any coding agent working in `DiluxOne/.github`.
