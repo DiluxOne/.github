@@ -1,0 +1,76 @@
+"""#1363 C7: someone who does not decide there takes a blocker off an
+accepted issue. Then the issue does not start, and the next sweep puts it
+back.
+
+The relation is sealed at the acceptance (receipts.py, `blocked_by`).
+GitHub starts no workflow when it changes, so the start reads it again
+(`autopilot.py blockers` says `changed` while it differs from the seal,
+and next-step waits), and the sweep's guard (`depends.py guard`) reads the
+timeline's actor: a decider's change is sealed, any other undone."""
+import json
+import os
+import subprocess
+import sys
+
+from steps import ROOT, step
+
+AUTOPILOT = ROOT / "scripts" / "autopilot.py"
+DEPENDS = ROOT / "scripts" / "depends.py"
+
+
+def env(tmp_path, actor):
+    blocker = {"number": 7, "id": 70007, "state": "open", "repository_url": "https://api.github.com/repos/o/r"}
+    api = {"repos/o/r": {"private": False}, "repos/o/r/issues/7": blocker,
+           "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": [],
+           "repos/o/r/issues/5/timeline?per_page=100": [
+               {"event": "labeled", "actor": {"login": "boss"}},
+               {"event": "blocked_by_removed", "actor": {"login": actor}, "blocking_issue": blocker}]}
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    seal = tmp_path / "receipts" / "issues" / "5" / "prd-2026-12-01T00:00:00Z.json"
+    seal.parent.mkdir(parents=True, exist_ok=True)
+    seal.write_text(json.dumps({"kind": "prd-seal", "issue": 5, "prd_sha256": "x", "at": "2026-12-01T00:00:00Z", "blocked_by": ["o/r#7"]}))
+    fx = tmp_path / "deciders.json"
+    fx.write_text(json.dumps({"roles": {"boss": "admin", "eve": "triage"}, "codeowners": None, "files": []}), encoding="utf-8")
+    org = tmp_path / "org.yml"
+    org.write_text("{}\n", encoding="utf-8")
+    return dict(os.environ, GITHUB_REPOSITORY="o/r", NUMBER="5", DX_API_FIXTURE=str(tmp_path / "api.json"),
+                DX_API_CALLS=str(tmp_path / "calls.jsonl"), RECEIPTS_FIXTURE=str(tmp_path / "receipts"),
+                DECIDERS_FIXTURE=str(fx), DX_ORG_YML=str(org), DX_REPOS_YML=str(org))
+
+
+def calls(tmp_path):
+    path = tmp_path / "calls.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_the_issue_does_not_start_while_its_relation_is_not_the_sealed_one(tmp_path):
+    out = subprocess.run([sys.executable, str(AUTOPILOT), "blockers"], env=env(tmp_path, "eve"), capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    blocked = json.loads(out.stdout)
+    assert [b["why"] for b in blocked] == ["changed"]
+    state = {"issue": {"state": "OPEN", "labels": ["accepted"], "blocked_by": blocked}, "repo": "o/r",
+             "lane": "human-issue", "may_start": [True, "ok"], "seal": "match", "spec": False, "prs": []}
+    step_ = json.loads(subprocess.run([sys.executable, str(AUTOPILOT), "next-step"], input=json.dumps(state), capture_output=True, text=True).stdout)
+    assert (step_["action"], step_["for"]) == ("wait", "dependency")
+
+
+def test_the_sweep_puts_it_back(tmp_path):
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=env(tmp_path, "eve"), capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert ["POST", "repos/o/r/issues/5/dependencies/blocked_by", "issue_id=70007"] in calls(tmp_path)
+    assert "eve does not decide here" in ran.stdout
+    # Nothing new is sealed: the seal still holds the blocker.
+    assert not list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+
+
+def test_a_deciders_change_is_sealed(tmp_path):
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=env(tmp_path, "boss"), capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
+    seals = list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+    assert len(seals) == 1 and json.loads(seals[0].read_text())["blocked_by"] == []
+
+
+def test_the_sweep_runs_the_guard_before_the_start():
+    text = step("autopilot-sweep.yml", "Start a missed one")["run"]
+    assert text.index("depends.py guard") < text.index("autopilot.py blockers")

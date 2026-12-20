@@ -777,6 +777,13 @@ jobs:
             # The state next-step reads, gathered as the edit-start job of
             # issue-triage.yml gathers it, with the real start's inputs.
             on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$conf/autonomy.yml")
+            # #1363 C7: its relation against the one sealed at its
+            # acceptance. GitHub starts no workflow when it changes: a
+            # change by someone `who-decides` allows is sealed, any other
+            # (or one whose actor cannot be read) undone, said in a warning.
+            if [ -f .dx-central/scripts/depends.py ]; then
+              "${on[@]}" python3 .dx-central/scripts/depends.py guard || echo "::warning::$repo#$n: its relation could not be guarded; its start waits."
+            fi
             lane=""; if LANE=$("${on[@]}" python3 .dx-central/scripts/autopilot.py lane 2>/dev/null); then lane=$LANE; fi
             holder=""; rc=0; why=$("${on[@]}" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
             [ "$rc" -eq 0 ] || holder=$why
