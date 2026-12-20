@@ -149,7 +149,7 @@ step-by-step flow with its commands is in
    language, with criteria a test can check, and says back in a few plain
    lines what it understood. It checks that the criteria contradict neither
    each other nor the repository's own rules, and tells the person when
-   they do, before the issue exists; an idea that holds several changes
+   they do, before the issue exists. An idea that holds several changes
    becomes one issue for each. It runs `issue-schema.py check` first, and
    creates the issue with the Type that fits. Asking for the idea to become
    a PRD or an issue is the go-ahead to create it, once the questions are
