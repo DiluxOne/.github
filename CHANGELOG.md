@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.48.0](https://github.com/DiluxOne/.github/releases/tag/v7.48.0) · 2026-12-20
+
+### Features
+
+- a red or cancelled check, or a draft nobody works on, never stops… ([#1395](https://github.com/DiluxOne/.github/pull/1395))
+
 ## [7.47.0](https://github.com/DiluxOne/.github/releases/tag/v7.47.0) · 2026-12-20
 
 ### Features
 
 - issues wait for what blocks them, across repositories, so a whole… ([#1394](https://github.com/DiluxOne/.github/pull/1394))
+
+### Maintenance
+
+- release v7.47.0 ([#1422](https://github.com/DiluxOne/.github/pull/1422))
 
 ## [7.46.0](https://github.com/DiluxOne/.github/releases/tag/v7.46.0) · 2026-12-20
 
