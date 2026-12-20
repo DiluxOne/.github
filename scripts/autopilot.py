@@ -923,9 +923,10 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
     line each, [] when every ask is met. A second review: SECOND, its record
     at the head (dx-second-review-record), present, of this head, not
     blocking, and, for a reason whose test is asked, finding that test
-    proves it (`proves`). A reason's test: named in the sealed Spec
-    (reason_tests), added or changed by the pull request, and run green at
-    the head by its required check. Nothing written in the issue, the pull
+    proves it (`proves`: {access: true}). A reason's test: named in the
+    sealed Spec (reason_tests), else by the second review (`tests`:
+    {access: [path]}), added or changed by the pull request, and run green
+    at the head by its required check. Nothing written in the issue, the pull
     request or the code counts. Pure."""
     if not asks:
         return []
@@ -941,6 +942,7 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
             out.append("the second review blocks it" if record.get("blocking") is True else "the second review gave no verdict")
     named = reason_tests(body)
     proves = (record or {}).get("proves") if isinstance((record or {}).get("proves"), dict) else {}
+    found = (record or {}).get("tests") if isinstance((record or {}).get("tests"), dict) else {}
     seen = set()
     for a in asks:
         test = a.get("test")
@@ -949,15 +951,18 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
         seen.add(test)
         shows = autonomy.TEST_SHOWS.get(test, "it")
         where = f" ({a['file']})" if a.get("file") else ""
-        paths = named.get(test) or []
+        key = {"Access": "access", "No way back": "no-way-back"}.get(test, test)
+        # The sealed Spec's line first; else the test the second review
+        # names (a model that read the diff, never the pull request's text).
+        paths = named.get(test) or [p for p in (found.get(key) or []) if isinstance(p, str) and TESTISH.search(p)][:5]
         if not paths:
-            out.append(f"{a['reason']}{where}: no test that {shows} (a `- {test} → <test>` line in the Spec's tests)")
+            out.append(f"{a['reason']}{where}: no test that {shows} (named on a `- {test} → <test>` line of the Spec's tests, or by the "
+                       "second review)")
             continue
         problems = [test_run_problem(p, set(head_files), changed, checks, required, decl, pr_type, at) for p in paths]
         if all(problems):
             out.append(f"{a['reason']}{where}: its test that {shows}: {problems[0]}")
             continue
-        key = {"Access": "access", "No way back": "no-way-back"}.get(test, test)
         if record is not None and proves.get(key) is not True:
             out.append(f"{a['reason']}{where}: the second review does not find that its test shows {shows}")
     return out
@@ -4689,7 +4694,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
                                    None if second_review is False else second_review)
         if missing:
-            return False, "evidence missing: " + "; ".join(missing)
+            return False, EVIDENCE_MISSING + "; ".join(missing)
     passed = ", its required check green at the head" if head_checks is not None else ""
     if asks:
         passed += ", its evidence for " + ", ".join(dict.fromkeys(a["reason"] for a in asks)) + " (a second review and the reasons' tests)"
@@ -5784,6 +5789,8 @@ def describe_fix_apply(repo, pr, head, body, board, issue, issue_labels, cap=Non
     return True
 
 
+# #1391: how decide starts a product's refusal for evidence it lacks.
+EVIDENCE_MISSING = "evidence missing: "
 REFUSAL_CRITERIA = re.compile(r"^the review does not find .+ met \(G6\)$")
 REFUSAL_UNTESTED = re.compile(r"(?:no required check runs `[^`]+`|`[^`]+` is not a required check)")
 
@@ -5793,8 +5800,11 @@ def fixable_refusal(why):
     decide's reason: `criteria` (the review does not find a criterion
     met), `description` (the description does not match the code),
     `untested` (a criterion's test no required check runs, criteria_unmet),
-    or "" for anything else, which stays a person's. Pure."""
+    `evidence` (#1391: a product's reason lacks its evidence, decide), or
+    "" for anything else, which stays a person's. Pure."""
     why = str(why or "").strip()
+    if why.startswith(EVIDENCE_MISSING):
+        return "evidence"
     if why == "the description does not match the code":
         return "description"
     if REFUSAL_CRITERIA.match(why):
@@ -6436,6 +6446,14 @@ def refusal_note(refusal):
     kind = refusal["kind"]
     if kind == "description":
         return f"G7, the merge decision, refused to merge it: {why}."
+    if kind == "evidence":
+        return (f"G7, the merge decision, refused to merge it: {why}. This change touches a reason (Security, Access, Rules or No way "
+                "back) that is proved by evidence, not by a person (#1391). For Access or Security, add a test that shows an unauthorised "
+                "user is refused; for No way back, a test that runs the change on data and shows what is kept, or that it can be restored. "
+                "Put it where a required check runs it (the `test-first:` declaration maps its path to that check), and name it in the "
+                "description's Tests on its own line (`- Access → <path>`, `- No way back → <path>`), as the issue's Spec: tests does when "
+                "it already names one: the second review, by another model, reads the diff on the new head and names the test it finds "
+                "proves the reason. When no test can show it, stop and say which behaviour would.")
     if kind == "criteria":
         return (f"G7, the merge decision, refused to merge it: {why}. The review's record at its head judged each acceptance criterion, and "
                 f"its summary in `{IO_DIR}/review.md` says what it did not find. Make each of those criteria met by the code and its test, "
