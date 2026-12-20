@@ -48,6 +48,8 @@ def written_marks():
         # printf, and the WordPress release's issue.
         "dx-repro-blocker": repro_blocker_mark(146),
     }
+    # #1392 C8: a red Dependabot pull request's issue.
+    marks["dx-lane pr"] = load("autopilot_c1_marks", "autopilot.py").DEPENDABOT_MARK.format(number=12)
     path = SCRIPTS / "wordpress-release.py"
     if path.exists():
         marks["dx-wordpress-release"] = load("wordpress_release_c1", "wordpress-release.py").mark("7.2")

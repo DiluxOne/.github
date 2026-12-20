@@ -25,6 +25,10 @@ What blocks a pull request, read from GitHub, the first that applies:
                        and no lane accepts it (a decision's
                        sub-issue, autonomy.lane_accepts, #1110)
   a failed check       a check of its head failed             its author
+                       Dependabot's, in a product (#1392 C8,
+                       the `dependabot-red` lane): the
+                       autopilot's take of it                 the autopilot
+                       Dependabot's, in DiluxOne/.github      the maintainer
                        (a cancelled check run is not a failed one, #713:
                        its concurrency group superseded it, or a person
                        stopped it; failed_checks)
@@ -246,6 +250,12 @@ FIX_ROUND, ROUNDS_SPENT = "the autopilot's fix round", "its checks fail after it
 # said to run only while one does: otherwise the next sweep's.
 NOT_RERUN = "its own check, for the autopilot's next sweep"
 NEXT_SWEEP = "the autopilot's next sweep"
+# #1392 C8: a red Dependabot pull request of a product is the autopilot's
+# (the `dependabot-red` lane: the sweep re-runs it, then opens its issue);
+# in DiluxOne/.github no lane takes it, so a person's. Never `dependabot`.
+DEPENDABOT_RED = "the autopilot's take of this red Dependabot update"
+DEPENDABOT_CENTRAL = "a red Dependabot update, which no lane takes here"
+DEPENDABOT_LOGINS = ("dependabot", "dependabot[bot]", "app/dependabot")
 BOARD_EDITED = "its board edited by hand"
 # #1179: an autopilot pull request the merge queue kept dropping on one
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
@@ -416,6 +426,9 @@ def blocker_of(pr, rounds=None, deciders=None):
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
     state = checks_state(rollup)
     if state in ("FAILURE", "ERROR"):
+        if author.lower() in DEPENDABOT_LOGINS:
+            repo = (pr.get("repository") or {}).get("nameWithOwner") or ""
+            return (DEPENDABOT_CENTRAL, MAINTAINER) if repo.lower() == org.CENTRAL.lower() else (DEPENDABOT_RED, AUTOPILOT)
         if not autopilot:
             return "a failed check", AUTHOR
         # #741: the autopilot's own waits on its fix round only when one

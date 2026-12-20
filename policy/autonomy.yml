@@ -483,6 +483,33 @@ lanes:
     evidence: The published advisory that names the version patched, the version's release, and the pull request's commits equivalent to its fix.
     merge: {max-risk: high, max-complexity: high}
 
+  # A red Dependabot pull request of a product (#1392 C8, the maintainer's
+  # option 1): once a required check at its head is still red after its
+  # re-runs (autopilot.py head-checks), the hourly sweep opens one Task
+  # issue in that repository that names it (autopilot.py dependabot-red,
+  # <!-- dx-lane: dependabot-red pr: <number> -->), with this lane's label.
+  # Accepted when all of this holds, read from GitHub (scripts/autonomy.py,
+  # dependabot_accepts()): the repository is a product (never
+  # DiluxOne/.github); the lane's App opened the issue and added its label
+  # last, and nobody but the organisation's bot edited it; its Type is
+  # Task; the pull request it names is of this repository and Dependabot
+  # opened it. The autopilot works it on its own branch and opens its own
+  # pull request, which closes the issue and supersedes Dependabot's (the
+  # sweep closes that one with a link to it); when it cannot (its run
+  # stops, or the issue closes unfinished), the sweep closes Dependabot's
+  # and the issue with the reason and what would let the version in.
+  # Dependabot's branch is never pushed to. A dependency's code is the
+  # product's like any other change: it merges on its own within `merge`.
+  dependabot-red:
+    description: A Dependabot pull request of a product whose required check stays red after its re-runs, taken by the autopilot on its own branch.
+    accept: policy
+    type: Task
+    origin:
+      dependabot: red-required-check
+    repositories: ["*"]
+    evidence: The Dependabot pull request the issue names, opened by Dependabot in the same repository, with a required check still red at its head after its re-runs.
+    merge: {max-risk: medium, max-complexity: medium}
+
   # The issue "Release X.Y.Z" (#82, the Release form, label lane:release):
   # a person's acceptance opens the release pull request
   # (issue-accepted.yml), and the release workflow publishes only a version

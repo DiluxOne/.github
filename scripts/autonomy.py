@@ -92,6 +92,10 @@ MARKER = re.compile(r"<!--\s*dx-lane:\s*([a-z0-9-]+)\s+run:\s*(https://github\.c
 # A security patch's carry (#287): the issue security-patch.yml opens in the
 # public repository, naming the version released and its advisory.
 CARRY_MARKER = re.compile(r"<!--\s*dx-lane:\s*([a-z0-9-]+)\s+version:\s*(\d+\.\d+\.\d+)\s+ghsa:\s*(GHSA(?:-[a-z0-9]{4}){3})\s*-->")
+# A red Dependabot pull request of a product (#1392 C8): the issue the
+# sweep opens names it (scripts/autopilot.py dependabot_red_issue).
+DEPENDABOT_MARKER = re.compile(r"<!--\s*dx-lane:\s*([a-z0-9-]+)\s+pr:\s*(\d+)\s*-->")
+DEPENDABOT_LOGINS = {"dependabot", "app/dependabot"}
 SYNC_MARKER = re.compile(r"<!--\s*dx-lane:\s*([a-z0-9-]+)\s+sync:\s*([a-z-]+)\s+org:\s*([0-9a-f]{40})\s+files:\s*([0-9a-f]{64})\s*-->")
 # A call of a shared workflow at a version tag, the only call a sync lane's
 # caller may make in a job it changes.
@@ -623,6 +627,9 @@ def lane_accepts(policy, issue, run, repository, autopilot_var, sync=None):
         return sync_accepts(name, lane, issue, repository, sync or {})
     if origin.get("evidence") == "published-advisory":
         return carry_accepts(name, lane, issue, repository, sync or {})
+    if origin.get("dependabot"):
+        read = (sync or {}).get("dependabot_pr") or (lambda n: read_pull(repository, n))
+        return dependabot_accepts(name, lane, issue, repository, read)
     if origin.get("parent"):
         return delegated_accepts(name, lane, issue, repository)
     app = lane_app(origin)
@@ -707,6 +714,53 @@ def bot_edits_only(issue, since):
     edits = [e for e in (((issue.get("userContentEdits") or {}).get("nodes")) or []) if ((e or {}).get("createdAt") or "") > since]
     bot = login(os.environ.get("DX_BOT_LOGIN") or org.BOT)
     return bool(edits) and bool(bot) and all(login(((e.get("editor") or {}).get("login"))) == bot for e in edits)
+
+
+# --- the dependabot-red lane (#1392 C8): a red Dependabot pull request
+
+def dependabot_accepts(name, lane, issue, repository, read_pr):
+    """(True, why) when the dependabot-red lane accepts the issue: in a
+    product (never the organisation's own repository), opened by the lane's
+    App, which added its label last, edited by nobody but the organisation's
+    bot, of the lane's Type, naming a pull request of this repository that
+    Dependabot opened (READ_PR(number), None when it cannot be read). Pure
+    but for READ_PR."""
+    if repository.split("/", 1)[-1].lower() == CENTRAL.split("/", 1)[-1].lower():
+        return False, f"the lane {name} takes a product's Dependabot pull request, never one of {CENTRAL}"
+    app = lane_app(lane.get("origin"))
+    if not app:
+        return False, NO_APP
+    if login((issue.get("author") or {}).get("login")) != login(app):
+        return False, f"the issue was not opened by {app}"
+    event = last_label_event(issue, f"lane:{name}")
+    if not event or event.get("__typename") != "LabeledEvent" or login((event.get("actor") or {}).get("login")) != login(app):
+        return False, f"the last to add lane:{name} was not {app}"
+    if issue.get("lastEditedAt") and not bot_edits_only(issue, ""):
+        return False, "the issue was edited by someone other than the organisation's bot"
+    if lane.get("type") and ((issue.get("issueType") or {}).get("name") or "") != lane["type"]:
+        return False, f"the issue's Type is not {lane['type']}"
+    m = DEPENDABOT_MARKER.search(issue.get("body") or "")
+    if not m or m.group(1) != name:
+        return False, "the issue does not name the Dependabot pull request it takes"
+    number = int(m.group(2))
+    try:
+        pr = read_pr(number)
+    except (RuntimeError, OSError, ValueError):
+        pr = None
+    if not isinstance(pr, dict):
+        return False, f"the pull request #{number} could not be read"
+    if login((pr.get("author") or (pr.get("user") or {})).get("login")) not in DEPENDABOT_LOGINS:
+        return False, f"the pull request #{number} was not opened by Dependabot"
+    return True, f"accepted by policy: lane {name}, Dependabot's pull request #{number}"
+
+
+def read_pull(repository, number):
+    """A pull request of REPOSITORY from the REST API, or None."""
+    out = gh_bytes("api", f"repos/{repository}/pulls/{int(number)}")
+    try:
+        return json.loads(out) if out else None
+    except ValueError:
+        return None
 
 
 # --- the security-carry lane (#287): a published patch, into the default branch
@@ -1649,7 +1703,20 @@ def self_test():
     check("#488 claims: a repository lowers a limit, never raises it",
           [merge(org, {"claims": {"release-days": 5}})["claims"]["release-days"], merge(org, {"claims": {"release-days": 50}})["claims"]["release-days"]], [5, 10])
     check("#488 claims: an unknown key or a day count that is not a number", [problems({**org, "claims": {"x": 1}}) != [], problems({**org, "claims": {"remind-days": "7"}}) != []], [True, True])
-    check("the organisation's policy has the eight lanes", sorted(org.get("lanes", {})), ["adopt", "bugfix-reproduced", "delegated", "human-issue", "org-sync", "platform", "release", "security-carry"])
+    check("the organisation's policy has the nine lanes", sorted(org.get("lanes", {})), ["adopt", "bugfix-reproduced", "delegated", "dependabot-red", "human-issue", "org-sync", "platform", "release", "security-carry"])
+    # #1392 C8: a product's red Dependabot pull request, by the lane's App.
+    dep_app = lane_app(org["lanes"]["dependabot-red"].get("origin"))
+    dep_issue = {"number": 30, "author": {"login": dep_app}, "body": "<!-- dx-lane: dependabot-red pr: 12 -->\n### Problem", "issueType": {"name": "Task"},
+                 "labels": {"nodes": [{"name": "lane:dependabot-red"}]},
+                 "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "lane:dependabot-red"}, "actor": {"login": dep_app}}]}}
+    dep_read = {"dependabot_pr": lambda n: {"number": n, "user": {"login": "dependabot[bot]"}}}
+    check("#1392 C8: dependabot-red accepts a product's issue that names Dependabot's pull request",
+          lane_accepts(org, dep_issue, None, "DiluxOne/x", "", dep_read)[0], True)
+    check("#1392 C8: never in the organisation's own repository, never a person's pull request, never an edit by a person",
+          (lane_accepts(org, dep_issue, None, CENTRAL, "", dep_read)[0],
+           lane_accepts(org, dep_issue, None, "DiluxOne/x", "", {"dependabot_pr": lambda n: {"user": {"login": "mallory"}}})[0],
+           lane_accepts(org, dict(dep_issue, lastEditedAt="2026-12-20T00:00:00Z", userContentEdits={"nodes": [{"createdAt": "2026-12-20T00:00:00Z", "editor": {"login": "mallory"}}]}), None, "DiluxOne/x", "", dep_read)[0]),
+          (False, False, False))
     # The security-carry lane (#287).
     pol_c = merge(org, {})
     lane_c = pol_c["lanes"]["security-carry"]

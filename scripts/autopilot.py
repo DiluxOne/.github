@@ -9184,6 +9184,14 @@ Clamp the value in Sum::add.
     check("#1392 red_checks_line: every red check, named, in a stop",
           red_checks_line([{"check": "e2e", "conclusion": "timed_out", "limit": 30, "minutes": 30, "url": "https://github.com/o/r/actions/runs/1"}]),
           "Red at its head: `e2e` (timed out, its limit 30 min, it ran 30 min, https://github.com/o/r/actions/runs/1).")
+    dep = {"number": 12, "author": {"login": "dependabot[bot]"}, "state": "OPEN"}
+    dep_fix = [{"step": "fix", "check": "unit", "why": "`unit` failed twice"}]
+    check("#1392 C8 dependabot_red_step: re-run, then open its issue, then supersede or close; never here, never a person's",
+          [dependabot_red_step("o/r", dep, [{"step": "rerun", "why": "x"}], None)[0], dependabot_red_step("o/r", dep, dep_fix, None)[0],
+           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u"}]})[0],
+           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
+           dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
+          ["rerun", "open", "supersede", "close", "", ""])
     if not failed:
         print("all tests passed")
     return failed
@@ -11758,6 +11766,230 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     return failed
 
 
+# --- a red Dependabot pull request of a product (#1392 C8) -----------------
+#
+# The maintainer's option 1 on #1392: the `dependabot-red` lane
+# (policy/autonomy.yml). The sweep re-runs a red check of a Dependabot pull
+# request as any (head_check_steps); once one is still red after its
+# re-runs, it opens one Task issue that names it, lane-accepted
+# (autonomy.dependabot_accepts). The autopilot works that issue on its own
+# branch; its pull request supersedes Dependabot's, which the sweep closes
+# with a link to it. When it cannot (its run stops, or the issue closes
+# unfinished), the sweep closes Dependabot's, the issue and the autopilot's
+# own with the reason and what would let the version in. Dependabot's
+# branch is never pushed to.
+DEPENDABOT_LANE = "dependabot-red"
+DEPENDABOT_CENTRAL = org.CENTRAL
+DEPENDABOT_MARK = "<!-- dx-lane: dependabot-red pr: {number} -->"
+DEPENDABOT_LET_IN = ("What would let the version in: a release of the dependency that fixes it, a change to the code that the "
+                     "autopilot could not make, or a pin of the dependency below this version in the manifest; Dependabot opens "
+                     "its pull request again for a later version.")
+
+
+def _labels(item):
+    got = (item or {}).get("labels") or []
+    if isinstance(got, dict):
+        got = got.get("nodes") or []
+    return [str(n.get("name") if isinstance(n, dict) else n) for n in got]
+
+
+def is_dependabot(pr):
+    """Whether Dependabot opened the pull request (either API's login)."""
+    who = str((((pr or {}).get("author") or (pr or {}).get("user") or {}).get("login")) or "").strip().lower()
+    return who in ("dependabot", "dependabot[bot]", "app/dependabot")
+
+
+def dependabot_red_step(repo, pr, head_steps, issue):
+    """(what, why) for a Dependabot pull request PR of REPO (#1392 C8):
+    `rerun` while its red checks have re-runs left (HEAD_STEPS,
+    head_check_steps' answer at its head); `open` the lane's issue once one
+    is still red after them; `supersede` it (closed with a link) once the
+    autopilot's own pull request of that issue (ISSUE, the open or closed
+    one that names it: number, url, state, stateReason, labels, prs, stop)
+    is open or merged; `close` it with the issue when the autopilot cannot
+    (its stop, `needs-human`, or the issue closed unfinished); "" for
+    nothing, with why. Never in the organisation's own repository, never a
+    pull request Dependabot did not open. Pure."""
+    if repo.split("/", 1)[-1].lower() == DEPENDABOT_CENTRAL.split("/", 1)[-1].lower():
+        return "", f"{repo} is the organisation's own: no lane takes its Dependabot pull requests"
+    if not is_dependabot(pr):
+        return "", "not a pull request of Dependabot"
+    number = (pr or {}).get("number")
+    if issue:
+        where = issue.get("url") or f"#{issue.get('number')}"
+        labels = _labels(issue)
+        mine = [p for p in issue.get("prs") or [] if isinstance(p, dict) and str(p.get("state") or "").upper() in ("OPEN", "MERGED")]
+        closed = str(issue.get("state") or "").upper() == "CLOSED"
+        if "needs-human" in labels or (closed and str(issue.get("stateReason") or "").upper() != "COMPLETED"):
+            why = " ".join(str(issue.get("stop") or "").split())[:600] or f"its issue {where} was closed unfinished"
+            return "close", why
+        if mine:
+            return "supersede", mine[0].get("url") or where
+        if closed:
+            return "supersede", where
+        return "", f"the autopilot works it on {where}"
+    if str((pr or {}).get("state") or "OPEN").upper() != "OPEN":
+        return "", f"#{number} is not open"
+    steps = [s for s in head_steps or [] if isinstance(s, dict)]
+    bad = [s for s in steps if s.get("step") == "unreadable"]
+    if bad:
+        return "", f"its checks could not be read ({bad[0].get('why')}): nothing starts"
+    fix = [s for s in steps if s.get("step") == "fix"]
+    if fix:
+        return "open", "; ".join(str(s.get("why") or f"`{s.get('check')}` is red") for s in fix) + ", after its re-runs"
+    if any(s.get("step") == "rerun" for s in steps):
+        return "rerun", "; ".join(str(s.get("why")) for s in steps if s.get("step") == "rerun")
+    return "", "no required check is red at its head"
+
+
+def dependabot_red_issue(repo, pr, fix_steps):
+    """{title, body} of the lane's issue for Dependabot's pull request PR
+    (#1392 C8): Type Task, the lane's mark first, its PRD read from the pull
+    request and its red checks (FIX_STEPS, head_check_steps' `fix` steps,
+    with their output), which passes the issue schema. Pure."""
+    number = int(pr["number"])
+    title = " ".join(str(pr.get("title") or "").split())[:120] or f"Dependabot's update #{number}"
+    branch = str(pr.get("headRefName") or "")
+    sha = str(pr.get("headRefOid") or "")
+    url = pr.get("url") or f"https://github.com/{repo}/pull/{number}"
+    lines = [DEPENDABOT_MARK.format(number=number), "### Problem", "",
+             f"Dependabot's pull request #{number} ({url}), {code_span(title)}, has a required check still red after its re-runs, so "
+             "the new version cannot merge as it is.", ""]
+    for s in fix_steps or []:
+        if not isinstance(s, dict) or s.get("step") != "fix":
+            continue
+        lines.append(f"- {code_span(s.get('check'), 100)}: {inline_text(s.get('why'), 300)} ({s.get('url') or 'no link'})")
+        out = str(s.get("output") or "").strip()
+        if out:
+            lines += ["", fenced(out.splitlines()[-40:])]
+        lines.append("")
+    lines += ["### Scope", "",
+              f"- Make the code work with the version Dependabot's #{number} brings: start from its branch {code_span(branch)}"
+              + (f" (its head `{sha[:12]}`)" if re.fullmatch(r"[0-9a-f]{40}", sha) else "")
+              + ", merged into this issue's own branch, and fix what the new version breaks.",
+              f"- This issue's pull request supersedes #{number}: the sweep closes #{number} with a link to it. Never push to "
+              "Dependabot's branch.",
+              "- When it cannot be made to work, stop with the reason and what would let the version in (a release that fixes it, "
+              "a pin): the sweep closes both.", "",
+              "### Out of scope", "",
+              "- Any other dependency's update.",
+              "- Skipping, deleting or weakening a failing test to make the check green.", "",
+              "### Acceptance criteria", "",
+              f"- C1: Given the version Dependabot's #{number} brings, when the required checks run at this issue's pull request, "
+              "then they pass.", "",
+              "### Criticality", "", "Normal", ""]
+    return {"title": f"Dependabot's update fails its checks: {title}"[:200], "body": "\n".join(lines)}
+
+
+def dependabot_red_comment(what, why=""):
+    """The sweep's comment when it closes Dependabot's pull request, the
+    lane's issue or the autopilot's own (#1392 C8): `supersede`, with the
+    link of the pull request that takes its place; `close`, with the
+    reason and what would let the version in. Pure."""
+    if what == "supersede":
+        link = why if re.fullmatch(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:pull|issues)/\d+", str(why or "")) else "the autopilot's own pull request"
+        return (f"Superseded by {link}: the autopilot took this update on its own branch, which makes the code "
+                f"work with the new version (the `{DEPENDABOT_LANE}` lane). Closed by the engine; Dependabot's branch was never "
+                f"pushed to.\n\n{AI_LINE}")
+    return (f"Closed: the autopilot could not make the code work with this version. Why: {inline_text(why, 600)}\n\n"
+            f"{DEPENDABOT_LET_IN}\n\n{AI_LINE}")
+
+
+def stop_reason_of(comments):
+    """The reason of the last stop the bot wrote (STOP) in COMMENTS (the
+    REST API's), one line, or "". Pure."""
+    for c in reversed(comments or []):
+        body = str((c or {}).get("body") or "")
+        if body.startswith(STOP) and str(((c.get("user") or {}).get("login")) or "").lower().removesuffix("[bot]") in {b.lower().removesuffix("[bot]") for b in BOT_LOGINS}:
+            first = next((ln for ln in body.splitlines()[1:] if ln.strip()), "")
+            return " ".join(first.replace("**The autopilot stopped here.**", "").split())[:600]
+    return ""
+
+
+def dependabot_red_items(repo, read=None):
+    """What `dependabot-red` acts on (#1392 C8): [(pr, issue)], each open
+    Dependabot pull request with the lane's issue that names it (or None),
+    and each lane issue stopped or closed unfinished whose Dependabot pull
+    request is no longer open (the autopilot's own to close). Raised when a
+    list cannot be read."""
+    read = read or gh
+    prs = json.loads(read("pr", "list", "--repo", repo, "--author", "app/dependabot", "--state", "open", "--limit", "100",
+                          "--json", "number,title,author,headRefName,headRefOid,baseRefName,url,state") or "[]")
+    issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
+                             "--json", "number,state,stateReason,labels,url,body") or "[]")
+    mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
+                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+    by_pr = {}
+    for i in sorted(issues, key=lambda i: int(i.get("number") or 0)):
+        m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
+        if not m or m.group(1) != DEPENDABOT_LANE:
+            continue
+        i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+        by_pr[int(m.group(2))] = i
+    out = [(p, by_pr.pop(int(p["number"]), None)) for p in prs]
+    for number, i in sorted(by_pr.items()):
+        if "needs-human" in _labels(i) and str(i.get("state") or "").upper() == "OPEN":
+            out.append(({"number": number, "author": {"login": "app/dependabot"}, "state": "CLOSED"}, i))
+    return out
+
+
+def dependabot_red_apply(repo, apply=False, read=None):
+    """The sweep's pass over Dependabot's pull requests of REPO (#1392 C8):
+    one line per act on stdout; returns the acts that failed."""
+    read = read or gh
+    failed = []
+    if repo.split("/", 1)[-1].lower() == DEPENDABOT_CENTRAL.split("/", 1)[-1].lower():
+        print(f"{repo}: the organisation's own; no lane takes its Dependabot pull requests.")
+        return failed
+    ok, why = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
+    if not ok:
+        print(f"{repo}: {why}: no red Dependabot pull request is taken.")
+        return failed
+    for pr, issue in dependabot_red_items(repo, read):
+        n = pr.get("number")
+        steps = []
+        if issue is None:
+            required, runs, busy = read_head_checks(repo, pr.get("headRefOid") or "", pr.get("baseRefName") or "main", read)
+            steps = head_check_steps(required, runs, busy)
+        if issue and "needs-human" in _labels(issue) and not issue.get("stop"):
+            try:
+                said = issue_comments(repo, issue["number"])
+                for p in issue.get("prs") or []:
+                    said += issue_comments(repo, p["number"])
+                issue["stop"] = stop_reason_of(sorted(said, key=lambda c: str(c.get("created_at") or "")))
+            except (RuntimeError, ValueError, KeyError):
+                issue["stop"] = ""
+        what, why = dependabot_red_step(repo, pr, steps, issue)
+        print(f"{repo}#{n}: {what or 'nothing'}: {why}")
+        if not apply or not what:
+            continue
+        try:
+            if what == "rerun":
+                failed += head_checks_apply(repo, n, "", pr.get("headRefOid") or "", steps, call=read)
+            elif what == "open":
+                got = dependabot_red_issue(repo, pr, steps)
+                made = read("api", "-X", "POST", f"repos/{repo}/issues", "-f", f"title={got['title']}", "-f", f"body={got['body']}",
+                            "-f", "labels[]=lane:dependabot-red", "-f", "type=Task", "--jq", ".html_url")
+                print(f"{repo}#{n}: opened {made.strip()} for the autopilot")
+            elif what == "supersede":
+                read("pr", "close", str(n), "--repo", repo, "--comment", dependabot_red_comment("supersede", why))
+                print(f"{repo}#{n}: closed, superseded by {why}")
+            elif what == "close":
+                text = dependabot_red_comment("close", why)
+                if str(pr.get("state") or "").upper() == "OPEN":
+                    read("pr", "close", str(n), "--repo", repo, "--comment", text)
+                if str(issue.get("state") or "").upper() == "OPEN":
+                    read("issue", "close", str(issue["number"]), "--repo", repo, "--reason", "not planned", "--comment", text)
+                for p in issue.get("prs") or []:
+                    if str(p.get("state") or "").upper() == "OPEN":
+                        read("pr", "close", str(p["number"]), "--repo", repo, "--comment", text)
+                print(f"{repo}#{n}: closed with its issue #{issue.get('number')}: {why}")
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{n}: {what} failed ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+    return failed
+
+
 def main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
@@ -12765,6 +12997,18 @@ def main(argv):
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
         return 0
+    if argv[:1] == ["dependabot-red"]:
+        # #1392 C8: `dependabot-red [--apply]` for GITHUB_REPOSITORY: each
+        # open Dependabot pull request of a product, its red checks re-run,
+        # then the `dependabot-red` lane's issue opened, Dependabot's
+        # superseded by the autopilot's own, or both closed when it cannot
+        # (dependabot_red_apply). One line per act; exit 1 when one failed.
+        try:
+            bad = dependabot_red_apply(repo, "--apply" in argv[1:])
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"{repo}: its Dependabot pull requests could not be read ({str(err)[:200]}): nothing starts.")
+            return 2
+        return 1 if bad else 0
     if argv[:1] == ["main-red-retry"]:
         # #1392 C12, C13: pull request PR, issue NUMBER: tried once more
         # when main moved past its stop on main's failure (or a missing

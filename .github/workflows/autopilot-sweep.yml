@@ -52,7 +52,13 @@ name: Autopilot in step with main
 # autopilot stopped on a failure main had too, or on a tool the runner
 # lacked, is tried once more when main moved past the commit the stop was
 # compared with and passes that check (#1392 C12: autopilot.py
-# main-red-retry, `main_red_retry_sha`), never twice at one main. An issue that waits for another autopilot pull request
+# main-red-retry, `main_red_retry_sha`), never twice at one main. A red
+# Dependabot pull request of a product (#1392 C8, the `dependabot-red`
+# lane) has its red checks run again the same way; once one is still red
+# after them, one Task issue that names it is opened for the autopilot
+# (autopilot.py dependabot-red), and Dependabot's is closed once the
+# autopilot's own pull request supersedes it, or with the issue when the
+# autopilot cannot make it work; its branch is never pushed to. An issue that waits for another autopilot pull request
 # (a person's accepted one, or a lane's accepted by policy, found by its
 # `lane:<name>`, #1231) on the engine's core (`core_wait` on its board, #563, #802) gets its
 # `autopilot:continue` once no open one touches the core its Spec touches
@@ -699,6 +705,32 @@ jobs:
           [ -z "$failed" ] || echo "::error::the continue could not be asked for on$failed."
           [ -z "$short" ] || echo "::error::$short."
           [ -z "$failed$short" ] || exit 1
+
+      # #1392 C8: a red Dependabot pull request of a product (any
+      # repository but DiluxOne/.github; the `dependabot-red` lane,
+      # policy/autonomy.yml) is the autopilot's: its red checks run again
+      # as an autopilot pull request's do (head-checks' steps, with this
+      # token's actions: write); once one is still red after them, one Task
+      # issue that names it is opened with the lane's label, for the
+      # autopilot to work on its own branch. Once the autopilot's pull
+      # request of that issue is open, Dependabot's is closed with a link
+      # to it; when the autopilot stops on it (`needs-human`) or the issue
+      # closes unfinished, Dependabot's, the issue and the autopilot's own
+      # are closed with the reason and what would let the version in.
+      # Dependabot's branch is never pushed to. With DX_AUTOPILOT off, or
+      # the lane off in the repository, nothing is taken.
+      - name: Take a red Dependabot pull request
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1392 take no Dependabot pull request.
+          grep -q '^def dependabot_red_apply' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref take no Dependabot pull request."; exit 0; }
+          GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py dependabot-red --apply \
+            || { echo "::error::$REPO: a red Dependabot pull request could not be taken; the next sweep tries again."; exit 1; }
 
       # #1274: the merge decision runs again on an open, non-draft pull
       # request whose head's checks all finished green while GitHub still
