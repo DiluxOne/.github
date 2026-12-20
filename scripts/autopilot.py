@@ -877,6 +877,92 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     return unmet
 
 
+REASON_LINE = re.compile(r"^\s*[-*]\s*(Access|Security|No way back)\s*(?:→|->)\s*(.+)$", re.M)
+
+
+def reason_tests(body):
+    """{reason: [path]} of the reasons' tests the Spec's tests name (#1391):
+    a line `- Access → <path>` (Security's counts as Access's) or `- No way
+    back → <path>`. Read from the sealed Spec, never from the pull request's
+    text. Pure."""
+    sections, _ = schema.parse(body)
+    tests = next((t for h, t in sections if h == "Spec: tests"), "")
+    out = {}
+    for name, rest in REASON_LINE.findall(tests):
+        key = autonomy.REASON_TEST.get(name, name)
+        for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", rest):
+            if TESTISH.search(p) and p not in out.setdefault(key, []):
+                out[key].append(p)
+    return out
+
+
+def test_run_problem(path, head_files, changed, checks, required, decl, pr_type, at):
+    """Why the test at PATH proves nothing at the head (#842, #1391), or ""
+    when a required check that runs it concluded success. CHECKS None (the
+    old callers) asks only that it be there and changed."""
+    if path not in head_files or (changed is not None and path not in changed):
+        return f"`{path}` is not a test the pull request adds or changes"
+    if checks is None:
+        return ""
+    check = check_of(decl, path, pr_type)
+    if check is None:
+        return f"no required check runs `{path}`"
+    if check not in (required or []):
+        return f"`{check}` is not a required check"
+    if checks.get(check) == "success":
+        return ""
+    if check not in checks:
+        return f"`{check}` did not run{at}"
+    if checks.get(check) in (None, "pending"):
+        return f"`{check}` is pending{at}"
+    return f"`{check}` concluded {checks[check]}{at}"
+
+
+def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second):
+    """What evidence ASKS (autonomy.asks_of) lack at the head (#1391), one
+    line each, [] when every ask is met. A second review: SECOND, its record
+    at the head (dx-second-review-record), present, of this head, not
+    blocking, and, for a reason whose test is asked, finding that test
+    proves it (`proves`). A reason's test: named in the sealed Spec
+    (reason_tests), added or changed by the pull request, and run green at
+    the head by its required check. Nothing written in the issue, the pull
+    request or the code counts. Pure."""
+    if not asks:
+        return []
+    at = f" at {head_sha}" if head_sha else " at the head"
+    out = []
+    record = second if isinstance(second, dict) else None
+    if record is not None and head_sha and record.get("sha") and record.get("sha") != head_sha:
+        record = None
+    if any(a.get("second") for a in asks):
+        if record is None:
+            out.append(f"a second review, by another model, has not judged it{at}")
+        elif record.get("blocking") is not False:
+            out.append("the second review blocks it" if record.get("blocking") is True else "the second review gave no verdict")
+    named = reason_tests(body)
+    proves = (record or {}).get("proves") if isinstance((record or {}).get("proves"), dict) else {}
+    seen = set()
+    for a in asks:
+        test = a.get("test")
+        if not test or test in seen:
+            continue
+        seen.add(test)
+        shows = autonomy.TEST_SHOWS.get(test, "it")
+        where = f" ({a['file']})" if a.get("file") else ""
+        paths = named.get(test) or []
+        if not paths:
+            out.append(f"{a['reason']}{where}: no test that {shows} (a `- {test} → <test>` line in the Spec's tests)")
+            continue
+        problems = [test_run_problem(p, set(head_files), changed, checks, required, decl, pr_type, at) for p in paths]
+        if all(problems):
+            out.append(f"{a['reason']}{where}: its test that {shows}: {problems[0]}")
+            continue
+        key = {"Access": "access", "No way back": "no-way-back"}.get(test, test)
+        if record is not None and proves.get(key) is not True:
+            out.append(f"{a['reason']}{where}: the second review does not find that its test shows {shows}")
+    return out
+
+
 def criteria_evidence(body, head_files, changed=None, checks=None, required=None, decl=None, pr_type=""):
     """The ids of the criteria not met (criteria_unmet)."""
     return [i for i, _ in criteria_unmet(body, head_files, changed, checks, required, decl, pr_type)]
@@ -4429,7 +4515,7 @@ def review_record(path):
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False):
+           review_reasons=False, second_review=False):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -4470,7 +4556,14 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     answers, autonomy.review_reasons, or False when not asked, the old
     callers), named with its file; security-sensitive code holds there
     only when it is about access. widening None (the old callers) is
-    "unknown" to the golden rule and asks no reason of its own."""
+    "unknown" to the golden rule and asks no reason of its own.
+    #1391: in a product (autonomy.is_product) only the engine's controls
+    (autonomy.controls) are a person's; every other reason asks for
+    evidence (autonomy.asks_of): a second review, SECOND_REVIEW its record
+    at the head (None: none; False: not asked, the old callers), and the
+    reason's test, run green by a required check (evidence_missing).
+    What is missing is refused as "evidence missing: …", which
+    fixable_refusal sends back to the autopilot as a round."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -4501,10 +4594,22 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         if ev.get("spec") and repro_outcome != "passed":
             return False, (f"the reproduction test {ev['test']} did not pass when G7 ran it the {ev['way']} way at the head "
                            f"({repro_outcome or 'not run'})")
-    if criticality(body) == "critical":
-        return False, "the issue is marked Critical: a person merges it"
     person_lane = lane_name in autonomy.PERSON_LANES
-    if person_lane:
+    # #1391: a product's pull request of an issue a person accepted.
+    product = person_lane and autonomy.is_product(policy)
+    critical = criticality(body) == "critical"
+    if critical and not product:
+        return False, "the issue is marked Critical: a person merges it"
+    asks = []
+    if product:
+        held = autonomy.controls(policy, files, ["unknown"] if widening is None else list(widening))
+        if held:
+            return False, autonomy.say_reasons(held)
+        reasons = autonomy.person_reasons(policy, files, list(issue_labels or []) + list(pr_labels or []), [], sensitive)
+        asks = autonomy.asks_of(reasons, [] if review_reasons is False else review_reasons)
+        if critical:
+            asks.append({"reason": "Critical", "file": "", "why": "the issue is marked Critical", "second": True, "test": None})
+    elif person_lane:
         # #1344: the four reasons read from git and GitHub, before anything
         # else (the review's answers come after its blocking and caps); the
         # review's `no` never cancels one of them.
@@ -4513,7 +4618,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         if reasons:
             return False, autonomy.say_reasons(reasons)
     held = [l for l in issue_labels if l in (policy.get("person-merges") or ["security"])]
-    if held:
+    if held and not product:
         return False, f"the issue is labelled {held[0]}: a person merges it"
     import fnmatch
     # The repository's own protected set (#561, autonomy.protected_paths):
@@ -4550,7 +4655,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, f"complexity {complexity} is above the lane's {caps.get('max-complexity', 'none')}"
     # #1344: the reasons the review answers (its record at this head): one
     # answered yes or unsure, or not at all, is a person's.
-    if person_lane and review_reasons is not False and review_reasons:
+    if person_lane and not product and review_reasons is not False and review_reasons:
         return False, autonomy.say_reasons(list(review_reasons))
     # G3 again, by the issue's Type: a Feature's Spec has its phases (#193).
     g3 = schema.check(body, "spec", issue_type=issue_type or None, threats=list(threats or []))
@@ -4580,7 +4685,14 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, "no test at the head for " + ", ".join(absent) + " (G6)"
     if unmet:
         return False, "; ".join(why for _, why in unmet) + " (G6)"
+    if product:
+        missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
+                                   None if second_review is False else second_review)
+        if missing:
+            return False, "evidence missing: " + "; ".join(missing)
     passed = ", its required check green at the head" if head_checks is not None else ""
+    if asks:
+        passed += ", its evidence for " + ", ".join(dict.fromkeys(a["reason"] for a in asks)) + " (a second review and the reasons' tests)"
     if head_checks is not None and fixed:
         tests = next((t for h, t in schema.parse(body)[0] if h == "Spec: tests"), "")
         if any(is_fixed(fixed, p) for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", tests)):

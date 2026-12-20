@@ -208,7 +208,8 @@ def test_c2_an_access_check_in_the_code_is_access_with_its_file(tmp_path):
                       {"includes/a.php": "<?php\nfunction a() { return 1; }\n"})
     assert lines and lines[0].startswith("access: "), lines
     ok, why = decide(files=("includes/a.php", TEST), sensitive=lines)
-    assert not ok and why.startswith("Access: includes/a.php: "), why
+    # #1391: in a product it asks for evidence, named with its file.
+    assert not ok and why.startswith("evidence missing: ") and "Access (includes/a.php)" in why, why
 
 
 def test_c2_a_nonce_removed_is_access_one_added_or_sql_is_the_reviews(tmp_path):
@@ -225,7 +226,7 @@ def test_c2_a_nonce_removed_is_access_one_added_or_sql_is_the_reviews(tmp_path):
 def test_c2_the_review_answers_access_in_the_products_code():
     record = {**ALL_NO, "reasons": {**ALL_NO["reasons"], "access": {"answer": "yes", "file": "src/login.php", "line": 12, "why": "the login skips the password"}}}
     ok, why = decide(record=record)
-    assert not ok and why.startswith("Access: src/login.php:12: "), why
+    assert not ok and why.startswith("evidence missing: ") and "Access (src/login.php:12)" in why, why
 
 
 def test_c2_the_board_gets_the_reason_through_person():
@@ -239,7 +240,7 @@ def test_c3_data_deleted_or_a_migration_with_no_way_back_waits_named():
     for why in ("it drops the listeners table", "the migration deletes users' play history and has no down step"):
         record = {**ALL_NO, "reasons": {**ALL_NO["reasons"], "no-way-back": {"answer": "yes", "file": "migrations/0042.php", "line": 3, "why": why}}}
         ok, said = decide(record=record)
-        assert not ok and said.startswith("No way back: migrations/0042.php:3: "), said
+        assert not ok and said.startswith("evidence missing: ") and "No way back (migrations/0042.php:3)" in said, said
 
 
 def test_c3_the_decision_reads_the_reviews_answers_from_its_record_at_the_head(tmp_path):
@@ -272,7 +273,8 @@ def test_c3_auto_merge_gives_the_decision_the_pull_requests_labels():
     am = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
     assert '''gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$RUNNER_TEMP/pr-labels"''' in am
     assert 'PR_LABELS="$RUNNER_TEMP/pr-labels"' in am
-    assert not decide(pr_labels=["security"])[0] and decide(pr_labels=["security"])[1].startswith("Security: ")
+    ok, why = decide(pr_labels=["security"])
+    assert not ok and why.startswith("evidence missing: ") and "Security" in why, why
 
 
 # --- C4 ----------------------------------------------------------------------
@@ -292,7 +294,7 @@ def test_c4_the_block_taken_out_is_rules(tmp_path):
 def test_c4_a_rule_for_agents_outside_the_block_is_the_reviews_rules():
     record = {**ALL_NO, "reasons": {**ALL_NO["reasons"], "rules": {"answer": "yes", "file": "AGENTS.md", "line": 9, "why": "agents may skip the tests"}}}
     ok, why = decide(record=record)
-    assert not ok and why.startswith("Rules: AGENTS.md:9: "), why
+    assert not ok and why.startswith("evidence missing: a second review"), why
 
 
 def test_c4_a_person_only_path_of_the_organisations_repository_is_rules():
@@ -308,7 +310,8 @@ def test_c4_a_product_repositorys_rules_files_are_rules():
         assert not ok and why.startswith(f"Rules: {path}: "), (path, why)
     declared = autonomy.merge(ORG, {"constitution": ["src/billing/**"]}, PRODUCT)
     ok, why = decide(policy=declared, files=("src/billing/pay.php", TEST))
-    assert not ok and why.startswith("Rules: src/billing/pay.php: "), why
+    # #1391: a product's own protected path is Rules, which asks a second review.
+    assert not ok and why.startswith("evidence missing: a second review"), why
 
 
 # --- C5 ----------------------------------------------------------------------
@@ -395,10 +398,10 @@ def test_c6_an_answer_missing_or_unsure_waits():
     for key, name in A("REASONS"):
         lacking = {**ALL_NO, "reasons": {k: v for k, v in ALL_NO["reasons"].items() if k != key}}
         ok, why = decide(record=lacking)
-        assert not ok and why.startswith(f"{name}: the review gave no answer for {key}"), why
+        assert not ok and why.startswith("evidence missing: a second review"), why
         unsure = {**ALL_NO, "reasons": {**ALL_NO["reasons"], key: {"answer": "unsure", "file": "src/x.php", "line": 4, "why": "cannot tell"}}}
         ok, why = decide(record=unsure)
-        assert not ok and why.startswith(f"{name}: src/x.php:4: the review is unsure"), why
+        assert not ok and why.startswith("evidence missing: a second review"), why
         odd = {**ALL_NO, "reasons": {**ALL_NO["reasons"], key: {"answer": "maybe"}}}
         assert not decide(record=odd)[0]
 
@@ -406,7 +409,7 @@ def test_c6_an_answer_missing_or_unsure_waits():
 def test_c6_no_record_or_no_reasons_waits():
     for record in (None, {"sha": "a" * 40}, {"sha": "a" * 40, "reasons": []}, {"sha": "a" * 40, "reasons": {"security": "no"}}):
         ok, why = decide(record=record)
-        assert not ok and "the review gave no answer for" in why, (record, why)
+        assert not ok and why.startswith("evidence missing: a second review"), (record, why)
 
 
 def test_c6_a_continuation_keeps_the_strictest_answer():
