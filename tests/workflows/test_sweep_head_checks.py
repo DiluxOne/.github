@@ -146,3 +146,38 @@ def test_c2_the_sweep_writes_the_red_checks_before_the_continue():
     run_ = step("autopilot-sweep.yml", "Bring each one in step")["run"]
     assert re.search(r'"red at its head after its re-runs"\*\) free=false; heads=true', run_)
     assert re.search(r'heads" = true.*head-checks .*--apply.*--add-label "autopilot:continue"', run_, re.S)
+
+
+def test_c3_a_failed_check_runs_once_more_and_passing_goes_on_named_on_the_board(monkeypatch):
+    ap = autopilot()
+    failed = run(1, conclusion="failure", log="FAILED tests/test_x.py::test_y")
+    steps = ap.head_check_steps(["unit"], [failed], [])
+    assert [(s["step"], s["id"]) for s in steps] == [("rerun", 1)]
+    passed = run(2, conclusion="success", log=None)
+    steps = ap.head_check_steps(["unit"], [failed, passed], [])
+    assert [(s["step"], s["failed_url"], s["url"]) for s in steps] == [("passed-second", failed["url"], passed["url"])]
+    # It goes on: the sweep starts nothing for it.
+    what, _ = ap.sweep_step(PR, [], head_steps=steps)
+    assert what != "continue" and what != "rerun"
+    written = {}
+    ap.head_checks_apply("o/r", 7, 3, "abc", steps, call=lambda *a: "", board=lambda repo, n, *a, **k: written.update({n: (a, k)}))
+    assert written[7] == (("pr",), {"passed_second": [{"check": "unit", "failed_url": failed["url"], "url": passed["url"]}],
+                                    "passed_second_head": "abc"})
+    w = load_waiting()
+    board = {"passed_second": [{"check": "unit", "failed_url": failed["url"], "url": passed["url"]}], "passed_second_head": "abc"}
+    monkeypatch.setattr(w, "board_of", lambda item, read_all=None: (board, True))
+    item = {"number": 7, "url": "https://github.com/o/r/pull/7", "isDraft": False, "author": {"login": "dilux-bot"},
+            "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
+            "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {"state": "SUCCESS"}}}]}}
+    note = w.waits_of(item, ["boss"])["what"]
+    assert "`unit` passed only the second time" in note and failed["url"] in note and passed["url"] in note
+    # At a later head, the note goes.
+    item["commits"]["nodes"][0]["commit"]["oid"] = "def"
+    assert "second time" not in w.waits_of(item, ["boss"])["what"]
+
+
+def load_waiting():
+    spec = importlib.util.spec_from_file_location("waiting_head_checks", ROOT / "scripts/waiting.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod

@@ -625,9 +625,31 @@ def waits_of(item, maintainers):
         unknown = str(board.get("main_red_unknown") or "")
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
+    if is_pr(item):
+        note = passed_second_note(item)
+        if note:
+            out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
+
+
+def passed_second_note(item):
+    """#1392 C3: the checks that failed, then passed when the sweep ran
+    them again at the same head (`passed_second` on the pull request's
+    board, at `passed_second_head`), each with the links of both runs; ""
+    when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    got = board.get("passed_second")
+    if not head or board.get("passed_second_head") != head or not isinstance(got, list):
+        return ""
+    parts = [f"`{str(p.get('check') or '?').replace('`', '')}` passed only the second time at this head "
+             f"(failed: {p.get('failed_url') or 'unread'}, passed: {p.get('url') or 'unread'})"
+             for p in got if isinstance(p, dict) and str(p.get("failed_url") or "").startswith("https://github.com/")
+             and str(p.get("url") or "").startswith("https://github.com/")]
+    return "; ".join(parts)
 
 
 def heading(who, item, maintainers):

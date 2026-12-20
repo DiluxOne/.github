@@ -538,7 +538,12 @@ def graphql_board(item, bots, read_all=None):
 # the head and the latest release the hourly sweep last re-ran the merge
 # decision for, autopilot.py sweep decision-rerun, so each runs once), and
 # `person_merges` / `person_merges_head` (#1282: why the merge decision left
-# the merge to a person, at which head, merge-method.py person).
+# the merge to a person, at which head, merge-method.py person), and
+# `passed_second` / `passed_second_head` (#1392 C3: the checks that failed,
+# then passed when the sweep ran them again at that head, with both runs'
+# links), and on an issue's, `red_checks` / `red_checks_head` /
+# `red_checks_log` (#1392 C2, C4, C5: the checks still red at its pull
+# request's head after their re-runs, for the fix round to read first).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
