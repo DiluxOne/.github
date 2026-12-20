@@ -12,6 +12,53 @@ How a change reaches a DiluxOne repository, written for an AI agent (and for the
 
 Nothing starts without one: features, fixes, docs and maintenance alike, the maintainer's own work too.
 
+### From an idea to an issue
+
+The person you work for (the maintainer, or someone on a clone or a fork) brings an idea in their own words and language: a sentence, a document with several ideas, a feature, a change, something that bothers them. They never need to know the schema or fill it in: giving it shape is your work ([the organisation's block](../agents-block.md), rule 15, #1393). Asking for the idea to become a PRD or an issue is the go-ahead to create it, once your questions are answered; an idea only being discussed is not. Something you find on your own is not this: it goes in your report's list, as rule 8 says.
+
+1. **Read** before you write: the repository's `AGENTS.md`, its docs, the code the idea touches, the open and closed issues about the same, and the schema below. What the repository answers, you look up and do not ask.
+2. **Ask** the person, before you create anything, what is ambiguous and only they can decide: what they want to happen, for whom, what stays out, how they would know it works. Few questions, all together, each with a proposed answer. Never fill a gap with a guess: what you assumed, you say.
+3. **Write** the PRD in the repository's language, with criteria a test can check, and say back to the person in a few plain lines what you understood.
+4. **Check** that the criteria contradict neither each other nor the repository's own rules, and tell the person when they do, before the issue exists. An idea that holds several changes becomes one issue for each. Then run `python3 scripts/issue-schema.py check < issue.md`, so it does not arrive `incomplete`.
+5. **Create** the issue with the Type that fits (`dx issue`, below). When the bot's check asks for something more, answer it from what the person already said and the repository, and go back to them only for a decision that is theirs. Your part ends when it carries `awaiting-acceptance`; from there the engine writes the code. To someone who cannot accept, say that a maintainer will read it, with the link.
+
+An example. The person says: "the backups should not pile up forever". You read the repository and find that backups are kept in `backups/` by the nightly job, with no limit and no setting for one, and no issue about it. You ask, together:
+
+- How many backups should be kept? Proposed: the last 7.
+- Should the number be a setting? Proposed: yes, `keep-backups`, 7 when it is not set.
+- Should older backups already there be removed on the next run? Proposed: yes, the oldest first, beyond the limit.
+
+They answer "yes to all, but 14". You say back: "the nightly job keeps the last 14 backups, a setting changes the number, and the next run removes the oldest beyond it", and write:
+
+```markdown
+### Problem
+
+The nightly job writes a backup to `backups/` every night and never removes one, so the folder grows without limit and fills the disk.
+
+### Scope
+
+- The nightly job keeps the last 14 backups and removes the older ones after it writes a new one.
+- A setting, `keep-backups`, changes the number; 14 when it is not set.
+
+### Out of scope
+
+- Where backups are written and what they hold.
+- Backups made by hand.
+
+### Acceptance criteria
+
+C1: Given 20 backups in `backups/` and no `keep-backups` setting, when the nightly job runs, then the 14 newest remain and the others are removed.
+C2: Given `keep-backups` set to 3 and 5 backups, when the nightly job runs, then the 3 newest remain.
+
+### Criticality
+
+Normal
+```
+
+The check passes, and you create it as a Feature.
+
+### Opening it and its acceptance
+
 - Look for an open issue that already describes the change.
 - If there is none, open one: `dx issue --bug|--feature|--docs|--task --title "…" --body-file issue.md`, or on GitHub with the matching form. The kind becomes the issue's **Type** (Bug, Feature, Docs, Task). Write it in English: what is wrong or missing, what you expected, why it matters. For a bug, the steps, versions and logs. An issue the maintainer will accept carries a PRD: the sections of [`policy/issue-schema.yml`](../policy/issue-schema.yml) (`### Problem`, `### Scope`, `### Out of scope`, `### Acceptance criteria` with one `C1: Given …, when …, then …` per line, `### Criticality`), in that order and nothing outside them; `python3 scripts/issue-schema.py check < issue.md` says what is missing. A reporter's form (bug, feature) may come before them.
 - **Check it before asking for acceptance.** When an issue opens and every time it is edited, the bot checks it against the schema and labels it `awaiting-acceptance` (complete, the maintainer decides) or `incomplete` (a comment says what is missing, #353). Complete, it is checked against the repository too before it gets `awaiting-acceptance` (#1347): each criterion testable as written, the files, data and settings it names there or created by it, and another open issue's work it needs written on it as its dependency; what is missing is asked in the same comment, every question with a proposed answer. Ask the maintainer to accept it only when it carries `awaiting-acceptance`; never a bug the reproduction confirmed and handed to its lane, which the lane fixes with no acceptance and which loses that label (#427); run `python3 scripts/issue-schema.py check < issue.md` before you open or edit it, so it does not reach them incomplete. An `incomplete` issue that is accepted anyway loses the label, with a comment that names who added it.

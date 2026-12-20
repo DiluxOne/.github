@@ -169,3 +169,28 @@ def test_c7_rule_15_raises_contradictions_first_and_never_guesses():
         assert said in fifteen, said
     # The contradiction is raised before the issue is created.
     assert fifteen.index("contradict") < fifteen.index("creates the issue")
+
+
+STEPS = ("read", "ask", "write", "check", "create")
+
+
+def test_c8_docs_agents_section_1_has_the_steps_and_an_example_that_passes_the_schema():
+    import subprocess
+    import sys
+    one = section(docs(), "1. An accepted issue")
+    # Rule 15's steps, as an ordered list, in order.
+    items = re.findall(r"(?m)^\d+\. \*\*(\w+)", one)
+    assert [i.lower() for i in items if i.lower() in STEPS] == list(STEPS), items
+    # Before the part on the schema.
+    assert one.index("### From an idea to an issue") < one.index("policy/issue-schema.yml")
+    # An example: a loose idea, its questions with proposed answers, its PRD.
+    example = words(one)
+    assert "proposed answer" in example.lower()
+    fenced = re.findall(r"(?ms)^```markdown\n(.*?)^```", one)
+    assert len(fenced) == 1, "one example PRD"
+    prd = fenced[0]
+    for heading in ("### Problem", "### Scope", "### Out of scope", "### Acceptance criteria", "### Criticality"):
+        assert heading in prd, heading
+    checked = subprocess.run([sys.executable, str(ROOT / "scripts/issue-schema.py"), "check"],
+                             input=prd, capture_output=True, text=True, cwd=ROOT, timeout=60)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
