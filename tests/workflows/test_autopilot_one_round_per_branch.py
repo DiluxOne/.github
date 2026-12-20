@@ -77,3 +77,31 @@ def test_c1_the_key_job_reads_nothing_and_holds_nothing():
             assert "uses" not in st, wf
             assert "secrets" not in str(st), wf
         assert "issue" in job["outputs"], wf
+
+
+def test_c2_every_fix_caller_passes_the_branchs_issue():
+    for wf, job in FIX_CALLERS:
+        j = workflow(wf)["jobs"][job]
+        needs = j["needs"] if isinstance(j["needs"], list) else [j["needs"]]
+        assert "autopilot-key" in needs, (wf, job)
+        assert j["with"]["round-of"] == "${{ needs.autopilot-key.outputs.issue }}", (wf, job)
+        # It runs when the key job did, whatever the gates before it did.
+        assert j["if"].startswith("always()"), (wf, job)
+
+
+def test_c2_a_round_that_waited_starts_from_the_branchs_head(tmp_path):
+    s = step("autopilot.yml", "The working tree", job="work")
+    # Never the event's commit: the branch as it is when the round starts.
+    text = str(s)
+    for sha in ("github.sha", "head.sha", "head_sha", "GITHUB_SHA"):
+        assert sha not in text, sha
+    ran = run(s, tmp_path, central=False, stubs={"git": "true", "base64": "echo x", "sleep": "true"},
+              env={"TOKEN": "t", "BRANCH": "feat/287-x", "DEFAULT": "main", "REPRO_TEST": "",
+                   "GITHUB_SERVER_URL": "https://github.com", "DX_BOT_LOGIN": "b", "DX_BOT_ID": "1"})
+    assert ran.code == 0, ran.stderr
+    git = ran.of("git")
+    fetch = next(i for i, c in enumerate(git) if "fetch" in c)
+    assert "+refs/heads/*:refs/remotes/origin/*" in git[fetch]
+    checkout = git.index(["checkout", "-q", "-B", "feat/287-x", "origin/feat/287-x"])
+    # The fetch is the round's own, when it starts, before the checkout.
+    assert fetch < checkout
