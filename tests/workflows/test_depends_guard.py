@@ -104,3 +104,17 @@ def test_a_timeline_not_read_whole_undoes_nothing(tmp_path):
     assert "nothing is undone" in ran.stderr
     assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
     assert not list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+
+
+def test_an_answers_reseal_without_a_relation_does_not_switch_the_guard_off(tmp_path):
+    """A decider's answer re-seals the PRD with no `blocked_by` (how:
+    answer): the guard still reads the acceptance's relation and undoes a
+    non-decider's removal."""
+    e = env(tmp_path, "eve")
+    later = tmp_path / "receipts" / "issues" / "5" / "prd-2026-12-02T00:00:00Z.json"
+    later.write_text(json.dumps({"kind": "prd-seal", "issue": 5, "prd_sha256": "y", "at": "2026-12-02T00:00:00Z", "how": "answer"}))
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=e, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert ["POST", "repos/o/r/issues/5/dependencies/blocked_by", "issue_id=70007"] in calls(tmp_path)
+    out = subprocess.run([sys.executable, str(AUTOPILOT), "blockers"], env=e, capture_output=True, text=True)
+    assert [b["why"] for b in json.loads(out.stdout)] == ["changed"]

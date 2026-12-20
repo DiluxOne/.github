@@ -1272,16 +1272,18 @@ def last_seal(repo, number):
 
 def sealed_depends(repo, number):
     """The issue's relation as last sealed (#1363): the `blocked_by` refs of
-    the newest of its last PRD seal that carries one and its last
+    the newest of its newest PRD seal that carries one and its newest
     `depends-` seal; None when never sealed. A read that fails raises."""
     names = list_dir(repo, f"issues/{number}")
     got = []
     for prefix in ("prd-", "depends-"):
-        last = [n for n in names if n.startswith(prefix)]
-        if last:
-            s = read(repo, f"issues/{number}/{last[-1]}")
+        # The newest seal of PREFIX that carries a relation: a later PRD
+        # seal without one (an answer's re-seal) does not hide it.
+        for name in reversed([n for n in names if n.startswith(prefix)]):
+            s = read(repo, f"issues/{number}/{name}")
             if isinstance(s.get("blocked_by"), list):
                 got.append((str(s.get("at") or ""), s["blocked_by"]))
+                break
     return max(got)[1] if got else None
 
 
