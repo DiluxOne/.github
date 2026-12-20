@@ -5981,6 +5981,66 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     return "asked"
 
 
+def evidence_pieces(why):
+    """The pieces of evidence a refusal "evidence missing: …" names
+    (#1391), one each. Pure."""
+    why = str(why or "")
+    if why.startswith(EVIDENCE_MISSING):
+        why = why[len(EVIDENCE_MISSING):]
+    out, depth, cur = [], 0, ""
+    for ch in why:
+        depth += ch in "(`" and 1 or 0
+        depth -= ch in ")" and 1 or 0
+        if ch == ";" and depth <= 0:
+            out.append(cur.strip())
+            cur, depth = "", 0
+            continue
+        cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return [p for p in out if p]
+
+
+def evidence_question(piece):
+    """The question, answered in words, that would let the autopilot get
+    the evidence PIECE lacks (#1391 C10). Pure."""
+    if "unauthorised user is refused" in piece:
+        return "Which behaviour shows an unauthorised user is refused here, and for whom?"
+    if "can be restored" in piece or piece.startswith("No way back"):
+        return "Which data must the change keep, or how is it brought back, so a test can show it?"
+    if TEST_FIRST_CHECK in piece:
+        return "Which behaviour does the change bring that its test fails on without it?"
+    if "second review" in piece:
+        return "What should the second reviewer know of the change's purpose that the issue does not say?"
+    return "What would show this, in a test the autopilot can write?"
+
+
+def evidence_stop_text(why, pr):
+    """The issue's comment when a product's pull request PR spent its rounds
+    still lacking evidence (#1391 C10): each missing piece, the question
+    that would let the autopilot get it, answered in words, and nothing
+    that asks for a person's review or merge. Pure."""
+    pieces = evidence_pieces(why)[:8] or [one_line(why, 300)]
+    lines = "\n".join(f"- {one_line(p, 300)}" for p in pieces)
+    asks = "\n".join(f"- {q}" for q in dict.fromkeys(evidence_question(p) for p in pieces))
+    return (f"{STOP}\n**The autopilot stopped here.** #{pr} spent its rounds and the evidence below is still missing, so it does not "
+            f"merge. Evidence decides it here, not a person.\n\n{lines}\n\n**Next:** answer in words on #{pr}; the autopilot "
+            f"goes on from your answer and writes the tests:\n\n{asks}\n\n{AI_LINE}")
+
+
+def evidence_stop_apply(repo, pr, issue, why):
+    """#1391 C10: the stop of a product's pull request PR whose rounds ran
+    out while G7 still refuses it for missing evidence: evidence_stop_text
+    on its issue ISSUE and `needs-human` on PR, the stop path's label.
+    False when WHY is not such a refusal. Raises when a write fails."""
+    if fixable_refusal(why) != "evidence" or not issue:
+        return False
+    gh("issue", "comment", str(issue), "--repo", repo, "--body", evidence_stop_text(why, pr))
+    gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    return True
+
+
 def respec_apply(repo, pr, head, board, issue, issue_labels):
     """#1391 C8, for auto-merge.yml: the Spec on the issue pull request
     `pr` closes no longer matches its seal (receipts.py verify-spec):
@@ -12500,6 +12560,30 @@ def main(argv):
             print(f"#{pr}: the review was already asked for this description")
             return 1
         print(f"#{pr}: its description changed after the review: a full review of {head[:12]} is asked for (review:full and an edit).")
+        return 0
+    if argv[:1] == ["evidence-stop"]:
+        # #1391 C10, for auto-merge.yml once refusal-fix asked no round (the
+        # rounds spent): WHY, G7's evidence refusal, on the issue PR closes
+        # with its questions, and `needs-human`. Exit 0 when it stopped, 1
+        # when it is not such a refusal (a person merges, as before).
+        why = os.environ.get("WHY", "")
+        try:
+            if fixable_refusal(why) != "evidence":
+                print(f"not a refusal for evidence: {why}")
+                return 1
+            info = pr_json(repo, pr, "isDraft,author,labels,closingIssuesReferences")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+            if not issues or not evidence_stop_apply(repo, pr, issues[0]["number"], why):
+                print("no issue to say it on")
+                return 1
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the stop could not be written ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its rounds are spent and its evidence is missing: the issue says which, with its questions.")
         return 0
     if argv[:1] in (["respec"], ["respec-run"]):
         # #1391 C8. `respec`, for auto-merge.yml: the Spec is not the one

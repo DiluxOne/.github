@@ -622,6 +622,13 @@ jobs:
             # per head and within its rounds; spent, or anything else, a person.
             # Without the round's token, a person, as before.
             if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" refusal-fix; then exit 0; fi
+            # #1391 C10: a product's evidence still missing once its rounds
+            # are spent stops on its issue with what is missing and the
+            # questions answered in words (`needs-human`), never a merge asked.
+            case $why in
+              "evidence missing: "*)
+                if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" evidence-stop; then exit 0; fi ;;
+            esac
             # #1345 C5: a description changed after the review asks for a
             # full review of it, once per change (review:full, then an edit).
             if [ "$why" = "the description changed after the review" ] && [ -n "${ROUND_TOKEN:-}" ] \
