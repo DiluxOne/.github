@@ -36,7 +36,8 @@ def stop(ap, sha=OLD):
 def test_c12_the_stop_records_the_commit_of_main_it_was_compared_with():
     ap = autopilot()
     got = ap.main_stop_of([stop(ap)])
-    assert got == {"cause": "main-red", "sha": OLD, "at": "2026-12-19T10:00:00Z", "line": "##[error]make: *** [unit] Error 1"}
+    assert got == {"cause": "main-red", "sha": OLD, "at": "2026-12-19T10:00:00Z", "line": "##[error]make: *** [unit] Error 1",
+                   "key": ap.error_key("##[error]make: *** [unit] Error 1")}
     # A missing tool's stop carries it too.
     tool = ap.prepr_comment(ap.ENGINE, "sh: 1: wp-env: not found", "u", False, main_sha=OLD)
     assert ap.main_stop_of([{"author": {"login": ap.BOT_LOGINS[0]}, "body": tool}])["cause"] == "tool"
@@ -69,7 +70,7 @@ def fake(ap, monkeypatch, labels, board, main=NEW, verdict="green", comments=Non
 
     monkeypatch.setattr(ap, "gh", gh)
     monkeypatch.setattr(ap, "main_sha_now", lambda repo: main)
-    monkeypatch.setattr(ap, "main_head_compare", lambda repo, line: (verdict, [], main))
+    monkeypatch.setattr(ap, "main_head_compare", lambda repo, line, key=None: (verdict, [], main))
     monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), True))
     monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", **k: written.append((n, item, k)))
     return calls, written
@@ -112,3 +113,58 @@ def test_c13_at_the_same_main_it_is_not_tried_again(monkeypatch):
 def test_the_sweep_asks_for_it_never_under_a_run():
     run = step("autopilot-sweep.yml", "Bring each one in step")["run"]
     assert re.search(r"runs-busy.*\n.*if \[ -z \"\$busy\" \]; then\n.*autopilot\.py main-red-retry", run)
+
+
+def test_c12_a_backtick_or_long_line_is_compared_by_its_key_and_main_still_red_is_not_retried(monkeypatch):
+    ap = autopilot()
+    raw = "##[error]`wp` not found: " + "x" * 400
+    jobs = [{"name": "unit", "html_url": "https://github.com/o/r/actions/runs/1/job/2"}]
+    body = ap.main_red_stop_comment(5, "https://github.com/o/r/issues/5", jobs, raw, "It failed.", OLD)
+    got = ap.main_stop_of([{"author": {"login": ap.BOT_LOGINS[0]}, "createdAt": "2026-12-19T10:00:00Z", "body": body}])
+    # The quoted line is not the log's; the key is.
+    assert got["line"] != raw and got["key"] == ap.error_key(raw)
+    # Main still fails that step: its log has the raw line, and it reads red, never green.
+    runs = [{"status": "completed", "conclusion": "failure"}]
+    logs = [({"name": "unit"}, "2026-12-20T10:00:00Z " + raw, "")]
+    assert ap.main_head_verdict(got["line"], runs, logs)[0] == "green"  # what the quoted line alone would say
+    assert ap.main_head_verdict(got["line"], runs, logs, got["key"])[0] == "red"
+    # The sweep compares with the key: still red on main, nothing changes.
+    seen = []
+    calls, written = fake(ap, monkeypatch, ["autopilot", "needs-human"], {}, comments=[{"author": {"login": ap.BOT_LOGINS[0]},
+                                                                                       "createdAt": "2026-12-19T10:00:00Z", "body": body}])
+    monkeypatch.setattr(ap, "main_head_compare", lambda repo, line, key=None: seen.append(key) or (ap.main_head_verdict(line, runs, logs, key)[0], [], NEW))
+    assert ap.main_red_retry_apply("o/r", 9, 7)[0] == "" and written == [] and seen == [got["key"]]
+    # An older stop with no key, whose quoted line quoting changed: unknown, never green.
+    seen.clear()
+    old = re.sub(r"\n<!-- dx-main-key: .*? -->", "", body)
+    calls, written = fake(ap, monkeypatch, ["autopilot", "needs-human"], {}, comments=[{"author": {"login": ap.BOT_LOGINS[0]},
+                                                                                      "createdAt": "2026-12-19T10:00:00Z", "body": old}])
+    monkeypatch.setattr(ap, "main_head_compare", lambda repo, line, key=None: seen.append(line) or ("green", [], NEW))
+    assert ap.main_red_retry_apply("o/r", 9, 7)[0] == "" and written == [] and seen == []
+
+
+def test_c12_a_continue_that_cannot_be_asked_for_leaves_the_pull_request_as_it_was(monkeypatch):
+    ap = autopilot()
+    calls, written = fake(ap, monkeypatch, ["autopilot", "needs-human"], {"main_red_stop": True})
+    inner = ap.gh
+
+    def gh(*args):
+        if args[:2] == ("issue", "edit"):
+            calls.append(args)
+            raise RuntimeError("HTTP 502")
+        return inner(*args)
+
+    monkeypatch.setattr(ap, "gh", gh)
+    try:
+        ap.main_red_retry_apply("o/r", 9, 7)
+        raise AssertionError("it should raise")
+    except RuntimeError:
+        pass
+    # needs-human stays, and the mark is put back: the next sweep tries again.
+    assert not any(c[:2] == ("pr", "edit") for c in calls)
+    assert written == [(9, "pr", {"main_red_retry_sha": NEW}), (9, "pr", {"main_red_retry_sha": None})]
+    # When it is asked for, needs-human comes off after it.
+    calls, written = fake(ap, monkeypatch, ["autopilot", "needs-human"], {"main_red_stop": True})
+    ap.main_red_retry_apply("o/r", 9, 7)
+    edits = [c for c in calls if c[1:2] == ("edit",)]
+    assert [c[0] for c in edits] == ["issue", "pr"]

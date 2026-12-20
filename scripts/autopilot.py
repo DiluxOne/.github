@@ -6162,15 +6162,17 @@ def prepr_error_line(log):
     return next((l for l in lines if LOG_MARK.search(l)), "") or next((l for l in lines if FAILING.search(l)), "")
 
 
-def main_head_verdict(line, runs, logs):
+def main_head_verdict(line, runs, logs, key=None):
     """Whether the agent's failed `make pre-pr` fails at the head of the
     default branch too (#1196): `red` with the jobs whose failed steps' log
     has its error line, `green` when every run there finished and none has
     it, `unknown` with why when it cannot be told (no error line, nothing
     finished there, a log that could not be read, runs still going). runs:
     the runs at that head (the newest of each workflow); logs: (job, log,
-    error) of their failed jobs. Pure."""
-    key = error_key(line)
+    error) of their failed jobs; `key`, the line's error_key when it was
+    kept apart (a stop's dx-main-key mark, #1392), else read from `line`.
+    Pure."""
+    key = error_key(line) if key is None else str(key)
     if not key:
         return "unknown", "its output has no error line to look for"
     if not [r for r in runs or [] if r.get("status") == "completed"]:
@@ -6196,6 +6198,42 @@ def main_sha_mark(sha):
     return f"\n{MAIN_SHA_MARK.format(sha=sha)}" if re.fullmatch(r"[0-9a-f]{7,40}", str(sha or "")) else ""
 
 
+# #1392 C12: the error_key of the failed line a stop on main's failure was
+# compared with, as a JSON string, so the sweep compares main's log with
+# the key itself and never with the quoted line (quoted_line: backticks
+# made plain, secrets scrubbed, cut to 300 characters), which can miss it.
+MAIN_KEY_MARK = "<!-- dx-main-key: {key} -->"
+MAIN_KEY_RE = re.compile(r'<!-- dx-main-key: ("(?:[^"\\]|\\.)*") -->')
+MAIN_KEY_MAX = 1000
+
+
+def main_key_mark(line):
+    """The mark of a stop's error_key (#1392); "" when it has none, holds
+    a secret (scrub would change it) or is longer than MAIN_KEY_MAX. Pure."""
+    key = error_key(line)
+    if not key or scrub(key) != key or len(key) > MAIN_KEY_MAX:
+        return ""
+    return "\n" + MAIN_KEY_MARK.format(key=json.dumps(key).replace("<", "\\u003c").replace(">", "\\u003e"))
+
+
+def main_key_of(body):
+    """The error_key a stop's dx-main-key mark holds; "" without one. Pure."""
+    m = MAIN_KEY_RE.search(str(body or ""))
+    try:
+        key = json.loads(m.group(1)) if m else ""
+    except ValueError:
+        return ""
+    return key if isinstance(key, str) else ""
+
+
+def quoted_comparable(quoted):
+    """Whether a stop's quoted line (quoted_line) can stand for the line it
+    quotes in a comparison with main's log: not when quoting changed it (a
+    backtick made plain, a secret scrubbed, a line cut). Pure."""
+    q = str(quoted or "")
+    return bool(q) and "'" not in q and "[redacted]" not in q and not q.endswith("...")
+
+
 def main_red_stop_comment(number, issue_url, jobs, line, why, main_sha=""):
     """The stop comment when the agent's `make pre-pr` failed at a step that
     fails at the head of the default branch too (#1196): a stop (STOP, so
@@ -6203,7 +6241,7 @@ def main_red_stop_comment(number, issue_url, jobs, line, why, main_sha=""):
     the issue it waits on, and no mention, nor `needs-human`. Pure."""
     runs = ", ".join(f"[{inline_text(scrub(str(j.get('name') or '')), 120)}]({j.get('html_url')})" for j in jobs
                      if str(j.get("html_url") or "").startswith("https://github.com/"))
-    return (f"{STOP}\n{MAIN_RED_MARK.format(number=number)}\n{MAIN_RED_STOP}{main_sha_mark(main_sha)}\n**The autopilot stopped here, on a failure that is not this pull "
+    return (f"{STOP}\n{MAIN_RED_MARK.format(number=number)}\n{MAIN_RED_STOP}{main_sha_mark(main_sha)}{main_key_mark(line)}\n**The autopilot stopped here, on a failure that is not this pull "
             f"request's.** {inline_text(scrub(why), 600)}\n\n`make pre-pr` failed at a step that fails at the head of the default branch too "
             f"({runs}): {quoted_line(line)}\n\nSo nobody is asked for anything here. It waits on {issue_url}, the one issue of that failure; "
             "when that issue closes, or the default branch moves and passes that step, the default branch is merged in here and the "
@@ -11175,7 +11213,7 @@ def conflicts_left(path, head, default):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def main_head_compare(repo, line):
+def main_head_compare(repo, line, key=None):
     """(verdict, jobs or why, sha) of main_head_verdict at the head of the
     default branch (#1196): its runs, the newest of each workflow, and the
     failed steps' logs of the failed jobs of its failed runs alone, at most
@@ -11193,7 +11231,7 @@ def main_head_compare(repo, line):
                 logs.append((j, "", f"more than {MAIN_LOGS_MAX} failed jobs"))
                 break
             logs.append((j, *job_log(repo, j["id"])))
-    verdict, got = main_head_verdict(line, runs, logs)
+    verdict, got = main_head_verdict(line, runs, logs, key)
     return verdict, got, sha
 
 
@@ -11254,7 +11292,8 @@ def main_stop_of(comments):
     one on main's failure (MAIN_RED_STOP) or on a tool the runner lacked
     (an engine failure of `make pre-pr`): {cause, sha, at, line}, `sha` its
     dx-main-sha mark ("" for a stop written before it), `line` the failed
-    step it quoted. None when the last stop is another one, or there is
+    step it quoted, `key` its error_key from its dx-main-key mark ("" for
+    a stop written before it). None when the last stop is another one, or there is
     none. Only the bot's comments count. Pure."""
     stops = [c for c in comments or [] if isinstance(c, dict) and (c.get("author") or {}).get("login") in BOT_LOGINS
              and str(c.get("body") or "").startswith(STOP)]
@@ -11266,9 +11305,10 @@ def main_stop_of(comments):
     at = last.get("createdAt") or last.get("created_at") or ""
     if MAIN_RED_STOP in body:
         q = re.search(r"\): (.+?)\n\nSo nobody is asked", body, re.S)
-        return {"cause": "main-red", "sha": m.group(1) if m else "", "at": at, "line": q.group(1).strip() if q else ""}
+        return {"cause": "main-red", "sha": m.group(1) if m else "", "at": at, "line": q.group(1).strip() if q else "",
+                "key": main_key_of(body)}
     if PREPR_MARK in body and "failed because the runner lacks" in body:
-        return {"cause": "tool", "sha": m.group(1) if m else "", "at": at, "line": ""}
+        return {"cause": "tool", "sha": m.group(1) if m else "", "at": at, "line": "", "key": ""}
     return None
 
 
@@ -11296,8 +11336,9 @@ def main_red_retry_apply(repo, pr, issue, read=None):
     """The sweep's retry of a pull request stopped on main's failure or a
     missing tool (#1392 C12, C13): reads its last stop, main's head and
     the check there, and on `retry` writes main_red_retry_sha on its board
-    first, takes `needs-human` off (the engine's own, on its own stop) and
-    adds `autopilot:continue` to its issue, whose round merges main,
+    first, adds `autopilot:continue` to its issue (on failure the mark is
+    put back and it raises) and then takes `needs-human` off (the engine's
+    own, on its own stop); the round merges main,
     resolves the conflicts and runs the checks. Returns (what, why)."""
     read = read or gh
     info = json.loads(read("pr", "view", str(pr), "--repo", repo, "--json", "comments,labels,isDraft") or "{}")
@@ -11316,10 +11357,16 @@ def main_red_retry_apply(repo, pr, issue, read=None):
         return "", "its board was edited by hand"
     check = None
     if stop["cause"] == "main-red":
-        try:
-            verdict, _, _ = main_head_compare(repo, stop["line"])
-        except (RuntimeError, ValueError, KeyError, TypeError) as err:
-            verdict = f"unread ({str(err)[:100]})"
+        # The key the stop kept (dx-main-key); for an older stop, its quoted
+        # line only when quoting left it as the log has it: else main's log
+        # could miss it and a still-red main would read green.
+        if not stop.get("key") and not quoted_comparable(stop["line"]):
+            verdict = "unknown (the stop's quoted line is not the log's: it cannot be compared with main's)"
+        else:
+            try:
+                verdict, _, _ = main_head_compare(repo, stop["line"], key=stop.get("key") or None)
+            except (RuntimeError, ValueError, KeyError, TypeError) as err:
+                verdict = f"unread ({str(err)[:100]})"
         # main_head_verdict: `red` it fails there, `green` it passes or
         # does not run, else unknown (still running, unread).
         check = "green" if verdict == "green" else verdict
@@ -11328,10 +11375,19 @@ def main_red_retry_apply(repo, pr, issue, read=None):
         return what, why
     with contextlib.redirect_stdout(sys.stderr):
         set_board(repo, pr, "pr", main_red_retry_sha=main_sha)
+    # The continue first: when it cannot be asked for, the board's mark is
+    # put back and `needs-human` stays, so the pull request is left as it
+    # was and the next sweep tries again; `needs-human` comes off only once
+    # the round is asked for.
+    try:
+        read("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    except RuntimeError:
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", main_red_retry_sha=board.get("main_red_retry_sha") or None)
+        raise
     labels = [l.get("name") for l in info.get("labels") or []]
     if "needs-human" in labels:
         read("pr", "edit", str(pr), "--repo", repo, "--remove-label", "needs-human")
-    read("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
     return what, why
 
 
