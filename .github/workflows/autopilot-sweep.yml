@@ -803,6 +803,12 @@ jobs:
                 prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json" 2>/dev/null) \
               || { echo "::warning::$repo#$n: next-step could not say its next phase."; continue; }
+            # #1363 C3: a blocker closed as not planned, or reverted: whoever
+            # decides there is asked, once per blocker.
+            if [ -n "$(jq -r '.ask // empty' <<<"$step")" ] && [ -f .dx-central/scripts/depends.py ]; then
+              STEP="$step" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/depends.py ask \
+                || echo "::warning::$repo#$n: the question on its blocker could not be asked."
+            fi
             busy=""
             case $(jq -r .action <<<"$step") in
               spec|draft) busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)" ;;

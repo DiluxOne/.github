@@ -41,6 +41,13 @@ a private repository", never its name, number or link.
                         GitHub refuses one
   depends.py guard      the sweep's guard: the live relation against the
                         seal; a change by a decider sealed, any other undone
+  depends.py ask        next-step's STEP (JSON) with a blocker not planned or
+                        reverted: the one question to whoever decides here
+                        (a `dx-autopilot-stop` comment), once per blocker
+                        (the board's `dependency_asked`)
+  depends.py answered   a decider's ANSWER to it: `go on` takes those
+                        blockers off (and out of the seal), `drop` closes
+                        the issue as not planned
   depends.py migrate    the `dx-depends` marks of #1347 in the bot's G1
                         comment written as the relation, sealed, stripped
   depends.py --test     self-test
@@ -259,6 +266,29 @@ def wait_words(blocked, home):
     return name, f"it depends on {name}" + (f" ({link})" if link else "") + f", {words}"
 
 
+def choice(text):
+    """What a decider's answer to the question on a blocker not planned or
+    reverted chose (#1363 C3): "go on" (without it), "drop" (the issue), or
+    None when it says neither, or both. Pure."""
+    t = str(text or "").lower()
+    on = bool(re.search(r"\bgo on\b|\bwithout it\b", t))
+    drop = bool(re.search(r"\bdrop\b", t))
+    return "go on" if on and not drop else "drop" if drop and not on else None
+
+
+def ask_text(why, who):
+    """The one question (#1363 C3) on the issue, a `dx-autopilot-stop`
+    comment the answer flow reads: WHY, next-step's words (a private
+    blocker unnamed), WHO, whoever decides here. Pure."""
+    return (f"{STOP}\n**The autopilot waits for a decision:** {why}.\n\n"
+            f"{who[:1].upper() + who[1:]} answers in one comment: `go on` without it (the bot takes the dependency off, "
+            "and the issue starts once nothing else holds it), or `drop` this issue (the bot closes it as not planned).\n\n"
+            "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")
+
+
+STOP = "<!-- dx-autopilot-stop -->"
+
+
 # --- the G1 check -----------------------------------------------------------
 
 def cycle(start, edges):
@@ -366,6 +396,9 @@ class Reader:
 
     def api(self, path, repo=None, method="GET", fields=()):
         self.calls.append([method, path] + list(fields))
+        if os.environ.get("DX_API_CALLS"):
+            with open(os.environ["DX_API_CALLS"], "a", encoding="utf-8") as fh:
+                fh.write(json.dumps([method, path] + list(fields)) + "\n")
         if self.fixture is not None:
             if method != "GET":
                 key = f"{method} {path}"
@@ -394,7 +427,7 @@ class Reader:
         for d in got or []:
             r = ref(repo_of(d, repo), d.get("number"))
             if r not in [o["ref"] for o in out]:
-                out.append({"ref": r, "state": d.get("state"), "state_reason": d.get("state_reason")})
+                out.append({"ref": r, "id": d.get("id"), "state": d.get("state"), "state_reason": d.get("state_reason")})
         return out
 
     def private(self, repo):
@@ -494,9 +527,9 @@ class Reader:
                 out.append({"event": e["event"], "ref": r, "actor": (e.get("actor") or {}).get("login") or ""})
         return out
 
-    def link(self, repo, number, r, remove=False):
+    def link(self, repo, number, r, remove=False, bid=None):
         brepo, n = parse(r, self.home)
-        bid = self.api(f"repos/{brepo}/issues/{n}", brepo).get("id")
+        bid = bid or self.api(f"repos/{brepo}/issues/{n}", brepo).get("id")
         if not bid:
             raise RuntimeError(f"{r} has no id")
         if remove:
@@ -574,6 +607,10 @@ def self_test():
            (PRIVATE, "o/p#1", True))
     check_("wait words: a #1347 board's number and a ref", (wait_words([7], h)[0], wait_words(["#7"], h)[0], "https://github.com/o/r/issues/7" in wait_words(["o/r#7"], h)[1]),
            ("#7", "#7", True))
+    check_("the answer's choice", [choice(t) for t in ("Go on without it.", "drop it", "go on, or drop?", "yes")], ["go on", "drop", None, None])
+    check_("the question names no private blocker and says both answers",
+           ("o/p" not in ask_text(wait_words([{"ref": "o/p#1", "why": "not planned", "name": PRIVATE}], h)[1], "x"),
+            "`go on`" in ask_text("w", "x"), ask_text("w", "x").startswith(STOP)), (True, True, True))
     check_("marks", (marks("<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\ntext", h), strip_marks("a\n<!-- dx-depends: #7 -->\nb")), (["o/r#7"], "a\nb"))
     return 1 if failed else 0
 
@@ -683,6 +720,58 @@ def main(argv):
         if set(got["seal"]) != set(sealed):
             rec.seal_depends(repo, number, got["seal"], "guard")
         return failed
+    if mode == "ask":
+        # #1363 C3: next-step's step (STEP, JSON) asks whoever decides here,
+        # once while the board's `dependency_asked` holds the same key.
+        step = json.loads(os.environ.get("STEP") or "{}")
+        key = str(step.get("ask") or "")
+        if not key:
+            return 0
+        rec = [sys.executable, os.path.join(HERE, "receipts.py"), "state"]
+        got = subprocess.run(rec + ["get", "dependency_asked"], capture_output=True, text=True)
+        if got.returncode not in (0,):
+            print(f"::warning::{me}'s board could not be read: nothing is asked now; the sweep asks again.", file=sys.stderr)
+            return 2
+        if (json.loads(got.stdout or "null") or "") == key:
+            print(f"{me}: already asked about this blocker.")
+            return 0
+        who = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "who", "answer"], capture_output=True, text=True)
+        who = who.stdout.strip() if who.returncode == 0 and who.stdout.strip() else "whoever decides here"
+        reader.api(f"repos/{repo}/issues/{number}/comments", repo, "POST", [f"body={ask_text(str(step.get('why') or ''), who)}"])
+        subprocess.run(rec + ["set", f"dependency_asked={json.dumps(key)}"], capture_output=True, text=True)
+        print(f"{me}: whoever decides here is asked about its blocker.")
+        return 0
+    if mode == "answered":
+        # #1363 C3: a decider's answer (ANSWER, its text) to that question:
+        # `go on` takes the blockers not planned or reverted off (the seal
+        # too), `drop` closes the issue as not planned.
+        asked = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", "dependency_asked"], capture_output=True, text=True)
+        if asked.returncode != 0 or not json.loads(asked.stdout or "null"):
+            print(f"{me}: nothing was asked about its blockers.")
+            return 0
+        what = choice(os.environ.get("ANSWER"))
+        if not what:
+            print(f"{me}: the answer says neither `go on` nor `drop`: nothing changes.")
+            return 0
+        rec = receipts()
+        try:
+            if what == "drop":
+                reader.api(f"repos/{repo}/issues/{number}", repo, "PATCH", ["state=closed", "state_reason=not_planned"])
+                print(f"{me}: dropped, closed as not planned.")
+            else:
+                rel = reader.relation(repo, number)
+                gone = [d for d in rel if judge(reader.blocker(d["ref"]), repo)[0] == "ask"]
+                for d in gone:
+                    reader.link(repo, number, d["ref"], remove=True, bid=d.get("id"))
+                sealed = rec.sealed_depends(repo, number)
+                left = [d["ref"] for d in rel if d not in gone]
+                rec.seal_depends(repo, number, [r for r in (sealed if sealed is not None else left) if r not in [d["ref"] for d in gone]], "answer")
+                print(f"{me}: it goes on without {len(gone)} of its blockers.")
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"::warning::{me}: the answer could not be applied: {str(err)[:200]}", file=sys.stderr)
+            return 2
+        subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "set", "dependency_asked="], capture_output=True, text=True)
+        return 0
     if mode == "migrate":
         body = os.environ.get("COMMENT_BODY")
         if body is None:
