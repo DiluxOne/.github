@@ -253,7 +253,6 @@ def test_a_failed_check_of_the_repositorys_own_asks_main_too(monkeypatch):
           "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
               {"__typename": "CheckRun", "name": "Plugin Check", "conclusion": "FAILURE", "checkSuite": {"workflowRun": {"workflow": {"name": "Plugin checks"}}}}]}}}}]}}
     monkeypatch.setattr(waiting, "BOT_LOGINS", (BOT,))
-    monkeypatch.setattr(waiting, "rerun_transient", lambda repo, item: None)
     monkeypatch.setattr(waiting, "bug_open", lambda url: True)
     asked = []
     red = {}

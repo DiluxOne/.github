@@ -363,6 +363,10 @@ on:
         description: The pull request (mode fix).
         type: string
         default: ''
+      round-of:
+        description: The issue whose branch the round works on (#1373), the concurrency group's key; a fix's caller reads it from the branch (`autopilot-key`), empty when the branch does not follow the rule.
+        type: string
+        default: ''
       description-ok:
         description: The review's word on the description (mode fix, #924 C3); `false` asks the round to rewrite it.
         type: string
@@ -380,10 +384,20 @@ on:
 
 permissions: {}
 
-# One run per issue (a fix belongs to its pull request): a newer run never
-# drops one waiting for another issue.
+# One round at a time per branch, whatever started it (#1373): the issue,
+# a comment, a review, the sweep or the merge of `main`. A round started
+# from the issue is keyed by the issue; a fix round by `round-of`, the
+# issue its branch works on, which its caller reads from the branch
+# (`autopilot-key`), so the two wait for each other and the one that
+# waited checks out the head the first one pushed. A pull request whose
+# branch follows no rule keeps its own number (issues and pull requests
+# share one number space, so no key is another item's). Rounds of other
+# issues have other groups and run at the same time. GitHub keeps one
+# pending run per group and cancels the older pending one when a newer
+# arrives, whatever `cancel-in-progress` says: so the round that runs
+# answers everything still pending (`autopilot.py pending`, in `prep`).
 concurrency:
-  group: autopilot-${{ github.repository }}-${{ inputs.issue || inputs.pr }}
+  group: autopilot-${{ github.repository }}-${{ inputs.round-of || inputs.issue || inputs.pr }}
   cancel-in-progress: false
 
 # The organisation's App, as GitHub shows it (#197): the calling
@@ -705,6 +719,13 @@ jobs:
             if [ "$is_draft" = false ]; then
               checks_failed=$(PR="$PR" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
               [ "$checks_failed" = true ] || checks_failed=false
+              # #1392 C2, C4, C5: the sweep found checks still red at this
+              # head after their re-runs (`red_checks_head` on the issue's
+              # board): a fix round too, which reads them first.
+              if [ "$checks_failed" = false ] && [ -n "${ISSUE:-}" ]; then
+                red_head=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get 2>/dev/null | jq -r '.red_checks_head? // "" | strings' 2>/dev/null) || red_head=""
+                [ -z "$red_head" ] || [ "$red_head" != "$head" ] || checks_failed=true
+              fi
             fi
             # #1318 C5: the review's record says, at its head and for this
             # description, that the description does not match the code:
@@ -801,11 +822,117 @@ jobs:
             && [ -n "$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get rate_limited 2>/dev/null | jq -r '. // empty' 2>/dev/null)" ]; then
             NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set rate_limited= >/dev/null || echo "::warning::#$ISSUE's board: its rate limit could not be cleared."
           fi
-      - name: May it start
-        id: may
-        if: steps.what.outputs.go == 'true'
+      # #1373: one round at a time per branch (the concurrency group), and
+      # GitHub keeps only the newest round that waits, cancelling an older
+      # one: so a round answers what is pending when it starts, not only
+      # what its own event asked (scripts/autopilot.py pending). A fix
+      # round, or a continue that runs one (next-step's `fix`), reads the
+      # deciders' comments since the autopilot's last end too, not only
+      # after a stop (the task's ANSWERED). A continue that waited behind
+      # another round of its branch (the head moved, or the autopilot
+      # ended, after it was asked) with no decider's comment since the
+      # start of the round before it (`round_started` on the pull
+      # request's board, which `when` writes; with none, since the last
+      # end written before this round was asked) and no fix asked ends
+      # here with no model: the round before it did what it was asked.
+      # A comment older than that round's end but made while it worked
+      # was never read, so it is still pending. A fix round that waited is
+      # `superseded`'s (#820). Any read that fails, or scripts older
+      # than it, go on as before.
+      - name: What is still pending
+        id: pending
+        if: steps.what.outputs.go == 'true' && steps.what.outputs.pr != '' && (inputs.mode == 'continue' || inputs.mode == 'fix')
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
+          ASKED: ${{ inputs.mode }}
+          MODE: ${{ steps.what.outputs.mode }}
+          ISSUE: ${{ steps.what.outputs.issue }}
+          PR: ${{ steps.what.outputs.pr }}
+          ANSWERED: ${{ steps.what.outputs.answered }}
+        run: |
+          set -euo pipefail
+          grep -q '^def pending' .dx-central/scripts/autopilot.py || exit 0
+          no_round() {
+            echo "$1"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            NO_ROUND_WHY="$1" NO_ROUND_NEXT="$2" PR="$PR" NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py no-round \
+              || echo "::warning::The board could not say why no round started: $1"
+            exit 0
+          }
+          if ! { gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments' && gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments' &&
+                 gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate --jq 'map({body, createdAt: .created_at, author: {login: .user.login}})'; } \
+            | jq -s 'add | map({body, createdAt, author: {login: .author.login}})' > "$RUNNER_TEMP/pending-comments.json"; then
+            echo "::warning::#$PR's comments could not be read: what is pending is not read, the round goes on as asked."
+            exit 0
+          fi
+          jq -r '.[].author.login' "$RUNNER_TEMP/pending-comments.json" | sort -u \
+            | NUMBER="$ISSUE" PR="$PR" python3 .dx-central/scripts/deciders.py list answer > "$RUNNER_TEMP/pending-deciders.txt" || : > "$RUNNER_TEMP/pending-deciders.txt"
+          fix=""
+          if [ "$ASKED" = continue ] && [ "$MODE" = fix ]; then fix="next-step asks a fix round at the head"; fi
+          # Whether it waited, for a continue only, on its first attempt
+          # (a re-run is asked again by a person): when its run was
+          # created, and when the head's commit was. Unread, it did not.
+          requested_at="" head_at=""
+          if [ "$ASKED" = continue ] && [ "${GITHUB_RUN_ATTEMPT:-1}" = 1 ]; then
+            requested_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) || requested_at=""
+            head=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid) || head=""
+            [ -z "$head" ] || head_at=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.committer.date) || head_at=""
+          fi
+          # When the round before it started (#1373, the board's
+          # `round_started`, `when` writes it): unread, every comment since
+          # the end before this round was asked counts as unread.
+          prev_started=""
+          if [ -n "$requested_at" ]; then
+            prev_started=$(ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state get round_started 2>/dev/null | jq -r 'strings' 2>/dev/null) || prev_started=""
+          fi
+          pend=$(COMMENTS="$RUNNER_TEMP/pending-comments.json" DECIDERS="$RUNNER_TEMP/pending-deciders.txt" FIX="$fix" \
+                 REQUESTED_AT="$requested_at" HEAD_AT="$head_at" PREV_STARTED_AT="$prev_started" python3 .dx-central/scripts/autopilot.py pending) \
+            || { echo "::warning::What is pending on #$PR could not be read: the round goes on as asked."; exit 0; }
+          done_why=$(jq -r '.done // ""' <<<"$pend")
+          if [ -n "$done_why" ]; then
+            no_round "#$PR: $done_why." "nothing: the autopilot goes on at its next event"
+          fi
+          first=$(jq -r '.answers[0].at // ""' <<<"$pend")
+          if [ "$MODE" = fix ] && [ -n "$first" ] && [ "$ANSWERED" != true ]; then
+            echo "#$PR: the fix round reads the deciders' $(jq '.answers | length' <<<"$pend") comment(s) since the autopilot's last end too."
+            { echo "answered=true"; echo "answered_at=$first"; } >> "$GITHUB_OUTPUT"
+          fi
+      # #1363: a blocker in another repository of the organisation is read
+      # with a second token, `issues: read` alone, narrowed to the
+      # repositories the issue's relation names (read first with the
+      # repository's own token), for the start's step only. None named,
+      # none is minted; one that cannot be minted leaves the blocker
+      # unread, and the issue waits.
+      - name: The blockers' repositories (#1363)
+        id: deprepos
+        if: steps.what.outputs.go == 'true' && steps.what.outputs.mode == 'start'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          ISSUE: ${{ steps.what.outputs.issue }}
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/depends.py ] || exit 0
+          names=$(NUMBER="$ISSUE" python3 .dx-central/scripts/depends.py repos 2>/dev/null) || names=""
+          names=$(tr ' ' '\n' <<<"$names" | grep -E '^[A-Za-z0-9._-]+$' | paste -sd, - || true)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: App token (the blockers' repositories, read only)
+        id: deptoken
+        if: steps.deprepos.outputs.names != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.deprepos.outputs.names }}
+          permission-issues: read
+          permission-pull-requests: read # the pull requests that closed them
+      - name: May it start
+        id: may
+        if: steps.what.outputs.go == 'true' && steps.pending.outputs.go != 'false'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          DEPS_TOKEN: ${{ steps.deptoken.outputs.token }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           MODE: ${{ inputs.mode }}
           AS: ${{ steps.what.outputs.mode }}
@@ -1056,19 +1183,24 @@ jobs:
             if [ "$open_prs" != 0 ]; then
               no_round "A pull request already closes #$ISSUE: nothing to start." "a person's pull request holds the issue; the autopilot's goes on by itself, from an answer, a merge into main or the end of its run"
             fi
-            # #1347: an issue whose PRD depends on another open issue's work
-            # (GitHub's blocked-by, the fit check's `dx-depends` marks) waits
-            # for it: next-step's own words, with that issue's URL, and a
-            # `dependency` wait on its board. The triage's `unblock` job asks
-            # for the sweep once it closes, which starts it. Unread, it waits.
+            # #1347, #1363: an issue waits for what blocks it (GitHub's
+            # blocked-by alone, read by depends.py, in any repository of the
+            # organisation): next-step's own words, with that issue's URL (a
+            # private one unnamed), and a `dependency` wait on its board.
+            # The triage's `unblock` job asks for the sweep once it closes,
+            # which starts it. Unread, or changed since its seal, it waits.
             if grep -q '^def open_blockers' .dx-central/scripts/autopilot.py; then
               blocked=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py blockers 2>/dev/null) || blocked='["unknown"]'
               jq -e 'type == "array"' <<<"$blocked" >/dev/null 2>&1 || blocked='["unknown"]'
               if [ "$(jq 'length' <<<"$blocked")" != 0 ]; then
                 dep=$(jq -n --argjson b "$blocked" '{issue: {state: "OPEN", labels: [], blocked_by: $b}, repo: env.GITHUB_REPOSITORY, lane: "accepted", prs: []}' \
                   | python3 .dx-central/scripts/autopilot.py next-step 2>/dev/null)
-                NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "dependency=$(jq -c '.who' <<<"$dep")" >/dev/null \
+                NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "dependency=$(jq -c '.name // .who' <<<"$dep")" >/dev/null \
                   || echo "::warning::#$ISSUE's board: its dependency wait could not be written."
+                # #1363 C3: a blocker closed as not planned, or reverted:
+                # whoever decides here is asked, once per blocker.
+                [ ! -f .dx-central/scripts/depends.py ] || STEP="$dep" NUMBER="$ISSUE" python3 .dx-central/scripts/depends.py ask \
+                  || echo "::warning::#$ISSUE: the question on its blocker could not be asked; the sweep asks it."
                 no_round "#$ISSUE waits: $(jq -r .why <<<"$dep")." "the issue it depends on closes; the sweep then starts it" ""
               fi
               # None open: a `dependency` wait left on its board (its link
@@ -1251,7 +1383,16 @@ jobs:
           ISSUE: ${{ steps.what.outputs.issue }}
         run: |
           set -euo pipefail
-          echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "started=$started" >> "$GITHUB_OUTPUT"
+          # #1373: when this round started, on the pull request's board
+          # (`round_started`), before it reads the deciders' comments: the
+          # round that waited behind it counts those older as read
+          # (`autopilot.py pending`'s PREV_STARTED_AT), never those since.
+          if [ -n "$PR" ] && [ "$MODE" != start ]; then
+            ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set "round_started=\"$started\"" >/dev/null \
+              || echo "::warning::#$PR's board: when this round started could not be written; the next round that waits reads every comment since the end before it."
+          fi
           # What the agent's run may cost (#287, policy/autonomy.yml
           # budgets-usd, the repository's file only lowering it).
           pol=$(REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autonomy.py policy)
@@ -1328,8 +1469,10 @@ jobs:
           # #1318 C5: or a continue's round for it, from the review's record.
           DESCRIPTION_OK: ${{ steps.what.outputs.description_mismatch == 'true' && 'false' || inputs.description-ok }}
           # #1009: a continue's fix round a decider's answer to a stop started.
-          ANSWERED: ${{ steps.what.outputs.answered }}
-          ANSWERED_AT: ${{ steps.what.outputs.answered_at }}
+          # #1373: or the deciders' comments since the last end that the
+          # pending step found for a fix round.
+          ANSWERED: ${{ steps.what.outputs.answered || steps.pending.outputs.answered }}
+          ANSWERED_AT: ${{ steps.what.outputs.answered_at || steps.pending.outputs.answered_at }}
           # #1292 C3: a continue's fix round on a gate that failed at the
           # head reads the head's failed jobs, not this run's.
           CHECKS_AT_HEAD: ${{ steps.what.outputs.checks_failed }}

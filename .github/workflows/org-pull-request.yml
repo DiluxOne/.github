@@ -193,6 +193,31 @@ jobs:
     secrets:
       DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
 
+  # One round at a time per branch (#1373): autopilot.yml's concurrency
+  # group is the issue the branch works on, so a fix round waits for a
+  # round started from the issue (and the other way round). GitHub's
+  # expressions cannot cut a branch name, so this job reads it: the
+  # autopilot's branch rule `<type>/<issue>-...`, only its digits written
+  # out; a branch that does not match gives nothing, and the round keeps
+  # the pull request's own key. No checkout, no secret, no token.
+  autopilot-key:
+    if: github.event_name == 'pull_request' && github.repository != 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      issue: ${{ steps.key.outputs.issue }}
+    steps:
+      - id: key
+        name: The issue whose branch the round works on
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          rule='^[a-z]+!?/([0-9]+)-'
+          if [[ "$HEAD_REF" =~ $rule ]]; then
+            echo "issue=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          fi
+
   # An autopilot pull request whose review blocks: one round of fixes by the
   # autopilot (#83), which pushes and so runs this pipeline again; after its
   # rounds it hands the pull request to a person. So does one whose
@@ -209,7 +234,7 @@ jobs:
     # #1286: a gate that ended `cancelled` gets there too: the round runs
     # only when its time limit cancelled it (`autopilot.py superseded`
     # says no newer commit nor person did, and the round reads its log).
-    needs: [conventions, security-gate, review, test-first]
+    needs: [conventions, security-gate, review, test-first, autopilot-key]
     # Only dilux-bot's own pull requests, only once ready (a draft's own run
     # checks its work), and for an edit only when its review read the pull
     # request in this run (`fresh`, #928): one that kept the push's verdict
@@ -224,6 +249,8 @@ jobs:
     with:
       mode: fix
       pr: ${{ format('{0}', github.event.pull_request.number) }}
+      # #1373: the issue whose branch it is, the concurrency group's key.
+      round-of: ${{ needs.autopilot-key.outputs.issue }}
       # #924 C3: the review read this description and said it does not
       # match: the round rewrites it (autopilot.py describe). One edited
       # since the review is unchecked, not wrong, and asks for no rewrite.
@@ -239,7 +266,8 @@ jobs:
   # one that conflicts gets the round that merges main; one a person took
   # out stays out.
   autopilot-queue:
-    if: github.event_name == 'pull_request' && github.event.action == 'dequeued' && github.repository != 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+    needs: [autopilot-key]
+    if: always() && github.event_name == 'pull_request' && github.event.action == 'dequeued' && github.repository != 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
     # The agent's jobs read the repository with the job's own token (#287).
     permissions:
       contents: read
@@ -247,6 +275,8 @@ jobs:
     with:
       mode: fix
       pr: ${{ format('{0}', github.event.pull_request.number) }}
+      # #1373: the issue whose branch it is, the concurrency group's key.
+      round-of: ${{ needs.autopilot-key.outputs.issue }}
     secrets: inherit
 
   # The merge queue's group (#451): what this pipeline decides was decided

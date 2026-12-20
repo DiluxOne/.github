@@ -25,6 +25,10 @@ What blocks a pull request, read from GitHub, the first that applies:
                        and no lane accepts it (a decision's
                        sub-issue, autonomy.lane_accepts, #1110)
   a failed check       a check of its head failed             its author
+                       Dependabot's, in a product (#1392 C8,
+                       the `dependabot-red` lane): the
+                       autopilot's take of it                 the autopilot
+                       Dependabot's, in DiluxOne/.github      the maintainer
                        (a cancelled check run is not a failed one, #713:
                        its concurrency group superseded it, or a person
                        stopped it; failed_checks)
@@ -42,8 +46,15 @@ What blocks a pull request, read from GitHub, the first that applies:
                        (#1345), no missing tool): the autopilot's fix round  the autopilot
                        the same failure after that round
                        (`own_fix_same`)                        the maintainer
-                       only a check no fix round re-runs (a
-                       repository's own workflow)             the maintainer
+                       only a check no gate covers (a
+                       repository's own workflow): the hourly
+                       sweep runs it again or starts its fix
+                       round (#1392, autopilot.py head-checks)  the autopilot
+                       the fix round only while one is queued
+                       or running (`autopilot:continue`, the
+                       sweep's `red_checks` at this head, or a
+                       run of its issue); else the autopilot's
+                       next sweep (#1392 C9)                   the autopilot
   unresolved threads   a review conversation is open          its author
   the autopilot's work an autopilot draft                     the autopilot
   a draft              someone else's draft                   its author
@@ -63,7 +74,11 @@ What blocks a pull request, read from GitHub, the first that applies:
   (the decision's)     `A human merges this one` (#1282:
                        merge-method.py person, `person_merges`
                        on its board): the text says why       the maintainer
-  checks running       its head's checks have not finished    the checks
+  checks running       a check of its head is queued or in    the checks
+                       progress; GitHub expects one that
+                       nothing runs: the autopilot's next
+                       sweep on its own (#1392 C9), else its
+                       author
   a person's merge     nothing else: it is ready              the maintainer
 
 And an issue (#564), the first that applies:
@@ -131,6 +146,10 @@ MAINTAINER, AUTHOR, AUTOPILOT, CHECKS, CLAIMANT = "the maintainer", "its author"
 # #1347: an accepted issue whose PRD depends on another open issue's work
 # waits on that issue (its board's `dependency`, written by the start).
 DEPENDENCY, DEPENDS = "its dependency", "the issue it depends on"
+# #1363: on a public issue, a blocker in a private repository is this, with
+# no name, number or link (depends.py PRIVATE); unread ones are the other.
+PRIVATE_DEP = "an issue in a private repository"
+DEPENDENCY_KEY = re.compile(r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?#\d+|an issue in a private repository|its dependencies|whoever decides here")
 LABEL = "run:waiting"
 
 FIELDS = """__typename
@@ -228,7 +247,19 @@ def checks_state(rollup):
 # pull-request.yml) actionlint and the scripts too. A repository's own workflow is not among them: nothing re-runs it.
 FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)")
 CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)")
-FIX_ROUND, ROUNDS_SPENT, NOT_RERUN = "the autopilot's fix round", "its checks fail after its rounds", "a check no fix round runs again"
+FIX_ROUND, ROUNDS_SPENT = "the autopilot's fix round", "its checks fail after its rounds"
+# #1392 C9: a check of the repository's own that failed on an autopilot
+# pull request is the hourly sweep's (autopilot.py head-checks: run again,
+# or a fix round), never a person's to run again; and a fix round or checks
+# said to run only while one does: otherwise the next sweep's.
+NOT_RERUN = "its own check, for the autopilot's next sweep"
+NEXT_SWEEP = "the autopilot's next sweep"
+# #1392 C8: a red Dependabot pull request of a product is the autopilot's
+# (the `dependabot-red` lane: the sweep re-runs it, then opens its issue);
+# in DiluxOne/.github no lane takes it, so a person's. Never `dependabot`.
+DEPENDABOT_RED = "the autopilot's take of this red Dependabot update"
+DEPENDABOT_CENTRAL = "a red Dependabot update, which no lane takes here"
+DEPENDABOT_LOGINS = ("dependabot", "dependabot[bot]", "app/dependabot")
 BOARD_EDITED = "its board edited by hand"
 # #1179: an autopilot pull request the merge queue kept dropping on one
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
@@ -356,7 +387,7 @@ def bug_open(url):
     return _BUGS[url]
 
 
-def blocker(pr, rounds=None, deciders=None):
+def blocker_of(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
     comment answers a question (asked). Pure but for that."""
@@ -399,6 +430,9 @@ def blocker(pr, rounds=None, deciders=None):
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
     state = checks_state(rollup)
     if state in ("FAILURE", "ERROR"):
+        if author.lower() in DEPENDABOT_LOGINS:
+            repo = (pr.get("repository") or {}).get("nameWithOwner") or ""
+            return (DEPENDABOT_CENTRAL, MAINTAINER) if repo.lower() == org.CENTRAL.lower() else (DEPENDABOT_RED, AUTOPILOT)
         if not autopilot:
             return "a failed check", AUTHOR
         # #741: the autopilot's own waits on its fix round only when one
@@ -419,7 +453,7 @@ def blocker(pr, rounds=None, deciders=None):
                 return FIX_ROUND, AUTOPILOT
             # #928 C3: run again on an error of the runner (update), twice
             # at most since #1345 C6: the checks, not a person.
-            return ("checks running", CHECKS) if pr.get("rerun") else (NOT_RERUN, MAINTAINER)
+            return ("checks running", CHECKS) if pr.get("rerun") else (NOT_RERUN, AUTOPILOT)
         if rounds_spent(labels, board) >= (rounds_cap() if rounds is None else rounds):
             return ROUNDS_SPENT, MAINTAINER
         return FIX_ROUND, AUTOPILOT
@@ -461,8 +495,60 @@ def blocker(pr, rounds=None, deciders=None):
     if person and head and board.get("person_merges_head") == head:
         return f"a person's merge: {person}", MAINTAINER
     if state in ("PENDING", "EXPECTED"):
+        # #1392 C9: "checks running" only while one is queued or in
+        # progress; one GitHub expects that nothing runs is the sweep's to
+        # run again (autopilot.py head-checks, an absent check).
+        if checks_idle(rollup):
+            return (NEXT_SWEEP, AUTOPILOT) if autopilot else ("its required checks have not run", AUTHOR)
         return "checks running", CHECKS
     return "a person's merge", MAINTAINER
+
+
+def checks_idle(rollup):
+    """Whether the head's rollup lists its checks and none of them is
+    queued or in progress (a status PENDING counts as running); False when
+    the contexts were not read, or not all of them. Pure."""
+    contexts = (rollup or {}).get("contexts")
+    if not isinstance(contexts, dict) or (contexts.get("pageInfo") or {}).get("hasNextPage") or "nodes" not in contexts:
+        return False
+    for c in contexts.get("nodes") or []:
+        if not c:
+            return False
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            if (c.get("state") or "").upper() == "PENDING":
+                return False
+        elif (c.get("status") or "COMPLETED").upper() != "COMPLETED":
+            return False
+    return True
+
+
+def round_due(pr):
+    """#1392 C9: whether a fix round of the autopilot is queued or running
+    for this pull request: an issue it closes carries `autopilot:continue`,
+    an issue's board has `red_checks` at this head (the sweep asked for
+    it), or an autopilot run of the issue is queued or in progress (`busy`,
+    set by update). None when `busy` was not read: the caller keeps its
+    answer. Pure but for board_of."""
+    issues = (pr.get("closingIssuesReferences") or {}).get("nodes") or []
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    if any("autopilot:continue" in names(i.get("labels")) for i in issues):
+        return True
+    if head and any(board_of(i)[0].get("red_checks_head") == head for i in issues):
+        return True
+    if "busy" not in pr:
+        return None
+    return bool(pr.get("busy"))
+
+
+def blocker(pr, rounds=None, deciders=None):
+    """blocker_of (what blocks it, on whom it waits), where the autopilot's
+    fix round is said only while one is queued or running (#1392 C9,
+    round_due): else it waits on the next sweep."""
+    found = blocker_of(pr, rounds, deciders)
+    if found == (FIX_ROUND, AUTOPILOT) and round_due(pr) is False:
+        return NEXT_SWEEP, AUTOPILOT
+    return found
 
 
 _LANE_ACCEPTED = {}
@@ -527,7 +613,9 @@ def issue_blocker(issue, deciders=None):
     if "accepted" not in labels and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
     dep = str(board.get("dependency") or "")
-    if "accepted" in labels and re.fullmatch(r"#\d+", dep) and not started(issue):
+    # #1363: `#7` (#1347's), `owner/repo#7` (another repository), or a
+    # name that names nothing (a private blocker, unread ones).
+    if "accepted" in labels and DEPENDENCY_KEY.fullmatch(dep) and not started(issue):
         return DEPENDENCY, DEPENDS
     if "accepted" in labels:
         return "the autopilot's work", AUTOPILOT
@@ -544,7 +632,9 @@ ACTIONS = {
     QUEUE_BUG: "the check is fixed (its bug says which), then the pull request is re-queued",
     MAIN_RED: "the checks that fail on the default branch too are fixed there (the issue says which), then they run again here on their own",
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
-    NOT_RERUN: "a check of the repository's own failed, which no fix round runs again: read it and decide (run it again, or take it over)",
+    NOT_RERUN: "a check of the repository's own failed: the autopilot's next sweep runs it again, or starts a fix round from its output",
+    NEXT_SWEEP: "nothing runs for it now: the autopilot's next sweep runs its red or missing checks again, or starts its fix round",
+    "its required checks have not run": "find why its required checks did not start (a workflow that does not trigger on it, or one cancelled before its jobs)",
     OWN_SAME: "its own check fails the same way after the autopilot's round: read it and decide (take it over, or close it)",
     DESCRIPTION_SAME: "the review still finds its description does not match the code after the autopilot's round: correct it, or take it over",
     "a draft": "finish the draft and mark it ready",
@@ -613,9 +703,13 @@ def waits_of(item, maintainers):
         url = str(board_of(item)[0].get("main_red") or url)
     if what == DEPENDENCY:
         # #1347: the issue it waits on, by its full URL (rule 7).
+        # #1363: one of another repository by its own URL; a private one
+        # (on a public issue) or unread ones by the issue's own, never named.
         repo = (item.get("repository") or {}).get("nameWithOwner") or ""
-        dep = str(board_of(item)[0].get("dependency") or "").lstrip("#")
-        url = f"https://github.com/{repo}/issues/{dep}" if repo and dep.isdigit() else url
+        dep = str(board_of(item)[0].get("dependency") or "")
+        m = re.fullmatch(r"(?:([A-Za-z0-9-]+/[A-Za-z0-9._-]+))?#(\d+)", dep)
+        if m and (m.group(1) or repo):
+            url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if what == "needs-human" and is_pr(item):
         # #1196 C4: the agent's stop that could not be compared with main.
@@ -625,9 +719,31 @@ def waits_of(item, maintainers):
         unknown = str(board.get("main_red_unknown") or "")
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
+    if is_pr(item):
+        note = passed_second_note(item)
+        if note:
+            out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
+
+
+def passed_second_note(item):
+    """#1392 C3: the checks that failed, then passed when the sweep ran
+    them again at the same head (`passed_second` on the pull request's
+    board, at `passed_second_head`), each with the links of both runs; ""
+    when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    got = board.get("passed_second")
+    if not head or board.get("passed_second_head") != head or not isinstance(got, list):
+        return ""
+    parts = [f"`{str(p.get('check') or '?').replace('`', '')}` passed only the second time at this head "
+             f"(failed: {p.get('failed_url') or 'unread'}, passed: {p.get('url') or 'unread'})"
+             for p in got if isinstance(p, dict) and str(p.get("failed_url") or "").startswith("https://github.com/")
+             and str(p.get("url") or "").startswith("https://github.com/")]
+    return "; ".join(parts)
 
 
 def heading(who, item, maintainers):
@@ -799,49 +915,6 @@ def rerun_plan(failed, attempts):
     return [job for job, _ in failed]
 
 
-def own_failed_runs(pr):
-    """The databaseIds (the Actions job ids) of the head's failed check runs
-    no fix round runs again; None when one has no id (a status, or another
-    app's check), which cannot be run again from here. Pure."""
-    commits = (pr.get("commits") or {}).get("nodes") or []
-    rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
-    repo = (pr.get("repository") or {}).get("nameWithOwner") or None
-    ids = []
-    for c in ((rollup or {}).get("contexts") or {}).get("nodes") or []:
-        if not c:
-            continue
-        if c.get("__typename") == "StatusContext" or "context" in c:
-            if (c.get("state") or "").upper() in FAILED_STATUS:
-                return None
-        elif (c.get("conclusion") or "").upper() in FAILED_RUN and not fix_check(c.get("name"), repo):
-            if not isinstance(c.get("databaseId"), int):
-                return None
-            ids.append(c["databaseId"])
-    return ids
-
-
-def rerun_transient(repo, pr):
-    """#928 C3: where the board would mention the maintainer for a failed
-    check of the repository's own, its job's log is read first; a transient
-    error on the first attempt is run again (`rerun` on the item). A read or
-    a rerun that fails leaves it to the maintainer, as before."""
-    ids = own_failed_runs(pr)
-    if not ids:
-        return
-    try:
-        failed = [(job, gh("api", f"repos/{repo}/actions/jobs/{job}/logs")) for job in ids]
-        attempts = {job: json.loads(gh("api", f"repos/{repo}/actions/jobs/{job}")).get("run_attempt") for job, log in failed if rerunnable(log)}
-        plan = rerun_plan(failed, attempts)
-        for job in plan:
-            gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job}/rerun")
-    except (RuntimeError, ValueError) as err:
-        print(f"::warning::The failed check could not be run again: {err}")
-        return
-    if plan:
-        print(f"An error of the runner: job(s) {', '.join(map(str, plan))} run again, at most {len(RERUN_ATTEMPTS)} times.")
-        pr["rerun"] = plan
-
-
 def main_red_own(repo, number, run=None):
     """#1068 C5: an autopilot pull request whose failed check no fix round
     runs (the repository's own, Plugin Check) asks autopilot.py main-red,
@@ -884,7 +957,24 @@ def describe_fix_own(repo, number, run=None):
     return res.returncode == 0
 
 
-def update(repo, number, maintainers, read=None, put=None, red=None, own=None, desc=None):
+def issue_busy(repo, item):
+    """#1392 C9: whether an autopilot run of an issue the pull request
+    closes is queued or in progress (autopilot.py runs_busy); a read that
+    fails counts as busy, as the sweep counts it."""
+    if not _AUTOPILOT:
+        _AUTOPILOT.append(_module("autopilot", "autopilot.py"))
+    for node in ((item.get("closingIssuesReferences") or {}).get("nodes") or []):
+        if not node or not node.get("number"):
+            continue
+        try:
+            if _AUTOPILOT[0].runs_busy(repo, node["number"]):
+                return True
+        except (RuntimeError, OSError, ValueError):
+            return True
+    return False
+
+
+def update(repo, number, maintainers, read=None, put=None, red=None, own=None, desc=None, busy=None):
     """One item: whom it waits on now, handed to receipts.py waits (its
     board and one mention). A closed one waits on nobody. read and put are
     for the self-test, red, own and desc its stand-ins for main_red_own,
@@ -895,18 +985,22 @@ def update(repo, number, maintainers, read=None, put=None, red=None, own=None, d
     item = read()
     if item and item.get("state") == "OPEN":
         lane_accepted(item)
-    if item and item.get("state") == "OPEN" and is_pr(item) and blocker(item) == (NOT_RERUN, MAINTAINER):
-        rerun_transient(repo, item)
+    if item and item.get("state") == "OPEN" and is_pr(item) and blocker(item) == (NOT_RERUN, AUTOPILOT):
         # red: the self-test's stand-in for main_red_own.
-        # The order (#1318): a transient error runs again, then a failure
-        # main has too waits on its issue, then own-fix.
-        if not item.get("rerun") and ((red or main_red_own)(repo, number) or (own or own_fix_own)(repo, number)):
+        # The order (#1318): a failure main has too waits on its issue,
+        # then own-fix. An error of the runner is the sweep's to run again
+        # (#1392: autopilot.py head-checks, its attempts at the head).
+        if (red or main_red_own)(repo, number) or (own or own_fix_own)(repo, number):
             item = read()
-    if item and item.get("state") == "OPEN" and is_pr(item) and blocker(item) == (FIX_ROUND, AUTOPILOT):
+    if item and item.get("state") == "OPEN" and is_pr(item) and blocker_of(item) == (FIX_ROUND, AUTOPILOT):
         commits = (item.get("commits") or {}).get("nodes") or []
         head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
         if description_waits(item, board_of(item)[0], head):
             (desc or describe_fix_own)(repo, number)
+    if item and item.get("state") == "OPEN" and is_pr(item) and blocker_of(item) == (FIX_ROUND, AUTOPILOT) and round_due(item) is None:
+        # #1392 C9: whether a run of its issue is queued or in progress, so
+        # the board says a fix round only while one is.
+        item["busy"] = (busy or issue_busy)(repo, item)
     waits = waits_of(item, maintainers) if item and item.get("state") == "OPEN" else None
     (put or receipts_waits)(repo, number, item or {}, waits)
     return waits
@@ -1004,7 +1098,8 @@ def self_test():
           (blocker(scripts5, rounds=1), blocker(scripts5, rounds=2), rounds_spent(["autopilot:round-2", "autopilot:round-10", "autopilot:round-x", "autopilot:run-12"])),
           ((ROUNDS_SPENT, MAINTAINER), (FIX_ROUND, AUTOPILOT), 10))
     own = next(p for p in fx["prs"] if p["title"] == "the autopilot's, only the repository's own check failed")
-    check("C4 (#741) only a repository's own check failed: the maintainer, with the action to take it over", (waits_of(own, boss)["who"], "take it over" in waits_of(own, boss)["what"]), (["boss"], True))
+    check("C4 (#741, #1392 C9) only a repository's own check failed: the autopilot's next sweep, no one mentioned, never asked to run it again",
+          ("who" in waits_of(own, boss), waits_of(own, boss)["role"], "run it again" in waits_of(own, boss)["what"]), (False, AUTOPILOT, False))
     check("C4 (#741) someone else's failed check still waits on its author, to fix", waits_of(next(p for p in fx["prs"] if p["title"] == "a check failed"), boss)["what"], "fix the failed check")
     check("C4 (#741) an autopilot draft whose check failed waits on its own work, never on a fix round that a draft does not get",
           blocker(dict(scripts5, isDraft=True)), ("the autopilot's work", AUTOPILOT))
@@ -1165,7 +1260,7 @@ def self_test():
     real_board = board_of
     try:
         for keys, want in (({"own_fix_head": own_head}, (FIX_ROUND, AUTOPILOT)), ({"own_fix_head": own_head, "rounds": 9}, (ROUNDS_SPENT, MAINTAINER)),
-                           ({"own_fix_same": own_head}, (OWN_SAME, MAINTAINER)), ({"own_fix_head": "older"}, (NOT_RERUN, MAINTAINER))):
+                           ({"own_fix_same": own_head}, (OWN_SAME, MAINTAINER)), ({"own_fix_head": "older"}, (NOT_RERUN, AUTOPILOT))):
             globals()["board_of"] = lambda item, read_all=None, k=keys: (dict(k), True)
             check(f"#1318 its own check, {sorted(keys)}: {want[0]}", blocker(own, rounds=3), want)
     finally:

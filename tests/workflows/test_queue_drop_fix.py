@@ -33,8 +33,11 @@ def test_the_pipeline_starts_one_fix_round_when_the_queue_drops_an_autopilot_pul
                  "github.event.pull_request.user.login == vars.DX_BOT_LOGIN", "github.repository != 'DiluxOne/.github'"):
         assert part in cond
     assert job["uses"].startswith("DiluxOne/.github/.github/workflows/autopilot.yml@")
-    # No input the released major may lack: autopilot.yml reads the event.
-    assert job["with"] == {"mode": "fix", "pr": "${{ format('{0}', github.event.pull_request.number) }}"}
+    # autopilot.yml reads the event; `round-of` is only the concurrency
+    # group's key, the issue the branch works on (#1373).
+    assert job["with"] == {"mode": "fix", "pr": "${{ format('{0}', github.event.pull_request.number) }}",
+                           "round-of": "${{ needs.autopilot-key.outputs.issue }}"}
+    assert job["needs"] == ["autopilot-key"]
     assert job["permissions"] == {"contents": "read"}
 
 
@@ -50,7 +53,7 @@ def test_nothing_else_of_the_pipeline_runs_on_dequeued():
         needs = jobs[name]["needs"]
         needs = [needs] if isinstance(needs, str) else needs
         assert "review" in needs, name
-        assert set(needs) <= {"conventions", "review", "test-first", "security-gate"}, name
+        assert set(needs) <= {"conventions", "review", "test-first", "security-gate", "autopilot-key"}, name
 
 
 def prep_step(step_id):

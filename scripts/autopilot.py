@@ -2632,55 +2632,71 @@ BOT_WAITS = ("core", "model")
 CORE_MARK = "<!-- dx-autopilot-core -->"
 
 
-DEPENDS_MARK = re.compile(r"^<!-- dx-depends: #(\d+) -->$", re.M)
+def _depends():
+    """scripts/depends.py (#1363): the one reader and judge of the relation."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("depends", os.path.join(os.path.dirname(os.path.abspath(__file__)), "depends.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def open_blockers(linked, marks_text, state_of):
-    """#1347: the open issues an issue waits on, in order: LINKED (GitHub's
-    `blocked_by` dependencies, [{number, state}]) and the `dx-depends` marks
-    of the fit check in MARKS_TEXT (the bot's G1 comment), whose state
-    STATE_OF(number) reads ("open" or "closed"). A read that fails raises:
-    the caller waits, never takes it for none."""
-    out, seen = [], set()
+def open_blockers(linked, home=""):
+    """#1347, #1363: the blockers in LINKED (GitHub's `blocked_by`,
+    [{number or ref, state}]) still open, as refs `owner/repo#n`, in order.
+    No mark is read: the relation is GitHub's alone. Pure."""
+    dep = _depends()
+    out = []
     for d in linked or []:
-        n = d.get("number") if isinstance(d, dict) else None
-        if isinstance(n, int) and n not in seen:
-            seen.add(n)
-            if str(d.get("state") or "").lower() == "open":
-                out.append(n)
-    for m in DEPENDS_MARK.findall(marks_text or ""):
-        n = int(m)
-        if n not in seen:
-            seen.add(n)
-            if str(state_of(n) or "").lower() == "open":
-                out.append(n)
+        r = dep.norm(d.get("ref") or d.get("number"), home) if isinstance(d, dict) else ""
+        if r and r not in out and str(d.get("state") or "").lower() == "open":
+            out.append(r)
     return out
 
 
 def dependency_wait(blocked, repo=""):
-    """#1347: the wait of an issue whose dependency is open (BLOCKED, its
-    numbers, or "unknown" when they could not be read): (who, why), the
-    blocking issue's full URL in the words (rule 7). Pure."""
-    first = str((blocked or ["unknown"])[0]).lstrip("#")
-    if not first.isdigit():
-        return "its dependencies", "its dependencies could not be read: it waits, and the sweep reads them again"
-    url = f"https://github.com/{repo}/issues/{first}" if repo else f"#{first}"
-    return f"#{first}", f"it depends on #{first} ({url}), still open: it starts on its own once #{first} closes"
+    """#1347, #1363: the wait of an issue whose blockers are not done
+    (BLOCKED, depends.py's entries, or a #1347 board's numbers, or
+    "unknown" when they could not be read): (who, why), the blocker's full
+    URL in the words (rule 7), a private one never named. Pure."""
+    return _depends().wait_words(blocked, repo)
 
 
 def blockers(repo, number):
-    """#1347: the open issues NUMBER waits on, read from GitHub: its
-    `blocked_by` dependencies and the `dx-depends` marks of the bot's G1
-    comment. Raises when a read fails."""
-    linked = json.loads(gh("api", f"repos/{repo}/issues/{number}/dependencies/blocked_by", "--jq", "[.[] | {number, state}]") or "[]")
-    bot = os.environ.get("DX_BOT_APP") or ""
-    marks = "\n".join(str(c.get("body") or "") for c in issue_comments(repo, number)
-                      if (c.get("user") or {}).get("type") == "Bot" and str((c.get("user") or {}).get("login") or "").startswith(bot)
-                      and str(c.get("body") or "").startswith("<!-- dx-g1 -->"))
-    return open_blockers(linked, marks, lambda n: gh("api", f"repos/{repo}/issues/{n}", "--jq", ".state").strip())
+    """#1347, #1363: the blockers of NUMBER not done, read from GitHub's
+    relation alone (depends.py): [{ref, why, name}]. Raises when a read
+    fails."""
+    dep = _depends()
+    return dep.blockers(dep.Reader(repo), repo, number, dep.receipts().sealed_depends(repo, number))
 
 
-def core_busy(spec_files, core, others, mine=0):
+def core_can_move(draft, labels, lane_labels, blocked):
+    """#1392 C6, C7: whether an open autopilot pull request holds the core.
+    A ready one always does. A draft does while it can move: its issue
+    accepted (`accepted`, or a label of `lane_labels`, the lanes that
+    accept by policy) and no open issue blocking it (`blocked`, blockers(),
+    #1347; None, unread, counts as none: the draft keeps holding, never
+    released on a read that failed). Pure."""
+    if not draft:
+        return True
+    labels = set(labels or [])
+    if "accepted" not in labels and not labels & set(lane_labels or []):
+        return False
+    return not blocked
+
+
+def policy_lane_labels(policy=None):
+    """The `lane:<name>` labels of the lanes that accept by policy, with no
+    parent (the sweep's own list of the issues that wait for the core). """
+    try:
+        pol = policy if policy is not None else autonomy.policy_in_force()
+    except (RuntimeError, ValueError, OSError, KeyError):
+        return []
+    return [f"lane:{k}" for k, v in ((pol or {}).get("lanes") or {}).items()
+            if isinstance(v, dict) and v.get("accept") == "policy" and not ((v.get("origin") or {}).get("parent"))]
+
+
+def core_busy(spec_files, core, others, mine=0, mine_released=False):
     """The open autopilot pull request an issue waits for (#563): when the
     Spec's files touch the core (globs), the lowest-numbered other one
     (`others`: [{number, files}]) whose diff touches it; 0 when none. With
@@ -2690,9 +2706,14 @@ def core_busy(spec_files, core, others, mine=0):
     mine_keys = core_keys(spec_files, core)
     if not core or not mine_keys:
         return 0
-    for other in sorted(others or [], key=lambda o: int(o.get("number") or 0)):
+    # #1392 C6: a draft that cannot move (`holds` False) holds nothing; one
+    # that let go once (`released`) waits its turn after the others.
+    me = (bool(mine_released), int(mine or 0))
+    for other in sorted(others or [], key=lambda o: (bool(o.get("released")), int(o.get("number") or 0))):
         n = int(other.get("number") or 0)
-        if n != int(mine or 0) and (not mine or n < int(mine)) and mine_keys & core_keys(other.get("files"), core):
+        if other.get("holds") is False:
+            continue
+        if n != int(mine or 0) and (not mine or (bool(other.get("released")), n) < me) and mine_keys & core_keys(other.get("files"), core):
             return n
     return 0
 
@@ -2998,7 +3019,13 @@ def next_step(state):
         # comes first; the triage's `unblock` job asks for the sweep once
         # it closes, which starts this one.
         if issue.get("blocked_by"):
-            who, why = dependency_wait(issue.get("blocked_by"), state.get("repo") or "")
+            blocked = issue.get("blocked_by")
+            # #1363 C3: one closed as not planned, or reverted, asks whoever
+            # decides here (its key, for the one question), before the rest.
+            asks = [b for b in blocked if isinstance(b, dict) and b.get("ask")]
+            who, why = dependency_wait(asks or blocked, state.get("repo") or "")
+            if asks:
+                return {**wait("dependency", "whoever decides here", why), "ask": asks[0]["ask"], "name": who}
             return wait("dependency", who, why)
         if state.get("spec"):
             busy = core_busy(state.get("spec_files"), state.get("core"), state.get("others"))
@@ -3123,8 +3150,36 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
+def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
+    """sweep_step's answer from the head's checks (#1392, head_check_steps):
+    ("", why) when a read failed (C10: nothing starts); `continue` on a
+    `fix`; `rerun` on a `rerun`; ("", "") when they ask for nothing. A
+    person's `needs-human` and a continue already asked for hold. While the
+    pull request's board (`pr_board`) carries `model_limited` (#1330), the
+    head's checks ask for nothing: it waits for the model's reset, which
+    `sweep model-limited` starts again, never a re-run or a round. Pure."""
+    bad = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "unreadable"]
+    if bad:
+        return "", f"its checks could not be read ({bad[0].get('why') or 'unread'}): nothing starts for it"
+    if isinstance(pr_board, dict) and pr_board.get("model_limited"):
+        return "", ""
+    if "needs-human" in labels:
+        return "", ""
+    fix = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "fix"]
+    if fix:
+        if "autopilot:continue" in issue_labels:
+            return "", "a continue is already asked for"
+        return "continue", "red at its head after its re-runs: " + "; ".join(str(s.get("why") or s.get("check")) for s in fix)
+    again = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "rerun"]
+    if again:
+        if pr.get("isInMergeQueue"):
+            return "", "a check is red at its head, and the merge queue retries it on its own"
+        return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
+    return "", ""
+
+
 def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False, idle_hours=None, own_failed=False,
-               pr_board=None):
+               pr_board=None, head_steps=None):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -3155,6 +3210,14 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     author = (pr.get("author") or {}).get("login", "") if isinstance(pr.get("author"), dict) else str(pr.get("author") or "")
     if "autopilot" not in labels or author not in BOT_LOGINS:
         return "", "not an autopilot pull request"
+    # #1392: the checks at its head (head_check_steps), draft or ready: a
+    # read that failed starts nothing; a fix round is a `continue` whatever
+    # main did; a re-run, `rerun` (never in the merge queue, which retries
+    # on its own).
+    if isinstance(head_steps, list) and head_steps:
+        what, why = head_steps_step(head_steps, pr, labels, issue_labels, pr_board)
+        if what or why:
+            return what, why
     if pr.get("isDraft", True) and red_closed and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
         # #1196: the agent stopped on a failure main had too, whose issue
         # closed (`red_closed`): its round runs again, catching up.
@@ -3603,6 +3666,52 @@ def answers(comments, deciders, ended_only=False, from_more=False, since_at=""):
     return said
 
 
+DONE_BEFORE = "what it was asked was done by the round before it"
+
+
+def pending(comments, deciders, fix="", requested_at="", head_at="", prev_started=""):
+    """What a round still has to do when it starts (#1373). One round runs
+    at a time per branch, and GitHub keeps only the newest of the rounds
+    that wait, so the round that runs answers what is pending now, not
+    only what its own event asked:
+
+    - `answers`: the deciders' comments since the autopilot's last end, as
+      a fix round's prompt reads them (`answer_comments`, ended only),
+      [{login, at, text}];
+    - `fix`: why a fix is asked at the head with no round there yet ("" when
+      none), as the caller read it (next-step's `fix`);
+    - `waited`: another round of the branch pushed (`head_at`, the head's
+      commit) or ended after this one was asked (`requested_at`, its run's
+      creation); never when either time is unknown (a re-run reads none);
+    - `done`: why there is nothing left (DONE_BEFORE), when it waited and no
+      decider wrote since the round before could last have read them, and
+      no fix is asked; "" otherwise, and the round runs as it always did.
+      An end written after this round was asked is the round before's own:
+      a comment older than it may have come while that round worked, after
+      it read the comments (the review of #1396), so that end alone proves
+      nothing. What counts is what follows `prev_started`, when the round
+      before started (the board's `round_started`, never later than this
+      round's request), or with none the last end written before this
+      round was asked (every comment, with none). Pure."""
+    picked = answer_comments(comments, deciders, ended_only=True)
+    ends = sorted(c.get("createdAt", "") for c in comments if c.get("body", "").startswith((ASK, STOP, SILENT, UNFINISHED))
+                  and (c.get("author") or {}).get("login") in BOT_LOGINS)
+    last_end = ends[-1] if ends else ""
+    waited = bool(requested_at) and any(t and t > requested_at for t in (head_at, last_end))
+    # The comments the round before may not have read: since the last end
+    # it did not write itself (an end before this round was asked).
+    read_until = (min(prev_started, requested_at) if prev_started else max((t for t in ends if t <= requested_at), default="")) \
+        if requested_at else last_end
+    unread = [c for c in comments if c.get("createdAt", "") > read_until and (c.get("author") or {}).get("login") in deciders
+              and c.get("body", "").strip()]
+    done = ""
+    if waited and not unread and not fix:
+        moved = f"the head moved at {head_at}" if head_at and head_at > requested_at else f"it ended at {last_end}"
+        done = f"{DONE_BEFORE} (asked at {requested_at}, {moved}), and no decider wrote since the round before started"
+    return {"answers": [{"login": login, "at": at, "text": text} for login, at, text in picked],
+            "fix": fix or "", "waited": waited, "done": done}
+
+
 # #924 C2: the bound on the deciders' comments a prompt carries, in bytes
 # (UTF-8), far under the ~128 KiB one environment variable may hold.
 ANSWERS_BOUND = 64 * 1024
@@ -3966,8 +4075,70 @@ def stop_body(why, log_line, action, run_url="", mark=None, lead="**The autopilo
         print(line, file=sys.stderr)
     run = f"\n\n<sub>[The run]({run_url}): its log and its summary.</sub>" if run_url else ""
     head = f"{lead} {why}".strip()
-    return (f"{mark or STOP}\n{head}\n\n> Log: `{line}`\n\n"
+    red = red_checks_line(red_checks_now())
+    red = f"\n\n{red}" if red and red not in head else ""
+    return (f"{mark or STOP}\n{head}{red}\n\n> Log: `{line}`\n\n"
             f"**Next:** {' '.join(str(action or '').split())}{run}\n\n{AI_LINE}")
+
+
+# #1392 C5: the checks red at the pull request's head after their re-runs,
+# as the sweep wrote them on the issue's board (`red_checks`), handed to a
+# round's prompt and to its stops through the environment (DX_RED_CHECKS,
+# JSON), set by `prompt fix` and `end` from that board.
+RED_CHECKS_ENV = "DX_RED_CHECKS"
+RED_CHECKS_LOG = "red-checks.md"
+
+
+def red_checks_now():
+    """The red checks of this round (RED_CHECKS_ENV), [] when none or
+    unread. Pure but for the environment."""
+    try:
+        got = json.loads(os.environ.get(RED_CHECKS_ENV) or "[]")
+    except ValueError:
+        return []
+    return [c for c in got if isinstance(c, dict) and c.get("check")] if isinstance(got, list) else []
+
+
+def _red_check_text(c):
+    name = inline_text(c.get("check"), 100)
+    bits = [str(c.get("conclusion") or "red").replace("_", " ")]
+    if c.get("limit"):
+        bits.append(f"its limit {c.get('limit')} min")
+    if c.get("minutes") is not None and str(c.get("minutes")).isdigit():
+        bits.append(f"it ran {c.get('minutes')} min")
+    url = str(c.get("url") or "")
+    link = f", {url}" if url.startswith("https://github.com/") else ""
+    return f"`{name}` ({', '.join(bits)}{link})"
+
+
+def red_checks_line(red):
+    """The one line a stop gives every check red at the head (#1392 C5):
+    "" when none. Pure."""
+    red = [c for c in red or [] if isinstance(c, dict) and c.get("check")]
+    if not red:
+        return ""
+    return "Red at its head: " + "; ".join(_red_check_text(c) for c in red) + "."
+
+
+def red_checks_note(red):
+    """What a fix round reads first when checks are red at its head
+    (#1392 C5), before the review's findings: each check, and where its
+    output is. "" when none. Pure."""
+    red = [c for c in red or [] if isinstance(c, dict) and c.get("check")]
+    if not red:
+        return ""
+    return ("First, the checks that are red at the head after their re-runs, which come before anything else this round fixes: "
+            + "; ".join(_red_check_text(c) for c in red)
+            + f". Their output is in `{IO_DIR}/{RED_CHECKS_LOG}`. A check that ran out of time is made to finish within its limit "
+            "(the slow test or step, not the limit, is the change's to fix). Then the rest below. ")
+
+
+def red_checks_of_board(board, head):
+    """The red checks on an issue's board (`red_checks`) at `head`
+    (`red_checks_head`); [] at another head or none. Pure."""
+    if not isinstance(board, dict) or not head or board.get("red_checks_head") != head or not isinstance(board.get("red_checks"), list):
+        return []
+    return [c for c in board["red_checks"] if isinstance(c, dict) and c.get("check")]
 
 
 def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, failed=""):
@@ -4368,7 +4539,7 @@ def tail_error(tail):
     return lines[-1] if lines else ""
 
 
-def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=None):
+def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=None, main_sha=""):
     """The comment of a `make pre-pr` that did not pass after the agent's
     step (#673): what happened, what comes next, and the output's excerpt
     (what failed, then its tail, #679) in a fence nothing in it can close,
@@ -4402,7 +4573,8 @@ def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=No
         nxt = re.sub(r" A person takes it from here \(`needs-human`\):.*$", " A person takes it from here (`needs-human`).", nxt)
         return stop_body(f"run in full after the agent's step, so the pull request stays a draft. {nxt}\n\nWhat failed, and the last lines "
                          f"of its output:\n\n{fence}text\n{tail}\n{fence}", tail_error(tail), action, run_url,
-                         mark=f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->", lead=f"**`make pre-pr` {how}**,")
+                         mark=f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->" + (main_sha_mark(main_sha) if verdict == ENGINE else ""),
+                         lead=f"**`make pre-pr` {how}**,")
     return (f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->\n**`make pre-pr` {how}**, run in full after the agent's step, so the pull request stays a draft. "
             f"{nxt} What it did is in [the run]({run_url}).\n\nWhat failed, and the last lines of its output:\n\n{fence}text\n{tail}\n{fence}\n\n{AI_LINE}")
 
@@ -5797,6 +5969,152 @@ def rerunnable(log):
     return bool(TRANSIENT.search(log) or RUNNER_NETWORK.search(log) or REGISTRY.search(log))
 
 
+# #1392: a line of a job's log that says a test failed (pytest, PHPUnit,
+# Jest, Vitest, Mocha, Go, node:test, TAP, Playwright). A cancelled or
+# timed-out check whose log shows one is a failed one; a log that cannot be
+# read cannot tell, and counts as one too (never more re-runs).
+TEST_FAILED = re.compile(r"^(?:\S+Z\s+)?(?:FAILED\s+\S|FAIL\s+\S|--- FAIL:|not ok \d|✕|✗ |×\s)"
+                         r"|\b\d+ (?:failed|failing)\b|^(?:\S+Z\s+)?FAILURES!|\bTests:\s+\d+ failed\b|\bAssertionError\b", re.M)
+
+
+def test_failed(log):
+    """Whether a job's log shows a test that failed (TEST_FAILED); None
+    when the log could not be read (the caller counts it as failed). Pure."""
+    if log is None:
+        return None
+    return bool(TEST_FAILED.search(log))
+
+
+# #1392: how many attempts at one head a check gets: a cancelled, timed-out
+# or absent one the first run and two more, a failed one the first and one
+# more. Counted from GitHub's check runs of that name at that head (every
+# attempt, `filter=all`), never from a state of the sweep's own.
+CANCELLED_TRIES, FAILED_TRIES = 3, 2
+GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
+CANCELLED_CONCLUSIONS = ("cancelled", "timed_out")
+FAILED_CONCLUSIONS = ("failure", "startup_failure")
+ACTIONS_APP = "github-actions"
+
+
+def _minutes(start, end):
+    """Whole minutes between two of GitHub's ISO times; None unread. Pure."""
+    try:
+        a = datetime.datetime.fromisoformat(str(start).replace("Z", "+00:00"))
+        b = datetime.datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return max(0, round((b - a).total_seconds() / 60))
+
+
+def _workflow_busy(runs):
+    return any(isinstance(r, dict) and str(r.get("status") or "") in ("queued", "in_progress", "waiting", "pending", "requested")
+               for r in runs or [])
+
+
+def head_check_steps(required, runs, busy):
+    """What the hourly sweep does with each red, cancelled or absent check
+    at an autopilot pull request's head (#1392). `required`, the names the
+    base branch requires (None unread); `runs`, the head's check runs with
+    every attempt, oldest first or not (dicts: id, name, status, conclusion,
+    app, run_id, url, started_at, completed_at, log, limit; None unread);
+    `busy`, the head's workflow runs (dicts: id, status, conclusion,
+    run_attempt, url, jobs; None unread). Returns one dict per check that
+    needs something: `step` is
+    - `rerun` (`target` `job` with `id`, or `run` with `id`): a check
+      cancelled or timed out with no test failed, or a required one absent
+      with nothing queued or running, below CANCELLED_TRIES attempts; a
+      failed one below FAILED_TRIES;
+    - `fix`: the attempts spent; with `check`, `url`, `conclusion`,
+      `limit` and `minutes` (the job's time limit and how long it ran) and
+      `output` (its log);
+    - `passed-second`: it failed, then passed at the same head: `failed_url`
+      and `url`, for the board;
+    - `unreadable`: something could not be read, or a check that is not
+      GitHub Actions' bears a required name: nothing starts (`why`).
+    Pure."""
+    if required is None or runs is None or busy is None:
+        what = "the base branch's required checks" if required is None else "the head's check runs" if runs is None else "the head's workflow runs"
+        return [{"step": "unreadable", "check": "", "why": f"{what} could not be read: nothing starts for it"}]
+    by = collections.OrderedDict()
+    for r in runs:
+        if not isinstance(r, dict) or not r.get("name"):
+            return [{"step": "unreadable", "check": "", "why": "a check run at the head could not be read: nothing starts for it"}]
+        by.setdefault(str(r["name"]), []).append(r)
+    steps = []
+    for name, tries in by.items():
+        if any(str(t.get("app") or "") != ACTIONS_APP for t in tries):
+            if name in required:
+                return [{"step": "unreadable", "check": name,
+                         "why": f"`{name}` is a required check that is not GitHub Actions' own: it is not counted, and nothing starts"}]
+            continue
+        # The gates (fix_job: the review, conventions, security gate, test
+        # first, …) are not this sweep's: a failed gate is the pipeline's
+        # own round (head-gates-failed, #741), and a review the model
+        # refused for its usage limit waits for the reset (#1330), never a
+        # re-run that spends the review again.
+        if fix_job(name):
+            continue
+        tries = sorted(tries, key=lambda t: (int(t.get("id") or 0)))
+        last = tries[-1]
+        if str(last.get("status") or "") != "completed":
+            continue
+        concl = str(last.get("conclusion") or "")
+        base = {"check": name, "url": last.get("url") or "", "conclusion": concl, "attempts": len(tries)}
+        if concl in GREEN_CONCLUSIONS:
+            red = [t for t in tries[:-1] if str(t.get("conclusion") or "") in FAILED_CONCLUSIONS]
+            if red:
+                steps.append(dict(base, step="passed-second", failed_url=red[-1].get("url") or "",
+                                  why=f"`{name}` failed, then passed at the same head"))
+            continue
+        # A cancellation with no test failed, or a failure of the runner and
+        # not of the change (rerunnable: GitHub's 5xx, the runner's network,
+        # a registry, #928 C3, #1345 C6), gets the cancelled one's tries.
+        runner = concl in FAILED_CONCLUSIONS and rerunnable(last.get("log")) and test_failed(last.get("log")) is False
+        if (concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False) or runner:
+            if len(tries) < CANCELLED_TRIES:
+                steps.append(dict(base, step="rerun", target="job", id=last.get("id"),
+                                  why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'failed on an error of the runner' if runner else 'was cancelled'} with no test failed "
+                                      f"(attempt {len(tries)} of {CANCELLED_TRIES}): it runs again"))
+            else:
+                minutes = _minutes(last.get("started_at"), last.get("completed_at"))
+                steps.append(dict(base, step="fix", limit=last.get("limit"), minutes=minutes, output=last.get("log") or "",
+                                  why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'was cancelled'} {len(tries)} times at this head"
+                                      f" (its limit {last.get('limit') or '?'} min, it ran {'?' if minutes is None else minutes} min): a fix round"))
+            continue
+        if concl in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS:
+            failed = [t for t in tries if str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS]
+            if len(failed) < FAILED_TRIES and len(tries) < CANCELLED_TRIES:
+                steps.append(dict(base, step="rerun", target="job", id=last.get("id"),
+                                  why=f"`{name}` failed (attempt {len(tries)}): it runs once more at the same head"))
+            else:
+                steps.append(dict(base, step="fix", limit=last.get("limit"),
+                                  minutes=_minutes(last.get("started_at"), last.get("completed_at")), output=last.get("log") or "",
+                                  why=f"`{name}` failed again at the same head: a fix round with its output"))
+    for name in required:
+        if name in by:
+            continue
+        # Absent: required, and no check run of it at the head. A run
+        # queued or in progress may still bring it; else it counts as a
+        # cancelled one, and the head's cancelled workflow runs run again.
+        if _workflow_busy(busy):
+            continue
+        dead = [r for r in busy if isinstance(r, dict) and str(r.get("conclusion") or "") in CANCELLED_CONCLUSIONS + FAILED_CONCLUSIONS]
+        fresh = [r for r in dead if int(r.get("run_attempt") or 1) < CANCELLED_TRIES]
+        if fresh:
+            for r in fresh:
+                steps.append({"step": "rerun", "target": "run", "id": r.get("id"), "check": name, "url": r.get("url") or "",
+                              "conclusion": "absent", "attempts": int(r.get("run_attempt") or 1),
+                              "why": f"`{name}` is required and absent at the head, its run ended before it: the run runs again"})
+        elif dead:
+            steps.append({"step": "fix", "check": name, "url": dead[-1].get("url") or "", "conclusion": "absent", "limit": None,
+                          "minutes": None, "output": "", "attempts": CANCELLED_TRIES,
+                          "why": f"`{name}` is required and still absent at the head after {CANCELLED_TRIES} attempts of its run: a fix round"})
+        else:
+            steps.append({"step": "absent", "check": name, "url": "", "conclusion": "absent",
+                          "why": f"`{name}` is required and no run at the head could bring it: nothing to run again"})
+    return steps
+
+
 EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
 
 
@@ -6235,15 +6553,17 @@ def prepr_error_line(log):
     return next((l for l in lines if LOG_MARK.search(l)), "") or next((l for l in lines if FAILING.search(l)), "")
 
 
-def main_head_verdict(line, runs, logs):
+def main_head_verdict(line, runs, logs, key=None):
     """Whether the agent's failed `make pre-pr` fails at the head of the
     default branch too (#1196): `red` with the jobs whose failed steps' log
     has its error line, `green` when every run there finished and none has
     it, `unknown` with why when it cannot be told (no error line, nothing
     finished there, a log that could not be read, runs still going). runs:
     the runs at that head (the newest of each workflow); logs: (job, log,
-    error) of their failed jobs. Pure."""
-    key = error_key(line)
+    error) of their failed jobs; `key`, the line's error_key when it was
+    kept apart (a stop's dx-main-key mark, #1392), else read from `line`.
+    Pure."""
+    key = error_key(line) if key is None else str(key)
     if not key:
         return "unknown", "its output has no error line to look for"
     if not [r for r in runs or [] if r.get("status") == "completed"]:
@@ -6258,17 +6578,65 @@ def main_head_verdict(line, runs, logs):
     return "green", []
 
 
-def main_red_stop_comment(number, issue_url, jobs, line, why):
+# #1392 C12: the commit of the default branch a stop on main's failure (or
+# on a tool the runner lacked) was compared with, as a mark the sweep reads.
+MAIN_SHA_MARK = "<!-- dx-main-sha: {sha} -->"
+MAIN_SHA_RE = re.compile(r"<!-- dx-main-sha: ([0-9a-f]{7,40}) -->")
+
+
+def main_sha_mark(sha):
+    """The mark of the main commit a stop was compared with; "" unread. Pure."""
+    return f"\n{MAIN_SHA_MARK.format(sha=sha)}" if re.fullmatch(r"[0-9a-f]{7,40}", str(sha or "")) else ""
+
+
+# #1392 C12: the error_key of the failed line a stop on main's failure was
+# compared with, as a JSON string, so the sweep compares main's log with
+# the key itself and never with the quoted line (quoted_line: backticks
+# made plain, secrets scrubbed, cut to 300 characters), which can miss it.
+MAIN_KEY_MARK = "<!-- dx-main-key: {key} -->"
+MAIN_KEY_RE = re.compile(r'<!-- dx-main-key: ("(?:[^"\\]|\\.)*") -->')
+MAIN_KEY_MAX = 1000
+
+
+def main_key_mark(line):
+    """The mark of a stop's error_key (#1392); "" when it has none, holds
+    a secret (scrub would change it) or is longer than MAIN_KEY_MAX. Pure."""
+    key = error_key(line)
+    if not key or scrub(key) != key or len(key) > MAIN_KEY_MAX:
+        return ""
+    return "\n" + MAIN_KEY_MARK.format(key=json.dumps(key).replace("<", "\\u003c").replace(">", "\\u003e"))
+
+
+def main_key_of(body):
+    """The error_key a stop's dx-main-key mark holds; "" without one. Pure."""
+    m = MAIN_KEY_RE.search(str(body or ""))
+    try:
+        key = json.loads(m.group(1)) if m else ""
+    except ValueError:
+        return ""
+    return key if isinstance(key, str) else ""
+
+
+def quoted_comparable(quoted):
+    """Whether a stop's quoted line (quoted_line) can stand for the line it
+    quotes in a comparison with main's log: not when quoting changed it (a
+    backtick made plain, a secret scrubbed, a line cut). Pure."""
+    q = str(quoted or "")
+    return bool(q) and "'" not in q and "[redacted]" not in q and not q.endswith("...")
+
+
+def main_red_stop_comment(number, issue_url, jobs, line, why, main_sha=""):
     """The stop comment when the agent's `make pre-pr` failed at a step that
     fails at the head of the default branch too (#1196): a stop (STOP, so
     the end reads it as the run's), its MAIN_RED_MARK and MAIN_RED_STOP,
     the issue it waits on, and no mention, nor `needs-human`. Pure."""
     runs = ", ".join(f"[{inline_text(scrub(str(j.get('name') or '')), 120)}]({j.get('html_url')})" for j in jobs
                      if str(j.get("html_url") or "").startswith("https://github.com/"))
-    return (f"{STOP}\n{MAIN_RED_MARK.format(number=number)}\n{MAIN_RED_STOP}\n**The autopilot stopped here, on a failure that is not this pull "
+    return (f"{STOP}\n{MAIN_RED_MARK.format(number=number)}\n{MAIN_RED_STOP}{main_sha_mark(main_sha)}{main_key_mark(line)}\n**The autopilot stopped here, on a failure that is not this pull "
             f"request's.** {inline_text(scrub(why), 600)}\n\n`make pre-pr` failed at a step that fails at the head of the default branch too "
             f"({runs}): {quoted_line(line)}\n\nSo nobody is asked for anything here. It waits on {issue_url}, the one issue of that failure; "
-            "when that issue closes the default branch is merged in here and the autopilot continues.\n\n" + AI_LINE)
+            "when that issue closes, or the default branch moves and passes that step, the default branch is merged in here and the "
+            "autopilot continues.\n\n" + AI_LINE)
 
 
 def superseded(run_id, run_head, pr_head, review_conclusion, newer_runs):
@@ -6688,7 +7056,20 @@ def refusal_note(refusal):
 
 
 def prompt_fix(repo, pr, rnd, max_rounds, ev=None, queue=False, conflicts=False, default="main", checks=False, conventions="", description_ok="", failed="", answered="",
-               retry=False, refusal=None):
+               retry=False, refusal=None, red_checks=None):
+    """The fix round's prompt; with `red_checks` (#1392 C5), the checks red
+    at the head come first, before the review's findings and anything
+    else."""
+    text = _prompt_fix(repo, pr, rnd, max_rounds, ev, queue, conflicts, default, checks, conventions, description_ok, failed, answered, retry, refusal)
+    note = red_checks_note(red_checks)
+    lead = "Follow the repository's AGENTS.md. "
+    if note and lead in text:
+        text = text.replace(lead, lead + note, 1)
+    return text
+
+
+def _prompt_fix(repo, pr, rnd, max_rounds, ev=None, queue=False, conflicts=False, default="main", checks=False, conventions="", description_ok="", failed="", answered="",
+                retry=False, refusal=None):
     # A whitespace-only answers file is no answer (#459).
     answered = (answered or "").strip()
     if answered:
@@ -7853,9 +8234,11 @@ A class on html.
           (dep["action"], dep["for"], dep["who"], "https://github.com/o/r/issues/7" in dep["why"]), ("wait", "dependency", "#7", True))
     check("#1347 C3: unread dependencies wait too; none, it starts",
           (ns(issue={"state": "OPEN", "labels": [], "blocked_by": ["unknown"]})["for"], nsa(issue={"state": "OPEN", "labels": [], "blocked_by": []})), ("dependency", ("spec", "start")))
-    states = {7: "closed", 9: "open"}
-    check("#1347 C3: the open blockers: the linked open ones and the marks' open ones, once each",
-          open_blockers([{"number": 3, "state": "open"}, {"number": 4, "state": "closed"}], "<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\n<!-- dx-depends: #9 -->\n<!-- dx-depends: #3 -->", states.get), [3, 9])
+    check("#1363: the open blockers, as refs, once each; no mark is read",
+          open_blockers([{"number": 3, "state": "open"}, {"number": 4, "state": "closed"}, {"ref": "o/x#3", "state": "open"}, {"number": 3, "state": "open"}], "o/r"), ["o/r#3", "o/x#3"])
+    asked = ns(issue={"state": "OPEN", "labels": ["accepted"], "blocked_by": [{"ref": "o/r#7", "why": "not planned", "name": "#7", "ask": "o/r#7"}]}, repo="o/r")
+    check("#1363 C3: a blocker closed as not planned holds it and asks whoever decides, its key given",
+          (asked["action"], asked["for"], asked.get("ask"), "not planned" in asked["why"]), ("wait", "dependency", "o/r#7", True))
     # C11 (#563): one change to the core at a time.
     core = ["scripts/autopilot.py", ".github/workflows/*.yml"]
     busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": [".github/workflows/issues.yml"]}]}
@@ -8690,8 +9073,8 @@ Clamp the value in Sum::add.
         check("#741 C1: this repository's round waits for every gate the review waits on and Test first (#972), and starts when one of them failed, on a ready pull request only",
               (here_fix.get("needs"), "needs.scripts.result == 'failure'" in here_trigger, [f"needs.{g}.result == 'failure'" in here_trigger for g in ("conventions", "actionlint")],
                "needs.review.outputs.blocking == 'true'" in here_trigger, trigger(here_fix).startswith("("), "!github.event.pull_request.draft" in guards(here_fix),
-               sorted(here_fix.get("needs")) == sorted(yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request.yml"), encoding="utf-8"))["jobs"]["review"]["needs"] + ["review", "test-first"])),
-              (["conventions", "actionlint", "scripts", "security-gate", "review", "test-first"], True, [True, True], True, True, True, True))
+               sorted(here_fix.get("needs")) == sorted(yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request.yml"), encoding="utf-8"))["jobs"]["review"]["needs"] + ["review", "test-first", "autopilot-key"])),
+              (["conventions", "actionlint", "scripts", "security-gate", "review", "test-first", "autopilot-key"], True, [True, True], True, True, True, True))
         # #928 C5: the edited workflow's round, with this repository's
         # guards but the edit's own (it runs only on `edited`), on a review
         # that run made (`fresh`), after the jobs that workflow has.
@@ -8700,7 +9083,7 @@ Clamp the value in Sum::add.
         fresh = "needs.review.outputs.fresh == 'true'"
         check("#928 C5: pull-request-edited.yml's autopilot-fix keeps pull-request.yml's guards, on a fresh review, after its own jobs",
               (edited_fix.get("uses"), (edited_fix.get("with") or {}).get("mode"), edited_fix.get("permissions"), edited_fix.get("secrets"),
-               sorted(edited_fix.get("needs") or []) == sorted(edited_wf["review"]["needs"] + ["review"]),
+               sorted(edited_fix.get("needs") or []) == sorted(edited_wf["review"]["needs"] + ["review", "autopilot-key"]),
                [g for g in guards(edited_fix) if g != fresh] == [g for g in guards(here_fix) if g != "github.event.action != 'edited'"],
                fresh in top_and(cond(edited_fix))),
               ("./.github/workflows/autopilot.yml", "fix", {"contents": "read"}, "inherit", True, True, True))
@@ -8784,11 +9167,12 @@ Clamp the value in Sum::add.
                guards(org_fix) == ["always()", clauses[0], theirs, "!github.event.pull_request.draft"] + clauses[2:4],
                top_and(cond(org_fix))[-1] == "(github.event.action != 'edited' || needs.review.outputs.fresh == 'true')"),
               (True, False, True, True, {"mode": "fix", "pr": "${{ format('{0}', github.event.pull_request.number) }}",
+                                         "round-of": "${{ needs.autopilot-key.outputs.issue }}",
                                          "description-ok": "${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}"}, {"contents": "read"}, "inherit", True, True))
         org_jobs = yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "org-pull-request.yml"), encoding="utf-8"))["jobs"]
         check("#741 C5: every other repository's round waits for the conventions, the security gate (#956), Test first (#972) and the review, and starts on any failing or a blocking review, on a ready pull request",
-              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first"]), "!github.event.pull_request.draft" in guards(org_fix)),
-              (["conventions", "security-gate", "review", "test-first"], ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", gate_clause("conventions"),
+              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first", "autopilot-key"]), "!github.event.pull_request.draft" in guards(org_fix)),
+              (["conventions", "security-gate", "review", "test-first", "autopilot-key"], ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", gate_clause("conventions"),
                                                              gate_clause("security-gate"), gate_clause("test-first"), DESCRIPTION_FIX]
                                                             + [cancel_clause(g) for g in ("conventions", "security-gate", "test-first")], True, True))
         check("#741 C5: the two triggers are the same apart from the gate list, which is each pipeline's own",
@@ -9228,6 +9612,67 @@ Clamp the value in Sum::add.
                                    prepr_comment(ENGINE, "sh: 1: wp: not found", "u", False), "a comment", ASK + "\nq")],
           ["silent, retried", "silent, to a person", "a check's network", "caps spent", "the agent's stop", "a finding of the review or G6",
            "conflict left", "other", "", ""])
+    # #1373: what a round that waited behind another round of its branch
+    # still has to do.
+    pend_c = [{"author": {"login": "m"}, "createdAt": "2026-12-19T07:00:00Z", "body": "short label"},
+              {"author": {"login": BOT}, "createdAt": "2026-12-19T07:50:00Z", "body": ASK + "\nq"}]
+    check("#1373 C3 pending: it waited, the round before read the answer and moved the head: done, no answer, no fix",
+          (lambda p: (p["waited"], p["answers"], p["fix"], DONE_BEFORE in p["done"]))(
+              pending(pend_c, {"m"}, "", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z", "2026-12-19T07:05:00Z")), (True, [], "", True))
+    check("#1373 C3 pending: with no start of the round before, an answer since the last end before the request is unread: not done",
+          pending(pend_c, {"m"}, "", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z")["done"], "")
+    check("#1373 C3 pending: never done when it did not wait, a time is unknown, or a fix is asked",
+          [pending(pend_c, {"m"}, f, r, h)["done"] for f, r, h in (("", "2026-12-19T08:00:00Z", "2026-12-19T07:45:00Z"),
+                                                                    ("", "", "2026-12-19T07:45:00Z"), ("blocks", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z"))],
+          ["", "", ""])
+    # The review of #1396: round 1 started before 07:00 and read the
+    # comments then; a decider wrote at 07:10, which asked this round
+    # (07:12), and round 1 ended with a question at 07:50. The comment is
+    # older than that end but nobody read it: the round runs, it is not done.
+    during = [{"author": {"login": BOT}, "createdAt": "2026-12-19T06:00:00Z", "body": STOP + "\ns"},
+              {"author": {"login": "m"}, "createdAt": "2026-12-19T07:10:00Z", "body": "use the blue one"},
+              {"author": {"login": BOT}, "createdAt": "2026-12-19T07:50:00Z", "body": ASK + "\nq"}]
+    check("#1373 C3 pending: a decider's comment made while the round before worked, older than its end, is not read: not done",
+          [pending(c, {"m"}, "", "2026-12-19T07:12:00Z", h, p)["done"] for c, h, p in ((during, "", ""), (during, "2026-12-19T07:40:00Z", ""),
+                                                                                       (during[1:], "", ""), (during, "", "2026-12-19T06:55:00Z"))],
+          ["", "", "", ""])
+    check("#1373 C3 pending: the same order with no decider's comment since the round before started: done",
+          [DONE_BEFORE in pending(c, {"m"}, "", "2026-12-19T07:12:00Z", "", p)["done"] for c, p in (([during[0], during[2]], ""), (during, "2026-12-19T07:11:00Z"))],
+          [True, True])
+    later = pend_c + [{"author": {"login": "m"}, "createdAt": "2026-12-19T07:55:00Z", "body": "and the icon"}]
+    check("#1373 C4 pending: a fix asked and a decider's comment since the last end: both, and not done",
+          (lambda p: (p["fix"], [a["text"] for a in p["answers"]], p["done"]))(
+              pending(later, {"m"}, "blocks", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z")), ("blocks", ["and the icon"], ""))
+    # #1392: the checks at an autopilot pull request's head.
+    def hc(i, concl="cancelled", log="##[error]The operation was canceled.", name="unit"):
+        return {"id": i, "name": name, "status": "completed", "conclusion": concl, "app": ACTIONS_APP, "url": f"u{i}", "log": log}
+    check("#1392 head_check_steps: cancelled re-runs to the third, failed once, then a round; passed the second time; absent; unread",
+          ([s["step"] for s in head_check_steps(["unit"], [hc(1)], [])], [s["step"] for s in head_check_steps(["unit"], [hc(1), hc(2), hc(3)], [])],
+           [s["step"] for s in head_check_steps(["unit"], [hc(1, "failure", "FAILED x")], [])],
+           [s["step"] for s in head_check_steps(["unit"], [hc(1, "failure", "FAILED x"), hc(2, "failure", "FAILED x")], [])],
+           [s["step"] for s in head_check_steps(["unit"], [hc(1, "failure", "FAILED x"), hc(2, "success", None)], [])],
+           [(s["step"], s["target"]) for s in head_check_steps(["unit"], [], [{"id": 5, "status": "completed", "conclusion": "cancelled", "run_attempt": 1}])],
+           [s["step"] for s in head_check_steps(None, [], [])], [s["step"] for s in head_check_steps(["unit"], [dict(hc(1), app="x")], [])]),
+          (["rerun"], ["fix"], ["rerun"], ["fix"], ["passed-second"], [("rerun", "run")], ["unreadable"], ["unreadable"]))
+    check("#1392 test_failed: a test's failure in the log; None unread", [test_failed("FAILED tests/x.py::t"), test_failed("canceled"), test_failed(None)],
+          [True, False, None])
+    check("#1392 core_can_move: a ready one, an accepted unblocked draft; not an unaccepted or blocked draft",
+          [core_can_move(False, [], [], [1]), core_can_move(True, ["accepted"], [], []), core_can_move(True, [], [], []),
+           core_can_move(True, ["accepted"], [], [3])], [True, True, False, False])
+    check("#1392 main_red_retry: main moved and green once; not at the same main, not still red",
+          [main_red_retry("a" * 40, "b" * 40, "success", None)[0], main_red_retry("a" * 40, "b" * 40, "success", "b" * 40)[0],
+           main_red_retry("a" * 40, "a" * 40, None, None)[0], main_red_retry("a" * 40, "b" * 40, "red", None)[0]], ["retry", "", "", ""])
+    check("#1392 red_checks_line: every red check, named, in a stop",
+          red_checks_line([{"check": "e2e", "conclusion": "timed_out", "limit": 30, "minutes": 30, "url": "https://github.com/o/r/actions/runs/1"}]),
+          "Red at its head: `e2e` (timed out, its limit 30 min, it ran 30 min, https://github.com/o/r/actions/runs/1).")
+    dep = {"number": 12, "author": {"login": "dependabot[bot]"}, "state": "OPEN"}
+    dep_fix = [{"step": "fix", "check": "unit", "why": "`unit` failed twice"}]
+    check("#1392 C8 dependabot_red_step: re-run, then open its issue, then supersede or close; never here, never a person's",
+          [dependabot_red_step("o/r", dep, [{"step": "rerun", "why": "x"}], None)[0], dependabot_red_step("o/r", dep, dep_fix, None)[0],
+           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u"}]})[0],
+           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
+           dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
+          ["rerun", "open", "supersede", "close", "", ""])
     if not failed:
         print("all tests passed")
     return failed
@@ -11201,7 +11646,7 @@ def conflicts_left(path, head, default):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def main_head_compare(repo, line):
+def main_head_compare(repo, line, key=None):
     """(verdict, jobs or why, sha) of main_head_verdict at the head of the
     default branch (#1196): its runs, the newest of each workflow, and the
     failed steps' logs of the failed jobs of its failed runs alone, at most
@@ -11219,7 +11664,7 @@ def main_head_compare(repo, line):
                 logs.append((j, "", f"more than {MAIN_LOGS_MAX} failed jobs"))
                 break
             logs.append((j, *job_log(repo, j["id"])))
-    verdict, got = main_head_verdict(line, runs, logs)
+    verdict, got = main_head_verdict(line, runs, logs, key)
     return verdict, got, sha
 
 
@@ -11245,11 +11690,138 @@ def stop_main_red(repo, number, pr, why, line, jobs, sha):
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"#{pr}'s board could not say it waits on {url}: {(r.stderr or r.stdout).strip()[:200]}")
-    gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_stop_comment(number_red, url, jobs, line, why)}")
+    gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_stop_comment(number_red, url, jobs, line, why, sha)}")
     print(f"Stopped on a failure the default branch has too: #{pr} waits on {url}, nobody mentioned.")
     if number:
         refresh_board(repo, number)
     return 0
+
+
+GREEN_ON_MAIN = ("success", "neutral", "skipped", "green")
+
+
+def main_red_retry(stop_sha, main_sha, check_on_main, tried_sha):
+    """#1392 C12, C13: whether the sweep tries once more a pull request the
+    autopilot stopped on a failure main had too, or on a tool the runner
+    lacked: `retry` when main moved past the commit the stop was compared
+    with (`stop_sha`, its dx-main-sha mark), that check's latest completed
+    run at main's head (`main_sha`) passed (`check_on_main`; None, it does
+    not run on main, counts as passing), and no retry was made at this
+    main yet (`tried_sha`, main_red_retry_sha on the pull request's board).
+    Returns (what, why). Pure."""
+    if not stop_sha or not main_sha:
+        return "", "the commit of main the stop was compared with, or main's head, could not be read"
+    if str(main_sha).startswith(str(stop_sha)) or str(stop_sha).startswith(str(main_sha)):
+        return "", f"main has not moved since the stop ({str(main_sha)[:7]})"
+    if tried_sha and (str(main_sha).startswith(str(tried_sha)) or str(tried_sha).startswith(str(main_sha))):
+        return "", f"it was tried again at this main ({str(main_sha)[:7]}): it waits for a person's answer or a later main"
+    if check_on_main is not None and str(check_on_main).lower() not in GREEN_ON_MAIN:
+        return "", f"the check still fails, or has not finished, at main's head ({str(main_sha)[:7]}: {check_on_main})"
+    return "retry", f"main moved from {str(stop_sha)[:7]} to {str(main_sha)[:7]} and the check passes there: main is merged in and it runs again"
+
+
+def main_stop_of(comments):
+    """The autopilot's last stop on a pull request (#1392 C12), when it is
+    one on main's failure (MAIN_RED_STOP) or on a tool the runner lacked
+    (an engine failure of `make pre-pr`): {cause, sha, at, line}, `sha` its
+    dx-main-sha mark ("" for a stop written before it), `line` the failed
+    step it quoted, `key` its error_key from its dx-main-key mark ("" for
+    a stop written before it). None when the last stop is another one, or there is
+    none. Only the bot's comments count. Pure."""
+    stops = [c for c in comments or [] if isinstance(c, dict) and (c.get("author") or {}).get("login") in BOT_LOGINS
+             and str(c.get("body") or "").startswith(STOP)]
+    if not stops:
+        return None
+    last = stops[-1]
+    body = str(last.get("body") or "")
+    m = MAIN_SHA_RE.search(body)
+    at = last.get("createdAt") or last.get("created_at") or ""
+    if MAIN_RED_STOP in body:
+        q = re.search(r"\): (.+?)\n\nSo nobody is asked", body, re.S)
+        return {"cause": "main-red", "sha": m.group(1) if m else "", "at": at, "line": q.group(1).strip() if q else "",
+                "key": main_key_of(body)}
+    if PREPR_MARK in body and "failed because the runner lacks" in body:
+        return {"cause": "tool", "sha": m.group(1) if m else "", "at": at, "line": "", "key": ""}
+    return None
+
+
+def main_sha_now(repo):
+    """The head commit of the default branch; "" when unread."""
+    try:
+        default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
+        return json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def main_sha_at(repo, when):
+    """The last commit of the default branch before `when` (a stop written
+    before its dx-main-sha mark, #1392 C12); "" when unread."""
+    try:
+        default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
+        got = json.loads(gh("api", f"repos/{repo}/commits?sha={urllib.parse.quote(default, safe='')}&until={urllib.parse.quote(str(when))}&per_page=1"))
+        return got[0]["sha"] if got else ""
+    except (RuntimeError, ValueError, KeyError, TypeError, IndexError):
+        return ""
+
+
+def main_red_retry_apply(repo, pr, issue, read=None):
+    """The sweep's retry of a pull request stopped on main's failure or a
+    missing tool (#1392 C12, C13): reads its last stop, main's head and
+    the check there, and on `retry` writes main_red_retry_sha on its board
+    first, adds `autopilot:continue` to its issue (on failure the mark is
+    put back and it raises) and then takes `needs-human` off (the engine's
+    own, on its own stop); the round merges main,
+    resolves the conflicts and runs the checks. Returns (what, why)."""
+    read = read or gh
+    info = json.loads(read("pr", "view", str(pr), "--repo", repo, "--json", "comments,labels,isDraft") or "{}")
+    stop = main_stop_of(info.get("comments") or [])
+    if not stop:
+        return "", "its last stop is not one on main's failure or a missing tool"
+    issue_labels = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]") or "[]") if issue else []
+    if not issue:
+        return "", "it closes no issue"
+    if "autopilot:continue" in issue_labels:
+        return "", "a continue is already asked for"
+    main_sha = main_sha_now(repo)
+    stop_sha = stop["sha"] or (main_sha_at(repo, stop["at"]) if stop["at"] else "")
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        return "", "its board was edited by hand"
+    check = None
+    if stop["cause"] == "main-red":
+        # The key the stop kept (dx-main-key); for an older stop, its quoted
+        # line only when quoting left it as the log has it: else main's log
+        # could miss it and a still-red main would read green.
+        if not stop.get("key") and not quoted_comparable(stop["line"]):
+            verdict = "unknown (the stop's quoted line is not the log's: it cannot be compared with main's)"
+        else:
+            try:
+                verdict, _, _ = main_head_compare(repo, stop["line"], key=stop.get("key") or None)
+            except (RuntimeError, ValueError, KeyError, TypeError) as err:
+                verdict = f"unread ({str(err)[:100]})"
+        # main_head_verdict: `red` it fails there, `green` it passes or
+        # does not run, else unknown (still running, unread).
+        check = "green" if verdict == "green" else verdict
+    what, why = main_red_retry(stop_sha, main_sha, check, board.get("main_red_retry_sha"))
+    if what != "retry":
+        return what, why
+    with contextlib.redirect_stdout(sys.stderr):
+        set_board(repo, pr, "pr", main_red_retry_sha=main_sha)
+    # The continue first: when it cannot be asked for, the board's mark is
+    # put back and `needs-human` stays, so the pull request is left as it
+    # was and the next sweep tries again; `needs-human` comes off only once
+    # the round is asked for.
+    try:
+        read("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    except RuntimeError:
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", main_red_retry_sha=board.get("main_red_retry_sha") or None)
+        raise
+    labels = [l.get("name") for l in info.get("labels") or []]
+    if "needs-human" in labels:
+        read("pr", "edit", str(pr), "--repo", repo, "--remove-label", "needs-human")
+    return what, why
 
 
 def red_closed_of(pr, repo, issue_labels=()):
@@ -11467,7 +12039,7 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
             why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
         print(f"::error::{why}")
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
-           stop_body(why, line, "Re-run the run's failed jobs once the outage ends (Re-run failed jobs on the run's page), or take it over.", run_url))
+           stop_body(why, line, "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", run_url))
         gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
         if number:
             try:
@@ -11485,6 +12057,436 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     if number:
         refresh_board(repo, number)
     return 0 if plan == "rerun" else 1
+
+
+def red_checks_load(repo, issue, pr, io=""):
+    """The red checks the sweep wrote on issue's board at pull request
+    pr's head (#1392 C5), set in RED_CHECKS_ENV for the stops, and with
+    `io` their output written to RED_CHECKS_LOG there. [] when none or
+    unread (a warning)."""
+    try:
+        board, intact = board_state(repo, issue)
+        head = pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::#{issue}'s red checks could not be read ({str(err)[:200]}).", file=sys.stderr)
+        return []
+    red = red_checks_of_board(board, head) if intact else []
+    os.environ[RED_CHECKS_ENV] = json.dumps(red)
+    if red and io:
+        with open(os.path.join(io, RED_CHECKS_LOG), "w", encoding="utf-8") as fh:
+            fh.write(scrub(str(board.get("red_checks_log") or "Their output could not be read: each check's run holds it.")))
+    return red
+
+
+def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, write=None, lanes=None):
+    """The open autopilot pull requests core_busy weighs (#1392 C6, C7):
+    {number, files, holds, released} each. A draft whose issue is not
+    accepted (nor a lane's) or is blocked by an open issue holds nothing:
+    it lets go of the core, keeps its branch, and `core_released` goes on
+    its issue's board once, so it waits its turn after the others when it
+    can move again. A read that fails keeps it holding. read, blocked_of,
+    board_of and write are gh, blockers, board_state and set_board's
+    stand-ins, for the tests."""
+    read = read or gh
+    blocked_of = blocked_of or blockers
+    board_of = board_of or board_state
+    write = write or set_board
+    lanes = policy_lane_labels() if lanes is None else lanes
+    out = []
+    for p in bots:
+        n = int(p.get("number") or 0)
+        files = [f.get("path") for f in p.get("files") or []]
+        issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
+        holds, released = True, False
+        if p.get("isDraft") and issues and n != int(mine or 0):
+            issue = issues[0]
+            try:
+                got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state") or "{}")
+                labels = [l.get("name") for l in got.get("labels") or []]
+                try:
+                    blocked = blocked_of(repo, issue)
+                except (RuntimeError, ValueError, OSError):
+                    blocked = None
+                holds = core_can_move(True, labels, lanes, blocked)
+                board = board_of(repo, issue)[0]
+                released = bool(board.get("core_released"))
+                if not holds and not released:
+                    with contextlib.redirect_stdout(sys.stderr):
+                        write(repo, issue, core_released=True)
+                    released = True
+                    print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
+                          file=sys.stderr)
+            except (RuntimeError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::{repo}#{n}: whether its draft can move could not be read ({str(err)[:200]}): it holds the core.", file=sys.stderr)
+                holds = True
+        out.append({"number": n, "files": files, "holds": holds, "released": released})
+    return out
+
+
+def job_limit(workflow_text, job_name):
+    """The `timeout-minutes` of the job named `job_name` (its key or its
+    `name:`, a reusable caller's "caller / job" by its last part) in a
+    workflow file's text; 360, GitHub's default, when the job sets none;
+    None when the file or the job cannot be read. Pure."""
+    try:
+        import yaml
+        doc = yaml.safe_load(workflow_text or "") or {}
+    except Exception:  # noqa: BLE001  a file that is not YAML reads as unread
+        return None
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict):
+        return None
+    wanted = {str(job_name or "").strip(), str(job_name or "").split(" / ")[-1].strip(), str(job_name or "").split(" / ")[0].strip()}
+    for key, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        name = str(job.get("name") or key)
+        if key in wanted or name in wanted or re.sub(r"\s*\(.*\)$", "", name) in wanted:
+            limit = job.get("timeout-minutes")
+            return int(limit) if isinstance(limit, (int, float)) or str(limit).isdigit() else 360
+    return None
+
+
+LOG_TAIL = 8000
+
+
+def read_head_checks(repo, sha, base, read=None):
+    """The three reads head_check_steps needs (#1392), with `read` (gh's
+    stand-in): the base branch's required checks (its rulesets and classic
+    protection; none is an empty list), the head's check runs with every
+    attempt, and the head's workflow runs. Logs and time limits only for a
+    check that is red. Each read that fails gives None for its part."""
+    read = read or gh
+    required = set()
+    try:
+        rules = json.loads(read("api", f"repos/{repo}/rules/branches/{base}", "--paginate", "--slurp") or "[]")
+        for page in rules:
+            for rule in page if isinstance(page, list) else [page]:
+                if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+                    for c in (rule.get("parameters") or {}).get("required_status_checks") or []:
+                        required.add(str(c.get("context") or ""))
+        # Classic protection's, as the branch's own read gives it (no
+        # administration permission needed).
+        branch = json.loads(read("api", f"repos/{repo}/branches/{base}") or "{}")
+        prot = ((branch.get("protection") or {}).get("required_status_checks") or {}) if isinstance(branch, dict) else {}
+        required.update(str(c) for c in prot.get("contexts") or [])
+        required = sorted(r for r in required if r)
+    except (RuntimeError, ValueError, TypeError, AttributeError):
+        required = None
+    runs = None
+    try:
+        pages = json.loads(read("api", f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100", "--paginate", "--slurp") or "[]")
+        runs = []
+        for page in pages:
+            for c in (page or {}).get("check_runs") or []:
+                m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
+                runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
+                             "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
+                             "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+    except (RuntimeError, ValueError, TypeError, AttributeError):
+        runs = None
+    busy = None
+    try:
+        pages = json.loads(read("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--paginate", "--slurp") or "[]")
+        busy = [{"id": r.get("id"), "status": r.get("status"), "conclusion": r.get("conclusion"), "run_attempt": r.get("run_attempt"),
+                 "url": r.get("html_url") or "", "path": r.get("path") or ""}
+                for page in pages for r in (page or {}).get("workflow_runs") or []]
+    except (RuntimeError, ValueError, TypeError, AttributeError):
+        busy = None
+    if runs:
+        latest = {}
+        for r in runs:
+            if r.get("app") == ACTIONS_APP and (r["name"] not in latest or int(r.get("id") or 0) > int(latest[r["name"]].get("id") or 0)):
+                latest[r["name"]] = r
+        paths = {r.get("id"): r.get("path") for r in busy or []}
+        for r in latest.values():
+            if r.get("status") != "completed" or r.get("conclusion") in GREEN_CONCLUSIONS:
+                continue
+            try:
+                r["log"] = scrub(read("api", f"repos/{repo}/actions/jobs/{r['id']}/logs") or "")[-LOG_TAIL:]
+            except RuntimeError:
+                r["log"] = None
+            path = paths.get(r.get("run_id"))
+            if path and r.get("conclusion") == "timed_out":
+                try:
+                    text = read("api", f"repos/{repo}/contents/{path}?ref={sha}", "-H", "Accept: application/vnd.github.raw")
+                    r["limit"] = job_limit(text, r["name"])
+                except RuntimeError:
+                    r["limit"] = None
+    return required, runs, busy
+
+
+def red_checks_of(steps):
+    """The red checks a fix round reads first (#1392 C5), for the issue's
+    board (`red_checks`): name, run link, conclusion, limit, minutes. Pure."""
+    return [{k: s.get(k) for k in ("check", "url", "conclusion", "limit", "minutes")} for s in steps or []
+            if isinstance(s, dict) and s.get("step") == "fix"]
+
+
+def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
+    """What the sweep does with head_check_steps' answer (#1392): every
+    `rerun` posted once (a job's, or a whole run's), the `fix` steps'
+    checks on the issue's board (`red_checks`, with the head) with their
+    output in `red_checks_log`, and a `passed-second` on the pull request's
+    board. One line per act on stdout. Returns the acts that failed."""
+    call = call or gh
+    board = board or set_board
+    failed = []
+    done = set()
+    for s in steps or []:
+        if not isinstance(s, dict) or s.get("step") != "rerun" or not s.get("id"):
+            continue
+        what = "jobs" if s.get("target") == "job" else "runs"
+        if (what, s["id"]) in done:
+            continue
+        done.add((what, s["id"]))
+        try:
+            call("api", "-X", "POST", f"repos/{repo}/actions/{what}/{s['id']}/rerun")
+            print(f"{repo}#{pr}: re-ran `{s.get('check')}` ({what[:-1]} {s['id']}, {s.get('url') or 'no link'}): {s.get('why')}")
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{pr}: `{s.get('check')}` could not be re-run ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(s.get("check"))
+    red = red_checks_of(steps)
+    if red and issue:
+        log = "\n\n".join(f"### {s.get('check')} ({s.get('conclusion')}, {s.get('url')})\n\n{scrub(str(s.get('output') or ''))[-LOG_TAIL:]}"
+                          for s in steps if isinstance(s, dict) and s.get("step") == "fix")
+        try:
+            board(repo, issue, red_checks=red, red_checks_head=head, red_checks_log=log[-3 * LOG_TAIL:])
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{issue}: its red checks could not be written on its board ({str(err)[:200]}).")
+            failed.append("red_checks")
+    second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
+              if isinstance(s, dict) and s.get("step") == "passed-second"]
+    if second and pr:
+        try:
+            board(repo, pr, "pr", passed_second=second, passed_second_head=head)
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{pr}: its board could not name the check that passed the second time ({str(err)[:200]}).")
+    return failed
+
+
+# --- a red Dependabot pull request of a product (#1392 C8) -----------------
+#
+# The maintainer's option 1 on #1392: the `dependabot-red` lane
+# (policy/autonomy.yml). The sweep re-runs a red check of a Dependabot pull
+# request as any (head_check_steps); once one is still red after its
+# re-runs, it opens one Task issue that names it, lane-accepted
+# (autonomy.dependabot_accepts). The autopilot works that issue on its own
+# branch; its pull request supersedes Dependabot's, which the sweep closes
+# with a link to it. When it cannot (its run stops, or the issue closes
+# unfinished), the sweep closes Dependabot's, the issue and the autopilot's
+# own with the reason and what would let the version in. Dependabot's
+# branch is never pushed to.
+DEPENDABOT_LANE = "dependabot-red"
+DEPENDABOT_CENTRAL = org.CENTRAL
+DEPENDABOT_MARK = "<!-- dx-lane: dependabot-red pr: {number} -->"
+DEPENDABOT_LET_IN = ("What would let the version in: a release of the dependency that fixes it, a change to the code that the "
+                     "autopilot could not make, or a pin of the dependency below this version in the manifest; Dependabot opens "
+                     "its pull request again for a later version.")
+
+
+def _labels(item):
+    got = (item or {}).get("labels") or []
+    if isinstance(got, dict):
+        got = got.get("nodes") or []
+    return [str(n.get("name") if isinstance(n, dict) else n) for n in got]
+
+
+def is_dependabot(pr):
+    """Whether Dependabot opened the pull request (either API's login)."""
+    who = str((((pr or {}).get("author") or (pr or {}).get("user") or {}).get("login")) or "").strip().lower()
+    return who in ("dependabot", "dependabot[bot]", "app/dependabot")
+
+
+def dependabot_red_step(repo, pr, head_steps, issue):
+    """(what, why) for a Dependabot pull request PR of REPO (#1392 C8):
+    `rerun` while its red checks have re-runs left (HEAD_STEPS,
+    head_check_steps' answer at its head); `open` the lane's issue once one
+    is still red after them; `supersede` it (closed with a link) once the
+    autopilot's own pull request of that issue (ISSUE, the open or closed
+    one that names it: number, url, state, stateReason, labels, prs, stop)
+    is open or merged; `close` it with the issue when the autopilot cannot
+    (its stop, `needs-human`, or the issue closed unfinished); "" for
+    nothing, with why. Never in the organisation's own repository, never a
+    pull request Dependabot did not open. Pure."""
+    if repo.split("/", 1)[-1].lower() == DEPENDABOT_CENTRAL.split("/", 1)[-1].lower():
+        return "", f"{repo} is the organisation's own: no lane takes its Dependabot pull requests"
+    if not is_dependabot(pr):
+        return "", "not a pull request of Dependabot"
+    number = (pr or {}).get("number")
+    if issue:
+        where = issue.get("url") or f"#{issue.get('number')}"
+        labels = _labels(issue)
+        mine = [p for p in issue.get("prs") or [] if isinstance(p, dict) and str(p.get("state") or "").upper() in ("OPEN", "MERGED")]
+        closed = str(issue.get("state") or "").upper() == "CLOSED"
+        if "needs-human" in labels or (closed and str(issue.get("stateReason") or "").upper() != "COMPLETED"):
+            why = " ".join(str(issue.get("stop") or "").split())[:600] or f"its issue {where} was closed unfinished"
+            return "close", why
+        if mine:
+            return "supersede", mine[0].get("url") or where
+        if closed:
+            return "supersede", where
+        return "", f"the autopilot works it on {where}"
+    if str((pr or {}).get("state") or "OPEN").upper() != "OPEN":
+        return "", f"#{number} is not open"
+    steps = [s for s in head_steps or [] if isinstance(s, dict)]
+    bad = [s for s in steps if s.get("step") == "unreadable"]
+    if bad:
+        return "", f"its checks could not be read ({bad[0].get('why')}): nothing starts"
+    fix = [s for s in steps if s.get("step") == "fix"]
+    if fix:
+        return "open", "; ".join(str(s.get("why") or f"`{s.get('check')}` is red") for s in fix) + ", after its re-runs"
+    if any(s.get("step") == "rerun" for s in steps):
+        return "rerun", "; ".join(str(s.get("why")) for s in steps if s.get("step") == "rerun")
+    return "", "no required check is red at its head"
+
+
+def dependabot_red_issue(repo, pr, fix_steps):
+    """{title, body} of the lane's issue for Dependabot's pull request PR
+    (#1392 C8): Type Task, the lane's mark first, its PRD read from the pull
+    request and its red checks (FIX_STEPS, head_check_steps' `fix` steps,
+    with their output), which passes the issue schema. Pure."""
+    number = int(pr["number"])
+    title = " ".join(str(pr.get("title") or "").split())[:120] or f"Dependabot's update #{number}"
+    branch = str(pr.get("headRefName") or "")
+    sha = str(pr.get("headRefOid") or "")
+    url = pr.get("url") or f"https://github.com/{repo}/pull/{number}"
+    lines = [DEPENDABOT_MARK.format(number=number), "### Problem", "",
+             f"Dependabot's pull request #{number} ({url}), {code_span(title)}, has a required check still red after its re-runs, so "
+             "the new version cannot merge as it is.", ""]
+    for s in fix_steps or []:
+        if not isinstance(s, dict) or s.get("step") != "fix":
+            continue
+        lines.append(f"- {code_span(s.get('check'), 100)}: {inline_text(s.get('why'), 300)} ({s.get('url') or 'no link'})")
+        out = str(s.get("output") or "").strip()
+        if out:
+            lines += ["", fenced(out.splitlines()[-40:])]
+        lines.append("")
+    lines += ["### Scope", "",
+              f"- Make the code work with the version Dependabot's #{number} brings: start from its branch {code_span(branch)}"
+              + (f" (its head `{sha[:12]}`)" if re.fullmatch(r"[0-9a-f]{40}", sha) else "")
+              + ", merged into this issue's own branch, and fix what the new version breaks.",
+              f"- This issue's pull request supersedes #{number}: the sweep closes #{number} with a link to it. Never push to "
+              "Dependabot's branch.",
+              "- When it cannot be made to work, stop with the reason and what would let the version in (a release that fixes it, "
+              "a pin): the sweep closes both.", "",
+              "### Out of scope", "",
+              "- Any other dependency's update.",
+              "- Skipping, deleting or weakening a failing test to make the check green.", "",
+              "### Acceptance criteria", "",
+              f"- C1: Given the version Dependabot's #{number} brings, when the required checks run at this issue's pull request, "
+              "then they pass.", "",
+              "### Criticality", "", "Normal", ""]
+    return {"title": f"Dependabot's update fails its checks: {title}"[:200], "body": "\n".join(lines)}
+
+
+def dependabot_red_comment(what, why=""):
+    """The sweep's comment when it closes Dependabot's pull request, the
+    lane's issue or the autopilot's own (#1392 C8): `supersede`, with the
+    link of the pull request that takes its place; `close`, with the
+    reason and what would let the version in. Pure."""
+    if what == "supersede":
+        link = why if re.fullmatch(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:pull|issues)/\d+", str(why or "")) else "the autopilot's own pull request"
+        return (f"Superseded by {link}: the autopilot took this update on its own branch, which makes the code "
+                f"work with the new version (the `{DEPENDABOT_LANE}` lane). Closed by the engine; Dependabot's branch was never "
+                f"pushed to.\n\n{AI_LINE}")
+    return (f"Closed: the autopilot could not make the code work with this version. Why: {inline_text(why, 600)}\n\n"
+            f"{DEPENDABOT_LET_IN}\n\n{AI_LINE}")
+
+
+def stop_reason_of(comments):
+    """The reason of the last stop the bot wrote (STOP) in COMMENTS (the
+    REST API's), one line, or "". Pure."""
+    for c in reversed(comments or []):
+        body = str((c or {}).get("body") or "")
+        if body.startswith(STOP) and str(((c.get("user") or {}).get("login")) or "").lower().removesuffix("[bot]") in {b.lower().removesuffix("[bot]") for b in BOT_LOGINS}:
+            first = next((ln for ln in body.splitlines()[1:] if ln.strip()), "")
+            return " ".join(first.replace("**The autopilot stopped here.**", "").split())[:600]
+    return ""
+
+
+def dependabot_red_items(repo, read=None):
+    """What `dependabot-red` acts on (#1392 C8): [(pr, issue)], each open
+    Dependabot pull request with the lane's issue that names it (or None),
+    and each lane issue stopped or closed unfinished whose Dependabot pull
+    request is no longer open (the autopilot's own to close). Raised when a
+    list cannot be read."""
+    read = read or gh
+    prs = json.loads(read("pr", "list", "--repo", repo, "--author", "app/dependabot", "--state", "open", "--limit", "100",
+                          "--json", "number,title,author,headRefName,headRefOid,baseRefName,url,state") or "[]")
+    issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
+                             "--json", "number,state,stateReason,labels,url,body") or "[]")
+    mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
+                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+    by_pr = {}
+    for i in sorted(issues, key=lambda i: int(i.get("number") or 0)):
+        m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
+        if not m or m.group(1) != DEPENDABOT_LANE:
+            continue
+        i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+        by_pr[int(m.group(2))] = i
+    out = [(p, by_pr.pop(int(p["number"]), None)) for p in prs]
+    for number, i in sorted(by_pr.items()):
+        if "needs-human" in _labels(i) and str(i.get("state") or "").upper() == "OPEN":
+            out.append(({"number": number, "author": {"login": "app/dependabot"}, "state": "CLOSED"}, i))
+    return out
+
+
+def dependabot_red_apply(repo, apply=False, read=None):
+    """The sweep's pass over Dependabot's pull requests of REPO (#1392 C8):
+    one line per act on stdout; returns the acts that failed."""
+    read = read or gh
+    failed = []
+    if repo.split("/", 1)[-1].lower() == DEPENDABOT_CENTRAL.split("/", 1)[-1].lower():
+        print(f"{repo}: the organisation's own; no lane takes its Dependabot pull requests.")
+        return failed
+    ok, why = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
+    if not ok:
+        print(f"{repo}: {why}: no red Dependabot pull request is taken.")
+        return failed
+    for pr, issue in dependabot_red_items(repo, read):
+        n = pr.get("number")
+        steps = []
+        if issue is None:
+            required, runs, busy = read_head_checks(repo, pr.get("headRefOid") or "", pr.get("baseRefName") or "main", read)
+            steps = head_check_steps(required, runs, busy)
+        if issue and "needs-human" in _labels(issue) and not issue.get("stop"):
+            try:
+                said = issue_comments(repo, issue["number"])
+                for p in issue.get("prs") or []:
+                    said += issue_comments(repo, p["number"])
+                issue["stop"] = stop_reason_of(sorted(said, key=lambda c: str(c.get("created_at") or "")))
+            except (RuntimeError, ValueError, KeyError):
+                issue["stop"] = ""
+        what, why = dependabot_red_step(repo, pr, steps, issue)
+        print(f"{repo}#{n}: {what or 'nothing'}: {why}")
+        if not apply or not what:
+            continue
+        try:
+            if what == "rerun":
+                failed += head_checks_apply(repo, n, "", pr.get("headRefOid") or "", steps, call=read)
+            elif what == "open":
+                got = dependabot_red_issue(repo, pr, steps)
+                made = read("api", "-X", "POST", f"repos/{repo}/issues", "-f", f"title={got['title']}", "-f", f"body={got['body']}",
+                            "-f", "labels[]=lane:dependabot-red", "-f", "type=Task", "--jq", ".html_url")
+                print(f"{repo}#{n}: opened {made.strip()} for the autopilot")
+            elif what == "supersede":
+                read("pr", "close", str(n), "--repo", repo, "--comment", dependabot_red_comment("supersede", why))
+                print(f"{repo}#{n}: closed, superseded by {why}")
+            elif what == "close":
+                text = dependabot_red_comment("close", why)
+                if str(pr.get("state") or "").upper() == "OPEN":
+                    read("pr", "close", str(n), "--repo", repo, "--comment", text)
+                if str(issue.get("state") or "").upper() == "OPEN":
+                    read("issue", "close", str(issue["number"]), "--repo", repo, "--reason", "not planned", "--comment", text)
+                for p in issue.get("prs") or []:
+                    if str(p.get("state") or "").upper() == "OPEN":
+                        read("pr", "close", str(p["number"]), "--repo", repo, "--comment", text)
+                print(f"{repo}#{n}: closed with its issue #{issue.get('number')}: {why}")
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{n}: {what} failed ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+    return failed
 
 
 def main(argv):
@@ -12281,17 +13283,23 @@ def main(argv):
             body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
         else:
             body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,files,author,closingIssuesReferences",
+        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,isDraft,files,author,closingIssuesReferences",
                                "--limit", "100") or "[]")
         bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
-        others = [{"number": p["number"], "files": [f.get("path") for f in p.get("files") or []]} for p in bots]
         mine = int(pr or 0)
         if not mine and number:
             own = [p["number"] for p in bots if any(str(c.get("number")) == str(number) for c in p.get("closingIssuesReferences") or [])]
             mine = min(own) if own else 0
+        others = core_others(repo, bots, mine)
         import deciders  # the Spec's files, read as who-decides reads them
         spec = deciders.spec_files(body)
-        busy = core_busy(spec + files, core, others, mine)
+        mine_released = False
+        if number:
+            try:
+                mine_released = bool(board_state(repo, number)[0].get("core_released"))
+            except (RuntimeError, ValueError):
+                mine_released = False
+        busy = core_busy(spec + files, core, others, mine, mine_released)
         if busy and argv[:1] == ["core-diff"]:
             undeclared = core_undeclared(spec, files, core)
             # The board's own line goes to stderr: stdout is the number.
@@ -12377,7 +13385,7 @@ def main(argv):
                 print(f"::error::{why}")
                 url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
                 gh("issue", "comment", str(number), "--repo", repo, "--body",
-                   stop_body(why, f"::error::{why}", "Re-run the run's failed jobs from its page, or take it over.", url))
+                   stop_body(why, f"::error::{why}", "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", url))
                 gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
         if what in ("rerun", "clear"):
             set_board(repo, number, infra_rerun=None)
@@ -12448,7 +13456,8 @@ def main(argv):
                                checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True,
                                own_failed=got.get("own_failed") is True,
                                idle_hours=idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]),
-                               pr_board=got.get("pr_board") if isinstance(got.get("pr_board"), dict) else {})
+                               pr_board=got.get("pr_board") if isinstance(got.get("pr_board"), dict) else {},
+                               head_steps=got.get("head_steps") if isinstance(got.get("head_steps"), list) else None)
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["merge-main"]:
@@ -12464,6 +13473,53 @@ def main(argv):
         elif rc == 2:
             print(f"::warning::origin/{args[0] if args else 'main'} could not be merged into the checkout.", file=sys.stderr)
         return rc
+    if argv[:1] == ["head-checks"]:
+        # #1392: `head-checks <sha>` for pull request PR on base BASE: the
+        # checks at its head, every attempt, and one step for each red,
+        # cancelled or absent one (head_check_steps), as JSON. With
+        # `--apply` (ISSUE, its issue): the re-runs posted and the boards
+        # written (head_checks_apply), each act one line on stderr.
+        args = [a for a in argv[1:] if not a.startswith("--")]
+        sha = args[0] if args else ""
+        if "--apply" in argv[1:]:
+            try:
+                steps = json.load(sys.stdin)
+            except ValueError as err:
+                print(f"head-checks --apply needs head-checks' JSON on stdin ({err})", file=sys.stderr)
+                return 64
+            with contextlib.redirect_stdout(sys.stderr):
+                bad = head_checks_apply(repo, pr, os.environ.get("ISSUE", ""), sha, steps if isinstance(steps, list) else [])
+            return 1 if bad else 0
+        required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main")
+        steps = head_check_steps(required, runs, busy)
+        for s in steps:
+            print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
+        print(json.dumps(steps))
+        return 0
+    if argv[:1] == ["dependabot-red"]:
+        # #1392 C8: `dependabot-red [--apply]` for GITHUB_REPOSITORY: each
+        # open Dependabot pull request of a product, its red checks re-run,
+        # then the `dependabot-red` lane's issue opened, Dependabot's
+        # superseded by the autopilot's own, or both closed when it cannot
+        # (dependabot_red_apply). One line per act; exit 1 when one failed.
+        try:
+            bad = dependabot_red_apply(repo, "--apply" in argv[1:])
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"{repo}: its Dependabot pull requests could not be read ({str(err)[:200]}): nothing starts.")
+            return 2
+        return 1 if bad else 0
+    if argv[:1] == ["main-red-retry"]:
+        # #1392 C12, C13: pull request PR, issue NUMBER: tried once more
+        # when main moved past its stop on main's failure (or a missing
+        # tool) and passes there (main_red_retry_apply). Prints what and
+        # why; exit 0 when it asked for the round, 1 when not, 2 unread.
+        try:
+            what, why = main_red_retry_apply(repo, pr, number)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"{repo}#{pr}: whether to try it again after main moved could not be read ({str(err)[:200]})")
+            return 2
+        print(f"{repo}#{pr}: {'tried again' if what == 'retry' else 'not tried again'}: {why}")
+        return 0 if what == "retry" else 1
     if argv[:1] == ["head-gates-failed"]:
         # #1292 C3: `head-gates-failed <sha>` prints `true` when a gate a
         # fix round fixes (failed_gates) failed at that commit, `false`
@@ -13130,6 +14186,9 @@ def main(argv):
         print(why)
         return 0 if ok else 1
     if argv[:1] == ["end"]:
+        # #1392 C5: a stop of a round on checks red at the head names them.
+        if pr and number:
+            red_checks_load(repo, number, pr)
         mode = os.environ.get("MODE", "start")
         core_wait = os.environ.get("CORE", "")
         if core_wait and pr:
@@ -13317,7 +14376,8 @@ def main(argv):
                 print("It failed with the same failure as the round before: the autopilot stops (#682).")
             # Before the continue: the next run's prep reads this comment.
             gh("pr", "comment", str(pr), "--repo", repo, "--body", prepr_comment(prepr_verdict, tail, run_url, v == "continue", repeated,
-                                                                                  read_attempts(".dx-out")))
+                                                                                  read_attempts(".dx-out"),
+                                                                                  main_sha_now(repo) if engine else ""))
             if engine or repeated:
                 # #682: an engine failure, or the same failure twice, stops
                 # the run; a person has it.
@@ -13476,6 +14536,19 @@ def main(argv):
         print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true", from_more=os.environ.get("FROM_MORE") == "true",
                   since_at=os.environ.get("SINCE", "")))
         return 0
+    if argv[:1] == ["pending"]:
+        # #1373: what a round still has to do when it starts, as JSON
+        # (`pending`): COMMENTS (the pull request's, its review threads'
+        # and the issue's, JSON list), DECIDERS (one login per line), FIX
+        # (why a fix is asked at the head, or nothing), REQUESTED_AT (when
+        # this round's run was created), HEAD_AT (the head's commit) and
+        # PREV_STARTED_AT (when the round before started, its board's
+        # `round_started`).
+        with open(os.environ["COMMENTS"], encoding="utf-8") as fh:
+            comments = json.load(fh)
+        print(json.dumps(pending(comments, deciders_of(os.environ), os.environ.get("FIX", ""),
+                                 os.environ.get("REQUESTED_AT", ""), os.environ.get("HEAD_AT", ""), os.environ.get("PREV_STARTED_AT", ""))))
+        return 0
     if argv[:1] in (["others"], ["others-comment"]):
         # COMMENTS (the pull request's and the issue's), DECIDERS: the
         # others' comments since the question (#287). `others` prints the isolated
@@ -13579,13 +14652,15 @@ def main(argv):
                 refusal = refusal_of(st, pr_json(repo, os.environ["PR"], "headRefOid").get("headRefOid") or "")
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"::warning::#{os.environ.get('PR')}'s board could not be read for G7's finding ({str(err)[:200]}).", file=sys.stderr)
+        red = red_checks_load(repo, number, os.environ.get("PR", ""), os.environ.get(IO_ENV, ""))
         print(prompt_fix(os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ.get("ROUND", "1"), pol.get("autopilot-rounds", 3), ev,
                          queue=os.environ.get("QUEUE") == "true", conflicts=os.environ.get("CONFLICTS") == "true",
                          default=os.environ.get("DEFAULT") or "main",
                          checks=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], CHECKS_LOG)),
                          conventions=read_io(CONVENTIONS_LOG), description_ok=os.environ.get("DESCRIPTION_OK", ""),
                          failed=read_io(CHECKS_LOG), answered=read_file_env("ANSWERS"),
-                         retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal))
+                         retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal,
+                         red_checks=red))
         return 0
     if argv[:1] == ["second-asked"]:
         # #1391 C6, for claude-review.yml: whether the second review runs.

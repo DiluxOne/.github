@@ -178,7 +178,7 @@ def test_c1_on_a_person_s_pull_request_the_comment_asks_for_a_re_run_and_the_boa
     assert ran.code == 1 and "no structured verdict" not in ran.stdout
     body = next(c for c in ran.calls if c[:3] == ["gh", "pr", "comment"])
     body = body[body.index("--body") + 1]
-    assert "waits for the model's usage limit until " in body and "re-run the job then" in body, body
+    assert "waits for the model's usage limit until " in body and "reviewed again on its next push" in body, body
     assert not ap.board_state("o/r", 9, "pr")[0].get("model_limited")
 
 

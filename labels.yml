@@ -41,6 +41,7 @@ labels:
 - {name: "lane:org-sync", color: "1D76DB", description: "Opened by scripts/sync-repos.py to bring this repository in line with DiluxOne/.github"}
 - {name: "lane:adopt", color: "1D76DB", description: "Adopt <repository>: a maintainer accepting it adds it to repos.yml and adopts it (org-adopt.yml)"}
 - {name: "lane:release", color: "1D76DB", description: "Release X.Y.Z: a person accepting it is the decision to publish"}
+- {name: "lane:dependabot-red", color: "1D76DB", description: "A product's Dependabot update still red after its re-runs, taken by the autopilot"}
 - {name: "lane:security-carry", color: "0E8A16", description: "A released security patch's fix, carried into the default branch"}
 - {name: autopilot, color: "1D76DB", description: "Opened by the autopilot from an accepted issue"}
 - {name: "autopilot:continue", color: "1D76DB", description: "On an issue: the autopilot continues its draft pull request, or starts it"}
