@@ -442,6 +442,19 @@ jobs:
             # from before #1305; one edited by hand or unread reads as none.
             pr_board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" ITEM=pr python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || pr_board='{}'
             jq -e 'type == "object"' >/dev/null 2>&1 <<<"$pr_board" || pr_board='{}'
+            # #1392 C12, C13: stopped on a failure main had too, or on a
+            # tool the runner lacked (`main_red_stop` on its board, or
+            # `needs-human`): once main moved past the stop's commit and
+            # passes that check, it is tried once more at that main
+            # (main_red_retry_sha), never under its issue's run.
+            if [ -n "$issue" ] && grep -q '"main-red-retry"' .dx-central/scripts/autopilot.py \
+                && { jq -e '.main_red_stop == true' >/dev/null <<<"$pr_board" || jq -e 'any(.labels[]; .name == "needs-human")' >/dev/null <<<"$pr"; }; then
+              busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+              if [ -z "$busy" ]; then
+                rc=0; GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py main-red-retry || rc=$?
+                [ "$rc" -ne 0 ] || continue
+              fi
+            fi
             # #1392: the checks at its head, draft or ready, every attempt:
             # one step for each red, cancelled or absent one (re-run, fix
             # round, passed the second time, or unreadable: nothing starts,

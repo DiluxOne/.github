@@ -4314,7 +4314,7 @@ def tail_error(tail):
     return lines[-1] if lines else ""
 
 
-def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=None):
+def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=None, main_sha=""):
     """The comment of a `make pre-pr` that did not pass after the agent's
     step (#673): what happened, what comes next, and the output's excerpt
     (what failed, then its tail, #679) in a fence nothing in it can close,
@@ -4348,7 +4348,8 @@ def prepr_comment(verdict, tail, run_url, continues, repeated=False, attempts=No
         nxt = re.sub(r" A person takes it from here \(`needs-human`\):.*$", " A person takes it from here (`needs-human`).", nxt)
         return stop_body(f"run in full after the agent's step, so the pull request stays a draft. {nxt}\n\nWhat failed, and the last lines "
                          f"of its output:\n\n{fence}text\n{tail}\n{fence}", tail_error(tail), action, run_url,
-                         mark=f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->", lead=f"**`make pre-pr` {how}**,")
+                         mark=f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->" + (main_sha_mark(main_sha) if verdict == ENGINE else ""),
+                         lead=f"**`make pre-pr` {how}**,")
     return (f"{mark}\n<!-- {SIG_MARK} {failure_signature(tail)} -->\n**`make pre-pr` {how}**, run in full after the agent's step, so the pull request stays a draft. "
             f"{nxt} What it did is in [the run]({run_url}).\n\nWhat failed, and the last lines of its output:\n\n{fence}text\n{tail}\n{fence}\n\n{AI_LINE}")
 
@@ -6176,17 +6177,29 @@ def main_head_verdict(line, runs, logs):
     return "green", []
 
 
-def main_red_stop_comment(number, issue_url, jobs, line, why):
+# #1392 C12: the commit of the default branch a stop on main's failure (or
+# on a tool the runner lacked) was compared with, as a mark the sweep reads.
+MAIN_SHA_MARK = "<!-- dx-main-sha: {sha} -->"
+MAIN_SHA_RE = re.compile(r"<!-- dx-main-sha: ([0-9a-f]{7,40}) -->")
+
+
+def main_sha_mark(sha):
+    """The mark of the main commit a stop was compared with; "" unread. Pure."""
+    return f"\n{MAIN_SHA_MARK.format(sha=sha)}" if re.fullmatch(r"[0-9a-f]{7,40}", str(sha or "")) else ""
+
+
+def main_red_stop_comment(number, issue_url, jobs, line, why, main_sha=""):
     """The stop comment when the agent's `make pre-pr` failed at a step that
     fails at the head of the default branch too (#1196): a stop (STOP, so
     the end reads it as the run's), its MAIN_RED_MARK and MAIN_RED_STOP,
     the issue it waits on, and no mention, nor `needs-human`. Pure."""
     runs = ", ".join(f"[{inline_text(scrub(str(j.get('name') or '')), 120)}]({j.get('html_url')})" for j in jobs
                      if str(j.get("html_url") or "").startswith("https://github.com/"))
-    return (f"{STOP}\n{MAIN_RED_MARK.format(number=number)}\n{MAIN_RED_STOP}\n**The autopilot stopped here, on a failure that is not this pull "
+    return (f"{STOP}\n{MAIN_RED_MARK.format(number=number)}\n{MAIN_RED_STOP}{main_sha_mark(main_sha)}\n**The autopilot stopped here, on a failure that is not this pull "
             f"request's.** {inline_text(scrub(why), 600)}\n\n`make pre-pr` failed at a step that fails at the head of the default branch too "
             f"({runs}): {quoted_line(line)}\n\nSo nobody is asked for anything here. It waits on {issue_url}, the one issue of that failure; "
-            "when that issue closes the default branch is merged in here and the autopilot continues.\n\n" + AI_LINE)
+            "when that issue closes, or the default branch moves and passes that step, the default branch is merged in here and the "
+            "autopilot continues.\n\n" + AI_LINE)
 
 
 def superseded(run_id, run_head, pr_head, review_conclusion, newer_runs):
@@ -11166,11 +11179,120 @@ def stop_main_red(repo, number, pr, why, line, jobs, sha):
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"#{pr}'s board could not say it waits on {url}: {(r.stderr or r.stdout).strip()[:200]}")
-    gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_stop_comment(number_red, url, jobs, line, why)}")
+    gh("api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={main_red_stop_comment(number_red, url, jobs, line, why, sha)}")
     print(f"Stopped on a failure the default branch has too: #{pr} waits on {url}, nobody mentioned.")
     if number:
         refresh_board(repo, number)
     return 0
+
+
+GREEN_ON_MAIN = ("success", "neutral", "skipped", "green")
+
+
+def main_red_retry(stop_sha, main_sha, check_on_main, tried_sha):
+    """#1392 C12, C13: whether the sweep tries once more a pull request the
+    autopilot stopped on a failure main had too, or on a tool the runner
+    lacked: `retry` when main moved past the commit the stop was compared
+    with (`stop_sha`, its dx-main-sha mark), that check's latest completed
+    run at main's head (`main_sha`) passed (`check_on_main`; None, it does
+    not run on main, counts as passing), and no retry was made at this
+    main yet (`tried_sha`, main_red_retry_sha on the pull request's board).
+    Returns (what, why). Pure."""
+    if not stop_sha or not main_sha:
+        return "", "the commit of main the stop was compared with, or main's head, could not be read"
+    if str(main_sha).startswith(str(stop_sha)) or str(stop_sha).startswith(str(main_sha)):
+        return "", f"main has not moved since the stop ({str(main_sha)[:7]})"
+    if tried_sha and (str(main_sha).startswith(str(tried_sha)) or str(tried_sha).startswith(str(main_sha))):
+        return "", f"it was tried again at this main ({str(main_sha)[:7]}): it waits for a person's answer or a later main"
+    if check_on_main is not None and str(check_on_main).lower() not in GREEN_ON_MAIN:
+        return "", f"the check still fails, or has not finished, at main's head ({str(main_sha)[:7]}: {check_on_main})"
+    return "retry", f"main moved from {str(stop_sha)[:7]} to {str(main_sha)[:7]} and the check passes there: main is merged in and it runs again"
+
+
+def main_stop_of(comments):
+    """The autopilot's last stop on a pull request (#1392 C12), when it is
+    one on main's failure (MAIN_RED_STOP) or on a tool the runner lacked
+    (an engine failure of `make pre-pr`): {cause, sha, at, line}, `sha` its
+    dx-main-sha mark ("" for a stop written before it), `line` the failed
+    step it quoted. None when the last stop is another one, or there is
+    none. Only the bot's comments count. Pure."""
+    stops = [c for c in comments or [] if isinstance(c, dict) and (c.get("author") or {}).get("login") in BOT_LOGINS
+             and str(c.get("body") or "").startswith(STOP)]
+    if not stops:
+        return None
+    last = stops[-1]
+    body = str(last.get("body") or "")
+    m = MAIN_SHA_RE.search(body)
+    at = last.get("createdAt") or last.get("created_at") or ""
+    if MAIN_RED_STOP in body:
+        q = re.search(r"\): (.+?)\n\nSo nobody is asked", body, re.S)
+        return {"cause": "main-red", "sha": m.group(1) if m else "", "at": at, "line": q.group(1).strip() if q else ""}
+    if PREPR_MARK in body and "failed because the runner lacks" in body:
+        return {"cause": "tool", "sha": m.group(1) if m else "", "at": at, "line": ""}
+    return None
+
+
+def main_sha_now(repo):
+    """The head commit of the default branch; "" when unread."""
+    try:
+        default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
+        return json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def main_sha_at(repo, when):
+    """The last commit of the default branch before `when` (a stop written
+    before its dx-main-sha mark, #1392 C12); "" when unread."""
+    try:
+        default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
+        got = json.loads(gh("api", f"repos/{repo}/commits?sha={urllib.parse.quote(default, safe='')}&until={urllib.parse.quote(str(when))}&per_page=1"))
+        return got[0]["sha"] if got else ""
+    except (RuntimeError, ValueError, KeyError, TypeError, IndexError):
+        return ""
+
+
+def main_red_retry_apply(repo, pr, issue, read=None):
+    """The sweep's retry of a pull request stopped on main's failure or a
+    missing tool (#1392 C12, C13): reads its last stop, main's head and
+    the check there, and on `retry` writes main_red_retry_sha on its board
+    first, takes `needs-human` off (the engine's own, on its own stop) and
+    adds `autopilot:continue` to its issue, whose round merges main,
+    resolves the conflicts and runs the checks. Returns (what, why)."""
+    read = read or gh
+    info = json.loads(read("pr", "view", str(pr), "--repo", repo, "--json", "comments,labels,isDraft") or "{}")
+    stop = main_stop_of(info.get("comments") or [])
+    if not stop:
+        return "", "its last stop is not one on main's failure or a missing tool"
+    issue_labels = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]") or "[]") if issue else []
+    if not issue:
+        return "", "it closes no issue"
+    if "autopilot:continue" in issue_labels:
+        return "", "a continue is already asked for"
+    main_sha = main_sha_now(repo)
+    stop_sha = stop["sha"] or (main_sha_at(repo, stop["at"]) if stop["at"] else "")
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        return "", "its board was edited by hand"
+    check = None
+    if stop["cause"] == "main-red":
+        try:
+            verdict, _, _ = main_head_compare(repo, stop["line"])
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            verdict = f"unread ({str(err)[:100]})"
+        # main_head_verdict: `red` it fails there, `green` it passes or
+        # does not run, else unknown (still running, unread).
+        check = "green" if verdict == "green" else verdict
+    what, why = main_red_retry(stop_sha, main_sha, check, board.get("main_red_retry_sha"))
+    if what != "retry":
+        return what, why
+    with contextlib.redirect_stdout(sys.stderr):
+        set_board(repo, pr, "pr", main_red_retry_sha=main_sha)
+    labels = [l.get("name") for l in info.get("labels") or []]
+    if "needs-human" in labels:
+        read("pr", "edit", str(pr), "--repo", repo, "--remove-label", "needs-human")
+    read("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    return what, why
 
 
 def red_closed_of(pr, repo, issue_labels=()):
@@ -12621,6 +12743,18 @@ def main(argv):
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
         return 0
+    if argv[:1] == ["main-red-retry"]:
+        # #1392 C12, C13: pull request PR, issue NUMBER: tried once more
+        # when main moved past its stop on main's failure (or a missing
+        # tool) and passes there (main_red_retry_apply). Prints what and
+        # why; exit 0 when it asked for the round, 1 when not, 2 unread.
+        try:
+            what, why = main_red_retry_apply(repo, pr, number)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"{repo}#{pr}: whether to try it again after main moved could not be read ({str(err)[:200]})")
+            return 2
+        print(f"{repo}#{pr}: {'tried again' if what == 'retry' else 'not tried again'}: {why}")
+        return 0 if what == "retry" else 1
     if argv[:1] == ["head-gates-failed"]:
         # #1292 C3: `head-gates-failed <sha>` prints `true` when a gate a
         # fix round fixes (failed_gates) failed at that commit, `false`
@@ -13404,7 +13538,8 @@ def main(argv):
                 print("It failed with the same failure as the round before: the autopilot stops (#682).")
             # Before the continue: the next run's prep reads this comment.
             gh("pr", "comment", str(pr), "--repo", repo, "--body", prepr_comment(prepr_verdict, tail, run_url, v == "continue", repeated,
-                                                                                  read_attempts(".dx-out")))
+                                                                                  read_attempts(".dx-out"),
+                                                                                  main_sha_now(repo) if engine else ""))
             if engine or repeated:
                 # #682: an engine failure, or the same failure twice, stops
                 # the run; a person has it.
