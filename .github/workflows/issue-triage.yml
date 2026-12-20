@@ -699,11 +699,12 @@ jobs:
   # A bug that blocked a reproduction (#247) closed as done: each issue it
   # blocked and that waits for it (`repro:blocked`) gets `repro:unblocked`
   # from dilux-bot, and its reproduction runs again (issue-repro.yml).
-  # Any issue closed as done (#1347): each accepted issue whose PRD depended
-  # on it (GitHub's blocked-by, written by the fit check) and that nothing
-  # else open blocks is started with no person's step: its board's
-  # `dependency` wait comes off and the sweep is asked for, whose start
-  # pass starts it; the hourly sweep is the fallback.
+  # Any issue closed as completed (#1347, #1363): each accepted issue it
+  # blocked (GitHub's blocked-by, the one relation) that nothing else
+  # holds is started with no person's step: its board's `dependency` wait
+  # comes off and the sweep is asked for, whose start pass starts it; one
+  # in another repository of the organisation is left to that
+  # repository's sweep, asked for too; the hourly sweep is the fallback.
   unblock:
     name: What this unblocks
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
@@ -779,19 +780,30 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
-          deps=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/dependencies/blocking" --jq '.[] | select(.state == "open") | .number') \
+          # #1363: what it blocks, in this repository or in another of the
+          # organisation (`owner/repo#n`). One of another repository is
+          # left to that repository's sweep, which reads its own blockers.
+          deps=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/dependencies/blocking?per_page=100" \
+            --jq '.[] | select(.state == "open") | "\(.repository_url | sub("^.*/repos/"; ""))#\(.number)"') \
             || { echo "::warning::Could not read what #$NUMBER blocks: the hourly sweep starts what it unblocked."; exit 0; }
           start=""
-          for n in $deps; do
+          for d in $deps; do
+            [[ "$d" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+#[0-9]+$ ]] || continue
+            if [ "${d%#*}" != "$GITHUB_REPOSITORY" ]; then
+              case "${d%%/*}" in "${GITHUB_REPOSITORY%%/*}") ;; *) continue ;; esac
+              echo "An issue of ${d%#*} waited on #$NUMBER: its repository's sweep decides its start."
+              start="$start $d"; continue
+            fi
+            n=${d#*#}
             labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n" --jq '[.labels[].name] | join(",")') || { echo "::warning::Could not read #$n."; continue; }
             case ",$labels," in *,accepted,*|*,accepted-by:policy,*) ;; *) echo "#$n is not accepted: nothing to start."; continue ;; esac
             if ! open=$(NUMBER="$n" python3 .dx-central/scripts/autopilot.py blockers); then
               echo "::warning::#$n: its other dependencies could not be read; the hourly sweep reads them again."; continue
             fi
-            [ "$open" = "[]" ] || { echo "#$n still waits on $open."; continue; }
+            [ "$open" = "[]" ] || { echo "#$n still waits on $(jq 'length' <<<"$open") of its blockers."; continue; }
             NUMBER="$n" python3 .dx-central/scripts/receipts.py state set dependency= >/dev/null 2>&1 || echo "::warning::#$n's board: its dependency wait could not be cleared."
             echo "#$n: nothing blocks it now; the sweep starts it."
-            start="$start $n"
+            start="$start $d"
           done
           echo "start=${start# }" >> "$GITHUB_OUTPUT"
       - name: App token (dispatch autopilot-sweep.yml)
@@ -814,8 +826,8 @@ jobs:
           START: ${{ steps.unblocked.outputs.start }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
-          for n in $START; do
-            NUMBER="$n" python3 .dx-central/scripts/autopilot.py dispatch-sweep || echo "::warning::The sweep could not be asked for #$n; the hourly one starts it."
+          for d in $START; do
+            REPO="${d%#*}" NUMBER="${d#*#}" python3 .dx-central/scripts/autopilot.py dispatch-sweep || echo "::warning::The sweep could not be asked for #${d#*#}; the hourly one starts it."
           done
 
   # When the classifier read the paid add-on's roadmap: a fresh runner, where

@@ -14,6 +14,8 @@ signed by GitHub and show as Verified.
                            Type from ISSUE_TYPE or GitHub, the kind from KIND):
                            one that fails is not sealed, exit 3, its errors
                            as JSON on stdout; a check that cannot run, exit 2
+                           With BLOCKED_BY (a JSON list of refs), the
+                           issue's relation too (#1363)
   receipts.py last-seal    the last seal of the PRD, as JSON: exit 1, printing
                            nothing, when never sealed, 2 when it could not
                            be read (#1347: kept before an answer's seal)
@@ -1268,6 +1270,31 @@ def last_seal(repo, number):
     return read(repo, f"issues/{number}/{seals[-1]}") if seals else None
 
 
+def sealed_depends(repo, number):
+    """The issue's relation as last sealed (#1363): the `blocked_by` refs of
+    the newest of its last PRD seal that carries one and its last
+    `depends-` seal; None when never sealed. A read that fails raises."""
+    names = list_dir(repo, f"issues/{number}")
+    got = []
+    for prefix in ("prd-", "depends-"):
+        last = [n for n in names if n.startswith(prefix)]
+        if last:
+            s = read(repo, f"issues/{number}/{last[-1]}")
+            if isinstance(s.get("blocked_by"), list):
+                got.append((str(s.get("at") or ""), s["blocked_by"]))
+    return max(got)[1] if got else None
+
+
+def seal_depends(repo, number, refs, why):
+    """The relation REFS sealed as the issue's (#1363): the sweep's guard
+    keeping a decider's change, the answer that goes on without a blocker,
+    the migration of #1347's marks (WHY)."""
+    at = now()
+    s = {"kind": "depends-seal", "issue": number, "blocked_by": list(refs), "why": why, "at": at}
+    write(repo, f"issues/{number}/depends-{at}.json", s, f"Seal #{number}'s dependencies")
+    return s
+
+
 def self_test():
     import tempfile
     failed = 0
@@ -1860,6 +1887,9 @@ def main(argv):
                 return 2
         at = now()
         s = seal(number, body, by, policy_ref, at, how, os.environ.get("ANSWER_URL") or None, answered_by)
+        if os.environ.get("BLOCKED_BY"):
+            # #1363: the relation as it stood at the acceptance.
+            s["blocked_by"] = [r for r in json.loads(os.environ["BLOCKED_BY"]) if isinstance(r, str)]
         write(repo, f"issues/{number}/prd-{at}.json", s, f"Seal #{number}'s PRD")
         print(json.dumps(s))
         return 0

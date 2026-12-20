@@ -2459,52 +2459,42 @@ BOT_WAITS = ("core", "model")
 CORE_MARK = "<!-- dx-autopilot-core -->"
 
 
-DEPENDS_MARK = re.compile(r"^<!-- dx-depends: #(\d+) -->$", re.M)
+def _depends():
+    """scripts/depends.py (#1363): the one reader and judge of the relation."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("depends", os.path.join(os.path.dirname(os.path.abspath(__file__)), "depends.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def open_blockers(linked, marks_text, state_of):
-    """#1347: the open issues an issue waits on, in order: LINKED (GitHub's
-    `blocked_by` dependencies, [{number, state}]) and the `dx-depends` marks
-    of the fit check in MARKS_TEXT (the bot's G1 comment), whose state
-    STATE_OF(number) reads ("open" or "closed"). A read that fails raises:
-    the caller waits, never takes it for none."""
-    out, seen = [], set()
+def open_blockers(linked, home=""):
+    """#1347, #1363: the blockers in LINKED (GitHub's `blocked_by`,
+    [{number or ref, state}]) still open, as refs `owner/repo#n`, in order.
+    No mark is read: the relation is GitHub's alone. Pure."""
+    dep = _depends()
+    out = []
     for d in linked or []:
-        n = d.get("number") if isinstance(d, dict) else None
-        if isinstance(n, int) and n not in seen:
-            seen.add(n)
-            if str(d.get("state") or "").lower() == "open":
-                out.append(n)
-    for m in DEPENDS_MARK.findall(marks_text or ""):
-        n = int(m)
-        if n not in seen:
-            seen.add(n)
-            if str(state_of(n) or "").lower() == "open":
-                out.append(n)
+        r = dep.norm(d.get("ref") or d.get("number"), home) if isinstance(d, dict) else ""
+        if r and r not in out and str(d.get("state") or "").lower() == "open":
+            out.append(r)
     return out
 
 
 def dependency_wait(blocked, repo=""):
-    """#1347: the wait of an issue whose dependency is open (BLOCKED, its
-    numbers, or "unknown" when they could not be read): (who, why), the
-    blocking issue's full URL in the words (rule 7). Pure."""
-    first = str((blocked or ["unknown"])[0]).lstrip("#")
-    if not first.isdigit():
-        return "its dependencies", "its dependencies could not be read: it waits, and the sweep reads them again"
-    url = f"https://github.com/{repo}/issues/{first}" if repo else f"#{first}"
-    return f"#{first}", f"it depends on #{first} ({url}), still open: it starts on its own once #{first} closes"
+    """#1347, #1363: the wait of an issue whose blockers are not done
+    (BLOCKED, depends.py's entries, or a #1347 board's numbers, or
+    "unknown" when they could not be read): (who, why), the blocker's full
+    URL in the words (rule 7), a private one never named. Pure."""
+    return _depends().wait_words(blocked, repo)
 
 
 def blockers(repo, number):
-    """#1347: the open issues NUMBER waits on, read from GitHub: its
-    `blocked_by` dependencies and the `dx-depends` marks of the bot's G1
-    comment. Raises when a read fails."""
-    linked = json.loads(gh("api", f"repos/{repo}/issues/{number}/dependencies/blocked_by", "--jq", "[.[] | {number, state}]") or "[]")
-    bot = os.environ.get("DX_BOT_APP") or ""
-    marks = "\n".join(str(c.get("body") or "") for c in issue_comments(repo, number)
-                      if (c.get("user") or {}).get("type") == "Bot" and str((c.get("user") or {}).get("login") or "").startswith(bot)
-                      and str(c.get("body") or "").startswith("<!-- dx-g1 -->"))
-    return open_blockers(linked, marks, lambda n: gh("api", f"repos/{repo}/issues/{n}", "--jq", ".state").strip())
+    """#1347, #1363: the blockers of NUMBER not done, read from GitHub's
+    relation alone (depends.py): [{ref, why, name}]. Raises when a read
+    fails."""
+    dep = _depends()
+    return dep.blockers(dep.Reader(repo), repo, number, dep.receipts().sealed_depends(repo, number))
 
 
 def core_busy(spec_files, core, others, mine=0):
@@ -2825,7 +2815,13 @@ def next_step(state):
         # comes first; the triage's `unblock` job asks for the sweep once
         # it closes, which starts this one.
         if issue.get("blocked_by"):
-            who, why = dependency_wait(issue.get("blocked_by"), state.get("repo") or "")
+            blocked = issue.get("blocked_by")
+            # #1363 C3: one closed as not planned, or reverted, asks whoever
+            # decides here (its key, for the one question), before the rest.
+            asks = [b for b in blocked if isinstance(b, dict) and b.get("ask")]
+            who, why = dependency_wait(asks or blocked, state.get("repo") or "")
+            if asks:
+                return {**wait("dependency", "whoever decides here", why), "ask": asks[0]["ask"], "name": who}
             return wait("dependency", who, why)
         if state.get("spec"):
             busy = core_busy(state.get("spec_files"), state.get("core"), state.get("others"))
@@ -7498,9 +7494,11 @@ A class on html.
           (dep["action"], dep["for"], dep["who"], "https://github.com/o/r/issues/7" in dep["why"]), ("wait", "dependency", "#7", True))
     check("#1347 C3: unread dependencies wait too; none, it starts",
           (ns(issue={"state": "OPEN", "labels": [], "blocked_by": ["unknown"]})["for"], nsa(issue={"state": "OPEN", "labels": [], "blocked_by": []})), ("dependency", ("spec", "start")))
-    states = {7: "closed", 9: "open"}
-    check("#1347 C3: the open blockers: the linked open ones and the marks' open ones, once each",
-          open_blockers([{"number": 3, "state": "open"}, {"number": 4, "state": "closed"}], "<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\n<!-- dx-depends: #9 -->\n<!-- dx-depends: #3 -->", states.get), [3, 9])
+    check("#1363: the open blockers, as refs, once each; no mark is read",
+          open_blockers([{"number": 3, "state": "open"}, {"number": 4, "state": "closed"}, {"ref": "o/x#3", "state": "open"}, {"number": 3, "state": "open"}], "o/r"), ["o/r#3", "o/x#3"])
+    asked = ns(issue={"state": "OPEN", "labels": ["accepted"], "blocked_by": [{"ref": "o/r#7", "why": "not planned", "name": "#7", "ask": "o/r#7"}]}, repo="o/r")
+    check("#1363 C3: a blocker closed as not planned holds it and asks whoever decides, its key given",
+          (asked["action"], asked["for"], asked.get("ask"), "not planned" in asked["why"]), ("wait", "dependency", "o/r#7", True))
     # C11 (#563): one change to the core at a time.
     core = ["scripts/autopilot.py", ".github/workflows/*.yml"]
     busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": [".github/workflows/issues.yml"]}]}
