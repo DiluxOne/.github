@@ -705,6 +705,13 @@ jobs:
             if [ "$is_draft" = false ]; then
               checks_failed=$(PR="$PR" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
               [ "$checks_failed" = true ] || checks_failed=false
+              # #1392 C2, C4, C5: the sweep found checks still red at this
+              # head after their re-runs (`red_checks_head` on the issue's
+              # board): a fix round too, which reads them first.
+              if [ "$checks_failed" = false ] && [ -n "${ISSUE:-}" ]; then
+                red_head=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get 2>/dev/null | jq -r '.red_checks_head? // "" | strings' 2>/dev/null) || red_head=""
+                [ -z "$red_head" ] || [ "$red_head" != "$head" ] || checks_failed=true
+              fi
             fi
             # #1318 C5: the review's record says, at its head and for this
             # description, that the description does not match the code:

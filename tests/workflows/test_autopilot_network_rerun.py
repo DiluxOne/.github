@@ -60,22 +60,26 @@ def test_rerun_plan_runs_it_again_at_most_two_times():
     assert wt.rerun_plan([(1, LOG_CLONE), (2, LOG_TEST)], {1: 1, 2: 1}) == []
 
 
+def tries(n, log=LOG_CLONE):
+    return [{"id": 10 + i, "name": "PHPUnit", "status": "completed", "conclusion": "failure", "app": "github-actions", "log": log} for i in range(n)]
+
+
 def test_a_clone_cut_by_the_network_runs_again_and_nobody_is_mentioned(monkeypatch):
+    # #1392: the hourly sweep runs it again (autopilot.py head-checks).
+    ap = load("autopilot_1345_c6_sweep", "autopilot.py")
+    assert ap.head_check_steps([], tries(1), [])[0]["step"] == "rerun"
     waiting, waits, calls = run_update(monkeypatch, log=LOG_CLONE)
-    assert len(reruns(calls)) == 1, calls
-    assert waits["role"] == waiting.CHECKS and "who" not in waits
+    assert reruns(calls) == [] and waits["role"] == waiting.AUTOPILOT and "who" not in waits
 
 
-def test_a_second_attempt_runs_again_too(monkeypatch):
-    waiting, waits, calls = run_update(monkeypatch, log=LOG_CLONE, attempt=2)
-    assert len(reruns(calls)) == 1, calls
-    assert waits["role"] == waiting.CHECKS
+def test_a_second_attempt_runs_again_too():
+    ap = load("autopilot_1345_c6_second", "autopilot.py")
+    assert ap.head_check_steps([], tries(2), [])[0]["step"] == "rerun"
 
 
-def test_a_third_failure_goes_as_today(monkeypatch):
-    waiting, waits, calls = run_update(monkeypatch, log=LOG_CLONE, attempt=3)
-    assert reruns(calls) == []
-    assert waits["role"] == waiting.MAINTAINER and waits["who"] == ["boss"]
+def test_a_third_failure_is_a_fix_round_never_a_person_asked_to_run_it():
+    ap = load("autopilot_1345_c6_third", "autopilot.py")
+    assert ap.head_check_steps([], tries(3), [])[0]["step"] == "fix"
 
 
 def test_no_round_is_spent_on_it():

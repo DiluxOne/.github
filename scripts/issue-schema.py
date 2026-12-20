@@ -94,6 +94,8 @@ _REPO = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
 LEADING_MARKS = (
     ("dx-lane run", "scripts/autonomy.py MARKER (scripts/repro-lane.py, a lane's run)",
      r"dx-lane:\s*[a-z0-9-]+\s+run:\s*https://github\.com/" + _REPO + r"/actions/runs/\d+"),
+    ("dx-lane pr", "scripts/autonomy.py DEPENDABOT_MARKER (#1392, autopilot.py dependabot_red_issue)",
+     r"dx-lane:\s*[a-z0-9-]+\s+pr:\s*\d+"),
     ("dx-lane sync", "scripts/autonomy.py SYNC_MARKER (#432)",
      r"dx-lane:\s*[a-z0-9-]+\s+sync:\s*[a-z-]+\s+org:\s*[0-9a-f]{40}\s+files:\s*[0-9a-f]{64}"),
     ("dx-adopt", "scripts/detect.py ADOPT_MARKER (#562)", r"dx-adopt:\s*[A-Za-z0-9._-]+"),
