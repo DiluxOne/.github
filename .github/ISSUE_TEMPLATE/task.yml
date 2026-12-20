@@ -19,6 +19,13 @@ body:
   validations:
     required: false
 - type: textarea
+  id: depends-on
+  attributes:
+    label: Depends on
+    description: 'Optional. The issues whose work must land first, one per line: `#12`, or `owner/repo#12` in another repository of the organisation. It becomes the issue''s "blocked by"; accepted, it waits for them and starts on its own.'
+  validations:
+    required: false
+- type: textarea
   id: problem
   attributes:
     label: Problem

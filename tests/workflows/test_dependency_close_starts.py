@@ -15,15 +15,18 @@ from steps import ROOT, run, step, workflow
 TRIAGE = "issue-triage.yml"
 AUTOPILOT = ROOT / "scripts" / "autopilot.py"
 
-# #7 just closed; it blocked #5, accepted, which nothing else blocks now.
+# #7 just closed; it blocked #5, accepted, which nothing else blocks now
+# (#1363: the relation alone, read by depends.py from DX_API_FIXTURE).
 GH = r"""
 case "$*" in
-  "api repos/o/r/issues/7/dependencies/blocking --jq .[] | select(.state == \"open\") | .number") echo 5 ;;
+  *"issues/7/dependencies/blocking"*) echo 'o/r#5' ;;
   "api repos/o/r/issues/5 --jq [.labels[].name] | join(\",\")") echo "accepted,type:feature" ;;
-  "api repos/o/r/issues/5/dependencies/blocked_by --jq [.[] | {number, state}]") echo '[{"number": 7, "state": "closed"}]' ;;
-  *"repos/o/r/issues/5/comments"*) echo '[[]]' ;;
 esac
 """
+API = {"repos/o/r": {"private": False},
+       "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": [{"number": 7, "state": "closed", "state_reason": "completed"}],
+       "repos/o/r/issues/7": {"number": 7, "state": "closed", "state_reason": "completed"},
+       "repos/o/r/issues/7/sub_issues?per_page=100": []}
 
 
 def next_step(state):
@@ -44,12 +47,14 @@ def test_an_open_dependency_holds_the_start():
 
 def test_the_dependency_closing_asks_for_the_sweep(tmp_path):
     s = step(TRIAGE, "unblocked", job="unblock")
-    ran = run(s, tmp_path, stubs={"gh": GH}, env={"GH_TOKEN": "t", "NUMBER": "7", "DX_BOT_APP": "dilux-bot",
-                                                  "RECEIPTS_FIXTURE": str(tmp_path / "receipts")})
+    fx = tmp_path / "api.json"
+    fx.write_text(json.dumps(API), encoding="utf-8")
+    ran = run(s, tmp_path, stubs={"gh": GH}, env={"GH_TOKEN": "t", "NUMBER": "7", "DX_BOT_APP": "dilux-bot", "GITHUB_REPOSITORY": "o/r",
+                                                  "DX_API_FIXTURE": str(fx), "RECEIPTS_FIXTURE": str(tmp_path / "receipts")})
     assert ran.code == 0, ran.stdout + ran.stderr
-    assert ran.output.get("start", "").split() == ["5"], ran.stdout
+    assert ran.output.get("start", "").split() == ["o/r#5"], ran.stdout
     d = step(TRIAGE, "Ask for the sweep of what it unblocked", job="unblock")
-    ran = run(d, tmp_path / "d", stubs={"gh": ""}, env={"GH_TOKEN": "t", "REPO": "o/r", "START": "5",
+    ran = run(d, tmp_path / "d", stubs={"gh": ""}, env={"GH_TOKEN": "t", "REPO": "o/r", "START": "o/r#5",
                                                         "WORKFLOW_REF": "o/r/.github/workflows/issues.yml@refs/heads/main"})
     assert ran.code == 0, ran.stdout + ran.stderr
     assert ["workflow", "run", "autopilot-sweep.yml", "--repo", "o/.github", "--ref", "main", "-f", "repo=o/r", "-f", "number=5"] in ran.of("gh")

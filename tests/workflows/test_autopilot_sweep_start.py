@@ -74,6 +74,11 @@ elif cmd[:1] == ["may-start"]:
 elif cmd[:1] == ["blockers"]:
     # #1347: nothing it depends on is open.
     print(os.environ.get("FAKE_BLOCKERS", "[]"))
+elif cmd[:1] == ["migrate"]:
+    # #1363 C9: GitHub refuses the link the mark asks for.
+    sys.exit(2 if os.environ.get("FAKE_MIGRATE_FAILS") else 0)
+elif cmd[:1] == ["guard"]:
+    pass
 elif cmd[:1] == ["taken"]:
     sys.exit(0)
 elif cmd[:1] == ["runs-busy"]:
@@ -91,6 +96,10 @@ def sweep(tmp_path, labels=("accepted",), closed="[]", **env):
     files = {".dx-central/scripts/autopilot.py": f"REAL = {REAL!r}\n" + CENTRAL,
              ".dx-central/scripts/receipts.py": f"REAL = {REAL!r}\n" + CENTRAL}
     tmp_path.mkdir(parents=True, exist_ok=True)
+    if "G1" in env:
+        # Its G1 comment (#1347's marks in it), read by depends.py migrate.
+        files[".dx-central/scripts/depends.py"] = f"REAL = {REAL!r}\n" + CENTRAL
+        (tmp_path / "g1.json").write_text(json.dumps({"id": 99, "body": env.pop("G1")}))
     issue = {"body": PRD, "labels": [{"name": l} for l in labels]}
     (tmp_path / "issue.json").write_text(json.dumps(issue))
     (tmp_path / "closed.json").write_text(closed)
@@ -106,6 +115,7 @@ def sweep(tmp_path, labels=("accepted",), closed="[]", **env):
           f'  "api repos/o/r/contents/.github/review-policy.yml"*) {env.pop("POLICY_READ", "cat " + str(tmp_path / "policy.yml"))} ;;\n'
           f'  "api -X GET search/issues"*"label:\\"accepted\\""*) echo {env.pop("TOTAL", "1")} ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
+          f'  "api repos/o/r/issues/9/comments"*) cat {tmp_path / "g1.json"} ;;\n'
           "esac\n")
     s = steps.step("autopilot-sweep.yml", "Start a missed one", job="sweep")
     ran = steps.run(s, tmp_path, central=False, files=files, stubs={"gh": gh, "sleep": ""},
@@ -334,3 +344,18 @@ def test_a_stale_dependency_wait_comes_off_once_nothing_blocks_it(tmp_path):
     assert "receipts.py state set dependency=" not in log and not continued(ran), log
     ran, log = sweep(tmp_path / "unset")
     assert "receipts.py state set dependency=" not in log, log
+
+
+def test_a_mark_that_cannot_become_the_relation_starts_nothing(tmp_path):
+    """The review of #1394 (#1363 C9): nothing reads #1347's marks but the
+    migration. When it fails (GitHub refuses the link), the issue is not
+    started; the next sweep tries again. When it works, the start goes on."""
+    g1 = "<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\n**Issue complete (G1):** it depends on #7.\n"
+    ran, log = sweep(tmp_path / "refused", G1=g1, FAKE_MIGRATE_FAILS="1")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "depends.py migrate" in log
+    assert continued(ran) == [] and not marked(log), ran.stdout
+    assert "its #1347 marks could not be written as its relation; it is not started" in ran.stdout
+    ran, log = sweep(tmp_path / "linked", G1=g1)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "depends.py migrate" in log and len(continued(ran)) == 1

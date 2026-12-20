@@ -700,7 +700,14 @@ jobs:
       # its review policy), so an issue the real start refuses is not
       # marked and is started once the refusal lifts. `swept_start` goes on its board before dilux-bot adds
       # `autopilot:continue`, and the sweep never clears it: one start per
-      # issue, and a run refused again is left to a person.
+      # issue, and a run refused again is left to a person. Before it, each
+      # issue's dependencies (#1363, scripts/depends.py): #1347's marks
+      # become GitHub's "blocked by" (migrate), and the relation is guarded
+      # against its seal (a change by someone who does not decide there is
+      # undone); its blockers, in any repository of the organisation, are
+      # read with the sweep's own token, so a blocker that closes elsewhere,
+      # or a release of the engine, starts it here within the hour; one
+      # closed as not planned, or reverted, asks whoever decides there once.
       - name: Start a missed one
         if: ${{ !cancelled() }}
         env:
@@ -777,6 +784,21 @@ jobs:
             # The state next-step reads, gathered as the edit-start job of
             # issue-triage.yml gathers it, with the real start's inputs.
             on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$conf/autonomy.yml")
+            # #1363 C7: its relation against the one sealed at its
+            # acceptance. GitHub starts no workflow when it changes: a
+            # change by someone `who-decides` allows is sealed, any other
+            # (or one whose actor cannot be read) undone, said in a warning.
+            # C9: a #1347 `dx-depends` mark in its G1 comment becomes the
+            # relation first, sealed, and comes off the comment. When it
+            # cannot, the issue is not started: nothing else reads marks.
+            if [ -f .dx-central/scripts/depends.py ]; then
+              g1=$(gh api "repos/$repo/issues/$n/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | {id, body}' 2>/dev/null | jq -s 'last // empty' 2>/dev/null) || g1=""
+              if [ -n "$g1" ] && grep -q '^<!-- dx-depends: #[0-9]* -->$' <<<"$(jq -r .body <<<"$g1")"; then
+                "${on[@]}" COMMENT_ID="$(jq -r .id <<<"$g1")" COMMENT_BODY="$(jq -r .body <<<"$g1")" python3 .dx-central/scripts/depends.py migrate \
+                  || { echo "::warning::$repo#$n: its #1347 marks could not be written as its relation; it is not started, and the next sweep tries again."; continue; }
+              fi
+              "${on[@]}" python3 .dx-central/scripts/depends.py guard || echo "::warning::$repo#$n: its relation could not be guarded; its start waits."
+            fi
             lane=""; if LANE=$("${on[@]}" python3 .dx-central/scripts/autopilot.py lane 2>/dev/null); then lane=$LANE; fi
             holder=""; rc=0; why=$("${on[@]}" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
             [ "$rc" -eq 0 ] || holder=$why
@@ -803,6 +825,12 @@ jobs:
                 prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json" 2>/dev/null) \
               || { echo "::warning::$repo#$n: next-step could not say its next phase."; continue; }
+            # #1363 C3: a blocker closed as not planned, or reverted: whoever
+            # decides there is asked, once per blocker.
+            if [ -n "$(jq -r '.ask // empty' <<<"$step")" ] && [ -f .dx-central/scripts/depends.py ]; then
+              STEP="$step" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/depends.py ask \
+                || echo "::warning::$repo#$n: the question on its blocker could not be asked."
+            fi
             busy=""
             case $(jq -r .action <<<"$step") in
               spec|draft) busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)" ;;
