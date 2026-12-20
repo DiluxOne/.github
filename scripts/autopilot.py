@@ -6023,9 +6023,11 @@ def evidence_stop_text(why, pr):
     pieces = evidence_pieces(why)[:8] or [one_line(why, 300)]
     lines = "\n".join(f"- {one_line(p, 300)}" for p in pieces)
     asks = "\n".join(f"- {q}" for q in dict.fromkeys(evidence_question(p) for p in pieces))
-    return (f"{STOP}\n**The autopilot stopped here.** #{pr} spent its rounds and the evidence below is still missing, so it does not "
-            f"merge. Evidence decides it here, not a person.\n\n{lines}\n\n**Next:** answer in words on #{pr}; the autopilot "
-            f"goes on from your answer and writes the tests:\n\n{asks}\n\n{AI_LINE}")
+    why = (f"#{pr} spent its rounds and the evidence below is still missing, so it does not merge. Evidence decides it here, not a "
+           f"person.\n\n{lines}\n\nWhat would let the autopilot write the tests that show it:\n\n{asks}")
+    # #1062 C5: every stop that adds `needs-human` goes through stop_body.
+    return stop_body(why, f"::error::G7 refused #{pr}: {one_line(pieces[0], 240)}",
+                     f"answer the questions above in words on #{pr}; the autopilot goes on from your answer and writes the tests.")
 
 
 def evidence_stop_apply(repo, pr, issue, why):
