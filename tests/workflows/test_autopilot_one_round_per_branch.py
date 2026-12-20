@@ -257,3 +257,21 @@ def test_c4_the_fix_prompt_carries_what_the_pending_step_found():
     # The fix prompt reads the answers when ANSWERED says so, from then on.
     assert 'if [ "${ANSWERED:-}" = true ]' in task["run"]
     assert 'SINCE="${ANSWERED_AT:-}"' in task["run"]
+
+
+def test_c5_rounds_of_two_issues_run_at_the_same_time(tmp_path):
+    seven = key_of("org-pull-request.yml", "feat/7-a", tmp_path / "7")
+    eight = key_of("org-pull-request.yml", "fix/8-b", tmp_path / "8")
+    assert (seven, eight) == ("7", "8")
+    groups = {group(caller_inputs("org-pull-request.yml", "autopilot-fix", seven, pr="70")),
+              group(caller_inputs("org-pull-request.yml", "autopilot-fix", eight, pr="80")),
+              group({"mode": "continue", "issue": "7"})}
+    assert groups == {"autopilot-o/r-7", "autopilot-o/r-8"}
+
+
+def test_c5_a_branch_off_the_rule_keeps_the_pull_requests_key(tmp_path):
+    for i, branch in enumerate(("my-branch", "feature/x-12", "Feat/12-x", "feat/12", "feat/12-x\nfix/9-y", "feat/1$(id)-x", "")):
+        key = key_of("pull-request.yml", branch, tmp_path / str(i))
+        assert key == "" or (branch.startswith("feat/12-x") and key == "12"), (branch, key)
+        if key == "":
+            assert group(caller_inputs("pull-request.yml", "autopilot-fix", key, pr="326")) == "autopilot-o/r-326", branch
