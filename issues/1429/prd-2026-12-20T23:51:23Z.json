@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1429,
+  "prd_sha256": "d3d6c8e8d04c329259b94d6ce3f3b3fd727dad517213534b8bafb3eaf3550651",
+  "prd": "### Problem\n\nEvery red Dependabot pull request of a product waits for ever: #1392 C8 opens its issue, and the lane it was made for never takes it.\n\n### Scope\n\n- An issue the sweep opens for the `dependabot-red` lane is accepted by policy when the lane takes it (`lane_accepts`), its decision is on the receipts and its PRD is sealed, and the autopilot starts on it with no person's step.\n- When the lane does not take it, the issue says why, once.\n- The issues already open and unsealed (offload #200, users-pro #100) are taken by the next sweep.\n\n### Out of scope\n\n- What the autopilot does once it starts: #1392 C8 as it is.\n\n### Acceptance criteria\n\nC1: Given the sweep opens a `dependabot-red` issue in a product where the lane is open, when it is opened, then it is accepted by policy, its PRD is sealed, and an autopilot run starts on it.\nC2: Given a `dependabot-red` issue already open and unsealed, when the next sweep runs, then it is accepted and started the same way.\nC3: Given the lane is off in that repository, or DX_AUTOPILOT is off, when the issue would be accepted, then it is not, and the issue says why, once.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-20T23:51:23Z",
+  "policy": "DiluxOne/.github@c8fd16d9f8c253cfec8729078c81ea36320addae",
+  "how": "own-bug"
+}
