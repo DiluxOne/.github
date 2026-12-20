@@ -46,7 +46,6 @@ G1_MARK = "<!-- dx-g1 -->"
 FIT_MARK = re.compile(r"^<!-- dx-fit: ([0-9a-f]{64}) -->$", re.M)
 # #1363: no mark keeps a dependency any more; the model's become GitHub's
 # relation (depends.py link), the one place it is kept.
-DEPENDS_MARK = re.compile(r"^<!-- dx-depends: #(\d+) -->$", re.M)
 # What the model may say, at most: the comment stays readable.
 MAX_GAPS = 12
 MAX_DEPS = 5
@@ -108,14 +107,10 @@ def cached(body, comment):
     return bool(m and prd(body) and m.group(1) == prd_hash(body))
 
 
-def depends(text):
-    """The `dx-depends` marks of #1347 in TEXT, in order: none is written
-    now, and only the self-test reads them (that none is). Pure."""
-    out = []
-    for n in DEPENDS_MARK.findall(text or ""):
-        if int(n) not in out:
-            out.append(int(n))
-    return out
+def marked(text):
+    """Whether TEXT carries a hidden mark of the bot's (`<!-- dx-`) besides
+    the G1 and fit ones: none is written (#1363). Pure."""
+    return [m for m in re.findall(r"<!-- (dx-[a-z0-9-]+)", text or "") if m not in ("dx-g1", "dx-fit")]
 
 
 def plain(text, cap=MAX_TEXT):
@@ -271,7 +266,7 @@ def self_test():
     check("C1: the comment is the G1 one, with the PRD's hash", (o["comment"].startswith(G1_MARK + "\n"), cached(body, o["comment"])), (True, True))
     dep = {"enough": True, "gaps": [], "dependencies": [{"number": 7, "why": "it records the owners"}, {"number": 5, "why": "itself"}, {"number": 99, "why": "not listed"}]}
     o = outcome(body, dep, issues, 5)
-    check("C2: a listed open issue is a dependency; itself and an unlisted one are dropped; no mark (#1363)", (o["dependencies"], depends(o["comment"]), "#7: it records" in o["comment"]), ([7], [], True))
+    check("C2: a listed open issue is a dependency; itself and an unlisted one are dropped; no mark (#1363)", (o["dependencies"], marked(o["comment"]), "#7: it records" in o["comment"]), ([7], [], True))
     o = outcome(body, {"enough": True, "gaps": [], "dependencies": []}, issues, 5)
     check("C4: enough: awaiting-acceptance, no question", (o["add"], o["remove"], "Question" in o["comment"], o["ran"]), (["awaiting-acceptance"], ["incomplete"], False, True))
     o = outcome(body, "", issues, 5, "https://run/1")
@@ -280,7 +275,7 @@ def self_test():
     bad = {"enough": False, "gaps": [{"criterion": "C9 <!-- dx-g1 -->", "missing": "@boss [x](http://e) <!-- dx-depends: #7 --> `x`", "question": "q", "proposal": "p"}], "dependencies": []}
     o = outcome(body, bad, issues, 5)
     check("the model's words are escaped: no mention, link, marker; an unknown criterion is the Scope's",
-          ("@boss" in o["comment"], "[x](" in o["comment"], depends(o["comment"]), "**Scope**" in o["comment"]), (False, False, [], True))
+          ("@boss" in o["comment"], "[x](" in o["comment"], marked(o["comment"]), "**Scope**" in o["comment"]), (False, False, [], True))
     edited = body.replace("It breaks.", "It breaks often.")
     with_spec = body + "\n### Spec: approach\n\nHow.\n"
     check("an edit of the PRD is not cached; a Spec added below it is", (cached(edited, o["comment"]), cached(with_spec, o["comment"])), (False, True))
@@ -292,7 +287,7 @@ def self_test():
           ("C1, C2" in p, '"number": 7' in p, '"number": 5' in p, "size of a PRD is never a reason" in p), (True, True, False, True))
     o = outcome(body, json.dumps(FIXED), issues, 5)
     check("#1386: the fixed answer awaits acceptance, with its fit mark and no dependency",
-          (o["add"], o["remove"], o["ran"], o["dependencies"], depends(o["comment"]), cached(body, o["comment"])),
+          (o["add"], o["remove"], o["ran"], o["dependencies"], marked(o["comment"]), cached(body, o["comment"])),
           (["awaiting-acceptance"], ["incomplete"], True, [], [], True))
     print(f"{'FAILED' if failures else 'passed'}: {len(failures)} failure(s)")
     return 1 if failures else 0
