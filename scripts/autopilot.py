@@ -4518,6 +4518,50 @@ def review_record(path):
     return record if isinstance(record, dict) else None
 
 
+def second_review_asked(policy, files, labels, sensitive, record, body=""):
+    """Whether the second review, by another model, is paid for (#1391 C6):
+    only in a product (autonomy.is_product), and only when a reason asks
+    for one (autonomy.evidence_asked: git's reasons from FILES, LABELS and
+    SENSITIVE, and the first review's RECORD at the head) or the issue
+    (BODY) is marked Critical. Every `no` and nothing from git: False.
+    The controls (a person's anyway) ask none. Pure."""
+    if not autonomy.is_product(policy):
+        return False
+    if autonomy.controls(policy, files, []):
+        return False
+    reasons = autonomy.person_reasons(policy, files, labels, [], sensitive)
+    return bool(autonomy.evidence_asked(reasons, record)) or criticality(body or "") == "critical"
+
+
+SECOND_MARK = "<!-- dx-second-review -->"
+SECOND_RECORD = re.compile(r"<!-- dx-second-review-record (\{.*?\}) -->")
+
+
+def second_record(answer, head):
+    """The second review's record (#1391), from its structured ANSWER, for
+    HEAD: {sha, blocking, proves, tests, summary}; a missing or malformed
+    answer blocks, so nothing merges on it. Pure."""
+    answer = answer if isinstance(answer, dict) else {}
+    proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
+    tests = answer.get("tests") if isinstance(answer.get("tests"), dict) else {}
+    return {"sha": head, "blocking": answer.get("blocking") is not False,
+            "proves": {k: proves.get(k) is True for k in ("access", "no-way-back")},
+            "tests": {k: [str(p)[:200] for p in (tests.get(k) or []) if isinstance(p, str)][:5] for k in ("access", "no-way-back")},
+            "summary": one_line(str(answer.get("summary") or ""), 1500)}
+
+
+def second_comment(record, run_url=""):
+    """The second review's comment on the pull request (#1391): what it
+    found, and its record for G7. Pure."""
+    said = "does not block" if record.get("blocking") is False else "blocks"
+    proved = ", ".join(k for k, v in (record.get("proves") or {}).items() if v) or "nothing"
+    run = f" ([run]({run_url}))" if run_url else ""
+    text = (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
+            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n\n"
+            f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
+    return text
+
+
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
@@ -13299,6 +13343,22 @@ def main(argv):
                          failed=read_io(CHECKS_LOG), answered=read_file_env("ANSWERS"),
                          retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal))
         return 0
+    if argv[:1] == ["second-asked"]:
+        # #1391 C6, for claude-review.yml: whether the second review runs.
+        read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+        asked = second_review_asked(pol, read_lines("FILES"), read_lines("ISSUE_LABELS") + read_lines("PR_LABELS"), read_lines("SENSITIVE"),
+                                    review_record(os.environ.get("CRITERIA_VERDICT", "")), body)
+        print("true" if asked else "false")
+        return 0
+    if argv[:1] == ["second-comment"]:
+        # #1391: the second review's comment from its structured answer
+        # (ANSWER, a JSON file) for HEAD; printed, posted by the workflow.
+        try:
+            answer = json.loads(open(os.environ.get("ANSWER", ""), encoding="utf-8").read() or "null")
+        except (OSError, ValueError):
+            answer = None
+        print(second_comment(second_record(answer, os.environ.get("HEAD", "")), os.environ.get("RUN_URL", "")))
+        return 0
     if argv[:1] == ["decide"]:
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
         ok, why = decide(pol, body, os.environ.get("RISK", ""), os.environ.get("COMPLEXITY", ""), os.environ.get("BLOCKING", ""),
@@ -13309,7 +13369,8 @@ def main(argv):
                          **check_evidence(os.environ, repo),
                          threats=g3_threats(body, read_lines("FILES"), os.environ.get("KIND", ""), read_lines("THREATS")),
                          pr_labels=read_lines("PR_LABELS"),
-                         review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))))
+                         review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))),
+                         second_review=review_record(os.environ.get("SECOND_REVIEW", "")))
         print(why)
         return 0 if ok else 1
     print(__doc__, file=sys.stderr)

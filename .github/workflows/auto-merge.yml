@@ -573,6 +573,14 @@ jobs:
             | grep -oP '<!-- dx-review-record \K.*(?= -->)' | tail -1 \
             | jq -c --arg head "$HEAD" 'select(.sha == $head)' > "$RUNNER_TEMP/review-record.json" 2>/dev/null || : > "$RUNNER_TEMP/review-record.json"
           export CRITERIA_VERDICT="$RUNNER_TEMP/review-record.json"
+          # #1391: the second review's record, when another model reviewed
+          # this head (claude-review.yml, job second-review): a product's
+          # reasons merge on it and their tests. None is no second review.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            | jq -r '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith("<!-- dx-second-review -->"))) | .body' \
+            | grep -oP '<!-- dx-second-review-record \K.*(?= -->)' | tail -1 \
+            | jq -c --arg head "$HEAD" 'select(.sha == $head)' > "$RUNNER_TEMP/second-review.json" 2>/dev/null || : > "$RUNNER_TEMP/second-review.json"
+          export SECOND_REVIEW="$RUNNER_TEMP/second-review.json"
           # #842: a criterion is met only when the required check that runs
           # its test concluded success at this head: the head's check runs
           # (the latest per name is kept by autopilot.py), the base branch's

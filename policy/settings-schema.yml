@@ -488,6 +488,13 @@ files:
       read-by: [scripts/policy.py]
       issue: "#78"
       says: Which reviewer each risk level gets.
+    - key: second-review
+      org: any
+      repo: never
+      limit: a model id other than the review's and an effort of low, medium, high, xhigh or max
+      read-by: [.github/workflows/claude-review.yml]
+      issue: "#1391"
+      says: The model and effort of the second review a product's reason asks for, which does not see the first review's answer.
     - key: budget-usd
       org: any
       repo: any
