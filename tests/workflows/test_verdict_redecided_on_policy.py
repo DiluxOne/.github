@@ -78,6 +78,6 @@ def test_c7_the_record_is_read_at_the_head():
 def test_c7_the_sweep_redecides_them():
     wf = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8")
     assert "stale verdict" in wf.lower()
-    src = (ROOT / "scripts" / "autopilot.py").read_text(encoding="utf-8")
-    body = src.split("def sweep_decision_rerun(", 1)[1].split("\ndef ", 1)[0]
+    import inspect
+    body = inspect.getsource(ap.sweep_decision_rerun)
     assert "stale_verdicts(" in body and "rereview_apply(" in body and "verdict_rerun_policy" in body

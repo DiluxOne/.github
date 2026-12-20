@@ -316,8 +316,8 @@ def test_the_decision_asks_for_the_review_with_a_token_for_that_alone():
     assert "autopilot" in token["if"] and "DX_BOT_LOGIN" in token["if"]
     auto = next(s for s in steps_ if s.get("id") == "autopilot")
     assert auto["env"]["ROUND_TOKEN"] == "${{ steps.round-bot.outputs.token }}"
-    # The round's token for those two calls alone.
-    assert auto["run"].count("$ROUND_TOKEN") == 2
+    # The round's token for those calls alone (#1391 C8: and respec).
+    assert auto["run"].count("$ROUND_TOKEN") == 3
 
 
 def test_a_description_changed_after_the_review_asks_for_the_review_again(tmp_path):

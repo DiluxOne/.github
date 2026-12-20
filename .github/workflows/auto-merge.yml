@@ -470,6 +470,11 @@ jobs:
           export BODY="$RUNNER_TEMP/body.md" FILES="$RUNNER_TEMP/files" HEAD_FILES="$RUNNER_TEMP/head" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
           # The Spec decided on must be the one the autopilot sealed at G3.
           if ! spec=$(NUMBER="$issue" python3 "$RUNNER_TEMP/central/scripts/receipts.py" verify-spec); then
+            # #1391 C8: on the autopilot's own pull request, G3 runs again
+            # (autopilot.py respec: `respec_head` on its board and
+            # `autopilot:continue`), and the board waits on the autopilot.
+            # Without the round's token, or already asked at this head, a person.
+            if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" respec; then exit 0; fi
             person "the Spec is not the one sealed at G3 ($spec)"
           fi
           # The lane it was worked under, read from GitHub's history: its

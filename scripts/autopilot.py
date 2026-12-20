@@ -3096,6 +3096,11 @@ def next_step(state):
         if rnd > rounds:
             return wait("claim", "anyone", f"its last round ended without a result and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "retry": True, "why": "a silent end: one round from that run's log"}
+    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
+        # #1391 C8: its Spec no longer matches the Spec's seal: the engine
+        # checks it against G3 again, with the PRD as sealed, and seals it
+        # again (respec-run); no round, no person.
+        return {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
     if pr.get("refusal_fix_head") and pr.get("refusal_fix_head") == pr.get("head"):
         # #1345 C3: G7 refused it at this head for a finding a round can
         # fix (refusal-fix): a counted round that fixes it.
@@ -5974,6 +5979,29 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     set_board(repo, pr, "pr", refusal_fix_head=head, refusal_fix_kind=kind, refusal_fix_why=one_line(why, 500), refusal_fix_rounds=done,
               **(extra or {}))
     return "asked"
+
+
+def respec_apply(repo, pr, head, board, issue, issue_labels):
+    """#1391 C8, for auto-merge.yml: the Spec on the issue pull request
+    `pr` closes no longer matches its seal (receipts.py verify-spec):
+    `autopilot:continue` on the issue and `respec_head` = head on the
+    board, whose run's next-step answers `spec` (as `respec`); once per
+    head. True when it asked. Raises when a write fails."""
+    board = board if isinstance(board, dict) else {}
+    if not head or not issue or board.get("respec_head") == head:
+        return False
+    if "autopilot:continue" not in (issue_labels or []):
+        gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    set_board(repo, pr, "pr", respec_head=head)
+    return True
+
+
+def respec_problems(body, issue_type=""):
+    """G3 again on the Spec in BODY (#1391 C8), by the issue's Type: its
+    errors, [] when it passes. The PRD is the sealed one: next_step waits
+    on a maintainer when it is not. Pure."""
+    g3 = schema.check(body or "", "spec", issue_type=issue_type or None)
+    return [] if g3["ok"] else list(g3["errors"])[:10]
 
 
 def refusal_of(board, head):
@@ -12472,6 +12500,54 @@ def main(argv):
             print(f"#{pr}: the review was already asked for this description")
             return 1
         print(f"#{pr}: its description changed after the review: a full review of {head[:12]} is asked for (review:full and an edit).")
+        return 0
+    if argv[:1] in (["respec"], ["respec-run"]):
+        # #1391 C8. `respec`, for auto-merge.yml: the Spec is not the one
+        # sealed at G3: respec_apply on the bot's own ready autopilot pull
+        # request PR at HEAD; exit 0 when asked, 1 when a person merges.
+        # `respec-run`, for autopilot.yml's prep on next-step's `respec`:
+        # G3 again on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
+        # the Spec sealed again (receipts.py seal-spec), `respec_head`
+        # cleared and the description's mark toggled, so the edit decides
+        # it again with the review's verdict reused (exit 0); else its
+        # errors (exit 1).
+        head = os.environ.get("HEAD", "")
+        try:
+            info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences,body")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            board, intact = board_state(repo, pr, "pr")
+            if not intact:
+                print(f"#{pr}'s board was edited by hand: a person merges")
+                return 1
+            if argv[0] == "respec":
+                if head and info.get("headRefOid") != head:
+                    print(f"#{pr}'s head moved past {head[:12]}: the new head is decided again")
+                    return 1
+                issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+                issue = issues[0]["number"] if issues else None
+                issue_labels = json.loads(gh("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")) if issue else []
+                with contextlib.redirect_stdout(sys.stderr):
+                    asked = respec_apply(repo, pr, info.get("headRefOid") or head, board, issue, issue_labels)
+                print(f"#{pr}: its Spec no longer matches its seal: G3 runs again on it" if asked else f"#{pr}: G3 was already asked for again at this head")
+                return 0 if asked else 1
+            problems = respec_problems(body, os.environ.get("ISSUE_TYPE", ""))
+            if problems:
+                print("the Spec on the issue does not pass G3: " + "; ".join(problems)[:400])
+                return 1
+            env = dict(os.environ, NUMBER=str(number))
+            r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "seal-spec"], env=env, capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"the Spec could not be sealed again ({(r.stderr or r.stdout).strip()[:300]})")
+                return 1
+            set_board(repo, pr, "pr", respec_head=None)
+            set_body(repo, pr, rereview_body(info.get("body") or ""))
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"G3 could not run again ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its Spec passes G3 and is sealed again: the decision runs again.")
         return 0
     if argv[:1] == ["refusal-fix"]:
         # #1345 C3, C4, for auto-merge.yml's decision: G7 refused pull
