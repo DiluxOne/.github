@@ -1,7 +1,7 @@
-"""#1347 C2: a PRD that needs another open issue's work gets that dependency
-written on the issue, by the triage's fit check: GitHub's issue dependency
-(blocked by), and the `dx-depends` mark in the G1 comment that the engine
-also reads when the API refused the link.
+"""#1347 C2, #1363: a PRD that needs another open issue's work gets that
+dependency written on the issue, by the triage's fit check: GitHub's issue
+dependency (blocked by), the one place it is kept (depends.py link), and
+no `dx-depends` mark any more.
 
 The fit job's inputs give the model the other open issues; its last step
 applies what scripts/prd-fit.py decides from the model's fixed answer."""
@@ -53,25 +53,31 @@ def test_the_dependency_is_written_on_the_issue(tmp_path):
     temp = tmp_path / "temp"
     temp.mkdir(parents=True, exist_ok=True)
     (temp / "issues.json").write_text(json.dumps(ISSUES), encoding="utf-8")
+    issue = {"number": 7, "id": 70007, "state": "open", "repository_url": "https://api.github.com/repos/o/r"}
+    api = tmp_path / "api.json"
+    api.write_text(json.dumps({"repos/o/r": {"private": False}, "repos/o/r/issues/7": issue, "repos/o/r/issues/5": {"number": 5},
+                               "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": [],
+                               "repos/o/r/issues/7/dependencies/blocked_by?per_page=100": []}), encoding="utf-8")
     ran = run(s, tmp_path, stubs={"gh": GH}, env={
         "GH_TOKEN": "t", "NUMBER": "5", "OUT": json.dumps(ANSWER), "RUN_URL": "https://github.com/o/r/actions/runs/100",
-        "DX_BOT_APP": "dilux-bot", **env})
+        "DX_BOT_APP": "dilux-bot", "GITHUB_REPOSITORY": "o/r", "DX_API_FIXTURE": str(api), "DX_API_CALLS": str(tmp_path / "api.jsonl"), **env})
     assert ran.code == 0, ran.stdout + ran.stderr
     calls = ran.of("gh")
-    assert ["api", "-X", "POST", "repos/o/r/issues/5/dependencies/blocked_by", "-F", "issue_id=70007"] in calls, calls
+    api_calls = [json.loads(line) for line in (tmp_path / "api.jsonl").read_text().splitlines()]
+    assert ["POST", "repos/o/r/issues/5/dependencies/blocked_by", "issue_id=70007"] in api_calls, api_calls
     # An issue the model was not given is never linked.
-    assert not any("repos/o/r/issues/42" in " ".join(c) for c in calls), calls
+    assert not any("repos/o/r/issues/42" in " ".join(c) for c in calls + api_calls), calls
     comment = next(c[c.index("--body") + 1] for c in calls if c[:2] == ["issue", "comment"])
-    assert "<!-- dx-depends: #7 -->" in comment.splitlines()
+    assert "<!-- dx-depends:" not in comment
     assert "#7: it records the owners C1 reads" in comment
     # Enough otherwise: it waits for a maintainer, its dependency said.
     added = [c[c.index("--add-label") + 1] for c in calls if "--add-label" in c]
     assert added == ["awaiting-acceptance"], calls
 
 
-def test_the_acceptance_keeps_the_dependency_mark(tmp_path):
-    """The G1 comment the acceptance rewrites keeps the fit's `dx-depends`
-    mark, which the engine reads when GitHub's link was refused."""
+def test_the_acceptance_carries_no_dependency_mark(tmp_path):
+    """#1363: the G1 comment the acceptance rewrites carries no
+    `dx-depends` mark: the relation is GitHub's alone."""
     fx, org = tmp_path / "deciders.json", tmp_path / "org.yml"
     fx.write_text(json.dumps({"roles": {}, "codeowners": None, "files": []}), encoding="utf-8")
     org.write_text("{}\n", encoding="utf-8")
@@ -89,4 +95,5 @@ esac
     assert ran.code == 0, ran.stdout + ran.stderr
     patched = next(c for c in ran.of("gh") if c[:3] == ["api", "-X", "PATCH"])
     text = patched[patched.index("-f") + 1]
-    assert text.startswith("body=<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\n**Issue ready (G1):**"), text
+    assert text.startswith("body=<!-- dx-g1 -->\n**Issue ready (G1):**"), text
+    assert "dx-depends" not in text

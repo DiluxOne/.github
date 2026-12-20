@@ -118,7 +118,8 @@ def test_the_board_waits_on_the_fix_round(wt):
     assert "who" not in wt.waits_of(item, ["boss"])
     assert wt.blocker(pr_item(wt, dict(MISMATCH, rounds=3)), rounds=3) == (wt.ROUNDS_SPENT, wt.MAINTAINER)
     # At a newer head, the decision there holds, not this one.
-    assert wt.blocker(pr_item(wt, MISMATCH, head=NEWER, state="PENDING"), rounds=3) == ("checks running", wt.CHECKS)
+    # (#1392 C9: with nothing queued or running there, the next sweep's.)
+    assert wt.blocker(pr_item(wt, MISMATCH, head=NEWER, state="PENDING"), rounds=3) == (wt.NEXT_SWEEP, wt.AUTOPILOT)
     # Once it matches, the decision's own: a person's merge for another reason, or the lane's.
     other = {"person_merges": "risk is high", "person_merges_head": HEAD}
     assert wt.blocker(pr_item(wt, other), rounds=3) == ("a person's merge: risk is high", wt.MAINTAINER)

@@ -719,6 +719,13 @@ jobs:
             if [ "$is_draft" = false ]; then
               checks_failed=$(PR="$PR" python3 .dx-central/scripts/autopilot.py head-gates-failed "$head") || checks_failed=false
               [ "$checks_failed" = true ] || checks_failed=false
+              # #1392 C2, C4, C5: the sweep found checks still red at this
+              # head after their re-runs (`red_checks_head` on the issue's
+              # board): a fix round too, which reads them first.
+              if [ "$checks_failed" = false ] && [ -n "${ISSUE:-}" ]; then
+                red_head=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state get 2>/dev/null | jq -r '.red_checks_head? // "" | strings' 2>/dev/null) || red_head=""
+                [ -z "$red_head" ] || [ "$red_head" != "$head" ] || checks_failed=true
+              fi
             fi
             # #1318 C5: the review's record says, at its head and for this
             # description, that the description does not match the code:
@@ -865,11 +872,42 @@ jobs:
             echo "#$PR: the fix round reads the deciders' $(jq '.answers | length' <<<"$pend") comment(s) since the autopilot's last end too."
             { echo "answered=true"; echo "answered_at=$first"; } >> "$GITHUB_OUTPUT"
           fi
+      # #1363: a blocker in another repository of the organisation is read
+      # with a second token, `issues: read` alone, narrowed to the
+      # repositories the issue's relation names (read first with the
+      # repository's own token), for the start's step only. None named,
+      # none is minted; one that cannot be minted leaves the blocker
+      # unread, and the issue waits.
+      - name: The blockers' repositories (#1363)
+        id: deprepos
+        if: steps.what.outputs.go == 'true' && steps.what.outputs.mode == 'start'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          ISSUE: ${{ steps.what.outputs.issue }}
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/depends.py ] || exit 0
+          names=$(NUMBER="$ISSUE" python3 .dx-central/scripts/depends.py repos 2>/dev/null) || names=""
+          names=$(tr ' ' '\n' <<<"$names" | grep -E '^[A-Za-z0-9._-]+$' | paste -sd, - || true)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: App token (the blockers' repositories, read only)
+        id: deptoken
+        if: steps.deprepos.outputs.names != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.deprepos.outputs.names }}
+          permission-issues: read
+          permission-pull-requests: read # the pull requests that closed them
       - name: May it start
         id: may
         if: steps.what.outputs.go == 'true' && steps.pending.outputs.go != 'false'
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
+          DEPS_TOKEN: ${{ steps.deptoken.outputs.token }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           MODE: ${{ inputs.mode }}
           AS: ${{ steps.what.outputs.mode }}
@@ -1120,19 +1158,24 @@ jobs:
             if [ "$open_prs" != 0 ]; then
               no_round "A pull request already closes #$ISSUE: nothing to start." "a person's pull request holds the issue; the autopilot's goes on by itself, from an answer, a merge into main or the end of its run"
             fi
-            # #1347: an issue whose PRD depends on another open issue's work
-            # (GitHub's blocked-by, the fit check's `dx-depends` marks) waits
-            # for it: next-step's own words, with that issue's URL, and a
-            # `dependency` wait on its board. The triage's `unblock` job asks
-            # for the sweep once it closes, which starts it. Unread, it waits.
+            # #1347, #1363: an issue waits for what blocks it (GitHub's
+            # blocked-by alone, read by depends.py, in any repository of the
+            # organisation): next-step's own words, with that issue's URL (a
+            # private one unnamed), and a `dependency` wait on its board.
+            # The triage's `unblock` job asks for the sweep once it closes,
+            # which starts it. Unread, or changed since its seal, it waits.
             if grep -q '^def open_blockers' .dx-central/scripts/autopilot.py; then
               blocked=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py blockers 2>/dev/null) || blocked='["unknown"]'
               jq -e 'type == "array"' <<<"$blocked" >/dev/null 2>&1 || blocked='["unknown"]'
               if [ "$(jq 'length' <<<"$blocked")" != 0 ]; then
                 dep=$(jq -n --argjson b "$blocked" '{issue: {state: "OPEN", labels: [], blocked_by: $b}, repo: env.GITHUB_REPOSITORY, lane: "accepted", prs: []}' \
                   | python3 .dx-central/scripts/autopilot.py next-step 2>/dev/null)
-                NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "dependency=$(jq -c '.who' <<<"$dep")" >/dev/null \
+                NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py state set "dependency=$(jq -c '.name // .who' <<<"$dep")" >/dev/null \
                   || echo "::warning::#$ISSUE's board: its dependency wait could not be written."
+                # #1363 C3: a blocker closed as not planned, or reverted:
+                # whoever decides here is asked, once per blocker.
+                [ ! -f .dx-central/scripts/depends.py ] || STEP="$dep" NUMBER="$ISSUE" python3 .dx-central/scripts/depends.py ask \
+                  || echo "::warning::#$ISSUE: the question on its blocker could not be asked; the sweep asks it."
                 no_round "#$ISSUE waits: $(jq -r .why <<<"$dep")." "the issue it depends on closes; the sweep then starts it" ""
               fi
               # None open: a `dependency` wait left on its board (its link

@@ -61,7 +61,8 @@ def test_the_fixed_answer_awaits_acceptance_with_no_dependency(tmp_path):
     assert len(comments) == 1
     assert "<!-- dx-fit: " in comments[0] and "dx-depends" not in comments[0]
     assert "did not run" not in comments[0]
-    assert not [c for c in calls if any("blocked_by" in a for a in c)]
+    # No dependency is written (#1363: the relation is read, never linked).
+    assert not [c for c in calls if "POST" in c and any("blocked_by" in a for a in c)]
 
 
 def test_another_repository_still_asks_the_model(tmp_path):

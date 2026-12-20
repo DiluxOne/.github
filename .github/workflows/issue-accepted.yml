@@ -455,10 +455,6 @@ jobs:
           body="<!-- dx-g1 -->"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then
-            # The fit check's dependency marks (#1347) stay: the engine reads
-            # them when GitHub's link was refused.
-            deps=$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/$id" --jq '.body' | grep -E '^<!-- dx-depends: #[0-9]+ -->$' || true)
-            [ -z "$deps" ] || body="<!-- dx-g1 -->"$'\n'"$deps"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
           elif [ "$ACTION" = labeled ] || [ "$ready" != true ]; then
             # A complete issue just opened needs no comment: its label says
@@ -469,10 +465,40 @@ jobs:
       # JSON file dilux-bot commits to the receipts branch (an organisation
       # ruleset lets only dilux-bot write there, and nobody delete or
       # rewrite it). The pull request gate compares the PRD with it.
+      # #1363: a blocker in another repository of the organisation is read
+      # with a second token, `issues: read` alone, narrowed to the
+      # repositories its relation and its `Depends on` name.
+      - name: The blockers' repositories (#1363)
+        id: deprepos
+        if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          BODY_TEXT: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/depends.py ] || exit 0
+          printf '%s' "$BODY_TEXT" > "$RUNNER_TEMP/deps-body.md"
+          names=$(BODY="$RUNNER_TEMP/deps-body.md" python3 .dx-central/scripts/depends.py repos 2>/dev/null) || names=""
+          names=$(tr ' ' '\n' <<<"$names" | grep -E '^[A-Za-z0-9._-]+$' | paste -sd, - || true)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: App token (the blockers' repositories, read only)
+        id: deptoken
+        if: steps.deprepos.outputs.names != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.deprepos.outputs.names }}
+          permission-issues: read
+          permission-pull-requests: read # the pull requests that closed them
       - name: Seal the PRD and update the issue's board
         if: github.event.action == 'labeled' && steps.bot.outputs.token != '' && steps.check.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ steps.bot-after.outputs.token || steps.bot.outputs.token }}
+          DEPS_TOKEN: ${{ steps.deptoken.outputs.token }}
           BODY_TEXT: ${{ github.event.issue.body }}
           NUMBER: ${{ github.event.issue.number }}
           ACCEPTED_BY: ${{ github.event.sender.login }}
@@ -488,7 +514,25 @@ jobs:
           # `accepted` comes off, `awaiting-acceptance` goes on, and one
           # comment says what G3 needs. Its kind is none here (no checkout
           # of the repository): the threat trigger's organisation entries apply.
-          rc=0; sealed=$(BODY="$RUNNER_TEMP/body.md" KIND="" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+          # #1363: its dependencies are checked again (a relation changed on
+          # the issue's page starts no workflow): one refused is not
+          # accepted, the reason said; the relation as it stands is sealed
+          # with the PRD, for the sweep's guard. Unread, nothing is sealed
+          # of it, and the start reads it as ever.
+          blocked=""
+          if [ -f .dx-central/scripts/depends.py ]; then
+            if ! got=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/depends.py check 2>/dev/null); then
+              why=$(jq -r '.refused | join("; ")' <<<"$got" 2>/dev/null || echo "its dependencies could not be checked")
+              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label accepted >/dev/null 2>&1 || true
+              gh label create incomplete --repo "$GITHUB_REPOSITORY" --color D4C5F9 --description "The issue does not follow the schema yet; a comment says what is missing" >/dev/null 2>&1 || true
+              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label incomplete >/dev/null
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "**Its dependencies are refused (G1):** ${why}. So it is not accepted, and \`accepted\` came off. Correct them (its \`Depends on\`, or its \"blocked by\" on the issue), then edit the issue." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null
+              echo "#$NUMBER's dependencies are refused ($why): not sealed."
+              exit 0
+            fi
+            blocked=$(python3 .dx-central/scripts/depends.py live 2>/dev/null) || { blocked=""; echo "::warning::#$NUMBER's relation could not be read: it is not sealed with the PRD."; }
+          fi
+          rc=0; sealed=$(BODY="$RUNNER_TEMP/body.md" KIND="" BLOCKED_BY="$blocked" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
           if [ "$rc" -eq 3 ]; then
             errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
             gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label accepted >/dev/null 2>&1 || true
@@ -804,10 +848,13 @@ jobs:
   # With a gap, the issue is `incomplete` and the G1 comment asks every
   # question together, each with a proposed answer, which the `shape` job
   # writes into the PRD once the author answers; with none, it is
-  # `awaiting-acceptance` with no question. A dependency is written on the
-  # issue (GitHub's issue dependencies, and a `dx-depends` mark in the G1
-  # comment for a link the API refused): the autopilot waits for it, and
-  # the triage's `unblock` job starts the issue once it closes. The verdict
+  # `awaiting-acceptance` with no question. A dependency (the model's, and
+  # the PRD's optional `Depends on`, #1363) is written on the issue as
+  # GitHub's "blocked by", the one place it is kept: depends.py check
+  # refuses one blocked by itself, a circle, a blocker that does not exist
+  # or cannot be read, and a link GitHub refuses, and the issue is then
+  # `incomplete`, the reason in its comment; the autopilot waits for it,
+  # and the triage's `unblock` job starts the issue once it closes. The verdict
   # holds the PRD's hash (`dx-fit`): an edit that leaves the PRD as it was
   # runs no model. A model that cannot run (no key, a failed or invalid
   # answer) leaves the issue `awaiting-acceptance`, the comment says the
@@ -910,11 +957,41 @@ jobs:
       # What prd-fit.py decides, on the issue: the labels, the G1 comment
       # (one, kept up to date) and each dependency. No answer from the model
       # is the check not run (1A), said with the run's link.
+      # #1363: a blocker in another repository of the organisation is read
+      # with a second token, `issues: read` alone, narrowed to the
+      # repositories its relation and its `Depends on` name.
+      - name: The blockers' repositories (#1363)
+        id: deprepos
+        if: steps.inputs.outputs.cached != 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          BODY_TEXT: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/depends.py ] || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/deps-body.md" || printf '%s' "$BODY_TEXT" > "$RUNNER_TEMP/deps-body.md"
+          names=$(BODY="$RUNNER_TEMP/deps-body.md" python3 .dx-central/scripts/depends.py repos 2>/dev/null) || names=""
+          names=$(tr ' ' '\n' <<<"$names" | grep -E '^[A-Za-z0-9._-]+$' | paste -sd, - || true)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: App token (the blockers' repositories, read only)
+        id: deptoken
+        if: steps.deprepos.outputs.names != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.deprepos.outputs.names }}
+          permission-issues: read
+          permission-pull-requests: read # the pull requests that closed them
       - name: The fit, on the issue
         id: apply
         if: steps.inputs.outputs.cached != 'true'
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
+          DEPS_TOKEN: ${{ steps.deptoken.outputs.token }}
           NUMBER: ${{ github.event.issue.number }}
           OUT: ${{ steps.model.outputs.structured_output }}
           FIXED: ${{ steps.inputs.outputs.fixed }}
@@ -927,6 +1004,32 @@ jobs:
           [ -s "$RUNNER_TEMP/issues.json" ] || echo '[]' > "$RUNNER_TEMP/issues.json"
           [ -n "$OUT" ] || echo "::warning::The fit check did not run (no answer from the model): #$NUMBER is awaiting-acceptance, and its comment says so."
           verdict=$(BODY="$RUNNER_TEMP/body.md" ISSUES="$RUNNER_TEMP/issues.json" python3 .dx-central/scripts/prd-fit.py outcome)
+          # #1363: its dependencies (its `Depends on`, the model's, and the
+          # relation already on it) checked and written as GitHub's
+          # "blocked by" before it can wait for its acceptance: one blocked
+          # by itself, a circle, a blocker that does not exist or cannot be
+          # read, or one GitHub refuses to link, makes it `incomplete`, the
+          # reason in the G1 comment (with no fit mark: the next edit checks
+          # it again). No mark keeps a dependency any more.
+          if [ -f .dx-central/scripts/depends.py ]; then
+            extra=$(jq -r '.dependencies | map("#\(.)") | join(" ")' <<<"$verdict")
+            refused='[]'
+            if ! got=$(BODY="$RUNNER_TEMP/body.md" EXTRA="$extra" python3 .dx-central/scripts/depends.py check); then
+              refused=$(jq -c '.refused // empty' <<<"$got" 2>/dev/null || true)
+              [ -n "$refused" ] && [ "$refused" != '[]' ] || refused='["its dependencies could not be checked"]'
+            else
+              link=$(jq -r '.link | join(" ")' <<<"$got")
+              if [ -n "$link" ] && ! said=$(LINK="$link" python3 .dx-central/scripts/depends.py link); then
+                refused=$(jq -cn --arg s "$(tail -n 1 <<<"$said")" '[$s]')
+              fi
+            fi
+            if [ "$refused" != '[]' ]; then
+              echo "::warning::#$NUMBER: its dependencies are refused: $(jq -r 'join("; ")' <<<"$refused")"
+              verdict=$(jq --argjson r "$refused" '.add = ["incomplete"] | .remove = ["awaiting-acceptance"]
+                | .comment = (.comment | gsub("<!-- dx-fit: [0-9a-f]{64} -->\n"; "")
+                | sub("\n🤖"; "\n**Its dependencies are refused (G1):** " + ($r | join("; ")) + ". Correct them (its `Depends on`, or its \"blocked by\" on the issue), then edit the issue: it is checked again.\n\n🤖"))' <<<"$verdict")
+            fi
+          fi
           for l in "awaiting-acceptance|FBCA04|The issue follows the schema; it waits for a maintainer's decision" "incomplete|D4C5F9|The issue does not follow the schema yet; a comment says what is missing"; do
             IFS='|' read -r ln lc ld <<<"$l"
             gh label create "$ln" --repo "$GITHUB_REPOSITORY" --color "$lc" --description "$ld" >/dev/null 2>&1 || true
@@ -938,17 +1041,6 @@ jobs:
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$text" >/dev/null
           else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$text" >/dev/null; fi
-          # Each dependency, written on the issue: GitHub's link takes the
-          # blocking issue's id. A link refused keeps the comment's mark,
-          # which the engine reads too.
-          for n in $(jq -r '.dependencies[]' <<<"$verdict"); do
-            if dep=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n" --jq .id) && [ -n "$dep" ] \
-              && gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/dependencies/blocked_by" -F issue_id="$dep" >/dev/null; then
-              echo "#$NUMBER is blocked by #$n."
-            else
-              echo "::warning::#$NUMBER: the dependency on #$n could not be linked; the G1 comment's mark keeps it."
-            fi
-          done
           jq -r '"#\(env.NUMBER): ran \(.ran), enough \(.enough), +\(.add | join(",")) -\(.remove | join(",")), depends on \(.dependencies | map("#\(.)") | join(" "))"' <<<"$verdict"
 
   # A maintainer's answer written into the accepted PRD (#1347): when the
@@ -1006,10 +1098,41 @@ jobs:
           permission-issues: write # the body and the comment
           permission-contents: write # the receipts branch
           permission-pull-requests: read # the change's files, for who decides (#588)
+      # #1363 C3: `go on` and `drop` read the blockers again, a blocker in
+      # another repository with the same second token as the fit's
+      # (`issues: read` alone, narrowed to the repositories its relation
+      # names); without it a private one could not be read, and the answer
+      # would do nothing (the review of #1394).
+      - name: The blockers' repositories (#1363)
+        id: deprepos
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          BODY_TEXT: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/depends.py ] || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/deps-body.md" || printf '%s' "$BODY_TEXT" > "$RUNNER_TEMP/deps-body.md"
+          names=$(BODY="$RUNNER_TEMP/deps-body.md" python3 .dx-central/scripts/depends.py repos 2>/dev/null) || names=""
+          names=$(tr ' ' '\n' <<<"$names" | grep -E '^[A-Za-z0-9._-]+$' | paste -sd, - || true)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: App token (the blockers' repositories, read only)
+        id: deptoken
+        if: steps.deprepos.outputs.names != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.deprepos.outputs.names }}
+          permission-issues: read
+          permission-pull-requests: read # the pull requests that closed them
       - name: The answer, written into the PRD and sealed
         id: answer
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
+          DEPS_TOKEN: ${{ steps.deptoken.outputs.token }}
           NUMBER: ${{ github.event.issue.number }}
           LOGIN: ${{ github.event.comment.user.login }}
           COMMENT_ID: ${{ github.event.comment.id }}
@@ -1085,6 +1208,14 @@ jobs:
             exit 1
           fi
           echo "sealed=true" >> "$GITHUB_OUTPUT"
+          # #1363 C3: the question was on a blocker not planned or reverted:
+          # `go on` takes it off (and out of the relation's seal), `drop`
+          # closes the issue as not planned. depends.py acts only when the
+          # question answered (QUESTION, the stop comment) is that one, a
+          # blocker still asks it, and the answer is `go on` or `drop` alone.
+          question=$(jq -r --argjson s "$stop" '.[] | select(.id == $s) | .body' <<<"$comments")
+          [ ! -f .dx-central/scripts/depends.py ] || QUESTION="$question" ANSWER="$COMMENT_BODY" python3 .dx-central/scripts/depends.py answered \
+            || echo "::warning::#$NUMBER: the answer on its blocker could not be applied."
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer, written into the accepted PRD (G2):** @%s'"'"'s answer (%s) is now the last line of its Scope, word for word, and the PRD is sealed again with it, so the acceptance stays. Any other edit of the PRD still takes the acceptance off.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL")" >/dev/null
           echo "#$NUMBER: @$LOGIN's answer is in the PRD, sealed."
 

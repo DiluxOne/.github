@@ -1271,13 +1271,14 @@ jobs:
             { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; echo "model_limited=$reset"; } >> "$GITHUB_OUTPUT"
             when=$(date -u -d "@$reset" '+%Y-%m-%d %H:%M UTC')
             # The hourly sweep re-runs the autopilot's own pull requests
-            # (OWN); on any other, a person re-runs the job after the reset.
-            again="re-run the job then"
+            # (OWN); any other is reviewed again on its next push (#1392:
+            # no text of the bot asks a person to run a check again).
+            again="it is reviewed again on its next push"
             if [ "${OWN:-false}" = true ]; then
               again="it runs again on its own then"
               ITEM=pr NUMBER="$PR" MODEL_RESET="$reset" MODEL_JOB=review MODEL_RUN="$GITHUB_RUN_ID" MODEL_HEAD="$SHA" \
                 python3 .dx-central/scripts/autopilot.py model-limited \
-                || { echo "::warning::#$PR's board could not say that it waits for the model's usage limit: re-run the job after $when."; again="re-run the job then"; }
+                || { echo "::warning::#$PR's board could not say that it waits for the model's usage limit: the next push after $when reviews it."; again="it is reviewed again on its next push"; }
             fi
             echo "::error::The model's usage limit was reached: the review did not run. It waits until $when: $again."
             keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])} + (if (.spent | type) == "number" then {spent} else {} end)' "$previous")
@@ -1290,7 +1291,7 @@ jobs:
             { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
             labels high high || echo "::warning::The risk:high and complexity:high labels could not be set."
             keep=$(jq -c '{count: (.count // 0), findings: (.findings // [])} + (if (.spent | type) == "number" then {spent} else {} end)' "$previous")
-            post "$(printf '<!-- dx-review -->\n### Claude review · did not finish\n\nThe reviewer stopped without a verdict at %s (budget, turn limit or API error), so this pull request is treated as high risk and blocked. Re-run the job; the log is in [the run](%s).\n<!-- dx-review-record %s -->' "${SHA:0:7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
+            post "$(printf '<!-- dx-review -->\n### Claude review · did not finish\n\nThe reviewer stopped without a verdict at %s (budget, turn limit or API error), so this pull request is treated as high risk and blocked. It is reviewed again on its next push, and an autopilot pull request by the hourly sweep; the log is in [the run](%s).\n<!-- dx-review-record %s -->' "${SHA:0:7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
             exit 1
           fi
           # #953: the answer accounts for every changed file the brief showed
@@ -1315,7 +1316,7 @@ jobs:
               # shellcheck disable=SC2016 # sed's end of line, not a shell expression.
               names=$(head -20 <<<"$left" | sed 's/^/- `/; s/$/`/')
               if [ "$n" -gt 20 ]; then names=$(printf '%s\n- and %s more' "$names" "$((n - 20))"); fi
-              post "$(printf '<!-- dx-review -->\n### Claude review · did not finish\n\nThe reviewer answered at %s without examining every changed file%s, so this pull request is treated as high risk and blocked. Not examined:\n\n%s\n\nRe-run the job; the log is in [the run](%s).\n<!-- dx-review-record %s -->' "${SHA:0:7}" "${rounds:+, after $k continuation$([ "$k" = 1 ] || echo s)}" "$names" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
+              post "$(printf '<!-- dx-review -->\n### Claude review · did not finish\n\nThe reviewer answered at %s without examining every changed file%s, so this pull request is treated as high risk and blocked. Not examined:\n\n%s\n\nIt is reviewed again on its next push, and an autopilot pull request by the hourly sweep; the log is in [the run](%s).\n<!-- dx-review-record %s -->' "${SHA:0:7}" "${rounds:+, after $k continuation$([ "$k" = 1 ] || echo s)}" "$names" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$keep")"
               exit 1
             elif [ "$got" -eq 0 ]; then
               examined=$(grep -c . "$shown" || true)

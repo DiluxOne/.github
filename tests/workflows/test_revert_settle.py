@@ -364,10 +364,10 @@ def test_c3_a_bug_issue_closed_as_not_planned_is_turned_down(monkeypatch, hub, t
 
 
 def waits_on(hub, number):
-    """The open issues NUMBER waits on, as the autopilot reads them (#1347):
-    issue 30 depends on #9 through GitHub's `blocked_by` link."""
+    """The open issues NUMBER waits on, as the autopilot reads them (#1347,
+    #1363): issue 30 depends on #9 through GitHub's `blocked_by` link."""
     linked = [{"number": 9, "state": hub.issues[9]["state"]}] if number == 30 else []
-    return hub.mod.autopilot.open_blockers(linked, "<!-- dx-depends: #9 -->", lambda n: hub.issues[n]["state"])
+    return hub.mod.autopilot.open_blockers(linked, REPO)
 
 
 @pytest.mark.parametrize("way", ["pull request", "does not revert cleanly", "workflow files"])

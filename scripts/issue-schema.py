@@ -94,6 +94,8 @@ _REPO = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
 LEADING_MARKS = (
     ("dx-lane run", "scripts/autonomy.py MARKER (scripts/repro-lane.py, a lane's run)",
      r"dx-lane:\s*[a-z0-9-]+\s+run:\s*https://github\.com/" + _REPO + r"/actions/runs/\d+"),
+    ("dx-lane pr", "scripts/autonomy.py DEPENDABOT_MARKER (#1392, autopilot.py dependabot_red_issue)",
+     r"dx-lane:\s*[a-z0-9-]+\s+pr:\s*\d+"),
     ("dx-lane sync", "scripts/autonomy.py SYNC_MARKER (#432)",
      r"dx-lane:\s*[a-z0-9-]+\s+sync:\s*[a-z-]+\s+org:\s*[0-9a-f]{40}\s+files:\s*[0-9a-f]{64}"),
     ("dx-adopt", "scripts/detect.py ADOPT_MARKER (#562)", r"dx-adopt:\s*[A-Za-z0-9._-]+"),
@@ -692,6 +694,13 @@ PROPOSAL = {"type": "textarea", "id": "proposed-solution",
             "validations": {"required": False}}
 
 
+# Optional, before the PRD (#1363): the issues it waits for, which the G1
+# check turns into GitHub's "blocked by", the one place they are kept.
+DEPENDS = {"type": "textarea", "id": "depends-on",
+           "attributes": {"label": "Depends on", "description": "Optional. The issues whose work must land first, one per line: `#12`, or `owner/repo#12` in another repository of the organisation. It becomes the issue's \"blocked by\"; accepted, it waits for them and starts on its own."},
+           "validations": {"required": False}}
+
+
 def form(sch=None):
     sch = sch or schema()
     body = [{
@@ -708,6 +717,7 @@ def form(sch=None):
     # Optional, before the PRD like a report's (#491): whoever proposed the
     # solution the change uses is credited as its co-author.
     body.insert(1, PROPOSAL)
+    body.insert(2, DEPENDS)
     body.append(claim_box(sch))
     doc = {"name": "🧰 Maintenance task", "description": "For maintainers. A refactor, a test, a dependency, CI or tooling, with no change a user would notice.", "type": "Task", "body": body}
     return dump(doc)
