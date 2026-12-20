@@ -414,8 +414,7 @@ def constitution_merge(policy, lane_name, protected, widening):
             # by `widening` below.
             controls_held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in CONTROLS_ELSEWHERE)]
             if not policy.get("where") or controls_held or not all(
-                    (WORKFLOW_PATH.match(f) and f.startswith(".github/workflows/")) or f.startswith(".github/workflows/")
-                    or any(fnmatch.fnmatch(f, p) for p in policy.get("repo-rules") or []) for f in protected):
+                    f.startswith(".github/workflows/") or any(fnmatch.fnmatch(f, p) for p in policy.get("repo-rules") or []) for f in protected):
                 caps = None
         else:
             held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in policy.get("person-only") or PERSON_ONLY_ALWAYS)]
