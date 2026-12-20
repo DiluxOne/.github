@@ -1098,10 +1098,41 @@ jobs:
           permission-issues: write # the body and the comment
           permission-contents: write # the receipts branch
           permission-pull-requests: read # the change's files, for who decides (#588)
+      # #1363 C3: `go on` and `drop` read the blockers again, a blocker in
+      # another repository with the same second token as the fit's
+      # (`issues: read` alone, narrowed to the repositories its relation
+      # names); without it a private one could not be read, and the answer
+      # would do nothing (the review of #1394).
+      - name: The blockers' repositories (#1363)
+        id: deprepos
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          BODY_TEXT: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/depends.py ] || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/deps-body.md" || printf '%s' "$BODY_TEXT" > "$RUNNER_TEMP/deps-body.md"
+          names=$(BODY="$RUNNER_TEMP/deps-body.md" python3 .dx-central/scripts/depends.py repos 2>/dev/null) || names=""
+          names=$(tr ' ' '\n' <<<"$names" | grep -E '^[A-Za-z0-9._-]+$' | paste -sd, - || true)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: App token (the blockers' repositories, read only)
+        id: deptoken
+        if: steps.deprepos.outputs.names != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.deprepos.outputs.names }}
+          permission-issues: read
+          permission-pull-requests: read # the pull requests that closed them
       - name: The answer, written into the PRD and sealed
         id: answer
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
+          DEPS_TOKEN: ${{ steps.deptoken.outputs.token }}
           NUMBER: ${{ github.event.issue.number }}
           LOGIN: ${{ github.event.comment.user.login }}
           COMMENT_ID: ${{ github.event.comment.id }}

@@ -901,7 +901,15 @@ def main(argv):
         rec = receipts()
         try:
             rel = reader.keyed(repo, number)
-            gone = [d for d in rel if judge(reader.blocker(d["ref"]), repo)[0] == "ask"]
+            read = [(d, reader.blocker(d["ref"])) for d in rel]
+            gone = [d for d, b in read if judge(b, repo)[0] == "ask"]
+            if not gone and any(b.get("unreadable") for _, b in read):
+                # A blocker this token cannot read (the review of #1394: a
+                # private one in another repository, read without
+                # DEPS_TOKEN) is "could not tell", never a stale question:
+                # the question stays, and the next answer is read again.
+                print(f"::warning::{me}: a blocker could not be read: the answer is not applied, the question stays.", file=sys.stderr)
+                return 2
             if not gone:
                 # The question is stale: its blocker was done, or taken off.
                 subprocess.run(state + ["set", "dependency_asked="], capture_output=True, text=True)
@@ -911,11 +919,13 @@ def main(argv):
                 reader.api(f"repos/{repo}/issues/{number}", repo, "PATCH", ["state=closed", "state_reason=not_planned"])
                 print(f"{me}: dropped, closed as not planned.")
             else:
-                for d in gone:
-                    reader.link(repo, number, d["ref"], remove=True, bid=d.get("id"))
+                # Sealed first (the review of #1394): a removal the seal
+                # does not hold yet is one the guard would put back.
                 sealed = rec.sealed_depends(repo, number)
                 left = [d["key"] for d in rel if d not in gone]
                 rec.seal_depends(repo, number, [r for r in (sealed if sealed is not None else left) if r not in [d["key"] for d in gone]], "answer")
+                for d in gone:
+                    reader.link(repo, number, d["ref"], remove=True, bid=d.get("id"))
                 print(f"{me}: it goes on without {len(gone)} of its blockers.")
         except (RuntimeError, ValueError, OSError) as err:
             print(f"::warning::{me}: the answer could not be applied: {str(err)[:200]}", file=sys.stderr)

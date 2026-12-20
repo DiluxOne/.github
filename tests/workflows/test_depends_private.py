@@ -143,3 +143,13 @@ def test_no_seal_names_the_private_repository(tmp_path):
     assert "hidden" not in ran.stdout + ran.stderr
     for f in (tmp_path / "receipts").rglob("*.json"):
         assert "hidden" not in f.read_text(), f
+
+
+def test_the_unblock_log_names_no_other_repository():
+    """The review of #1394: the triage's unblock log named the repository
+    of an issue that waited on this one; this run's log may be public and
+    that repository private. Only the echo lines are read: the dispatch
+    still carries it, to the sweep alone."""
+    run = step("issue-triage.yml", "unblocked", job="unblock")["run"]
+    said = [line for line in run.splitlines() if line.strip().startswith("echo ") and "another repository" in line]
+    assert said and all("${d%#*}" not in line and "$d" not in line for line in said)

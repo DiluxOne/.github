@@ -148,3 +148,61 @@ def test_a_question_that_cannot_be_posted_is_not_recorded(tmp_path):
     assert ran.returncode == 2
     got = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "get", "dependency_asked"], env=e, capture_output=True, text=True)
     assert not json.loads(got.stdout or "null")
+
+
+def kept(e):
+    got = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "get", "dependency_asked"], env=e, capture_output=True, text=True)
+    return json.loads(got.stdout or "null")
+
+
+def test_an_unreadable_blocker_is_not_a_stale_question(tmp_path):
+    """The review of #1394: the answer job read a private blocker of
+    another repository with the issue's own token; it read as unreadable,
+    `go on` was taken for a stale question, the key cleared, nothing done,
+    and the sweep asked again every hour."""
+    (tmp_path / "body.md").write_text("### Problem\n\nx\n", encoding="utf-8")
+    e = env(tmp_path, QUESTION=question())
+    api = json.loads(open(e["DX_API_FIXTURE"]).read())
+    other = {"number": 9, "id": 90009, "state": "closed", "state_reason": "not_planned", "repository_url": "https://api.github.com/repos/o/x"}
+    api["repos/o/r/issues/5/dependencies/blocked_by?per_page=100"] = [other]
+    api["repos/o/x"] = {"private": True}  # o/x#9 itself cannot be read with this token
+    open(e["DX_API_FIXTURE"], "w").write(json.dumps(api))
+    asked(e)
+    for answer in ("go on", "drop"):
+        ran = subprocess.run([sys.executable, str(DEPENDS), "answered"], env={**e, "ANSWER": answer}, capture_output=True, text=True)
+        assert ran.returncode == 2, (ran.stdout, ran.stderr)
+        assert "no blocker asks" not in ran.stdout
+        assert not changes(tmp_path)
+        assert kept(e) == "o/r#7"
+
+
+def test_the_answer_job_reads_the_blockers_with_their_token():
+    """The same review: the answer step gets DEPS_TOKEN, minted read-only
+    for the repositories its relation names, as the fit's is."""
+    tok = step("issue-accepted.yml", "deptoken", job="answer")
+    assert tok["with"]["repositories"] == "${{ steps.deprepos.outputs.names }}"
+    assert tok["with"]["permission-issues"] == "read" and "permission-contents" not in tok["with"]
+    assert "depends.py repos" in step("issue-accepted.yml", "deprepos", job="answer")["run"]
+    assert step("issue-accepted.yml", "answer", job="answer")["env"]["DEPS_TOKEN"] == "${{ steps.deptoken.outputs.token }}"
+
+
+def test_go_on_seals_before_it_removes(tmp_path):
+    """The review of #1394: `go on` removed the blocker, then sealed; a seal
+    that failed left a removal the guard put back, and the question was
+    never asked again. Sealed first, a failed seal removes nothing."""
+    if os.geteuid() == 0:
+        import pytest
+        pytest.skip("root writes into a read-only directory")
+    (tmp_path / "body.md").write_text("### Problem\n\nx\n", encoding="utf-8")
+    e = env(tmp_path, QUESTION=question())
+    asked(e)
+    seals = tmp_path / "receipts" / "issues" / "5"
+    seals.mkdir(parents=True)
+    seals.chmod(0o500)
+    try:
+        ran = subprocess.run([sys.executable, str(DEPENDS), "answered"], env={**e, "ANSWER": "go on"}, capture_output=True, text=True)
+    finally:
+        seals.chmod(0o700)
+    assert ran.returncode == 2, (ran.stdout, ran.stderr)
+    assert not [c for c in calls(tmp_path) if c[0] == "DELETE"]
+    assert kept(e) == "o/r#7"

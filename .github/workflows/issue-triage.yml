@@ -791,7 +791,9 @@ jobs:
             [[ "$d" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+#[0-9]+$ ]] || continue
             if [ "${d%#*}" != "$GITHUB_REPOSITORY" ]; then
               case "${d%%/*}" in "${GITHUB_REPOSITORY%%/*}") ;; *) continue ;; esac
-              echo "An issue of ${d%#*} waited on #$NUMBER: its repository's sweep decides its start."
+              # Never named here (the review of #1394): this run's log may be
+              # public, and that repository private.
+              echo "An issue of another repository waited on #$NUMBER: its repository's sweep decides its start."
               start="$start $d"; continue
             fi
             n=${d#*#}
