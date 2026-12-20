@@ -39,7 +39,8 @@ def test_c5_a_blocking_review_of_a_description_edit_starts_a_fix_round():
     assert job["uses"] == "./.github/workflows/autopilot.yml"
     assert job["with"]["mode"] == "fix"
     assert job["with"]["pr"] == "${{ format('{0}', github.event.pull_request.number) }}"
-    assert sorted(job["needs"]) == ["conventions", "review"]
+    # autopilot-key: the concurrency group's key, read from the branch (#1373).
+    assert sorted(job["needs"]) == ["autopilot-key", "conventions", "review"]
     assert job["permissions"] == {"contents": "read"} and job["secrets"] == "inherit"
 
 

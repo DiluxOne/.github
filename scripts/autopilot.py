@@ -3488,6 +3488,52 @@ def answers(comments, deciders, ended_only=False, from_more=False, since_at=""):
     return said
 
 
+DONE_BEFORE = "what it was asked was done by the round before it"
+
+
+def pending(comments, deciders, fix="", requested_at="", head_at="", prev_started=""):
+    """What a round still has to do when it starts (#1373). One round runs
+    at a time per branch, and GitHub keeps only the newest of the rounds
+    that wait, so the round that runs answers what is pending now, not
+    only what its own event asked:
+
+    - `answers`: the deciders' comments since the autopilot's last end, as
+      a fix round's prompt reads them (`answer_comments`, ended only),
+      [{login, at, text}];
+    - `fix`: why a fix is asked at the head with no round there yet ("" when
+      none), as the caller read it (next-step's `fix`);
+    - `waited`: another round of the branch pushed (`head_at`, the head's
+      commit) or ended after this one was asked (`requested_at`, its run's
+      creation); never when either time is unknown (a re-run reads none);
+    - `done`: why there is nothing left (DONE_BEFORE), when it waited and no
+      decider wrote since the round before could last have read them, and
+      no fix is asked; "" otherwise, and the round runs as it always did.
+      An end written after this round was asked is the round before's own:
+      a comment older than it may have come while that round worked, after
+      it read the comments (the review of #1396), so that end alone proves
+      nothing. What counts is what follows `prev_started`, when the round
+      before started (the board's `round_started`, never later than this
+      round's request), or with none the last end written before this
+      round was asked (every comment, with none). Pure."""
+    picked = answer_comments(comments, deciders, ended_only=True)
+    ends = sorted(c.get("createdAt", "") for c in comments if c.get("body", "").startswith((ASK, STOP, SILENT, UNFINISHED))
+                  and (c.get("author") or {}).get("login") in BOT_LOGINS)
+    last_end = ends[-1] if ends else ""
+    waited = bool(requested_at) and any(t and t > requested_at for t in (head_at, last_end))
+    # The comments the round before may not have read: since the last end
+    # it did not write itself (an end before this round was asked).
+    read_until = (min(prev_started, requested_at) if prev_started else max((t for t in ends if t <= requested_at), default="")) \
+        if requested_at else last_end
+    unread = [c for c in comments if c.get("createdAt", "") > read_until and (c.get("author") or {}).get("login") in deciders
+              and c.get("body", "").strip()]
+    done = ""
+    if waited and not unread and not fix:
+        moved = f"the head moved at {head_at}" if head_at and head_at > requested_at else f"it ended at {last_end}"
+        done = f"{DONE_BEFORE} (asked at {requested_at}, {moved}), and no decider wrote since the round before started"
+    return {"answers": [{"login": login, "at": at, "text": text} for login, at, text in picked],
+            "fix": fix or "", "waited": waited, "done": done}
+
+
 # #924 C2: the bound on the deciders' comments a prompt carries, in bytes
 # (UTF-8), far under the ~128 KiB one environment variable may hold.
 ANSWERS_BOUND = 64 * 1024
@@ -8672,8 +8718,8 @@ Clamp the value in Sum::add.
         check("#741 C1: this repository's round waits for every gate the review waits on and Test first (#972), and starts when one of them failed, on a ready pull request only",
               (here_fix.get("needs"), "needs.scripts.result == 'failure'" in here_trigger, [f"needs.{g}.result == 'failure'" in here_trigger for g in ("conventions", "actionlint")],
                "needs.review.outputs.blocking == 'true'" in here_trigger, trigger(here_fix).startswith("("), "!github.event.pull_request.draft" in guards(here_fix),
-               sorted(here_fix.get("needs")) == sorted(yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request.yml"), encoding="utf-8"))["jobs"]["review"]["needs"] + ["review", "test-first"])),
-              (["conventions", "actionlint", "scripts", "security-gate", "review", "test-first"], True, [True, True], True, True, True, True))
+               sorted(here_fix.get("needs")) == sorted(yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request.yml"), encoding="utf-8"))["jobs"]["review"]["needs"] + ["review", "test-first", "autopilot-key"])),
+              (["conventions", "actionlint", "scripts", "security-gate", "review", "test-first", "autopilot-key"], True, [True, True], True, True, True, True))
         # #928 C5: the edited workflow's round, with this repository's
         # guards but the edit's own (it runs only on `edited`), on a review
         # that run made (`fresh`), after the jobs that workflow has.
@@ -8682,7 +8728,7 @@ Clamp the value in Sum::add.
         fresh = "needs.review.outputs.fresh == 'true'"
         check("#928 C5: pull-request-edited.yml's autopilot-fix keeps pull-request.yml's guards, on a fresh review, after its own jobs",
               (edited_fix.get("uses"), (edited_fix.get("with") or {}).get("mode"), edited_fix.get("permissions"), edited_fix.get("secrets"),
-               sorted(edited_fix.get("needs") or []) == sorted(edited_wf["review"]["needs"] + ["review"]),
+               sorted(edited_fix.get("needs") or []) == sorted(edited_wf["review"]["needs"] + ["review", "autopilot-key"]),
                [g for g in guards(edited_fix) if g != fresh] == [g for g in guards(here_fix) if g != "github.event.action != 'edited'"],
                fresh in top_and(cond(edited_fix))),
               ("./.github/workflows/autopilot.yml", "fix", {"contents": "read"}, "inherit", True, True, True))
@@ -8766,11 +8812,12 @@ Clamp the value in Sum::add.
                guards(org_fix) == ["always()", clauses[0], theirs, "!github.event.pull_request.draft"] + clauses[2:4],
                top_and(cond(org_fix))[-1] == "(github.event.action != 'edited' || needs.review.outputs.fresh == 'true')"),
               (True, False, True, True, {"mode": "fix", "pr": "${{ format('{0}', github.event.pull_request.number) }}",
+                                         "round-of": "${{ needs.autopilot-key.outputs.issue }}",
                                          "description-ok": "${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}"}, {"contents": "read"}, "inherit", True, True))
         org_jobs = yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "org-pull-request.yml"), encoding="utf-8"))["jobs"]
         check("#741 C5: every other repository's round waits for the conventions, the security gate (#956), Test first (#972) and the review, and starts on any failing or a blocking review, on a ready pull request",
-              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first"]), "!github.event.pull_request.draft" in guards(org_fix)),
-              (["conventions", "security-gate", "review", "test-first"], ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", gate_clause("conventions"),
+              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first", "autopilot-key"]), "!github.event.pull_request.draft" in guards(org_fix)),
+              (["conventions", "security-gate", "review", "test-first", "autopilot-key"], ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", gate_clause("conventions"),
                                                              gate_clause("security-gate"), gate_clause("test-first"), DESCRIPTION_FIX]
                                                             + [cancel_clause(g) for g in ("conventions", "security-gate", "test-first")], True, True))
         check("#741 C5: the two triggers are the same apart from the gate list, which is each pipeline's own",
@@ -9210,6 +9257,37 @@ Clamp the value in Sum::add.
                                    prepr_comment(ENGINE, "sh: 1: wp: not found", "u", False), "a comment", ASK + "\nq")],
           ["silent, retried", "silent, to a person", "a check's network", "caps spent", "the agent's stop", "a finding of the review or G6",
            "conflict left", "other", "", ""])
+    # #1373: what a round that waited behind another round of its branch
+    # still has to do.
+    pend_c = [{"author": {"login": "m"}, "createdAt": "2026-12-19T07:00:00Z", "body": "short label"},
+              {"author": {"login": BOT}, "createdAt": "2026-12-19T07:50:00Z", "body": ASK + "\nq"}]
+    check("#1373 C3 pending: it waited, the round before read the answer and moved the head: done, no answer, no fix",
+          (lambda p: (p["waited"], p["answers"], p["fix"], DONE_BEFORE in p["done"]))(
+              pending(pend_c, {"m"}, "", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z", "2026-12-19T07:05:00Z")), (True, [], "", True))
+    check("#1373 C3 pending: with no start of the round before, an answer since the last end before the request is unread: not done",
+          pending(pend_c, {"m"}, "", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z")["done"], "")
+    check("#1373 C3 pending: never done when it did not wait, a time is unknown, or a fix is asked",
+          [pending(pend_c, {"m"}, f, r, h)["done"] for f, r, h in (("", "2026-12-19T08:00:00Z", "2026-12-19T07:45:00Z"),
+                                                                    ("", "", "2026-12-19T07:45:00Z"), ("blocks", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z"))],
+          ["", "", ""])
+    # The review of #1396: round 1 started before 07:00 and read the
+    # comments then; a decider wrote at 07:10, which asked this round
+    # (07:12), and round 1 ended with a question at 07:50. The comment is
+    # older than that end but nobody read it: the round runs, it is not done.
+    during = [{"author": {"login": BOT}, "createdAt": "2026-12-19T06:00:00Z", "body": STOP + "\ns"},
+              {"author": {"login": "m"}, "createdAt": "2026-12-19T07:10:00Z", "body": "use the blue one"},
+              {"author": {"login": BOT}, "createdAt": "2026-12-19T07:50:00Z", "body": ASK + "\nq"}]
+    check("#1373 C3 pending: a decider's comment made while the round before worked, older than its end, is not read: not done",
+          [pending(c, {"m"}, "", "2026-12-19T07:12:00Z", h, p)["done"] for c, h, p in ((during, "", ""), (during, "2026-12-19T07:40:00Z", ""),
+                                                                                       (during[1:], "", ""), (during, "", "2026-12-19T06:55:00Z"))],
+          ["", "", "", ""])
+    check("#1373 C3 pending: the same order with no decider's comment since the round before started: done",
+          [DONE_BEFORE in pending(c, {"m"}, "", "2026-12-19T07:12:00Z", "", p)["done"] for c, p in (([during[0], during[2]], ""), (during, "2026-12-19T07:11:00Z"))],
+          [True, True])
+    later = pend_c + [{"author": {"login": "m"}, "createdAt": "2026-12-19T07:55:00Z", "body": "and the icon"}]
+    check("#1373 C4 pending: a fix asked and a decider's comment since the last end: both, and not done",
+          (lambda p: (p["fix"], [a["text"] for a in p["answers"]], p["done"]))(
+              pending(later, {"m"}, "blocks", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z")), ("blocks", ["and the icon"], ""))
     # #1392: the checks at an autopilot pull request's head.
     def hc(i, concl="cancelled", log="##[error]The operation was canceled.", name="unit"):
         return {"id": i, "name": name, "status": "completed", "conclusion": concl, "app": ACTIONS_APP, "url": f"u{i}", "log": log}
@@ -14029,6 +14107,19 @@ def main(argv):
         how = answer_documents if os.environ.get("DOCUMENTS") == "true" else answers
         print(how(comments, deciders_of(os.environ), os.environ.get("ENDED_ONLY") == "true", from_more=os.environ.get("FROM_MORE") == "true",
                   since_at=os.environ.get("SINCE", "")))
+        return 0
+    if argv[:1] == ["pending"]:
+        # #1373: what a round still has to do when it starts, as JSON
+        # (`pending`): COMMENTS (the pull request's, its review threads'
+        # and the issue's, JSON list), DECIDERS (one login per line), FIX
+        # (why a fix is asked at the head, or nothing), REQUESTED_AT (when
+        # this round's run was created), HEAD_AT (the head's commit) and
+        # PREV_STARTED_AT (when the round before started, its board's
+        # `round_started`).
+        with open(os.environ["COMMENTS"], encoding="utf-8") as fh:
+            comments = json.load(fh)
+        print(json.dumps(pending(comments, deciders_of(os.environ), os.environ.get("FIX", ""),
+                                 os.environ.get("REQUESTED_AT", ""), os.environ.get("HEAD_AT", ""), os.environ.get("PREV_STARTED_AT", ""))))
         return 0
     if argv[:1] in (["others"], ["others-comment"]):
         # COMMENTS (the pull request's and the issue's), DECIDERS: the
