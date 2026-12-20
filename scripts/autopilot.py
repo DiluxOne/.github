@@ -936,8 +936,9 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
     if record is not None and head_sha and record.get("sha") and record.get("sha") != head_sha:
         record = None
     if any(a.get("second") for a in asks):
+        why = ", ".join(dict.fromkeys(f"{a['reason']}" + (f" ({a['file']})" if a.get("file") else "") for a in asks if a.get("second")))
         if record is None:
-            out.append(f"a second review, by another model, has not judged it{at}")
+            out.append(f"a second review, by another model, has not judged it{at} ({why[:300]})")
         elif record.get("blocking") is not False:
             out.append("the second review blocks it" if record.get("blocking") is True else "the second review gave no verdict")
     named = reason_tests(body)
@@ -8079,7 +8080,7 @@ Clamp the value in Sum::add.
                                                     sfiles, head + ["scripts/x.py"], "", widening=[])
     check("#561 C4 decide: scripts/ in a product repository that declares nothing merges by the lane's caps (high, #1344)",
           (sdec("o/product")[0], sdec("o/product", risk="high")[0]), (True, True))
-    check("#561 C4 decide: scripts/ in a product repository that declares it protected is a person's; in the organisation's own it merges (#1229)",
+    check("#561 C4 decide: scripts/ in a product repository that declares it protected asks evidence (#1391); in the organisation's own it merges (#1229)",
           (sdec("o/product", {"constitution": ["scripts/**"]})[0], sdec(sys.modules["org"].CENTRAL)[0], "scripts/x.py" in sdec("o/product", {"constitution": ["scripts/**"]})[1]),
           (False, True, True))
     # #1229: a person's accepted issue in the organisation's own repository.
