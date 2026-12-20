@@ -141,3 +141,17 @@ def test_c5_rule_15_shapes_the_idea_reads_first_and_asks_before_it_creates():
         assert said in fifteen, said
     # It reads before it asks, and asks before it creates the issue.
     assert fifteen.index("reads the context") < fifteen.index("ambiguous") < fifteen.index("creates the issue")
+
+
+def test_c6_rule_15_holds_on_a_fork_needs_a_request_and_ends_at_awaiting_acceptance():
+    fifteen = rule(block(), 15)
+    for said in (
+        "whoever the person is: the maintainer, or someone on a clone or a fork",
+        "Asking for the idea to become a PRD or an issue is the go-ahead to create it",
+        "an idea only being discussed is not",
+        "Its part ends with an issue labelled `awaiting-acceptance`",
+        "rule 1",
+        "rule 8",
+        "a maintainer will read it, with the link",
+    ):
+        assert said in fifteen, said
