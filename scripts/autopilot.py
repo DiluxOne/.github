@@ -1935,6 +1935,65 @@ OPEN_PRS = """query($o: String!, $n: String!) {
 }"""
 
 
+# #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
+# changes, so a verdict an older engine gave is decided again.
+DECIDE_VERSION = "1391.1"
+
+
+def verdict_digest(text=None, version=DECIDE_VERSION):
+    """The digest of the policy a verdict was decided under (#1391 C7):
+    policy/autonomy.yml's TEXT (this checkout's when None) and decide's
+    rules (DECIDE_VERSION), 16 hex characters."""
+    if text is None:
+        try:
+            with open(os.path.join(HERE, "..", "policy", "autonomy.yml"), encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+    return hashlib.sha256(f"{version}\n{text}".encode("utf-8")).hexdigest()[:16]
+
+
+def record_at(comments, head, bot=None):
+    """The review's record at HEAD (#1391 C7): the last one dilux-bot's
+    review summaries carry whose `sha` is HEAD; None without one. Pure."""
+    bots = (bot,) if bot else (org.APP, org.BOT)
+    found = None
+    for c in comments or []:
+        body = str((c or {}).get("body") or "")
+        if (c.get("user") or {}).get("login") not in bots or not body.startswith(REVIEW_MARK):
+            continue
+        for raw in REVIEW_RECORD.findall(body):
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and head and record.get("sha") == head:
+                found = record
+    return found
+
+
+def stale_verdicts(boards, records, digest):
+    """The open pull requests whose verdict "a person merges it" came from
+    another policy (#1391 C7): BOARDS [{number, head, board}], whose board
+    holds `person_merges` at that head under a `person_merges_policy` other
+    than DIGEST (none: older than #1391), and not re-decided for DIGEST yet
+    (`verdict_rerun_policy`). RECORDS {number: the review's record at the
+    head}: one without `reasons` asks for the review again first
+    (`rereview`), else the decision runs again (`redecide`). Pure."""
+    out = []
+    for item in boards or []:
+        board = item.get("board") if isinstance(item.get("board"), dict) else {}
+        head = str(item.get("head") or "")
+        if not head or not board.get("person_merges") or board.get("person_merges_head") != head:
+            continue
+        if board.get("person_merges_policy") == digest or board.get("verdict_rerun_policy") == digest:
+            continue
+        record = (records or {}).get(item.get("number"))
+        has = isinstance(record, dict) and isinstance(record.get("reasons"), dict) and bool(record["reasons"])
+        out.append({"number": item.get("number"), "head": head, "action": "redecide" if has else "rereview"})
+    return out
+
+
 def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
@@ -1946,6 +2005,7 @@ def sweep_decision_rerun(repo, latest_ref):
     data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
     nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
     failed = []
+    digest = verdict_digest()
     for node in nodes:
         if not isinstance(node, dict) or node.get("isDraft", True):
             continue
@@ -1968,6 +2028,27 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"#{n}: its board was edited by hand: nothing re-run.")
             continue
         what, why = decision_rerun(node, st, latest_ref)
+        # #1391 C7: a verdict an older policy gave is decided again, once
+        # per digest: a review first when its record lacks the `reasons`.
+        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what else []
+        if stale:
+            try:
+                comments = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100") or "[]")
+                stale = stale_verdicts([{"number": n, "head": head, "board": st}], {n: record_at(comments, head)}, digest)
+                set_board(repo, n, "pr", verdict_rerun_policy=digest)
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::#{n}: its stale verdict could not be handled ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+                continue
+            if stale and stale[0]["action"] == "rereview":
+                try:
+                    rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", st)
+                    print(f"#{n}: its verdict came from another policy and its review has no reasons: a full review is asked for.")
+                except (RuntimeError, ValueError, KeyError) as err:
+                    print(f"::warning::#{n}: the review could not be asked for ({str(err)[:200]}).")
+                    failed.append(n)
+                continue
+            what, why = "rerun", "its verdict came from another policy: it is decided again"
         print(f"#{n}: {what or 'nothing'}: {why}")
         if what != "rerun":
             continue

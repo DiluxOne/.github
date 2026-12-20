@@ -214,10 +214,27 @@ def person(repo, pr, head, why):
     # this head: the autopilot's own pull request gets a round that
     # corrects it (waiting.py). Anything else clears an earlier one.
     mismatch = json.dumps(head) if os.environ.get("DESCRIPTION_MISMATCH") == "true" else ""
-    ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}")
+    # #1391 C7: the policy it was decided under, so the sweep decides it
+    # again once a release changes that policy.
+    ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}",
+                     f"person_merges_policy={json.dumps(policy_digest())}")
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
+
+
+def policy_digest():
+    """autopilot.verdict_digest of this checkout (#1391 C7); "" when it
+    cannot be read, which the sweep reads as an older policy."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("autopilot_digest", os.path.join(HERE, "autopilot.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.verdict_digest()
+    except Exception as err:  # noqa: BLE001  a digest missing only re-decides it once more
+        print(f"::warning::The policy's digest could not be read ({str(err)[:200]}).")
+        return ""
 
 
 def self_test():
@@ -256,14 +273,14 @@ def self_test():
     said = []
     globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
-          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=")]))
+          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}")]))
     said.clear()
     os.environ["DESCRIPTION_MISMATCH"] = "true"
     try:
         person("o/r", 8, "abc", "the description does not match the code")
     finally:
         os.environ.pop("DESCRIPTION_MISMATCH")
-    check("#1318 a mismatch writes its head too", said[0][-1], 'description_mismatch_head="abc"')
+    check("#1318 a mismatch writes its head too", said[0][-2], 'description_mismatch_head="abc"')
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     return failed
 
