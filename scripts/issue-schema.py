@@ -694,6 +694,13 @@ PROPOSAL = {"type": "textarea", "id": "proposed-solution",
             "validations": {"required": False}}
 
 
+# Optional, before the PRD (#1363): the issues it waits for, which the G1
+# check turns into GitHub's "blocked by", the one place they are kept.
+DEPENDS = {"type": "textarea", "id": "depends-on",
+           "attributes": {"label": "Depends on", "description": "Optional. The issues whose work must land first, one per line: `#12`, or `owner/repo#12` in another repository of the organisation. It becomes the issue's \"blocked by\"; accepted, it waits for them and starts on its own."},
+           "validations": {"required": False}}
+
+
 def form(sch=None):
     sch = sch or schema()
     body = [{
@@ -710,6 +717,7 @@ def form(sch=None):
     # Optional, before the PRD like a report's (#491): whoever proposed the
     # solution the change uses is credited as its co-author.
     body.insert(1, PROPOSAL)
+    body.insert(2, DEPENDS)
     body.append(claim_box(sch))
     doc = {"name": "🧰 Maintenance task", "description": "For maintainers. A refactor, a test, a dependency, CI or tooling, with no change a user would notice.", "type": "Task", "body": body}
     return dump(doc)

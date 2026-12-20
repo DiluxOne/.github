@@ -146,6 +146,10 @@ MAINTAINER, AUTHOR, AUTOPILOT, CHECKS, CLAIMANT = "the maintainer", "its author"
 # #1347: an accepted issue whose PRD depends on another open issue's work
 # waits on that issue (its board's `dependency`, written by the start).
 DEPENDENCY, DEPENDS = "its dependency", "the issue it depends on"
+# #1363: on a public issue, a blocker in a private repository is this, with
+# no name, number or link (depends.py PRIVATE); unread ones are the other.
+PRIVATE_DEP = "an issue in a private repository"
+DEPENDENCY_KEY = re.compile(r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?#\d+|an issue in a private repository|its dependencies|whoever decides here")
 LABEL = "run:waiting"
 
 FIELDS = """__typename
@@ -609,7 +613,9 @@ def issue_blocker(issue, deciders=None):
     if "accepted" not in labels and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
     dep = str(board.get("dependency") or "")
-    if "accepted" in labels and re.fullmatch(r"#\d+", dep) and not started(issue):
+    # #1363: `#7` (#1347's), `owner/repo#7` (another repository), or a
+    # name that names nothing (a private blocker, unread ones).
+    if "accepted" in labels and DEPENDENCY_KEY.fullmatch(dep) and not started(issue):
         return DEPENDENCY, DEPENDS
     if "accepted" in labels:
         return "the autopilot's work", AUTOPILOT
@@ -697,9 +703,13 @@ def waits_of(item, maintainers):
         url = str(board_of(item)[0].get("main_red") or url)
     if what == DEPENDENCY:
         # #1347: the issue it waits on, by its full URL (rule 7).
+        # #1363: one of another repository by its own URL; a private one
+        # (on a public issue) or unread ones by the issue's own, never named.
         repo = (item.get("repository") or {}).get("nameWithOwner") or ""
-        dep = str(board_of(item)[0].get("dependency") or "").lstrip("#")
-        url = f"https://github.com/{repo}/issues/{dep}" if repo and dep.isdigit() else url
+        dep = str(board_of(item)[0].get("dependency") or "")
+        m = re.fullmatch(r"(?:([A-Za-z0-9-]+/[A-Za-z0-9._-]+))?#(\d+)", dep)
+        if m and (m.group(1) or repo):
+            url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if what == "needs-human" and is_pr(item):
         # #1196 C4: the agent's stop that could not be compared with main.
