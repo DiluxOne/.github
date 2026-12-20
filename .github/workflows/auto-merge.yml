@@ -105,6 +105,16 @@ name: Auto-merge
 # answers are its record's `reasons` at this head: one missing or unsure
 # is a person's. A workflow outside DiluxOne/.github that check finds
 # clean merges with the rest; other security-sensitive code is the review's.
+# #1391: in a product (every adopted repository but DiluxOne/.github) a
+# reason asks for evidence, not a person: the second review's record at
+# this head (claude-review.yml, job second-review), not blocking, and the
+# reason's test run green by its required check; a `fix` or `feat` needs
+# "Test first" green. What is missing is a fix round (`refusal-fix`,
+# kind `evidence`); once the rounds are spent, `evidence-stop` says on the
+# issue which evidence is missing. Only the engine's controls (its
+# policies, CODEOWNERS, .claude/**, the dx:org block, a workflow that
+# widens) stay a person's there. A Spec no longer matching its seal asks
+# G3 again (`respec`) instead of a person.
 # Its merge decision is written to the receipts (scripts/receipts.py
 # merge-decision, #804: the lane's `merge` rule, the head, the policy's commit),
 # never a label, before auto-merge is enabled; one in force is withdrawn first.

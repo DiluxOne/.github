@@ -138,7 +138,9 @@ rules. Everything else is a comment, not a block.
 
 A pull request of an issue a person accepted merges on its own when every
 gate is green, whatever its risk, unless one of four reasons holds; then a
-person merges it (#1344). Answer each in `reasons`, `yes`, `no` or
+person merges it (#1344), or, in a product (every repository but
+DiluxOne/.github), a second review by another model and the reason's test
+take that person's place (#1391). Answer each in `reasons`, `yes`, `no` or
 `unsure`, with the `file` and `line` it comes from (an empty file and line
 0 when it is about no line) and `why` in one sentence. `yes` or `unsure`
 leaves the merge to a person, and so does an answer left out: say `unsure`
