@@ -42,6 +42,8 @@ a private repository", never its name, number or link.
                         in a private or unreadable repository is refused
                         with one reason that names nothing
   depends.py live       the relation of NUMBER now, as a JSON list of refs
+                        as the seal holds them (`id:N` for a private
+                        blocker of a public issue)
                         (the acceptance's seal, receipts.py BLOCKED_BY)
   depends.py link       each ref of LINK (space-separated) written as a
                         `blocked_by` of NUMBER; exit 1, saying which, when
@@ -118,6 +120,12 @@ def ref(repo, number):
     return f"{repo}#{int(number)}"
 
 
+# A blocker the seal names by its GitHub id (#1394's review): a public
+# issue's seal lives on its public receipts branch, so a blocker in a
+# repository not known to be public is sealed as `id:<its issue id>`.
+KEY = "id:"
+
+
 def norm(text, home):
     """TEXT as a full ref `owner/repo#n` (an int or `#n` is HOME's), or ""
     when it is not one. Pure."""
@@ -128,7 +136,10 @@ def norm(text, home):
 
 
 def short(r, home):
-    """`#n` for a ref of HOME, else the full ref. Pure."""
+    """`#n` for a ref of HOME, else the full ref; a seal key (`id:N`, a
+    private blocker of a public issue) as "a private issue". Pure."""
+    if str(r).startswith(KEY):
+        return "a private issue"
     got = parse(r, home)
     if not got:
         return str(r)
@@ -466,6 +477,22 @@ class Reader:
                 out.append({"ref": r, "id": d.get("id"), "state": d.get("state"), "state_reason": d.get("state_reason")})
         return out
 
+    def key(self, d):
+        """What the seal holds for D ({ref, id}, a blocker of the home
+        repository's issue): its ref, or `id:<id>` when the home repository
+        is public and the blocker's is not known to be (C8: a public seal
+        names no private repository). Raises when that id is missing."""
+        brepo = (parse(d["ref"], self.home) or ("", 0))[0]
+        if brepo.lower() == self.home.lower() or self.private(self.home) is True or self.private(brepo) is False:
+            return d["ref"]
+        if not d.get("id"):
+            raise RuntimeError("a private blocker has no id to seal it by")
+        return f"{KEY}{int(d['id'])}"
+
+    def keyed(self, repo, number):
+        """The relation as the seal holds it: [{ref, id, key, ...}]."""
+        return [dict(d, key=self.key(d)) for d in self.relation(repo, number)]
+
     def private(self, repo):
         if repo not in self._private:
             try:
@@ -576,12 +603,16 @@ class Reader:
             if e.get("event") in ("blocked_by_added", "blocked_by_removed"):
                 other = e.get("blocking_issue") or e.get("blocked_by_issue") or e.get("issue") or {}
                 r = ref(repo_of(other, repo), other["number"]) if other.get("number") else ""
+                r = self.key({"ref": r, "id": other.get("id")}) if r else ""
                 out.append({"event": e["event"], "ref": r, "actor": (e.get("actor") or {}).get("login") or ""})
         return out
 
     def link(self, repo, number, r, remove=False, bid=None):
-        brepo, n = parse(r, self.home)
-        bid = bid or self.api(f"repos/{brepo}/issues/{n}", brepo).get("id")
+        if str(r).startswith(KEY):
+            bid = bid or int(str(r)[len(KEY):])
+        else:
+            brepo, n = parse(r, self.home)
+            bid = bid or self.api(f"repos/{brepo}/issues/{n}", brepo).get("id")
         if not bid:
             raise RuntimeError(f"{r} has no id")
         if remove:
@@ -609,12 +640,12 @@ def blockers(reader, repo, number, sealed=None):
     """The entries of REPO#NUMBER's blockers not done; one `changed` first
     when the live relation is not the SEALED one. Raises when the relation
     cannot be read."""
-    live = [d["ref"] for d in reader.relation(repo, number)]
+    rel = reader.relation(repo, number)
     public = reader.private(repo) is not True
     out = []
-    if changed(sealed, live):
+    if sealed is not None and changed(sealed, [reader.key(d) for d in rel]):
         out.append({"ref": "", "why": "changed", "name": UNREAD})
-    out += entries([reader.blocker(r) for r in live], repo, public)
+    out += entries([reader.blocker(d["ref"]) for d in rel], repo, public)
     return out
 
 
@@ -713,7 +744,7 @@ def main(argv):
         return 0
     if mode == "live":
         try:
-            print(json.dumps([d["ref"] for d in reader.relation(repo, number)]))
+            print(json.dumps([d["key"] for d in reader.keyed(repo, number)]))
         except RuntimeError as err:
             print(f"::warning::{me}'s dependencies could not be read: {str(err)[:200]}", file=sys.stderr)
             return 2
@@ -791,7 +822,7 @@ def main(argv):
             if sealed is None:
                 print(f"{me}: no relation sealed; nothing to guard.")
                 return 0
-            live = [d["ref"] for d in reader.relation(repo, number)]
+            live = [d["key"] for d in reader.keyed(repo, number)]
             if not changed(sealed, live):
                 return 0
             try:
@@ -862,7 +893,7 @@ def main(argv):
             return 0
         rec = receipts()
         try:
-            rel = reader.relation(repo, number)
+            rel = reader.keyed(repo, number)
             gone = [d for d in rel if judge(reader.blocker(d["ref"]), repo)[0] == "ask"]
             if not gone:
                 # The question is stale: its blocker was done, or taken off.
@@ -876,8 +907,8 @@ def main(argv):
                 for d in gone:
                     reader.link(repo, number, d["ref"], remove=True, bid=d.get("id"))
                 sealed = rec.sealed_depends(repo, number)
-                left = [d["ref"] for d in rel if d not in gone]
-                rec.seal_depends(repo, number, [r for r in (sealed if sealed is not None else left) if r not in [d["ref"] for d in gone]], "answer")
+                left = [d["key"] for d in rel if d not in gone]
+                rec.seal_depends(repo, number, [r for r in (sealed if sealed is not None else left) if r not in [d["key"] for d in gone]], "answer")
                 print(f"{me}: it goes on without {len(gone)} of its blockers.")
         except (RuntimeError, ValueError, OSError) as err:
             print(f"::warning::{me}: the answer could not be applied: {str(err)[:200]}", file=sys.stderr)
@@ -894,9 +925,10 @@ def main(argv):
             return 0
         rec = receipts()
         try:
-            live = [d["ref"] for d in reader.relation(repo, number)]
+            rel = reader.keyed(repo, number)
+            live = [d["key"] for d in rel]
             for r in refs:
-                if r not in live:
+                if r not in [d["ref"] for d in rel]:
                     reader.link(repo, number, r)
             sealed = rec.sealed_depends(repo, number)
             # The seal takes the marks; the live relation only when nothing

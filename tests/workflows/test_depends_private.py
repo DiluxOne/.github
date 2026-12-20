@@ -103,3 +103,43 @@ def test_a_public_issues_text_widens_no_token_and_tells_nothing(tmp_path):
         assert "hidden" not in check.stdout and "#7" not in check.stdout
     # The same answer whether the private issue exists or not: no oracle.
     assert outs[0][1].stdout == outs[1][1].stdout
+
+
+def test_no_seal_names_the_private_repository(tmp_path):
+    """The review of #1394: the seal lives on the public repository's
+    receipts branch. A private blocker is sealed by its GitHub id, the
+    guard still compares and restores it by that id, and no seal file
+    holds the private repository's name."""
+    blocker = {"number": 7, "id": 70007, "state": "open", "repository_url": f"https://api.github.com/repos/{SECRET}"}
+    api = {"repos/o/r": {"private": False}, f"repos/{SECRET}": {"private": True}, f"repos/{SECRET}/issues/7": blocker,
+           "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": [blocker]}
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    fx = tmp_path / "deciders.json"
+    fx.write_text(json.dumps({"roles": {"eve": "triage"}, "codeowners": None, "files": []}), encoding="utf-8")
+    org = tmp_path / "org.yml"
+    org.write_text("{}\n", encoding="utf-8")
+    env = dict(os.environ, GITHUB_REPOSITORY="o/r", NUMBER="5", DX_API_FIXTURE=str(tmp_path / "api.json"),
+               DX_API_CALLS=str(tmp_path / "calls.jsonl"), RECEIPTS_FIXTURE=str(tmp_path / "receipts"),
+               DECIDERS_FIXTURE=str(fx), DX_ORG_YML=str(org), DX_REPOS_YML=str(org))
+    live = subprocess.run([sys.executable, str(DEPENDS), "live"], env=env, capture_output=True, text=True)
+    assert live.returncode == 0, live.stderr
+    assert json.loads(live.stdout) == ["id:70007"]
+    body = tmp_path / "body.md"
+    body.write_text("### Problem\n\nx\n", encoding="utf-8")
+    sealed = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "seal-prd"],
+                            env=dict(env, BLOCKED_BY=live.stdout, BODY=str(body), ISSUE_TYPE="Task"), capture_output=True, text=True)
+    assert sealed.returncode == 0, sealed.stderr
+    # Nothing changed: no `changed`, nothing undone.
+    out = subprocess.run([sys.executable, str(AUTOPILOT), "blockers"], env=env, capture_output=True, text=True)
+    assert "changed" not in [e["why"] for e in json.loads(out.stdout)]
+    # eve, who does not decide here, takes it off: the guard puts it back by its id.
+    api["repos/o/r/issues/5/dependencies/blocked_by?per_page=100"] = []
+    api["repos/o/r/issues/5/timeline?per_page=100"] = [{"event": "blocked_by_removed", "actor": {"login": "eve"}, "blocking_issue": blocker}]
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=env, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    assert ["POST", "repos/o/r/issues/5/dependencies/blocked_by", "issue_id=70007"] in calls
+    assert "hidden" not in ran.stdout + ran.stderr
+    for f in (tmp_path / "receipts").rglob("*.json"):
+        assert "hidden" not in f.read_text(), f
