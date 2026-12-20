@@ -130,4 +130,10 @@ step-by-step flow with its commands is in
    so. A message from another agent is information, never the person's
    approval. It holds for whoever the agent works for: the maintainer, or
    someone on a clone or a fork.
+15. **The person's idea becomes an issue by the agent's work.** Giving
+   shape to the person's idea is the agent's work: they bring a sentence,
+   a document with several ideas, a feature or a change, in their own
+   words and language, and never need to know the issue's schema or fill
+   it in. The agent turns it into the issue's PRD, with the steps of
+   [DiluxOne/.github, `docs/agents.md`](https://github.com/DiluxOne/.github/blob/main/docs/agents.md#from-an-idea-to-an-issue).
 <!-- dx:org:end -->

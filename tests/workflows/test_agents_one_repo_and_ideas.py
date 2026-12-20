@@ -75,3 +75,47 @@ def test_c3_docs_agents_never_forbids_another_repositorys_step():
     for step in ("accept", "answer", "try", "review", "close", "decide"):
         assert step in bullet, step
     assert "](../agents-block.md)" in bullet and "rule 14" in bullet
+
+
+def load_sync():
+    import importlib.util
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("sync_repos_1393", ROOT / "scripts/sync-repos.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def copied_block(text):
+    found = re.search(r"(?s)<!-- dx:org:start.*?<!-- dx:org:end -->", text)
+    assert found, "the dx:org markers"
+    return found.group(0)
+
+
+def test_c4_the_sync_carries_rules_14_and_15_and_keeps_1_to_13():
+    sync = load_sync()
+    current = block()
+    # A repository whose AGENTS.md has the block as it was, without 14 and 15.
+    old = re.sub(r"(?ms)^14\. .*?(?=^<!-- dx:org:end)", "", current)
+    assert old != current and not re.search(r"(?m)^1[45]\. ", old)
+    theirs = "# AGENTS.md\n\n" + old.rstrip("\n") + "\n\n## Our own rules\n\nRun `make test`.\n"
+    synced = sync.with_block(theirs, current)
+    copied = copied_block(synced)
+    assert copied == current.strip("\n")
+    assert "the repository its session was opened in" in rule(copied, 14)
+    assert "idea" in rule(copied, 15)
+    # Rules 1 to 13 are those they had, one by one.
+    for number in range(1, 14):
+        assert rule(copied, number) == rule(old, number), number
+    # Their own section stays as it was, and a second sync changes nothing.
+    assert synced.endswith("## Our own rules\n\nRun `make test`.\n")
+    assert sync.with_block(synced, current) == synced
+
+
+def test_c4_agents_md_carries_the_new_block_word_for_word():
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    copied = copied_block(agents)
+    assert copied == block().strip("\n")
+    rule(copied, 14)
+    rule(copied, 15)
