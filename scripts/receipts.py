@@ -546,6 +546,9 @@ def graphql_board(item, bots, read_all=None):
 # links), and on an issue's, `red_checks` / `red_checks_head` /
 # `red_checks_log` (#1392 C2, C4, C5: the checks still red at its pull
 # request's head after their re-runs, for the fix round to read first).
+# And on a pull request's board, `round_started` (#1373: when the
+# autopilot's last round on it started, so the round that waited behind it
+# knows which deciders' comments it could have read, autopilot.py pending).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 

@@ -135,9 +135,11 @@ def comment(login, at, body):
 
 
 # A `continue` round asked at 07:30 by the sweep, while another round of
-# its branch worked; that round read the maintainer's answer of 07:00,
-# pushed at 07:45 and asked its question at 07:50.
+# its branch worked; that round started at 07:05 (its board's
+# `round_started`), read the maintainer's answer of 07:00, pushed at 07:45
+# and asked its question at 07:50.
 REQUESTED = "2026-12-19T07:30:00Z"
+STARTED = "2026-12-19T07:05:00Z"
 READ = [comment("maintainer", "2026-12-19T07:00:00Z", "Use the short label."),
         comment(BOT, "2026-12-19T06:00:00Z", ASK + "\nWhich label?"),
         comment(BOT, "2026-12-19T07:50:00Z", ASK + "\nAnd the icon?")]
@@ -145,7 +147,7 @@ READ = [comment("maintainer", "2026-12-19T07:00:00Z", "Use the short label."),
 
 def test_c3_nothing_is_pending_once_the_round_before_did_it():
     ap = autopilot()
-    got = ap.pending(READ, {"maintainer"}, fix="", requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z")
+    got = ap.pending(READ, {"maintainer"}, fix="", requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z", prev_started=STARTED)
     assert got["answers"] == [] and got["fix"] == ""
     assert got["waited"] is True
     assert "done by the round before it" in got["done"]
@@ -164,22 +166,56 @@ def test_c3_a_round_that_did_not_wait_or_has_something_to_do_goes_on():
     assert got["done"] == "" and [a["text"] for a in got["answers"]] == ["Keep the icon."]
     # Anyone else's comment is no answer.
     other = READ + [comment("someone", "2026-12-19T07:55:00Z", "Do it my way.")]
-    assert "done by" in ap.pending(other, {"maintainer"}, requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z")["done"]
+    assert "done by" in ap.pending(other, {"maintainer"}, requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z", prev_started=STARTED)["done"]
 
 
-def central_with_deciders(tmp_path, deciders):
+# The review of #1396: round 1 started at 06:55 and read the comments then.
+# The maintainer wrote at 07:10, which asked this round (07:12), and round
+# 1 ended with a question at 07:50, later than the comment, which it never
+# read.
+DURING = [comment(BOT, "2026-12-19T06:00:00Z", ASK + "\nWhich label?"),
+          comment("maintainer", "2026-12-19T07:10:00Z", "Use the blue one."),
+          comment(BOT, "2026-12-19T07:50:00Z", ASK + "\nAnd the icon?")]
+
+
+def test_c3_a_comment_made_while_the_round_before_worked_is_still_pending():
+    ap = autopilot()
+    for started in ("2026-12-19T06:55:00Z", ""):
+        got = ap.pending(DURING, {"maintainer"}, requested_at="2026-12-19T07:12:00Z", head_at="", prev_started=started)
+        assert got["waited"] is True and got["done"] == "", started
+    # Its push, too, proves nothing about the comment.
+    assert ap.pending(DURING, {"maintainer"}, requested_at="2026-12-19T07:12:00Z", head_at="2026-12-19T07:40:00Z",
+                      prev_started="2026-12-19T06:55:00Z")["done"] == ""
+    # Had round 1 started after the comment, it read it: done.
+    assert "done by" in ap.pending(DURING, {"maintainer"}, requested_at="2026-12-19T07:12:00Z", head_at="",
+                                   prev_started="2026-12-19T07:11:00Z")["done"]
+
+
+def test_c3_with_no_start_on_the_board_it_reads_from_the_end_before_the_request():
+    ap = autopilot()
+    # The 07:00 answer follows the 06:00 end: round 1 may have started
+    # before it, so it is not taken as read.
+    assert ap.pending(READ, {"maintainer"}, requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z")["done"] == ""
+
+
+def central_with_deciders(tmp_path, deciders, board=None):
     """A `.dx-central` that is this repository, but for deciders.py, which
-    says DECIDERS are who decide (it reads GitHub otherwise)."""
+    says DECIDERS are who decide (it reads GitHub otherwise), and
+    receipts.py, whose pull request's board is `board` (JSON, `state get`)."""
     central = tmp_path / "work" / ".dx-central"
     (central / "scripts").mkdir(parents=True)
     for entry in ROOT.iterdir():
         if entry.name not in ("scripts", ".git"):
             (central / entry.name).symlink_to(entry)
     for entry in (ROOT / "scripts").iterdir():
-        if entry.name != "deciders.py":
+        if entry.name not in ("deciders.py", "receipts.py"):
             (central / "scripts" / entry.name).symlink_to(entry)
     (central / "scripts" / "deciders.py").write_text(
         "import sys\nfor l in sys.stdin:\n    l = l.strip()\n    if l in %r:\n        print(l)\n" % (sorted(deciders),))
+    (central / "scripts" / "receipts.py").write_text(
+        "import json, os, sys\nboard = json.loads(%r)\n"
+        "assert os.environ.get('ITEM') == 'pr' and os.environ.get('NUMBER') == '326'\n"
+        "if sys.argv[1:3] == ['state', 'get']:\n    print(json.dumps(board.get(sys.argv[3])))\nelse:\n    sys.exit(1)\n" % (json.dumps(board or {}),))
 
 
 def gh_stub(pr_comments, requested=REQUESTED, head_at="2026-12-19T07:45:33Z"):
@@ -195,8 +231,8 @@ def gh_stub(pr_comments, requested=REQUESTED, head_at="2026-12-19T07:45:33Z"):
 esac"""
 
 
-def run_pending(tmp_path, asked, mode, pr_comments, answered=""):
-    central_with_deciders(tmp_path, {"maintainer"})
+def run_pending(tmp_path, asked, mode, pr_comments, answered="", board=None):
+    central_with_deciders(tmp_path, {"maintainer"}, {"round_started": STARTED} if board is None else board)
     s = step("autopilot.yml", "pending", job="prep")
     return run(s, tmp_path, central=False, stubs={"gh": gh_stub(pr_comments)},
                env={"GH_TOKEN": "t", "ASKED": asked, "MODE": mode, "ISSUE": "287", "PR": "326", "ANSWERED": answered,
@@ -215,6 +251,25 @@ def test_c3_prep_ends_with_no_round_and_no_agent(tmp_path):
     assert "steps.pending.outputs.go != 'false'" in may["if"]
     names = [st.get("id") or st.get("name") for st in prep["steps"]]
     assert names.index("pending") < names.index("may")
+
+
+def test_c3_prep_runs_the_round_when_the_round_before_started_after_nothing_it_knows(tmp_path):
+    # No `round_started` on the board: the answer of 07:00 may not have
+    # been read, so the round runs.
+    ran = run_pending(tmp_path, "continue", "continue", READ, board={})
+    assert ran.code == 0, ran.stderr
+    assert ran.output.get("go") != "false"
+
+
+def test_c3_a_round_writes_when_it_started_on_the_board():
+    prep = workflow("autopilot.yml")["jobs"]["prep"]
+    names = [st.get("id") or st.get("name") for st in prep["steps"]]
+    when = next(st for st in prep["steps"] if st.get("id") == "when")
+    # Before the agent's task reads the deciders' comments.
+    assert names.index("when") < names.index("task")
+    assert 'state set "round_started=' in when["run"] and 'ITEM=pr NUMBER="$PR"' in when["run"]
+    pending = next(st for st in prep["steps"] if st.get("id") == "pending")
+    assert "state get round_started" in pending["run"] and 'PREV_STARTED_AT="$prev_started"' in pending["run"]
 
 
 # The review blocks at the head (a fix asked), and the maintainer wrote at

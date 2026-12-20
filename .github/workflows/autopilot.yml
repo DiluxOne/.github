@@ -817,8 +817,12 @@ jobs:
       # after a stop (the task's ANSWERED). A continue that waited behind
       # another round of its branch (the head moved, or the autopilot
       # ended, after it was asked) with no decider's comment since the
-      # last end and no fix asked ends here with no model: the round
-      # before it did what it was asked. A fix round that waited is
+      # start of the round before it (`round_started` on the pull
+      # request's board, which `when` writes; with none, since the last
+      # end written before this round was asked) and no fix asked ends
+      # here with no model: the round before it did what it was asked.
+      # A comment older than that round's end but made while it worked
+      # was never read, so it is still pending. A fix round that waited is
       # `superseded`'s (#820). Any read that fails, or scripts older
       # than it, go on as before.
       - name: What is still pending
@@ -860,8 +864,15 @@ jobs:
             head=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid) || head=""
             [ -z "$head" ] || head_at=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.committer.date) || head_at=""
           fi
+          # When the round before it started (#1373, the board's
+          # `round_started`, `when` writes it): unread, every comment since
+          # the end before this round was asked counts as unread.
+          prev_started=""
+          if [ -n "$requested_at" ]; then
+            prev_started=$(ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state get round_started 2>/dev/null | jq -r 'strings' 2>/dev/null) || prev_started=""
+          fi
           pend=$(COMMENTS="$RUNNER_TEMP/pending-comments.json" DECIDERS="$RUNNER_TEMP/pending-deciders.txt" FIX="$fix" \
-                 REQUESTED_AT="$requested_at" HEAD_AT="$head_at" python3 .dx-central/scripts/autopilot.py pending) \
+                 REQUESTED_AT="$requested_at" HEAD_AT="$head_at" PREV_STARTED_AT="$prev_started" python3 .dx-central/scripts/autopilot.py pending) \
             || { echo "::warning::What is pending on #$PR could not be read: the round goes on as asked."; exit 0; }
           done_why=$(jq -r '.done // ""' <<<"$pend")
           if [ -n "$done_why" ]; then
@@ -1358,7 +1369,16 @@ jobs:
           ISSUE: ${{ steps.what.outputs.issue }}
         run: |
           set -euo pipefail
-          echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "started=$started" >> "$GITHUB_OUTPUT"
+          # #1373: when this round started, on the pull request's board
+          # (`round_started`), before it reads the deciders' comments: the
+          # round that waited behind it counts those older as read
+          # (`autopilot.py pending`'s PREV_STARTED_AT), never those since.
+          if [ -n "$PR" ] && [ "$MODE" != start ]; then
+            ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set "round_started=\"$started\"" >/dev/null \
+              || echo "::warning::#$PR's board: when this round started could not be written; the next round that waits reads every comment since the end before it."
+          fi
           # What the agent's run may cost (#287, policy/autonomy.yml
           # budgets-usd, the repository's file only lowering it).
           pol=$(REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autonomy.py policy)

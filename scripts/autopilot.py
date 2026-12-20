@@ -3491,7 +3491,7 @@ def answers(comments, deciders, ended_only=False, from_more=False, since_at=""):
 DONE_BEFORE = "what it was asked was done by the round before it"
 
 
-def pending(comments, deciders, fix="", requested_at="", head_at=""):
+def pending(comments, deciders, fix="", requested_at="", head_at="", prev_started=""):
     """What a round still has to do when it starts (#1373). One round runs
     at a time per branch, and GitHub keeps only the newest of the rounds
     that wait, so the round that runs answers what is pending now, not
@@ -3506,17 +3506,30 @@ def pending(comments, deciders, fix="", requested_at="", head_at=""):
       commit) or ended after this one was asked (`requested_at`, its run's
       creation); never when either time is unknown (a re-run reads none);
     - `done`: why there is nothing left (DONE_BEFORE), when it waited and no
-      decider wrote since the last end (or ever, with no end) and no fix is
-      asked; "" otherwise, and the round runs as it always did. Pure."""
+      decider wrote since the round before could last have read them, and
+      no fix is asked; "" otherwise, and the round runs as it always did.
+      An end written after this round was asked is the round before's own:
+      a comment older than it may have come while that round worked, after
+      it read the comments (the review of #1396), so that end alone proves
+      nothing. What counts is what follows `prev_started`, when the round
+      before started (the board's `round_started`, never later than this
+      round's request), or with none the last end written before this
+      round was asked (every comment, with none). Pure."""
     picked = answer_comments(comments, deciders, ended_only=True)
-    unread = answer_comments(comments, deciders)
-    last_end = max((c.get("createdAt", "") for c in comments if c.get("body", "").startswith((ASK, STOP, SILENT, UNFINISHED))
-                    and (c.get("author") or {}).get("login") in BOT_LOGINS), default="")
+    ends = sorted(c.get("createdAt", "") for c in comments if c.get("body", "").startswith((ASK, STOP, SILENT, UNFINISHED))
+                  and (c.get("author") or {}).get("login") in BOT_LOGINS)
+    last_end = ends[-1] if ends else ""
     waited = bool(requested_at) and any(t and t > requested_at for t in (head_at, last_end))
+    # The comments the round before may not have read: since the last end
+    # it did not write itself (an end before this round was asked).
+    read_until = (min(prev_started, requested_at) if prev_started else max((t for t in ends if t <= requested_at), default="")) \
+        if requested_at else last_end
+    unread = [c for c in comments if c.get("createdAt", "") > read_until and (c.get("author") or {}).get("login") in deciders
+              and c.get("body", "").strip()]
     done = ""
     if waited and not unread and not fix:
         moved = f"the head moved at {head_at}" if head_at and head_at > requested_at else f"it ended at {last_end}"
-        done = f"{DONE_BEFORE} (asked at {requested_at}, {moved}), and no decider wrote since the autopilot's last end"
+        done = f"{DONE_BEFORE} (asked at {requested_at}, {moved}), and no decider wrote since the round before started"
     return {"answers": [{"login": login, "at": at, "text": text} for login, at, text in picked],
             "fix": fix or "", "waited": waited, "done": done}
 
@@ -9250,11 +9263,27 @@ Clamp the value in Sum::add.
               {"author": {"login": BOT}, "createdAt": "2026-12-19T07:50:00Z", "body": ASK + "\nq"}]
     check("#1373 C3 pending: it waited, the round before read the answer and moved the head: done, no answer, no fix",
           (lambda p: (p["waited"], p["answers"], p["fix"], DONE_BEFORE in p["done"]))(
-              pending(pend_c, {"m"}, "", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z")), (True, [], "", True))
+              pending(pend_c, {"m"}, "", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z", "2026-12-19T07:05:00Z")), (True, [], "", True))
+    check("#1373 C3 pending: with no start of the round before, an answer since the last end before the request is unread: not done",
+          pending(pend_c, {"m"}, "", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z")["done"], "")
     check("#1373 C3 pending: never done when it did not wait, a time is unknown, or a fix is asked",
           [pending(pend_c, {"m"}, f, r, h)["done"] for f, r, h in (("", "2026-12-19T08:00:00Z", "2026-12-19T07:45:00Z"),
                                                                     ("", "", "2026-12-19T07:45:00Z"), ("blocks", "2026-12-19T07:30:00Z", "2026-12-19T07:45:00Z"))],
           ["", "", ""])
+    # The review of #1396: round 1 started before 07:00 and read the
+    # comments then; a decider wrote at 07:10, which asked this round
+    # (07:12), and round 1 ended with a question at 07:50. The comment is
+    # older than that end but nobody read it: the round runs, it is not done.
+    during = [{"author": {"login": BOT}, "createdAt": "2026-12-19T06:00:00Z", "body": STOP + "\ns"},
+              {"author": {"login": "m"}, "createdAt": "2026-12-19T07:10:00Z", "body": "use the blue one"},
+              {"author": {"login": BOT}, "createdAt": "2026-12-19T07:50:00Z", "body": ASK + "\nq"}]
+    check("#1373 C3 pending: a decider's comment made while the round before worked, older than its end, is not read: not done",
+          [pending(c, {"m"}, "", "2026-12-19T07:12:00Z", h, p)["done"] for c, h, p in ((during, "", ""), (during, "2026-12-19T07:40:00Z", ""),
+                                                                                       (during[1:], "", ""), (during, "", "2026-12-19T06:55:00Z"))],
+          ["", "", "", ""])
+    check("#1373 C3 pending: the same order with no decider's comment since the round before started: done",
+          [DONE_BEFORE in pending(c, {"m"}, "", "2026-12-19T07:12:00Z", "", p)["done"] for c, p in (([during[0], during[2]], ""), (during, "2026-12-19T07:11:00Z"))],
+          [True, True])
     later = pend_c + [{"author": {"login": "m"}, "createdAt": "2026-12-19T07:55:00Z", "body": "and the icon"}]
     check("#1373 C4 pending: a fix asked and a decider's comment since the last end: both, and not done",
           (lambda p: (p["fix"], [a["text"] for a in p["answers"]], p["done"]))(
@@ -14084,11 +14113,13 @@ def main(argv):
         # (`pending`): COMMENTS (the pull request's, its review threads'
         # and the issue's, JSON list), DECIDERS (one login per line), FIX
         # (why a fix is asked at the head, or nothing), REQUESTED_AT (when
-        # this round's run was created) and HEAD_AT (the head's commit).
+        # this round's run was created), HEAD_AT (the head's commit) and
+        # PREV_STARTED_AT (when the round before started, its board's
+        # `round_started`).
         with open(os.environ["COMMENTS"], encoding="utf-8") as fh:
             comments = json.load(fh)
         print(json.dumps(pending(comments, deciders_of(os.environ), os.environ.get("FIX", ""),
-                                 os.environ.get("REQUESTED_AT", ""), os.environ.get("HEAD_AT", ""))))
+                                 os.environ.get("REQUESTED_AT", ""), os.environ.get("HEAD_AT", ""), os.environ.get("PREV_STARTED_AT", ""))))
         return 0
     if argv[:1] in (["others"], ["others-comment"]):
         # COMMENTS (the pull request's and the issue's), DECIDERS: the
