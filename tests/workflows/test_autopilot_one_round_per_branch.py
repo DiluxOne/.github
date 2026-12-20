@@ -215,3 +215,45 @@ def test_c3_prep_ends_with_no_round_and_no_agent(tmp_path):
     assert "steps.pending.outputs.go != 'false'" in may["if"]
     names = [st.get("id") or st.get("name") for st in prep["steps"]]
     assert names.index("pending") < names.index("may")
+
+
+# The review blocks at the head (a fix asked), and the maintainer wrote at
+# 07:55, after the autopilot's last end (its question of 07:50).
+ANSWERED_LATE = READ + [comment("maintainer", "2026-12-19T07:55:00Z", "Keep the icon.")]
+
+
+def test_c4_pending_returns_the_fix_and_the_answers():
+    ap = autopilot()
+    got = ap.pending(ANSWERED_LATE, {"maintainer"}, fix="the review blocks at the head",
+                     requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z")
+    assert got["fix"] == "the review blocks at the head"
+    assert got["answers"] == [{"login": "maintainer", "at": "2026-12-19T07:55:00Z", "text": "Keep the icon."}]
+    assert got["done"] == ""
+
+
+def test_c4_a_continue_that_finds_a_fix_runs_it_with_the_answers(tmp_path):
+    # next-step turned the continue into a fix round (`what`'s mode).
+    ran = run_pending(tmp_path, "continue", "fix", ANSWERED_LATE)
+    assert ran.code == 0, ran.stderr
+    assert ran.output.get("go") != "false"
+    assert ran.output["answered"] == "true"
+    assert ran.output["answered_at"] == "2026-12-19T07:55:00Z"
+
+
+def test_c4_a_fix_round_reads_the_answers_too(tmp_path):
+    ran = run_pending(tmp_path, "fix", "fix", ANSWERED_LATE)
+    assert ran.code == 0, ran.stderr
+    assert ran.output["answered"] == "true" and ran.output.get("go") != "false"
+    # One a stop's answer already gave is left as `what` read it.
+    again = run_pending(tmp_path / "again", "fix", "fix", ANSWERED_LATE, answered="true")
+    assert "answered" not in again.output
+
+
+def test_c4_the_fix_prompt_carries_what_the_pending_step_found():
+    prep = workflow("autopilot.yml")["jobs"]["prep"]
+    task = next(st for st in prep["steps"] if st.get("id") == "task")
+    assert task["env"]["ANSWERED"] == "${{ steps.what.outputs.answered || steps.pending.outputs.answered }}"
+    assert task["env"]["ANSWERED_AT"] == "${{ steps.what.outputs.answered_at || steps.pending.outputs.answered_at }}"
+    # The fix prompt reads the answers when ANSWERED says so, from then on.
+    assert 'if [ "${ANSWERED:-}" = true ]' in task["run"]
+    assert 'SINCE="${ANSWERED_AT:-}"' in task["run"]

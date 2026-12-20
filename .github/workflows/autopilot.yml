@@ -1392,8 +1392,10 @@ jobs:
           # #1318 C5: or a continue's round for it, from the review's record.
           DESCRIPTION_OK: ${{ steps.what.outputs.description_mismatch == 'true' && 'false' || inputs.description-ok }}
           # #1009: a continue's fix round a decider's answer to a stop started.
-          ANSWERED: ${{ steps.what.outputs.answered }}
-          ANSWERED_AT: ${{ steps.what.outputs.answered_at }}
+          # #1373: or the deciders' comments since the last end that the
+          # pending step found for a fix round.
+          ANSWERED: ${{ steps.what.outputs.answered || steps.pending.outputs.answered }}
+          ANSWERED_AT: ${{ steps.what.outputs.answered_at || steps.pending.outputs.answered_at }}
           # #1292 C3: a continue's fix round on a gate that failed at the
           # head reads the head's failed jobs, not this run's.
           CHECKS_AT_HEAD: ${{ steps.what.outputs.checks_failed }}
