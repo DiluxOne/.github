@@ -2507,7 +2507,33 @@ def blockers(repo, number):
     return open_blockers(linked, marks, lambda n: gh("api", f"repos/{repo}/issues/{n}", "--jq", ".state").strip())
 
 
-def core_busy(spec_files, core, others, mine=0):
+def core_can_move(draft, labels, lane_labels, blocked):
+    """#1392 C6, C7: whether an open autopilot pull request holds the core.
+    A ready one always does. A draft does while it can move: its issue
+    accepted (`accepted`, or a label of `lane_labels`, the lanes that
+    accept by policy) and no open issue blocking it (`blocked`, blockers(),
+    #1347; None, unread, counts as none: the draft keeps holding, never
+    released on a read that failed). Pure."""
+    if not draft:
+        return True
+    labels = set(labels or [])
+    if "accepted" not in labels and not labels & set(lane_labels or []):
+        return False
+    return not blocked
+
+
+def policy_lane_labels(policy=None):
+    """The `lane:<name>` labels of the lanes that accept by policy, with no
+    parent (the sweep's own list of the issues that wait for the core). """
+    try:
+        pol = policy if policy is not None else autonomy.policy_in_force()
+    except (RuntimeError, ValueError, OSError, KeyError):
+        return []
+    return [f"lane:{k}" for k, v in ((pol or {}).get("lanes") or {}).items()
+            if isinstance(v, dict) and v.get("accept") == "policy" and not ((v.get("origin") or {}).get("parent"))]
+
+
+def core_busy(spec_files, core, others, mine=0, mine_released=False):
     """The open autopilot pull request an issue waits for (#563): when the
     Spec's files touch the core (globs), the lowest-numbered other one
     (`others`: [{number, files}]) whose diff touches it; 0 when none. With
@@ -2517,9 +2543,14 @@ def core_busy(spec_files, core, others, mine=0):
     mine_keys = core_keys(spec_files, core)
     if not core or not mine_keys:
         return 0
-    for other in sorted(others or [], key=lambda o: int(o.get("number") or 0)):
+    # #1392 C6: a draft that cannot move (`holds` False) holds nothing; one
+    # that let go once (`released`) waits its turn after the others.
+    me = (bool(mine_released), int(mine or 0))
+    for other in sorted(others or [], key=lambda o: (bool(o.get("released")), int(o.get("number") or 0))):
         n = int(other.get("number") or 0)
-        if n != int(mine or 0) and (not mine or n < int(mine)) and mine_keys & core_keys(other.get("files"), core):
+        if other.get("holds") is False:
+            continue
+        if n != int(mine or 0) and (not mine or (bool(other.get("released")), n) < me) and mine_keys & core_keys(other.get("files"), core):
             return n
     return 0
 
@@ -11392,6 +11423,51 @@ def red_checks_load(repo, issue, pr, io=""):
     return red
 
 
+def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, write=None, lanes=None):
+    """The open autopilot pull requests core_busy weighs (#1392 C6, C7):
+    {number, files, holds, released} each. A draft whose issue is not
+    accepted (nor a lane's) or is blocked by an open issue holds nothing:
+    it lets go of the core, keeps its branch, and `core_released` goes on
+    its issue's board once, so it waits its turn after the others when it
+    can move again. A read that fails keeps it holding. read, blocked_of,
+    board_of and write are gh, blockers, board_state and set_board's
+    stand-ins, for the tests."""
+    read = read or gh
+    blocked_of = blocked_of or blockers
+    board_of = board_of or board_state
+    write = write or set_board
+    lanes = policy_lane_labels() if lanes is None else lanes
+    out = []
+    for p in bots:
+        n = int(p.get("number") or 0)
+        files = [f.get("path") for f in p.get("files") or []]
+        issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
+        holds, released = True, False
+        if p.get("isDraft") and issues and n != int(mine or 0):
+            issue = issues[0]
+            try:
+                got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state") or "{}")
+                labels = [l.get("name") for l in got.get("labels") or []]
+                try:
+                    blocked = blocked_of(repo, issue)
+                except (RuntimeError, ValueError, OSError):
+                    blocked = None
+                holds = core_can_move(True, labels, lanes, blocked)
+                board = board_of(repo, issue)[0]
+                released = bool(board.get("core_released"))
+                if not holds and not released:
+                    with contextlib.redirect_stdout(sys.stderr):
+                        write(repo, issue, core_released=True)
+                    released = True
+                    print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
+                          file=sys.stderr)
+            except (RuntimeError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::{repo}#{n}: whether its draft can move could not be read ({str(err)[:200]}): it holds the core.", file=sys.stderr)
+                holds = True
+        out.append({"number": n, "files": files, "holds": holds, "released": released})
+    return out
+
+
 def job_limit(workflow_text, job_name):
     """The `timeout-minutes` of the job named `job_name` (its key or its
     `name:`, a reusable caller's "caller / job" by its last part) in a
@@ -12328,17 +12404,23 @@ def main(argv):
             body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
         else:
             body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,files,author,closingIssuesReferences",
+        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,isDraft,files,author,closingIssuesReferences",
                                "--limit", "100") or "[]")
         bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
-        others = [{"number": p["number"], "files": [f.get("path") for f in p.get("files") or []]} for p in bots]
         mine = int(pr or 0)
         if not mine and number:
             own = [p["number"] for p in bots if any(str(c.get("number")) == str(number) for c in p.get("closingIssuesReferences") or [])]
             mine = min(own) if own else 0
+        others = core_others(repo, bots, mine)
         import deciders  # the Spec's files, read as who-decides reads them
         spec = deciders.spec_files(body)
-        busy = core_busy(spec + files, core, others, mine)
+        mine_released = False
+        if number:
+            try:
+                mine_released = bool(board_state(repo, number)[0].get("core_released"))
+            except (RuntimeError, ValueError):
+                mine_released = False
+        busy = core_busy(spec + files, core, others, mine, mine_released)
         if busy and argv[:1] == ["core-diff"]:
             undeclared = core_undeclared(spec, files, core)
             # The board's own line goes to stderr: stdout is the number.
