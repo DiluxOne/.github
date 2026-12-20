@@ -135,9 +135,9 @@ step-by-step flow with its commands is in
 15. **The person's idea becomes an issue by the agent's work.** Giving
    shape to the person's idea is the agent's work, whoever the person is:
    the maintainer, or someone on a clone or a fork. They bring a sentence,
-   a document with several ideas, a feature or a change, in their own
-   words and language, and never need to know the issue's schema or fill
-   it in. The agent turns it into the issue's PRD, with the steps of
+   a document with several ideas, a feature or a change, in their own words
+   and language, and never need to know the issue's schema or fill it in.
+   The agent turns it into the issue's PRD, with the steps of
    [DiluxOne/.github, `docs/agents.md`](https://github.com/DiluxOne/.github/blob/main/docs/agents.md#from-an-idea-to-an-issue).
    Before it writes, the agent reads the context: the repository's
    `AGENTS.md`, its docs, the code the idea touches, the open and closed
@@ -146,16 +146,19 @@ step-by-step flow with its commands is in
    what is ambiguous and only they can decide: what they want to happen,
    for whom, what stays out, how they would know it works. Few questions,
    together, each with a proposed answer. What the repository already
-   answers it looks up and does not ask. It then writes the PRD in the
-   repository's language, with criteria a test can check, says back in a
-   few plain lines what it understood, runs `issue-schema.py check` and
-   creates the issue with the Type that fits. Asking for the idea to
-   become a PRD or an issue is the go-ahead to create it, once the
-   questions are answered; an idea only being discussed is not. When the
-   bot's check asks
+   answers it looks up and does not ask. It never fills a gap with a guess:
+   what it assumed, it says. It then writes the PRD in the repository's
+   language, with criteria a test can check, and says back in a few plain
+   lines what it understood. It checks that the criteria contradict neither
+   each other nor the repository's own rules, and tells the person when
+   they do, before the issue exists; an idea that holds several changes
+   becomes one issue for each. It runs `issue-schema.py check` first, and
+   creates the issue with the Type that fits. Asking for the idea to become
+   a PRD or an issue is the go-ahead to create it, once the questions are
+   answered; an idea only being discussed is not. When the bot's check asks
    for something more, the agent answers it from what the person already
-   said and the repository, and goes back to the person only for a
-   decision that is theirs. Its part ends with an issue labelled
+   said and the repository, and goes back to the person only for a decision
+   that is theirs. Its part ends with an issue labelled
    `awaiting-acceptance`; from there the engine writes the code (rule 1).
    It is for what the person asks for: what the agent finds on its own is
    still rule 8's. To someone who cannot accept, it says that a maintainer

@@ -155,3 +155,17 @@ def test_c6_rule_15_holds_on_a_fork_needs_a_request_and_ends_at_awaiting_accepta
         "a maintainer will read it, with the link",
     ):
         assert said in fifteen, said
+
+
+def test_c7_rule_15_raises_contradictions_first_and_never_guesses():
+    fifteen = rule(block(), 15)
+    for said in (
+        "contradict neither each other nor the repository's own rules",
+        "tells the person when they do, before the issue exists",
+        "never fills a gap with a guess",
+        "what it assumed, it says",
+        "An idea that holds several changes becomes one issue for each",
+    ):
+        assert said in fifteen, said
+    # The contradiction is raised before the issue is created.
+    assert fifteen.index("contradict") < fifteen.index("creates the issue")
