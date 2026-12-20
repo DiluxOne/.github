@@ -97,6 +97,18 @@ def test_c12_an_older_stop_reads_main_before_its_date(monkeypatch):
     assert ap.main_red_retry_apply("o/r", 9, 7)[0] == "retry" and seen == ["2026-12-19T10:00:00Z"]
 
 
+def test_c13_at_the_same_main_it_is_not_tried_again(monkeypatch):
+    ap = autopilot()
+    assert ap.main_red_retry(OLD, NEW, "success", NEW)[0] == ""
+    # The new try stopped again for the same cause at that main: its mark is that main.
+    assert ap.main_red_retry(NEW, NEW, "success", NEW)[0] == ""
+    calls, written = fake(ap, monkeypatch, ["autopilot", "needs-human"], {"main_red_retry_sha": NEW}, comments=[stop(ap, sha=NEW)])
+    assert ap.main_red_retry_apply("o/r", 9, 7)[0] == "" and written == []
+    assert not any(c[:2] in (("pr", "edit"), ("issue", "edit")) for c in calls)
+    # A later main that passes: once more.
+    assert ap.main_red_retry(NEW, "c" * 40, "success", NEW)[0] == "retry"
+
+
 def test_the_sweep_asks_for_it_never_under_a_run():
     run = step("autopilot-sweep.yml", "Bring each one in step")["run"]
     assert re.search(r"runs-busy.*\n.*if \[ -z \"\$busy\" \]; then\n.*autopilot\.py main-red-retry", run)
