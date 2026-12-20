@@ -203,16 +203,40 @@ surface:
 # these hold the merge, as the reason Access, and the review answers the
 # rest (SQL, a nonce added with a new form).
 sensitive:
+  # #1391: a check is Access when it is lost (removed, or loosened: its
+  # line at the base is no longer in the head as it was); a check added,
+  # a new screen that asks who uses it, is not. A grant (a role, a
+  # capability, an endpoint open to visitors) is Access when it changes.
   - id: capability
-    what: a permission check or a capability (current_user_can, roles, caps)
+    what: a permission check removed or loosened (current_user_can, permission_callback)
+    when: lost
     access: true
-    pattern: '(?i)\b(?:current_user_can|user_can|author_can|current_user_can_for_blog|map_meta_cap|add_cap|remove_cap|add_role|remove_role|set_role|grant_super_admin|is_super_admin|permission_callback|wp_ajax_nopriv_\w*|admin_post_nopriv_\w*)\b'
+    pattern: '(?i)\b(?:current_user_can|user_can|author_can|current_user_can_for_blog|map_meta_cap|is_super_admin|permission_callback)\b'
     fixtures:
       fail:
         - base: "<?php\nif ( ! current_user_can( 'manage_options' ) ) { return; }\n"
           head: "<?php\n"
+        - base: "<?php\nif ( ! current_user_can( 'manage_options' ) ) { return; }\n"
+          head: "<?php\nif ( ! current_user_can( 'read' ) ) { return; }\n"
+        - base: "<?php\n'permission_callback' => 'dx_can',\n"
+          head: "<?php\n'permission_callback' => '__return_true',\n"
+      pass:
+        - base: "<?php\n$title = 'x';\n"
+          head: "<?php\n$title = 'y';\n"
+        - base: "<?php\nfunction a() {}\n"
+          head: "<?php\nfunction a() {}\nif ( ! current_user_can( 'manage_options' ) ) { return; }\n"
+        - base: "<?php\nif ( ! current_user_can( 'manage_options' ) ) { return; }\nsave();\n"
+          head: "<?php\nsave();\nif (   ! current_user_can( 'manage_options' ) ) { return; }\n"
+  - id: capability-grant
+    what: a capability or a role granted or taken (add_cap, add_role, set_role, nopriv endpoints)
+    access: true
+    pattern: '(?i)\b(?:add_cap|remove_cap|add_role|remove_role|set_role|grant_super_admin|wp_ajax_nopriv_\w*|admin_post_nopriv_\w*)\b'
+    fixtures:
+      fail:
         - base: "<?php\nfunction a() {}\n"
           head: "<?php\nfunction a() {}\n$role->add_cap( 'edit_dx' );\n"
+        - base: "<?php\nfunction a() {}\n"
+          head: "<?php\nfunction a() {}\nadd_action( 'wp_ajax_nopriv_dx', 'dx' );\n"
       pass:
         - base: "<?php\n$title = 'x';\n"
           head: "<?php\n$title = 'y';\n"

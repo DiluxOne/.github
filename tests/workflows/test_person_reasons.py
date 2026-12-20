@@ -203,8 +203,9 @@ def sensitive(tmp_path, base, head):
 
 
 def test_c2_an_access_check_in_the_code_is_access_with_its_file(tmp_path):
-    lines = sensitive(tmp_path, {"includes/a.php": "<?php\nfunction a() { return 1; }\n"},
-                      {"includes/a.php": "<?php\nfunction a() { if ( ! current_user_can( 'manage_options' ) ) { return 0; } return 1; }\n"})
+    # #1391: a check removed is Access; one added is not.
+    lines = sensitive(tmp_path, {"includes/a.php": "<?php\nfunction a() { if ( ! current_user_can( 'manage_options' ) ) { return 0; } return 1; }\n"},
+                      {"includes/a.php": "<?php\nfunction a() { return 1; }\n"})
     assert lines and lines[0].startswith("access: "), lines
     ok, why = decide(files=("includes/a.php", TEST), sensitive=lines)
     assert not ok and why.startswith("Access: includes/a.php: "), why
