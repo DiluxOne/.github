@@ -133,3 +133,18 @@ def test_a_stale_question_changes_nothing_and_is_cleared(tmp_path):
     assert not changes(tmp_path)
     left = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "get", "dependency_asked"], env=e, capture_output=True, text=True)
     assert not json.loads(left.stdout or "null")
+
+
+def test_a_question_that_cannot_be_posted_is_not_recorded(tmp_path):
+    """The review of #1394: `ask` records the question on the board before
+    it posts it, and clears it when the post fails, so the sweep asks
+    again and never posts one the board does not hold."""
+    e = env(tmp_path)
+    api = json.loads(open(e["DX_API_FIXTURE"]).read())
+    api["POST repos/o/r/issues/5/comments"] = None
+    open(e["DX_API_FIXTURE"], "w").write(json.dumps(api))
+    step_ = {"action": "wait", "for": "dependency", "ask": "o/r#7", "why": "#7 was closed as not planned"}
+    ran = subprocess.run([sys.executable, str(DEPENDS), "ask"], env={**e, "STEP": json.dumps(step_)}, capture_output=True, text=True)
+    assert ran.returncode == 2
+    got = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "get", "dependency_asked"], env=e, capture_output=True, text=True)
+    assert not json.loads(got.stdout or "null")

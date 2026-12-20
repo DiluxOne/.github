@@ -865,10 +865,17 @@ def main(argv):
             return 0
         who = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "who", "answer"], capture_output=True, text=True)
         who = who.stdout.strip() if who.returncode == 0 and who.stdout.strip() else "whoever decides here"
-        reader.api(f"repos/{repo}/issues/{number}/comments", repo, "POST", [f"body={ask_text(str(step.get('why') or ''), who)}"])
+        # Recorded first, so a board that cannot be written asks nothing
+        # (no question posted every pass); a post that fails clears it.
         wrote = subprocess.run(rec + ["set", f"dependency_asked={json.dumps(key)}"], capture_output=True, text=True)
         if wrote.returncode != 0:
-            print(f"::warning::{me}: asked, but its board could not record it ({(wrote.stderr or '').strip()[:120]}): the next pass may ask again.", file=sys.stderr)
+            print(f"::warning::{me}: its board could not record the question ({(wrote.stderr or '').strip()[:120]}): nothing is asked now; the sweep asks again.", file=sys.stderr)
+            return 2
+        try:
+            reader.api(f"repos/{repo}/issues/{number}/comments", repo, "POST", [f"body={ask_text(str(step.get('why') or ''), who)}"])
+        except RuntimeError as err:
+            subprocess.run(rec + ["set", "dependency_asked="], capture_output=True, text=True)
+            print(f"::warning::{me}: the question could not be posted ({str(err)[:120]}): the sweep asks again.", file=sys.stderr)
             return 2
         print(f"{me}: whoever decides here is asked about its blocker.")
         return 0
