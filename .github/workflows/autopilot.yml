@@ -363,6 +363,10 @@ on:
         description: The pull request (mode fix).
         type: string
         default: ''
+      round-of:
+        description: The issue whose branch the round works on (#1373), the concurrency group's key; a fix's caller reads it from the branch (`autopilot-key`), empty when the branch does not follow the rule.
+        type: string
+        default: ''
       description-ok:
         description: The review's word on the description (mode fix, #924 C3); `false` asks the round to rewrite it.
         type: string
@@ -380,10 +384,20 @@ on:
 
 permissions: {}
 
-# One run per issue (a fix belongs to its pull request): a newer run never
-# drops one waiting for another issue.
+# One round at a time per branch, whatever started it (#1373): the issue,
+# a comment, a review, the sweep or the merge of `main`. A round started
+# from the issue is keyed by the issue; a fix round by `round-of`, the
+# issue its branch works on, which its caller reads from the branch
+# (`autopilot-key`), so the two wait for each other and the one that
+# waited checks out the head the first one pushed. A pull request whose
+# branch follows no rule keeps its own number (issues and pull requests
+# share one number space, so no key is another item's). Rounds of other
+# issues have other groups and run at the same time. GitHub keeps one
+# pending run per group and cancels the older pending one when a newer
+# arrives, whatever `cancel-in-progress` says: so the round that runs
+# answers everything still pending (`autopilot.py pending`, in `prep`).
 concurrency:
-  group: autopilot-${{ github.repository }}-${{ inputs.issue || inputs.pr }}
+  group: autopilot-${{ github.repository }}-${{ inputs.round-of || inputs.issue || inputs.pr }}
   cancel-in-progress: false
 
 # The organisation's App, as GitHub shows it (#197): the calling

@@ -86,6 +86,31 @@ jobs:
       description-mismatch: ${{ needs.review.outputs.description-mismatch }}
     secrets: inherit
 
+  # One round at a time per branch (#1373): autopilot.yml's concurrency
+  # group is the issue the branch works on, so a fix round waits for a
+  # round started from the issue (and the other way round). GitHub's
+  # expressions cannot cut a branch name, so this job reads it: the
+  # autopilot's branch rule `<type>/<issue>-...`, only its digits written
+  # out; a branch that does not match gives nothing, and the round keeps
+  # the pull request's own key. No checkout, no secret, no token.
+  autopilot-key:
+    if: github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      issue: ${{ steps.key.outputs.issue }}
+    steps:
+      - id: key
+        name: The issue whose branch the round works on
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          rule='^[a-z]+!?/([0-9]+)-'
+          if [[ "$HEAD_REF" =~ $rule ]]; then
+            echo "issue=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          fi
+
   autopilot-fix:
     # #928 C5: pull-request.yml's guards (dilux-bot's own pull request,
     # with the `autopilot` label, ready, at its head, in this repository),
@@ -95,7 +120,7 @@ jobs:
     # own guards (superseded, the rounds cap) are autopilot.yml's.
     # order: after every gate the review waits on, as pull-request.yml's
     # round, so it never starts while the conventions still run.
-    needs: [conventions, review]
+    needs: [conventions, review, autopilot-key]
     if: always() && github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.review.outputs.description-mismatch == 'true') && needs.review.outputs.fresh == 'true' && needs.review.outputs.current != 'false' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
     # The agent's jobs read the repository with the job's own token (#287).
     permissions:
@@ -104,6 +129,8 @@ jobs:
     with:
       mode: fix
       pr: ${{ format('{0}', github.event.pull_request.number) }}
+      # #1373: the issue whose branch it is, the concurrency group's key.
+      round-of: ${{ needs.autopilot-key.outputs.issue }}
       # #924 C3: the review read this description and said it does not
       # match: the round rewrites it (autopilot.py describe).
       description-ok: ${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}
