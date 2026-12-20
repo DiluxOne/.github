@@ -400,7 +400,7 @@ jobs:
             # GitHub works out the merge state after main moves: UNKNOWN
             # until then, read again; still unknown, the next sweep has it.
             for _ in 1 2 3 4 5; do
-              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences,body) || { pr=""; break; }
+              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,isInMergeQueue,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences,body) || { pr=""; break; }
               [ "$(jq -r .mergeStateStatus <<<"$pr")" = UNKNOWN ] || break
               sleep 5
             done
@@ -442,14 +442,42 @@ jobs:
             # from before #1305; one edited by hand or unread reads as none.
             pr_board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" ITEM=pr python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || pr_board='{}'
             jq -e 'type == "object"' >/dev/null 2>&1 <<<"$pr_board" || pr_board='{}'
+            # #1392: the checks at its head, draft or ready, every attempt:
+            # one step for each red, cancelled or absent one (re-run, fix
+            # round, passed the second time, or unreadable: nothing starts,
+            # and the log says why). Scripts older than it read none.
+            head_steps=null
+            if grep -q '"head-checks"' .dx-central/scripts/autopilot.py; then
+              head_steps=$(GITHUB_REPOSITORY="$repo" PR="$n" BASE="$(jq -r .baseRefName <<<"$pr")" \
+                python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")") \
+                || head_steps='[{"step": "unreadable", "check": "", "why": "head-checks failed"}]'
+              jq -e 'type == "array"' >/dev/null 2>&1 <<<"$head_steps" || head_steps='[{"step": "unreadable", "check": "", "why": "head-checks gave no list"}]'
+            fi
             out=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" --argjson failed "$checks_failed" --argjson moved "$main_moved" \
               --argjson own "$own_failed" --arg head_at "$head_at" --arg board_at "$board_at" --arg issue_board_at "$issue_board_at" \
-              --argjson pr_board "$pr_board" \
-              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, own_failed: $own, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at, pr_board: $pr_board}' \
+              --argjson pr_board "$pr_board" --argjson head_steps "$head_steps" \
+              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, own_failed: $own, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at, pr_board: $pr_board, head_steps: $head_steps}' \
               | python3 .dx-central/scripts/autopilot.py sweep)
             what=${out%%$'\t'*}
             echo "$repo#$n: ${what:-nothing}: ${out#*$'\t'}"
+            # #1392 C3: a check that passed the second time is named on its
+            # board, with both runs' links, whatever the step.
+            if [ "$head_steps" != null ] && jq -e 'any(.[]; .step == "passed-second")' >/dev/null <<<"$head_steps"; then
+              GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
+                <<<"$(jq -c '[.[] | select(.step == "passed-second")]' <<<"$head_steps")" || true
+            fi
             case $what in
+              rerun)
+                # #1392 C1, C11: a cancelled, timed-out, absent or failed
+                # check runs again at the same head, never under the
+                # issue's autopilot run (rule 13, #934).
+                if [ -n "$issue" ]; then
+                  busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                  if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
+                fi
+                GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="$issue" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
+                  <<<"$(jq -c '[.[] | select(.step == "rerun")]' <<<"$head_steps")" \
+                  || { echo "::warning::$repo#$n: a check could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; } ;;
               update)
                 # #934: never under the issue's autopilot run (queued or in
                 # progress): its apply step would find the branch moved and
@@ -484,6 +512,10 @@ jobs:
                 # #1304 C6: an idle draft's round is a counted one, within
                 # its runs cap, never a free catch-up.
                 case ${out#*$'\t'} in "a draft idle for"*) free=false ;; esac
+                # #1392 C2, C4: a check still red after its re-runs: a
+                # counted round, its red checks on the issue's board first.
+                heads=false
+                case ${out#*$'\t'} in "red at its head after its re-runs"*) free=false; heads=true ;; esac
                 # #1323 C1: a pre-#1305 workflow patch's round is a counted
                 # one too.
                 legacy=false
@@ -499,6 +531,10 @@ jobs:
                   rc=0; GITHUB_REPOSITORY="$repo" PR="$n" OWN_FIX_APPLY=true python3 .dx-central/scripts/autopilot.py own-fix >/dev/null || rc=$?
                   [ "$rc" -ne 2 ] || { echo "::warning::$repo#$issue: its own check's fix round could not be asked for."; failed="$failed $repo#$issue"; }
                   continue
+                fi
+                if [ "$heads" = true ] && ! GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="$issue" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
+                    <<<"$(jq -c '[.[] | select(.step == "fix")]' <<<"$head_steps")"; then
+                  echo "::warning::$repo#$issue: its red checks could not be written on its board; no continue."; continue
                 fi
                 # #1323 C1: the entry marked on the pull request's board
                 # first (`workflows_swept`): one continue per entry.

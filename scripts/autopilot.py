@@ -2945,8 +2945,31 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
+def head_steps_step(head_steps, pr, labels=(), issue_labels=()):
+    """sweep_step's answer from the head's checks (#1392, head_check_steps):
+    ("", why) when a read failed (C10: nothing starts); `continue` on a
+    `fix`; `rerun` on a `rerun`; ("", "") when they ask for nothing. A
+    person's `needs-human` and a continue already asked for hold. Pure."""
+    bad = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "unreadable"]
+    if bad:
+        return "", f"its checks could not be read ({bad[0].get('why') or 'unread'}): nothing starts for it"
+    if "needs-human" in labels:
+        return "", ""
+    fix = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "fix"]
+    if fix:
+        if "autopilot:continue" in issue_labels:
+            return "", "a continue is already asked for"
+        return "continue", "red at its head after its re-runs: " + "; ".join(str(s.get("why") or s.get("check")) for s in fix)
+    again = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "rerun"]
+    if again:
+        if pr.get("isInMergeQueue"):
+            return "", "a check is red at its head, and the merge queue retries it on its own"
+        return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
+    return "", ""
+
+
 def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False, idle_hours=None, own_failed=False,
-               pr_board=None):
+               pr_board=None, head_steps=None):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -2977,6 +3000,14 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     author = (pr.get("author") or {}).get("login", "") if isinstance(pr.get("author"), dict) else str(pr.get("author") or "")
     if "autopilot" not in labels or author not in BOT_LOGINS:
         return "", "not an autopilot pull request"
+    # #1392: the checks at its head (head_check_steps), draft or ready: a
+    # read that failed starts nothing; a fix round is a `continue` whatever
+    # main did; a re-run, `rerun` (never in the merge queue, which retries
+    # on its own).
+    if isinstance(head_steps, list) and head_steps:
+        what, why = head_steps_step(head_steps, pr, labels, issue_labels)
+        if what or why:
+            return what, why
     if pr.get("isDraft", True) and red_closed and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
         # #1196: the agent stopped on a failure main had too, whose issue
         # closed (`red_closed`): its round runs again, catching up.
@@ -5542,7 +5573,142 @@ def rerunnable(log):
     return bool(TRANSIENT.search(log) or RUNNER_NETWORK.search(log) or REGISTRY.search(log))
 
 
-EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
+# #1392: a line of a job's log that says a test failed (pytest, PHPUnit,
+# Jest, Vitest, Mocha, Go, node:test, TAP, Playwright). A cancelled or
+# timed-out check whose log shows one is a failed one; a log that cannot be
+# read cannot tell, and counts as one too (never more re-runs).
+TEST_FAILED = re.compile(r"^(?:\S+Z\s+)?(?:FAILED\s+\S|FAIL\s+\S|--- FAIL:|not ok \d|✕|✗ |×\s)"
+                         r"|\b\d+ (?:failed|failing)\b|^(?:\S+Z\s+)?FAILURES!|\bTests:\s+\d+ failed\b|\bAssertionError\b", re.M)
+
+
+def test_failed(log):
+    """Whether a job's log shows a test that failed (TEST_FAILED); None
+    when the log could not be read (the caller counts it as failed). Pure."""
+    if log is None:
+        return None
+    return bool(TEST_FAILED.search(log))
+
+
+# #1392: how many attempts at one head a check gets: a cancelled, timed-out
+# or absent one the first run and two more, a failed one the first and one
+# more. Counted from GitHub's check runs of that name at that head (every
+# attempt, `filter=all`), never from a state of the sweep's own.
+CANCELLED_TRIES, FAILED_TRIES = 3, 2
+GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
+CANCELLED_CONCLUSIONS = ("cancelled", "timed_out")
+FAILED_CONCLUSIONS = ("failure", "startup_failure")
+ACTIONS_APP = "github-actions"
+
+
+def _minutes(start, end):
+    """Whole minutes between two of GitHub's ISO times; None unread. Pure."""
+    try:
+        a = datetime.datetime.fromisoformat(str(start).replace("Z", "+00:00"))
+        b = datetime.datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return max(0, round((b - a).total_seconds() / 60))
+
+
+def _workflow_busy(runs):
+    return any(isinstance(r, dict) and str(r.get("status") or "") in ("queued", "in_progress", "waiting", "pending", "requested")
+               for r in runs or [])
+
+
+def head_check_steps(required, runs, busy):
+    """What the hourly sweep does with each red, cancelled or absent check
+    at an autopilot pull request's head (#1392). `required`, the names the
+    base branch requires (None unread); `runs`, the head's check runs with
+    every attempt, oldest first or not (dicts: id, name, status, conclusion,
+    app, run_id, url, started_at, completed_at, log, limit; None unread);
+    `busy`, the head's workflow runs (dicts: id, status, conclusion,
+    run_attempt, url, jobs; None unread). Returns one dict per check that
+    needs something: `step` is
+    - `rerun` (`target` `job` with `id`, or `run` with `id`): a check
+      cancelled or timed out with no test failed, or a required one absent
+      with nothing queued or running, below CANCELLED_TRIES attempts; a
+      failed one below FAILED_TRIES;
+    - `fix`: the attempts spent; with `check`, `url`, `conclusion`,
+      `limit` and `minutes` (the job's time limit and how long it ran) and
+      `output` (its log);
+    - `passed-second`: it failed, then passed at the same head: `failed_url`
+      and `url`, for the board;
+    - `unreadable`: something could not be read, or a check that is not
+      GitHub Actions' bears a required name: nothing starts (`why`).
+    Pure."""
+    if required is None or runs is None or busy is None:
+        what = "the base branch's required checks" if required is None else "the head's check runs" if runs is None else "the head's workflow runs"
+        return [{"step": "unreadable", "check": "", "why": f"{what} could not be read: nothing starts for it"}]
+    by = collections.OrderedDict()
+    for r in runs:
+        if not isinstance(r, dict) or not r.get("name"):
+            return [{"step": "unreadable", "check": "", "why": "a check run at the head could not be read: nothing starts for it"}]
+        by.setdefault(str(r["name"]), []).append(r)
+    steps = []
+    for name, tries in by.items():
+        if any(str(t.get("app") or "") != ACTIONS_APP for t in tries):
+            if name in required:
+                return [{"step": "unreadable", "check": name,
+                         "why": f"`{name}` is a required check that is not GitHub Actions' own: it is not counted, and nothing starts"}]
+            continue
+        tries = sorted(tries, key=lambda t: (int(t.get("id") or 0)))
+        last = tries[-1]
+        if str(last.get("status") or "") != "completed":
+            continue
+        concl = str(last.get("conclusion") or "")
+        base = {"check": name, "url": last.get("url") or "", "conclusion": concl, "attempts": len(tries)}
+        if concl in GREEN_CONCLUSIONS:
+            red = [t for t in tries[:-1] if str(t.get("conclusion") or "") in FAILED_CONCLUSIONS]
+            if red:
+                steps.append(dict(base, step="passed-second", failed_url=red[-1].get("url") or "",
+                                  why=f"`{name}` failed, then passed at the same head"))
+            continue
+        if concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False:
+            if len(tries) < CANCELLED_TRIES:
+                steps.append(dict(base, step="rerun", target="job", id=last.get("id"),
+                                  why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'was cancelled'} with no test failed "
+                                      f"(attempt {len(tries)} of {CANCELLED_TRIES}): it runs again"))
+            else:
+                minutes = _minutes(last.get("started_at"), last.get("completed_at"))
+                steps.append(dict(base, step="fix", limit=last.get("limit"), minutes=minutes, output=last.get("log") or "",
+                                  why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'was cancelled'} {len(tries)} times at this head"
+                                      f" (its limit {last.get('limit') or '?'} min, it ran {'?' if minutes is None else minutes} min): a fix round"))
+            continue
+        if concl in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS:
+            failed = [t for t in tries if str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS]
+            if len(failed) < FAILED_TRIES and len(tries) < CANCELLED_TRIES:
+                steps.append(dict(base, step="rerun", target="job", id=last.get("id"),
+                                  why=f"`{name}` failed (attempt {len(tries)}): it runs once more at the same head"))
+            else:
+                steps.append(dict(base, step="fix", limit=last.get("limit"),
+                                  minutes=_minutes(last.get("started_at"), last.get("completed_at")), output=last.get("log") or "",
+                                  why=f"`{name}` failed again at the same head: a fix round with its output"))
+    for name in required:
+        if name in by:
+            continue
+        # Absent: required, and no check run of it at the head. A run
+        # queued or in progress may still bring it; else it counts as a
+        # cancelled one, and the head's cancelled workflow runs run again.
+        if _workflow_busy(busy):
+            continue
+        dead = [r for r in busy if isinstance(r, dict) and str(r.get("conclusion") or "") in CANCELLED_CONCLUSIONS + FAILED_CONCLUSIONS]
+        fresh = [r for r in dead if int(r.get("run_attempt") or 1) < CANCELLED_TRIES]
+        if fresh:
+            for r in fresh:
+                steps.append({"step": "rerun", "target": "run", "id": r.get("id"), "check": name, "url": r.get("url") or "",
+                              "conclusion": "absent", "attempts": int(r.get("run_attempt") or 1),
+                              "why": f"`{name}` is required and absent at the head, its run ended before it: the run runs again"})
+        elif dead:
+            steps.append({"step": "fix", "check": name, "url": dead[-1].get("url") or "", "conclusion": "absent", "limit": None,
+                          "minutes": None, "output": "", "attempts": CANCELLED_TRIES,
+                          "why": f"`{name}` is required and still absent at the head after {CANCELLED_TRIES} attempts of its run: a fix round"})
+        else:
+            steps.append({"step": "absent", "check": name, "url": "", "conclusion": "absent",
+                          "why": f"`{name}` is required and no run at the head could bring it: nothing to run again"})
+    return steps
+
+
+EXIT_LINE =re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
 
 
 def own_fixable(head_jobs, main_jobs, logs, board, head=""):
@@ -11132,6 +11298,148 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     return 0 if plan == "rerun" else 1
 
 
+def job_limit(workflow_text, job_name):
+    """The `timeout-minutes` of the job named `job_name` (its key or its
+    `name:`, a reusable caller's "caller / job" by its last part) in a
+    workflow file's text; 360, GitHub's default, when the job sets none;
+    None when the file or the job cannot be read. Pure."""
+    try:
+        import yaml
+        doc = yaml.safe_load(workflow_text or "") or {}
+    except Exception:  # noqa: BLE001  a file that is not YAML reads as unread
+        return None
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict):
+        return None
+    wanted = {str(job_name or "").strip(), str(job_name or "").split(" / ")[-1].strip(), str(job_name or "").split(" / ")[0].strip()}
+    for key, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        name = str(job.get("name") or key)
+        if key in wanted or name in wanted or re.sub(r"\s*\(.*\)$", "", name) in wanted:
+            limit = job.get("timeout-minutes")
+            return int(limit) if isinstance(limit, (int, float)) or str(limit).isdigit() else 360
+    return None
+
+
+LOG_TAIL = 8000
+
+
+def read_head_checks(repo, sha, base, read=None):
+    """The three reads head_check_steps needs (#1392), with `read` (gh's
+    stand-in): the base branch's required checks (its rulesets and classic
+    protection; none is an empty list), the head's check runs with every
+    attempt, and the head's workflow runs. Logs and time limits only for a
+    check that is red. Each read that fails gives None for its part."""
+    read = read or gh
+    required = set()
+    try:
+        rules = json.loads(read("api", f"repos/{repo}/rules/branches/{base}", "--paginate", "--slurp") or "[]")
+        for page in rules:
+            for rule in page if isinstance(page, list) else [page]:
+                if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+                    for c in (rule.get("parameters") or {}).get("required_status_checks") or []:
+                        required.add(str(c.get("context") or ""))
+        # Classic protection's, as the branch's own read gives it (no
+        # administration permission needed).
+        branch = json.loads(read("api", f"repos/{repo}/branches/{base}") or "{}")
+        prot = ((branch.get("protection") or {}).get("required_status_checks") or {}) if isinstance(branch, dict) else {}
+        required.update(str(c) for c in prot.get("contexts") or [])
+        required = sorted(r for r in required if r)
+    except (RuntimeError, ValueError, TypeError, AttributeError):
+        required = None
+    runs = None
+    try:
+        pages = json.loads(read("api", f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100", "--paginate", "--slurp") or "[]")
+        runs = []
+        for page in pages:
+            for c in (page or {}).get("check_runs") or []:
+                m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
+                runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
+                             "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
+                             "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+    except (RuntimeError, ValueError, TypeError, AttributeError):
+        runs = None
+    busy = None
+    try:
+        pages = json.loads(read("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--paginate", "--slurp") or "[]")
+        busy = [{"id": r.get("id"), "status": r.get("status"), "conclusion": r.get("conclusion"), "run_attempt": r.get("run_attempt"),
+                 "url": r.get("html_url") or "", "path": r.get("path") or ""}
+                for page in pages for r in (page or {}).get("workflow_runs") or []]
+    except (RuntimeError, ValueError, TypeError, AttributeError):
+        busy = None
+    if runs:
+        latest = {}
+        for r in runs:
+            if r.get("app") == ACTIONS_APP and (r["name"] not in latest or int(r.get("id") or 0) > int(latest[r["name"]].get("id") or 0)):
+                latest[r["name"]] = r
+        paths = {r.get("id"): r.get("path") for r in busy or []}
+        for r in latest.values():
+            if r.get("status") != "completed" or r.get("conclusion") in GREEN_CONCLUSIONS:
+                continue
+            try:
+                r["log"] = scrub(read("api", f"repos/{repo}/actions/jobs/{r['id']}/logs") or "")[-LOG_TAIL:]
+            except RuntimeError:
+                r["log"] = None
+            path = paths.get(r.get("run_id"))
+            if path and r.get("conclusion") == "timed_out":
+                try:
+                    text = read("api", f"repos/{repo}/contents/{path}?ref={sha}", "-H", "Accept: application/vnd.github.raw")
+                    r["limit"] = job_limit(text, r["name"])
+                except RuntimeError:
+                    r["limit"] = None
+    return required, runs, busy
+
+
+def red_checks_of(steps):
+    """The red checks a fix round reads first (#1392 C5), for the issue's
+    board (`red_checks`): name, run link, conclusion, limit, minutes. Pure."""
+    return [{k: s.get(k) for k in ("check", "url", "conclusion", "limit", "minutes")} for s in steps or []
+            if isinstance(s, dict) and s.get("step") == "fix"]
+
+
+def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
+    """What the sweep does with head_check_steps' answer (#1392): every
+    `rerun` posted once (a job's, or a whole run's), the `fix` steps'
+    checks on the issue's board (`red_checks`, with the head) with their
+    output in `red_checks_log`, and a `passed-second` on the pull request's
+    board. One line per act on stdout. Returns the acts that failed."""
+    call = call or gh
+    board = board or set_board
+    failed = []
+    done = set()
+    for s in steps or []:
+        if not isinstance(s, dict) or s.get("step") != "rerun" or not s.get("id"):
+            continue
+        what = "jobs" if s.get("target") == "job" else "runs"
+        if (what, s["id"]) in done:
+            continue
+        done.add((what, s["id"]))
+        try:
+            call("api", "-X", "POST", f"repos/{repo}/actions/{what}/{s['id']}/rerun")
+            print(f"{repo}#{pr}: re-ran `{s.get('check')}` ({what[:-1]} {s['id']}, {s.get('url') or 'no link'}): {s.get('why')}")
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{pr}: `{s.get('check')}` could not be re-run ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(s.get("check"))
+    red = red_checks_of(steps)
+    if red and issue:
+        log = "\n\n".join(f"### {s.get('check')} ({s.get('conclusion')}, {s.get('url')})\n\n{scrub(str(s.get('output') or ''))[-LOG_TAIL:]}"
+                          for s in steps if isinstance(s, dict) and s.get("step") == "fix")
+        try:
+            board(repo, issue, red_checks=red, red_checks_head=head, red_checks_log=log[-3 * LOG_TAIL:])
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{issue}: its red checks could not be written on its board ({str(err)[:200]}).")
+            failed.append("red_checks")
+    second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
+              if isinstance(s, dict) and s.get("step") == "passed-second"]
+    if second and pr:
+        try:
+            board(repo, pr, "pr", passed_second=second, passed_second_head=head)
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{pr}: its board could not name the check that passed the second time ({str(err)[:200]}).")
+    return failed
+
+
 def main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
@@ -12093,7 +12401,8 @@ def main(argv):
                                checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True,
                                own_failed=got.get("own_failed") is True,
                                idle_hours=idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]),
-                               pr_board=got.get("pr_board") if isinstance(got.get("pr_board"), dict) else {})
+                               pr_board=got.get("pr_board") if isinstance(got.get("pr_board"), dict) else {},
+                               head_steps=got.get("head_steps") if isinstance(got.get("head_steps"), list) else None)
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["merge-main"]:
@@ -12109,6 +12418,29 @@ def main(argv):
         elif rc == 2:
             print(f"::warning::origin/{args[0] if args else 'main'} could not be merged into the checkout.", file=sys.stderr)
         return rc
+    if argv[:1] == ["head-checks"]:
+        # #1392: `head-checks <sha>` for pull request PR on base BASE: the
+        # checks at its head, every attempt, and one step for each red,
+        # cancelled or absent one (head_check_steps), as JSON. With
+        # `--apply` (ISSUE, its issue): the re-runs posted and the boards
+        # written (head_checks_apply), each act one line on stderr.
+        args = [a for a in argv[1:] if not a.startswith("--")]
+        sha = args[0] if args else ""
+        if "--apply" in argv[1:]:
+            try:
+                steps = json.load(sys.stdin)
+            except ValueError as err:
+                print(f"head-checks --apply needs head-checks' JSON on stdin ({err})", file=sys.stderr)
+                return 64
+            with contextlib.redirect_stdout(sys.stderr):
+                bad = head_checks_apply(repo, pr, os.environ.get("ISSUE", ""), sha, steps if isinstance(steps, list) else [])
+            return 1 if bad else 0
+        required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main")
+        steps = head_check_steps(required, runs, busy)
+        for s in steps:
+            print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
+        print(json.dumps(steps))
+        return 0
     if argv[:1] == ["head-gates-failed"]:
         # #1292 C3: `head-gates-failed <sha>` prints `true` when a gate a
         # fix round fixes (failed_gates) failed at that commit, `false`
