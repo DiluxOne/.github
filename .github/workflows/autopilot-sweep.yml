@@ -789,12 +789,13 @@ jobs:
             # change by someone `who-decides` allows is sealed, any other
             # (or one whose actor cannot be read) undone, said in a warning.
             # C9: a #1347 `dx-depends` mark in its G1 comment becomes the
-            # relation first, sealed, and comes off the comment.
+            # relation first, sealed, and comes off the comment. When it
+            # cannot, the issue is not started: nothing else reads marks.
             if [ -f .dx-central/scripts/depends.py ]; then
               g1=$(gh api "repos/$repo/issues/$n/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | {id, body}' 2>/dev/null | jq -s 'last // empty' 2>/dev/null) || g1=""
               if [ -n "$g1" ] && grep -q '^<!-- dx-depends: #[0-9]* -->$' <<<"$(jq -r .body <<<"$g1")"; then
                 "${on[@]}" COMMENT_ID="$(jq -r .id <<<"$g1")" COMMENT_BODY="$(jq -r .body <<<"$g1")" python3 .dx-central/scripts/depends.py migrate \
-                  || echo "::warning::$repo#$n: its #1347 marks could not be written as its relation; the next sweep tries again."
+                  || { echo "::warning::$repo#$n: its #1347 marks could not be written as its relation; it is not started, and the next sweep tries again."; continue; }
               fi
               "${on[@]}" python3 .dx-central/scripts/depends.py guard || echo "::warning::$repo#$n: its relation could not be guarded; its start waits."
             fi

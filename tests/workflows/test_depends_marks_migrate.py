@@ -88,3 +88,21 @@ def test_a_pending_change_by_another_is_not_sealed(tmp_path):
     assert ran.returncode == 0, ran.stderr
     seals = list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
     assert len(seals) == 1 and json.loads(seals[0].read_text())["blocked_by"] == ["o/r#7"]
+
+
+def test_a_refused_link_keeps_the_mark_and_the_issue_waits(tmp_path):
+    """The review of #1394: GitHub refuses the link (the case #1347 kept a
+    mark for). migrate fails, the mark stays on the comment, and the sweep
+    does not go on to start the issue, which nothing else holds."""
+    write_api(tmp_path, linked=False)
+    api = json.loads((tmp_path / "api.json").read_text())
+    api["POST repos/o/r/issues/5/dependencies/blocked_by"] = None
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    ran = subprocess.run([sys.executable, str(DEPENDS), "migrate"], env=env(tmp_path, COMMENT_ID="99", COMMENT_BODY=G1),
+                         capture_output=True, text=True)
+    assert ran.returncode != 0
+    assert not [c for c in calls(tmp_path) if c[0] == "PATCH"]
+    assert not list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+    text = step("autopilot-sweep.yml", "Start a missed one")["run"]
+    after = text[text.index("depends.py migrate"):text.index("depends.py guard")]
+    assert "continue" in after.split("||", 1)[1]
