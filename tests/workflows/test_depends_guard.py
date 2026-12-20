@@ -118,3 +118,25 @@ def test_an_answers_reseal_without_a_relation_does_not_switch_the_guard_off(tmp_
     assert ["POST", "repos/o/r/issues/5/dependencies/blocked_by", "issue_id=70007"] in calls(tmp_path)
     out = subprocess.run([sys.executable, str(AUTOPILOT), "blockers"], env=e, capture_output=True, text=True)
     assert [b["why"] for b in json.loads(out.stdout)] == ["changed"]
+
+
+def test_an_unreadable_who_decides_undoes_nothing(tmp_path):
+    """The review of #1394: a failed read of who decides (deciders.py exit
+    2, 3 or 64) is no answer, not a "does not decide": a decider's change
+    is neither undone nor sealed, and the start still waits."""
+    e = env(tmp_path, "boss")
+    (tmp_path / "deciders.json").write_text("{not json", encoding="utf-8")
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=e, capture_output=True, text=True)
+    assert ran.returncode == 2
+    assert "could not be guarded" in ran.stderr
+    assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
+    assert not list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+
+
+def test_an_unknown_who_decides_setting_undoes_nothing(tmp_path):
+    e = env(tmp_path, "boss")
+    (tmp_path / "org.yml").write_text("who-decides: nobody-knows\n", encoding="utf-8")
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=e, capture_output=True, text=True)
+    assert ran.returncode == 2
+    assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
+    assert not list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))

@@ -717,8 +717,16 @@ def _out(**kv):
 def _deciders_may(repo, number):
     def may(login):
         env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(number))
-        return subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "may", "accepted", login],
-                              capture_output=True, text=True, env=env).returncode == 0
+        got = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "may", "accepted", login],
+                             capture_output=True, text=True, env=env)
+        # 0 is yes; 1 with its reason on stdout is a definite no. Anything
+        # else, 2 (who decides unreadable), 3 (rate limit), 64 (bad call)
+        # or a crash (exit 1, nothing said), is no answer about anyone, so
+        # the guard undoes nothing (the review of #1394: a decider's change
+        # was undone on a failed read).
+        if got.returncode == 0 or (got.returncode == 1 and got.stdout.strip() and "Traceback" not in got.stderr):
+            return got.returncode == 0
+        raise RuntimeError(f"who decides could not be read (deciders.py exit {got.returncode}): {(got.stdout + got.stderr).strip()[:150]}")
     return may
 
 
