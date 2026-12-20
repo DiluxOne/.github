@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1426,
+  "prd_sha256": "80c77d19dbd0eca457df47240ae403813fcdcbcfb60ad877c3f4fd00d9f25ed8",
+  "prd": "### Problem\n\nSince v7.48.0 the hourly sweep retakes nothing, in any repository. Accepted work whose checks were cancelled or failed by chance waits for ever, which is what #1392 was accepted to end.\n\n### Scope\n\n- The sweep reads every open autopilot pull request again, merge queue state included.\n- A head's checks are read whole, every page, before the sweep decides on it.\n- CI catches a field the runners' `gh` does not know.\n\n### Out of scope\n\n- What the sweep does once a pull request is read: #1392's rules stay as they are.\n\n### Acceptance criteria\n\nC1: Given an open autopilot pull request, when the hourly sweep runs on the released engine, then it reads the pull request and logs no \"could not be read\" for it.\nC2: Given a pull request whose only red checks are cancelled and whose head has more than 100 checks, when the sweep runs, then its cancelled checks are run again.\nC3: Given a field in the sweep's `gh pr view` list that `gh` does not know, when CI runs, then a check fails.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-20T22:53:35Z",
+  "policy": "DiluxOne/.github@b13d2a0cf2f3098bc2b9028db2556fc5cf690a7c",
+  "how": "own-bug"
+}
