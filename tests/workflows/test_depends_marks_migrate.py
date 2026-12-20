@@ -103,6 +103,4 @@ def test_a_refused_link_keeps_the_mark_and_the_issue_waits(tmp_path):
     assert ran.returncode != 0
     assert not [c for c in calls(tmp_path) if c[0] == "PATCH"]
     assert not list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
-    text = step("autopilot-sweep.yml", "Start a missed one")["run"]
-    after = text[text.index("depends.py migrate"):text.index("depends.py guard")]
-    assert "continue" in after.split("||", 1)[1]
+    # The sweep then starts nothing: test_autopilot_sweep_start.py runs its step.
