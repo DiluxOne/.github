@@ -1778,3 +1778,14 @@ jobs:
                  python3 .dx-central/scripts/autopilot.py second-comment)
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null
           echo "The second review's record is on #$PR."
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi

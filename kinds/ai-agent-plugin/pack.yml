@@ -143,9 +143,14 @@ test-first:
   # how many tests: as many jobs as their ways' minutes need, up to this).
   jobs: 3
   setup: []
+  # `check:` (#1391): plugin-checks-ai.yml runs no test suite of its own,
+  # so the tests are run by "Test first" (a `fix` or `feat` pull request);
+  # a repository that runs its suite in a check of its own names it in its
+  # .github/review-policy.yml.
   tests:
     - paths: ["tests/**/test_*.py"]
       way: unit
+      check: "test-first / Test first"
   not-tests: ["tests/**/fixtures/**"]
 
 # How a version of this kind is released (#82; kinds/README.md). A person
