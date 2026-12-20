@@ -181,3 +181,21 @@ def load_waiting():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_c4_a_check_that_failed_twice_starts_a_fix_round_with_its_output():
+    ap = autopilot()
+    out = "FAILED tests/test_x.py::test_y - AssertionError: expected 3, got 2"
+    tries = [run(1, conclusion="failure", log=out), run(2, conclusion="failure", log=out)]
+    steps = ap.head_check_steps(["unit"], tries, [])
+    assert [(s["step"], s["check"], s["output"]) for s in steps] == [("fix", "unit", out)]
+    assert ap.sweep_step(PR, [], head_steps=steps)[0] == "continue"
+    # A draft too: its red check is no longer left to a run that does not come.
+    assert ap.sweep_step(dict(PR, isDraft=True), [], head_steps=steps)[0] == "continue"
+    written = {}
+    ap.head_checks_apply("o/r", 7, 3, "abc", steps, call=lambda *a: "", board=lambda repo, n, *a, **k: written.update({n: k}))
+    assert out in written[3]["red_checks_log"] and tries[1]["url"] in written[3]["red_checks_log"]
+    # A log that cannot be read cannot tell whether a test failed: a
+    # cancelled check with no log is a failed one, never re-run past two.
+    unread = [run(1, log=None), run(2, log=None)]
+    assert ap.head_check_steps(["unit"], unread, [])[0]["step"] == "fix"
