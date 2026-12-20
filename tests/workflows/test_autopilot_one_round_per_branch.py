@@ -105,3 +105,113 @@ def test_c2_a_round_that_waited_starts_from_the_branchs_head(tmp_path):
     checkout = git.index(["checkout", "-q", "-B", "feat/287-x", "origin/feat/287-x"])
     # The fetch is the round's own, when it starts, before the checkout.
     assert fetch < checkout
+
+
+# --- C3, C4: what a round that waited still has to do -----------------------
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+
+from steps import ROOT
+
+ASK = "<!-- dx-autopilot-ask -->"
+BOT = "dilux-bot[bot]"
+
+
+def autopilot():
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("autopilot_1373", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert hasattr(mod, "pending"), "autopilot.py has no pending()"
+    return mod
+
+
+def comment(login, at, body):
+    return {"author": {"login": login}, "createdAt": at, "body": body}
+
+
+# A `continue` round asked at 07:30 by the sweep, while another round of
+# its branch worked; that round read the maintainer's answer of 07:00,
+# pushed at 07:45 and asked its question at 07:50.
+REQUESTED = "2026-12-19T07:30:00Z"
+READ = [comment("maintainer", "2026-12-19T07:00:00Z", "Use the short label."),
+        comment(BOT, "2026-12-19T06:00:00Z", ASK + "\nWhich label?"),
+        comment(BOT, "2026-12-19T07:50:00Z", ASK + "\nAnd the icon?")]
+
+
+def test_c3_nothing_is_pending_once_the_round_before_did_it():
+    ap = autopilot()
+    got = ap.pending(READ, {"maintainer"}, fix="", requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z")
+    assert got["answers"] == [] and got["fix"] == ""
+    assert got["waited"] is True
+    assert "done by the round before it" in got["done"]
+
+
+def test_c3_a_round_that_did_not_wait_or_has_something_to_do_goes_on():
+    ap = autopilot()
+    # Nothing moved since it was asked: it did not wait, it runs as today
+    # (a sweep's continue of a run that ran out of time, for one).
+    assert ap.pending(READ[:2], {"maintainer"}, requested_at="2026-12-19T08:00:00Z", head_at="2026-12-19T07:45:33Z")["done"] == ""
+    # A re-run, or a time it could not read: never "done".
+    assert ap.pending(READ, {"maintainer"}, requested_at="", head_at="2026-12-19T07:45:33Z")["done"] == ""
+    # A decider wrote after the last end: that is still to answer.
+    late = READ + [comment("maintainer", "2026-12-19T07:55:00Z", "Keep the icon.")]
+    got = ap.pending(late, {"maintainer"}, requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z")
+    assert got["done"] == "" and [a["text"] for a in got["answers"]] == ["Keep the icon."]
+    # Anyone else's comment is no answer.
+    other = READ + [comment("someone", "2026-12-19T07:55:00Z", "Do it my way.")]
+    assert "done by" in ap.pending(other, {"maintainer"}, requested_at=REQUESTED, head_at="2026-12-19T07:45:33Z")["done"]
+
+
+def central_with_deciders(tmp_path, deciders):
+    """A `.dx-central` that is this repository, but for deciders.py, which
+    says DECIDERS are who decide (it reads GitHub otherwise)."""
+    central = tmp_path / "work" / ".dx-central"
+    (central / "scripts").mkdir(parents=True)
+    for entry in ROOT.iterdir():
+        if entry.name not in ("scripts", ".git"):
+            (central / entry.name).symlink_to(entry)
+    for entry in (ROOT / "scripts").iterdir():
+        if entry.name != "deciders.py":
+            (central / "scripts" / entry.name).symlink_to(entry)
+    (central / "scripts" / "deciders.py").write_text(
+        "import sys\nfor l in sys.stdin:\n    l = l.strip()\n    if l in %r:\n        print(l)\n" % (sorted(deciders),))
+
+
+def gh_stub(pr_comments, requested=REQUESTED, head_at="2026-12-19T07:45:33Z"):
+    data = json.dumps(pr_comments).replace("'", "'\\''")
+    return f"""case "$*" in
+  "pr view 326 --repo o/r --json comments --jq .comments") echo '{data}' ;;
+  "issue view 287 --repo o/r --json comments --jq .comments") echo '[]' ;;
+  "api repos/o/r/pulls/326/comments --paginate"*) echo '[]' ;;
+  "api repos/o/r/actions/runs/100 --jq .created_at") echo '{requested}' ;;
+  "pr view 326 --repo o/r --json headRefOid --jq .headRefOid") echo 7c6e4ec7aaaa ;;
+  "api repos/o/r/commits/7c6e4ec7aaaa --jq .commit.committer.date") echo '{head_at}' ;;
+  *) exit 1 ;;
+esac"""
+
+
+def run_pending(tmp_path, asked, mode, pr_comments, answered=""):
+    central_with_deciders(tmp_path, {"maintainer"})
+    s = step("autopilot.yml", "pending", job="prep")
+    return run(s, tmp_path, central=False, stubs={"gh": gh_stub(pr_comments)},
+               env={"GH_TOKEN": "t", "ASKED": asked, "MODE": mode, "ISSUE": "287", "PR": "326", "ANSWERED": answered,
+                    "GITHUB_RUN_ATTEMPT": "1", "DX_BOT_LOGIN": BOT, "DX_BOT_APP": "dilux-bot"})
+
+
+def test_c3_prep_ends_with_no_round_and_no_agent(tmp_path):
+    ran = run_pending(tmp_path, "continue", "continue", READ)
+    assert ran.code == 0, ran.stderr
+    assert ran.output.get("go") == "false"
+    assert "done by the round before it" in ran.stdout
+    # Every later step of prep (the agent's task, its hand-off) waits on
+    # `may`, which waits on this step's word.
+    prep = workflow("autopilot.yml")["jobs"]["prep"]
+    may = next(st for st in prep["steps"] if st.get("id") == "may")
+    assert "steps.pending.outputs.go != 'false'" in may["if"]
+    names = [st.get("id") or st.get("name") for st in prep["steps"]]
+    assert names.index("pending") < names.index("may")
