@@ -244,3 +244,20 @@ def test_c11_a_required_check_absent_at_the_head_runs_again_as_a_cancelled_one()
     assert ap.head_check_steps(["unit"], [], [wf(77), wf(78, status="in_progress", conclusion=None)]) == []
     # Its run's third attempt still brought nothing: a fix round, as a cancelled one.
     assert ap.head_check_steps(["unit"], [], [wf(77, attempt=3)])[0]["step"] == "fix"
+
+
+def test_the_gates_and_a_model_limited_review_are_not_rerun_by_the_sweep():
+    ap = autopilot()
+    # The review refused for the model's usage limit: a failed check with
+    # no test line. It waits for the reset (#1330), never a re-run here.
+    review = run(1, name="review / Claude review", conclusion="failure", log="the model's usage limit\n##[error]Process completed with exit code 1.")
+    assert ap.head_check_steps(["review / Claude review"], [review], []) == []
+    assert ap.head_check_steps([], [run(2, name="conventions / Conventions"), run(3, name="test-first / Test first")], []) == []
+    # A board that waits for the model's reset asks for nothing from the head's checks.
+    steps = ap.head_check_steps(["unit"], [run(1)], [])
+    assert ap.sweep_step(PR, [], head_steps=steps)[0] == "rerun"
+    limited = {"model_limited": {"reset": 1, "job": "review", "run": 55}}
+    assert ap.head_steps_step(steps, PR, ["autopilot"], [], limited) == ("", "")
+    assert ap.sweep_step(PR, [], head_steps=steps, pr_board=limited)[0] != "rerun"
+    fix = ap.head_check_steps(["unit"], [run(1, conclusion="failure", log="FAILED x"), run(2, conclusion="failure", log="FAILED x")], [])
+    assert ap.sweep_step(PR, [], head_steps=fix, pr_board=limited)[0] != "continue"

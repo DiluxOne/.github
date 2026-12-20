@@ -2972,14 +2972,19 @@ def next_step(state):
     return none("ready for review: the review runs at its head")
 
 
-def head_steps_step(head_steps, pr, labels=(), issue_labels=()):
+def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
     """sweep_step's answer from the head's checks (#1392, head_check_steps):
     ("", why) when a read failed (C10: nothing starts); `continue` on a
     `fix`; `rerun` on a `rerun`; ("", "") when they ask for nothing. A
-    person's `needs-human` and a continue already asked for hold. Pure."""
+    person's `needs-human` and a continue already asked for hold. While the
+    pull request's board (`pr_board`) carries `model_limited` (#1330), the
+    head's checks ask for nothing: it waits for the model's reset, which
+    `sweep model-limited` starts again, never a re-run or a round. Pure."""
     bad = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "unreadable"]
     if bad:
         return "", f"its checks could not be read ({bad[0].get('why') or 'unread'}): nothing starts for it"
+    if isinstance(pr_board, dict) and pr_board.get("model_limited"):
+        return "", ""
     if "needs-human" in labels:
         return "", ""
     fix = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "fix"]
@@ -3032,7 +3037,7 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     # main did; a re-run, `rerun` (never in the merge queue, which retries
     # on its own).
     if isinstance(head_steps, list) and head_steps:
-        what, why = head_steps_step(head_steps, pr, labels, issue_labels)
+        what, why = head_steps_step(head_steps, pr, labels, issue_labels, pr_board)
         if what or why:
             return what, why
     if pr.get("isDraft", True) and red_closed and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
@@ -5740,6 +5745,13 @@ def head_check_steps(required, runs, busy):
             if name in required:
                 return [{"step": "unreadable", "check": name,
                          "why": f"`{name}` is a required check that is not GitHub Actions' own: it is not counted, and nothing starts"}]
+            continue
+        # The gates (fix_job: the review, conventions, security gate, test
+        # first, …) are not this sweep's: a failed gate is the pipeline's
+        # own round (head-gates-failed, #741), and a review the model
+        # refused for its usage limit waits for the reset (#1330), never a
+        # re-run that spends the review again.
+        if fix_job(name):
             continue
         tries = sorted(tries, key=lambda t: (int(t.get("id") or 0)))
         last = tries[-1]
