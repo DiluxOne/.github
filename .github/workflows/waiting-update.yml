@@ -104,7 +104,7 @@ jobs:
           permission-checks: read # the heads' checks, for a failed one
           permission-contents: read # the seals, for the board
           permission-statuses: read # the heads' commit statuses, in statusCheckRollup (#641)
-          permission-actions: write # a failed check's job log, and its reruns on an error of the runner (#928 C3, #1345 C6)
+          permission-actions: write # a failed check's job log (#928 C3, #1345 C6); its re-runs are the hourly sweep's (#1392)
           permission-metadata: read
       - name: The organisation's scripts
         env:

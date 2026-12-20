@@ -120,3 +120,13 @@ def test_c3_the_query_reads_the_jobs_id_and_the_token_may_run_it_again():
     steps = yaml.safe_load((ROOT / ".github/workflows/waiting-update.yml").read_text(encoding="utf-8"))
     token = next(s for s in steps["jobs"]["update"]["steps"] if "create-github-app-token" in str(s.get("uses")))
     assert token["with"].get("permission-actions") == "write", token
+
+
+def test_the_docs_say_the_sweep_runs_it_again_not_waiting_update():
+    # #1392: waiting-update no longer re-runs a check on an error of the
+    # runner; the hourly sweep's head-checks does. Its rows say so.
+    lines = (ROOT / "docs/workflows.md").read_text(encoding="utf-8").splitlines()
+    digest = next(r for r in lines if r.startswith("| [`waiting-digest.yml`]"))
+    update = next(r for r in lines if r.startswith("| [`waiting-update.yml`]"))
+    assert "run again first by `waiting-update.yml`" not in digest and "head-checks" in digest
+    assert "run it again, twice at most" not in update and "head-checks" in update
