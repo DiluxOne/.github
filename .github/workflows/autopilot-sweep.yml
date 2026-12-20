@@ -37,7 +37,22 @@ name: Autopilot in step with main
 # runs-busy, with the token's actions: read): the run's apply step would
 # find its branch moved and lose the round; it is left for the next pass,
 # and so is one whose runs cannot be read. A pull request whose state GitHub has not worked out yet is left
-# to the next sweep. An issue that waits for another autopilot pull request
+# to the next sweep. Every open autopilot pull request, draft or ready, has
+# the checks at its head read with every attempt (#1392: autopilot.py
+# head-checks, its base branch's required checks, the head's check runs and
+# workflow runs): a check cancelled or timed out with no test failed, or
+# failed on an error of the runner, or required and absent with nothing
+# queued or running (its cancelled run re-run whole), runs again, the first
+# run and two more; a failed one runs once more; then a counted fix round
+# (`red_checks` on the issue's board, with the check's time limit and how
+# long it ran, which the round reads first). One that passed the second
+# time is named on the pull request's board (`passed_second`, both runs'
+# links). A read that fails starts nothing for it, and the log says why;
+# nothing re-runs in the merge queue or under the issue's run. One the
+# autopilot stopped on a failure main had too, or on a tool the runner
+# lacked, is tried once more when main moved past the commit the stop was
+# compared with and passes that check (#1392 C12: autopilot.py
+# main-red-retry, `main_red_retry_sha`), never twice at one main. An issue that waits for another autopilot pull request
 # (a person's accepted one, or a lane's accepted by policy, found by its
 # `lane:<name>`, #1231) on the engine's core (`core_wait` on its board, #563, #802) gets its
 # `autopilot:continue` once no open one touches the core its Spec touches

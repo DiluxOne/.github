@@ -9162,6 +9162,28 @@ Clamp the value in Sum::add.
                                    prepr_comment(ENGINE, "sh: 1: wp: not found", "u", False), "a comment", ASK + "\nq")],
           ["silent, retried", "silent, to a person", "a check's network", "caps spent", "the agent's stop", "a finding of the review or G6",
            "conflict left", "other", "", ""])
+    # #1392: the checks at an autopilot pull request's head.
+    def hc(i, concl="cancelled", log="##[error]The operation was canceled.", name="unit"):
+        return {"id": i, "name": name, "status": "completed", "conclusion": concl, "app": ACTIONS_APP, "url": f"u{i}", "log": log}
+    check("#1392 head_check_steps: cancelled re-runs to the third, failed once, then a round; passed the second time; absent; unread",
+          ([s["step"] for s in head_check_steps(["unit"], [hc(1)], [])], [s["step"] for s in head_check_steps(["unit"], [hc(1), hc(2), hc(3)], [])],
+           [s["step"] for s in head_check_steps(["unit"], [hc(1, "failure", "FAILED x")], [])],
+           [s["step"] for s in head_check_steps(["unit"], [hc(1, "failure", "FAILED x"), hc(2, "failure", "FAILED x")], [])],
+           [s["step"] for s in head_check_steps(["unit"], [hc(1, "failure", "FAILED x"), hc(2, "success", None)], [])],
+           [(s["step"], s["target"]) for s in head_check_steps(["unit"], [], [{"id": 5, "status": "completed", "conclusion": "cancelled", "run_attempt": 1}])],
+           [s["step"] for s in head_check_steps(None, [], [])], [s["step"] for s in head_check_steps(["unit"], [dict(hc(1), app="x")], [])]),
+          (["rerun"], ["fix"], ["rerun"], ["fix"], ["passed-second"], [("rerun", "run")], ["unreadable"], ["unreadable"]))
+    check("#1392 test_failed: a test's failure in the log; None unread", [test_failed("FAILED tests/x.py::t"), test_failed("canceled"), test_failed(None)],
+          [True, False, None])
+    check("#1392 core_can_move: a ready one, an accepted unblocked draft; not an unaccepted or blocked draft",
+          [core_can_move(False, [], [], [1]), core_can_move(True, ["accepted"], [], []), core_can_move(True, [], [], []),
+           core_can_move(True, ["accepted"], [], [3])], [True, True, False, False])
+    check("#1392 main_red_retry: main moved and green once; not at the same main, not still red",
+          [main_red_retry("a" * 40, "b" * 40, "success", None)[0], main_red_retry("a" * 40, "b" * 40, "success", "b" * 40)[0],
+           main_red_retry("a" * 40, "a" * 40, None, None)[0], main_red_retry("a" * 40, "b" * 40, "red", None)[0]], ["retry", "", "", ""])
+    check("#1392 red_checks_line: every red check, named, in a stop",
+          red_checks_line([{"check": "e2e", "conclusion": "timed_out", "limit": 30, "minutes": 30, "url": "https://github.com/o/r/actions/runs/1"}]),
+          "Red at its head: `e2e` (timed out, its limit 30 min, it ran 30 min, https://github.com/o/r/actions/runs/1).")
     if not failed:
         print("all tests passed")
     return failed
