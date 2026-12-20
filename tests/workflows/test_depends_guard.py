@@ -74,3 +74,33 @@ def test_a_deciders_change_is_sealed(tmp_path):
 def test_the_sweep_runs_the_guard_before_the_start():
     text = step("autopilot-sweep.yml", "Start a missed one")["run"]
     assert text.index("depends.py guard") < text.index("autopilot.py blockers")
+
+
+def busy(tmp_path, actor, second_page=True):
+    """A busy issue: 100 events on the first page, the relation's change on
+    the second (the review of #1394: an unpaginated read undid it)."""
+    e = env(tmp_path, actor)
+    api = json.loads((tmp_path / "api.json").read_text())
+    change = api["repos/o/r/issues/5/timeline?per_page=100"][-1]
+    api["repos/o/r/issues/5/timeline?per_page=100"] = [{"event": "commented", "actor": {"login": "someone"}}] * 100
+    if second_page:
+        api["repos/o/r/issues/5/timeline?per_page=100&page=2"] = [change]
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    return e
+
+
+def test_a_deciders_change_past_the_first_100_events_is_sealed(tmp_path):
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=busy(tmp_path, "boss"), capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
+    assert ["GET", "repos/o/r/issues/5/timeline?per_page=100&page=2"] in calls(tmp_path)
+    seals = list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+    assert len(seals) == 1 and json.loads(seals[0].read_text())["blocked_by"] == []
+
+
+def test_a_timeline_not_read_whole_undoes_nothing(tmp_path):
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=busy(tmp_path, "boss", second_page=False), capture_output=True, text=True)
+    assert ran.returncode == 2
+    assert "nothing is undone" in ran.stderr
+    assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
+    assert not list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))

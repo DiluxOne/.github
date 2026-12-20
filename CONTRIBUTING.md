@@ -177,7 +177,7 @@ Co-authored-by: Ana Pérez <1234+ana@users.noreply.github.com>
 Suggested-by: bob <5678+bob@users.noreply.github.com>
 ```
 
-Every issue form has an optional "Proposed solution": fill it in, and if the change uses it, you are credited as its co-author. An issue that needs another's work first says so with GitHub's "blocked by" on its page, or under an optional `### Depends on` heading (`#12`, or `owner/repo#12` for another repository of the organisation), which the check turns into that relation (#1363): accepted, it waits until each is done, and starts on its own.
+Every issue form has an optional "Proposed solution": fill it in, and if the change uses it, you are credited as its co-author. An issue that needs another's work first says so with GitHub's "blocked by" on its page, or under an optional `### Depends on` heading (`#12`, or `owner/repo#12` for another repository of the organisation), which the check turns into that relation (#1363; on a public issue, only public issues: a maintainer links one in a private repository on the issue's page): accepted, it waits until each is done, and starts on its own.
 
 The Claude review's comments carry the same kind of line (`🤖 AI review · <model> (Anthropic)`, with the model id as the API names it), written by the workflow. Release notes are built by a script from the merged titles, so they carry no line.
 

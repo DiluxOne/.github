@@ -30,14 +30,17 @@ a private repository", never its name, number or link.
                         release, unreadable, changed, not planned,
                         reverted); exit 2 when the relation cannot be read
   depends.py repos      the organisation's other repositories the relation
-                        of NUMBER (and BODY's `Depends on`, when given)
+                        of NUMBER (and BODY's `Depends on`, when given; on
+                        a public issue, its public repositories alone)
                         names, space-separated (the second, read-only
                         token's repositories)
   depends.py check      the G1 check of the relation: the `Depends on`
                         entries of BODY (and EXTRA, the fit check's
                         model-found ones) and the live relation, as JSON
                         {link: [refs], refused: [reasons]}; exit 1 when
-                        refused
+                        refused. On a public issue, a `Depends on` entry
+                        in a private or unreadable repository is refused
+                        with one reason that names nothing
   depends.py live       the relation of NUMBER now, as a JSON list of refs
                         (the acceptance's seal, receipts.py BLOCKED_BY)
   depends.py link       each ref of LINK (space-separated) written as a
@@ -49,7 +52,10 @@ a private repository", never its name, number or link.
                         reverted: the one question to whoever decides here
                         (a `dx-autopilot-stop` comment), once per blocker
                         (the board's `dependency_asked`)
-  depends.py answered   a decider's ANSWER to it: `go on` takes those
+  depends.py answered   a decider's ANSWER to it (QUESTION, the stop
+                        comment answered, must be this question, a blocker
+                        must still ask it, and ANSWER's first line must be
+                        `go on` or `drop` alone): `go on` takes those
                         blockers off (and out of the seal), `drop` closes
                         the issue as not planned
   depends.py migrate    the `dx-depends` marks of #1347 in the bot's G1
@@ -82,6 +88,7 @@ PRIVATE = "an issue in a private repository"
 UNREAD = "its dependencies"
 MAX_NODES = 50
 MAX_DEPTH = 3
+MAX_PAGES = 30
 RELEASED = {"breaking", "feat", "fix", "perf"}
 TYPE = re.compile(r"^(\w+)(?:\([^)]*\))?(!)?:")
 VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -270,27 +277,35 @@ def wait_words(blocked, home):
     return name, f"it depends on {name}" + (f" ({link})" if link else "") + f", {words}"
 
 
+GO_ON = ("go on", "go on without it", "without it")
+DROP = ("drop", "drop it", "drop this issue", "drop the issue")
+
+
 def choice(text):
     """What a decider's answer to the question on a blocker not planned or
     reverted chose (#1363 C3): "go on" (without it), "drop" (the issue), or
-    None when it says neither, or both. Pure."""
-    t = str(text or "").lower()
-    on = bool(re.search(r"\bgo on\b|\bwithout it\b", t))
-    drop = bool(re.search(r"\bdrop\b", t))
-    return "go on" if on and not drop else "drop" if drop and not on else None
+    None. Only an explicit answer counts: its first line is one of GO_ON or
+    DROP and nothing else (backticks and a final `.`/`!` aside), so "drop
+    the second column", an answer to another question, changes nothing.
+    Pure."""
+    first = next((line for line in str(text or "").splitlines() if line.strip()), "")
+    t = re.sub(r"\s+", " ", first.replace("`", "").strip().lower()).rstrip(".!").strip()
+    return "go on" if t in GO_ON else "drop" if t in DROP else None
 
 
 def ask_text(why, who):
     """The one question (#1363 C3) on the issue, a `dx-autopilot-stop`
     comment the answer flow reads: WHY, next-step's words (a private
     blocker unnamed), WHO, whoever decides here. Pure."""
-    return (f"{STOP}\n**The autopilot waits for a decision:** {why}.\n\n"
+    return (f"{STOP}\n{ASK_MARK}\n**The autopilot waits for a decision:** {why}.\n\n"
             f"{who[:1].upper() + who[1:]} answers in one comment: `go on` without it (the bot takes the dependency off, "
             "and the issue starts once nothing else holds it), or `drop` this issue (the bot closes it as not planned).\n\n"
             "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")
 
 
 STOP = "<!-- dx-autopilot-stop -->"
+# The question is this one (`answered` acts only on an answer to it).
+ASK_MARK = "<!-- dx-depends-ask -->"
 
 
 # --- the G1 check -----------------------------------------------------------
@@ -317,11 +332,25 @@ def cycle(start, edges):
     return walk(start)
 
 
-def check(home_ref, wanted, graph, owner=None):
+SECRET_REASON = ("an entry under `Depends on` is in a repository that is private or cannot be read from here: "
+                 "a public issue's text can name only public issues (a maintainer can link another on the issue's page)")
+
+
+def check(home_ref, wanted, graph, owner=None, hidden=(), secret=()):
     """The reasons the relation of HOME_REF is refused (#1363 C6): WANTED,
     its blockers (the live ones and the `Depends on` ones), and GRAPH,
-    {ref: {"exists": bool, "blocked_by": [refs]}} as read. Pure."""
+    {ref: {"exists": bool, "blocked_by": [refs]}} as read. HIDDEN, the refs
+    in a private repository on a public issue, are named "an issue in a
+    private repository"; SECRET, the `Depends on` entries of a public issue
+    in a repository that is private or cannot be read, are refused with one
+    reason that names none of them, the same whether they exist or not (no
+    oracle on what a private repository holds). Pure."""
     home = parse(home_ref, "")[0]
+    hidden = set(hidden)
+
+    def name(r):
+        return PRIVATE if r in hidden else short(r, home)
+
     reasons = []
     for r in wanted:
         if r == home_ref:
@@ -329,12 +358,14 @@ def check(home_ref, wanted, graph, owner=None):
         elif not in_org(r, owner):
             reasons.append(f"{r} is outside the organisation: only its own repositories' issues can block one")
         elif not (graph.get(r) or {}).get("exists"):
-            reasons.append(f"{short(r, home)} does not exist or cannot be read")
+            reasons.append(f"{name(r)} does not exist or cannot be read")
+    if secret:
+        reasons.append(SECRET_REASON)
     edges = {k: list(v.get("blocked_by") or []) for k, v in graph.items()}
     edges[home_ref] = list(wanted)
     loop = cycle(home_ref, edges) if home_ref not in wanted else []
     if loop:
-        reasons.append("a circle: " + " → ".join(short(r, home) for r in loop))
+        reasons.append("a circle: " + " → ".join(name(r) for r in loop))
     return reasons
 
 
@@ -397,6 +428,7 @@ class Reader:
         self.fixture = json.load(open(path, encoding="utf-8")) if path else None
         self.calls = []
         self._private = {}
+        self.truncated = False
 
     def api(self, path, repo=None, method="GET", fields=()):
         self.calls.append([method, path] + list(fields))
@@ -518,11 +550,27 @@ class Reader:
                 todo += [x for x in rel if x not in out]
             except RuntimeError:
                 out[r] = {"exists": False, "blocked_by": []}
+        # Stopped at MAX_NODES with more to read: the check says so.
+        self.truncated = any(r not in out for r in todo)
         return out
 
     def timeline(self, repo, number):
-        """The relation's changes on the timeline: [{event, ref, actor}]."""
-        got = self.api(f"repos/{repo}/issues/{number}/timeline?per_page=100", repo) or []
+        """The relation's changes on the timeline: [{event, ref, actor}],
+        every page of it (a busy issue's change sits past the first 100
+        events). Raises when a page cannot be read or there are more than
+        MAX_PAGES: a partial read never counts as an unknown actor."""
+        got, page = [], 1
+        while True:
+            path = f"repos/{repo}/issues/{number}/timeline?per_page=100" + (f"&page={page}" if page > 1 else "")
+            chunk = self.api(path, repo) or []
+            if not isinstance(chunk, list):
+                raise RuntimeError(f"the timeline's page {page} is not a list")
+            got += chunk
+            if len(chunk) < 100:
+                break
+            if page >= MAX_PAGES:
+                raise RuntimeError(f"the timeline has more than {MAX_PAGES * 100} events: it was not read whole")
+            page += 1
         out = []
         for e in got:
             if e.get("event") in ("blocked_by_added", "blocked_by_removed"):
@@ -603,6 +651,10 @@ def self_test():
     check_("itself, missing, outside", check("o/r#3", ["o/r#3", "o/r#5", "z/y#1"], {}, "o"),
            ["#3 is blocked by itself", "#5 does not exist or cannot be read",
             "z/y#1 is outside the organisation: only its own repositories' issues can block one"])
+    check_("a public issue's private entry: one reason, naming nothing; a private node of a circle unnamed",
+           (check("o/r#3", ["o/x#4"], {}, "o", secret=["o/p#1"]),
+            check("o/r#3", ["o/p#4"], {"o/p#4": {"exists": True, "blocked_by": ["o/r#3"]}}, "o", hidden=["o/p#4"])),
+           ([ "o/x#4 does not exist or cannot be read", SECRET_REASON], [f"a circle: #3 → {PRIVATE} → #3"]))
     check_("guard: a decider's change sealed, another's and an unknown one undone",
            guard(["o/r#1", "o/r#2"], ["o/r#2", "o/r#9"], [{"event": "blocked_by_removed", "ref": "o/r#1", "actor": "eve"},
                                                           {"event": "blocked_by_added", "ref": "o/r#9", "actor": "boss"}], lambda w: w == "boss"),
@@ -611,7 +663,10 @@ def self_test():
            (PRIVATE, "o/p#1", True))
     check_("wait words: a #1347 board's number and a ref", (wait_words([7], h)[0], wait_words(["#7"], h)[0], "https://github.com/o/r/issues/7" in wait_words(["o/r#7"], h)[1]),
            ("#7", "#7", True))
-    check_("the answer's choice", [choice(t) for t in ("Go on without it.", "drop it", "go on, or drop?", "yes")], ["go on", "drop", None, None])
+    check_("the answer's choice: explicit, its first line alone",
+           [choice(t) for t in ("Go on without it.", "drop it", "go on, or drop?", "yes", "`go on`\n\nthanks", "drop the second column",
+                                "We should go on with the plan.", "")],
+           ["go on", "drop", None, None, "go on", None, None, None])
     check_("the question names no private blocker and says both answers",
            ("o/p" not in ask_text(wait_words([{"ref": "o/p#1", "why": "not planned", "name": PRIVATE}], h)[1], "x"),
             "`go on`" in ask_text("w", "x"), ask_text("w", "x").startswith(STOP)), (True, True, True))
@@ -670,8 +725,15 @@ def main(argv):
             print(f"::warning::{me}'s dependencies could not be read: {str(err)[:200]}", file=sys.stderr)
             return 2
         if os.environ.get("BODY"):
-            # The G1 check reads its `Depends on` ones too, before they are linked.
-            live += depends_on(open(os.environ["BODY"], encoding="utf-8").read(), repo)[0]
+            # The G1 check reads its `Depends on` ones too, before they are
+            # linked. Any author writes that text: on a public issue, it
+            # names only public repositories (read with the issue's own
+            # token, which reads no private one), so it never widens the
+            # read token to a private repository (no oracle).
+            public = reader.private(repo) is not True
+            for r in depends_on(open(os.environ["BODY"], encoding="utf-8").read(), repo)[0]:
+                if not public or reader.private(parse(r, repo)[0]) is False:
+                    live.append(r)
         names = sorted({parse(r, repo)[0].split("/")[1] for r in live if in_org(r, repo.split("/")[0]) and parse(r, repo)[0].lower() != repo.lower()})
         print(" ".join(names))
         return 0
@@ -687,11 +749,24 @@ def main(argv):
             live = [d["ref"] for d in reader.relation(repo, number)]
         except RuntimeError as err:
             live, bad = [], bad + [f"(its relation could not be read: {str(err)[:120]})"]
-        wanted = live + [r for r in refs if r not in live]
+        owner = repo.split("/")[0]
+        public = reader.private(repo) is not True
+        # On a public issue, the text's entries in another repository that
+        # is private or cannot be read are refused, unread, with one reason
+        # that names none (the same for one that exists and one that does
+        # not); the live relation, which only a writer links, is read.
+        secret = [r for r in refs if public and r not in live and in_org(r, owner)
+                  and parse(r, repo)[0].lower() != repo.lower() and reader.private(parse(r, repo)[0]) is not False]
+        wanted = live + [r for r in refs if r not in live and r not in secret]
         graph = reader.graph([r for r in wanted if r != me])
-        reasons = [f"`{b}` under `{HEADING}` is not an issue (`#12` or `owner/repo#12`)" for b in bad] + check(me, wanted, graph, repo.split("/")[0])
-        print(json.dumps({"link": [r for r in refs if r not in live and r != me], "refused": reasons}))
-        _out(refused=json.dumps(reasons), link=" ".join(r for r in refs if r not in live and r != me))
+        hidden = [r for r in set(graph) | set(wanted) if public and in_org(r, owner) and parse(r, repo)[0].lower() != repo.lower()
+                  and reader.private(parse(r, repo)[0]) is True]
+        reasons = [f"`{b}` under `{HEADING}` is not an issue (`#12` or `owner/repo#12`)" for b in bad] + check(me, wanted, graph, owner, hidden, secret)
+        if reader.truncated:
+            reasons.append(f"its dependencies reach more than {MAX_NODES} issues: they were not read whole, so a circle cannot be ruled out")
+        link = [r for r in refs if r not in live and r != me and r not in secret]
+        print(json.dumps({"link": link, "refused": reasons}))
+        _out(refused=json.dumps(reasons), link=" ".join(link))
         return 1 if reasons else 0
     if mode == "link":
         failed = []
@@ -722,8 +797,11 @@ def main(argv):
             try:
                 events = reader.timeline(repo, number)
             except RuntimeError as err:
-                print(f"::warning::{me}: its timeline could not be read ({str(err)[:120]}): every change of its relation is undone.", file=sys.stderr)
-                events = []
+                # Undo nothing on a partial read: a decider's change could be
+                # past it. The start still waits while the relation is not the
+                # sealed one, and the next sweep reads it again.
+                print(f"::warning::{me}: its timeline could not be read whole ({str(err)[:120]}): nothing is undone; its start waits.", file=sys.stderr)
+                return 2
             got = guard(sealed, live, events, _deciders_may(repo, number))
         except (RuntimeError, ValueError, OSError) as err:
             print(f"::warning::{me}: its relation could not be guarded: {str(err)[:200]}", file=sys.stderr)
@@ -757,29 +835,44 @@ def main(argv):
         who = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "who", "answer"], capture_output=True, text=True)
         who = who.stdout.strip() if who.returncode == 0 and who.stdout.strip() else "whoever decides here"
         reader.api(f"repos/{repo}/issues/{number}/comments", repo, "POST", [f"body={ask_text(str(step.get('why') or ''), who)}"])
-        subprocess.run(rec + ["set", f"dependency_asked={json.dumps(key)}"], capture_output=True, text=True)
+        wrote = subprocess.run(rec + ["set", f"dependency_asked={json.dumps(key)}"], capture_output=True, text=True)
+        if wrote.returncode != 0:
+            print(f"::warning::{me}: asked, but its board could not record it ({(wrote.stderr or '').strip()[:120]}): the next pass may ask again.", file=sys.stderr)
+            return 2
         print(f"{me}: whoever decides here is asked about its blocker.")
         return 0
     if mode == "answered":
         # #1363 C3: a decider's answer (ANSWER, its text) to that question:
         # `go on` takes the blockers not planned or reverted off (the seal
         # too), `drop` closes the issue as not planned.
-        asked = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", "dependency_asked"], capture_output=True, text=True)
+        # It acts only when the question answered (QUESTION, the body of
+        # the engine's last `dx-autopilot-stop` comment) is this one, a
+        # blocker still asks it, and the answer is an explicit one.
+        state = [sys.executable, os.path.join(HERE, "receipts.py"), "state"]
+        asked = subprocess.run(state + ["get", "dependency_asked"], capture_output=True, text=True)
         if asked.returncode != 0 or not json.loads(asked.stdout or "null"):
             print(f"{me}: nothing was asked about its blockers.")
             return 0
+        if ASK_MARK not in (os.environ.get("QUESTION") or ""):
+            print(f"{me}: the answer is to another question than its blockers': nothing changes.")
+            return 0
         what = choice(os.environ.get("ANSWER"))
         if not what:
-            print(f"{me}: the answer says neither `go on` nor `drop`: nothing changes.")
+            print(f"{me}: the answer is neither `go on` nor `drop` alone: nothing changes.")
             return 0
         rec = receipts()
         try:
+            rel = reader.relation(repo, number)
+            gone = [d for d in rel if judge(reader.blocker(d["ref"]), repo)[0] == "ask"]
+            if not gone:
+                # The question is stale: its blocker was done, or taken off.
+                subprocess.run(state + ["set", "dependency_asked="], capture_output=True, text=True)
+                print(f"{me}: no blocker asks the question any more: nothing changes.")
+                return 0
             if what == "drop":
                 reader.api(f"repos/{repo}/issues/{number}", repo, "PATCH", ["state=closed", "state_reason=not_planned"])
                 print(f"{me}: dropped, closed as not planned.")
             else:
-                rel = reader.relation(repo, number)
-                gone = [d for d in rel if judge(reader.blocker(d["ref"]), repo)[0] == "ask"]
                 for d in gone:
                     reader.link(repo, number, d["ref"], remove=True, bid=d.get("id"))
                 sealed = rec.sealed_depends(repo, number)
@@ -789,7 +882,7 @@ def main(argv):
         except (RuntimeError, ValueError, OSError) as err:
             print(f"::warning::{me}: the answer could not be applied: {str(err)[:200]}", file=sys.stderr)
             return 2
-        subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "set", "dependency_asked="], capture_output=True, text=True)
+        subprocess.run(state + ["set", "dependency_asked="], capture_output=True, text=True)
         return 0
     if mode == "migrate":
         body = os.environ.get("COMMENT_BODY")
@@ -806,7 +899,10 @@ def main(argv):
                 if r not in live:
                     reader.link(repo, number, r)
             sealed = rec.sealed_depends(repo, number)
-            rec.seal_depends(repo, number, sorted(set((sealed or []) + live + refs)), "migrate")
+            # The seal takes the marks; the live relation only when nothing
+            # was sealed yet, so a pending change by someone who does not
+            # decide here is left to the guard, not sealed with them.
+            rec.seal_depends(repo, number, sorted(set((sealed if sealed is not None else live) + refs)), "migrate")
         except (RuntimeError, ValueError, OSError) as err:
             print(f"::warning::{me}: its #1347 marks could not be written as its relation: {str(err)[:200]}", file=sys.stderr)
             return 2

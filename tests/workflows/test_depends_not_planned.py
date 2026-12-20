@@ -6,6 +6,7 @@ depends.py judges the blocker (`ask`), next-step waits with its key, and
 start pass run on that step, posts one `dx-autopilot-stop` question while
 the board's `dependency_asked` holds the same key. The answer flow applies
 `go on` and `drop` (`depends.py answered`)."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -71,11 +72,20 @@ def test_the_start_and_the_sweep_ask(tmp_path):
         assert "depends.py ask" in text and "STEP=" in text
     answer = step("issue-accepted.yml", "answer", job="answer")["run"]
     assert "depends.py answered" in answer
+    # The question it answers goes with it: depends.py acts only on its own.
+    assert 'QUESTION="$question"' in answer and "select(.id == $s)" in answer
+
+
+def question():
+    spec = importlib.util.spec_from_file_location("depends", DEPENDS)
+    dep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dep)
+    return dep.ask_text("it depends on #7, closed as not planned", "whoever decides here")
 
 
 def test_the_answer_goes_on_without_it_or_drops_it(tmp_path):
     (tmp_path / "body.md").write_text("### Problem\n\nx\n", encoding="utf-8")
-    e = env(tmp_path)
+    e = env(tmp_path, QUESTION=question())
     subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "set", 'dependency_asked="o/r#7"'], env=e, capture_output=True, text=True)
     ran = subprocess.run([sys.executable, str(DEPENDS), "answered"], env={**e, "ANSWER": "Go on without it."}, capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr
@@ -86,3 +96,40 @@ def test_the_answer_goes_on_without_it_or_drops_it(tmp_path):
     ran = subprocess.run([sys.executable, str(DEPENDS), "answered"], env={**e, "ANSWER": "drop it"}, capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr
     assert ["PATCH", "repos/o/r/issues/5", "state=closed", "state_reason=not_planned"] in calls(tmp_path)
+
+
+def asked(e):
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "set", 'dependency_asked="o/r#7"'], env=e, capture_output=True, text=True)
+
+
+def changes(tmp_path):
+    return [c for c in calls(tmp_path) if c[0] in ("PATCH", "DELETE", "POST")]
+
+
+def test_an_answer_to_another_question_changes_nothing(tmp_path):
+    """The review of #1394: "drop the second column", a decider's answer to
+    another question of the autopilot, closed the issue."""
+    (tmp_path / "body.md").write_text("### Problem\n\nx\n", encoding="utf-8")
+    other = "<!-- dx-autopilot-stop -->\n**The autopilot waits for a decision:** which column?\n"
+    for q, answer in ((other, "drop"), (question(), "drop the second column"), (question(), "We go on with the plan, drop nothing")):
+        e = env(tmp_path, QUESTION=q)
+        asked(e)
+        ran = subprocess.run([sys.executable, str(DEPENDS), "answered"], env={**e, "ANSWER": answer}, capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stderr
+        assert not changes(tmp_path), (q, answer)
+
+
+def test_a_stale_question_changes_nothing_and_is_cleared(tmp_path):
+    """The blocker closed as completed after the question: `drop` is stale."""
+    (tmp_path / "body.md").write_text("### Problem\n\nx\n", encoding="utf-8")
+    e = env(tmp_path, QUESTION=question())
+    api = json.loads(open(e["DX_API_FIXTURE"]).read())
+    done = {**api["repos/o/r/issues/7"], "state_reason": "completed"}
+    api.update({"repos/o/r/issues/7": done, "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": [done]})
+    open(e["DX_API_FIXTURE"], "w").write(json.dumps(api))
+    asked(e)
+    ran = subprocess.run([sys.executable, str(DEPENDS), "answered"], env={**e, "ANSWER": "drop"}, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert not changes(tmp_path)
+    left = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "get", "dependency_asked"], env=e, capture_output=True, text=True)
+    assert not json.loads(left.stdout or "null")

@@ -70,3 +70,21 @@ def test_the_sweep_migrates_before_it_guards_and_starts():
                  ".github/workflows/autopilot.yml", ".github/workflows/issue-triage.yml"):
         text = (ROOT / path).read_text(encoding="utf-8")
         assert "dx-depends: #(" not in text and "dx-depends: #[0-9]" not in text, path
+
+
+def test_a_pending_change_by_another_is_not_sealed(tmp_path):
+    """The review of #1394: the migration sealed the live relation, and with
+    it a blocker someone who does not decide here had just added."""
+    write_api(tmp_path, linked=False)
+    api = json.loads((tmp_path / "api.json").read_text())
+    other = {"number": 8, "id": 70008, "state": "open", "repository_url": "https://api.github.com/repos/o/r"}
+    api["repos/o/r/issues/5/dependencies/blocked_by?per_page=100"] = [other]
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    seal = tmp_path / "receipts" / "issues" / "5" / "prd-2026-12-01T00:00:00Z.json"
+    seal.parent.mkdir(parents=True, exist_ok=True)
+    seal.write_text(json.dumps({"kind": "prd-seal", "issue": 5, "prd_sha256": "x", "at": "2026-12-01T00:00:00Z", "blocked_by": []}))
+    ran = subprocess.run([sys.executable, str(DEPENDS), "migrate"], env=env(tmp_path, COMMENT_ID="99", COMMENT_BODY=G1),
+                         capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    seals = list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+    assert len(seals) == 1 and json.loads(seals[0].read_text())["blocked_by"] == ["o/r#7"]

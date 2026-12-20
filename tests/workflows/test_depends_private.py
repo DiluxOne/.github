@@ -73,3 +73,33 @@ def test_the_waiting_digest_points_at_the_issue_itself():
     w = waiting.waits_of(item, ["boss"])
     assert w["url"] == "https://github.com/o/r/issues/5"
     assert "hidden" not in json.dumps(w)
+
+
+def text_names(tmp_path, exists):
+    """A public issue whose author's `Depends on` names a private
+    repository's issue (the review of #1394: the read token followed it,
+    and the check told whether it existed)."""
+    api = {"repos/o/r": {"private": False}, f"repos/{SECRET}": {"private": True},
+           "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": []}
+    if exists:
+        api.update({f"repos/{SECRET}/issues/7": {"number": 7, "state": "open"},
+                    f"repos/{SECRET}/issues/7/dependencies/blocked_by?per_page=100": []})
+    (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
+    (tmp_path / "body.md").write_text(f"### Depends on\n\n- {SECRET}#7\n", encoding="utf-8")
+    env = dict(os.environ, GITHUB_REPOSITORY="o/r", NUMBER="5", DX_API_FIXTURE=str(tmp_path / "api.json"),
+               RECEIPTS_FIXTURE=str(tmp_path / "receipts"), BODY=str(tmp_path / "body.md"))
+    repos = subprocess.run([sys.executable, str(DEPENDS), "repos"], env=env, capture_output=True, text=True)
+    check = subprocess.run([sys.executable, str(DEPENDS), "check"], env=env, capture_output=True, text=True)
+    return repos, check
+
+
+def test_a_public_issues_text_widens_no_token_and_tells_nothing(tmp_path):
+    outs = [text_names(tmp_path, exists) for exists in (True, False)]
+    for repos, check in outs:
+        assert repos.returncode == 0 and repos.stdout.strip() == "", repos.stdout
+        assert check.returncode == 1
+        got = json.loads(check.stdout)
+        assert got["link"] == [] and len(got["refused"]) == 1
+        assert "hidden" not in check.stdout and "#7" not in check.stdout
+    # The same answer whether the private issue exists or not: no oracle.
+    assert outs[0][1].stdout == outs[1][1].stdout
