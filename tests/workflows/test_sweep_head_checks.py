@@ -199,3 +199,28 @@ def test_c4_a_check_that_failed_twice_starts_a_fix_round_with_its_output():
     # cancelled check with no log is a failed one, never re-run past two.
     unread = [run(1, log=None), run(2, log=None)]
     assert ap.head_check_steps(["unit"], unread, [])[0]["step"] == "fix"
+
+
+def test_c10_checks_that_cannot_be_read_start_nothing_and_the_log_says_why():
+    ap = autopilot()
+    for required, runs, busy, what in ((None, [run(1)], [], "required checks"), (["unit"], None, [], "check runs"),
+                                       (["unit"], [run(1)], None, "workflow runs")):
+        steps = ap.head_check_steps(required, runs, busy)
+        assert [s["step"] for s in steps] == ["unreadable"] and what in steps[0]["why"]
+        got, why = ap.sweep_step(PR, [], head_steps=steps)
+        assert got == "" and "could not be read" in why and "nothing starts" in why
+        # Not even what main's move or an idle draft would have started.
+        assert ap.sweep_step(dict(PR, mergeStateStatus="BEHIND", isDraft=True), [], head_steps=steps)[0] == ""
+    # A check of another app (or a status) that bears a required name is
+    # not counted: nothing starts for it.
+    spoof = ap.head_check_steps(["unit"], [run(1, app="some-app", conclusion="success")], [])
+    assert spoof[0]["step"] == "unreadable" and "`unit`" in spoof[0]["why"]
+    # The reads that fail give None, never an empty list read as "none".
+    def broken(*args):
+        raise RuntimeError("HTTP 502")
+    assert ap.read_head_checks("o/r", "abc", "main", read=broken) == (None, None, None)
+
+
+def test_c10_the_sweep_reads_a_failed_head_checks_as_unreadable():
+    run_ = step("autopilot-sweep.yml", "Bring each one in step")["run"]
+    assert re.search(r"head-checks \"\$\(jq -r \.headRefOid <<<\"\$pr\"\)\"\) \\\s*\|\| head_steps='\[\{\"step\": \"unreadable\"", run_)
