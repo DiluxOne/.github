@@ -96,3 +96,32 @@ def test_c8_auto_merge_asks_g3_again_instead_of_a_merge():
 def test_c8_the_run_reseals_it():
     wf = (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
     assert "respec_head" in wf and "respec-run" in wf
+
+
+def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
+    spec = tmp_path / "spec.md"
+    spec.write_text(SPEC, encoding="utf-8")
+    boards, bodies, runs = [], [], []
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("PR", "7")
+    monkeypatch.setenv("NUMBER", "3")
+    monkeypatch.setenv("BODY", str(spec))
+    monkeypatch.setenv("ISSUE_TYPE", "Bug")
+    monkeypatch.setattr(ap, "pr_json", lambda *a, **k: {"headRefOid": H, "isDraft": False, "author": {"login": ap.BOT},
+                                                       "labels": [{"name": "autopilot"}], "body": "the description"})
+    monkeypatch.setattr(ap, "board_state", lambda *a, **k: ({"respec_head": H}, True))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
+    monkeypatch.setattr(ap, "set_body", lambda repo, n, text: bodies.append(text))
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+    real = ap.subprocess.run
+
+    def run(cmd, *a, **k):
+        if any(str(c).endswith("receipts.py") for c in cmd):
+            runs.append(cmd)
+            return Done()
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(ap.subprocess, "run", run)
+    assert ap.main(["respec-run"]) == 0
+    assert boards == [{"respec_head": None}] and bodies and runs

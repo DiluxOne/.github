@@ -12617,7 +12617,8 @@ def main(argv):
                     asked = respec_apply(repo, pr, info.get("headRefOid") or head, board, issue, issue_labels)
                 print(f"#{pr}: its Spec no longer matches its seal: G3 runs again on it" if asked else f"#{pr}: G3 was already asked for again at this head")
                 return 0 if asked else 1
-            problems = respec_problems(body, os.environ.get("ISSUE_TYPE", ""))
+            spec = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
+            problems = respec_problems(spec, os.environ.get("ISSUE_TYPE", ""))
             if problems:
                 print("the Spec on the issue does not pass G3: " + "; ".join(problems)[:400])
                 return 1
