@@ -4694,6 +4694,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     if product:
         missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
                                    None if second_review is False else second_review)
+        # C5: each criterion's test must fail at the base and pass at the
+        # head, which "Test first" checks of a `fix` or `feat` pull request.
+        if head_checks is not None and pr_type in test_first.TESTED and head_checks.get(TEST_FIRST_CHECK) != "success":
+            at = f" at {head_sha}" if head_sha else " at the head"
+            state = head_checks.get(TEST_FIRST_CHECK)
+            said = "did not run" if state is None else ("is pending" if state == "pending" else f"concluded {state}")
+            missing.insert(0, f"`{TEST_FIRST_CHECK}` {said}{at}: each criterion's test must fail at the base and pass at the head")
         if missing:
             return False, EVIDENCE_MISSING + "; ".join(missing)
     passed = ", its required check green at the head" if head_checks is not None else ""
@@ -6454,7 +6461,9 @@ def refusal_note(refusal):
                 "Put it where a required check runs it (the `test-first:` declaration maps its path to that check), and name it in the "
                 "description's Tests on its own line (`- Access → <path>`, `- No way back → <path>`), as the issue's Spec: tests does when "
                 "it already names one: the second review, by another model, reads the diff on the new head and names the test it finds "
-                "proves the reason. When no test can show it, stop and say which behaviour would.")
+                "proves the reason. When `" + TEST_FIRST_CHECK + "` did not pass, a criterion's test also passes without the change (or "
+                "did not run): make each one fail at the base and pass at the head, on what the criterion asks. When no test can show it, "
+                "stop and say which behaviour would.")
     if kind == "criteria":
         return (f"G7, the merge decision, refused to merge it: {why}. The review's record at its head judged each acceptance criterion, and "
                 f"its summary in `{IO_DIR}/review.md` says what it did not find. Make each of those criteria met by the code and its test, "
