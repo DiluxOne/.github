@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1435,
+  "prd_sha256": "1801e613537459b0a8a5b7456dcf6fb540a240de639b78b5daed0daf56adb7c4",
+  "prd": "### Problem\n\nThe release candidate v7.49.0 fails the release scenario `bug-by-person-merges` in what the engine did: its `until` or `expect` did not hold, or could no longer hold, so the lane releases nothing and `v7` stays where it is.\nReproduced by: https://github.com/DiluxOne/.github/actions/runs/50709247653 scenario `bug-by-person-merges`.\n\n### Scope\n\n- The cause of the failure above, in the engine, fixed with a test that would have caught it.\n\n### Out of scope\n\n- Changing the gates or what they check.\n\n### Acceptance criteria\n\n- C1: Given v7.49.0's candidate with the fix, when the release lane plays `bug-by-person-merges` in the test repository, then it passes and the lane releases it.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T12:57:49Z",
+  "policy": "DiluxOne/.github@33a4d6af1020",
+  "blocked_by": []
+}
