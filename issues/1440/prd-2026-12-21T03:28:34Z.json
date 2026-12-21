@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1440,
+  "prd_sha256": "3635ef5914197f023b2b2352ce7a1d3af5be063d7123e97e708cabc7ac9bdac9",
+  "prd": "### Problem\n\nA repository with many checks or many open pull requests is judged on part of them, and its work never moves.\n\n### Scope\n\n- Every read of a head's checks and of open pull requests in the engine follows every page.\n- A count over a hard cap is said, never cut silently.\n\n### Out of scope\n\n- Why a repository has many checks.\n\n### Acceptance criteria\n\nC1: Given a head with 230 checks whose only red ones are cancelled, when the sweep runs, then they run again.\nC2: Given a repository with 150 open autopilot pull requests, when the sweep runs, then it reads all of them.\nC3: Given a read that cannot follow every page, when the sweep runs, then it says so and decides nothing on that pull request.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T03:28:34Z",
+  "policy": "DiluxOne/.github@71686fc11be5a23b548ea672e29086e28aa41adc",
+  "how": "own-bug"
+}
