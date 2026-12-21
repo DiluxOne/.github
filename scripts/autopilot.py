@@ -4807,13 +4807,22 @@ def review_record(path):
     return record if isinstance(record, dict) else None
 
 
-def second_review_asked(policy, files, labels, sensitive, record, body=""):
+def second_review_asked(policy, files, labels, sensitive, record, body="", widening=None):
     """Whether the second review, by another model, is paid for (#1391 C6):
     only in a product (autonomy.is_product), and only when a reason asks
     for one (autonomy.evidence_asked: git's reasons from FILES, LABELS and
     SENSITIVE, and the first review's RECORD at the head) or the issue
     (BODY) is marked Critical. Every `no` and nothing from git: False.
-    The controls (a person's anyway) ask none. Pure."""
+    The controls (a person's anyway) ask none. #1421: in the engine, when
+    autonomy.engine_asks holds (a `person-only` path in FILES, a line of
+    WIDENING, None being "unknown", C12, a reason) or the issue is
+    Critical; a `security` label (a person's, C10) asks none, and a change
+    that touches no control and widens nothing pays for none (C7). Pure."""
+    if policy.get("engine") and policy.get("where"):
+        if autonomy.person_reasons(policy, [], labels, [], []):
+            return False
+        asks = autonomy.engine_asks(policy, files, widening, sensitive, autonomy.review_reasons(record))
+        return bool(asks) or criticality(body or "") == "critical"
     if not autonomy.is_product(policy):
         return False
     if autonomy.controls(policy, files, []):
@@ -14812,7 +14821,8 @@ def main(argv):
         # #1391 C6, for claude-review.yml: whether the second review runs.
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
         asked = second_review_asked(pol, read_lines("FILES"), read_lines("ISSUE_LABELS") + read_lines("PR_LABELS"), read_lines("SENSITIVE"),
-                                    review_record(os.environ.get("CRITERIA_VERDICT", "")), body)
+                                    review_record(os.environ.get("CRITERIA_VERDICT", "")), body,
+                                    widening=read_lines("WIDENING") if os.environ.get("WIDENING") else None)
         print("true" if asked else "false")
         return 0
     if argv[:1] == ["second-comment"]:

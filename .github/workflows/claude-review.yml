@@ -1487,7 +1487,9 @@ jobs:
           fi
 
       # #1391 C6: whether the second review is paid for. Only on the
-      # autopilot's own pull request of a product, and only when a reason
+      # autopilot's own pull request (of a product, or #1421 of
+      # DiluxOne/.github, where a `person-only` path or a widening asks it,
+      # autonomy.engine_asks), and only when a reason
       # holds (git's, read here as auto-merge.yml reads them: the files, the
       # issue's and the pull request's labels, the kind's sensitive code)
       # or the first review's record at this head is unsure or says yes
@@ -1510,7 +1512,7 @@ jobs:
           set -uo pipefail
           asked=false
           case ",$LABELS," in *,autopilot,*) own=true ;; *) own=false ;; esac
-          if [ "$own" = true ] && [ "$AUTHOR" = "$DX_BOT_LOGIN" ] && [ "$GITHUB_REPOSITORY" != DiluxOne/.github ] && grep -q second-asked .dx-central/scripts/autopilot.py; then
+          if [ "$own" = true ] && [ "$AUTHOR" = "$DX_BOT_LOGIN" ] && grep -q second-asked .dx-central/scripts/autopilot.py; then
             t="$RUNNER_TEMP/second"; mkdir -p "$t"
             asked=true
             if git diff --name-only "$BASE...$SHA" > "$t/files" \
@@ -1530,8 +1532,20 @@ jobs:
                 [ "$rc" -le 1 ] || echo unknown > "$t/sensitive"
               fi
               git show "$BASE:.github/autonomy.yml" > "$t/autonomy.yml" 2>/dev/null || : > "$t/autonomy.yml"
+              # #1421: in DiluxOne/.github, what the change widens
+              # (no-widening.py, as auto-merge.yml reads it for a person's
+              # issue); one it cannot tell is a widening (C12).
+              echo unknown > "$t/widening"
+              if [ "$GITHUB_REPOSITORY" = DiluxOne/.github ]; then
+                rc=0; python3 .dx-central/scripts/no-widening.py check "$BASE" "$SHA" human-issue > "$t/widening" || rc=$?
+                case $rc in
+                  0) : > "$t/widening" ;;
+                  1) [ -s "$t/widening" ] || echo unknown > "$t/widening" ;;
+                  *) echo unknown > "$t/widening" ;;
+                esac
+              fi
               asked=$(REPO_AUTONOMY="$t/autonomy.yml" FILES="$t/files" PR_LABELS="$t/pr-labels" ISSUE_LABELS="$t/issue-labels" SENSITIVE="$t/sensitive" \
-                      CRITERIA_VERDICT="$t/record.json" BODY="$t/body.md" python3 .dx-central/scripts/autopilot.py second-asked) || asked=true
+                      WIDENING="$t/widening" CRITERIA_VERDICT="$t/record.json" BODY="$t/body.md" python3 .dx-central/scripts/autopilot.py second-asked) || asked=true
             fi
           fi
           echo "asked=$asked" >> "$GITHUB_OUTPUT"
