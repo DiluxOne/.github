@@ -126,7 +126,7 @@ def autonomy_widens(base, head, where):
     out = []
     say = lambda what: out.append(f"{where}: {what}")
     known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "constitution", "person-only", "person-merges",
-             "autopilot-mode", "planned-release", "security-patch", "lanes"}
+             "autopilot-mode", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
     if head.get("autopilot") is True and base.get("autopilot") is not True:
         say("the autopilot switched on")
     for key in ("autopilot-rounds", "autopilot-runs"):

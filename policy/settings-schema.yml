@@ -258,6 +258,13 @@ files:
       read-by: [scripts/autopilot.py]
       issue: "#83"
       says: Runs the autopilot may spend on one issue's draft pull request.
+    - key: token-switch-minutes
+      org: any
+      repo: never
+      limit: a whole number above 0
+      read-by: [scripts/claude-token.py]
+      issue: "#1400"
+      says: Minutes a job must have left to run its model's step again with the next Claude token.
     - key: autopilot-mode
       org: any
       repo: up-to-ceiling

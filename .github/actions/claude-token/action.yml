@@ -1,0 +1,187 @@
+# Which Claude token a job runs with (#1400).
+#
+# The organisation loads from 1 to 10 tokens, each in its own secret:
+# CLAUDE_CODE_OAUTH_TOKEN, then CLAUDE_CODE_OAUTH_TOKEN_2 up to _10 (an empty
+# number is skipped). Right before the model's step, this action makes one
+# minimal call with each loaded token, in order, with the model the job is
+# about to use, and stops at the first that answers; scripts/claude-token.py
+# reads the calls' outputs and chooses. Nothing is recorded between jobs.
+#
+# Only this step of a job names the numbered secrets (C13,
+# scripts/agent-keys.py), and the model's step gets only its `token` output:
+# one value, never the others (C11). Each value is masked before anything
+# else; each call runs with that token alone in its environment, from an
+# empty directory with an empty home, through the CLI installed here at the
+# version claude-code-action v1.0.298 installs, by its full path. Nothing
+# the calls print reaches the log: the script reads only their `result`
+# event (`is_error`, `api_error_status` and the limit's line), and the
+# job's summary names secrets, never a value.
+#
+# Outputs: `token` (the chosen value; empty on `none`), `api-key` (the API
+# key, only when no token is loaded: running out of tokens never falls back
+# to it, C12), `name`, `number`, `verdict` (use | wait | invalid | none |
+# error, scripts/claude-token.py), `reset` (on wait) and `replace` (the
+# secrets Claude refused as expired, revoked or invalid). `invalid` fails
+# the step, naming them (C8).
+name: The Claude token
+description: Chooses the first loaded Claude token that answers, and gives the model's step only that one.
+inputs:
+  token-1:
+    description: CLAUDE_CODE_OAUTH_TOKEN
+    required: false
+    default: ""
+  token-2:
+    description: CLAUDE_CODE_OAUTH_TOKEN_2
+    required: false
+    default: ""
+  token-3:
+    description: CLAUDE_CODE_OAUTH_TOKEN_3
+    required: false
+    default: ""
+  token-4:
+    description: CLAUDE_CODE_OAUTH_TOKEN_4
+    required: false
+    default: ""
+  token-5:
+    description: CLAUDE_CODE_OAUTH_TOKEN_5
+    required: false
+    default: ""
+  token-6:
+    description: CLAUDE_CODE_OAUTH_TOKEN_6
+    required: false
+    default: ""
+  token-7:
+    description: CLAUDE_CODE_OAUTH_TOKEN_7
+    required: false
+    default: ""
+  token-8:
+    description: CLAUDE_CODE_OAUTH_TOKEN_8
+    required: false
+    default: ""
+  token-9:
+    description: CLAUDE_CODE_OAUTH_TOKEN_9
+    required: false
+    default: ""
+  token-10:
+    description: CLAUDE_CODE_OAUTH_TOKEN_10
+    required: false
+    default: ""
+  api-key:
+    description: ANTHROPIC_API_KEY, used only when no token is loaded
+    required: false
+    default: ""
+  model:
+    description: The model the job is about to use, so that a limit of that model alone is seen too
+    required: false
+    default: claude-opus-5-5
+  skip:
+    description: Secrets refused for their limit earlier in this job, "NAME[@RESET] ...", passed over without a call
+    required: false
+    default: ""
+outputs:
+  token:
+    description: The chosen token's value (masked)
+    value: ${{ steps.choose.outputs.token }}
+  api-key:
+    description: The API key, only when no token is loaded
+    value: ${{ steps.choose.outputs.api-key }}
+  name:
+    description: The chosen secret's name
+    value: ${{ steps.choose.outputs.name }}
+  number:
+    description: The chosen secret's number, 1 to 10
+    value: ${{ steps.choose.outputs.number }}
+  verdict:
+    description: use | wait | invalid | none | error
+    value: ${{ steps.choose.outputs.verdict }}
+  reset:
+    description: On wait, the earliest reset among the tokens (epoch seconds)
+    value: ${{ steps.choose.outputs.reset }}
+  replace:
+    description: The secrets Claude refused as expired, revoked or invalid
+    value: ${{ steps.choose.outputs.replace }}
+runs:
+  using: composite
+  steps:
+    - id: choose
+      shell: bash
+      env:
+        TOKEN_1: ${{ inputs.token-1 }}
+        TOKEN_2: ${{ inputs.token-2 }}
+        TOKEN_3: ${{ inputs.token-3 }}
+        TOKEN_4: ${{ inputs.token-4 }}
+        TOKEN_5: ${{ inputs.token-5 }}
+        TOKEN_6: ${{ inputs.token-6 }}
+        TOKEN_7: ${{ inputs.token-7 }}
+        TOKEN_8: ${{ inputs.token-8 }}
+        TOKEN_9: ${{ inputs.token-9 }}
+        TOKEN_10: ${{ inputs.token-10 }}
+        API_KEY: ${{ inputs.api-key }}
+        MODEL: ${{ inputs.model }}
+        SKIP: ${{ inputs.skip }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -uo pipefail
+        # The CLI claude-code-action v1.0.298 installs (its base-action's
+        # CLAUDE_CODE_VERSION), and how long one call may take.
+        CLI_VERSION=2.1.345
+        PROBE_SECONDS=120
+        # Every value is masked before anything else is done with it.
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          v="TOKEN_$i"
+          if [ -n "${!v:-}" ]; then echo "::add-mask::${!v}"; fi
+        done
+        if [ -n "${API_KEY:-}" ]; then echo "::add-mask::$API_KEY"; fi
+        script="$ACTION_PATH/../../../scripts/claude-token.py"
+        name_of() { if [ "$1" = 1 ]; then echo CLAUDE_CODE_OAUTH_TOKEN; else echo "CLAUDE_CODE_OAUTH_TOKEN_$1"; fi; }
+        loaded=()
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          v="TOKEN_$i"
+          if [ -n "${!v:-}" ]; then loaded+=("$(name_of "$i")"); fi
+        done
+        work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/claude-token.XXXXXX")
+        mkdir -p "$work/probes" "$work/home" "$work/cwd"
+        # The CLI, installed here into a home of its own and called by its
+        # full path: never a `claude` the checkout or an earlier step put on
+        # PATH. When it cannot be had, no call is made and the job goes on
+        # with the first token, as before.
+        cli="$work/home/.local/bin/claude"
+        if [ "${#loaded[@]}" -gt 0 ]; then
+          for t in 1 2 3; do
+            if HOME="$work/home" PATH=/usr/bin:/bin timeout 120 /bin/bash -c "set -o pipefail; /usr/bin/curl -fsSL https://claude.ai/install.sh | /bin/bash -s -- $CLI_VERSION" > /dev/null 2>&1 \
+              && [ -x "$cli" ]; then break; fi
+            sleep $((5 * t))
+          done
+          [ -x "$cli" ] || echo "::warning::The Claude Code CLI could not be installed: no token was called, and the job goes on with the first one, as before."
+        fi
+        skipped=" $(printf '%s' "${SKIP:-}" | tr ',' ' ') "
+        if [ -x "$cli" ]; then
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            v="TOKEN_$i"
+            [ -n "${!v:-}" ] || continue
+            name=$(name_of "$i")
+            case "$skipped" in *" $name "*|*" $name@"*) continue ;; esac
+            # That token alone in the call's environment.
+            (cd "$work/cwd" && env -i HOME="$work/home" PATH=/usr/bin:/bin CLAUDE_CODE_OAUTH_TOKEN="${!v}" \
+              timeout "$PROBE_SECONDS" "$cli" -p "Reply with OK only" --output-format stream-json --verbose --model "$MODEL") \
+              > "$work/probes/$name.out" 2> /dev/null
+            echo "$?" > "$work/probes/$name.code"
+            what=$(python3 "$script" classify "$work/probes/$name.out" "$(cat "$work/probes/$name.code")") || what=error
+            echo "$name: ${what%% *}"
+            case "$what" in limit*|invalid*) ;; *) break ;; esac
+          done
+        fi
+        result="$work/result"
+        python3 "$script" choose --dir "$work/probes" --loaded "${loaded[*]:-}" --skip "${SKIP:-}" \
+          $([ -n "${API_KEY:-}" ] && echo --api-key) --output "$result" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}"
+        rc=$?
+        rm -rf "$work/probes" "$work/home" "$work/cwd"
+        [ -f "$result" ] || { echo "::error::The Claude token could not be chosen."; exit 1; }
+        grep -E '^(verdict|name|number|reset|replace)=' "$result" >> "$GITHUB_OUTPUT"
+        number=$(sed -n 's/^number=//p' "$result")
+        token=""
+        if [ -n "$number" ]; then v="TOKEN_$number"; token="${!v:-}"; fi
+        case "$token" in *$'\n'*|*$'\r'*) echo "::error::A Claude token holds a line break: it is not a token."; exit 1 ;; esac
+        echo "token=$token" >> "$GITHUB_OUTPUT"
+        if grep -qx 'use-api-key=true' "$result"; then echo "api-key=$API_KEY" >> "$GITHUB_OUTPUT"; else echo "api-key=" >> "$GITHUB_OUTPUT"; fi
+        exit "$rc"

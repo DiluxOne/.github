@@ -46,6 +46,9 @@ with the next token; with less it ends as a wait that has already passed.
     claude-token.py choose --dir DIR --loaded "NAME ..." [--skip "NAME[@RESET] ..."]
                            [--now EPOCH] [--output FILE] [--summary FILE] [--api-key]
     claude-token.py switch --started EPOCH --timeout MINUTES [--now EPOCH]
+    claude-token.py after  (env: LOG, NAME, STARTED, TIMEOUT, STEP) the step
+                           after a model's step: `go`, `skip`, `minutes` for
+                           its repeat, or `short` (a wait already passed)
     claude-token.py --test
 """
 import importlib.util
@@ -243,6 +246,29 @@ def switch(started, timeout, now=None, minutes=None):
     return left >= minutes, max(left, 0)
 
 
+def after(log_text, name, started, timeout, step=None, now=None, minutes=None):
+    """What follows a model's step run with NAME whose log is LOG_TEXT, in a
+    job STARTED (epoch) with TIMEOUT minutes, the step's own timeout STEP:
+    {} when it was not refused for its limit; else {limited, skip:
+    "NAME@RESET", go, minutes (the repeat's timeout: STEP at most, and the
+    job's margin after it kept), short (no repeat: a wait already passed)}.
+    Pure but for the clock."""
+    now = time.time() if now is None else now
+    reset = autopilot().model_limit(log_text or "", now)
+    if not reset or not number_of(name):
+        return {}
+    go, left = switch(started, timeout, now, minutes)
+    try:
+        margin = max(int(timeout) - int(step), 0) if step else 0
+        cap = int(step) if step else left
+    except (TypeError, ValueError):
+        margin, cap = 0, left
+    run_for = min(cap, left - margin)
+    go = go and run_for > 0
+    return {"limited": "true", "skip": f"{name}@{int(reset)}", "go": "true" if go else "false",
+            "minutes": str(max(run_for, 0)), "short": "false" if go else "true"}
+
+
 def args_of(argv, flags):
     out, rest = {}, list(argv)
     while rest:
@@ -327,6 +353,11 @@ def self_test():
                                        outputs(choose([FIRST], {FIRST: limit}, None, now), True)["use-api-key"]), ("true", "false"))
     check("the switch with 20 minutes", (switch(now - 115 * 60, 135, now, 20), switch(now - 116 * 60, 135, now, 20)), ((True, 20), (False, 19)))
     check("the switch's policy number", policy_minutes(), 20)
+    lim = limit[0]
+    check("after a limit, time left", after(lim, FIRST, now - 60 * 60, 135, 120, now, 20),
+          {"limited": "true", "skip": f"{FIRST}@{seven}", "go": "true", "minutes": "60", "short": "false"})
+    check("after a limit, too little time", after(lim, FIRST, now - 116 * 60, 135, 120, now, 20)["short"], "true")
+    check("after anything else, nothing", (after(busy[0], FIRST, now, 135, 120, now, 20), after(ok[0], FIRST, now, 135, 120, now, 20)), ({}, {}))
     print("all tests passed" if not failed else "FAILED")
     return 1 if failed else 0
 
@@ -340,6 +371,19 @@ def main(argv):
         return 0
     if argv[:1] == ["choose"]:
         return cli_choose(argv[1:])
+    if argv[:1] == ["after"]:
+        e = os.environ
+        got = after(read(e.get("LOG", "")) if e.get("LOG") else "", e.get("NAME", ""), e.get("STARTED"), e.get("TIMEOUT"),
+                    e.get("STEP") or None, None, policy_minutes())
+        lines = "".join(f"{k}={v}\n" for k, v in got.items()) or "go=false\n"
+        print(lines, end="")
+        if e.get("GITHUB_OUTPUT"):
+            with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(lines)
+        if got.get("short") == "true":
+            print(f"::notice::{e.get('NAME')} reached its usage limit with too little of the job's time left to go on with the next "
+                  "token: the run ends as a wait that has already passed, and the next sweep continues it (#1400).")
+        return 0
     if argv[:1] == ["switch"]:
         a = args_of(argv[1:], set())
         now = int(a["--now"]) if str(a.get("--now", "")).isdigit() else None

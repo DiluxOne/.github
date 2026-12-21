@@ -12141,6 +12141,11 @@ def model_limited_end(repo, number, pr, mode, reset):
     v = end_verdict(mode, pr, True, False, 0, 0, False, 0, 0, model_limited=True)
     said = (f"The model refused this run's agent because its usage limit was reached: the run does not count, and nobody is "
             f"asked. It runs again on its own after {model_when(reset)} (#1330).")
+    if reset <= time.time():
+        # #1400 C3: a wait that has already passed.
+        said = ("The model refused this run's agent because its token's usage limit was reached, with too little of the job's "
+                "time left to go on with the next token: the run does not count, nobody is asked, and the next sweep continues "
+                "it (#1400).")
     print(said)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
@@ -14494,6 +14499,11 @@ def main(argv):
         # #1330: the model refused the agent for its usage limit (the
         # work's log, or the Spec's on a start): a wait, never a failure.
         reset = model_limit_files([os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
+        # #1400 C3: the limit came with too little of the job's time left to
+        # go on with the next token: a wait that has already passed, which
+        # the next sweep continues, from the lowest token again.
+        if reset and os.environ.get("TOKEN_SHORT") == "true":
+            reset = int(time.time())
         if reset:
             ended = model_limited_end(repo, number, pr, mode, reset)
             if ended is not None:
