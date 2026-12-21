@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1441,
+  "prd_sha256": "831cd9c4277d4ed2b403a98b61af2c1cb2e16dfb4e0c0ae0ca085b79ec223252",
+  "prd": "### Problem\n\nAn issue's or pull request's state (`dx-state`) lives in a bot comment that the triage, the autopilot, the sweep and review-reply read, change and write back with a plain PATCH (`scripts/receipts.py:1033-1045`). Two writers at once lose the first one's change: counters, `swept_start`, `catchup`.\n\n### Scope\n\n- Every job that writes a board does it within one concurrency group per issue or pull request, or with a compare-and-swap on the comment's last update that retries on a change.\n- A lost update is detected and written again, never dropped.\n- The compare-and-swap lives in the single write function of scripts/receipts.py, so every writer (triage, autopilot, sweep, review-reply) gets it; concurrency groups per issue are a second layer where a workflow can use one.\n- A change is detected by reading the comment's `updated_at` and a hash of its body, reading again just before the PATCH and comparing; on a difference, the job's keys are applied onto the fresh state and the write is retried. The residual race is acceptable because the concurrency group also serialises the writers.\n- On retry, the state is re-read and only the keys the job changed are re-applied, counters as increments. On the same key the later write wins, except counters, which add.\n- The limit for C3 is 5 attempts with a short jittered backoff, then a non-zero exit and an `::error::` line naming the repository, the number and the keys not written.\n\n### Out of scope\n\n- Moving the state out of comments.\n\n### Acceptance criteria\n\nC1: Given two jobs that write different keys of one board at once, when both end, then both keys are there.\nC2: Given a write whose comment changed since it was read, when it is written, then it reads again and retries.\nC3: Given a retry that keeps failing, when its limit is reached, then the job fails and says so.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T12:58:07Z",
+  "policy": "DiluxOne/.github@33a4d6af1020",
+  "blocked_by": []
+}
