@@ -1199,6 +1199,54 @@
   {
    "__typename": "Issue",
    "number": 203,
+   "title": "accepted, then found incomplete",
+   "url": "https://github.com/DiluxOne/diluxone-users-wordpress/issues/203",
+   "createdAt": "2026-10-29T07:00:00Z",
+   "author": {
+    "login": "outsider"
+   },
+   "repository": {
+    "name": "diluxone-users-wordpress",
+    "nameWithOwner": "DiluxOne/diluxone-users-wordpress",
+    "isPrivate": false
+   },
+   "labels": {
+    "nodes": [
+     {
+      "name": "accepted"
+     },
+     {
+      "name": "incomplete"
+     }
+    ]
+   },
+   "assignees": {
+    "nodes": []
+   },
+   "timelineItems": {
+    "nodes": [
+     {
+      "createdAt": "2026-10-29T11:00:00Z",
+      "label": {
+       "name": "accepted"
+      }
+     },
+     {
+      "createdAt": "2026-10-29T12:00:00Z",
+      "label": {
+       "name": "incomplete"
+      }
+     }
+    ]
+   },
+   "want": [
+    "its answers",
+    "the maintainer"
+   ]
+  },
+  {
+   "__typename": "Issue",
+   "number": 203,
    "title": "accepted",
    "url": "https://github.com/DiluxOne/diluxone-users-wordpress/issues/203",
    "createdAt": "2026-10-29T08:00:00Z",
