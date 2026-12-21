@@ -15060,8 +15060,9 @@ def main(argv):
                 if what == "comment":
                     gh(kind, "comment", where, "--repo", repo, "--body", text)
                     said()
-                else:
-                    gh(kind, "edit", where, "--repo", repo, "--add-label", text)
+                elif text == "needs-human":
+                    # Named, so the label check (#805 C2) reads it.
+                    gh(kind, "edit", where, "--repo", repo, "--add-label", "needs-human")
         elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
             # #1292 C2: the engine's own stop, naming the files and hunks.
             default = os.environ.get("DEFAULT") or "main"
