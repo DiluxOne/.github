@@ -94,3 +94,20 @@ def test_every_token_at_its_limit_waits_for_the_earliest_reset(tmp_path):
     # The token it names is refused at once, with that same reset: the wait #1330 writes.
     ap = tool().autopilot()
     assert ap.model_limit(limit_at(6)[0], NOW) == six
+
+
+def test_a_token_that_answers_again_is_used_again_with_nothing_stored(tmp_path):
+    """C6: the first token refused for its limit in one job and answering
+    in the next: the next job uses it, from its own calls alone."""
+    tool()
+    one, _ = tmp_path / "one", None
+    one.mkdir()
+    code, out, _, _ = run(one, NAMES[:2], {NAMES[0]: probe("limit"), NAMES[1]: probe("ok")})
+    assert code == 0 and out["name"] == NAMES[1]
+    two = tmp_path / "two"
+    two.mkdir()
+    code, out, _, _ = run(two, NAMES[:2], {NAMES[0]: probe("ok")})
+    assert code == 0 and (out["verdict"], out["name"]) == ("use", NAMES[0])
+    # The script writes nowhere but its output and summary: nothing carries over.
+    assert sorted(p.name for p in one.iterdir()) == ["out", "probes", "summary"]
+    assert "--state" not in SCRIPT.read_text(encoding="utf-8") and "open(" not in tool().choose.__code__.co_names
