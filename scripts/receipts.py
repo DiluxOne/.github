@@ -103,6 +103,13 @@ signed by GitHub and show as Verified.
                            block edited by hand. ITEM=pr for a pull
                            request's board; with no BODY, an issue's body is
                            read from GitHub
+                           The write is a compare-and-swap (#1441,
+                           write_board): the comment read again just before
+                           the PATCH, written only when its updated_at and
+                           body did not change, else the job's keys applied
+                           anew on the fresh state (counters add), and read
+                           back; after 5 attempts, exit 1 with an ::error::
+                           naming the item and the keys not written
   receipts.py migrate      the flow's old labels on the item (#802:
                            autopilot:run-N, free-N, round-N, waiting,
                            answered, catchup, core-wait; ITEM=pr for a pull
@@ -2014,12 +2021,58 @@ Normal
         check("#1347 cli: last-seal exits 1 when never sealed, prints the last; reseal-prd writes it again as the newest",
               (none.returncode, none.stdout, json.loads(got.stdout) == prev1347, rs.returncode,
                (last["how"], last["accepted_by"], last["restored"])), (1, "", True, 0, (OWN_BUG, "policy (bugfix)", "2026-01-01T00:00:00Z")))
+    # #1441: the compare-and-swap on a board's write.
+    check("#1441 merge: a counter adds the job's increment over the fresh state",
+          merge_changes({"rounds": 3}, {"rounds": 2}, {"rounds": 3}), {"rounds": 4})
+    check("#1441 merge: runs is a union by n; a None removes; other keys as written",
+          merge_changes({"runs": [{"n": 1}, {"n": 2}], "a": 1}, {"runs": [{"n": 1}]}, {"runs": [{"n": 1}, {"n": 3}], "a": None, "b": 2}),
+          {"runs": [{"n": 1}, {"n": 2}, {"n": 3}], "b": 2})
+    board_ = {"body": BOARD + state_block({"asked": True}), "at": 0, "n": 0, "patches": 0}
+
+    def cas_read(check=False):
+        board_["n"] += 1
+        if board_["n"] == 2:
+            board_["body"], board_["at"] = BOARD + state_block({"asked": True, "catchup": True}), 1
+        return 1, board_["body"], board_["at"]
+
+    def cas_patch(c, text):
+        board_["body"], board_["at"], board_["patches"] = text, board_["at"] + 1, board_["patches"] + 1
+    write_board(cas_read, cas_patch, lambda st: BOARD + state_block(st), {"swept_start": "x"}, nap=lambda s: None)
+    check("#1441 write_board: a change before the PATCH reads again; both keys stay, one PATCH",
+          (parse_state(board_["body"])[0], board_["patches"]), ({"asked": True, "catchup": True, "swept_start": "x"}, 1))
+    moving = {"at": 0}
+
+    def moving_read(check=False):
+        moving["at"] += 1
+        return 1, BOARD, moving["at"]
+    try:
+        write_board(moving_read, lambda c, t: 1 / 0, lambda st: BOARD, {"b": 1, "a": 2}, nap=lambda s: None)
+        check("#1441 write_board: a board that keeps changing is not written", "written", "not written")
+    except NotWritten as e:
+        check("#1441 write_board: 5 attempts, then NotWritten naming the keys", (e.attempts, e.keys, moving["at"]), (5, ["a", "b"], 10))
     if not failed:
         print("all tests passed")
     return failed
 
 
 def main(argv):
+    """The command, and how a board's write that could not happen ends
+    (#1441): a state edited by hand meanwhile, exit 3 as before; one that
+    kept changing, an `::error::` naming the repository, the number and the
+    keys (never their values) on stdout and stderr, exit 1."""
+    try:
+        return _main(argv)
+    except HandEdited:
+        print("The board's state was edited by hand while it was being written: nothing is set on it.", file=sys.stderr)
+        return 3
+    except NotWritten as e:
+        line = f"::error::{os.environ.get('GITHUB_REPOSITORY', '')}#{os.environ.get('NUMBER', '')}'s board: {e}"
+        print(line)
+        print(line, file=sys.stderr)
+        return 1
+
+
+def _main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
     mode = argv[0] if argv else ""
@@ -2262,13 +2315,9 @@ def main(argv):
             ctx.append(gather())
 
         def put(changes):
-            """The job's changes written with the compare-and-swap (#1441):
-            a state edited by hand meanwhile stops it as before, exit 3."""
-            try:
-                return write_board(board_reader(repo, number), lambda c, text: put_board(repo, number, c, text), render, changes)
-            except HandEdited:
-                print("The board's state was edited by hand while it was being written: nothing is set on it.", file=sys.stderr)
-                raise SystemExit(3)
+            """The job's changes written with the compare-and-swap (#1441);
+            HandEdited and NotWritten end in main."""
+            return write_board(board_reader(repo, number), lambda c, text: put_board(repo, number, c, text), render, changes)
         if mode == "board":
             print(render(state))
             return 0

@@ -185,3 +185,43 @@ def test_c2_state_set_through_the_cli_still_writes(tmp_path):
     r = subprocess.run([sys.executable, str(RECEIPTS), "state", "set", "catchup=true"], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert board_state(fx) == {"asked": True, "catchup": True}
+
+
+# C3: a retry that keeps failing stops at its limit, and the job fails saying so.
+def test_c3_five_attempts_then_not_written():
+    c = Comment({})
+    naps = []
+    for i in range(2, 40, 2):
+        c.before[i] = (lambda: setattr(c, "at", c.at + 1))
+    try:
+        rc.write_board(c.read, c.patch, render, {"swept_start": "x", "catchup": True}, nap=naps.append, rand=lambda: 1.0)
+        raise AssertionError("written")
+    except rc.NotWritten as e:
+        assert e.keys == ["catchup", "swept_start"] and e.attempts == 5
+    assert c.patches == [] and c.reads == 10
+    assert len(naps) == 4 and all(0 <= s <= 5 for s in naps)
+
+
+def test_c3_state_set_exits_1_with_the_error_line(tmp_path, monkeypatch, capsys):
+    fx = fixture(tmp_path, {"rounds": 1})
+    for k, v in {"RECEIPTS_FIXTURE": str(fx), "GITHUB_REPOSITORY": "DiluxOne/x", "NUMBER": "8", "ITEM": "pr"}.items():
+        monkeypatch.setenv(k, v)
+    real, calls = rc.board_read, []
+
+    def board_read(repo, number, *a, **kw):
+        calls.append(1)
+        got = real(repo, number, *a, **kw)
+        if len(calls) % 2 == 0:
+            # Changed before every PATCH: the check never matches.
+            return got[0], got[1], (got[2] or 0) + len(calls)
+        return got
+    monkeypatch.setattr(rc, "board_read", board_read)
+    monkeypatch.setattr(rc.time, "sleep", lambda s: None)
+    before = (fx / "comments" / "8" / "board.md").read_text(encoding="utf-8")
+    assert rc.main(["state", "set", "swept_start=\"x\"", "catchup=true"]) == 1
+    out = capsys.readouterr()
+    line = "::error::DiluxOne/x#8's board: catchup, swept_start not written after 5 attempts, the comment kept changing"
+    assert line in out.out.splitlines() and line in out.err
+    assert len(calls) == 10
+    assert (fx / "comments" / "8" / "board.md").read_text(encoding="utf-8") == before
+    assert '"x"' not in out.out and "true" not in out.out
