@@ -170,3 +170,38 @@ def test_c3_the_end_adds_needs_human_on_the_second():
     # Merged meanwhile: said on the issue, what was left out.
     assert ap.lost_end_actions(first, 8, 7, "stopped", True) == [("issue", "7", "comment", ap.lost_comment(first, merged_pr=8))]
     assert "lost_end_actions(lost_entry, pr, number, v, merged_lost)" in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
+
+
+# --- C6 ---------------------------------------------------------------------
+
+def test_c6_a_lost_fix_round_is_not_counted():
+    ap = autopilot()
+    entry = ap.lost_round_entry(None, "41", URL.format(41), "fix", "")
+    # The count step wrote round 3; the loss puts it back to 2.
+    ch = ap.lost_board({"rounds": 3, "runs": [{"n": 1, "free": False}]}, "fix", 1, 3, entry)
+    assert ch["rounds"] == 2 and "runs" not in ch
+    # A board another writer already moved on is not lowered.
+    assert "rounds" not in ap.lost_board({"rounds": 4}, "fix", 1, 3, entry)
+
+
+def test_c6_a_lost_work_run_is_not_counted():
+    ap = autopilot()
+    entry = ap.lost_round_entry(None, "41", URL.format(41), "continue", "")
+    st = {"runs": [{"n": 1, "free": False}, {"n": 2, "free": False}]}
+    ch = ap.lost_board(st, "continue", 2, 0, entry)
+    assert ch["runs"] == [{"n": 1, "free": False}, {"n": 2, "free": True}]
+    assert ap.run_numbers(dict(st, runs=ch["runs"]))[1] == 1
+    assert "rounds" not in ch
+
+
+def test_c6_the_make_up_round_is_not_held_back_by_the_cap():
+    ap = autopilot()
+    # The rounds spent: the make-up of a lost round still runs (it replaces
+    # the one that did not count).
+    pr = {"author_is_bot": True, "draft": False, "head": "h", "lost_round": 1, "checks_failed": True}
+    assert ap.next_step({"issue": {}, "lane": "x", "round": 4, "rounds": 3, "pr": pr})["action"] == "fix"
+
+
+def test_c6_the_end_frees_it_on_the_board():
+    src = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
+    assert "changes = lost_board(st, mode, runs, round_n, lost_entry)" in src

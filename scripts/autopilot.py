@@ -8111,6 +8111,10 @@ A class on html.
                                                                   "lost_since": "2026-12-19T07:01:56Z"}}).get("since"),
            "git am -3" in with_lost("Follow the repository's AGENTS.md. x", True)),
           ("dx-lost-41", 1, "continue", "2026-12-19T07:01:56Z", True))
+    check("#1377 C6: a lost round does not count: a fix round's `rounds` put back, a work run's entry made free",
+          (lost_board({"rounds": 3}, "fix", 0, 3, lost1377).get("rounds"),
+           lost_board({"runs": [{"n": 2, "free": False}]}, "continue", 2, 0, lost1377).get("runs")),
+          (2, [{"n": 2, "free": True}]))
     ext856 = {"by": "boss", "at": "2026-11-19T10:00:00Z", "comment": "https://github.com/o/r/issues/7#issuecomment-1"}
     check("#856 C2: the cap of one pull request adds the policy's runs for each extension, never past two",
           (runs_cap(5, {}), runs_cap(5, {"extensions": [ext856]}), runs_cap(5, {"extensions": [ext856] * 2}), runs_cap(3, {"extensions": [ext856]}),
