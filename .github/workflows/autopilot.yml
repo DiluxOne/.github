@@ -1880,7 +1880,7 @@ jobs:
           rm -rf .dx-token
           git init -q .dx-token
           dx_retry git -C .dx-token fetch -q --depth 1 https://github.com/DiluxOne/.github "$SHA"
-          git -C .dx-token checkout -q FETCH_HEAD
+          git -C .dx-token checkout -q FETCH_HEAD && bash .dx-token/scripts/config-overlay.sh .dx-token
 
       - name: The next Claude token, past the refused one (#1400)
         id: token-next
@@ -2544,7 +2544,7 @@ jobs:
           rm -rf .dx-token
           git init -q .dx-token
           dx_retry git -C .dx-token fetch -q --depth 1 https://github.com/DiluxOne/.github "$SHA"
-          git -C .dx-token checkout -q FETCH_HEAD
+          git -C .dx-token checkout -q FETCH_HEAD && bash .dx-token/scripts/config-overlay.sh .dx-token
 
       - name: The next Claude token, past the refused one (#1400)
         id: token-next

@@ -246,6 +246,7 @@ jobs:
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          bash .dx-central/scripts/config-overlay.sh
 
       - name: The Claude token (#1400)
         id: token
