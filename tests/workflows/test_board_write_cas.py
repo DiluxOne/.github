@@ -27,6 +27,14 @@ def load():
 rc = load()
 
 
+def need(name):
+    """receipts.py's `name`: asserted to be there, so a receipts.py without
+    the compare-and-swap fails the test on an assertion."""
+    got = getattr(rc, name, None)
+    assert got is not None, f"scripts/receipts.py has no {name}: a board's write has no compare-and-swap"
+    return got
+
+
 def render(st):
     return rc.BOARD + "\n" + rc.state_block(st)
 
@@ -70,7 +78,7 @@ class Comment:
 
 
 def write(c, changes, **kw):
-    return rc.write_board(c.read, c.patch, render, changes, nap=lambda s: None, rand=lambda: 0.5, **kw)
+    return need("write_board")(c.read, c.patch, render, changes, nap=lambda s: None, rand=lambda: 0.5, **kw)
 
 
 # C1: two jobs that write different keys of one board at once: both keys stay.
@@ -108,12 +116,12 @@ def test_c1_two_rounds_increments_add():
 def test_c1_merge_changes_counters_runs_and_the_rest():
     first = {"rounds": 1, "runs": [{"n": 1, "free": False}], "asked": True}
     fresh = {"rounds": 2, "runs": [{"n": 1, "free": False}, {"n": 2, "free": True}], "asked": True, "catchup": True}
-    got = rc.merge_changes(fresh, first, {"rounds": 2, "runs": [{"n": 1, "free": False}, {"n": 3, "free": False}], "asked": None})
+    got = need("merge_changes")(fresh, first, {"rounds": 2, "runs": [{"n": 1, "free": False}, {"n": 3, "free": False}], "asked": None})
     assert got["rounds"] == 3
     assert sorted(r["n"] for r in got["runs"]) == [1, 2, 3]
     assert "asked" not in got and got["catchup"] is True
     # A counter reset is applied as written.
-    assert rc.merge_changes({"rounds": 5}, {"rounds": 4}, {"rounds": 0})["rounds"] == 0
+    assert need("merge_changes")({"rounds": 5}, {"rounds": 4}, {"rounds": 0})["rounds"] == 0
 
 
 # C2: a write whose comment changed since it was read reads again and retries.
@@ -163,7 +171,7 @@ def test_c2_state_set_on_a_fixture_board_changed_under_it(tmp_path, monkeypatch)
     fx = fixture(tmp_path, {"rounds": 1})
     for k, v in {"RECEIPTS_FIXTURE": str(fx), "GITHUB_REPOSITORY": "o/r", "NUMBER": "8", "ITEM": "pr"}.items():
         monkeypatch.setenv(k, v)
-    real, calls = rc.board_read, []
+    real, calls = need("board_read"), []
 
     def board_read(repo, number, *a, **kw):
         calls.append(1)
@@ -194,9 +202,9 @@ def test_c3_five_attempts_then_not_written():
     for i in range(2, 40, 2):
         c.before[i] = (lambda: setattr(c, "at", c.at + 1))
     try:
-        rc.write_board(c.read, c.patch, render, {"swept_start": "x", "catchup": True}, nap=naps.append, rand=lambda: 1.0)
+        need("write_board")(c.read, c.patch, render, {"swept_start": "x", "catchup": True}, nap=naps.append, rand=lambda: 1.0)
         raise AssertionError("written")
-    except rc.NotWritten as e:
+    except need("NotWritten") as e:
         assert e.keys == ["catchup", "swept_start"] and e.attempts == 5
     assert c.patches == [] and c.reads == 10
     assert len(naps) == 4 and all(0 <= s <= 5 for s in naps)
@@ -206,7 +214,7 @@ def test_c3_state_set_exits_1_with_the_error_line(tmp_path, monkeypatch, capsys)
     fx = fixture(tmp_path, {"rounds": 1})
     for k, v in {"RECEIPTS_FIXTURE": str(fx), "GITHUB_REPOSITORY": "DiluxOne/x", "NUMBER": "8", "ITEM": "pr"}.items():
         monkeypatch.setenv(k, v)
-    real, calls = rc.board_read, []
+    real, calls = need("board_read"), []
 
     def board_read(repo, number, *a, **kw):
         calls.append(1)
