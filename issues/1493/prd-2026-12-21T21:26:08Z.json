@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1493,
+  "prd_sha256": "0ff564649a78a596ab5f3dba424a0a1d7eb4c334628aa6ffb070a1d4aa473d1d",
+  "prd": "### Problem\n\nA pull request whose suite fails in several jobs of one run never gets them all re-run in one pass, and the sweep reports the continue as failed: every such pull request loses an hour per pass before its fix round.\n\n### Scope\n\n- `head_checks_apply` re-runs the failed jobs of one run with one `rerun-failed-jobs` call.\n- A 403 \"already running\" on a job whose run is running does not fail the continue.\n\n### Out of scope\n\n- Re-runs of checks that are not GitHub Actions jobs.\n\n### Acceptance criteria\n\nC1: Given five failed jobs in one run, when the sweep re-runs the head's checks, then it makes one `rerun-failed-jobs` call for that run and no job re-run.\nC2: Given one failed job in a run, when the sweep re-runs it, then it re-runs that job, as today.\nC3: Given a job re-run answered 403 because its run already runs, when the sweep ends, then it does not say the continue could not be asked.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T21:26:08Z",
+  "policy": "DiluxOne/.github@d4534cd7d512da8e759362f070dddf96e7cec059",
+  "how": "own-bug"
+}
