@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1469,
+  "prd_sha256": "7ca1f03a1f1348c512714d2897b36811aedff4ba0bb822363421f95b82223d06",
+  "prd": "### Problem\n\nA dependency bump of a product stops for ever on a step no one can take, and nothing tells a person it is stuck.\n\n### Scope\n\n- The step that asks the author to resolve the review's conversations skips authors that are bots other than dilux-bot.\n- For those pull requests, the engine resolves a thread whose finding the latest review at the current head no longer raises, and a thread still raised counts as that finding in the merge decision.\n- The board's waiter for such a pull request is the engine (when it acts next) or a person of `who-decides` (when the decision is theirs), never the bot.\n\n### Out of scope\n\n- When a Dependabot pull request may merge on its own (#1467).\n\n### Acceptance criteria\n\nC1: Given a Dependabot pull request with unresolved review threads, when its board is written, then it does not name `dependabot` as the waiter.\nC2: Given a thread whose finding the latest review at the current head does not raise, when the engine reads the pull request, then it resolves the thread.\nC3: Given a thread whose finding the latest review still raises as blocking, when the merge is decided, then it counts as a blocking finding and the board names who decides.\nC4: Given a pull request written by a person with unresolved threads, when its board is written, then it asks that person as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T13:09:20Z",
+  "policy": "DiluxOne/.github@33a4d6af102087054cfc912428480cad6982dfea",
+  "how": "own-bug"
+}
