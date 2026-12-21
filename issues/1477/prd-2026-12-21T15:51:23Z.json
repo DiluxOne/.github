@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1477,
+  "prd_sha256": "ec3226720fcd68b4741e8d9888f01ea2a32b94c79b673c2239d6e11ec2858172",
+  "prd": "### Problem\n\nAn engine release that changes who decides a merge does not reach the pull requests already waiting: every product's finished work keeps waiting for the maintainer, which the release was meant to end.\n\n### Scope\n\n- The merge decision writes `decision_ref` (the engine's commit) and its outcome on the board.\n- `decision_rerun` returns `rerun` for a non-draft pull request with every check green whose decision asked a person under a `decision_ref` other than the latest release's commit, or with no `decision_ref`, once per head and release (`decision_rerun_head`, `decision_rerun_ref`).\n\n### Out of scope\n\n- Pull requests whose checks are not green.\n\n### Acceptance criteria\n\nC1: Given a green pull request whose board holds a decision \"a person's merge\" under an engine older than the latest release, when the sweep runs, then its merge decision runs again.\nC2: Given that decision was already re-run at this head under the latest release, when the sweep runs again, then it is not re-run.\nC3: Given a green pull request whose board holds no `decision_ref` and a decision that asked a person, when the sweep runs after a release, then it is decided again once.\nC4: Given a decision under the latest release, when the sweep runs, then nothing is re-run, as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T15:51:23Z",
+  "policy": "DiluxOne/.github@66da6e6a0f7e894c41e34fb400b24b8454c4c5af",
+  "how": "own-bug"
+}
