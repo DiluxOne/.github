@@ -7,10 +7,12 @@ person's pull request is asked as today. waiting.py's `blocker`,
 `people` and `action`, review-verify.py's `stale` and `apply`, and
 claude-review.yml's verdict step run through tests/workflows/steps.py."""
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 REPO = "DiluxOne/product"
 HEAD = "a" * 40
 
@@ -56,3 +58,76 @@ def test_c1_a_dependabot_pull_request_with_an_open_thread_does_not_wait_on_depen
     assert not wt.other_bot({"login": "alice", "__typename": "User"})
     # The query reads whether the author is a bot.
     assert "author { login __typename }" in wt.FIELDS
+
+
+# The bot's open threads as the workflow reads them (claude-review.yml,
+# "The bot's threads from earlier reviews"): the first comment is the
+# inline one, `**<severity>**: <title>`.
+FIXED = {"id": "T_fixed", "path": "composer.json", "line": 4, "finding": "**major**: the lock file is out of step\n\nd\n\n<sub>🤖 AI review</sub>", "replies": []}
+RAISED = {"id": "T_raised", "path": "src/a.php", "line": 9, "finding": "**major**: the new API is called the old way\n\nd", "replies": []}
+STILL = {"severity": "major", "file": "src/a.php", "line": 9, "title": "the new API is called the old way", "earlier": True}
+
+
+def stale_cli(tmp_path, threads, review):
+    import subprocess
+    path = tmp_path / "open-threads.json"
+    path.write_text(json.dumps(threads), encoding="utf-8")
+    return subprocess.run([sys.executable, str(ROOT / "scripts/review-verify.py"), "stale", str(path)], input=json.dumps(review),
+                          capture_output=True, text=True, timeout=60)
+
+
+GH = """
+case "$*" in
+  *"--json files"*) echo '[]' ;;
+  *"--json title"*) echo 'build(deps): bump x' ;;
+  *"--json labels"*) echo '' ;;
+  api*) echo '[]' ;;
+esac
+"""
+
+
+def verdict(tmp_path, login, user_type, findings):
+    from steps import run, step
+    temp = tmp_path / "temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    (temp / "open-threads.json").write_text(json.dumps([FIXED, RAISED]), encoding="utf-8")
+    out = {"risk": "low", "complexity": "low", "blocking": False, "type": "build", "description_matches": True, "summary": "s",
+           "findings": findings, "lessons": [], "resolved_threads": []}
+    env = {"OUT": json.dumps(out), "MODE": "incremental", "PR": "8", "BOT": "dilux-bot[bot]", "SHA": HEAD, "FLOOR": "low",
+           "REASONS": "none", "TRUSTED": "true", "COUNT": "1", "LAST": "b" * 40, "MODEL": "claude-opus-5-5", "MAX_AUTO": "5",
+           "KIND": "", "BASE": "c" * 40, "BODY": "bump", "EXECUTION_FILE": "", "VERIFY_EXECUTION_FILE": "",
+           "AUTHOR": login, "AUTHOR_TYPE": user_type}
+    ran = run(step("claude-review.yml", "verdict"), tmp_path, env=env, stubs={"gh": GH})
+    resolve = temp / "resolve.txt"
+    assert resolve.exists(), ran.stderr[-2000:]
+    return ran, resolve.read_text().split()
+
+
+def test_c2_stale_prints_the_threads_the_latest_review_no_longer_raises(tmp_path):
+    ran = stale_cli(tmp_path, [FIXED, RAISED], {"findings": [STILL]})
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split() == ["T_fixed"]
+    # A pre-existing or minor finding raises its thread too; the same title
+    # on another file does not.
+    assert stale_cli(tmp_path, [RAISED], {"findings": [dict(STILL, severity="minor", earlier=False, pre_existing=True)]}).stdout.split() == []
+    assert stale_cli(tmp_path, [RAISED], {"findings": [dict(STILL, file="src/b.php")]}).stdout.split() == ["T_raised"]
+    # No findings: every open thread is stale; no threads: nothing.
+    assert stale_cli(tmp_path, [FIXED, RAISED], {"findings": []}).stdout.split() == ["T_fixed", "T_raised"]
+    assert stale_cli(tmp_path, [], {"findings": [STILL]}).stdout == ""
+
+
+def test_c2_the_verdict_resolves_stale_threads_only_on_a_bot_authors_pull_request(tmp_path):
+    minor_still = dict(STILL, severity="minor")
+    ran, ids = verdict(tmp_path / "bot", "dependabot[bot]", "Bot", [minor_still])
+    assert ids == ["T_fixed"], (ids, ran.stdout[-1500:], ran.stderr[-1500:])
+    assert "no longer raises" in ran.stdout
+    # A person's pull request, and the autopilot's own: the review's own
+    # `resolved_threads` only, as today.
+    assert verdict(tmp_path / "person", "alice", "User", [minor_still])[1] == []
+    assert verdict(tmp_path / "own", "dilux-bot[bot]", "Bot", [minor_still])[1] == []
+    # The workflow passes the author through `env:`, never `${{ }}` in `run:`.
+    from steps import step
+    s = step("claude-review.yml", "verdict")
+    assert s["env"]["AUTHOR"] == "${{ github.event.pull_request.user.login }}"
+    assert s["env"]["AUTHOR_TYPE"] == "${{ github.event.pull_request.user.type }}"
+    assert "pull_request.user" not in s["run"]

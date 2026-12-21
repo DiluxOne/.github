@@ -1157,6 +1157,9 @@ jobs:
           MAX_AUTO: ${{ inputs.max-auto-reviews }}
           KIND: ${{ steps.policy.outputs.kind }}
           BASE: ${{ github.event.pull_request.base.sha }}
+          # #1469: a bot other than dilux-bot cannot resolve a thread.
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           set -euo pipefail
           # The review's output after its verification, when it ran.
@@ -1411,6 +1414,17 @@ jobs:
           # Only threads that really are the bot's open ones; resolved in the
           # next step, with a token the model never held.
           jq -r --slurpfile open "$RUNNER_TEMP/open-threads.json" '.resolved_threads[] | select(. as $id | $open[0] | map(.id) | index($id))' <<<"$OUT" > "$RUNNER_TEMP/resolve.txt"
+          # #1469: on a pull request of a bot other than dilux-bot, which
+          # cannot resolve a thread, the threads no finding of this review
+          # raises any more (review-verify.py stale) are resolved too; one
+          # still raised stays open and counts in `blocking`.
+          if [ "${AUTHOR_TYPE:-}" = Bot ] && [ -n "${AUTHOR:-}" ] && [ "$AUTHOR" != "$BOT" ] && grep -q '^def stale' .dx-central/scripts/review-verify.py; then
+            printf '%s' "$OUT" | python3 .dx-central/scripts/review-verify.py stale "$RUNNER_TEMP/open-threads.json" > "$RUNNER_TEMP/stale.txt" \
+              || { echo "::warning::The threads the review no longer raises could not be read: none is resolved for it."; : > "$RUNNER_TEMP/stale.txt"; }
+            echo "$(grep -c . "$RUNNER_TEMP/stale.txt" || true) open threads the review no longer raises, on a bot's pull request."
+            sort -u "$RUNNER_TEMP/resolve.txt" "$RUNNER_TEMP/stale.txt" | grep . > "$RUNNER_TEMP/resolve-all.txt" || true
+            mv "$RUNNER_TEMP/resolve-all.txt" "$RUNNER_TEMP/resolve.txt"
+          fi
           echo "$(wc -l < "$RUNNER_TEMP/resolve.txt") of the bot's earlier threads to resolve."
 
           # What the run cost, from Claude Code's execution logs: the review's,
