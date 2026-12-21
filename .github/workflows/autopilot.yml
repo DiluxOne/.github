@@ -289,6 +289,14 @@ name: Autopilot
 # whose review the model refused so ends in `may` with no round
 # (autopilot.py model-wait).
 #
+# Several Claude tokens (#1400): the Spec and the work take their token from
+# .github/actions/claude-token (CLAUDE_CODE_OAUTH_TOKEN, then _2 up to _10,
+# the first that answers). Refused for its limit mid-step with
+# token-switch-minutes (policy/autonomy.yml) left, the step runs once more
+# (`spec-next`, `work-next`) with the next token, from what it already has;
+# with less, the end writes a wait that has already passed (TOKEN_SHORT),
+# which the next sweep continues, with no round or run counted.
+#
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
 # `needs-human`), or, when the autopilot asks (policy/autonomy.yml,

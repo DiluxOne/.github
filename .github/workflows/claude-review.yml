@@ -69,6 +69,11 @@ name: Claude review
 #      its board: the fix round that starts ends with no round (autopilot.py
 #      model-wait), and the hourly sweep re-runs this run's failed jobs
 #      after the reset; on any other, the comment asks for that re-run.
+#      Several Claude tokens (#1400): each model step takes its token from
+#      .github/actions/claude-token, and one refused for its limit runs once
+#      more with the next token that has room (`claude-next`, `more1-next`,
+#      …); what reads its answer and log reads the repeat's, so a refusal
+#      the repeat completes is neither `model_limited` nor blocking.
 #   6. (#1391) On the autopilot's own pull request of a product, when a
 #      reason holds (Security, Access, Rules, No way back, read from git as
 #      auto-merge.yml reads them) or the review is unsure about one
