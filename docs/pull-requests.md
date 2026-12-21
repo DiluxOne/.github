@@ -191,11 +191,14 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    is missing is a fix round that names it; once the rounds are spent,
    the issue says which evidence is missing, with questions answered in
    words. An Access is a check lost (removed or loosened) or a grant, not
-   a check added (`when: lost`). Only the engine's controls stay a
+   a check added (`when: lost`), or a REST route whose
+   `permission_callback` lets anyone in. Only the engine's controls stay a
    person's there: `.github/autonomy.yml`, `.github/review-policy.yml`,
    `.github/CODEOWNERS`, `.claude/**`, the `dx:org` block of `AGENTS.md`
    and a workflow that widens a permission, a secret or a trigger. A Spec
-   that no longer matches its seal goes through G3 again (`respec`), and a
+   that no longer matches its seal goes through G3 again (`respec`) and is
+   sealed again only when everyone who edited the issue since the bot
+   wrote it decides there (`who-decides`); else the issue says who, and a
    verdict an older policy gave is decided again by the hourly sweep.
    Then the review, an agent that
    did not write the code, found every acceptance criterion of the issue met

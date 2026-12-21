@@ -6413,6 +6413,32 @@ def respec_problems(body, issue_type=""):
     return [] if g3["ok"] else list(g3["errors"])[:10]
 
 
+def respec_editors(edits, bots):
+    """#1391 C8: who edited the issue's body since the bot last wrote it
+    (the Spec appended, or sealed again), from its `userContentEdits`
+    nodes (editedAt, editor.login) in any order: the logins, "" for an
+    editor GitHub no longer names; every edit when the bot never wrote it.
+    The bots' own edits (BOTS) are left out. Pure."""
+    nodes = [(at, n) for n in edits or () if isinstance(n, dict) and (at := _edit_time(n.get("editedAt"))) is not None]
+    login = lambda n: str((n.get("editor") or {}).get("login") or "")
+    last_bot = max((at for at, n in nodes if login(n) in bots), default=None)
+    return [login(n) for at, n in sorted(nodes, key=lambda x: x[0]) if login(n) not in bots and (last_bot is None or at > last_bot)]
+
+
+def respec_refusal(editors, deciders):
+    """#1391 C8: why the Spec on the issue is not sealed again by the
+    engine, "" when it may be: every edit since the bot last wrote it was
+    by someone who decides here (DECIDERS, `who-decides`); an edit by
+    anyone else, by an account GitHub no longer names, or none that can be
+    read (EDITORS empty) is not blessed by G3 alone. Pure."""
+    if not editors:
+        return "no edit of the issue since its Spec was written could be read, so who changed the Spec is not known"
+    others = sorted({f"@{e}" if e else "a deleted account" for e in editors if not e or e not in (deciders or ())})
+    if others:
+        return f"its Spec was edited by {', '.join(others)}, who does not decide here (`who-decides`)"
+    return ""
+
+
 def refusal_of(board, head):
     """The finding refusal-fix wrote on the pull request's board for its
     round (#1345 C3, C4), when it is of `head`: {kind, why, …}; None
@@ -13677,7 +13703,9 @@ def main(argv):
         # sealed at G3: respec_apply on the bot's own ready autopilot pull
         # request PR at HEAD; exit 0 when asked, 1 when a person merges.
         # `respec-run`, for autopilot.yml's prep on next-step's `respec`:
-        # G3 again on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
+        # when every edit of the issue since the bot last wrote it is by
+        # someone who decides (respec_editors, respec_refusal), G3 again
+        # on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
         # the Spec sealed again (receipts.py seal-spec), `respec_head`
         # cleared and the description's mark toggled, so the edit decides
         # it again with the review's verdict reused (exit 0); else its
@@ -13704,6 +13732,21 @@ def main(argv):
                     asked = respec_apply(repo, pr, info.get("headRefOid") or head, board, issue, issue_labels)
                 print(f"#{pr}: its Spec no longer matches its seal: G3 runs again on it" if asked else f"#{pr}: G3 was already asked for again at this head")
                 return 0 if asked else 1
+            # Only an edit by someone who decides is sealed again: G3
+            # checks the Spec's form, not who wrote its Access or No way
+            # back lines.
+            owner, _, name = repo.partition("/")
+            data = json.loads(gh("api", "graphql", "-f", f"query={EDITS_QUERY}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))
+            editors = respec_editors(data["data"]["repository"]["issue"]["userContentEdits"]["nodes"] or [], BOT_LOGINS)
+            r = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "list", "answer"], env=dict(os.environ, NUMBER=str(number)),
+                               input="\n".join(e for e in editors if e) + "\n", capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"who decides could not be read ({(r.stderr or r.stdout).strip()[:300]})")
+                return 1
+            refused = respec_refusal(editors, {l.strip() for l in r.stdout.splitlines() if l.strip()})
+            if refused:
+                print(f"the Spec is not sealed again: {refused}")
+                return 1
             spec = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
             problems = respec_problems(spec, os.environ.get("ISSUE_TYPE", ""))
             if problems:

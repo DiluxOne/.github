@@ -5,6 +5,7 @@ the run's next-step answers `spec` (as `respec`), and the engine checks the
 Spec against G3 again, with the PRD as sealed, and seals it again. The
 board waits on the autopilot, never on a person's merge."""
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -98,7 +99,32 @@ def test_c8_the_run_reseals_it():
     assert "respec_head" in wf and "respec-run" in wf
 
 
-def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
+T0, T1, T2 = "2026-12-20T10:00:00Z", "2026-12-20T11:00:00Z", "2026-12-20T12:00:00Z"
+
+
+def edit(at, who):
+    return {"editedAt": at, "editor": {"login": who} if who else None, "diff": "x"}
+
+
+def test_c8_only_the_edits_since_the_bots_write_count():
+    edits = [edit(T2, "owner"), edit(T0, "author"), edit(T1, ap.BOT)]
+    assert ap.respec_editors(edits, ap.BOT_LOGINS) == ["owner"]
+    assert ap.respec_editors([edit(T0, "author"), edit(T1, "owner")], ap.BOT_LOGINS) == ["author", "owner"]
+    assert ap.respec_editors([edit(T0, "author"), edit(T1, ap.BOT)], ap.BOT_LOGINS) == []
+    assert ap.respec_editors([edit(T2, None), edit(T1, ap.BOT)], ap.BOT_LOGINS) == [""]
+
+
+def test_c8_only_someone_who_decides_is_sealed_again():
+    assert ap.respec_refusal(["owner"], {"owner"}) == ""
+    assert "@author" in ap.respec_refusal(["owner", "author"], {"owner"})
+    assert "deleted account" in ap.respec_refusal([""], {"owner"})
+    assert ap.respec_refusal([], {"owner"})
+
+
+def respec_run(monkeypatch, tmp_path, edits, deciders):
+    """`autopilot.py respec-run` with the issue's edit history EDITS and
+    DECIDERS the logins who decide: its exit, and the board's writes, the
+    bodies and the seals it made."""
     spec = tmp_path / "spec.md"
     spec.write_text(SPEC, encoding="utf-8")
     boards, bodies, runs = [], [], []
@@ -112,16 +138,35 @@ def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
     monkeypatch.setattr(ap, "board_state", lambda *a, **k: ({"respec_head": H}, True))
     monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
     monkeypatch.setattr(ap, "set_body", lambda repo, n, text: bodies.append(text))
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"data": {"repository": {"issue": {"userContentEdits": {"nodes": edits}}}}}))
 
     class Done:
-        returncode, stdout, stderr = 0, "", ""
-    real = ap.subprocess.run
+        returncode, stderr = 0, ""
+
+        def __init__(self, out=""):
+            self.stdout = out
 
     def run(cmd, *a, **k):
         if any(str(c).endswith("receipts.py") for c in cmd):
             runs.append(cmd)
             return Done()
+        if any(str(c).endswith("deciders.py") for c in cmd):
+            asked = {l for l in (k.get("input") or "").splitlines() if l}
+            return Done("\n".join(sorted(asked & set(deciders))) + "\n")
         return real(cmd, *a, **k)
+    real = ap.subprocess.run
     monkeypatch.setattr(ap.subprocess, "run", run)
-    assert ap.main(["respec-run"]) == 0
+    return ap.main(["respec-run"]), boards, bodies, runs
+
+
+def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
+    code, boards, bodies, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"})
+    assert code == 0
     assert boards == [{"respec_head": None}] and bodies and runs
+
+
+def test_c8_an_edit_by_someone_who_does_not_decide_is_not_sealed(monkeypatch, tmp_path):
+    for edits in ([edit(T1, ap.BOT), edit(T2, "author")], [edit(T1, ap.BOT), edit(T2, "owner"), edit("2026-12-20T13:00:00Z", "author")],
+                  [edit(T1, ap.BOT), edit(T2, None)], []):
+        code, boards, bodies, runs = respec_run(monkeypatch, tmp_path, edits, {"owner"})
+        assert code == 1 and boards == [] and bodies == [] and runs == [], edits
