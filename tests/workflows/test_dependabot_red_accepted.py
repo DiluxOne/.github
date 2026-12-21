@@ -130,3 +130,35 @@ def test_c1_the_sweep_step_has_what_the_hand_off_reads():
     s = step("autopilot-sweep.yml", "Take a red Dependabot pull request")
     assert s["env"].get("DX_AUTOPILOT") == "${{ vars.DX_AUTOPILOT }}"
     assert "RUN_URL" in s["env"]
+
+
+def test_c2_an_issue_already_open_and_unsealed_is_accepted_by_the_next_sweep(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    # No second issue: the one open is taken.
+    assert not any(c[:3] == ("api", "-X", "POST") for c in calls)
+    assert [c[2]["NUMBER"] for c in scripts.of("autonomy.py", "lane-accept")] == ["30"]
+    assert len(scripts.of("receipts.py", "lane-decision")) == 1 and len(scripts.of("receipts.py", "seal-prd")) == 1
+    assert len(started(calls)) == 1
+
+
+def test_c2_a_sealed_one_never_started_is_started_once(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("match", {})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    assert scripts.of("autonomy.py", "lane-accept") == [] and scripts.of("receipts.py", "seal-prd") == []
+    assert len(started(calls)) == 1
+    # Started once: the next sweep finds `swept_start` and asks for nothing.
+    ap, scripts = setup(monkeypatch, looks={30: ("match", {"swept_start": "2026-12-21T10:00:00Z"})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    assert started(calls) == [] and scripts.calls == []
+
+
+def test_c2_one_the_autopilot_works_is_left_alone(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {})})
+    calls = []
+    mine = [{"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "closingIssuesReferences": [{"number": 30}]}]
+    ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], mine, calls))
+    assert scripts.of("autonomy.py", "lane-accept") == [] and started(calls) == []

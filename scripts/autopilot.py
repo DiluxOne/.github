@@ -12647,6 +12647,12 @@ def dependabot_red_items(repo, read=None):
         i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
         by_pr[int(m.group(2))] = i
     out = [(p, by_pr.pop(int(p["number"]), None)) for p in prs]
+    for _, i in out:
+        # #1429: the open lane issue the autopilot has not taken yet, with
+        # its seal and board, for its hand-off (dependabot_red_accept_step).
+        if i and str(i.get("state") or "").upper() == "OPEN" and "needs-human" not in _labels(i) and not any(
+                str(p.get("state") or "").upper() in ("OPEN", "MERGED") for p in i.get("prs") or []):
+            i["seal"], i["board"] = dependabot_red_look(repo, i)
     for number, i in sorted(by_pr.items()):
         if "needs-human" in _labels(i) and str(i.get("state") or "").upper() == "OPEN":
             out.append(({"number": number, "author": {"login": "app/dependabot"}, "state": "CLOSED"}, i))
@@ -12778,6 +12784,30 @@ def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
     _dependabot_red_start(repo, n, read, body)
 
 
+def dependabot_red_look(repo, issue):
+    """(seal, board) of the lane's open issue (#1429): `receipts.py
+    verify-prd`'s word on its body ("unknown" when it cannot be read) and
+    its board's state ({} when it has none or cannot be read)."""
+    n = int(issue["number"])
+    body = os.path.join(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), f"dependabot-red-look-{n}.md")
+    with open(body, "w", encoding="utf-8") as fh:
+        fh.write(str(issue.get("body") or ""))
+    env = {"GITHUB_REPOSITORY": repo, "NUMBER": str(n)}
+    rc, out, _ = dependabot_red_script("receipts.py", ["verify-prd"], dict(env, BODY=body))
+    word = out.strip().splitlines()[-1] if out.strip() else ""
+    seal = word if rc in (0, 1) and word in ("unsealed", "match", "changed") else "unknown"
+    rc, out, _ = dependabot_red_script("receipts.py", ["state", "get"], dict(env, ITEM="issue"))
+    try:
+        board = json.loads(out or "{}") if rc in (0, 3) else None
+    except ValueError:
+        board = None
+    if not isinstance(board, dict):
+        # A board that cannot be read is no proof of a start never asked
+        # for: nothing is started on it.
+        return ("unknown" if seal == "match" else seal), {}
+    return seal, board
+
+
 def dependabot_red_apply(repo, apply=False, read=None):
     """The sweep's pass over Dependabot's pull requests of REPO (#1392 C8):
     one line per act on stdout; returns the acts that failed. The lane's
@@ -12788,9 +12818,9 @@ def dependabot_red_apply(repo, apply=False, read=None):
     if repo.split("/", 1)[-1].lower() == DEPENDABOT_CENTRAL.split("/", 1)[-1].lower():
         print(f"{repo}: the organisation's own; no lane takes its Dependabot pull requests.")
         return failed
-    ok, why = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
+    ok, why_open = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
     if not ok:
-        print(f"{repo}: {why}: no red Dependabot pull request is taken.")
+        print(f"{repo}: {why_open}: no red Dependabot pull request is taken.")
         return failed
     for pr, issue in dependabot_red_items(repo, read):
         n = pr.get("number")
@@ -12808,6 +12838,18 @@ def dependabot_red_apply(repo, apply=False, read=None):
                 issue["stop"] = ""
         what, why = dependabot_red_step(repo, pr, steps, issue)
         print(f"{repo}#{n}: {what or 'nothing'}: {why}")
+        if issue and not what and "seal" in issue:
+            # #1429 C2: the lane's issue already open, accepted, sealed and
+            # started by the next sweep when the opening pass did not.
+            act, act_why = dependabot_red_accept_step(issue, (ok, why_open))
+            print(f"{repo}#{issue.get('number')}: {act or 'nothing'}: {act_why}")
+            if apply and act:
+                try:
+                    dependabot_red_hand_off(repo, issue, act, act_why, n, read)
+                except (RuntimeError, OSError) as err:
+                    print(f"::warning::{repo}#{issue.get('number')}: {act} failed ({str(err)[:200]}); the next sweep tries again.")
+                    failed.append(issue.get("number"))
+            continue
         if not apply or not what:
             continue
         try:
@@ -12825,7 +12867,7 @@ def dependabot_red_apply(repo, apply=False, read=None):
                     raise RuntimeError(f"the issue opened could not be read back ({inline_text(made, 120)})")
                 fresh = {"number": int(got_n.group(1)), "state": "OPEN", "labels": [f"lane:{DEPENDABOT_LANE}"], "prs": [],
                          "seal": "unsealed", "board": {}}
-                act, act_why = dependabot_red_accept_step(fresh, (ok, why))
+                act, act_why = dependabot_red_accept_step(fresh, (ok, why_open))
                 print(f"{repo}#{fresh['number']}: {act or 'nothing'}: {act_why}")
                 dependabot_red_hand_off(repo, fresh, act, act_why, n, read)
             elif what == "supersede":
