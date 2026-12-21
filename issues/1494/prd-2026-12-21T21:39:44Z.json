@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1494,
+  "prd_sha256": "cd474a441d779f444e72530411f468d735a97a7b0748882ac46fa7eb585f7d13",
+  "prd": "### Problem\n\nThe lane that lets the autopilot fix a red Dependabot update fails at random on the push, by a rule of the engine itself, and the update waits for retries that can fail the same way.\n\n### Scope\n\n- For a `dependabot-red` issue, the autopilot's branch starts at Dependabot's head, set by the engine before the round.\n- The lane's instructions to the agent say its branch already holds the update and never to merge Dependabot's branch.\n\n### Out of scope\n\n- The push guard for every other merge.\n\n### Acceptance criteria\n\nC1: Given a `dependabot-red` issue for a Dependabot pull request at head H, when its round starts, then the autopilot's branch already contains H before the agent runs.\nC2: Given that round, when it pushes, then no commit it pushes merges a commit outside the default branch, and the push is accepted.\nC3: Given the instructions of a `dependabot-red` round, when they are written, then they do not ask to start from or merge Dependabot's branch.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T21:39:44Z",
+  "policy": "DiluxOne/.github@d4534cd7d512da8e759362f070dddf96e7cec059",
+  "how": "own-bug"
+}
