@@ -145,3 +145,44 @@ def test_c1_in_merge_queue_reads_graphql():
             ap.in_merge_queue("o/r", 7, call=bad)
     with pytest.raises(RuntimeError):
         ap.in_merge_queue("o/r", "7; x", call=answer(True))
+
+
+def autopilot():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot_every_page", ROOT / "scripts/autopilot.py")
+    ap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ap)
+    return ap
+
+
+def test_c2_a_cancelled_check_on_the_second_page_runs_again(tmp_path):
+    # 101 checks at the head, over two pages: only the last one, on the
+    # second page, is red, and it was cancelled.
+    checks = [check(i) for i in range(1, 101)] + [check(101, "cancelled")]
+    ran = sweep(tmp_path, checks)
+    log = ran.stdout + ran.stderr
+    assert "could not be read" not in log, log
+    assert reruns(ran) == ["repos/o/r/actions/jobs/101/rerun"], log
+    pages = [c for c in ran.of("gh") if any("/check-runs" in a for a in c)]
+    assert pages and all("--paginate" in c and "--slurp" in c for c in pages)
+    # In the merge queue, it waits for the queue's own retry.
+    queued = sweep(tmp_path / "queued", checks, queue=True)
+    assert not reruns(queued), queued.stdout + queued.stderr
+
+
+def test_c2_the_head_s_failed_jobs_are_read_every_page():
+    ap = autopilot()
+    runs = [{"id": i, "workflow_id": i, "name": f"W{i}", "status": "completed", "conclusion": "success", "created_at": "2026-12-20T10:00:00Z"}
+            for i in range(1, 101)]
+    runs.append({"id": 101, "workflow_id": 101, "name": "W101", "status": "completed", "conclusion": "failure", "created_at": "2026-12-20T10:00:00Z"})
+    seen = []
+
+    def read(*a):
+        seen.append(a)
+        if "actions/runs?head_sha=" in a[1]:
+            chunks = [runs[:100], runs[100:]]
+            return json.dumps([{"workflow_runs": c} for c in chunks]) if "--slurp" in a else json.dumps({"workflow_runs": chunks[0]})
+        return json.dumps([{"jobs": [{"id": 5, "name": "unit", "conclusion": "failure"}]}])
+    jobs = ap.head_failed_jobs("o/r", "abc", run=read)
+    assert [(j["id"], j["workflow_name"]) for j in jobs] == [(5, "W101")]
+    assert "--paginate" in seen[0] and "--slurp" in seen[0]

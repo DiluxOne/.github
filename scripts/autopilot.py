@@ -11408,9 +11408,11 @@ def head_failed_jobs(repo, head, run=None):
     workflows' too (Plugin Check), each with its workflow's name: the jobs
     of the newest run of each workflow, finished or not (a failed Plugin
     Check counts while the E2E of its run still runs). Raises when one
-    could not be read. run is for the self-test."""
+    could not be read. run is for the self-test. Every page of the head's
+    runs is read (#1426), as read_head_checks does."""
     run = run or gh
-    runs = json.loads(run("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
+    pages = json.loads(run("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "--paginate", "--slurp") or "[]")
+    runs = [r for page in pages for r in page["workflow_runs"]]
     out = []
     for r in latest_runs(runs):
         if r.get("status") == "completed" and r.get("conclusion") not in ("failure", "timed_out"):
