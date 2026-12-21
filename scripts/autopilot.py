@@ -2132,7 +2132,7 @@ def not_green(rollup):
     return names
 
 
-def decision_rerun(pr, board, latest_ref):
+def decision_rerun(pr, board, latest_ref, now=None):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
     draft and every check of its head finished green, and (C1) GitHub still
@@ -2147,7 +2147,10 @@ def decision_rerun(pr, board, latest_ref):
     no `merge_failed` on the board (#1282 C1): naming no engine, it is
     older than the latest release. "" otherwise. `pr`: the sweep's GraphQL
     node (isDraft, headRefOid, commits.nodes[-1].commit.statusCheckRollup);
-    `board`: its board, intact. Returns (what, why). Pure."""
+    `board`: its board, intact. A head whose merge merge-method.py held
+    (#1377, `merge_held_head`) is decided again once the hold is over
+    (merge-method.py merge_hold at `now`, a datetime, the current time when None),
+    once at that head. Returns (what, why). Pure but for the clock."""
     pr = pr if isinstance(pr, dict) else {}
     board = board if isinstance(board, dict) else {}
     head = str(pr.get("headRefOid") or "")
@@ -2161,6 +2164,11 @@ def decision_rerun(pr, board, latest_ref):
     # A failed decision's own check is red: only for that failure is it let by.
     if not checks_done_green(rollup, but_decision=failed_here):
         return "", "a check of its head runs, failed or could not be read"
+    if board.get("merge_held_head") == head:
+        if _merge_method().merge_hold(board, now or datetime.datetime.now(datetime.timezone.utc)):
+            return "", "its merge waits for a round of the autopilot (#1377)"
+        if board.get("decision_rerun_head") != head:
+            return "rerun", "the round that held its merge is over: it is decided again"
     # A failure the board does not record names no engine: older than any release.
     failed_ref = board.get("merge_failed_ref") if on_board else None
     if failed_here and latest and failed_ref != latest:
@@ -3459,8 +3467,39 @@ def next_step(state):
         return {"action": "fix", "as": "fix", "why": "the review blocks at its head: one round of fixes"}
     rec = pr.get("record")
     if isinstance(rec, dict) and pr.get("head") and rec.get("sha") == pr.get("head"):
+        # #1377: while a round works on it, or a lost one is not made up
+        # for, nothing merges and nobody is asked to: it waits on the
+        # autopilot (merge-method.py holds the merge, merge_hold).
+        hold = merge_hold_of(pr.get("round_running"), pr.get("lost_round"), state.get("now"))
+        if hold:
+            return wait("merge", "the autopilot", f"the review passed at its head, but {hold}: it is decided again once that is over")
         return wait("merge", "a maintainer", "the review passed at its head: G7 merges it, or a maintainer does where the policy leaves it to a person")
     return none("ready for review: the review runs at its head")
+
+
+def _merge_method():
+    """scripts/merge-method.py (#1377: merge_hold, the merge's hold)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("merge_method", os.path.join(os.path.dirname(os.path.abspath(__file__)), "merge-method.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def merge_hold_of(running, lost, now=None):
+    """merge-method.py merge_hold (#1377) on a `round_running` and a `lost_round`
+    (an entry, or its count), at `now` (ISO, the current time when
+    empty). Pure but for the clock."""
+    if not running and not lost:
+        return ""
+    when = None
+    if now:
+        try:
+            when = datetime.datetime.strptime(str(now), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            when = None
+    board = {"round_running": running, "lost_round": lost if isinstance(lost, dict) else ({"count": lost} if lost else None)}
+    return _merge_method().merge_hold(board, when or datetime.datetime.now(datetime.timezone.utc))
 
 
 def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):

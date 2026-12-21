@@ -24,6 +24,8 @@ def load(name, file):
 
 ap = load("autopilot_1391_c7", "autopilot.py")
 mm = load("merge_method_1391_c7", "merge-method.py")
+# #1377: its board read first, with no round under way on it.
+mm.read_board = lambda repo, pr: ({}, True)
 H = "a" * 40
 REASONS = {k: {"answer": "no", "file": "", "line": 0, "why": ""} for k in ("security", "access", "rules", "no-way-back")}
 

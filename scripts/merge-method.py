@@ -23,6 +23,14 @@ from GitHub, never left out, and the merge itself.
                            is cleared; a write that fails only warns (exit 0)
   merge-method.py --test   self-test, without the network
 
+Both `merge` and `person` read the pull request's board first (#1377): while
+a round of the autopilot works on it (`round_running`) or one was lost and
+not made up for (`lost_round`), as merge_hold reads them, or
+when the board cannot be read (or was edited by hand), neither turns
+auto-merge on nor writes `person_merges`: each prints why, writes
+`merge_held_head` = HEAD (the hourly sweep decides that head again once the
+hold is over, autopilot.py decision_rerun) and exits 0.
+
 The method, the first that applies:
 
   - the base branch's rules (repos/{repo}/rules/branches/{base}) have a
@@ -47,6 +55,7 @@ branch's name), PR, HEAD, BODY, WHY (person: why a person merges it),
 DESCRIPTION_MISMATCH (person: `true` when the review said the description
 does not match the code).
 """
+import datetime
 import json
 import os
 import re
@@ -164,9 +173,82 @@ def failed(repo, pr, head, text):
     return 1
 
 
+# #1377: how long a round's `round_running` on a pull request's board holds
+# its merge: the timeouts of the jobs a round runs through (prep 15, the
+# work 135, apply-and-end 30 minutes, autopilot.yml). A run that died
+# before its end clears nothing, so its hold lapses then.
+ROUND_HOLD_MINUTES = 180
+
+
+def _when(text):
+    try:
+        return datetime.datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def merge_hold(board, now_at):
+    """Why the merge of a pull request waits (#1377), "" when it does not:
+    a round of the autopilot under way on it (`round_running`, younger
+    than ROUND_HOLD_MINUTES at `now_at`, a datetime; one whose time cannot
+    be read holds), or a round that was lost and not made up for
+    (`lost_round`). Pure."""
+    board = board if isinstance(board, dict) else {}
+    lost = board.get("lost_round")
+    if lost:
+        url = lost.get("url") if isinstance(lost, dict) else ""
+        return f"a round of the autopilot was lost ({url or 'its run'}) and is not made up for yet"
+    run = board.get("round_running")
+    if run:
+        url = run.get("url") if isinstance(run, dict) else ""
+        started = _when(run.get("at")) if isinstance(run, dict) else None
+        if started is None or now_at - started < datetime.timedelta(minutes=ROUND_HOLD_MINUTES):
+            return f"a round of the autopilot is under way on it ({url or 'its run'})"
+    return ""
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def read_board(repo, pr):
+    """(state, ok) of the pull request's board, as receipts.py reads it;
+    ok False when it cannot be read or was edited by hand (#802)."""
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
+    env.pop("BODY", None)
+    r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get"], env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        return None, False
+    try:
+        state = json.loads(r.stdout or "{}")
+    except ValueError:
+        return None, False
+    return (state, True) if isinstance(state, dict) else (None, False)
+
+
+def held(repo, pr, head):
+    """Why the merge of pull request PR waits (#1377), "" when it does not:
+    merge_hold on its board; a board that cannot be read holds it
+    (fails closed). When held, `merge_held_head` = head on the board (a
+    write that fails only warns)."""
+    if not repo or not pr:
+        return ""
+    state, ok = read_board(repo, pr)
+    why = merge_hold(state, now()) if ok else "its board could not be read"
+    if why:
+        done, said = board(repo, pr, f"merge_held_head={json.dumps(head)}", "decision_rerun_head=")
+        if not done:
+            print(f"::warning::#{pr}'s board could not note the held merge ({said}).")
+    return why
+
+
 def merge():
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     pr, head, body = os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("BODY", "")
+    wait = held(repo, pr, head)
+    if wait:
+        print(f"#{pr}: auto-merge is not turned on: {wait}. Its next head, or the sweep once that is over, decides it again (#1377).")
+        return 0
     found, why = method(repo, os.environ.get("BASE_REF", ""))
     if not found:
         # Never `gh pr merge` without a method: outside a terminal it
@@ -184,7 +266,7 @@ def merge():
     # warns: the merge is on, and waiting.py reads either at its own head only.
     if board_has_failure(repo, pr):
         ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=", "merge_failed_ref=",
-                         "person_merges=", "person_merges_head=", "description_mismatch_head=")
+                         "person_merges=", "person_merges_head=", "description_mismatch_head=", "merge_held_head=")
         if not ok:
             print(f"::warning::#{pr}'s earlier merge failure could not be cleared from its board ({said}).")
     return 0
@@ -196,7 +278,7 @@ def board_has_failure(repo, pr):
     it, so the clear is tried."""
     env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
     env.pop("BODY", None)
-    for key in ("merge_failed", "person_merges", "description_mismatch_head"):
+    for key in ("merge_failed", "person_merges", "description_mismatch_head", "merge_held_head"):
         r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", key], env=env, capture_output=True, text=True)
         if r.returncode != 0 or r.stdout.strip() not in ("", "null"):
             return True
@@ -209,6 +291,12 @@ def person(repo, pr, head, why):
     the waiting view reads (waiting.py blocker). A write that fails only
     warns: the decision stands. Exit 0."""
     why = first_line(why, 300) or "the decision gave no reason"
+    # #1377: nobody is asked to merge it while a round works on it, or a
+    # lost one is not made up for: its next head is decided again.
+    wait = held(repo, pr, head)
+    if wait:
+        print(f"#{pr}: nobody is asked to merge it yet: {wait}. Its next head, or the sweep once that is over, decides it again (#1377).")
+        return 0
     print(f"A human merges this one: {why}.")
     # #1318: the review's "the description does not match the code", at
     # this head: the autopilot's own pull request gets a round that
@@ -272,6 +360,7 @@ def self_test():
     check("#1274 the engine's commit, or nothing", bool(re.fullmatch(r"([0-9a-f]{40})?", engine_ref())), True)
     said = []
     globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
+    globals()["read_board"] = lambda repo, pr: ({}, True)
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
           (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}")]))
     said.clear()
@@ -282,6 +371,15 @@ def self_test():
         os.environ.pop("DESCRIPTION_MISMATCH")
     check("#1318 a mismatch writes its head too", said[0][-2], 'description_mismatch_head="abc"')
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
+    # #1377: a round under way holds both the merge and the ask.
+    said.clear()
+    globals()["read_board"] = lambda repo, pr: ({"round_running": {"url": "u", "at": now().strftime("%Y-%m-%dT%H:%M:%SZ")}}, True)
+    check("#1377 a round under way: nobody asked, the head noted", (person("o/r", 8, "abc", "risk"), said),
+          (0, [('merge_held_head="abc"', "decision_rerun_head=")]))
+    globals()["read_board"] = lambda repo, pr: (None, False)
+    check("#1377 an unread board holds", bool(held("o/r", 8, "abc")), True)
+    globals()["read_board"] = lambda repo, pr: ({}, True)
+    check("#1377 nothing on the board: no hold", held("o/r", 8, "abc"), "")
     return failed
 
 

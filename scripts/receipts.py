@@ -556,6 +556,12 @@ def graphql_board(item, bots, read_all=None):
 # And on a pull request's board, `round_started` (#1373: when the
 # autopilot's last round on it started, so the round that waited behind it
 # knows which deciders' comments it could have read, autopilot.py pending).
+# And on a pull request's board (#1377): `round_running` ({run, url, at,
+# since}: a round of the autopilot works on it, from its count to its end),
+# `lost_round` ({run, url, artifact, mode, since, count}: a round whose
+# commits did not build on the branch, until a round makes it up) and
+# `merge_held_head` (the head whose merge merge-method.py merge_hold held, which the hourly
+# sweep decides again once the hold is over).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 

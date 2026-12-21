@@ -32,6 +32,9 @@ with open(os.environ["GH_LOG"], "a", encoding="utf-8") as fh:
 s = " ".join(a)
 if a[:2] == ["pr", "merge"]:
     sys.exit(int(os.environ.get("FAKE_MERGE_RC", "0")))
+if "--jq" in a and "select(.user.type" in s:
+    # #1377: the pull request's board, which merge-method.py reads first: none.
+    sys.exit(0)
 if a[:2] == ["pr", "view"] and "closingIssuesReferences" in s:
     print("")
 elif a[:2] == ["pr", "view"]:
