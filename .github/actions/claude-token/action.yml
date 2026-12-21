@@ -121,6 +121,8 @@ runs:
         SKIP: ${{ inputs.skip }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
+        # The runner's bash stops at a failing command (-e): every call that
+        # may fail says what happens then.
         set -uo pipefail
         # The CLI claude-code-action v1.0.298 installs (its base-action's
         # CLAUDE_CODE_VERSION), and how long one call may take.
@@ -146,7 +148,7 @@ runs:
         # PATH. When it cannot be had, no call is made and the job goes on
         # with the first token, as before.
         cli="$work/home/.local/bin/claude"
-        if [ "${#loaded[@]}" -gt 0 ]; then
+        if [ "${#loaded[@]}" -gt 0 ] && [ ! -x "$cli" ]; then
           for t in 1 2 3; do
             if HOME="$work/home" PATH=/usr/bin:/bin timeout 120 /bin/bash -c "set -o pipefail; /usr/bin/curl -fsSL https://claude.ai/install.sh | /bin/bash -s -- $CLI_VERSION" > /dev/null 2>&1 \
               && [ -x "$cli" ]; then break; fi
@@ -162,19 +164,20 @@ runs:
             name=$(name_of "$i")
             case "$skipped" in *" $name "*|*" $name@"*) continue ;; esac
             # That token alone in the call's environment.
+            code=0
             (cd "$work/cwd" && env -i HOME="$work/home" PATH=/usr/bin:/bin CLAUDE_CODE_OAUTH_TOKEN="${!v}" \
               timeout "$PROBE_SECONDS" "$cli" -p "Reply with OK only" --output-format stream-json --verbose --model "$MODEL") \
-              > "$work/probes/$name.out" 2> /dev/null
-            echo "$?" > "$work/probes/$name.code"
+              > "$work/probes/$name.out" 2> /dev/null || code=$?
+            echo "$code" > "$work/probes/$name.code"
             what=$(python3 "$script" classify "$work/probes/$name.out" "$(cat "$work/probes/$name.code")") || what=error
             echo "$name: ${what%% *}"
             case "$what" in limit*|invalid*) ;; *) break ;; esac
           done
         fi
         result="$work/result"
+        rc=0
         python3 "$script" choose --dir "$work/probes" --loaded "${loaded[*]:-}" --skip "${SKIP:-}" \
-          $([ -n "${API_KEY:-}" ] && echo --api-key) --output "$result" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}"
-        rc=$?
+          $([ -n "${API_KEY:-}" ] && echo --api-key) --output "$result" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" || rc=$?
         rm -rf "$work/probes" "$work/home" "$work/cwd"
         [ -f "$result" ] || { echo "::error::The Claude token could not be chosen."; exit 1; }
         grep -E '^(verdict|name|number|reset|replace)=' "$result" >> "$GITHUB_OUTPUT"

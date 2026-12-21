@@ -236,14 +236,42 @@ jobs:
           name: fork-briefs
           path: ${{ runner.temp }}/briefs
 
+      # The engine at this run's commit, for the chooser of the Claude token
+      # (#1400): never the fork's code, nothing checked out of it.
+      - name: The organisation's Claude token chooser (#1400)
+        env:
+          REF: ${{ job.workflow_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+
+      - name: The Claude token (#1400)
+        id: token
+        uses: ./.dx-central/.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: ${{ matrix.item.model }}
+
       - name: Read it
         id: claude
         continue-on-error: true
         timeout-minutes: 8
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           # A schedule's run has no author to check; this job's token reads
           # contents and nothing else, and the model has Read alone.
