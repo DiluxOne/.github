@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1437,
+  "prd_sha256": "dded3190f72b7663c2b037ef39882cd281cbedf40cdf346e527556b3cceb7521",
+  "prd": "### Problem\n\nA broken engine release keeps running on every repository while every run looks green, so work stops in silence.\n\n### Scope\n\n- The sweep, and every engine job that iterates over pull requests or issues, fails when it could not read more than a set share of them, and says how many and which.\n- `release-watch.yml` counts those failures after a release, and rolls `v7` back as it does for a failed run.\n- `gh-wait.sh` retries 502, 503 and 504 with a bounded backoff within the job's time, and the engine's Python calls go through it or retry the same way.\n\n### Out of scope\n\n- The scenarios that cover the sweep, which another issue adds.\n\n### Acceptance criteria\n\nC1: Given every pull request of a repository is unreadable, when the sweep runs, then its job fails and names them.\nC2: Given one unreadable pull request among many, when the sweep runs, then it goes on and warns.\nC3: Given a release after which the sweep fails, when the watch runs, then it rolls `v7` back.\nC4: Given GitHub answers 502 once and then 200, when an engine call is made through gh-wait.sh, then it succeeds.\nC5: Given GitHub answers 502 for longer than the backoff allows, when the call is made, then it fails with the status.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T03:28:30Z",
+  "policy": "DiluxOne/.github@71686fc11be5a23b548ea672e29086e28aa41adc",
+  "how": "own-bug"
+}
