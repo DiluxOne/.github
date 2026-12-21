@@ -80,5 +80,7 @@ def test_c6_the_sweep_reads_the_dates_and_writes_the_note():
     jobs = yaml.safe_load((ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8"))["jobs"]
     run = next(s["run"] for j in jobs.values() for s in j.get("steps") or [] if s.get("name") == "Bring each one in step")
     assert "head_at" in run and "board_at" in run and "issue_board_at" in run
-    assert "number,isDraft,isInMergeQueue,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences,body" in run
+    assert "number,isDraft,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences,body" in run
+    # #1426: the merge queue state comes from GraphQL, merged into the JSON.
+    assert "autopilot.py in-merge-queue" in run and ".isInMergeQueue = $queued" in run
     assert "note)" in run and "autopilot.py no-round" in run

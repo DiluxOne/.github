@@ -300,7 +300,8 @@ def test_the_heads_failed_jobs_are_the_newest_runs_finished_or_not(ap):
     def fake_gh(*args, **kw):
         read.append(args[1])
         if "runs?head_sha=h" in args[1]:
-            return json.dumps(runs)
+            # #1426: every page, as `--paginate --slurp` gives them.
+            return json.dumps([runs] if "--slurp" in args else runs)
         run_id = int(re.search(r"/runs/(\d+)/jobs", args[1]).group(1))
         return json.dumps([{"jobs": jobs.get(run_id, [])}])
 
