@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 1445,
+  "prd_sha256": "d6093f16654198378290cc9a4371b753c9c1e48afdfd17f1a68322dbbe36b7bb",
+  "prd": "### Problem\n\nThe release scenarios leave scheduled jobs out (`scripts/release-scenarios.py:9-10`), and the test doubles of `gh` accept any field, so a sweep that could read no pull request passed every scenario and reached about 26 repositories at once. Five engine releases went out in 24 hours on 2026-12-20, each straight to every repository through `v7`.\n\n### Scope\n\n- A scenario dispatches the sweep against the test repository and checks an effect it must have: a cancelled check run again, a draft behind main brought in step, a missed start started.\n- The scripts' tests run the `gh` fields they ask for against the `gh` the runners use, so a field `gh` does not know fails in CI.\n- A release moves `v7` first for one or two canary repositories named in repos.yml, watches them for a set time, and only then for the rest; a failure there rolls the canaries back and stops.\n- The canaries are named by a `canary: true` flag on one or two repos.yml entries.\n- The watch time is `release.canary-watch-minutes: 30` in policy data.\n- The watch covers every workflow run in the canaries that uses `@v7`. A run that concludes failure or cancelled, one that never starts within the watch time, or one that the job of #1437 marks as unread, counts as failing.\n- The `gh` the check runs against is the one preinstalled on the runner image. Each `--json` field and GraphQL field the scripts ask for is validated, offline, against the `gh <cmd> --json` field listing.\n\n### Out of scope\n\n- Scenarios for other scheduled jobs, which follow the same pattern later.\n\n### Acceptance criteria\n\nC1: Given a sweep that reads no pull request, when the release scenarios run, then the release lane fails.\nC2: Given a script that asks `gh` for a field it does not know, when CI runs, then a check fails.\nC3: Given a new release, when it moves `v7`, then only the canaries get it first, and the rest only after the watch time passes green.\nC4: Given a canary run that fails within the watch time, when the watch runs, then the canaries go back and the release stops.\nC5: Given no canary is named, when a release moves `v7`, then it says so and moves every repository as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T04:13:32Z",
+  "policy": "DiluxOne/.github@71686fc11be5",
+  "blocked_by": [
+    "DiluxOne/.github#1437"
+  ]
+}
