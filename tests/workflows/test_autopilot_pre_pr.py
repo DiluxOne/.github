@@ -45,7 +45,7 @@ def test_the_prompt_reviews_then_runs_make_pre_pr_then_finishes():
     assert len(lists) == 2
     finish = lists[-1]
     at = lambda word: [i for i, item in enumerate(finish) if word in item]
-    review, check, ready = at('scripts/local-review.sh --base "$DX_BASE"'), at(f"{ap.HELPER} check"), at(f"{ap.HELPER} finish ready")
+    review, check, ready = at(f'scripts/local-review.sh --base "$({ap.HELPER} base)"'), at(f"{ap.HELPER} check"), at(f"{ap.HELPER} finish ready")
     # One step each, in that order: the local review, make pre-pr, ready.
     assert len(review) == len(check) == len(ready) == 1
     assert review[0] < check[0] < ready[0]

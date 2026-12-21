@@ -146,3 +146,41 @@ def test_c3_a_round_that_merged_nothing_keeps_todays_base(tmp_path, monkeypatch)
         seen = round_test_first(ap, repo, monkeypatch, old, dx_main)
         assert seen["base"] == old
         assert seen["tests"] == ["tests/workflows/test_pr.py"]
+
+
+def test_c4_the_round_and_the_pull_request_plan_the_same_tests(tmp_path, monkeypatch):
+    ap = load("autopilot", "scripts/autopilot.py")
+    repo, old, main, head = history(tmp_path)
+    seen = round_test_first(ap, repo, monkeypatch, old, main)
+    # The pull request's check: the head merged into a `main` that moved on
+    # since, compared HEAD^1...HEAD, as test-first.yml takes it.
+    git(repo, "checkout", "-q", "main")
+    write(repo, "src/b.py", "B = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "chore: main moves on")
+    git(repo, "checkout", "-q", "--detach")
+    git(repo, "merge", "-q", "--no-edit", head)
+    assert planned_tests(repo, "HEAD^1", "HEAD") == seen["tests"] == ["tests/workflows/test_pr.py"]
+    # The base everything else in the round compares with is the same one.
+    git(repo, "checkout", "-q", "fix/1-thing")
+    env = ap.prepr_env("", {"DX_BASE": old, "DX_MAIN": main})
+    assert env["DX_BASE"] == seen["base"] == main
+    assert ap.prepr_env("", {"DX_BASE": old})["DX_BASE"] == old
+    monkeypatch.setenv("DX_BASE", old)
+    monkeypatch.setenv("DX_MAIN", main)
+    assert ap.env_base() == main
+    # main's own commit is no longer the round's.
+    assert "feat: something on main" not in ap.local_subjects(ap.env_base())
+    assert "feat: something on main" in ap.local_subjects(old)
+
+
+def test_c4_the_work_job_and_verify_pass_the_rounds_main():
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text())
+    steps = {s.get("name"): s for s in wf["jobs"]["work"]["steps"]}
+    for name in ("The fixed change", "Claude works"):
+        assert steps[name]["env"]["DX_MAIN"] == "${{ steps.task.outputs.main }}", name
+    assert wf["jobs"]["work"]["outputs"]["main"] == "${{ steps.task.outputs.main }}"
+    verify = {s.get("name"): s for s in wf["jobs"]["verify"]["steps"]}
+    assert verify["make pre-pr"]["env"]["DX_MAIN"] == "${{ needs.work.outputs.main }}"
+    assert "work" in wf["jobs"]["verify"]["needs"]
