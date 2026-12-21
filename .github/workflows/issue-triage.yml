@@ -1090,7 +1090,10 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: read
           permission-issues: write
+      # Only for the read check and the waiting gh: a fetch that fails
+      # leaves the job as it was before #1437 (both are skipped then).
       - name: The organisation's scripts (#1437)
+        continue-on-error: true
         env:
           REF: ${{ inputs.central-ref || job.workflow_sha }}
         run: |

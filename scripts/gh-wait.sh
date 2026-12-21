@@ -6,7 +6,8 @@
 # failed on "API rate limit already exceeded for installation ID …" stopped
 # its issue or pull request until a person re-ran it. Every job of
 # autopilot.yml, claude-review.yml, review-reply.yml and release-lane.yml,
-# and autopilot-sweep.yml's `sweep` (#1177), installs this as the `gh` first on its PATH (`--install`), so the bash
+# autopilot-sweep.yml's `sweep` (#1177), and the engine jobs that loop over
+# pull requests or issues (#1437), installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
 #   gh-wait.sh <gh's arguments>   runs the real gh (the next `gh` on PATH
@@ -234,16 +235,19 @@ run() {
     # the deadline; then gh's own failure, with its status named. No
     # DX_RATE_NOTE: this is no rate limit.
     if [ "$kind" = server ]; then
+      local smax=${DX_SERVER_TRIES:-4} sback=${DX_SERVER_BACKOFF:-5}
+      case $smax in ''|*[!0-9]*) smax=4 ;; esac
+      case $sback in ''|*[!0-9]*) sback=5 ;; esac
       stries=$((stries + 1))
       [ "$sfirst" -gt 0 ] || sfirst=$now
-      wait=$(( ${DX_SERVER_BACKOFF:-5} << (stries - 1) ))
-      if [ "$stries" -ge "${DX_SERVER_TRIES:-4}" ] || [ $((now + wait)) -gt "$deadline" ]; then
+      wait=$(( sback << (stries - 1) ))
+      if [ "$stries" -ge "$smax" ] || [ $((now + wait)) -gt "$deadline" ]; then
         status=$(status_of "$tmp/err" "$tmp/out")
         echo "::error::GitHub answered HTTP ${status:-5xx} to \`gh ${1:-} ${2:-}…\` for $stries tries over $((now - sfirst)) s: given up" >&2
         cat "$tmp/out"; cat "$tmp/err" >&2
         return "$rc"
       fi
-      echo "gh: GitHub answered HTTP $(status_of "$tmp/err" "$tmp/out") (try $stries of ${DX_SERVER_TRIES:-4}): it waits ${wait} s and runs \`gh ${1:-} ${2:-}…\` again." >&2
+      echo "gh: GitHub answered HTTP $(status_of "$tmp/err" "$tmp/out") (try $stries of $smax): it waits ${wait} s and runs \`gh ${1:-} ${2:-}…\` again." >&2
       sleep "$wait"
       continue
     fi
@@ -347,6 +351,9 @@ FAKE
   rm -f "$t/n"
   rc=0; out=$("${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=3 LIMIT="Server Error (HTTP 503)" bash "$SELF" pr view 1 2>&1) || rc=$?
   case $out in *"::error::GitHub answered HTTP 503 to \`gh pr view…\` for 3 tries over "*) check "$rc $(cat "$t/n")" "1 3" "a 503 that lasts: given up after DX_SERVER_TRIES, with gh's status" ;; *) check "$out" "the ::error:: line" "a 503 that lasts: given up" ;; esac
+  rm -f "$t/n"
+  rc=0; "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=lots LIMIT="(HTTP 502)" bash "$SELF" pr view 1 >/dev/null 2>&1 || rc=$?
+  check "$rc $(cat "$t/n")" "1 4" "DX_SERVER_TRIES that is no number: the default 4"
   printf '{"message": "502 Bad Gateway"}\n' > "$t/o"; printf 'gh: (HTTP 502)\n' > "$t/e"
   check "$(limit_of /dev/null "$t/o") $(limit_of "$t/e" /dev/null)" "server server" "a 5xx, in stderr or GitHub's JSON answer"
   printf 'body: HTTP 502 in an issue\n' > "$t/o"
