@@ -4842,9 +4842,20 @@ def second_record(answer, head):
     answer = answer if isinstance(answer, dict) else {}
     proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
     tests = answer.get("tests") if isinstance(answer.get("tests"), dict) else {}
+    # #1421: what it finds the change widens (its own reading, beside
+    # git's) and, for each ask (autonomy.engine_asks), whether the sealed
+    # issue asks for it: `yes`, `no` or `unsure`; anything else is dropped,
+    # which G7 reads as not asked.
+    widens = answer.get("widens") if isinstance(answer.get("widens"), list) else []
+    asked = {}
+    for item in answer.get("asked") if isinstance(answer.get("asked"), list) else []:
+        if isinstance(item, dict) and isinstance(item.get("ask"), str) and item.get("answer") in ("yes", "no", "unsure"):
+            asked.setdefault(item["ask"].strip()[:300], item["answer"])
     return {"sha": head, "blocking": answer.get("blocking") is not False,
             "proves": {k: proves.get(k) is True for k in ("access", "no-way-back")},
             "tests": {k: [str(p)[:200] for p in (tests.get(k) or []) if isinstance(p, str)][:5] for k in ("access", "no-way-back")},
+            "widens": [one_line(w, 300) for w in widens if isinstance(w, str) and w.strip()][:20],
+            "asked": dict(list(asked.items())[:40]),
             "summary": one_line(str(answer.get("summary") or ""), 1500)}
 
 
@@ -4854,8 +4865,15 @@ def second_comment(record, run_url=""):
     said = "does not block" if record.get("blocking") is False else "blocks"
     proved = ", ".join(k for k, v in (record.get("proves") or {}).items() if v) or "nothing"
     run = f" ([run]({run_url}))" if run_url else ""
+    # #1421: what the change widens and whether the issue asks for it.
+    asked = record.get("asked") or {}
+    widens = record.get("widens") or []
+    lines = "".join(f"- {one_line(a, 300)}: {'asked by the issue' if v == 'yes' else 'not asked' if v == 'no' else 'unsure'}\n"
+                    for a, v in asked.items())
+    lines += "".join(f"- It widens, as it reads it: {one_line(w, 300)}\n" for w in widens)
+    lines = f"\n{lines}" if lines else ""
     text = (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
-            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n\n"
+            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n{lines}\n"
             f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
     return text
 
@@ -6354,11 +6372,14 @@ def fixable_refusal(why):
     decide's reason: `criteria` (the review does not find a criterion
     met), `description` (the description does not match the code),
     `untested` (a criterion's test no required check runs, criteria_unmet),
-    `evidence` (#1391: a product's reason lacks its evidence, decide), or
-    "" for anything else, which stays a person's. Pure."""
+    `evidence` (#1391: a product's reason lacks its evidence, decide),
+    `widening` (#1421: the engine's change widens what its issue does not
+    ask for, each named), or "" for anything else, which stays a person's. Pure."""
     why = str(why or "").strip()
     if why.startswith(EVIDENCE_MISSING):
         return "evidence"
+    if why.startswith(WIDENING_NOT_ASKED):
+        return "widening"
     if why == "the description does not match the code":
         return "description"
     if REFUSAL_CRITERIA.match(why):
@@ -7165,6 +7186,16 @@ def refusal_note(refusal):
     kind = refusal["kind"]
     if kind == "description":
         return f"G7, the merge decision, refused to merge it: {why}."
+    if kind == "widening":
+        return (f"G7, the merge decision, refused to merge it: {why}. Each of these is a control of the engine this change touches "
+                "or something it widens (a permission, a secret, a lane or a limit) that the second review, by another model, does not "
+                "find the accepted issue asks for (#1421). Take out of the change each one the issue's PRD and Spec do not ask for; keep "
+                "only what they ask, and make plain in the code and the description where they ask it. When the issue does need it and "
+                "does not say so, stop and say which widening it needs and why: its issue is asked in words.")
+    if kind == "evidence" and "the second review blocks" in why:
+        return (f"G7, the merge decision, refused to merge it: {why}. The second review, by another model, read the diff, the sealed "
+                "PRD and the Spec and found what is above (#1421). Fix it in the code and its tests, as the PRD and the Spec say it; "
+                "the second review reads the new head again.")
     if kind == "evidence":
         return (f"G7, the merge decision, refused to merge it: {why}. This change touches a reason (Security, Access, Rules or No way "
                 "back) that is proved by evidence, not by a person (#1391). For Access or Security, add a test that shows an unauthorised "
@@ -14824,6 +14855,15 @@ def main(argv):
                                     review_record(os.environ.get("CRITERIA_VERDICT", "")), body,
                                     widening=read_lines("WIDENING") if os.environ.get("WIDENING") else None)
         print("true" if asked else "false")
+        return 0
+    if argv[:1] == ["engine-asks"]:
+        # #1421, for claude-review.yml's second brief: what the engine's
+        # change asks the second review (its controls and widenings, from
+        # FILES and WIDENING), one per line; nothing outside the engine.
+        read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+        if pol.get("engine") and pol.get("where"):
+            for line in autonomy.engine_asks(pol, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else None):
+                print(line)
         return 0
     if argv[:1] == ["second-comment"]:
         # #1391: the second review's comment from its structured answer
