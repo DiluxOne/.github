@@ -150,3 +150,10 @@ def test_c2_an_issue_with_no_lane_waits_on_the_acceptance_and_mentions_the_maint
     assert waits["what"] == waiting.action("an acceptance")
     assert waits["who"] == ["soydiloreto"]
     assert not log.exists()
+
+
+def test_c2_a_label_that_only_contains_lane_is_no_lane_and_nothing_is_read(tmp_path, monkeypatch):
+    waiting, waits, log, _ = board(tmp_path, monkeypatch, pull_request(["release-lane:x", "dependabot-red"]))
+    assert waits["what"] == waiting.action("an acceptance")
+    assert waits["who"] == ["soydiloreto"]
+    assert not log.exists()
