@@ -638,8 +638,8 @@ class NotWritten(RuntimeError):
 
 def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=None, rand=None):
     """Write the job's `changes` on a board with a compare-and-swap (#1441).
-    read() gives (comment id, body, updated_at), None as the id when there is
-    no board; patch(id, text) writes it (creates it when the id is None);
+    read(check) gives (comment id, body, updated_at), None as the id when
+    there is no board (check: the read just before or after the write); patch(id, text) writes it (creates it when the id is None);
     render(state) is the comment's text. One attempt reads the board, applies
     the changes (merge_changes, over the state the first attempt read),
     reads it again and writes only when the id, `updated_at` and the body's
@@ -654,7 +654,7 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
     first = None
     keys = set() if callable(changes) else set(changes)
     for n in range(1, attempts + 1):
-        cid, body, at = read()
+        cid, body, at = read(False)
         st, ok = parse_state(body)
         if not ok:
             raise HandEdited("the board's state was edited by hand while it was being written")
@@ -669,10 +669,10 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
             first = st if first is None else first
             want = merge_changes(st, first, ch)
         text = render(want)
-        cid2, body2, at2 = read()
+        cid2, body2, at2 = read(True)
         if (cid2, at2, sha(body2 or "")) == (cid, at, sha(body or "")):
             patch(cid, text)
-            back, ok = parse_state(read()[1])
+            back, ok = parse_state(read(True)[1])
             if ok and _holds(back, want, ch):
                 return want
         if n < attempts:
@@ -1145,6 +1145,40 @@ def board_comment(repo, number, comments=None):
     """(id, body) of dilux-bot's board comment, or (None, "")."""
     found = [c for c in (bot_comments(repo, number) if comments is None else comments) if c[1].startswith(BOARD)]
     return found[-1] if found else (None, "")
+
+
+def board_read(repo, number, cid=None, tag="read"):
+    """(comment id, body, updated_at) of the board, for write_board (#1441):
+    the id from dilux-bot's comments when `cid` is None (a fresh read),
+    then the comment itself, its body and `updated_at`, in one read; (None,
+    "", None) when there is no board. Under RECEIPTS_FIXTURE, board.md and
+    its st_mtime_ns, logged as `tag` (a check before or after a write is
+    `check`, so the reads and writes logged before stay as they were)."""
+    if os.environ.get("RECEIPTS_FIXTURE"):
+        fixture_log(f"{tag} {number}")
+        path = os.path.join(os.environ["RECEIPTS_FIXTURE"], "comments", str(number), "board.md")
+        if not os.path.exists(path):
+            return None, "", None
+        return path, open(path, encoding="utf-8").read(), os.stat(path).st_mtime_ns
+    if cid is None:
+        cid = board_comment(repo, number)[0]
+        if cid is None:
+            return None, "", None
+    c = gh(f"repos/{repo}/issues/comments/{cid}")
+    return cid, c.get("body") or "", c.get("updated_at")
+
+
+def board_reader(repo, number):
+    """read(check=False) for write_board: a fresh read finds the board
+    anew; a check reads the comment the last read found (or looks again
+    when there was none, so a board that appeared meanwhile is seen)."""
+    last = [None]
+
+    def read(check=False):
+        got = board_read(repo, number, last[0] if check else None, "check" if check else "read")
+        last[0] = got[0]
+        return got
+    return read
 
 
 def put_board(repo, number, cid, text):
@@ -2220,18 +2254,21 @@ def main(argv):
         def render(st):
             if is_pr:
                 return pr_board_text(st, intact, raw)
+            if not ctx:
+                ctx.append(gather())
             ready, seal_, merged, auto, labels, held, lane = ctx[0]
             return board_text(number, ready, seal_, merged, auto, labels, held, st, intact, raw, lane)
         if not is_pr and mode != "migrate":
             ctx.append(gather())
 
-        def fresh():
-            """(comment id, state) read again, just before a write."""
-            c, text = board_comment(repo, number)
-            st, ok = parse_state(text)
-            if not ok:
-                raise RuntimeError("the board's state was edited by hand while it was being written")
-            return c, st
+        def put(changes):
+            """The job's changes written with the compare-and-swap (#1441):
+            a state edited by hand meanwhile stops it as before, exit 3."""
+            try:
+                return write_board(board_reader(repo, number), lambda c, text: put_board(repo, number, c, text), render, changes)
+            except HandEdited:
+                print("The board's state was edited by hand while it was being written: nothing is set on it.", file=sys.stderr)
+                raise SystemExit(3)
         if mode == "board":
             print(render(state))
             return 0
@@ -2250,9 +2287,7 @@ def main(argv):
             for pair in argv[2:]:
                 key, _, value = pair.partition("=")
                 changes[key] = json.loads(value) if value else None
-            cid, state = fresh()
-            state = set_keys(state, changes)
-            put_board(repo, number, cid, render(state))
+            put(changes)
             print(f"#{number}'s board: " + json.dumps(changes, sort_keys=True))
             return 0
         if mode == "migrate":
@@ -2260,12 +2295,7 @@ def main(argv):
             # back and compared, and only then taken off. Once more, it
             # finds none and does nothing (above).
             core = core_of(comments) if "autopilot:core-wait" in old else None
-            cid, st = fresh()
-            want = state_from_labels(old, st, core)
-            if want != st:
-                if not is_pr:
-                    ctx.append(gather())
-                put_board(repo, number, cid, render(want))
+            want = put(lambda st: {k: v for k, v in state_from_labels(old, st, core).items() if st.get(k) != v})
             back, ok = parse_state(board_comment(repo, number)[1])
             if not ok or any(back.get(k) != want.get(k) for k in FLOW_KEYS):
                 print(f"#{number}'s board does not hold what its labels said: they stay on it.", file=sys.stderr)
@@ -2278,8 +2308,7 @@ def main(argv):
             waits = json.loads(os.environ.get("WAITS_JSON") or "null")
 
             def put_waits(st):
-                c, now_ = fresh()
-                put_board(repo, number, c, render(set_keys(now_, {"waits": st.get("waits"), "mentioned": st.get("mentioned")})))
+                put({"waits": st.get("waits"), "mentioned": st.get("mentioned")})
             text = announce(state, waits, [b for _, b in comments], put_waits,
                             lambda t: post_comment(repo, number, t))
             print(f"#{number} waits on {(waits or {}).get('who') or (waits or {}).get('role') or 'nobody'}" + ("; mentioned" if text else ""))

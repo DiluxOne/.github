@@ -44,7 +44,7 @@ class Comment:
         self.before = {}
         self.after_patch = None
 
-    def read(self):
+    def read(self, check=False):
         self.reads += 1
         hook = self.before.get(self.reads)
         if hook:
@@ -114,3 +114,74 @@ def test_c1_merge_changes_counters_runs_and_the_rest():
     assert "asked" not in got and got["catchup"] is True
     # A counter reset is applied as written.
     assert rc.merge_changes({"rounds": 5}, {"rounds": 4}, {"rounds": 0})["rounds"] == 0
+
+
+# C2: a write whose comment changed since it was read reads again and retries.
+def stale_patch_free(c, changes):
+    """Write `changes` and return the patches this job made."""
+    before = len(c.patches)
+    write(c, changes)
+    return c.patches[before:]
+
+
+def test_c2_updated_at_changed_reads_again_and_retries():
+    c = Comment({"asked": True})
+    # Only `updated_at` moves (an edit that left the body the same).
+    c.before[2] = lambda: setattr(c, "at", c.at + 1)
+    mine = stale_patch_free(c, {"catchup": True})
+    # Reads: the first, the check that saw the change, the fresh read, its
+    # check, then the read-back after the one PATCH.
+    assert c.reads == 5 and len(mine) == 1
+    assert c.state() == {"asked": True, "catchup": True}
+
+
+def test_c2_body_changed_reads_again_and_patches_the_fresh_state():
+    c = Comment({"asked": True})
+    c.before[2] = c.other_writes({"asked": None, "core_wait": 9})
+    # The same updated_at, so only the body's hash shows the change.
+    c.before[2] = (lambda w: lambda: (w(), setattr(c, "at", 0)))(c.before[2])
+    mine = [p for p in stale_patch_free(c, {"catchup": True}) if "catchup" in p]
+    assert len(mine) == 1 and c.reads == 5
+    # No PATCH of the stale state (asked still there): the fresh one.
+    assert c.state() == {"core_wait": 9, "catchup": True}
+
+
+def fixture(tmp_path, state):
+    fx = tmp_path / "fx"
+    (fx / "comments" / "8").mkdir(parents=True)
+    (fx / "comments" / "8" / "board.md").write_text(rc.pr_board_text(state), encoding="utf-8")
+    return fx
+
+
+def board_state(fx):
+    st, ok = rc.parse_state((fx / "comments" / "8" / "board.md").read_text(encoding="utf-8"))
+    assert ok
+    return st
+
+
+def test_c2_state_set_on_a_fixture_board_changed_under_it(tmp_path, monkeypatch):
+    fx = fixture(tmp_path, {"rounds": 1})
+    for k, v in {"RECEIPTS_FIXTURE": str(fx), "GITHUB_REPOSITORY": "o/r", "NUMBER": "8", "ITEM": "pr"}.items():
+        monkeypatch.setenv(k, v)
+    real, calls = rc.board_read, []
+
+    def board_read(repo, number, *a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            # Another job writes its key between this job's read and its check.
+            path = fx / "comments" / "8" / "board.md"
+            path.write_text(rc.pr_board_text(dict(board_state(fx), catchup=True)), encoding="utf-8")
+        return real(repo, number, *a, **kw)
+    monkeypatch.setattr(rc, "board_read", board_read)
+    monkeypatch.setattr(rc.time, "sleep", lambda s: None)
+    assert rc.main(["state", "set", "swept_start=\"2026-12-21\"", "rounds=2"]) == 0
+    assert board_state(fx) == {"rounds": 2, "catchup": True, "swept_start": "2026-12-21"}
+    assert len(calls) == 5
+
+
+def test_c2_state_set_through_the_cli_still_writes(tmp_path):
+    fx = fixture(tmp_path, {"asked": True})
+    env = dict(os.environ, RECEIPTS_FIXTURE=str(fx), GITHUB_REPOSITORY="o/r", NUMBER="8", ITEM="pr")
+    r = subprocess.run([sys.executable, str(RECEIPTS), "state", "set", "catchup=true"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert board_state(fx) == {"asked": True, "catchup": True}
