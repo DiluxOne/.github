@@ -1,0 +1,127 @@
+"""A round reads the issue's acceptance again before it writes (#1375).
+
+Removing `accepted` holds the issue (#1189), but a round already under way
+read it only when it started. Now `autopilot.py still-accepted` asks again,
+in the `draft` job before the draft opens (between the Spec's agent and the
+work's) and in the `apply` job before the push: whether the issue still
+carries `accepted` and whether its PRD is still the one sealed with it. The
+steps run as written, their helper scripts and gh stood in; the command's
+own logic (`still_accepted`, its retries) runs from the real script."""
+import importlib.util
+from pathlib import Path
+
+import yaml
+from steps import run
+
+ROOT = Path(__file__).resolve().parents[2]
+WF = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8"))
+HELD_MARK = "<!-- dx-autopilot-held -->"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("autopilot_hold_before_push", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+AP = _load()
+
+
+def fn(name):
+    f = getattr(AP, name, None)
+    assert callable(f), f"scripts/autopilot.py has no {name}"
+    return f
+
+
+def issue(*labels, parent=None):
+    return {"number": 7, "labels": {"nodes": [{"name": n} for n in labels]}, "parent": parent, "body": "## PRD\n"}
+
+
+HELPER = """import json, os, sys
+with open(os.environ["DX_CALLS"], "a") as f:
+    f.write(json.dumps([{name!r}, *sys.argv[1:]]) + "\\n")
+{body}
+"""
+# still-accepted answers what the test says (STILL: its exit code, SAID:
+# its stdout); holder lets it through; anything else does nothing.
+AUTOPILOT = ("def still_accepted(): pass\n"
+             "cmd = sys.argv[1]\n"
+             "if cmd == 'still-accepted':\n"
+             "    print(os.environ.get('SAID', ''))\n"
+             "    sys.exit(int(os.environ.get('STILL', '0')))\n"
+             "elif cmd == 'holder': print('nobody holds it')\n")
+RECEIPTS = "if sys.argv[1:3] == ['state', 'get'] and sys.argv[3] == 'held': print(os.environ.get('WAS') or 'null')\n"
+
+
+def held_text(why="it carries no `accepted`"):
+    return f"{HELD_MARK}\nThe autopilot did not use this round's work on #7: {why}, so it is held."
+
+
+def job_step(job, key):
+    return next(s for s in WF["jobs"][job]["steps"] if key in (s.get("id"), s.get("name")))
+
+
+def run_step(tmp_path, job, key, still=0, said="", was=""):
+    """The step KEY of JOB, for issue #7 and its draft #9, with
+    still-accepted answering STILL (exit code) and SAID; WAS, the board's
+    `held` before."""
+    files = {".dx-central/scripts/autopilot.py": HELPER.format(name="autopilot.py", body=AUTOPILOT),
+             ".dx-central/scripts/receipts.py": HELPER.format(name="receipts.py", body=RECEIPTS),
+             ".dx-central/scripts/impact.py": HELPER.format(name="impact.py", body=""),
+             ".dx-central/scripts/issue-schema.py": HELPER.format(name="issue-schema.py", body="print('{}')")}
+    gh = ('case "$*" in\n'
+          "  *'--json comments'*) echo 0 ;;\n"
+          "  *'--json body'*) echo '## PRD' ;;\n"
+          "  *'.type.name'*) echo Bug ;;\n"
+          "esac")
+    exprs = {"steps.bot.outputs.token": "t", "needs.prep.outputs.issue": "7", "needs.prep.outputs.pr": "9",
+             "needs.draft.outputs.pr": "9", "needs.draft.outputs.branch": "fix/7-x", "needs.prep.outputs.branch": "fix/7-x",
+             "needs.prep.outputs.started": "2026-12-19T06:00:00Z", "needs.prep.outputs.lane": "human-issue"}
+    return run(job_step(job, key), tmp_path, central=False, files=files, stubs={"gh": gh, "git": "exit 0"}, exprs=exprs,
+               env={"STILL": str(still), "SAID": said, "WAS": was, "DX_BOT_APP": "dilux-bot", "GITHUB_REPOSITORY": "DiluxOne/x"})
+
+
+def comments(ran):
+    return [c for c in ran.of("gh") if c[:2] == ["issue", "comment"]]
+
+
+# --- C1: a round writing code, `accepted` removed: nothing pushed, held --
+
+def test_c1_still_accepted_holds_an_issue_without_accepted():
+    said = fn("still_accepted")(issue("autopilot", "bug"), 7, "match", "9")
+    assert said.startswith(HELD_MARK), said
+    assert "`accepted`" in said and "held" in said and "#9" in said and AP.AI_LINE in said, said
+    assert "not used" in said or "was not used" in said or "did not use" in said, said
+
+
+def test_c1_still_accepted_lets_an_accepted_issue_with_its_sealed_prd_go():
+    assert fn("still_accepted")(issue("accepted"), 7, "match", "9") == ""
+
+
+def test_c1_the_apply_step_pushes_nothing_once_accepted_is_removed(tmp_path):
+    ran = run_step(tmp_path, "apply", "applied", still=1, said=held_text())
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert ["still-accepted"] in ran.of("autopilot.py"), ran.calls
+    assert not [c for c in ran.of("autopilot.py") if c[0] not in ("holder", "still-accepted")], ran.calls
+    assert ran.output.get("held", "").startswith(HELD_MARK), ran.output
+
+
+def test_c1_the_board_says_held_and_the_issue_is_told_once(tmp_path):
+    ran = run_step(tmp_path, "apply", "applied", still=1, said=held_text())
+    sets = [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]]
+    assert sets and sets[0][2].startswith("held="), ran.calls
+    said = comments(ran)
+    assert len(said) == 1 and said[0][2] == "7", ran.calls
+    assert said[0][said[0].index("--body") + 1].startswith(HELD_MARK)
+    # Already held on its board: noted again, said no second time.
+    again = run_step(tmp_path / "again", "apply", "applied", still=1, said=held_text(), was='"2026-12-19T06:30:00Z"')
+    assert not comments(again), again.calls
+
+
+def test_c1_the_end_rule_writes_no_second_comment_for_this_hold():
+    # The step said it on the issue; the end only notes the verdict, and
+    # leaves the pull request as it was. A person's hold (#488) is said as before.
+    end = fn("held_end_comment")
+    assert end(held_text()) == ""
+    assert end("a person claimed it") == AP.held_comment("a person claimed it")

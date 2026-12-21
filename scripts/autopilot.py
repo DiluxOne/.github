@@ -369,6 +369,74 @@ def unaccepted(issue, number, pr=""):
             f"Nothing runs on {where} until a maintainer adds `accepted` again, which resumes it from where it stopped.\n\n{AI_LINE}")
 
 
+def still_accepted(issue, number, seal, pr=""):
+    """The issue's comment when a round under way must not write (#1375),
+    "" when it may. Asked before the draft opens and before the push: the
+    issue still carries `accepted` and its PRD is the one sealed with it.
+    SEAL is `receipts.py verify-prd`'s word on the issue's body ("match",
+    "changed", "unsealed"). A lane's own issue (a `lane:` label, or a
+    parent: the exemption `unaccepted` makes) is the lane's, never checked
+    against a seal. An accepted issue whose seal is not "match" is held:
+    it fails closed. The comment quotes no issue text. Pure."""
+    names = [str(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or [])]
+    if any(n.startswith("lane:") for n in names) or issue.get("parent"):
+        return ""
+    if "accepted" not in names:
+        why = "it carries no `accepted`"
+    elif seal == "match":
+        return ""
+    elif seal == "changed":
+        why = "its PRD changed since it was accepted"
+    else:
+        why = "its PRD carries no seal of its acceptance"
+    where = f"its pull request #{pr}" if pr else "its pull request"
+    return (f"{HELD_MARK}\nThe autopilot did not use this round's work on #{number}: {why}, so it is held. "
+            f"Nothing of this round was pushed, and {where} stays as it was. "
+            f"A maintainer adds `accepted` again to resume it, from the PRD as it stands then.\n\n{AI_LINE}")
+
+
+STILL_TRIES, STILL_PAUSE = 3, 10
+
+
+def read_still_accepted(read, seal_of, sleep, number, pr=""):
+    """(exit code, text) of `still-accepted`: READ() gives the issue
+    (autonomy.read_issue), SEAL_OF(body) verify-prd's word; each is tried
+    STILL_TRIES times, STILL_PAUSE seconds apart (SLEEP), and a read still
+    failing is code 2 with why, never taken as accepted nor as held."""
+    def tried(what, call):
+        err = None
+        for t in range(STILL_TRIES):
+            try:
+                got = call()
+                if got:
+                    return got, None
+                err = "no answer"
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
+                err = str(e)[:200]
+            if t < STILL_TRIES - 1:
+                sleep(STILL_PAUSE)
+        return None, f"{what} could not be read after {STILL_TRIES} tries ({err})"
+    issue, why = tried(f"issue #{number}", read)
+    if why:
+        return 2, why
+    names = [str(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or [])]
+    seal = "match"
+    if "accepted" in names and not issue.get("parent") and not any(n.startswith("lane:") for n in names):
+        seal, why = tried(f"the seal of #{number}'s PRD", lambda: seal_of(issue.get("body") or ""))
+        if why:
+            return 2, why
+    said = still_accepted(issue, number, seal, pr)
+    return (1, said) if said else (0, "")
+
+
+def held_end_comment(held):
+    """What the end rule says on the pull request (or the issue) for HELD,
+    the run's `held` output: a person's hold (#488) as before; "" for a
+    hold of `accepted` (#1375), which its step already said once on the
+    issue, so the pull request stays as it was. Pure."""
+    return "" if held.startswith(HELD_MARK) else held_comment(held)
+
+
 def which_lane(policy, issue, run, repository, autopilot_var, own_bug=False, own_why=""):
     """(lane, why): the lane the autopilot works the issue under. A lane's
     own issue (its `lane:` label, its origin checked against GitHub by
@@ -12899,6 +12967,24 @@ def main(argv):
             print(said)
             return 1
         return 0
+    if argv[:1] == ["still-accepted"]:
+        # #1375: asked again before a round writes. Exit 0 when it may,
+        # 1 with the issue's held comment on stdout, 2 when the issue or
+        # its seal could not be read after the retries (why on stdout).
+        def seal_of(body):
+            path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), f"still-accepted-{number}.md")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            done = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "verify-prd"], capture_output=True, text=True,
+                                  env=dict(os.environ, NUMBER=str(number), BODY=path, GITHUB_REPOSITORY=repo))
+            word = (done.stdout.strip().splitlines() or [""])[-1]
+            if done.returncode == 2 or word not in ("match", "changed", "unsealed"):
+                raise RuntimeError(f"verify-prd: {word[:200] or done.stderr.strip()[:200]}")
+            return word
+        code, said = read_still_accepted(lambda: autonomy.read_issue(repo, number), seal_of, time.sleep, number, pr)
+        if said:
+            print(said)
+        return code
     if argv[:1] == ["holder"]:
         # Whether a person holds the issue (#488): exit 0 when nobody does,
         # 1 when one does (why on stdout), 2 when it could not be read, which
@@ -14331,8 +14417,11 @@ def main(argv):
         if os.environ.get("HELD"):
             # A person took the issue mid-run (#488): the run stepped aside
             # before it wrote, and says so where it works.
+            # #1375: a hold of `accepted` was said on the issue by its step.
             target = ("pr", pr) if pr else ("issue", number)
-            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", held_comment(os.environ["HELD"]))
+            said = held_end_comment(os.environ["HELD"])
+            if said:
+                gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", said)
             if os.environ.get("GITHUB_OUTPUT"):
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                     fh.write("verdict=held\n")

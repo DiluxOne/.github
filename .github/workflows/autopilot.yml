@@ -2795,6 +2795,30 @@ jobs:
           rc=0
           held=$(python3 .dx-central/scripts/autopilot.py holder) || rc=$?
           if [ "$rc" -ne 0 ]; then echo "The autopilot steps aside: $held"; echo "held=$held" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # #1375: removing `accepted` holds the issue (#1189), and a round
+          # under way reads it again here, before the description, the push,
+          # the intents and the labels: the issue still carries `accepted`
+          # and its PRD is the one sealed with it (autopilot.py
+          # still-accepted; a lane's own issue is the lane's). Held: nothing
+          # is pushed and nothing applied, `held` goes on the issue's board
+          # (as prep's hold, so adding `accepted` again resumes it) with one
+          # comment per hold, and the end writes no further round. Unread
+          # after its retries: nothing is pushed either, and the run's end
+          # says why. Scripts older than it go on as before.
+          if grep -q '^def still_accepted' .dx-central/scripts/autopilot.py; then
+            rc=0; said=$(python3 .dx-central/scripts/autopilot.py still-accepted) || rc=$?
+            if [ "$rc" -eq 1 ] && [[ "$said" == "<!-- dx-autopilot-held -->"* ]]; then
+              echo "#$NUMBER is held: this round's work is not pushed."
+              was=$(python3 .dx-central/scripts/receipts.py state get held 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+              python3 .dx-central/scripts/receipts.py state set "held=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
+                || echo "::warning::#$NUMBER's board: its hold could not be noted, so adding \`accepted\` again will not resume it by itself."
+              [ -n "$was" ] || gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$said" >/dev/null || true
+              echo "held=<!-- dx-autopilot-held --> #$NUMBER is held: it is no longer accepted as it was." >> "$GITHUB_OUTPUT"; exit 0
+            elif [ "$rc" -ne 0 ]; then
+              echo "::warning::Whether #$NUMBER is still accepted could not be read: $said"
+              echo "why=Whether #$NUMBER is still accepted could not be read (${said:0:200}), so nothing of this round was pushed." >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
           # #924 C3: the agent's rewrite of the description (`describe`) is
           # set before its commits are pushed, so the review the push starts
           # reads it; with no commit, apply adds `review:full` first, so the
