@@ -78,6 +78,86 @@ def test_c7_the_record_is_read_at_the_head():
 def test_c7_the_sweep_redecides_them():
     wf = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8")
     assert "stale verdict" in wf.lower()
-    import inspect
-    body = inspect.getsource(ap.sweep_decision_rerun)
-    assert "stale_verdicts(" in body and "rereview_apply(" in body and "verdict_rerun_policy" in body
+
+
+OLD = "0" * 16
+
+
+def sweep(monkeypatch, reasons, fail=(), jobs=True):
+    """sweep_decision_rerun on one open pull request (#5) whose verdict came
+    from policy OLD, with GitHub's writes failing for FAIL ("rereview",
+    "rerun"): what it wrote on the board and what it returns."""
+    board = {"person_merges": "Access: x: a person merges it", "person_merges_head": H, "person_merges_policy": OLD}
+    writes, calls = [], []
+    node = {"number": 5, "isDraft": False, "headRefOid": H, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
+    record = {"sha": H, **({"reasons": REASONS} if reasons else {})}
+    comments = [{"user": {"login": ap.BOT}, "body": f"{ap.REVIEW_MARK}\n<!-- dx-review-record {json.dumps(record)} -->"}]
+
+    def gh(*args, input_text=None):
+        calls.append(args)
+        if args[:2] == ("api", "graphql"):
+            return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [node]}}}})
+        if "comments" in args[1]:
+            return json.dumps(comments)
+        if "head_sha=" in args[1]:
+            return json.dumps({"workflow_runs": [{"id": 77, "status": "completed"}]})
+        if args[1].endswith("/jobs?filter=latest&per_page=100"):
+            return json.dumps({"jobs": [{"id": 88, "name": "x / " + ap.DECISION_JOB}] if jobs else []})
+        if args[:3] == ("api", "-X", "POST"):
+            if "rerun" in fail:
+                raise RuntimeError("HTTP 403: too old")
+            return ""
+        raise AssertionError(args)
+
+    def rereview(repo, n, head, body, b):
+        calls.append(("rereview", n))
+        if "rereview" in fail:
+            raise RuntimeError("HTTP 502")
+        return True
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item: (dict(board), True))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item, **keys: (writes.append(keys), board.update({k: v for k, v in keys.items()})))
+    monkeypatch.setattr(ap, "rereview_apply", rereview)
+    monkeypatch.setattr(ap, "pr_json", lambda repo, n, fields: {"body": "x"})
+    monkeypatch.setattr(ap, "checks_done_green", lambda rollup, but_decision=False: True)
+    monkeypatch.setattr(ap, "decision_rerun", lambda node, st, ref: ("", "nothing waits on a decision"))
+    failed = ap.sweep_decision_rerun("o/r", "f" * 40)
+    return board, writes, calls, failed
+
+
+def marked(board):
+    return board.get("verdict_rerun_policy") == ap.verdict_digest()
+
+
+def test_c7_the_sweep_asks_a_review_then_marks(monkeypatch):
+    board, writes, calls, failed = sweep(monkeypatch, reasons=False)
+    assert ("rereview", 5) in calls and marked(board) and failed == []
+    assert ap.stale_verdicts([{"number": 5, "head": H, "board": board}], {}, ap.verdict_digest()) == []
+
+
+def test_c7_a_failed_review_ask_is_tried_again(monkeypatch):
+    board, writes, calls, failed = sweep(monkeypatch, reasons=False, fail=("rereview",))
+    assert not marked(board) and failed == [5]
+    assert ap.stale_verdicts([{"number": 5, "head": H, "board": board}], {}, ap.verdict_digest()) != []
+
+
+def test_c7_the_sweep_reruns_the_decision_then_marks(monkeypatch):
+    board, writes, calls, failed = sweep(monkeypatch, reasons=True)
+    assert any(c[:3] == ("api", "-X", "POST") for c in calls) and marked(board) and failed == []
+
+
+def test_c7_no_completed_run_is_left_to_the_next_sweep(monkeypatch):
+    board, writes, calls, failed = sweep(monkeypatch, reasons=True, jobs=False)
+    assert not marked(board) and writes == []
+    assert ap.stale_verdicts([{"number": 5, "head": H, "board": board}], {}, ap.verdict_digest()) != []
+
+
+def test_c7_a_refused_rerun_asks_a_review_instead(monkeypatch):
+    board, writes, calls, failed = sweep(monkeypatch, reasons=True, fail=("rerun",))
+    assert ("rereview", 5) in calls and marked(board) and failed == []
+
+
+def test_c7_a_refused_rerun_and_review_are_tried_again(monkeypatch):
+    board, writes, calls, failed = sweep(monkeypatch, reasons=True, fail=("rerun", "rereview"))
+    assert not marked(board) and failed == [5]

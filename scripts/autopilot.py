@@ -1994,6 +1994,26 @@ def stale_verdicts(boards, records, digest):
     return out
 
 
+def stale_rereview(repo, n, head, board, digest):
+    """#1391 C7: a full review asked for pull request N at HEAD, whose
+    verdict came from another policy, then `verdict_rerun_policy` = DIGEST
+    on its board, in that order: a review that could not be asked for
+    leaves the mark unwritten, so the next sweep tries again. True when
+    both were done."""
+    try:
+        rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board)
+    except (RuntimeError, ValueError, KeyError) as err:
+        print(f"::warning::#{n}: the review could not be asked for ({str(err)[:200]}); the next sweep tries again.")
+        return False
+    print(f"#{n}: its verdict came from another policy: a full review is asked for, and its decision follows.")
+    try:
+        set_board(repo, n, "pr", verdict_rerun_policy=digest)
+    except RuntimeError as err:
+        print(f"::warning::#{n}: {str(err)[:200]}")
+        return False
+    return True
+
+
 def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
@@ -2030,22 +2050,20 @@ def sweep_decision_rerun(repo, latest_ref):
         what, why = decision_rerun(node, st, latest_ref)
         # #1391 C7: a verdict an older policy gave is decided again, once
         # per digest: a review first when its record lacks the `reasons`.
+        # `verdict_rerun_policy` is written only once its action was taken
+        # (the review asked for, or the decision re-run), so a failure, or
+        # a head with no completed run yet, is tried again by the next sweep.
         stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what else []
         if stale:
             try:
                 comments = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100") or "[]")
                 stale = stale_verdicts([{"number": n, "head": head, "board": st}], {n: record_at(comments, head)}, digest)
-                set_board(repo, n, "pr", verdict_rerun_policy=digest)
             except (RuntimeError, ValueError) as err:
                 print(f"::warning::#{n}: its stale verdict could not be handled ({str(err)[:200]}); the next sweep tries again.")
                 failed.append(n)
                 continue
             if stale and stale[0]["action"] == "rereview":
-                try:
-                    rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", st)
-                    print(f"#{n}: its verdict came from another policy and its review has no reasons: a full review is asked for.")
-                except (RuntimeError, ValueError, KeyError) as err:
-                    print(f"::warning::#{n}: the review could not be asked for ({str(err)[:200]}).")
+                if not stale_rereview(repo, n, head, st, digest):
                     failed.append(n)
                 continue
             what, why = "rerun", "its verdict came from another policy: it is decided again"
@@ -2063,16 +2081,27 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
             continue
         run_id, job_id = found
+        done = {}
         try:
             gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
             print(f"#{n}: the decision of run {run_id} runs again.")
+            if stale:
+                done["verdict_rerun_policy"] = digest
         except RuntimeError as err:
+            if stale:
+                # A stale verdict whose run is too old to re-run: a full
+                # review asks for a new decision instead; marked only when
+                # it was asked for.
+                print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}): a full review is asked for instead.")
+                if not stale_rereview(repo, n, head, st, digest):
+                    failed.append(n)
+                continue
             # Refused (a run too old to re-run, say): tried once for this
             # head and release all the same, so the sweep never asks again
             # every hour; the board still says what waits.
             print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}); a person or a new push decides it.")
         try:
-            set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None)
+            set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None, **done)
         except RuntimeError as err:
             print(f"::warning::{str(err)[:200]}")
             failed.append(n)
