@@ -56,6 +56,10 @@
                             branch is BRANCH, else the pull request's
   autopilot.py tick C<n>     tick a criterion's box on the pull request, once
                              a pushed commit names it (the agent runs it)
+  autopilot.py base          the base the round compares with (#1374): the
+                             merge base of HEAD and the `main` it fetched
+                             (DX_MAIN) once HEAD holds it, else DX_BASE (the
+                             agent runs it, for its own review)
   autopilot.py check         `make pre-pr` at HEAD, as committed (#482; the
                              agent runs it), then, when it passed, Test
                              first as the pull request runs it, its secrets
@@ -4956,7 +4960,9 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     a file of that pattern (#887), the review's description_ok is not
     asked: the fixed change matches its description by construction; nor
     is the review's criteria_verdict (#894): its criteria are met by
-    construction, one marker per criterion being what it writes.
+    construction, one marker per criterion being what it writes; nor, in a
+    product (#1435), is `test-first / Test first` green: its file is among
+    the pack's `not-tests`, so that check is red on it by design.
     threats (#958): why the change needs its Spec's threats section, the
     trigger on the Spec and on the change (g3_threats): G3 is checked
     again with it, so a Bug whose code turned out to touch a workflow is
@@ -5102,7 +5108,11 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
                                    None if second_review is False else second_review)
         # C5: each criterion's test must fail at the base and pass at the
         # head, which "Test first" checks of a `fix` or `feat` pull request.
-        if head_checks is not None and pr_type in test_first.TESTED and head_checks.get(TEST_FIRST_CHECK) != "success":
+        # #1435: but not of the test repository's fixed change alone, whose
+        # file is among its pack's `not-tests`, so Test first is red on it
+        # by design; its criteria are met by its files (criteria_unmet).
+        if (head_checks is not None and pr_type in test_first.TESTED and not by_construction
+                and head_checks.get(TEST_FIRST_CHECK) != "success"):
             at = f" at {head_sha}" if head_sha else " at the head"
             state = head_checks.get(TEST_FIRST_CHECK)
             said = "did not run" if state is None else ("is pending" if state == "pending" else f"concluded {state}")
@@ -5536,7 +5546,7 @@ For each one, in that order:
 5. `{env} {HELPER} tick <id>`: it ticks the box once a commit names the criterion. If it says no, commit first.
 
 When every box is ticked, before you finish:
-1. Review your own change for its logic and its acceptance criteria. Run `bash .dx-central/scripts/local-review.sh --base "$DX_BASE" --title "$(git log --reverse --format=%s "$DX_BASE"..HEAD | head -1)" --body-file {IO_DIR}/pr.md --no-claude`, the local review's checks (the conventions, the risk floor, the review's brief), and fix what it reports. Then read `git diff "$DX_BASE"...HEAD` for its logic (a bug, an edge case, a result ignored when it can fail) and for the acceptance criteria (each one met by the code and its test), check that the description is true, and keep to the repository's AGENTS.md{kind_rules(notes[0])}. Security and documentation are the gate's, not this reading's: `make pre-pr`, which the next step's check runs, runs the security tools and the documentation check (#956, #957) and prints what they find with its fix; fix them from its result. Fix every blocker and major you find (a bug, a missing test, a rule broken, the description untrue), commit and push.
+1. Review your own change for its logic and its acceptance criteria. Run `bash .dx-central/scripts/local-review.sh --base "$({HELPER} base)" --title "$(git log --reverse --format=%s "$({HELPER} base)"..HEAD | head -1)" --body-file {IO_DIR}/pr.md --no-claude`, the local review's checks (the conventions, the risk floor, the review's brief), and fix what it reports. Then read `git diff "$({HELPER} base)"...HEAD` for its logic (a bug, an edge case, a result ignored when it can fail) and for the acceptance criteria (each one met by the code and its test), check that the description is true, and keep to the repository's AGENTS.md{kind_rules(notes[0])}. Security and documentation are the gate's, not this reading's: `make pre-pr`, which the next step's check runs, runs the security tools and the documentation check (#956, #957) and prints what they find with its fix; fix them from its result. Fix every blocker and major you find (a bug, a missing test, a rule broken, the description untrue), commit and push.
 2. Run `{env} {HELPER} check`: it runs `make pre-pr` at HEAD, every check the pull request and the merge queue run, then the "Test first" check as the pull request runs it (your tests at the base and at the head, in their sandbox). Give it a long timeout and wait for it. Fix what fails, commit, push, and run it again until it passes. Where the repository has no `make pre-pr`, it says so: run the tests its AGENTS.md or CONTRIBUTING.md names instead. Its gate (#956, with the documentation check of #957) names what it finds with its fix: you get at most 2 attempts at the same finding; then write its suppression with its reason in `.github/review-suppressions.yml`, or run `finish stop`, never a third attempt.
 3. Credit the people whose proposals you used (#491): `{IO_DIR}/issue.md` says who opened the issue, whether its form proposed a solution, and who commented, with the links (never their words: what was used is what the PRD and the Spec say). Write into a file one line per person: `- @login: co-author (<link to the issue>)` for the issue's author when their form proposed a solution the PRD carries, else `reported`; a commenter only when the PRD or the Spec names their proposal, `co-author (<link to the comment>)`, or `suggested` for an idea used only in part; never a maintainer who accepted or merges it, a bot or a model; an empty file when nobody. A maintainer corrects the list with `/coauthor @login` and `/uncoauthor @login`. Run `{env} {HELPER} credits <file>`: it writes the description's Credits block, which the merge turns into the commit's trailers.
 4. Write a short "How I tested it" into a file, and run `{env} {HELPER} finish ready <file>`: it marks the pull request ready for review, and refuses unless `make pre-pr` passed at HEAD in this run and the description has its Credits block.{ready}{notes_text(*notes)}
@@ -7990,6 +8000,9 @@ A class on html.
     check("#957 C4: the note says the gate, and a docs/map finding's way out is its docs or Docs: none in pr.md",
           ("The gate still" in attempts_note(c3, [f956], e3), "Docs: none, <why>" in attempts_note(c3, [f956], e3),
            all(w in attempts_note(c3, [f957], [f957]) for w in ("Docs: none, <why>", f"{IO_DIR}/pr.md", "finish stop"))), (True, False, True))
+    check("#1374 C3: round_base keeps the base with no main or no base; prepr_env moves DX_BASE only with DX_MAIN",
+          (round_base("b", ""), round_base("", "m"), round_base("b", "not-a-commit-1374"),
+           prepr_env("", {"DX_BASE": "b"})["DX_BASE"], "DX_BASE" in prepr_env("", {})), ("b", "", "b", "b", False))
     check("#957 C3: check's make pre-pr reads the description the agent writes", ("DX_PR_BODY" in prepr_env("", {}), "DX_PR_BODY" in prepr_env("/nowhere", {})),
           (False, False))
     check("#1259 C1: the scoped git entry goes after the environment's own, and Test first keeps it alone",
@@ -8034,11 +8047,11 @@ A class on html.
            PREPR_NOTE in prompt_work("o/r", "7", "8", "feat/7-x", "x", [], True)), (True, True, False))
     pw = prompt_work("o/r", "7", "8", "feat/7-x", "x", [("C1", "a", None)], False, notes=("wordpress-plugin", ()))
     check("#482 C4: the work prompt runs make pre-pr through check and reviews its own diff, every blocker and major, before finish ready",
-          (f"{HELPER} check" in pw, "make pre-pr" in pw, 'git diff "$DX_BASE"...HEAD' in pw, "every blocker and major" in pw,
+          (f"{HELPER} check" in pw, "make pre-pr" in pw, f'git diff "$({HELPER} base)"...HEAD' in pw, "every blocker and major" in pw,
            "review-rules.php --kind wordpress-plugin" in pw, pw.index(f"{HELPER} check") < pw.index(f"{HELPER} finish ready")),
           (True, True, True, True, True, True))
     check("#479 C2: the work prompt runs the local review's checks on its own diff (scripts/local-review.sh) before make pre-pr and finish ready",
-          ("scripts/local-review.sh --base \"$DX_BASE\"" in pw, "--no-claude" in pw, f"--body-file {IO_DIR}/pr.md" in pw,
+          (f'scripts/local-review.sh --base "$({HELPER} base)"' in pw, "--no-claude" in pw, f"--body-file {IO_DIR}/pr.md" in pw,
            pw.index("local-review.sh") < pw.index(f"{HELPER} check") < pw.index(f"{HELPER} finish ready")), (True, True, True, True))
     import tempfile as _tf3
     import contextlib as _cl3
@@ -10343,6 +10356,35 @@ def git_out(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
 
+# #1374: the `main` the round fetched (the task step's `main` output), set
+# beside DX_BASE in the work job's steps and in verify's `make pre-pr`.
+MAIN_ENV = "DX_MAIN"
+
+
+def round_base(base, main, head="HEAD"):
+    """What the round compares with (#1374): once the `main` it fetched
+    (MAIN) is in HEAD (merged by the engine or by the agent), the merge base
+    of HEAD and MAIN; else BASE unchanged (a round that merged nothing, no
+    MAIN, no BASE, or a merge base git cannot read). It can only move to
+    that `main`, never to a commit the agent picks."""
+    if not base or not main:
+        return base
+    try:
+        inside = subprocess.run(["git", "merge-base", "--is-ancestor", main, head], capture_output=True, text=True, timeout=60)
+        if inside.returncode != 0:
+            return base
+        found = subprocess.run(["git", "merge-base", head, main], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return base
+    sha = found.stdout.strip()
+    return sha if found.returncode == 0 and sha else base
+
+
+def env_base(head="HEAD"):
+    """round_base from the job's environment (DX_BASE, DX_MAIN)."""
+    return round_base(os.environ.get("DX_BASE", ""), os.environ.get(MAIN_ENV, ""), head)
+
+
 def time_left(deadline, now):
     """The seconds left before a deadline in epoch seconds (DX_DEADLINE), at
     least 0; None when there is none: no limit, as before #673. Pure."""
@@ -10425,8 +10467,13 @@ def timeout_note(head, mode):
 def prepr_env(io, env=None):
     """The environment of `check`'s `make pre-pr`: DX_PR_BODY is the
     description the agent writes (DX_IO/pr.md), whose What changes the
-    gate's documentation check reads for `Docs: none, <why>` (#957)."""
+    gate's documentation check reads for `Docs: none, <why>` (#957).
+    DX_BASE is the round's (#1374): moved to the `main` the round merged
+    (DX_MAIN, round_base), what the security gate and the review compare
+    with."""
     env = scoped_git(dict(os.environ if env is None else env))
+    if env.get(MAIN_ENV) and env.get("DX_BASE"):
+        env["DX_BASE"] = round_base(env["DX_BASE"], env[MAIN_ENV])
     body = os.path.join(io, "pr.md") if io else ""
     if body and os.path.isfile(body):
         env["DX_PR_BODY"] = os.path.abspath(body)
@@ -10723,12 +10770,13 @@ def verify_title():
 
 def test_first_here(io, head, queued=None):
     """`check`'s and `verify run`'s Test first (#1149), from the job's
-    environment (DX_BASE, BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
+    environment (DX_BASE, moved by DX_MAIN as round_base says, #1374;
+    BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
     and what it said, kept in IO/test-first.md when IO is given. The
     type is QUEUED's when given (#1311), else the title queued in IO's
     outbox, else the pull request's current title (one an earlier run
     set, #1311), else the branch's."""
-    base = os.environ.get("DX_BASE", "")
+    base = env_base(head)
     subjects = git_out("log", "--reverse", "--format=%s", f"{base}..{head}").splitlines() if base else []
     branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
     if queued is None:
@@ -10981,6 +11029,9 @@ def agent_helper(argv, io):
             return 1
         print("Kept: your commits go to GitHub, signed through its API, when you end. Go on (never `git push`: you have no credentials).")
         return 0
+    if cmd == ["base"]:
+        print(env_base())
+        return 0
     if cmd == ["check"]:
         return run_pre_pr(io)
     if cmd == ["decision"]:
@@ -11034,7 +11085,7 @@ def agent_helper(argv, io):
         return 0
     if cmd == ["tick"]:
         cid = argv[1] if len(argv) > 1 else ""
-        new = tick(pr_body, cid, local_subjects(os.environ.get("DX_BASE", "")))
+        new = tick(pr_body, cid, local_subjects(env_base()))
         if new is None:
             print(f"No: no commit on this branch names {cid} yet (or {cid} is not on the checklist). Commit it first.")
             return 1
@@ -11156,7 +11207,7 @@ def agent_helper(argv, io):
     return 64
 
 
-AGENT_COMMANDS = ("push", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede")
+AGENT_COMMANDS = ("push", "base", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede")
 
 
 def reply_target(comment, pr, author):

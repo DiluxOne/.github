@@ -24,7 +24,10 @@ link markup, no HTML comment).
                         the G1 comment (with its fit mark) and the open
                         issues it depends on, which issue-accepted.yml
                         links as GitHub's relation (#1363, depends.py);
-                        BODY, ISSUES, NUMBER, RUN_URL
+                        BODY, ISSUES, NUMBER, RUN_URL; ACCEPTED=true when
+                        the issue carries the acceptance (#1459): never
+                        `awaiting-acceptance`, and the questions are for
+                        someone who decides
   prd-fit.py fixed      the fixed answer of the test repository (#1386), where
                         no model is called (autopilot.py `fixed`): enough,
                         no gap, no dependency
@@ -197,13 +200,21 @@ def checked(answer, ids, open_numbers, number):
     return {"gaps": gaps, "dependencies": deps}
 
 
-def outcome(body, answer, issues, number, run_url=""):
+# #1459: an accepted issue whose answers made it complete.
+ACCEPTED_TEXT = "It is accepted, sealed with its answers: the autopilot starts."
+
+
+def outcome(body, answer, issues, number, run_url="", accepted=False):
     """What the fit decides (#1347): the labels, the G1 comment and the
     dependencies. With a gap, `incomplete` and one comment that asks every
     question with its proposed answer; with none, `awaiting-acceptance` and
     no question. An answer that is no answer (the model did not run) leaves
     the issue `awaiting-acceptance`, saying the check did not run (choice
-    1A): a broken check never blocks an issue. Pure."""
+    1A): a broken check never blocks an issue. ACCEPTED (#1459: the issue
+    carries the acceptance, its answers just rewritten and sealed): never
+    `awaiting-acceptance`, the acceptance stands and the autopilot starts
+    (the workflow's `apply` step), and the questions are for someone who
+    decides, whose answers are sealed again. Pure."""
     ids = criteria(body)
     open_numbers = {i.get("number") for i in (issues or []) if isinstance(i.get("number"), int)}
     got = checked(answer, ids, open_numbers, number)
@@ -213,15 +224,18 @@ def outcome(body, answer, issues, number, run_url=""):
         where = f" ([the run]({run_url}))" if run_url else ""
         text = (f"**Issue complete (G1):** the PRD has every section of the schema ({n} acceptance criteria). "
                 f"The check that it can be built as written did not run{where}, so nothing was asked. "
-                "It is `awaiting-acceptance`: the decision is a maintainer's.")
+                + (ACCEPTED_TEXT if accepted else "It is `awaiting-acceptance`: the decision is a maintainer's."))
         # No fit mark: the next edit runs the check again.
-        return {"ran": False, "enough": True, "add": ["awaiting-acceptance"], "remove": ["incomplete"],
+        return {"ran": False, "enough": True, "add": [] if accepted else ["awaiting-acceptance"],
+                "remove": ["incomplete", "awaiting-acceptance"] if accepted else ["incomplete"],
                 "comment": "\n".join([G1_MARK, text, "", AI]), "dependencies": []}
     deps = got["dependencies"]
     lines = []
     if got["gaps"]:
         lines.append(f"**Issue incomplete (G1):** the PRD has every section of the schema ({n} acceptance criteria), but it cannot be built from it as written. "
-                     "Answer these in one comment (the author, or a maintainer): the bot writes the answers into the PRD, for a maintainer to read before accepting it.")
+                     + ("Answer these in one comment (someone who decides here): the bot writes the answers into the PRD and seals it again, so the acceptance stays and the autopilot starts."
+                        if accepted else
+                        "Answer these in one comment (the author, or a maintainer): the bot writes the answers into the PRD, for a maintainer to read before accepting it."))
         lines.append("")
         for i, g in enumerate(got["gaps"], 1):
             name = g["criterion"] if g["criterion"] != "scope" else "Scope"
@@ -231,8 +245,8 @@ def outcome(body, answer, issues, number, run_url=""):
         add, remove = ["incomplete"], ["awaiting-acceptance"]
     else:
         lines.append(f"**Issue complete (G1):** the PRD has every section of the schema ({n} acceptance criteria) and it can be built from it as written. "
-                     "It is `awaiting-acceptance`: the decision is a maintainer's.")
-        add, remove = ["awaiting-acceptance"], ["incomplete"]
+                     + (ACCEPTED_TEXT if accepted else "It is `awaiting-acceptance`: the decision is a maintainer's."))
+        add, remove = ([], ["incomplete", "awaiting-acceptance"]) if accepted else (["awaiting-acceptance"], ["incomplete"])
     if deps:
         lines.append("")
         lines.append("It depends on the work of another open issue, written on it as its dependency (GitHub's \"blocked by\"): an accepted issue waits for it, and starts on its own once it closes as completed.")
@@ -289,6 +303,15 @@ def self_test():
     check("#1386: the fixed answer awaits acceptance, with its fit mark and no dependency",
           (o["add"], o["remove"], o["ran"], o["dependencies"], marked(o["comment"]), cached(body, o["comment"])),
           (["awaiting-acceptance"], ["incomplete"], True, [], [], True))
+    o = outcome(body, {"enough": True, "gaps": [], "dependencies": []}, issues, 5, accepted=True)
+    check("#1459: enough on an accepted issue: never awaiting-acceptance, incomplete off",
+          (o["add"], o["remove"], "autopilot starts" in o["comment"]), ([], ["incomplete", "awaiting-acceptance"], True))
+    o = outcome(body, "", issues, 5, "https://run/1", accepted=True)
+    check("#1459: 1A on an accepted issue: never awaiting-acceptance", (o["add"], o["remove"]), ([], ["incomplete", "awaiting-acceptance"]))
+    o = outcome(body, gap, issues, 5, accepted=True)
+    check("#1459: a gap on an accepted issue asks someone who decides, in one comment",
+          (o["add"], "Answer these in one comment (someone who decides here)" in o["comment"], "before accepting it" in o["comment"]),
+          (["incomplete"], True, False))
     print(f"{'FAILED' if failures else 'passed'}: {len(failures)} failure(s)")
     return 1 if failures else 0
 
@@ -323,7 +346,8 @@ def main(argv):
         print(json.dumps(SCHEMA, separators=(",", ":")))
         return 0
     if mode == "outcome":
-        print(json.dumps(outcome(read("BODY"), os.environ.get("OUT", ""), issues(), number, os.environ.get("RUN_URL", ""))))
+        print(json.dumps(outcome(read("BODY"), os.environ.get("OUT", ""), issues(), number, os.environ.get("RUN_URL", ""),
+                                 os.environ.get("ACCEPTED", "") == "true")))
         return 0
     if mode == "fixed":
         print(json.dumps(FIXED))

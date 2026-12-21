@@ -35,7 +35,8 @@ def self_review(text):
 def test_c4_the_self_review_asks_for_the_logic_and_the_criteria():
     step = self_review(prompt())
     assert "logic" in step and "acceptance criteri" in step, step
-    assert 'git diff "$DX_BASE"...HEAD' in step and "local-review.sh" in step
+    # #1374: the round's base, moved to the `main` it merged.
+    assert f'git diff "$({ap.HELPER} base)"...HEAD' in step and "local-review.sh" in step
 
 
 def test_c4_it_points_to_the_gates_result_for_security_and_documentation():
