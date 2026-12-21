@@ -295,3 +295,14 @@ def test_c6_the_draft_step_opens_nothing_and_says_why(tmp_path):
     assert ran.code == 0 and not ran.output.get("pr"), ran.output
     assert ran.of("autopilot.py") == [["holder"], ["still-accepted"]], ran.calls
     assert "could not be read" in ran.output.get("why", ""), ran.output
+
+
+def test_c6_a_check_that_crashes_pushes_nothing_and_its_why_stays_one_line(tmp_path):
+    # A crash exits 1 with a traceback and no held mark: never read as a go.
+    for job, key in (("apply", "applied"), ("draft", DRAFT)):
+        ran = run_step(tmp_path / job, job, key, still=1, said="Traceback (most recent call last):\n  File x\nRuntimeError: boom")
+        assert ran.code == 0, ran.stdout + ran.stderr
+        assert ran.of("autopilot.py") == [["holder"], ["still-accepted"]], ran.calls
+        assert "held" not in ran.output and not comments(ran), ran.calls
+        why = ran.output.get("why", "")
+        assert "could not be read" in why and "RuntimeError: boom" in why, ran.output

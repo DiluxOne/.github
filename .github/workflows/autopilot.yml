@@ -1955,8 +1955,9 @@ jobs:
               [ -n "$was" ] || gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$said" >/dev/null || true
               echo "held=<!-- dx-autopilot-held --> #$NUMBER is held: it is no longer accepted as it was." >> "$GITHUB_OUTPUT"; exit 0
             elif [ "$rc" -ne 0 ]; then
+              said=$(printf '%s' "$said" | tr '\r\n' '  ' | cut -c1-200)
               echo "::warning::Whether #$NUMBER is still accepted could not be read: $said"
-              echo "why=Whether #$NUMBER is still accepted could not be read (${said:0:200}), so the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
+              echo "why=Whether #$NUMBER is still accepted could not be read ($said), so the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
           # G3 by the issue's Type: a Feature's Spec has its phases (#193).
@@ -2840,8 +2841,9 @@ jobs:
               [ -n "$was" ] || gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$said" >/dev/null || true
               echo "held=<!-- dx-autopilot-held --> #$NUMBER is held: it is no longer accepted as it was." >> "$GITHUB_OUTPUT"; exit 0
             elif [ "$rc" -ne 0 ]; then
+              said=$(printf '%s' "$said" | tr '\r\n' '  ' | cut -c1-200)
               echo "::warning::Whether #$NUMBER is still accepted could not be read: $said"
-              echo "why=Whether #$NUMBER is still accepted could not be read (${said:0:200}), so nothing of this round was pushed." >> "$GITHUB_OUTPUT"; exit 0
+              echo "why=Whether #$NUMBER is still accepted could not be read ($said), so nothing of this round was pushed." >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
           # #924 C3: the agent's rewrite of the description (`describe`) is
