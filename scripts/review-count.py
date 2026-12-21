@@ -19,6 +19,20 @@ author's, and it never blocks.
   review-count.py mode     the scope's facts (a JSON object) on stdin: the
                            review's mode, full, incremental, reuse,
                            capped or over-budget (#1062)
+  review-count.py clean-merges LAST HEAD BASE
+                           reads git: true when every commit since LAST is a
+                           clean merge of the default branch (BASE), the tree
+                           git's own merge writes; false otherwise (#1457)
+  review-count.py carry HEAD
+                           the previous review record (JSON) on stdin: the
+                           same record stamped with HEAD, `reused_from` its
+                           old sha (#1457)
+  review-count.py restamp RECORD LINE
+                           the bot's dx-review comment on stdin: the same
+                           comment with RECORD as its record and LINE as its
+                           first line under the marker (#1457)
+  review-count.py answered the previous review record (JSON) on stdin: true
+                           when it answers all four reasons yes or no (#1457)
   review-count.py spent COST
                            the previous review record (JSON) on stdin: the
                            pull request's review cost so far, its `spent`
@@ -32,6 +46,7 @@ author's, and it never blocks.
 """
 import json
 import re
+import subprocess
 import sys
 
 ORDER = ("blocker", "major", "minor")
@@ -67,11 +82,18 @@ def mode(s):
     round's push is what that review asked for, so it is reviewed (C1).
     A review that would run a model once the pull request's reviews cost
     `ceiling` (`spent`, policy/autonomy.yml budgets-usd.review-per-pr) is
-    `over-budget`, whatever the label says: a person decides (C3)."""
+    `over-budget`, whatever the label says: a person decides (C3).
+    A head that moved since the verdict only by clean merges of the default
+    branch (`clean_merge`, clean_merges) is `reuse` too when the verdict
+    answers every reason (`answered`, #1457): git proved its content is the
+    reviewed head's plus main's, so neither the cap nor the ceiling holds."""
     last = s.get("last") or ""
     verdict = s.get("has_verdict") is True
     if s.get("full") is not True:
         if last and last == s.get("head") and verdict and not s.get("settled"):
+            return "reuse"
+        if (last and s.get("head") and last != s.get("head") and verdict and not s.get("settled")
+                and s.get("clean_merge") is True and s.get("answered") is True):
             return "reuse"
         if last and verdict and int(s.get("count") or 0) >= int(s.get("max") or 5):
             if not (s.get("own") is True and s.get("blocking") is True):
@@ -82,6 +104,100 @@ def mode(s):
     if s.get("full") is True:
         return "full"
     return "incremental" if last and s.get("incremental") is True else "full"
+
+
+REASON_KEYS = ("security", "access", "rules", "no-way-back")
+
+
+def answered(record):
+    """True when RECORD's `reasons` answers all four reasons `yes` or `no`
+    (#1457): one missing or `unsure` is not answered. Pure."""
+    given = record.get("reasons") if isinstance(record, dict) else None
+    if not isinstance(given, dict):
+        return False
+    return all(isinstance(given.get(k), dict) and given[k].get("answer") in ("yes", "no") for k in REASON_KEYS)
+
+
+def _git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True)
+
+
+def clean_merges(last, head, base):
+    """True only when every commit of LAST..HEAD (#1457) is on HEAD's
+    first-parent chain, has exactly two parents, its second parent is an
+    ancestor of BASE, and its tree is the one `git merge-tree --write-tree`
+    writes for its two parents, with no conflict. A merge whose conflicts
+    were resolved, by a person or a round, an amended merge or a commit of
+    its own is not clean, and what git cannot answer is False: it fails
+    closed. Reads git in the current directory."""
+    sha = re.compile(r"^[0-9a-f]{7,64}$")
+    if not all(isinstance(x, str) and sha.match(x) for x in (last, head, base)):
+        return False
+    resolved = []
+    for x in (last, head, base):
+        r = _git("rev-parse", "--verify", "--quiet", x + "^{commit}")
+        if r.returncode != 0:
+            return False
+        resolved.append(r.stdout.strip())
+    last, head, base = resolved
+    if last == head or _git("merge-base", "--is-ancestor", last, head).returncode != 0:
+        return False
+    every = _git("rev-list", f"{last}..{head}")
+    chain = _git("rev-list", "--first-parent", f"{last}..{head}")
+    if every.returncode != 0 or chain.returncode != 0:
+        return False
+    commits = every.stdout.split()
+    first_parent = chain.stdout.split()
+    # A commit off the first-parent chain is main's, brought by a merge;
+    # the chain itself must be merges only and end on LAST.
+    if not first_parent:
+        return False
+    for c in first_parent:
+        r = _git("rev-list", "--parents", "-n", "1", c)
+        if r.returncode != 0:
+            return False
+        parts = r.stdout.split()
+        if len(parts) != 3:
+            return False
+        _, ours, theirs = parts
+        if _git("merge-base", "--is-ancestor", theirs, base).returncode != 0:
+            return False
+        tree = _git("rev-parse", "--verify", "--quiet", c + "^{tree}")
+        merged = _git("merge-tree", "--write-tree", ours, theirs)
+        if tree.returncode != 0 or merged.returncode != 0:
+            return False
+        if merged.stdout.split()[:1] != [tree.stdout.strip()]:
+            return False
+    # Every commit off the chain is on the base: nothing of its own hides
+    # on a merge's second side.
+    for c in commits:
+        if c not in first_parent and _git("merge-base", "--is-ancestor", c, base).returncode != 0:
+            return False
+    # The chain ends on LAST: its oldest merge's first parent is LAST.
+    oldest = _git("rev-parse", "--verify", "--quiet", first_parent[-1] + "^1")
+    return oldest.returncode == 0 and oldest.stdout.strip() == last
+
+
+def carry(record, head):
+    """RECORD stamped with HEAD (#1457): `sha` set to HEAD and
+    `reused_from` to its old sha, everything else as reviewed. None when
+    RECORD is not a record with a sha. Pure."""
+    if not isinstance(record, dict) or not record.get("sha") or not head:
+        return None
+    return {**record, "sha": head, "reused_from": record["sha"]}
+
+
+CARRIED_LINE = "> 🔁 The verdict of "
+
+
+def restamp(body, record, line):
+    """The bot's dx-review comment BODY with its record marker holding
+    RECORD (carry's JSON) and LINE right under its `<!-- dx-review -->`
+    marker, a line of an earlier carry dropped (#1457). Pure."""
+    kept = "\n".join(l for l in str(body).split("\n") if not l.startswith(CARRIED_LINE))
+    kept = re.sub(r"<!-- dx-review-record .*? -->", lambda _m: f"<!-- dx-review-record {record} -->", kept)
+    head, sep, rest = kept.partition("<!-- dx-review -->")
+    return head + sep + ("\n" + line if sep else "") + rest
 
 
 def _amount(value):
@@ -188,6 +304,24 @@ def self_test():
     check("#1062 C3 mode: no ceiling, no stop", mode({**st, "count": 1, "spent": 50}), "incremental")
     check("#1062 C3 spent: the running total, never negative",
           (spent({"spent": 1.5}, "2"), spent({"cost": "4"}, 3), spent(None, "x"), spent({"spent": -9}, "-1")), (3.5, 3.0, 0.0, 0.0))
+    cm = {**st, "clean_merge": True, "answered": True}
+    check("#1457 mode: a clean merge of main since a capped verdict is reused", mode(cm), "reuse")
+    check("#1457 mode: not answered, not clean, settled or no fact: as today",
+          (mode({**cm, "answered": False}), mode({**cm, "clean_merge": False}), mode({**cm, "settled": 1}), mode(st)),
+          ("capped", "capped", "capped", "capped"))
+    check("#1457 mode: the label still asks for a full review", mode({**cm, "full": True}), "full")
+    yes_no = {k: {"answer": "no"} for k in REASON_KEYS}
+    check("#1457 answered: all four yes or no",
+          (answered({"reasons": yes_no}), answered({"reasons": {**yes_no, "rules": {"answer": "yes"}}}),
+           answered({"reasons": {**yes_no, "access": {"answer": "unsure"}}}), answered({"reasons": {"security": {"answer": "no"}}}), answered(None)),
+          (True, True, False, False, False))
+    check("#1457 carry: the same record at the new head",
+          (carry({"sha": "a", "blocking": False, "count": 5}, "b"), carry(None, "b"), carry({"count": 1}, "b")),
+          ({"sha": "b", "blocking": False, "count": 5, "reused_from": "a"}, None, None))
+    check("#1457 restamp: the new record and one carried line",
+          restamp('<!-- dx-review -->\n> 🔁 The verdict of old\nSummary\n<!-- dx-review-record {"sha":"a"} -->', '{"sha":"b"}', "> 🔁 The verdict of new"),
+          '<!-- dx-review -->\n> 🔁 The verdict of new\nSummary\n<!-- dx-review-record {"sha":"b"} -->')
+    check("#1457 clean_merges: what is not a sha is false", (clean_merges("x", "y", "z"), clean_merges("a" * 40, "--all", "b" * 40)), (False, False))
     fd = lambda t, file="a.py", sev="major", **m: {"severity": sev, "file": file, "title": t, **m}
     check("#1062 C2 circles: the same findings again", circles({"findings": [fd("The X.")]}, {"findings": [fd("the  x"), fd("m", sev="minor")]}), "`a.py`: the x")
     check("#1062 C2 circles: one fixed is progress", circles({"findings": [fd("X"), fd("Y")]}, {"findings": [fd("X")]}), None)
@@ -232,6 +366,39 @@ def main(argv):
             print("review-count.py: the scope is not a JSON object", file=sys.stderr)
             return 1
         print(mode(state))
+        return 0
+    if argv[:1] == ["clean-merges"] and len(argv) == 4:
+        try:
+            print("true" if clean_merges(*argv[1:]) else "false")
+        except (OSError, ValueError):
+            print("false")
+        return 0
+    if argv[:1] == ["carry"] and len(argv) == 2:
+        try:
+            carried = carry(json.loads(sys.stdin.read() or "null"), argv[1])
+        except ValueError:
+            carried = None
+        if carried is None:
+            print("review-count.py: the previous record could not be read; nothing to carry", file=sys.stderr)
+            return 1
+        print(json.dumps(carried, separators=(",", ":")))
+        return 0
+    if argv[:1] == ["restamp"] and len(argv) == 3:
+        try:
+            record = json.loads(argv[1])
+        except ValueError:
+            record = None
+        if not isinstance(record, dict) or not record.get("sha"):
+            print("review-count.py: the record to stamp is not a record", file=sys.stderr)
+            return 1
+        print(restamp(sys.stdin.read(), json.dumps(record, separators=(",", ":")), argv[2]))
+        return 0
+    if argv == ["answered"]:
+        try:
+            record = json.loads(sys.stdin.read() or "null")
+        except ValueError:
+            record = None
+        print("true" if answered(record) else "false")
         return 0
     if argv[:1] == ["spent"] and len(argv) == 2:
         try:
