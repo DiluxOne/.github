@@ -665,6 +665,12 @@ jobs:
   # it `awaiting-acceptance` once nothing is missing. Anyone else's comment never
   # reaches the rewrite: it is summarised apart, as data (#287). Nothing is
   # coded from it: a person reads the text before accepting it.
+  # An accepted issue the fit check found `incomplete` (#1459) is shaped
+  # too, from the answers of those `who-decides` allows only (the author's
+  # only if they decide here): the rewrite is sealed again (receipts.py
+  # seal-prd, `how: answer`, the comment's URL) before the body is edited,
+  # as the `answer` job does, so the acceptance stays; the fit check then
+  # takes `incomplete` off and starts the autopilot.
   shape:
     name: Shape the issue (G1)
     runs-on: ubuntu-latest # fresh: it holds the key beside a model's work (#287)
@@ -672,8 +678,7 @@ jobs:
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' && !startsWith(github.event.comment.body, '/') &&
-      contains(github.event.issue.labels.*.name, 'incomplete') && !contains(github.event.issue.labels.*.name, inputs.label) &&
-      !contains(github.event.issue.labels.*.name, 'lane:release')
+      contains(github.event.issue.labels.*.name, 'incomplete') && !contains(github.event.issue.labels.*.name, 'lane:release')
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
@@ -685,6 +690,7 @@ jobs:
       issues: read
     steps:
       - name: The scripts
+        id: central
         env:
           REF: ${{ inputs.central-ref || job.workflow_sha }}
         run: |
@@ -694,6 +700,7 @@ jobs:
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+          if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then echo "ref=${REF:0:12}" >> "$GITHUB_OUTPUT"; else echo "ref=$(git ls-remote https://github.com/DiluxOne/.github "$REF" "$REF^{}" | tail -1 | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
       - name: App token
         id: bot
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -702,10 +709,15 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
-          permission-contents: read # CODEOWNERS and the seal, for who decides
+          # CODEOWNERS and the seal, for who decides; write for the receipts
+          # branch alone: an accepted issue's rewrite is sealed again (#1459).
+          permission-contents: write
           permission-pull-requests: read
       # Whose words reach the rewrite: the author's and those who decide,
-      # by the logins GitHub gives, never by what a comment says.
+      # by the logins GitHub gives, never by what a comment says. On an
+      # accepted issue (#1459) only those who decide: what is rewritten
+      # there is sealed as accepted, so the author is one only if they
+      # decide here.
       - name: The answers, and the others
         id: who
         env:
@@ -713,12 +725,13 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           LOGIN: ${{ github.event.comment.user.login }}
           AUTHOR: ${{ github.event.issue.user.login }}
+          ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
             --jq '[.[] | select(.user.type != "Bot" and (.body | startswith("/") | not)) | {login: .user.login, body, url: .html_url}]' | jq -s 'add // []' > "$RUNNER_TEMP/comments.json"
-          { echo "$AUTHOR"; jq -r '.[].login' "$RUNNER_TEMP/comments.json" | sort -u | python3 .dx-central/scripts/deciders.py list answer || true; } | sort -u > "$RUNNER_TEMP/answerers.txt"
+          { [ "$ACCEPTED" = true ] || echo "$AUTHOR"; jq -r '.[].login' "$RUNNER_TEMP/comments.json" | sort -u | python3 .dx-central/scripts/deciders.py list answer || true; } | sort -u > "$RUNNER_TEMP/answerers.txt"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)))] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/answers.json"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)) | not)] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/others.json"
           # The fit check's questions (#1347), from the bot's G1 comment
@@ -732,7 +745,8 @@ jobs:
             echo "$LOGIN answers: the body is rewritten with the answers."
             { echo "rewrite<<$eof"; BODY="$RUNNER_TEMP/body.md" ANSWERS="$RUNNER_TEMP/answers.json" FIT="$RUNNER_TEMP/fit.md" python3 .dx-central/scripts/issue-schema.py shape-prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
           else
-            echo "$LOGIN neither wrote the issue nor decides here: their comment is summarised apart, as data."
+            if [ "$ACCEPTED" = true ]; then echo "$LOGIN does not decide here: on an accepted issue their comment is summarised apart, as data."
+            else echo "$LOGIN neither wrote the issue nor decides here: their comment is summarised apart, as data."; fi
             { echo "others<<$eof"; BODY="$RUNNER_TEMP/body.md" OTHERS="$RUNNER_TEMP/others.json" python3 .dx-central/scripts/issue-schema.py shape-others; echo "$eof"; } >> "$GITHUB_OUTPUT"
           fi
       - name: A model with no tools rewrites the body
@@ -784,10 +798,26 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           LOGIN: ${{ github.event.comment.user.login }}
           OUT: ${{ steps.rewrite.outputs.structured_output }}
+          ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          POLICY_REF: ${{ steps.central.outputs.ref }}
+          LABEL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           jq -r '.body // ""' <<<"$OUT" > "$RUNNER_TEMP/new.md"
           [ -s "$RUNNER_TEMP/new.md" ] || { echo "The model wrote no body."; exit 0; }
+          # #1459: what is sealed in a decider's name is the sealed PRD with
+          # their answers, never someone's edit after the seal: the issue
+          # still carries the label when read again (the event's labels are
+          # a snapshot; an `unseal` run queued before may have taken it
+          # off), and the body rewritten is still the sealed one, as the
+          # `answer` job's step (a) asks. Else nothing is written.
+          if [ "$ACCEPTED" = true ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --paginate --jq '.[].name' > "$RUNNER_TEMP/labels.txt" || : > "$RUNNER_TEMP/labels.txt"
+            grep -qxF "$LABEL" "$RUNNER_TEMP/labels.txt" || { echo "::warning::#$NUMBER no longer carries \`$LABEL\`: the answers are not sealed into it."; exit 0; }
+            v=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py verify-prd) || true
+            [ "$v" = match ] || { echo "::warning::#$NUMBER's PRD is not the sealed one ($v): the answers are not written into it."; exit 0; }
+          fi
           # Written with a model's help: the AI line closes it (CONTRIBUTING.md).
           ai="🤖 AI-assisted · Claude Sonnet 5.5 (Anthropic)"
           if ! tail -n 1 "$RUNNER_TEMP/new.md" | grep -q '^🤖 AI-'; then printf '\n%s\n' "$ai" >> "$RUNNER_TEMP/new.md"; fi
@@ -801,14 +831,38 @@ jobs:
             exit 0
           fi
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/body.md" < "$RUNNER_TEMP/new.md")
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null
+          # #1459: on an accepted issue, the rewrite is a decider's answers:
+          # sealed first (how `answer`, the comment's URL), as the `answer`
+          # job does, so the `unseal` run of this edit reads it as sealed and
+          # the acceptance stays; the seal it replaces is kept, to put back
+          # if the body is not edited. A maintainer's own Bug keeps `own-bug`
+          # (receipts.py answer_seal_who).
+          if [ "$ACCEPTED" = true ]; then
+            rc=0; BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py last-seal > "$RUNNER_TEMP/prev-seal.json" || rc=$?
+            [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's last seal could not be read (exit $rc): the answers are not written into it."; exit 0; }
+            rc=0; sealed=$(BODY="$RUNNER_TEMP/new.md" ACCEPTED_BY="$LOGIN" ACCEPTED_HOW=answer ANSWER_URL="$COMMENT_URL" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+            [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's PRD with the answers could not be sealed (exit $rc): the body stays as it was. $sealed"; exit 0; }
+          fi
+          if ! gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null; then
+            [ "$ACCEPTED" = true ] || exit 1
+            rc=0; back=$(SEAL="$RUNNER_TEMP/prev-seal.json" python3 .dx-central/scripts/receipts.py reseal-prd 2>&1) || rc=$?
+            if [ "$rc" = 0 ]; then why="the PRD is sealed again as it was, so the acceptance stays as it was, and the answers are not in it"
+            else why="and the seal it replaced could not be written again ($back): the PRD's newest seal holds the answers, the body does not"; fi
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers were not written into the accepted PRD (G1):** GitHub refused to edit the issue'"'"'s body after @%s'"'"'s answers (%s) were sealed; %s. Answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
+            echo "::error::#$NUMBER's body could not be edited with the answers: $why."
+            exit 1
+          fi
           add=$(jq -r '.add | join(",")' <<<"$verdict")
           for l in $(jq -r '.remove[]' <<<"$verdict"); do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
           [ -z "$add" ] || gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
           # #1347, #1453: shape-check took it, so it passes the schema; the
           # fit check, next, reads it against the repository and labels it.
           echo "fit=true" >> "$GITHUB_OUTPUT"
-          state="It now follows the schema: the fit check reads it against the repository next, and it is \`awaiting-acceptance\` once nothing is missing; a maintainer reads it and decides; nothing is coded before."
+          if [ "$ACCEPTED" = true ]; then
+            state="It now follows the schema and is sealed again with the answers, so the acceptance stays: the fit check reads it against the repository next, and the autopilot starts once nothing is missing."
+          else
+            state="It now follows the schema: the fit check reads it against the repository next, and it is \`awaiting-acceptance\` once nothing is missing; a maintainer reads it and decides; nothing is coded before."
+          fi
           {
             printf '**The issue, rewritten with the answers (G1):** after @%s'"'"'s comment, a model with no tools wrote the answers of the author and the maintainers into the schema'"'"'s sections, checked before it was saved. Anyone else'"'"'s comment was left out.\n\n' "$LOGIN"
             printf '**What changed:**\n\n%s\n\n%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$changed" "$state"
@@ -856,6 +910,11 @@ jobs:
   # size. The test repository (#1386, autopilot.py `fixed`) calls no model:
   # its release scenarios try the flow, never a model, so its fit check
   # takes prd-fit.py's fixed answer (enough, no gap, no dependency).
+  # On an accepted issue (#1459: its answers just sealed by the `shape`
+  # job) it is never `awaiting-acceptance`: with nothing missing,
+  # `incomplete` comes off, `accepted` stays and the bot's
+  # `autopilot:continue` starts it; with a gap, the G1 comment asks someone
+  # who decides to answer in one comment.
   fit:
     name: Can it be built as written (G1)
     needs: [ready, shape]
@@ -988,6 +1047,8 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           OUT: ${{ steps.model.outputs.structured_output }}
           FIXED: ${{ steps.inputs.outputs.fixed }}
+          ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
+          LABEL: ${{ inputs.label }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -1029,12 +1090,27 @@ jobs:
           done
           for l in $(jq -r '.remove[]' <<<"$verdict"); do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
           add=$(jq -r '.add | join(",")' <<<"$verdict")
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
+          [ -z "$add" ] || gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
           text=$(jq -r .comment <<<"$verdict")
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$text" >/dev/null
           else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$text" >/dev/null; fi
           jq -r '"#\(env.NUMBER): ran \(.ran), enough \(.enough), +\(.add | join(",")) -\(.remove | join(",")), depends on \(.dependencies | map("#\(.)") | join(" "))"' <<<"$verdict"
+          # #1459: an accepted issue whose answers made it complete starts as
+          # an accepted issue does: the bot's own `autopilot:continue`
+          # starts the triage's `autopilot` job, and with no open pull
+          # request of the autopilot's a continue is a start (#535).
+          # The event's labels are a snapshot: the live ones must still
+          # carry the label, else nothing starts.
+          live=""; [ "$ACCEPTED" != true ] || live=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --paginate --jq '.[].name' 2>/dev/null) || live=""
+          if [ "$ACCEPTED" = true ] && ! grep -qxF "$LABEL" <<<"$live"; then
+            echo "#$NUMBER no longer carries \`$LABEL\`: the autopilot does not start."; ACCEPTED=false
+          fi
+          if [ "$ACCEPTED" = true ] && [ "$(jq -r '.enough and (.add | index("incomplete") | not)' <<<"$verdict")" = true ]; then
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label autopilot:continue >/dev/null 2>&1 || true
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label autopilot:continue >/dev/null
+            echo "#$NUMBER: accepted and complete: the autopilot starts."
+          fi
 
   # A maintainer's answer written into the accepted PRD (#1347): when the
   # engine asked on an accepted issue (its `dx-autopilot-stop` comment) and
@@ -1055,7 +1131,8 @@ jobs:
   # reads the PRD as the one sealed. It refuses when the body's PRD is not
   # the sealed one already. Anyone else's comment is data, and changes
   # nothing; any other edit no longer matches the new seal and is withdrawn
-  # as before.
+  # as before. An `incomplete` accepted issue is the `shape` job's (#1459):
+  # its answers are G1's, never written here twice.
   answer:
     name: An answer written into the accepted PRD
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
@@ -1063,7 +1140,8 @@ jobs:
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' && !startsWith(github.event.comment.body, '/') &&
-      contains(github.event.issue.labels.*.name, inputs.label) && !contains(github.event.issue.labels.*.name, 'lane:release')
+      contains(github.event.issue.labels.*.name, inputs.label) && !contains(github.event.issue.labels.*.name, 'incomplete') &&
+      !contains(github.event.issue.labels.*.name, 'lane:release')
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false

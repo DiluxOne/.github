@@ -88,6 +88,10 @@ And an issue (#564), the first that applies:
   its question         the autopilot asked (`asked` on its board) the maintainer
                        and no maintainer answered it yet (#1346)
   the claimed work     a person claimed it (`claimed`)         the claimant
+  its answers          `accepted` and `incomplete` (#1459):     the maintainer
+                       the fit check found it incomplete
+                       after its acceptance; whoever decides
+                       answers the G1 comment in one comment
   completing it        `incomplete`: the G1 comment says what  its author
   the answer           `needs-info`: the triage asked          its author
   an acceptance        complete, not `accepted` yet            the maintainer
@@ -590,6 +594,10 @@ def started(issue):
     return bool(refs.get("totalCount") or refs.get("nodes"))
 
 
+# #1459: an accepted issue the fit check found incomplete.
+ANSWERS = "its answers"
+
+
 def issue_blocker(issue, deciders=None):
     """(what blocks it, on whom it waits) for one issue, or None when
     nothing waits on anyone (the triage has not answered yet, or it is one
@@ -607,6 +615,10 @@ def issue_blocker(issue, deciders=None):
     if "claimed" in labels:
         return "the claimed work", CLAIMANT
     if "incomplete" in labels:
+        # #1459: accepted, then found incomplete: its answers are a
+        # decider's, sealed again with the PRD, never its author's alone.
+        if "accepted" in labels:
+            return ANSWERS, MAINTAINER
         return "completing it", AUTHOR
     if "needs-info" in labels:
         return "the answer", AUTHOR
@@ -641,6 +653,7 @@ ACTIONS = {
     "a person's merge": "review it and merge it",
     "the claimed work": "open the pull request for the claimed issue",
     "completing it": "complete the issue: the G1 comment says what is missing",
+    ANSWERS: "answer the G1 comment's questions in one comment: the bot writes them into the PRD, seals it again, and the autopilot starts",
     "the answer": "answer what the triage asked",
     DEPENDENCY: "the issue it depends on is done and closed: then it starts on its own",
 }
@@ -681,7 +694,7 @@ def step_of(item, what):
     if isinstance(when, str) and when:
         # #802: when the question was asked, on the board.
         return f"{what}@{when}"
-    label = {"needs-human": "needs-human", "its question": "autopilot:waiting", "the claimed work": "claimed", "completing it": "incomplete",
+    label = {"needs-human": "needs-human", "its question": "autopilot:waiting", "the claimed work": "claimed", "completing it": "incomplete", ANSWERS: "incomplete",
              "the answer": "needs-info", "an acceptance": "awaiting-acceptance", "the autopilot's work": "accepted"}.get(what, "")
     times = [e.get("createdAt") for e in ((item.get("timelineItems") or {}).get("nodes") or []) if (e.get("label") or {}).get("name") == label]
     return f"{what}@{times[-1] if times else ''}"
@@ -1144,6 +1157,11 @@ def self_test():
     wi = waits_of(inc, boss)
     check("C3 an outside contributor's incomplete issue waits on them, never on the maintainer", wi["who"], ["outsider"])
     check("C3 the step is when it began: the label's last time", wi["step"], "completing it@2026-10-29T10:00:00Z")
+    ans = next(i for i in fx["issues"] if i["title"] == "accepted, then found incomplete")
+    wa = waits_of(ans, boss)
+    check("#1459 an accepted issue found incomplete waits on whoever decides for its answers, in one comment, never on its author",
+          (wa["who"], wa["what"].startswith("answer the G1 comment's questions in one comment"), wa["step"]),
+          (["boss"], True, "its answers@2026-10-29T12:00:00Z"))
     pr_ready = next(p for p in fx["prs"] if p["want"] == ["a person's merge", "the maintainer"])
     check("C3 a pull request's step is its head commit", waits_of(pr_ready, boss)["step"].startswith("a person's merge@"), True)
     dep = next(i for i in fx["issues"] if i["title"] == "accepted, its dependency open")
