@@ -3096,7 +3096,9 @@ jobs:
           # A Spec already on the issue is not written again (#535): no
           # outcome to report.
           SPEC_OUTCOME: ${{ needs.prep.outputs.spec != 'present' && (needs.spec.outputs.outcome || needs.spec.result) || '' }}
-          WHY: ${{ needs.draft.outputs.why }}
+          # #1375 C6: or `applied`'s, when whether the issue is still
+          # accepted could not be read and nothing was pushed.
+          WHY: ${{ needs.draft.outputs.why || steps.applied.outputs.why }}
           # A job that failed is reported as itself (#561), not as silence.
           FAILED: ${{ needs.spec.result == 'failure' && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '') && 'work' || '' }}
           HELD: ${{ needs.draft.outputs.held || steps.applied.outputs.held }}

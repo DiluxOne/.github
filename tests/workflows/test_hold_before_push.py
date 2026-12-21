@@ -234,3 +234,64 @@ def test_c5_the_apply_step_goes_on_to_the_push_when_it_may(tmp_path):
     assert "held" not in ran.output and "why" not in ran.output, ran.output
     assert [c for c in ran.of("autopilot.py") if c[0] not in ("holder", "still-accepted")], ran.calls
     assert not comments(ran) and not [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]], ran.calls
+
+
+# --- C6: the labels cannot be read before the push: nothing pushed, and why
+
+def test_c6_a_read_that_keeps_failing_is_tried_three_times_then_says_why():
+    pauses, tries = [], []
+    def down():
+        tries.append(1)
+        raise RuntimeError("could not read issue #7")
+    code, said = fn("read_still_accepted")(down, lambda body: "match", pauses.append, 7, "9")
+    assert code == 2, said
+    assert len(tries) == 3 and pauses == [10, 10], (tries, pauses)
+    assert "could not be read" in said and "3 tries" in said, said
+
+
+def test_c6_a_read_that_fails_once_is_tried_again():
+    answers = [RuntimeError("blip"), issue("accepted")]
+    def flaky():
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    code, said = fn("read_still_accepted")(flaky, lambda body: "match", lambda s: None, 7, "9")
+    assert (code, said) == (0, ""), said
+
+
+def test_c6_a_seal_that_cannot_be_read_is_never_taken_as_a_go():
+    def down(body):
+        raise RuntimeError("verify-prd: error")
+    code, said = fn("read_still_accepted")(lambda: issue("accepted"), down, lambda s: None, 7, "9")
+    assert code == 2 and "seal" in said, said
+
+
+def test_c6_the_command_exits_2_with_why(monkeypatch, capsys):
+    def down(repo, number):
+        raise RuntimeError("could not read issue #7")
+    monkeypatch.setattr(AP.autonomy, "read_issue", down)
+    monkeypatch.setattr(AP.time, "sleep", lambda s: None)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DiluxOne/x")
+    monkeypatch.setenv("NUMBER", "7")
+    monkeypatch.setenv("PR", "9")
+    assert AP.main(["still-accepted"]) == 2
+    assert "could not be read" in capsys.readouterr().out
+
+
+def test_c6_the_apply_step_pushes_nothing_and_the_end_says_why(tmp_path):
+    ran = run_step(tmp_path, "apply", "applied", still=2, said="issue #7 could not be read after 3 tries (down)")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not [c for c in ran.of("autopilot.py") if c[0] not in ("holder", "still-accepted")], ran.calls
+    assert "held" not in ran.output and not comments(ran), ran.calls
+    assert "could not be read" in ran.output.get("why", "") and "nothing" in ran.output["why"], ran.output
+    # The run's end comment carries it.
+    end = next(s for s in WF["jobs"]["apply"]["steps"] if s.get("id") == "end")
+    assert "steps.applied.outputs.why" in end["env"]["WHY"], end["env"]["WHY"]
+
+
+def test_c6_the_draft_step_opens_nothing_and_says_why(tmp_path):
+    ran = run_step(tmp_path, "draft", DRAFT, still=2, said="issue #7 could not be read after 3 tries (down)")
+    assert ran.code == 0 and not ran.output.get("pr"), ran.output
+    assert ran.of("autopilot.py") == [["holder"], ["still-accepted"]], ran.calls
+    assert "could not be read" in ran.output.get("why", ""), ran.output
