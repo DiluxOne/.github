@@ -228,11 +228,22 @@ sensitive:
         - base: "<?php\nif ( ! current_user_can( 'manage_options' ) ) { return; }\nsave();\n"
           head: "<?php\nsave();\nif (   ! current_user_can( 'manage_options' ) ) { return; }\n"
   - id: capability-grant
-    what: a capability or a role granted or taken (add_cap, add_role, set_role, nopriv endpoints)
+    what: a capability or a role granted or taken, or an endpoint opened to visitors (add_cap, add_role, set_role, nopriv endpoints, a permission_callback that lets anyone in)
     access: true
-    pattern: '(?i)\b(?:add_cap|remove_cap|add_role|remove_role|set_role|grant_super_admin|wp_ajax_nopriv_\w*|admin_post_nopriv_\w*)\b'
+    # A REST route whose permission_callback lets anyone in ('__return_true',
+    # a closure that returns true) is a grant: added or changed, it is Access
+    # (#1391). A route registered with no permission_callback at all spans
+    # lines, so a single-line pattern cannot see it; the review's Access
+    # reason answers it.
+    pattern: '(?i)\b(?:add_cap|remove_cap|add_role|remove_role|set_role|grant_super_admin|wp_ajax_nopriv_\w*|admin_post_nopriv_\w*)\b|\bpermission_callback[''"]?\s*=>\s*(?:[''"]__return_true[''"]|(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?\{\s*return\s+true\s*;?\s*\}|(?:static\s+)?fn\s*\([^)]*\)\s*=>\s*true\b)'
     fixtures:
       fail:
+        - base: "<?php\nfunction a() {}\n"
+          head: "<?php\nfunction a() {}\nregister_rest_route( 'dx/v1', '/open', array( 'callback' => 'dx_open', 'permission_callback' => '__return_true' ) );\n"
+        - base: "<?php\nfunction a() {}\n"
+          head: "<?php\nfunction a() {}\n    'permission_callback' => function () { return true; },\n"
+        - base: "<?php\nfunction a() {}\n"
+          head: "<?php\nfunction a() {}\n    'permission_callback' => fn() => true,\n"
         - base: "<?php\nfunction a() {}\n"
           head: "<?php\nfunction a() {}\n$role->add_cap( 'edit_dx' );\n"
         - base: "<?php\nfunction a() {}\n"
@@ -240,6 +251,8 @@ sensitive:
       pass:
         - base: "<?php\n$title = 'x';\n"
           head: "<?php\n$title = 'y';\n"
+        - base: "<?php\nfunction a() {}\n"
+          head: "<?php\nfunction a() {}\n    'permission_callback' => function () { return current_user_can( 'list_users' ); },\n"
   - id: nonce
     what: a nonce or a referer check (wp_verify_nonce, check_admin_referer)
     pattern: '(?i)\b(?:wp_verify_nonce|check_admin_referer|check_ajax_referer|wp_create_nonce|wp_nonce_field|wp_nonce_url)\b'

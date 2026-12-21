@@ -112,6 +112,22 @@ def test_c1_a_grant_is_still_access(tmp_path):
         assert access(lines), (name, lines)
 
 
+OPEN_ROUTES = {
+    "return_true": "    'permission_callback' => '__return_true',",
+    "closure": "    'permission_callback' => function () { return true; },",
+    "arrow": "    'permission_callback' => fn() => true,",
+}
+
+
+def test_c1_a_new_route_open_to_visitors_is_access(tmp_path):
+    for name, line in OPEN_ROUTES.items():
+        route = ROUTE.replace("    'permission_callback' => function () { return current_user_can( 'list_users' ); },", line)
+        assert line in route
+        lines = sensitive(tmp_path / name, {"plugin.php": MAIN}, {"plugin.php": MAIN, "includes/route.php": route})
+        assert access(lines) and "includes/route.php" in access(lines)[0], (name, lines)
+        assert [r for r in autonomy.person_reasons(THERE, ["includes/route.php"], [], [], lines) if r[0] == "Access"], name
+
+
 def test_c1_the_pack_splits_checks_from_grants():
     pack = surface.load_pack("wordpress-plugin")
     by_id = {e["id"]: e for e in pack["sensitive"]}
