@@ -50,3 +50,23 @@ def test_503_and_504_are_retried_too(tmp_path):
         d.mkdir()
         ran, calls, _ = wrapped(d, 1, status=status)
         assert (ran.returncode, calls) == (0, 2), ran.stderr
+
+
+def test_a_502_that_outlasts_the_backoff_fails_with_the_status_within_the_deadline(tmp_path):
+    # 1 s, then 2 s, then 4 s would pass the deadline 5 s ahead: given up
+    # after the third call, before the deadline.
+    deadline = int(time.time()) + 5
+    ran, calls, took = wrapped(tmp_path, 99, DX_SERVER_BACKOFF="1", DX_SERVER_TRIES="10", DX_RATE_DEADLINE=str(deadline))
+    assert ran.returncode != 0 and ran.stdout == ""
+    assert calls == 3, ran.stderr
+    assert time.time() <= deadline + 1 and took < 8
+    assert "::error::GitHub answered HTTP 502 to `gh api repos/o/r/issues…` for 3 tries over " in ran.stderr
+    assert "gh: Server Error (HTTP 502)" in ran.stderr, "gh's own stderr"
+    assert not (tmp_path / "note").exists()
+
+
+def test_at_most_dx_server_tries(tmp_path):
+    ran, calls, _ = wrapped(tmp_path, 99, status="504", DX_SERVER_TRIES="4", DX_RATE_NOTE=str(tmp_path / "note"))
+    assert (ran.returncode, calls) == (1, 4), ran.stderr
+    assert "HTTP 504" in ran.stderr and "for 4 tries" in ran.stderr
+    assert not (tmp_path / "note").exists(), "a 5xx is no rate limit: no DX_RATE_NOTE"
