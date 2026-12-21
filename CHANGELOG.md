@@ -2,11 +2,30 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.49.0](https://github.com/DiluxOne/.github/releases/tag/v7.49.0) · 2026-12-21
+
+### Features
+
+- no pull request of a product waits for a person: tests and a seco… ([#1397](https://github.com/DiluxOne/.github/pull/1397))
+
+### Fixes
+
+- release scenario bug-by-person-merges fails ([#1450](https://github.com/DiluxOne/.github/pull/1450))
+- an accepted issue that G1 finds incomplete cannot be completed by… ([#1460](https://github.com/DiluxOne/.github/pull/1460))
+- a capped review leaves a green pull request to a person after main… ([#1458](https://github.com/DiluxOne/.github/pull/1458))
+- g1's rewrite with the answers breaks the criteria and leaves the i… ([#1454](https://github.com/DiluxOne/.github/pull/1454))
+- a round that merges main counts main's tests as its own ([#1449](https://github.com/DiluxOne/.github/pull/1449))
+- since v7.48.0 the hourly sweep reads no pull request and retakes n… ([#1433](https://github.com/DiluxOne/.github/pull/1433))
+
 ## [7.48.1](https://github.com/DiluxOne/.github/releases/tag/v7.48.1) · 2026-12-21
 
 ### Fixes
 
 - two rounds of the autopilot work on the same branch at once ([#1396](https://github.com/DiluxOne/.github/pull/1396))
+
+### Maintenance
+
+- release v7.48.1 ([#1430](https://github.com/DiluxOne/.github/pull/1430))
 
 ## [7.48.0](https://github.com/DiluxOne/.github/releases/tag/v7.48.0) · 2026-12-20
 
