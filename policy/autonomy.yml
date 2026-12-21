@@ -9,17 +9,24 @@
 # to. Anything else that would widen it is ignored, with a warning.
 # `autonomy.py check` holds this file to its schema in CI.
 #
-# The golden rule: what defines the controls themselves (`person-only`
-# below: this file and the other policies, the review, its rules and
-# profiles, the gates and the workflows that apply them) is always merged by
-# a person. The rest of the engine (`constitution`) is protected too: an
-# issue a person accepted for this repository (lanes `human-issue` and
-# `delegated`, #1229) merges there on its own only within its
-# `constitution-merge`, when the review does not block and finds every
-# criterion met, and the change widens no permission, secret, lane or limit
-# (scripts/no-widening.py). The release lane's scenarios, not a person's
-# stamp, are what hold such a change before v7 moves. In any other
-# repository nothing changes: its protected paths stay a person's.
+# The golden rule: autonomy cannot widen itself without a person deciding
+# it. What defines the controls themselves (`person-only` below: this file
+# and the other policies, the review, its rules and profiles, the gates and
+# the workflows that apply them) and the rest of the engine
+# (`constitution`) are protected. In this repository, `accepted` is the
+# person's only step (#1421): an issue a person accepted (lanes
+# `human-issue` and `delegated`, #1229) merges on its own within its
+# `constitution-merge` when the review does not block and finds every
+# criterion met; when it touches a `person-only` path or widens a
+# permission, secret, lane or limit (scripts/no-widening.py; not knowing
+# counts as widening), a second review by another model must not block and
+# must find that the accepted issue asks for each one (autonomy.py
+# engine_asks). A widening the issue does not ask for goes back to the
+# autopilot, and once its rounds are spent the issue asks in words; nobody
+# is asked for a merge. An issue labelled `security` is still a person's
+# to merge. The release lane's scenarios, not a person's stamp, are what
+# hold such a change before v7 moves. In any other repository nothing
+# changes here: its protected paths follow #1391.
 # The list holds in this repository, where those paths are the engine; in
 # any other, G7 protects its workflows, its own policy files and the paths
 # its own .github/autonomy.yml adds here, so a product's scripts/ is
@@ -317,16 +324,21 @@ lanes:
   # evidence_asked; a second review by another model, and the reason's
   # test run green by a required check), and so does a Critical issue;
   # only the engine's controls (CONTROLS_ELSEWHERE, the dx:org block, a
-  # workflow that widens) stay a person's. In DiluxOne/.github nothing
-  # changes. The same holds for `delegated`.
+  # workflow that widens) stay a person's. The same holds for `delegated`.
+  # #1421: in DiluxOne/.github, a `person-only` path or a widening asks the
+  # second review (autonomy.py engine_asks) instead of a person, and merges
+  # only when it finds the accepted issue asks for each one; an issue of a
+  # policy lane that would need it asks for `accepted` on the issue.
   human-issue:
     description: An issue a person accepted, worked by the autopilot (#83) to a merged pull request unless it is marked Critical or one of the four reasons holds (Security, Access, Rules, No way back).
     accept: human
     repositories: ["*"]
     merge: {max-risk: high, max-complexity: high}
     ceiling: {max-risk: high, max-complexity: high}
-    # #1229: in DiluxOne/.github only, a protected path outside `person-only`
-    # merges within these caps when the change widens nothing. `high`
+    # #1229: in DiluxOne/.github only, a protected path merges within these
+    # caps when the change widens nothing and touches no `person-only` path;
+    # #1421: or, with either, once the second review finds the accepted
+    # issue asks for each one. `high`
     # because the review's floor for every protected path is high whatever
     # the change: the checks, not the rating, are what hold it.
     constitution-merge: {max-risk: high, max-complexity: high}
@@ -356,7 +368,7 @@ lanes:
     evidence: The parent's acceptance by a person, read from its history, and the sub-issue's link to it.
     merge: {max-risk: high, max-complexity: high}
     ceiling: {max-risk: high, max-complexity: high}
-    # #1229: as human-issue, in DiluxOne/.github only.
+    # #1229, #1421: as human-issue, in DiluxOne/.github only.
     constitution-merge: {max-risk: high, max-complexity: high}
 
   # Mechanical sync pull requests (#155): the Task issue and the pull request
