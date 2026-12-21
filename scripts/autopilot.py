@@ -9836,6 +9836,13 @@ Clamp the value in Sum::add.
            dependabot_red_accept_step(dict(lane_i, seal="unknown"), (True, "open"))[0],
            dependabot_red_accept_step(dict(lane_i, seal="unsealed", prs=[{"state": "OPEN"}]), (True, "open"))[0]],
           ["accept", "start", "", "", ""])
+    check("#1429 C3 dependabot_red_accept_step: the lane closed says why once; the lane's own refusal stays, a closed lane's is taken again",
+          [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (False, "off"))[0],
+           dependabot_red_accept_step(dict(lane_i, seal="unsealed", board={"lane_refused": {"closed": True}}), (False, "off"))[0],
+           dependabot_red_accept_step(dict(lane_i, seal="unsealed", board={"lane_refused": {"closed": False}}), (True, "open"))[0],
+           dependabot_red_accept_step(dict(lane_i, seal="unsealed", board={"lane_refused": {"closed": True}}), (True, "open"))[0],
+           dependabot_red_accept_step(dict(lane_i, seal="match"), (False, "off"))[0]],
+          ["refuse", "", "", "accept", ""])
     if not failed:
         print("all tests passed")
     return failed
@@ -12666,7 +12673,10 @@ def dependabot_red_accept_step(issue, lane_open):
     autonomy.lane_open's (ok, why) for its repository. `accept` when its
     PRD is unsealed (autonomy.py lane-accept says whether the lane takes
     it); `start` when it is sealed and no start was asked for yet
-    (`swept_start`); "" otherwise, with why. Never one the autopilot already
+    (`swept_start`); `refuse` when the lane is not open and the issue has
+    not said why yet (`lane_refused` on its board, C3); "" otherwise, with
+    why. A refusal of the lane's own check (or of G3) is said once and
+    stays; one because the lane was closed is taken again once it opens. Never one the autopilot already
     took (its pull request, `needs-human`, `autopilot:continue`), never a
     closed one. Pure."""
     if not issue or str(issue.get("state") or "").upper() != "OPEN":
@@ -12683,9 +12693,16 @@ def dependabot_red_accept_step(issue, lane_open):
     ok, why = lane_open
     if seal not in ("unsealed", "match"):
         return "", f"its seal reads {seal!r}: nothing is accepted or started"
+    refused = board.get("lane_refused")
     if not ok:
-        return "", f"{why}: nothing is accepted or started"
+        if seal == "match":
+            return "", f"{why}: it is not started"
+        if refused:
+            return "", f"{why}: it already said why it is not accepted"
+        return "refuse", why
     if seal == "unsealed":
+        if refused and not (isinstance(refused, dict) and refused.get("closed")):
+            return "", "the lane did not take it, and it said why: it waits for a maintainer's `accepted`"
         return "accept", why
     if board.get("swept_start"):
         return "", f"the sweep asked for its start once ({board.get('swept_start')})"
@@ -12714,13 +12731,37 @@ def _dependabot_red_board(repo, number, body=None, **keys):
         raise RuntimeError(f"#{number}'s board could not be written: {(err or out).strip()[:200]}")
 
 
+def dependabot_red_refusal(why):
+    """The lane issue's one comment when the lane does not take it (#1429
+    C3): why, and what would let it in. Pure."""
+    return (f"**Not accepted by policy:** {inline_text(why, 300)}.\n\nWhat would let it in: the `{DEPENDABOT_LANE}` lane taking it "
+            "(the lane on and covering this repository, the organisation's DX_AUTOPILOT on, the issue as the lane opened it), "
+            f"or a maintainer adding `accepted`.\n\n{AI_LINE}")
+
+
+def _dependabot_red_refuse(repo, number, why, closed, read, text=None):
+    """The refusal said once (#1429 C3): `lane_refused` on the board first,
+    then the comment; a comment that cannot be written takes the key off
+    again, so the next sweep says it, and is raised."""
+    _dependabot_red_board(repo, number, lane_refused={"why": inline_text(why, 300), "closed": bool(closed)})
+    try:
+        read("issue", "comment", str(number), "--repo", repo, "--body", text or dependabot_red_refusal(why))
+    except RuntimeError:
+        try:
+            _dependabot_red_board(repo, number, lane_refused=None)
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{number}: its lane_refused could not come off ({str(err)[:200]}).")
+        raise
+    print(f"{repo}#{number}: not accepted by policy, said once: {inline_text(why, 200)}")
+
+
 def _dependabot_red_start(repo, number, read, body=None):
     """The autopilot's start on the lane issue (#1429), as the sweep's
     "Start a missed one" asks for it: `swept_start` on its board, then
     `autopilot:continue`; a label that cannot be added takes the key off
     again, so the next sweep tries, and is raised."""
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    _dependabot_red_board(repo, number, body, swept_start=at)
+    _dependabot_red_board(repo, number, body, swept_start=at, lane_refused=None)
     try:
         try:
             read("label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force", "--description",
@@ -12748,12 +12789,15 @@ def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
     if what == "start":
         _dependabot_red_start(repo, n, read)
         return
+    if what == "refuse":
+        _dependabot_red_refuse(repo, n, why, True, read)
+        return
     if what != "accept":
         return
     rc, out, err = dependabot_red_script("autonomy.py", ["lane-accept"], env)
     said = inline_text((out or err).strip(), 300) or "the lane's check gave no reason"
     if rc != 0:
-        print(f"{repo}#{n}: the lane does not accept it: {said}")
+        _dependabot_red_refuse(repo, n, said, False, read)
         return
     ref = subprocess.run(["git", "-C", HERE, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True)
     policy_ref = ref.stdout.strip() if ref.returncode == 0 else ""
@@ -12776,7 +12820,10 @@ def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
             errors = "; ".join(str(e) for e in json.loads(out or "{}").get("errors") or []) or "the check could not be read"
         except (ValueError, AttributeError):
             errors = "the check could not be read"
-        print(f"{repo}#{n}: its Spec does not pass G3 ({inline_text(errors, 300)}): not sealed, not started")
+        _dependabot_red_refuse(repo, n, f"its Spec does not pass G3 ({errors})", False, read, text=(
+            f"The Spec on this issue does not pass G3 (`issue-schema.py check --stage spec`), so its PRD is not sealed and the lane "
+            f"does not start it. G3 needs: {inline_text(errors, 600)}. A maintainer fixes the Spec, then accepts it (`accepted`)."
+            f"\n\n{AI_LINE}"))
         return
     if rc != 0:
         raise RuntimeError(f"its PRD could not be sealed: {(err or out).strip()[:200]}")
@@ -12820,11 +12867,14 @@ def dependabot_red_apply(repo, apply=False, read=None):
         return failed
     ok, why_open = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
     if not ok:
+        # #1429 C3: no issue opened, no check re-run, none accepted; the
+        # lane's open issues still say why, once.
         print(f"{repo}: {why_open}: no red Dependabot pull request is taken.")
-        return failed
     for pr, issue in dependabot_red_items(repo, read):
         n = pr.get("number")
         steps = []
+        if not ok and not (issue and "seal" in issue):
+            continue
         if issue is None:
             required, runs, busy = read_head_checks(repo, pr.get("headRefOid") or "", pr.get("baseRefName") or "main", read)
             steps = head_check_steps(required, runs, busy)
@@ -12836,7 +12886,7 @@ def dependabot_red_apply(repo, apply=False, read=None):
                 issue["stop"] = stop_reason_of(sorted(said, key=lambda c: str(c.get("created_at") or "")))
             except (RuntimeError, ValueError, KeyError):
                 issue["stop"] = ""
-        what, why = dependabot_red_step(repo, pr, steps, issue)
+        what, why = dependabot_red_step(repo, pr, steps, issue) if ok else ("", why_open)
         print(f"{repo}#{n}: {what or 'nothing'}: {why}")
         if issue and not what and "seal" in issue:
             # #1429 C2: the lane's issue already open, accepted, sealed and

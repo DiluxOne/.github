@@ -162,3 +162,74 @@ def test_c2_one_the_autopilot_works_is_left_alone(monkeypatch):
     mine = [{"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "closingIssuesReferences": [{"number": 30}]}]
     ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], mine, calls))
     assert scripts.of("autonomy.py", "lane-accept") == [] and started(calls) == []
+
+
+CLOSED = (False, "the organisation's DX_AUTOPILOT is off")
+
+
+def comments(calls, number=30):
+    return [c for c in calls if c[:2] == ("issue", "comment") and c[2] == str(number)]
+
+
+def refused_marks(scripts):
+    return [c for c in scripts.of("receipts.py", "state") if any(a.startswith("lane_refused=") and a != "lane_refused=" for a in c[1])]
+
+
+def test_c3_the_lane_off_the_issue_says_why_once(monkeypatch):
+    ap, scripts = setup(monkeypatch, lane=CLOSED, looks={30: ("unsealed", {})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    said = comments(calls)
+    assert len(said) == 1
+    text = said[0][-1]
+    assert "Not accepted by policy" in text and "AUTOPILOT is off" in text and "accepted" in text and "🤖 AI-generated" in text
+    # Nothing accepted, sealed or started; no check re-run, no issue opened.
+    assert scripts.of("autonomy.py", "lane-accept") == [] and scripts.of("receipts.py", "seal-prd") == [] and started(calls) == []
+    assert not any(c[:3] == ("api", "-X", "POST") for c in calls)
+    # `lane_refused` on its board first, so it is said once.
+    marks = refused_marks(scripts)
+    assert len(marks) == 1 and marks[0][2]["NUMBER"] == "30"
+    # The next sweep finds it there and says nothing.
+    ap, scripts = setup(monkeypatch, lane=CLOSED, looks={30: ("unsealed", {"lane_refused": {"why": "x", "closed": True}})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    assert comments(calls) == [] and scripts.calls == []
+
+
+def test_c3_the_lane_off_no_issue_is_opened(monkeypatch):
+    ap, scripts = setup(monkeypatch, lane=(False, "the lane dependabot-red does not cover diluxone-offload-wordpress"))
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [], [], calls)) == []
+    assert not any(c[:3] == ("api", "-X", "POST") for c in calls) and scripts.calls == [] and comments(calls) == []
+
+
+def test_c3_the_lane_does_not_take_it_says_why_once(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {})}, accepts=False)
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    said = comments(calls)
+    assert len(said) == 1 and "Not accepted by policy" in said[0][-1] and "edited by a person" in said[0][-1]
+    assert scripts.of("receipts.py", "lane-decision") == [] and scripts.of("receipts.py", "seal-prd") == [] and started(calls) == []
+    assert len(refused_marks(scripts)) == 1
+    # Said once: the next sweep neither asks the lane again nor says it.
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {"lane_refused": {"why": "x", "closed": False}})}, accepts=False)
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    assert comments(calls) == [] and scripts.calls == []
+
+
+def test_c3_a_spec_failing_g3_is_said_once_and_not_started(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {})}, seal_rc=3)
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    said = comments(calls)
+    assert len(said) == 1 and "G3" in said[0][-1] and "the Spec names no test" in said[0][-1]
+    assert started(calls) == [] and len(refused_marks(scripts)) == 1
+
+
+def test_c3_the_lane_on_again_takes_it_and_clears_the_refusal(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {"lane_refused": {"why": "x", "closed": True}})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    assert len(scripts.of("receipts.py", "seal-prd")) == 1 and len(started(calls)) == 1 and comments(calls) == []
+    assert any("lane_refused=" in c[1] for c in scripts.of("receipts.py", "state"))
