@@ -738,7 +738,9 @@ jobs:
       # link, Dependabot's pull request) and its PRD sealed, then started
       # as "Start a missed one" starts one (`swept_start`, then
       # `autopilot:continue`): the one just opened in the same pass, one
-      # already open and unsealed by the next sweep.
+      # already open and unsealed by the next sweep; never one a person
+      # holds (claim, assignee), whose autopilot pull request a person
+      # closed, whose question waits, or with a run of it (runs-busy).
       - name: Take a red Dependabot pull request
         if: ${{ !cancelled() }}
         env:

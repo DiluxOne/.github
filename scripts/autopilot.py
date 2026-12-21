@@ -12644,7 +12644,7 @@ def dependabot_red_items(repo, read=None):
     prs = json.loads(read("pr", "list", "--repo", repo, "--author", "app/dependabot", "--state", "open", "--limit", "100",
                           "--json", "number,title,author,headRefName,headRefOid,baseRefName,url,state") or "[]")
     issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
-                             "--json", "number,state,stateReason,labels,url,body") or "[]")
+                             "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
                            "--json", "number,url,state,closingIssuesReferences") or "[]")
     by_pr = {}
@@ -12661,10 +12661,23 @@ def dependabot_red_items(repo, read=None):
         if i and str(i.get("state") or "").upper() == "OPEN" and "needs-human" not in _labels(i) and not any(
                 str(p.get("state") or "").upper() in ("OPEN", "MERGED") for p in i.get("prs") or []):
             i["seal"], i["board"] = dependabot_red_look(repo, i)
+            if i["seal"] == "match":
+                # A start is never asked for under a run of it (runs-busy,
+                # as "Start a missed one" reads it).
+                i["busy"] = dependabot_red_busy(repo, i["number"], read)
     for number, i in sorted(by_pr.items()):
         if "needs-human" in _labels(i) and str(i.get("state") or "").upper() == "OPEN":
             out.append(({"number": number, "author": {"login": "app/dependabot"}, "state": "CLOSED"}, i))
     return out
+
+
+def dependabot_red_busy(repo, number, read):
+    """runs-busy's ids of the lane issue's autopilot runs queued or in
+    progress (#1429), joined; a read that fails counts as busy."""
+    try:
+        return " ".join(str(r) for r in runs_busy(repo, number, lambda *a, input_text=None: read(*a)))
+    except (RuntimeError, OSError, ValueError) as err:
+        return f"its runs could not be read ({str(err)[:120]})"
 
 
 def dependabot_red_accept_step(issue, lane_open):
@@ -12679,7 +12692,12 @@ def dependabot_red_accept_step(issue, lane_open):
     why. A refusal of the lane's own check (or of G3) is said once and
     stays; one because the lane was closed is taken again once it opens. Never one the autopilot already
     took (its pull request, `needs-human`, `autopilot:continue`), never a
-    closed one. Pure."""
+    closed one; and, as "Start a missed one" (sweep_start), never one a
+    person holds (a claim, an assignee: `assignees`), one whose autopilot
+    pull request a person closed unmerged, one whose question waits on a
+    person (`asked` on its board, `autopilot:waiting`), nor a start under
+    a run of it (`busy`: runs-busy's ids, or why they could not be read).
+    Pure."""
     if not issue or str(issue.get("state") or "").upper() != "OPEN":
         return "", "the issue is not open"
     labels = _labels(issue)
@@ -12689,8 +12707,16 @@ def dependabot_red_accept_step(issue, lane_open):
         return "", "its start is already asked for (`autopilot:continue`)"
     if any(isinstance(p, dict) and str(p.get("state") or "").upper() in ("OPEN", "MERGED") for p in issue.get("prs") or []):
         return "", "the autopilot works it on its own pull request"
+    holder = held_by({"labels": labels, "assignees": [str(a.get("login") if isinstance(a, dict) else a)
+                                                      for a in issue.get("assignees") or []]}, [])
+    if holder:
+        return "", f"a person holds it: {holder}"
+    if any(isinstance(p, dict) and str(p.get("state") or "").upper() == "CLOSED" for p in issue.get("prs") or []):
+        return "", "a person closed its autopilot pull request unmerged: the sweep does not start it again"
     seal = str(issue.get("seal") or "unknown")
     board = issue.get("board") if isinstance(issue.get("board"), dict) else {}
+    if board.get("asked") or WAITING in labels:
+        return "", "the autopilot asked a question and waits for the answer"
     ok, why = lane_open
     if seal not in ("unsealed", "match"):
         return "", f"its seal reads {seal!r}: nothing is accepted or started"
@@ -12710,6 +12736,8 @@ def dependabot_red_accept_step(issue, lane_open):
     held = [k for k in SWEEP_HELD_KEYS if board.get(k)]
     if held:
         return "", f"another pass of the sweep holds it ({', '.join(held)})"
+    if str(issue.get("busy") or "").strip():
+        return "", "an autopilot run of it is queued or in progress, or its runs could not be read"
     return "start", "its PRD is sealed and its start was never asked for"
 
 

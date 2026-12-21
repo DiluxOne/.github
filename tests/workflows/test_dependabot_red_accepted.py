@@ -47,8 +47,9 @@ class Scripts:
         return [c for c in self.calls if c[0] == script and c[1][:1] == (first,)]
 
 
-def setup(monkeypatch, lane=(True, "the lane dependabot-red is open in diluxone-offload-wordpress"), looks=None, **kw):
+def setup(monkeypatch, lane=(True, "the lane dependabot-red is open in diluxone-offload-wordpress"), looks=None, busy="", **kw):
     ap = load(f"autopilot_1429_{len(str(looks))}_{lane[0]}")
+    monkeypatch.setattr(ap, "dependabot_red_busy", lambda repo, number, read: busy, raising=False)
     monkeypatch.setattr(ap.autonomy, "lane_open", lambda *a: lane)
     monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda: {})
     scripts = Scripts(**kw)
@@ -234,3 +235,68 @@ def test_c3_the_lane_on_again_takes_it_and_clears_the_refusal(monkeypatch):
     assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
     assert len(scripts.of("receipts.py", "seal-prd")) == 1 and len(started(calls)) == 1 and comments(calls) == []
     assert any("lane_refused=" in c[1] for c in scripts.of("receipts.py", "state"))
+
+
+# The review of #1474: the lane's start keeps the guards of "Start a missed
+# one" (sweep_start): a claim or an assignee, a person's close of the
+# autopilot's pull request, a question waiting, a run queued or in progress.
+OPEN_ = (True, "open")
+BASE = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": []}
+
+
+def test_review_a_claimed_or_assigned_issue_is_neither_accepted_nor_started():
+    ap = load("autopilot_1474_held")
+    for seal in ("unsealed", "match"):
+        what, why = ap.dependabot_red_accept_step(dict(BASE, seal=seal, board={}, labels=["lane:dependabot-red", "claimed"]), OPEN_)
+        assert what == "" and "claimed" in why
+        what, why = ap.dependabot_red_accept_step(dict(BASE, seal=seal, board={}, assignees=[{"login": "alice"}]), OPEN_)
+        assert what == "" and "@alice" in why
+    # Nor told it is refused: a person has it.
+    assert ap.dependabot_red_accept_step(dict(BASE, seal="unsealed", board={}, labels=["lane:dependabot-red", "claimed"]), (False, "off"))[0] == ""
+
+
+def test_review_a_pull_request_a_person_closed_is_not_started_again():
+    ap = load("autopilot_1474_closed")
+    what, why = ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, prs=[{"number": 31, "state": "CLOSED"}]), OPEN_)
+    assert what == "" and "closed" in why
+
+
+def test_review_a_question_waiting_starts_nothing():
+    ap = load("autopilot_1474_asked")
+    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={"asked": {"at": "t"}}), OPEN_)[0] == ""
+    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, labels=["lane:dependabot-red", "autopilot:waiting"]), OPEN_)[0] == ""
+
+
+def test_review_no_start_under_a_run_or_runs_unread():
+    ap = load("autopilot_1474_busy")
+    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, busy="123"), OPEN_)[0] == ""
+    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, busy="its runs could not be read"), OPEN_)[0] == ""
+    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, busy=""), OPEN_)[0] == "start"
+
+    def broken(*args):
+        raise RuntimeError("HTTP 502")
+    assert ap.dependabot_red_busy(PRODUCT, 30, broken).strip() != ""
+
+    def idle(*args):
+        return ""
+    assert ap.dependabot_red_busy(PRODUCT, 30, idle) == ""
+
+
+def test_review_the_sweep_reads_busy_and_assignees_and_starts_nothing_under_a_run(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("match", {})}, busy="123")
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    assert started(calls) == [] and scripts.calls == []
+    listed = [c for c in calls if c[:2] == ("issue", "list")]
+    assert listed and "assignees" in listed[0][listed[0].index("--json") + 1].split(",")
+    # An assignee read from the list holds it.
+    ap, scripts = setup(monkeypatch, looks={30: ("match", {})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap, assignees=[{"login": "alice"}])], [], calls)) == []
+    assert started(calls) == [] and scripts.calls == []
+    # A person closed the autopilot's pull request unmerged: not started again.
+    ap, scripts = setup(monkeypatch, looks={30: ("match", {})})
+    calls = []
+    mine = [{"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "CLOSED", "closingIssuesReferences": [{"number": 30}]}]
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], mine, calls)) == []
+    assert started(calls) == []
