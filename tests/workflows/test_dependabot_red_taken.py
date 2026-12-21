@@ -176,7 +176,8 @@ def test_c8_the_sweep_opens_the_issue_then_supersedes(monkeypatch):
     monkeypatch.setattr(ap.autonomy, "lane_open", lambda *a: (True, "open"))
     monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda: {})
     # #1429: the issue's hand-off is test_dependabot_red_accepted.py's; here the lane refuses it, offline.
-    monkeypatch.setattr(ap, "dependabot_red_script", lambda script, args, env: (1, "not here", "") if script == "autonomy.py" else (0, "", ""))
+    monkeypatch.setattr(ap, "dependabot_red_script", lambda script, args, env: (1, "not here", "") if script == "autonomy.py" else (0, "", ""),
+                        raising=False)
     calls = []
     assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [], [], calls)) == []
     made = [c for c in calls if c[:3] == ("api", "-X", "POST")]

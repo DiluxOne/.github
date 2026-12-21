@@ -53,6 +53,7 @@ def setup(monkeypatch, lane=(True, "the lane dependabot-red is open in diluxone-
     monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda: {})
     scripts = Scripts(**kw)
     monkeypatch.setattr(ap, "dependabot_red_script", scripts, raising=False)
+    monkeypatch.setattr(ap, "dependabot_red_policy_ref", lambda: "abc123def456", raising=False)
     monkeypatch.setattr(ap, "dependabot_red_look", lambda repo, issue: (looks or {}).get(int(issue["number"]), ("unsealed", {})), raising=False)
     return ap, scripts
 

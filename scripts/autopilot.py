@@ -12782,6 +12782,16 @@ def _dependabot_red_start(repo, number, read, body=None):
     print(f"{repo}#{number}: its start is asked for (`autopilot:continue`)")
 
 
+def dependabot_red_policy_ref():
+    """The central checkout's commit, the policy the lane decided by
+    (#1429, as issue-repro.yml reads it); "" when it cannot be read."""
+    try:
+        ref = subprocess.run(["git", "-C", HERE, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return ref.stdout.strip() if ref.returncode == 0 else ""
+
+
 def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
     """The lane issue's hand-off (#1429), what dependabot_red_accept_step
     says: `accept` runs autonomy.py lane-accept on it; on yes, the lane's
@@ -12803,8 +12813,7 @@ def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
     if rc != 0:
         _dependabot_red_refuse(repo, n, said, False, read)
         return
-    ref = subprocess.run(["git", "-C", HERE, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True)
-    policy_ref = ref.stdout.strip() if ref.returncode == 0 else ""
+    policy_ref = dependabot_red_policy_ref()
     if not policy_ref:
         raise RuntimeError("the policy's commit could not be read")
     evidence = {"why": said, "pr": int(pr_number) if str(pr_number).isdigit() else pr_number}
