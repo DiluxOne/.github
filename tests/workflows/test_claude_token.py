@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "claude-token.py"
 FIXTURES = ROOT / "scripts" / "fixtures" / "claude-token"
 # 2026-12-21 05:00 UTC: the limit fixture resets at 7am (UTC), two hours on.
-NOW = 1766293200
+NOW = 1797829200
 SEVEN = NOW + 2 * 3600
 NAMES = ["CLAUDE_CODE_OAUTH_TOKEN"] + [f"CLAUDE_CODE_OAUTH_TOKEN_{n}" for n in range(2, 11)]
 
@@ -67,3 +67,16 @@ def test_one_token_behaves_as_today(tmp_path):
     assert code == 0 and (out["verdict"], out["name"], out["reset"]) == ("wait", "CLAUDE_CODE_OAUTH_TOKEN", str(SEVEN))
     # The script's own cases pass.
     assert subprocess.run([sys.executable, str(SCRIPT), "--test"], capture_output=True).returncode == 0
+
+
+def test_three_tokens_the_first_at_its_limit_runs_with_the_second(tmp_path):
+    """C2: the first's call refused for its limit, the job runs with the
+    second, and its summary names that secret (and the first's reset)."""
+    tool()
+    three = NAMES[:3]
+    code, out, summary, _ = run(tmp_path, three, {NAMES[0]: probe("limit"), NAMES[1]: probe("ok")})
+    assert code == 0 and (out["verdict"], out["name"], out["number"]) == ("use", "CLAUDE_CODE_OAUTH_TOKEN_2", "2")
+    assert "runs with the secret `CLAUDE_CODE_OAUTH_TOKEN_2`" in summary
+    assert "`CLAUDE_CODE_OAUTH_TOKEN` passed over: its usage limit" in summary and "2026-12-21 07:00 UTC" in summary
+    # The third was never called: the probes stop at the first that answers.
+    assert NAMES[2] not in summary

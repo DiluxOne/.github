@@ -303,7 +303,7 @@ def self_test():
     def probe(kind):
         return read(os.path.join(fx, f"{kind}.json")), FIXTURE_CODES[kind]
 
-    now = 1766293200  # 2026-12-21 05:00 UTC: the limit fixture resets at 7am (UTC)
+    now = 1797829200  # 2026-12-21 05:00 UTC: the limit fixture resets at 7am (UTC)
     seven = now + 7200
     ok, limit, invalid, busy = probe("ok"), probe("limit"), probe("invalid"), probe("overloaded")
     check("the fixtures classify", [classify(*p, now=now)[0] for p in (ok, limit, invalid, busy)], ["ok", "limit", "invalid", "error"])
