@@ -80,3 +80,17 @@ def test_three_tokens_the_first_at_its_limit_runs_with_the_second(tmp_path):
     assert "`CLAUDE_CODE_OAUTH_TOKEN` passed over: its usage limit" in summary and "2026-12-21 07:00 UTC" in summary
     # The third was never called: the probes stop at the first that answers.
     assert NAMES[2] not in summary
+
+
+def test_every_token_at_its_limit_waits_for_the_earliest_reset(tmp_path):
+    """C5: every loaded token at its limit, the job waits as #1330 does,
+    until the earliest reset among them, and runs its step with that token
+    so its refusal writes that wait."""
+    tool()
+    code, out, summary, _ = run(tmp_path, NAMES[:3], {NAMES[0]: limit_at(9), NAMES[1]: limit_at(6), NAMES[2]: limit_at(8)})
+    six = NOW + 3600
+    assert code == 0 and (out["verdict"], out["name"], out["reset"]) == ("wait", NAMES[1], str(six))
+    assert "earliest reset, 2026-12-21 06:00 UTC" in summary
+    # The token it names is refused at once, with that same reset: the wait #1330 writes.
+    ap = tool().autopilot()
+    assert ap.model_limit(limit_at(6)[0], NOW) == six
