@@ -435,10 +435,6 @@ jobs:
           ref: ${{ inputs.central-ref || job.workflow_sha }}
           path: .dx-central
           persist-credentials: false
-          sparse-checkout: |
-            .github/actions
-            scripts
-            policy
 
       - name: The Claude token (#1400)
         id: token

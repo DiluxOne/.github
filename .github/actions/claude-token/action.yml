@@ -137,9 +137,10 @@ runs:
         script="$ACTION_PATH/../../../scripts/claude-token.py"
         name_of() { if [ "$1" = 1 ]; then echo CLAUDE_CODE_OAUTH_TOKEN; else echo "CLAUDE_CODE_OAUTH_TOKEN_$1"; fi; }
         loaded=()
+        first=""
         for i in 1 2 3 4 5 6 7 8 9 10; do
           v="TOKEN_$i"
-          if [ -n "${!v:-}" ]; then loaded+=("$(name_of "$i")"); fi
+          if [ -n "${!v:-}" ]; then loaded+=("$(name_of "$i")"); first=${first:-$i}; fi
         done
         work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/claude-token.XXXXXX")
         mkdir -p "$work/probes" "$work/home" "$work/cwd"
@@ -179,7 +180,17 @@ runs:
         python3 "$script" choose --dir "$work/probes" --loaded "${loaded[*]:-}" --skip "${SKIP:-}" \
           $([ -n "${API_KEY:-}" ] && echo --api-key) --output "$result" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" || rc=$?
         rm -rf "$work/probes" "$work/home" "$work/cwd"
-        [ -f "$result" ] || { echo "::error::The Claude token could not be chosen."; exit 1; }
+        if ! grep -q '^verdict=' "$result" 2> /dev/null; then
+          # The script could not choose: the job goes on as before, with the
+          # first loaded token (or the API key alone), never stopped by this.
+          echo "::warning::The Claude token could not be chosen: the job goes on with the first loaded token, as before."
+          rc=0
+          if [ -n "$first" ]; then
+            printf 'verdict=error\nname=%s\nnumber=%s\nreset=\nreplace=\nuse-api-key=false\n' "$(name_of "$first")" "$first" > "$result"
+          else
+            printf 'verdict=none\nname=\nnumber=\nreset=\nreplace=\nuse-api-key=%s\n' "$([ -n "${API_KEY:-}" ] && echo true || echo false)" > "$result"
+          fi
+        fi
         grep -E '^(verdict|name|number|reset|replace)=' "$result" >> "$GITHUB_OUTPUT"
         number=$(sed -n 's/^number=//p' "$result")
         token=""

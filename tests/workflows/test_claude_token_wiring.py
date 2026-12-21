@@ -64,7 +64,7 @@ def test_c11_no_value_is_printed_and_the_model_gets_one_token(tmp_path):
     assert run.index("::add-mask::") < run.index("env -i") and run.index("::add-mask::") < run.index("python3")
     # A value is read only to mask it, test it, call with it alone, or give it as the output.
     uses = [line.strip() for line in run.splitlines() if "${!v" in line]
-    allowed = ('if [ -n "${!v:-}" ]; then echo "::add-mask::${!v}"; fi', 'if [ -n "${!v:-}" ]; then loaded+=("$(name_of "$i")"); fi',
+    allowed = ('if [ -n "${!v:-}" ]; then echo "::add-mask::${!v}"; fi', 'if [ -n "${!v:-}" ]; then loaded+=("$(name_of "$i")"); first=${first:-$i}; fi',
                '[ -n "${!v:-}" ] || continue', '(cd "$work/cwd" && env -i HOME="$work/home" PATH=/usr/bin:/bin CLAUDE_CODE_OAUTH_TOKEN="${!v}" \\',
                'if [ -n "$number" ]; then v="TOKEN_$number"; token="${!v:-}"; fi')
     assert set(uses) <= set(allowed), set(uses) - set(allowed)
@@ -188,3 +188,23 @@ def test_c14_every_caller_inherits_or_names_the_ten():
         named.add(path)
     assert {".github/workflows/issues.yml", "workflow-templates/issues.yml", "workflow-templates/nightly-review.yml",
             "workflow-templates/security-fix.yml", "workflow-templates/security-patch.yml"} <= named
+
+
+def test_c11_a_chooser_that_cannot_choose_goes_on_as_before(tmp_path):
+    """The script failing (an engine fetched without a file it imports, say)
+    never stops the job: it goes on with the first loaded token, as before."""
+    a = action()["runs"]["steps"][0]
+    broken = tmp_path / "engine"
+    (broken / "scripts").mkdir(parents=True)
+    (broken / "scripts" / "claude-token.py").write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    (broken / ".github" / "actions" / "claude-token").mkdir(parents=True)
+    stub = tmp_path / "claude"
+    stub.write_text("#!/usr/bin/env bash\necho '{}'\n", encoding="utf-8")
+    stub.chmod(0o755)
+    s = dict(a, run=a["run"].replace('cli="$work/home/.local/bin/claude"', f'cli="{stub}"'))
+    env = {f"TOKEN_{i}": "" for i in range(1, 11)}
+    env.update(TOKEN_2="sk-ant-oat-x", TOKEN_3="sk-ant-oat-y", API_KEY="", MODEL="m", SKIP="",
+               ACTION_PATH=str(broken / ".github" / "actions" / "claude-token"))
+    ran = steps.run(s, tmp_path / "run", env=env, central=False)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert (ran.output["verdict"], ran.output["name"], ran.output["token"]) == ("error", "CLAUDE_CODE_OAUTH_TOKEN_2", "sk-ant-oat-x")
