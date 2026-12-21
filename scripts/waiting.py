@@ -23,7 +23,9 @@ What blocks a pull request, read from GitHub, the first that applies:
                        theirs after it, here or on the issue)
   an acceptance        an issue it closes is not `accepted`   the maintainer
                        and no lane accepts it (a decision's
-                       sub-issue, autonomy.lane_accepts, #1110)
+                       sub-issue, a `lane:` issue such as
+                       dependabot-red's, autonomy.lane_accepts,
+                       #1110, #1487)
   a failed check       a check of its head failed             its author
                        Dependabot's, in a product (#1392 C8,
                        the `dependabot-red` lane): the
@@ -100,7 +102,9 @@ And an issue (#564), the first that applies:
                        answers the G1 comment in one comment
   completing it        `incomplete`: the G1 comment says what  its author
   the answer           `needs-info`: the triage asked          its author
-  an acceptance        complete, not `accepted` yet            the maintainer
+  an acceptance        complete, not `accepted` yet, and no    the maintainer
+                       lane accepts it (a sub-issue, a `lane:`
+                       issue, autonomy.lane_accepts, #1487)
   its dependency       accepted, and the start found another
                        open issue its PRD depends on (#1347,
                        `dependency` on its board, cleared by
@@ -169,6 +173,7 @@ FIELDS = """__typename
         repository { name nameWithOwner isPrivate }
         labels(first: 30) { nodes { name } }
         assignees(first: 5) { nodes { login } }
+        parent { number }
         comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         timelineItems(itemTypes: [LABELED_EVENT], last: 30) { nodes { ... on LabeledEvent { createdAt label { name } } } }
         closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
@@ -607,23 +612,26 @@ _LANE_ACCEPTED = {}
 
 
 def lane_accepted(item, read=None, judge=None):
-    """#1110 C2: each issue the pull request closes that lacks `accepted`
-    but has a parent (a decision's sub-issue) is read whole as G2 reads it
-    (autonomy.read_issue) and judged with the function the gates use
-    (autonomy.lane_accepts, the delegated lane included); the answer is
-    set on its node as `laneAccepted`, for blocker. Once per issue and
-    run; a read or judgement that fails leaves it unaccepted. read and
-    judge are for the self-test."""
-    if not is_pr(item):
-        return item
-    for node in ((item.get("closingIssuesReferences") or {}).get("nodes") or []):
-        if not node or "accepted" in names(node.get("labels")) or not node.get("parent"):
+    """#1110 C2, #1487: each issue that lacks `accepted` but has a parent
+    (a decision's sub-issue) or a `lane:<name>` label (a policy lane's
+    issue, dependabot-red's among them), the pull request's closing issues
+    or the issue itself, is read whole as G2 reads it (autonomy.read_issue)
+    and judged with the function the gates use (autonomy.lane_accepts);
+    the answer is set on its node as `laneAccepted`, for blocker and
+    issue_blocker. Once per issue and run; a read or judgement that fails,
+    or a lane that refuses, leaves it unaccepted. An issue with neither is
+    never read. read and judge are for the self-test."""
+    nodes = ((item.get("closingIssuesReferences") or {}).get("nodes") or []) if is_pr(item) else [item]
+    for node in nodes:
+        if not node or "accepted" in names(node.get("labels")):
+            continue
+        if not node.get("parent") and not any(n.startswith("lane:") for n in names(node.get("labels"))):
             continue
         repo = (node.get("repository") or {}).get("nameWithOwner") or ((item.get("repository") or {}).get("nameWithOwner") or "")
         key = f"{repo}#{node.get('number')}"
         if key not in _LANE_ACCEPTED:
             try:
-                import autonomy  # noqa: E402  only for a closing sub-issue
+                import autonomy  # noqa: E402  only for a lane's issue
                 issue = (read or autonomy.read_issue)(repo, node.get("number"))
                 ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, None, r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:  # fails closed: today's board
@@ -670,14 +678,16 @@ def issue_blocker(issue, deciders=None):
         return "completing it", AUTHOR
     if "needs-info" in labels:
         return "the answer", AUTHOR
-    if "accepted" not in labels and "awaiting-acceptance" in labels:
+    # #1487: a lane's acceptance (lane_accepted) is an acceptance.
+    accepted = "accepted" in labels or issue.get("laneAccepted") is True
+    if not accepted and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
     dep = str(board.get("dependency") or "")
     # #1363: `#7` (#1347's), `owner/repo#7` (another repository), or a
     # name that names nothing (a private blocker, unread ones).
-    if "accepted" in labels and DEPENDENCY_KEY.fullmatch(dep) and not started(issue):
+    if accepted and DEPENDENCY_KEY.fullmatch(dep) and not started(issue):
         return DEPENDENCY, DEPENDS
-    if "accepted" in labels:
+    if accepted:
         return "the autopilot's work", AUTOPILOT
     return None
 
@@ -1260,6 +1270,26 @@ def self_test():
     orphan["closingIssuesReferences"]["nodes"][0].pop("parent")
     check("#1110 C2 an issue with no parent is never read", blocker(lane_accepted(orphan, read=broken))[0], "an acceptance")
     check("#1110 C2 the query asks each closing issue for its parent", "labels(first: 30) { nodes { name } } parent { number }" in FIELDS, True)
+    _LANE_ACCEPTED.clear()
+    # #1487: a `lane:` issue (dependabot-red's) the lane accepts is accepted,
+    # on its pull request and on its own board; one with no lane is not read.
+    laned = orphan
+    laned["closingIssuesReferences"]["nodes"][0]["labels"] = {"nodes": [{"name": "lane:dependabot-red"}]}
+    check("#1487 C1 a closing `lane:` issue the lane accepts: accepted on the board",
+          blocker(lane_accepted(laned, read=lambda r, n: {"number": n}, judge=lambda i, r: (True, "dependabot-red")))[0] != "an acceptance", True)
+    _LANE_ACCEPTED.clear()
+    own = {"__typename": "Issue", "number": 8, "repository": {"nameWithOwner": "o/r"}, "comments": {"nodes": []},
+           "labels": {"nodes": [{"name": "lane:dependabot-red"}, {"name": "awaiting-acceptance"}]}}
+    check("#1487 C1 a `lane:` issue the lane accepts waits on the autopilot, never an acceptance",
+          issue_blocker(lane_accepted(dict(own), read=lambda r, n: {"number": n}, judge=lambda i, r: (True, "dependabot-red"))), ("the autopilot's work", AUTOPILOT))
+    _LANE_ACCEPTED.clear()
+    check("#1487 a `lane:` issue the lane refuses still waits on the acceptance",
+          issue_blocker(lane_accepted(dict(own), read=lambda r, n: {"number": n}, judge=lambda i, r: (False, "a person's label")))[0], "an acceptance")
+    _LANE_ACCEPTED.clear()
+    plain = dict(own, labels={"nodes": [{"name": "awaiting-acceptance"}]})
+    check("#1487 C2 an issue with no lane nor parent is never read, and waits on the acceptance",
+          issue_blocker(lane_accepted(plain, read=broken)), ("an acceptance", MAINTAINER))
+    check("#1487 the query asks an issue for its parent", "assignees(first: 5) { nodes { login } }\n        parent { number }" in FIELDS, True)
     _LANE_ACCEPTED.clear()
     puts = []
     got = update("o/r", 5, boss, read=lambda: dict(acc, state="OPEN"), put=lambda *a: puts.append(a))
