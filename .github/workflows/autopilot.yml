@@ -1934,6 +1934,25 @@ jobs:
           rc=0
           held=$(python3 .dx-central/scripts/autopilot.py holder) || rc=$?
           if [ "$rc" -ne 0 ]; then echo "The autopilot steps aside: $held"; echo "held=$held" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # #1375: between the Spec's agent and the work's, the issue's
+          # acceptance is read again (autopilot.py still-accepted, as in
+          # `apply`): held, no draft opens, so the work's agent does not
+          # run; `held` on the board, one comment per hold. Unread after its
+          # retries: no draft either, and the run's end says why.
+          if grep -q '^def still_accepted' .dx-central/scripts/autopilot.py; then
+            rc=0; said=$(python3 .dx-central/scripts/autopilot.py still-accepted) || rc=$?
+            if [ "$rc" -eq 1 ] && [[ "$said" == "<!-- dx-autopilot-held -->"* ]]; then
+              echo "#$NUMBER is held: the draft pull request is not opened."
+              was=$(python3 .dx-central/scripts/receipts.py state get held 2>/dev/null | jq -r 'if type == "string" then . else empty end' 2>/dev/null) || was=
+              python3 .dx-central/scripts/receipts.py state set "held=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" >/dev/null \
+                || echo "::warning::#$NUMBER's board: its hold could not be noted, so adding \`accepted\` again will not resume it by itself."
+              [ -n "$was" ] || gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$said" >/dev/null || true
+              echo "held=<!-- dx-autopilot-held --> #$NUMBER is held: it is no longer accepted as it was." >> "$GITHUB_OUTPUT"; exit 0
+            elif [ "$rc" -ne 0 ]; then
+              echo "::warning::Whether #$NUMBER is still accepted could not be read: $said"
+              echo "why=Whether #$NUMBER is still accepted could not be read (${said:0:200}), so the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
           # G3 by the issue's Type: a Feature's Spec has its phases (#193).
           # A Type that cannot be read opens nothing.
           if ! type=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.type.name // ""'); then

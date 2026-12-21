@@ -125,3 +125,34 @@ def test_c1_the_end_rule_writes_no_second_comment_for_this_hold():
     end = fn("held_end_comment")
     assert end(held_text()) == ""
     assert end("a person claimed it") == AP.held_comment("a person claimed it")
+
+
+# --- C2: between two paid steps, `accepted` removed: the next one does not run
+
+DRAFT = "The Spec (G3), sealed, and the draft pull request"
+
+
+def test_c2_the_draft_step_opens_nothing_once_accepted_is_removed(tmp_path):
+    ran = run_step(tmp_path, "draft", DRAFT, still=1, said=held_text())
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert ["still-accepted"] in ran.of("autopilot.py"), ran.calls
+    # Asked after a person's hold and before G3, the seal and the draft.
+    assert ran.of("autopilot.py") == [["holder"], ["still-accepted"]], ran.calls
+    assert not ran.of("issue-schema.py") and not [c for c in ran.of("gh") if c[:1] == ["api"] or c[:2] == ["pr", "create"]], ran.calls
+    assert not ran.output.get("pr"), ran.output
+    assert ran.output.get("held", "").startswith(HELD_MARK), ran.output
+    sets = [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]]
+    assert sets and sets[0][2].startswith("held="), ran.calls
+    assert len(comments(ran)) == 1, ran.calls
+
+
+def test_c2_with_no_draft_the_work_s_agent_does_not_run():
+    cond = WF["jobs"]["work"]["if"]
+    assert "needs.draft.outputs.pr != ''" in cond, cond
+
+
+def test_c2_an_accepted_issue_goes_on_to_g3(tmp_path):
+    ran = run_step(tmp_path, "draft", DRAFT, still=0)
+    assert ["still-accepted"] in ran.of("autopilot.py"), ran.calls
+    assert "held" not in ran.output, ran.output
+    assert ran.of("issue-schema.py"), ran.calls
