@@ -131,3 +131,34 @@ def test_c2_the_verdict_resolves_stale_threads_only_on_a_bot_authors_pull_reques
     assert s["env"]["AUTHOR"] == "${{ github.event.pull_request.user.login }}"
     assert s["env"]["AUTHOR_TYPE"] == "${{ github.event.pull_request.user.type }}"
     assert "pull_request.user" not in s["run"]
+
+
+def apply_of(review):
+    spec = importlib.util.spec_from_file_location("review_verify_bot_threads", ROOT / "scripts/review-verify.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.apply(review, None)
+
+
+def test_c3_a_still_raised_major_blocks_and_the_board_names_who_decides(monkeypatch, tmp_path):
+    # The merge decision: an `earlier` major the review still raises keeps
+    # it blocking, and its thread is not stale.
+    review = {"blocking": True, "findings": [STILL]}
+    assert apply_of(review)["blocking"] is True
+    assert stale_cli(tmp_path, [RAISED], review).stdout.split() == []
+    # The board: no check running, the open thread is the review's finding,
+    # whoever decides (the maintainer's role), never the bot.
+    wt = load()
+    quiet(wt, monkeypatch)
+    item = pr("dependabot", "Bot", DONE, "SUCCESS")
+    what, who = wt.blocker(item, rounds=5, deciders=("alice",))
+    assert who == wt.MAINTAINER, what
+    assert what == "1 unresolved thread the review still raises"
+    assert wt.people(item, who, ("alice",)) == ["alice"]
+    assert wt.action(what).startswith("decide on the review's findings still raised (1 unresolved thread the review still raises)")
+    two = pr("dependabot", "Bot", DONE, "SUCCESS", threads=2)
+    assert wt.blocker(two, rounds=5)[0] == "2 unresolved threads the review still raises"
+    # While a check of its head runs, the review at that head settles them.
+    what, who = wt.blocker(pr("dependabot", "Bot", RUNNING, "PENDING"), rounds=5)
+    assert (what, who) == ("1 unresolved thread, which the review at this head settles", wt.AUTOPILOT)
+    assert wt.action(what) == "wait for the review at this head, which resolves what it no longer raises"
