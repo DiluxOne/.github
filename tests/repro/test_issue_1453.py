@@ -59,13 +59,13 @@ GH = 'case "$*" in *"/comments"*) ;; esac\n'
 PARTIAL = PRD.split("### Criticality")[0]
 
 
-def shaped(tmp_path, old, new):
+def shaped(tmp_path, old, new, fit=""):
     import json
     from steps import run, step
     temp = Path(tmp_path) / "temp"
     temp.mkdir(parents=True, exist_ok=True)
     (temp / "body.md").write_text(old, encoding="utf-8")
-    (temp / "fit.md").write_text("", encoding="utf-8")
+    (temp / "fit.md").write_text(fit, encoding="utf-8")
     return run(step("issue-accepted.yml", "shaped", job="shape"), tmp_path, stubs={"gh": GH}, env={
         "GH_TOKEN": "t", "NUMBER": "5", "LOGIN": "alice", "DX_BOT_APP": "dilux-bot", "OUT": json.dumps({"body": new})})
 
@@ -88,3 +88,30 @@ def test_c2_the_step_leaves_the_body_as_it_was_and_says_so(tmp_path):
     assert "body is left as it was" in said[0]
     assert "### Criticality is missing or empty" in said[0]
     assert "fit" not in ran.output
+
+
+def test_c3_a_rewrite_answering_every_question_is_ready():
+    r = schema.shape_check(PRD, IN_SCOPE, fit=True)
+    assert (r["ok"], r["ready"], r["add"], r["remove"]) == (True, True, [], []), r
+    r = schema.shape_check(PARTIAL, PRD)
+    assert (r["ok"], r["ready"]) == (True, True), r
+
+
+def test_c3_every_saved_rewrite_goes_to_the_fit_check(tmp_path):
+    """Whatever the model wrote, a body the step saves is never left
+    `incomplete` with no word: it passes the schema and goes to the fit check."""
+    cases = [(PRD, IN_SCOPE, FIT), (PRD, BESIDE, FIT), (PARTIAL, PRD, ""), (PARTIAL, PARTIAL, "")]
+    saved = 0
+    for i, (old, new, fit) in enumerate(cases):
+        ran = shaped(Path(tmp_path) / str(i), old, new, fit)
+        assert ran.code == 0, ran.stdout + ran.stderr
+        edited = any("--body-file" in c and c[:2] == ["issue", "edit"] for c in ran.of("gh"))
+        saved += edited
+        assert ran.output.get("fit") == ("true" if edited else None), (i, ran.output, ran.of("gh"))
+    assert saved == 2
+
+
+def test_c3_the_fit_with_no_gap_makes_it_awaiting_acceptance():
+    fit = load("prd_fit_1453", "prd-fit.py")
+    o = fit.outcome(IN_SCOPE, {"enough": True, "gaps": [], "dependencies": []}, [], 5)
+    assert (o["add"], o["remove"]) == (["awaiting-acceptance"], ["incomplete"]), o
