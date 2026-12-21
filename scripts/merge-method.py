@@ -380,6 +380,9 @@ def self_test():
     check("#1377 an unread board holds", bool(held("o/r", 8, "abc")), True)
     globals()["read_board"] = lambda repo, pr: ({}, True)
     check("#1377 nothing on the board: no hold", held("o/r", 8, "abc"), "")
+    check("#1377 a lost round not made up for holds, whatever its age; a dead round's hold lapses",
+          (bool(merge_hold({"lost_round": {"url": "u", "count": 1}}, now())),
+           merge_hold({"round_running": {"at": "2026-01-01T00:00:00Z"}}, now())), (True, ""))
     return failed
 
 

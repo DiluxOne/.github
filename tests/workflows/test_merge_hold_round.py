@@ -135,3 +135,44 @@ def test_c4_the_sweep_decides_it_again_once_the_round_is_over():
     # Still held: nothing yet; already re-run at this head: nothing again.
     assert ap.decision_rerun(node, {"merge_held_head": "h1", "round_running": running()}, "r", now=NOW)[0] == ""
     assert ap.decision_rerun(node, {"merge_held_head": "h1", "decision_rerun_head": "h1"}, "r", now=NOW)[0] == ""
+
+
+# --- C5 ---------------------------------------------------------------------
+
+def test_c5_no_merge_while_a_lost_round_is_not_made_up(monkeypatch, capsys):
+    merge_env(monkeypatch)
+    # The incident's shape: every check green, the round over, its work lost.
+    mm, calls, written = merge_method({"lost_round": LOST})
+    assert mm.merge() == 0
+    assert not any(a[:2] == ("pr", "merge") for a in calls), calls
+    out = capsys.readouterr().out
+    assert "auto-merge is not turned on" in out and LOST["url"] in out
+
+
+def test_c5_nobody_is_asked_to_merge_it(monkeypatch, capsys):
+    merge_env(monkeypatch)
+    for lost in (LOST, dict(LOST, count=2)):
+        mm, calls, written = merge_method({"lost_round": lost})
+        assert mm.person("o/r", "326", "7c6e4ec7", "the risk is high") == 0
+        assert not any(any(str(p).startswith("person_merges=") for p in pairs) for pairs in written), written
+        assert "A human merges this one" not in capsys.readouterr().out
+
+
+def test_c5_the_board_says_what_it_waits_for():
+    w, (what, who) = waiting_blocker({"lost_round": LOST, "person_merges": "x", "person_merges_head": "7c6e4ec7"})
+    assert (what, who) == (w.LOST_MAKEUP, w.AUTOPILOT)
+    # Two in a row: a person's, and still no merge.
+    w, (what, who) = waiting_blocker({"lost_round": dict(LOST, count=2)})
+    assert (what, who) == (w.LOST_TWICE, w.MAINTAINER)
+
+
+def test_c5_the_sweep_does_not_decide_it_again_while_lost():
+    ap = load("autopilot_hold_lost", "autopilot.py")
+    node = {"isDraft": False, "headRefOid": "h1",
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                {"__typename": "CheckRun", "name": "x", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+    assert ap.decision_rerun(node, {"merge_held_head": "h1", "lost_round": LOST}, "r", now=NOW)[0] == ""
+    # And next_step never waits on a maintainer's merge while it stands.
+    pr = {"author_is_bot": True, "draft": False, "head": "h", "record": {"sha": "h", "blocking": False, "findings": []}, "lost_round": 2}
+    step = ap.next_step({"issue": {}, "lane": "x", "pr": pr})
+    assert step["action"] == "wait" and step["who"] == "the autopilot"
