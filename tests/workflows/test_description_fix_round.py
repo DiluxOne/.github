@@ -46,7 +46,10 @@ def wt(monkeypatch):
 
 @pytest.fixture()
 def mm():
-    return load("merge_method_1318", "merge-method.py")
+    mod = load("merge_method_1318", "merge-method.py")
+    # #1377: its board read first, with no round under way on it.
+    mod.read_board = lambda repo, pr: ({}, True)
+    return mod
 
 
 def need(mod, *names):

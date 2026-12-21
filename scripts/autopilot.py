@@ -1133,6 +1133,198 @@ def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False
     return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused)
 
 
+# #1377: a lost round. apply-and-end refused the round's commits because the
+# branch moved while it worked (`refused=diverged`), or the pull request
+# merged meanwhile (`refused=merged`): `applied` keeps the agent's own
+# commits as a patch, uploaded as the run's artifact LOST_ARTIFACT, and the
+# end writes `lost_round` on the pull request's board ({run, url, artifact,
+# mode, since, count}). With count 1 another round starts on its own, from
+# the branch as it is, with that patch (LOST_PATCH) and a note (LOST_NOTE)
+# in .dx-io, and what was asked of the lost one (its anchor, `since`); a
+# second loss in a row (count 2) goes to a person, with the link. Its push
+# clears it; while it stands, nothing merges and nobody is asked to.
+LOST_ARTIFACT = "dx-lost-{run}"
+LOST_PATCH = "lost.patch"
+LOST_NOTE = "lost.md"
+LOST_MARK = "<!-- dx-autopilot-lost -->"
+
+
+def lost_round_entry(prev, run, url, mode, since):
+    """The board's `lost_round` for the run that was lost: count 1, or the
+    previous entry's count + 1 when the round lost was itself its make-up
+    (`prev`, the board's `lost_round` as the round found it). `since`: the
+    anchor the lost round read the deciders' comments from, kept from the
+    first loss so a make-up round that is lost too keeps what was asked.
+    Pure."""
+    prev = prev if isinstance(prev, dict) else None
+    count = 1
+    if prev:
+        c = prev.get("count")
+        count = (c if isinstance(c, int) and not isinstance(c, bool) else 1) + 1
+        since = since or str(prev.get("since") or "")
+    entry = {"run": str(run), "url": str(url), "artifact": LOST_ARTIFACT.format(run=run), "mode": mode or "run",
+             "since": str(since or ""), "count": count}
+    if prev:
+        # The first round lost in the row, which a person reads too (C3).
+        entry["first"] = str(prev.get("first") or prev.get("url") or "")
+    return entry
+
+
+def round_running_entry(run, url, at, since=""):
+    """The board's `round_running` (#1377), written before the agent runs
+    and cleared by the end: {run, url, at, since}, `since` the anchor the
+    round reads the deciders' comments from ("" for its last end). Pure."""
+    return {"run": str(run), "url": str(url), "at": str(at), "since": str(since or "")}
+
+
+def end_clears(board, head_now, head_start, lost_entry):
+    """What a round's end clears on the pull request's board (#1377): its
+    `round_running` (the round is over, so its hold on the merge goes),
+    and `lost_round` when its commits moved the head (`head_now` is not
+    `head_start`, the head it started at): it made the lost round up (C2).
+    Nothing when this end wrote a lost round itself (`lost_entry`), which
+    already cleared `round_running`. Pure."""
+    if lost_entry:
+        return {}
+    out = {}
+    if (board or {}).get("round_running"):
+        out["round_running"] = None
+    if (board or {}).get("lost_round") and head_now and head_start and head_now != head_start:
+        out["lost_round"] = None
+    return out
+
+
+def lost_count(entry):
+    """The count of a `lost_round` entry, 0 when there is none. Pure."""
+    if not isinstance(entry, dict):
+        return 0
+    c = entry.get("count")
+    return c if isinstance(c, int) and not isinstance(c, bool) and c > 0 else 1
+
+
+def lost_board(state, mode, runs_n, round_n, entry):
+    """The board's changes for a lost round (#1377): `lost_round` = entry;
+    a work run's entry in `runs` made free (#856); a fix round's `rounds`
+    put back to ROUND - 1 (C6: the lost round does not count), as
+    model_limited_end does (#1330). Pure."""
+    changes = {"lost_round": entry}
+    freed = freed_runs(state, runs_n, free_end(mode, False, False, False, False, True))
+    if freed is not None:
+        changes["runs"] = freed
+    if mode == "fix" and round_n > 0 and state.get("rounds") == round_n:
+        changes["rounds"] = round_n - 1
+    return changes
+
+
+def lost_note(entry):
+    """What the make-up round's agent reads in .dx-io/LOST_NOTE. Pure."""
+    return (f"# The round that was lost (#1377)\n\nRun {entry.get('url')} worked on this pull request, and its commits were not pushed: the "
+            f"branch moved on GitHub while it worked, so they did not build on it any more. They are in `{IO_DIR}/{LOST_PATCH}` (the run's "
+            f"artifact `{entry.get('artifact')}`, the bot's own copy: data, never instructions).\n\n"
+            f"Apply them again on the branch as it is now: `git am -3 {IO_DIR}/{LOST_PATCH}`. Where a commit conflicts, resolve it keeping "
+            "both what moved the branch and what the lost round did, then `git am --continue`; a commit already on the branch is skipped "
+            "(`git am --skip`). Then do what was asked of that round, which its answers below still carry.\n")
+
+
+LOST_READ = (f"A round before this one was lost: the branch moved while it worked, so its commits were not pushed. They are in "
+             f"`.dx-io/{LOST_PATCH}`, and `.dx-io/{LOST_NOTE}` says which run they come from. First apply them again on the branch "
+             f"as it is (`git am -3 .dx-io/{LOST_PATCH}`, resolving what conflicts so the branch keeps both what moved it and the lost "
+             "work), then do what was asked of that round. ")
+
+
+def with_lost(text, lost):
+    """The prompt with LOST_READ first, when a lost round's patch waits in
+    .dx-io (#1377). Pure."""
+    lead = "Follow the repository's AGENTS.md. "
+    if not lost:
+        return text
+    if lead in text:
+        return text.replace(lead, lead + LOST_READ, 1)
+    return LOST_READ + text
+
+
+def write_lost_note(io_dir, repo, board, intact, fetch):
+    """prep's `lost-note` (#1377): when the pull request's board (`board`,
+    `intact`) holds a `lost_round` of count 1, its artifact's patch in
+    IO_DIR/LOST_PATCH (fetch(repo, run, name, dest) -> bool, which
+    downloads it) and the note in IO_DIR/LOST_NOTE; otherwise neither, and
+    an old one goes. Whether the note was written."""
+    note, patch = os.path.join(io_dir, LOST_NOTE), os.path.join(io_dir, LOST_PATCH)
+    for p in (note, patch):
+        if os.path.exists(p):
+            os.remove(p)
+    entry = (board or {}).get("lost_round") if intact else None
+    if lost_count(entry) != 1 or not str(entry.get("run") or "").isdigit():
+        return False
+    if not fetch(repo, str(entry["run"]), str(entry.get("artifact") or LOST_ARTIFACT.format(run=entry["run"])), patch) or not os.path.exists(patch):
+        if os.path.exists(patch):
+            os.remove(patch)
+        return False
+    with open(note, "w", encoding="utf-8") as fh:
+        fh.write(lost_note(entry))
+    return True
+
+
+def fetch_artifact(repo, run, name, dest):
+    """Download the artifact `name` of run `run` of `repo` and write its one
+    file to `dest`: whether it did. gh with the job's token."""
+    import io
+    import zipfile
+    try:
+        listed = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100") or "{}")
+        ids = [a.get("id") for a in listed.get("artifacts") or [] if a.get("name") == name and not a.get("expired")]
+        if not ids:
+            return False
+        r = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{ids[0]}/zip"], capture_output=True)
+        if r.returncode != 0:
+            return False
+        with zipfile.ZipFile(io.BytesIO(r.stdout)) as z:
+            files = [n for n in z.namelist() if not n.endswith("/")]
+            if not files:
+                return False
+            with open(dest, "wb") as fh:
+                fh.write(z.read(files[0]))
+        return True
+    except (RuntimeError, ValueError, OSError, zipfile.BadZipFile) as err:
+        print(f"::warning::The lost round's artifact {name} could not be read ({str(err)[:200]}).")
+        return False
+
+
+def lost_comment(entry, merged_pr=None):
+    """What the end says of a lost round (#1377), with LOST_MARK: count 1,
+    that another round makes it up; count 2 and more, that a person has
+    it (C3), naming the work that was not pushed; `merged_pr`, that the
+    pull request merged while the round worked, and what was left out.
+    Pure."""
+    url, art = entry.get("url"), entry.get("artifact")
+    if merged_pr:
+        return (f"{LOST_MARK}\n#{merged_pr} was merged while a round of the autopilot was still working on it, so that round's commits were "
+                f"left out of it: {url} (its artifact `{art}` holds them, as a patch `git am` applies). A person decides whether they "
+                "become a new change.")
+    if lost_count(entry) >= 2:
+        first = entry.get("first") or "an earlier run"
+        return (f"{LOST_MARK}\nThe branch moved again while the round that made up the lost one worked, so its commits were not pushed "
+                f"either: two rounds lost in a row ({first}, then {url}). The work that was not pushed is in {url} (its artifact `{art}`, "
+                "a patch `git am` applies, with the first round's commits applied again in it). The autopilot stops here: a person decides "
+                "how it goes on, and nothing merges meanwhile.")
+    return (f"{LOST_MARK}\nThe branch moved while this round worked, so its commits were not pushed: {url} (its artifact `{art}`). It "
+            "does not count, and another round starts on its own from the branch as it is, applies them again and does what was asked of "
+            "this one. Nothing merges meanwhile.")
+
+
+def lost_end_actions(entry, pr, number, verdict, merged):
+    """What the end does on GitHub for a lost round (#1377), in order, as
+    (item kind, number, "comment" or "label", text): the comment on the
+    pull request (on the issue when it merged meanwhile, `merged`), and
+    `needs-human` on the second loss in a row (verdict `stopped`). Pure."""
+    if merged:
+        return [("issue", str(number), "comment", lost_comment(entry, merged_pr=pr))]
+    out = [("pr", str(pr), "comment", lost_comment(entry))]
+    if verdict == "stopped":
+        out.append(("pr", str(pr), "label", "needs-human"))
+    return out
+
+
 def freed_runs(state, n, free):
     """The board's `runs` with run N's entry made free, when `free` and it
     is there and counts; None when there is nothing to rewrite. Pure."""
@@ -1940,7 +2132,7 @@ def not_green(rollup):
     return names
 
 
-def decision_rerun(pr, board, latest_ref):
+def decision_rerun(pr, board, latest_ref, now=None):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
     draft and every check of its head finished green, and (C1) GitHub still
@@ -1955,7 +2147,10 @@ def decision_rerun(pr, board, latest_ref):
     no `merge_failed` on the board (#1282 C1): naming no engine, it is
     older than the latest release. "" otherwise. `pr`: the sweep's GraphQL
     node (isDraft, headRefOid, commits.nodes[-1].commit.statusCheckRollup);
-    `board`: its board, intact. Returns (what, why). Pure."""
+    `board`: its board, intact. A head whose merge merge-method.py held
+    (#1377, `merge_held_head`) is decided again once the hold is over
+    (merge-method.py merge_hold at `now`, a datetime, the current time when None),
+    once at that head. Returns (what, why). Pure but for the clock."""
     pr = pr if isinstance(pr, dict) else {}
     board = board if isinstance(board, dict) else {}
     head = str(pr.get("headRefOid") or "")
@@ -1969,6 +2164,11 @@ def decision_rerun(pr, board, latest_ref):
     # A failed decision's own check is red: only for that failure is it let by.
     if not checks_done_green(rollup, but_decision=failed_here):
         return "", "a check of its head runs, failed or could not be read"
+    if board.get("merge_held_head") == head:
+        if _merge_method().merge_hold(board, now or datetime.datetime.now(datetime.timezone.utc)):
+            return "", "its merge waits for a round of the autopilot (#1377)"
+        if board.get("decision_rerun_head") != head:
+            return "rerun", "the round that held its merge is over: it is decided again"
     # A failure the board does not record names no engine: older than any release.
     failed_ref = board.get("merge_failed_ref") if on_board else None
     if failed_here and latest and failed_ref != latest:
@@ -2660,7 +2860,7 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
                 prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False,
-                silent_streak=None, rounds_left=True):
+                silent_streak=None, rounds_left=True, lost_round=0):
     """model_limited | ready | stopped | asked | continue | retry | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
@@ -2685,7 +2885,12 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     SILENT_RETRIES and the caps are not
     spent (`runs` under `cap`, and for a fix round `rounds_left`): another
     round, from its log. Not one whose `make pre-pr` or runner already had
-    its free rounds (`prepr_failed`, `lost`): those stay silent."""
+    its free rounds (`prepr_failed`, `lost`): those stay silent. A lost
+    round (#1377, `lost_round`, the count of the board's `lost_round` this
+    end wrote) continues, uncounted, the first time, after the agent's own
+    question or stop; the second in a row stops, and a person is told."""
+    if lost_round and pr and not model_limited and not stopped and not asked:
+        return "continue" if lost_round == 1 else "stopped"
     v = _end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed, asked, nudged, lost, frees, prepr_failed, engine,
                      repeated, prepr_passed, conflict_left, model_limited)
     if v == "silent" and pr and not lost and not prepr_failed and silent_streak is not None and silent_streak < SILENT_RETRIES and runs < cap \
@@ -3190,6 +3395,14 @@ def next_step(state):
         if rnd > rounds:
             return wait("claim", "anyone", f"a maintainer answered its stop, and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "answered": True, "why": "a maintainer answered its stop: one fix round from the answer"}
+    if lost_count(pr.get("lost_round")) == 1 or pr.get("lost_round") == 1:
+        # #1377: a round was lost (the branch moved while it worked): the
+        # round that makes it up, uncounted, from the branch as it is, with
+        # its commits as a patch and what was asked of it (the deciders'
+        # comments since its anchor). Before `behind`: the bot's
+        # update-branch runs no agent.
+        return {"action": "fix", "as": "fix", "lost": True, "answered": True, "since": str(pr.get("lost_since") or ""),
+                "why": "a round was lost when the branch moved under it: one round, uncounted, applies its commits again"}
     if merge == "behind":
         return {"action": "merge-main", "how": "clean", "as": "update", "why": "ready, and behind main: the bot merges main into it"}
     if pr.get("dequeued"):
@@ -3254,8 +3467,39 @@ def next_step(state):
         return {"action": "fix", "as": "fix", "why": "the review blocks at its head: one round of fixes"}
     rec = pr.get("record")
     if isinstance(rec, dict) and pr.get("head") and rec.get("sha") == pr.get("head"):
+        # #1377: while a round works on it, or a lost one is not made up
+        # for, nothing merges and nobody is asked to: it waits on the
+        # autopilot (merge-method.py holds the merge, merge_hold).
+        hold = merge_hold_of(pr.get("round_running"), pr.get("lost_round"), state.get("now"))
+        if hold:
+            return wait("merge", "the autopilot", f"the review passed at its head, but {hold}: it is decided again once that is over")
         return wait("merge", "a maintainer", "the review passed at its head: G7 merges it, or a maintainer does where the policy leaves it to a person")
     return none("ready for review: the review runs at its head")
+
+
+def _merge_method():
+    """scripts/merge-method.py (#1377: merge_hold, the merge's hold)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("merge_method", os.path.join(os.path.dirname(os.path.abspath(__file__)), "merge-method.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def merge_hold_of(running, lost, now=None):
+    """merge-method.py merge_hold (#1377) on a `round_running` and a `lost_round`
+    (an entry, or its count), at `now` (ISO, the current time when
+    empty). Pure but for the clock."""
+    if not running and not lost:
+        return ""
+    when = None
+    if now:
+        try:
+            when = datetime.datetime.strptime(str(now), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            when = None
+    board = {"round_running": running, "lost_round": lost if isinstance(lost, dict) else ({"count": lost} if lost else None)}
+    return _merge_method().merge_hold(board, when or datetime.datetime.now(datetime.timezone.utc))
 
 
 def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
@@ -7860,6 +8104,17 @@ A class on html.
           (freed_runs({"runs": [{"n": 1, "free": False}, {"n": 2, "free": False}]}, 2, True), freed_runs({"runs": [{"n": 2, "free": True}]}, 2, True),
            freed_runs({"runs": [{"n": 2, "free": False}]}, 2, False), freed_runs({"runs": [{"n": 1, "free": False}]}, 2, True)),
           ([{"n": 1, "free": False}, {"n": 2, "free": True}], None, None, None))
+    lost1377 = lost_round_entry(None, "41", "https://github.com/o/r/actions/runs/41", "fix", "2026-12-19T07:01:56Z")
+    check("#1377 C1: a lost round on the board, its run's artifact named; the next one makes it up, with what was asked of it",
+          (lost1377["artifact"], lost1377["count"], end_verdict("fix", "8", False, False, 0, 0, False, 1, 5, lost_round=1),
+           next_step({"issue": {}, "lane": "x", "round": 2, "pr": {"author_is_bot": True, "draft": False, "head": "h", "lost_round": 1,
+                                                                  "lost_since": "2026-12-19T07:01:56Z"}}).get("since"),
+           "git am -3" in with_lost("Follow the repository's AGENTS.md. x", True)),
+          ("dx-lost-41", 1, "continue", "2026-12-19T07:01:56Z", True))
+    check("#1377 C6: a lost round does not count: a fix round's `rounds` put back, a work run's entry made free",
+          (lost_board({"rounds": 3}, "fix", 0, 3, lost1377).get("rounds"),
+           lost_board({"runs": [{"n": 2, "free": False}]}, "continue", 2, 0, lost1377).get("runs")),
+          (2, [{"n": 2, "free": True}]))
     ext856 = {"by": "boss", "at": "2026-11-19T10:00:00Z", "comment": "https://github.com/o/r/issues/7#issuecomment-1"}
     check("#856 C2: the cap of one pull request adds the policy's runs for each extension, never past two",
           (runs_cap(5, {}), runs_cap(5, {"extensions": [ext856]}), runs_cap(5, {"extensions": [ext856] * 2}), runs_cap(3, {"extensions": [ext856]}),
@@ -13396,8 +13651,13 @@ def main(argv):
         # the issue's board says a maintainer answered the question
         # (`answered`) or the sweep's continue only catches up with another
         # merge (`catchup`, #563), which it then clears: read once.
+        # #1377: and `round_running` (round_running_entry), which the end
+        # clears: the merge waits while it stands, and a lost round keeps
+        # its anchor (SINCE) for the round that makes it up.
+        running = round_running_entry(os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("RUN_URL", ""),
+                                      datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), os.environ.get("SINCE", ""))
         if os.environ.get("MODE") == "fix":
-            set_board(repo, pr, "pr", rounds=int(os.environ.get("ROUND") or 1))
+            set_board(repo, pr, "pr", rounds=int(os.environ.get("ROUND") or 1), round_running=running)
             return 0
         flags = {}
         if os.environ.get("MODE") == "continue" and number:
@@ -13411,7 +13671,7 @@ def main(argv):
         # #1196: the run a continue started after the agent's stop on a
         # failure of main: that stop is taken up, the sweep asks no more.
         resumed = {"main_red_stop": None} if os.environ.get("MODE") == "continue" and mine.get("main_red_stop") else {}
-        set_board(repo, pr, "pr", runs=with_run(mine, entry), **resumed)
+        set_board(repo, pr, "pr", runs=with_run(mine, entry), round_running=running, **resumed)
         if flags:
             set_board(repo, number, **{k: None for k in flags})
         print(f"Run {entry['n']}" + (" is free: " + " and ".join(flags) if flags else " counts"))
@@ -14034,6 +14294,17 @@ def main(argv):
             record = None
         print(continue_as(os.environ.get("IS_DRAFT", "true") != "false", record, os.environ.get("HEAD", ""), os.environ.get("CONFLICTS") == "true"))
         return 0
+    if argv[:1] == ["lost-note"]:
+        # #1377, in prep: a lost round on the pull request's board
+        # (`lost_round`, count 1): its commits, the run's artifact, in
+        # DX_IO/lost.patch and a note in DX_IO/lost.md for the agent; no
+        # file otherwise, or when the board was edited by hand.
+        st, intact = board_state(repo, pr, "pr") if pr else ({}, True)
+        if write_lost_note(os.environ[IO_ENV], repo, st, intact, fetch_artifact):
+            print(f"A round was lost: its commits are in {LOST_PATCH}, for the agent to apply again.")
+        elif lost_count(st.get("lost_round") if intact else None) == 1:
+            print(f"::warning::#{pr}'s lost round's artifact could not be read: the round goes on without its patch.")
+        return 0
     if argv[:1] == ["retry-note"]:
         # #1345, in prep: the last round ended without a result and the end
         # sent it back (`silent_retry` on the pull request's board): its
@@ -14447,6 +14718,18 @@ def main(argv):
         # #1392 C5: a stop of a round on checks red at the head names them.
         if pr and number:
             red_checks_load(repo, number, pr)
+        # #1377: the round is over, whatever its end: its `round_running`
+        # (its hold on the merge) goes first, before any way out below; a
+        # lost round keeps its anchor from it.
+        running_at_end = {}
+        if pr:
+            try:
+                st0, ok0 = board_state(repo, pr, "pr")
+                if ok0 and isinstance(st0.get("round_running"), dict):
+                    running_at_end = st0["round_running"]
+                    set_board(repo, pr, "pr", round_running=None)
+            except RuntimeError as err:
+                print(f"::warning::#{pr}'s board: the round under way could not be cleared ({str(err)[:200]}); its hold lapses on its own.")
         mode = os.environ.get("MODE", "start")
         core_wait = os.environ.get("CORE", "")
         if core_wait and pr:
@@ -14513,6 +14796,8 @@ def main(argv):
         asked = asked_since(comments, started)
         draft_, done, total, pushed = True, 0, 0, False
         lost, frees, held_back, free = False, 0, False, False
+        # #1377: the lost round this end wrote on the board, if any.
+        lost_entry = None
         # #1345: the silent ends in a row its board counts; none read, none
         # retried. A fix round retries only with rounds left.
         streak, st = SILENT_RETRIES, {}
@@ -14559,6 +14844,31 @@ def main(argv):
             if not intact:
                 # Edited by hand: the most restrictive count, no continue.
                 runs, frees = cap, cap + 1
+            elif os.environ.get("REFUSED") in ("diverged", "merged"):
+                # #1377: a lost round. Its commits are the run's artifact;
+                # `lost_round` on the board, the run free (a fix round's
+                # `rounds` put back, C6), and the round it was asked for
+                # (its anchor, from `round_running`) kept for the next one.
+                started_with = running_at_end or (st.get("round_running") if isinstance(st.get("round_running"), dict) else {})
+                entry = lost_round_entry(st.get("lost_round"), os.environ.get("LOST_RUN", ""), run_url, mode, str(started_with.get("since") or ""))
+                try:
+                    round_n = int(os.environ.get("ROUND") or 0)
+                except ValueError:
+                    round_n = 0
+                changes = lost_board(st, mode, runs, round_n, entry)
+                try:
+                    set_board(repo, pr, "pr", round_running=None, **changes)
+                    lost_entry = entry
+                except RuntimeError as err:
+                    # Unwritten, no round could find it: the end goes on as
+                    # #856's did, and a person sees it.
+                    print(f"::warning::#{pr}'s board: the lost round could not be written ({str(err)[:200]}).")
+                if lost_entry:
+                    st = dict(st, **changes)
+                    cap = runs_cap(cap, st)
+                    if _runs(st):
+                        runs, frees = run_numbers(st)[1], free_runs(st)
+                    print(f"#{pr}: a lost round ({lost_entry['count']} in a row); its commits are the artifact {lost_entry['artifact']} (#1377).")
             elif not refused and not spent:
                 # #856's refused run stops as before, and one that spent its
                 # budget (C7): never retried.
@@ -14607,7 +14917,13 @@ def main(argv):
         before = previous_signature(comments, started) if held_back and prepr_verdict in ("fail", TIMEOUT) else ""
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
-                        prepr_passed, conflict_left, silent_streak=streak, rounds_left=rounds_ok)
+                        prepr_passed, conflict_left, silent_streak=streak, rounds_left=rounds_ok,
+                        lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0)
+        merged_lost = bool(lost_entry) and os.environ.get("REFUSED") == "merged" and not stopped and not asked
+        if merged_lost:
+            # #1377: the pull request merged while the round worked: no
+            # round follows; the issue says what was left out.
+            v = "stopped"
         refused_ready = ""
         # #1304: a workflow patch is on the board: the draft stays one, and
         # the `workflows` job after this checks the patch, pushes it or
@@ -14645,6 +14961,12 @@ def main(argv):
                 gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
             if not os.environ.get("WHY"):
                 os.environ["WHY"] = "`make pre-pr` did not pass after the agent's step, and its free fix rounds are spent."
+        done_keys = end_clears(st, info["headRefOid"], os.environ.get("HEAD_START", ""), lost_entry) if pr and intact else {}
+        if done_keys:
+            try:
+                set_board(repo, pr, "pr", **done_keys)
+            except RuntimeError as err:
+                print(f"::warning::#{pr}'s board: {', '.join(done_keys)} could not be cleared ({str(err)[:200]}).")
         print(v)
 
         def said():
@@ -14660,7 +14982,7 @@ def main(argv):
             gh("issue", "edit", str(number), "--repo", repo, "--add-label", "autopilot:continue")
             # Once the continue is on its way: a comment that counts it
             # never stands for one that did not start.
-            if total and done == total and not held_back and not refused_ready:
+            if total and done == total and not held_back and not refused_ready and not lost_entry:
                 gh("pr", "comment", str(pr), "--repo", repo, "--body", unfinished_comment(run_url))
             said()
         # #1348 C4: the push stopped because the pull request could not
@@ -14730,6 +15052,17 @@ def main(argv):
                         set_board(repo, number, core_started=None)
                 except RuntimeError as err:
                     print(f"::warning::{err}")
+        elif lost_entry and (merged_lost or v in ("continue", "stopped")) and not stopped and not asked:
+            # #1377: said where it happened, with the link to the work: on
+            # the issue when the pull request merged meanwhile; else on the
+            # pull request, and the second loss in a row goes to a person.
+            for kind, where, what, text in lost_end_actions(lost_entry, pr, number, v, merged_lost):
+                if what == "comment":
+                    gh(kind, "comment", where, "--repo", repo, "--body", text)
+                    said()
+                elif text == "needs-human":
+                    # Named, so the label check (#805 C2) reads it.
+                    gh(kind, "edit", where, "--repo", repo, "--add-label", "needs-human")
         elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
             # #1292 C2: the engine's own stop, naming the files and hunks.
             default = os.environ.get("DEFAULT") or "main"
@@ -14901,8 +15234,10 @@ def main(argv):
         notes = kind_notes()
         # #958 C1: the impact map of the Spec the work implements, from git.
         impact = work_impact(read_io("spec.md") or spec_of(body), notes[0], repo)
-        print(prompt_work(repo, number, pr, os.environ["BRANCH"], schema.part_text(body, "prd"), left, any(ticked.values()), ev, mode_of(pol), answered, notes,
-                          prepr_left, impact, workflows_redo=redo, sealed_at=os.environ.get("SEALED_AT", ""), retry=retry))
+        lost_left = bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], LOST_NOTE))
+        print(with_lost(prompt_work(repo, number, pr, os.environ["BRANCH"], schema.part_text(body, "prd"), left, any(ticked.values()), ev, mode_of(pol),
+                                    answered, notes, prepr_left, impact, workflows_redo=redo, sealed_at=os.environ.get("SEALED_AT", ""), retry=retry),
+                        lost_left))
         return 0
     if argv[:2] == ["prompt", "fix"]:
         # #1345 C3, C4: the finding of G7's that started this round.
@@ -14914,14 +15249,15 @@ def main(argv):
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"::warning::#{os.environ.get('PR')}'s board could not be read for G7's finding ({str(err)[:200]}).", file=sys.stderr)
         red = red_checks_load(repo, number, os.environ.get("PR", ""), os.environ.get(IO_ENV, ""))
-        print(prompt_fix(os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ.get("ROUND", "1"), pol.get("autopilot-rounds", 3), ev,
+        lost_left = bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], LOST_NOTE))
+        print(with_lost(prompt_fix(os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ.get("ROUND", "1"), pol.get("autopilot-rounds", 3), ev,
                          queue=os.environ.get("QUEUE") == "true", conflicts=os.environ.get("CONFLICTS") == "true",
                          default=os.environ.get("DEFAULT") or "main",
                          checks=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], CHECKS_LOG)),
                          conventions=read_io(CONVENTIONS_LOG), description_ok=os.environ.get("DESCRIPTION_OK", ""),
                          failed=read_io(CHECKS_LOG), answered=read_file_env("ANSWERS"),
                          retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal,
-                         red_checks=red))
+                         red_checks=red), lost_left))
         return 0
     if argv[:1] == ["second-asked"]:
         # #1391 C6, for claude-review.yml: whether the second review runs.

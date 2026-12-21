@@ -3,8 +3,10 @@ The refusal is the engine's own (the sweep moved the branch while the run was
 on it), never the agent's fault: `applied` says so in its `refused` output,
 the end rule passes it as REFUSED, and `autopilot.py end` rewrites the run's
 entry on the pull request's board as a free one, so it does not count
-towards the cap. The verdict still stops the run: free, but no continue."""
+towards the cap. Since #1377 the refused round is a lost round: the end
+writes `lost_round` on the board, and its verdict is a continue, once."""
 import importlib.util
+import inspect
 from pathlib import Path
 
 import yaml
@@ -75,7 +77,12 @@ def test_the_end_uses_it():
     assert "free_end(mode, stopped, asked, lost, held_back, refused)" in src
 
 
-def test_a_refused_run_still_stops():
+def test_a_refused_run_continues_once():
     ap = autopilot()
-    # A draft with criteria left, refused: not lost, so no free continue.
+    # Without its lost round on the board (an end that could not write it),
+    # a draft with criteria left, refused, has no free continue.
     assert ap.end_verdict("continue", "8", True, False, 1, 3, False, 2, 5) == "silent"
+    # #1377: the first loss continues; the second in a row stops.
+    assert "lost_round" in inspect.signature(ap.end_verdict).parameters, "end_verdict has no lost_round"
+    assert ap.end_verdict("continue", "8", True, False, 1, 3, False, 2, 5, lost_round=1) == "continue"
+    assert ap.end_verdict("continue", "8", True, False, 1, 3, False, 2, 5, lost_round=2) == "stopped"

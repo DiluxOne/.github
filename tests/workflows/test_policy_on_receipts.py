@@ -132,6 +132,9 @@ def decide(tmp_path, name, fake):
     # #1267: the merge itself, the real script, through the stubbed gh.
     shutil.copy(ROOT / "scripts/merge-method.py", central / "merge-method.py")
     s = steps_lib.step("auto-merge.yml", name, job="decide")
+    # #1377: merge-method.py reads the pull request's board first: no round
+    # under way on it.
+    fake = {"receipts.py state": [0, "{}"], **fake}
     return steps_lib.run(s, tmp_path, env=dict(ENV, FAKE=json.dumps(fake)), stubs={"gh": GH, "git": GIT, "yq": "echo '?'"})
 
 

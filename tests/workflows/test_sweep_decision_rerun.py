@@ -170,6 +170,8 @@ def merge_method():
     spec = importlib.util.spec_from_file_location("merge_method_c2", ROOT / "scripts/merge-method.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # #1377: its board read first, with no round under way on it.
+    mod.read_board = lambda repo, pr: ({}, True)
     return mod
 
 

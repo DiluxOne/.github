@@ -31,6 +31,8 @@ def env(monkeypatch, **more):
 
 def test_person_mode_writes_the_reason_at_the_head(monkeypatch, capsys):
     mm = load("merge_method_person", "scripts/merge-method.py")
+    # #1377: its board read, with no round under way on it.
+    monkeypatch.setattr(mm, "read_board", lambda repo, pr: ({}, True), raising=False)
     written = []
     monkeypatch.setattr(mm, "board", lambda repo, pr, *pairs: (written.append((repo, str(pr), pairs)), (True, ""))[1])
     env(monkeypatch, WHY=WHY)
@@ -43,6 +45,8 @@ def test_person_mode_writes_the_reason_at_the_head(monkeypatch, capsys):
 
 def test_a_board_that_cannot_be_written_only_warns(monkeypatch, capsys):
     mm = load("merge_method_person_warn", "scripts/merge-method.py")
+    # #1377: its board read, with no round under way on it.
+    monkeypatch.setattr(mm, "read_board", lambda repo, pr: ({}, True), raising=False)
     monkeypatch.setattr(mm, "board", lambda repo, pr, *pairs: (False, "HTTP 502"))
     env(monkeypatch, WHY=WHY)
     assert mm.main(["person"]) == 0
@@ -52,6 +56,8 @@ def test_a_board_that_cannot_be_written_only_warns(monkeypatch, capsys):
 
 def test_turning_auto_merge_on_clears_it(monkeypatch):
     mm = load("merge_method_person_clear", "scripts/merge-method.py")
+    # #1377: its board read, with no round under way on it.
+    monkeypatch.setattr(mm, "read_board", lambda repo, pr: ({}, True), raising=False)
     written = []
     monkeypatch.setattr(mm, "board", lambda repo, pr, *pairs: (written.append(pairs), (True, ""))[1])
     monkeypatch.setattr(mm, "method", lambda repo, base: ("squash", "ok"))

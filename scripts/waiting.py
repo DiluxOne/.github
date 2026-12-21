@@ -311,6 +311,13 @@ OWN_SAME = "its own check fails the same way after its round"
 # autopilot's round that corrects it; the same description after that round
 # (`description_fix_text` at `description_fix_head`), on a person.
 DESCRIPTION_SAME = "its description still does not match after its round"
+# #1377: a ready one a round of the autopilot works on (`round_running` on
+# its board, merge-method.py merge_hold), or whose lost round is being made up
+# (`lost_round`, count 1), waits on the autopilot, ahead of its checks and of
+# a person's merge; two lost in a row (count 2) are a person's.
+ROUND_UNDER_WAY = "a round under way"
+LOST_MAKEUP = "a lost round being made up"
+LOST_TWICE = "two rounds lost in a row"
 
 
 def body_text(body):
@@ -522,6 +529,15 @@ def blocker_of(pr, rounds=None, deciders=None):
             if done >= (rounds_cap() if rounds is None else rounds):
                 return ROUNDS_SPENT, MAINTAINER
             return FIX_ROUND, AUTOPILOT
+    lost = board.get("lost_round")
+    if lost:
+        count = lost.get("count") if isinstance(lost, dict) else None
+        return (LOST_MAKEUP, AUTOPILOT) if count in (None, 1) else (LOST_TWICE, MAINTAINER)
+    hold = _merge_method().merge_hold({"round_running": board.get("round_running")}, now_()) if board.get("round_running") else ""
+    if hold:
+        run = board.get("round_running")
+        url = str(run.get("url") or "") if isinstance(run, dict) else ""
+        return (f"{ROUND_UNDER_WAY}: {url}" if url.startswith("https://github.com/") else ROUND_UNDER_WAY), AUTOPILOT
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
@@ -1122,6 +1138,11 @@ def self_test():
     lone = next(p for p in fx["prs"] if p["title"] == "the autopilot's, only the view cancelled")
     roll = lone["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
     check("C1 (#713) a cancelled check run is not a failed one", (failed_checks(roll), checks_state(roll)), ([], "SUCCESS"))
+    rc = _merge_method()
+    t0 = datetime.datetime(2026, 12, 19, 8, 0, tzinfo=datetime.timezone.utc)
+    check("#1377 a round under way holds the merge; a round older than a round runs does not; a lost one does",
+          (bool(rc.merge_hold({"round_running": {"at": "2026-12-19T07:30:00Z"}}, t0)), rc.merge_hold({"round_running": {"at": "2026-12-18T07:30:00Z"}}, t0),
+           bool(rc.merge_hold({"lost_round": {"count": 1}}, t0))), (True, "", True))
     check("C1 (#713) its board does not say fix the failed check", waits_of(lone, boss)["what"], "review it and merge it")
     check("C1 (#713) a failed run, a timed-out one and an erroring status still fail",
           failed_checks({"contexts": {"nodes": [{"__typename": "CheckRun", "name": "a", "conclusion": "FAILURE"}, {"__typename": "CheckRun", "name": "b", "conclusion": "TIMED_OUT"},
@@ -1424,6 +1445,16 @@ def _module(name, file):
 
 def _receipts():
     return _module("receipts", "receipts.py")
+
+
+_MERGE_METHOD = []
+
+
+def _merge_method():
+    """merge-method.py (#1377: merge_hold, the merge's hold), loaded once."""
+    if not _MERGE_METHOD:
+        _MERGE_METHOD.append(_module("merge_method", "merge-method.py"))
+    return _MERGE_METHOD[0]
 
 
 def main(argv):
