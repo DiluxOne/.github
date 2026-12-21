@@ -1173,6 +1173,23 @@ def round_running_entry(run, url, at, since=""):
     return {"run": str(run), "url": str(url), "at": str(at), "since": str(since or "")}
 
 
+def end_clears(board, head_now, head_start, lost_entry):
+    """What a round's end clears on the pull request's board (#1377): its
+    `round_running` (the round is over, so its hold on the merge goes),
+    and `lost_round` when its commits moved the head (`head_now` is not
+    `head_start`, the head it started at): it made the lost round up (C2).
+    Nothing when this end wrote a lost round itself (`lost_entry`), which
+    already cleared `round_running`. Pure."""
+    if lost_entry:
+        return {}
+    out = {}
+    if (board or {}).get("round_running"):
+        out["round_running"] = None
+    if (board or {}).get("lost_round") and head_now and head_start and head_now != head_start:
+        out["lost_round"] = None
+    return out
+
+
 def lost_count(entry):
     """The count of a `lost_round` entry, 0 when there is none. Pure."""
     if not isinstance(entry, dict):
@@ -14864,19 +14881,12 @@ def main(argv):
                 gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
             if not os.environ.get("WHY"):
                 os.environ["WHY"] = "`make pre-pr` did not pass after the agent's step, and its free fix rounds are spent."
-        if pr and intact and not lost_entry:
-            # #1377: the round is over (its hold on the merge goes), and a
-            # round whose commits moved the head made the lost one up.
-            done_keys = {}
-            if st.get("round_running"):
-                done_keys["round_running"] = None
-            if st.get("lost_round") and info["headRefOid"] != (os.environ.get("HEAD_START") or info["headRefOid"]):
-                done_keys["lost_round"] = None
-            if done_keys:
-                try:
-                    set_board(repo, pr, "pr", **done_keys)
-                except RuntimeError as err:
-                    print(f"::warning::#{pr}'s board: {', '.join(done_keys)} could not be cleared ({str(err)[:200]}).")
+        done_keys = end_clears(st, info["headRefOid"], os.environ.get("HEAD_START", ""), lost_entry) if pr and intact else {}
+        if done_keys:
+            try:
+                set_board(repo, pr, "pr", **done_keys)
+            except RuntimeError as err:
+                print(f"::warning::#{pr}'s board: {', '.join(done_keys)} could not be cleared ({str(err)[:200]}).")
         print(v)
 
         def said():
