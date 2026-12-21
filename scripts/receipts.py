@@ -548,6 +548,9 @@ def graphql_board(item, bots, read_all=None):
 # decision for, autopilot.py sweep decision-rerun, so each runs once), and
 # `person_merges` / `person_merges_head` (#1282: why the merge decision left
 # the merge to a person, at which head, merge-method.py person), and
+# `decision` / `decision_ref` (#1477: how the merge decision ended, person,
+# failed or merge, and the engine commit it ended under, merge-method.py,
+# so the sweep decides again a person's merge an older engine asked for), and
 # `passed_second` / `passed_second_head` (#1392 C3: the checks that failed,
 # then passed when the sweep ran them again at that head, with both runs'
 # links), and on an issue's, `red_checks` / `red_checks_head` /

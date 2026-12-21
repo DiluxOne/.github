@@ -38,9 +38,11 @@ def test_person_mode_writes_the_reason_at_the_head(monkeypatch, capsys):
     env(monkeypatch, WHY=WHY)
     assert mm.main(["person"]) == 0
     assert f"A human merges this one: {WHY}." in capsys.readouterr().out
-    # #1391 C7: and the digest of the policy it was decided under.
+    # #1391 C7: and the digest of the policy it was decided under;
+    # #1477: and how the decision ended, under which engine.
     assert written == [("o/r", "8", (f"person_merges={json.dumps(WHY)}", f"person_merges_head={json.dumps(HEAD)}", "description_mismatch_head=",
-                                     f"person_merges_policy={json.dumps(mm.policy_digest())}"))], written
+                                     f"person_merges_policy={json.dumps(mm.policy_digest())}", 'decision="person"',
+                                     f"decision_ref={json.dumps(mm.engine_ref())}"))], written
 
 
 def test_a_board_that_cannot_be_written_only_warns(monkeypatch, capsys):

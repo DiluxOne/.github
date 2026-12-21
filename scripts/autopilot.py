@@ -2132,6 +2132,11 @@ def not_green(rollup):
     return names
 
 
+# #1477: decision_rerun's why for a person's merge an older engine asked
+# for, which the sweep lets #1391's stale verdict handle first.
+PERSON_RERUN = "its decision asked a person under an engine older than the latest release: it is decided again"
+
+
 def decision_rerun(pr, board, latest_ref, now=None):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
@@ -2142,7 +2147,12 @@ def decision_rerun(pr, board, latest_ref, now=None):
     (C2) its board holds `merge_failed` at this head under an engine
     (`merge_failed_ref`) that is not the latest release's commit
     (`latest_ref`), and it was not re-run at this head for that release
-    yet (`decision_rerun_ref`). A decision whose own check run concluded
+    yet (`decision_rerun_ref`), or (#1477) its decision asked a person at
+    this head (`person_merges`, or `decision` = person, at
+    `person_merges_head`) under an engine (`decision_ref`, none: older than
+    #1477) that is not the latest release's commit, every check green, its
+    decision's own included, once per head and release
+    (`decision_rerun_head` / `decision_rerun_ref`). A decision whose own check run concluded
     FAILURE with every other check green counts as failed too, even with
     no `merge_failed` on the board (#1282 C1): naming no engine, it is
     older than the latest release. "" otherwise. `pr`: the sweep's GraphQL
@@ -2175,6 +2185,13 @@ def decision_rerun(pr, board, latest_ref, now=None):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its failed decision was already re-run at this head on the latest release"
         return "rerun", "its merge decision failed under an engine older than the latest release: it is decided again"
+    # #1477: a person's merge an older engine asked for (no `decision_ref`:
+    # written before #1477, older than any release), once per head and release.
+    asked_here = board.get("person_merges_head") == head and (bool(board.get("person_merges")) or board.get("decision") == "person")
+    if asked_here and latest and board.get("decision_ref") != latest and checks_done_green(rollup):
+        if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
+            return "", "its decision that asked a person was already re-run at this head on the latest release"
+        return "rerun", PERSON_RERUN
     if str(rollup.get("state") or "").upper() in ("PENDING", "EXPECTED"):
         if board.get("decision_rerun_head") == head:
             return "", "its decision was already re-run at this head"
@@ -2298,7 +2315,9 @@ def sweep_decision_rerun(repo, latest_ref):
     request of REPO, decision_rerun on its board; for `rerun`, the decision
     job of its head's last pipeline run runs again (`actions: write`, the
     review's outputs reused, nothing paid again) and the board records the
-    head and the latest release. A board edited by hand re-runs nothing
+    head and the latest release: a failed decision, or one that asked a
+    person (#1477), under an older engine is decided again once per head
+    and release. A board edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     owner, _, name = repo.partition("/")
     data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
@@ -2332,7 +2351,9 @@ def sweep_decision_rerun(repo, latest_ref):
         # `verdict_rerun_policy` is written only once its action was taken
         # (the review asked for, or the decision re-run), so a failure, or
         # a head with no completed run yet, is tried again by the next sweep.
-        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what else []
+        # #1477's re-run of a person's merge gives way to it: a record
+        # without the `reasons` needs its review before any decision.
+        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what or why == PERSON_RERUN else []
         if stale:
             try:
                 comments = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100") or "[]")
