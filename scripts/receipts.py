@@ -563,6 +563,123 @@ def set_keys(state, changes):
     return out
 
 
+# The compare-and-swap on a board's write (#1441): two jobs that write one
+# board at once (the triage, the autopilot, the sweep, review-reply) each
+# keep their own keys. The keys that count (integers) add on a retry, `runs`
+# is a union by its `n`; on any other key the later write wins.
+COUNTER_KEYS = ("rounds", "description_fix_rounds", "refusal_fix_rounds")
+BOARD_ATTEMPTS = 5
+BOARD_BACKOFF_MAX = 5
+
+
+def _count(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _runs(v):
+    return [r for r in v if isinstance(r, dict) and isinstance(r.get("n"), int)] if isinstance(v, list) else None
+
+
+def merge_changes(fresh, first, changes):
+    """The job's `changes` applied onto `fresh`, the state read anew, when
+    the job first read `first`: a counter the job raised is raised by the
+    same increment over `fresh` (one lowered, a reset, is set as written),
+    `runs` is `fresh`'s entries with the job's new or changed ones by `n`,
+    a None removes the key, and any other key is set as written. On the
+    first attempt (fresh is first) it is set_keys. Pure."""
+    out = dict(fresh)
+    for k, v in changes.items():
+        if v is None:
+            out.pop(k, None)
+            continue
+        if k in COUNTER_KEYS and _count(v) is not None:
+            was, now_ = _count(first.get(k, 0)), _count(fresh.get(k, 0))
+            if was is not None and now_ is not None and v > was:
+                out[k] = now_ + (v - was)
+                continue
+        if k == "runs" and _runs(v) is not None and _runs(fresh.get(k)) is not None:
+            before = {r["n"]: r for r in _runs(first.get(k)) or []}
+            mine = {r["n"]: r for r in _runs(v) if before.get(r["n"]) != r}
+            merged = {r["n"]: r for r in _runs(fresh.get(k))}
+            merged.update(mine)
+            out[k] = [merged[n] for n in sorted(merged)]
+            continue
+        out[k] = v
+    return out
+
+
+def _holds(back, want, changes):
+    """Whether the board read back holds what the job wrote of its keys: a
+    counter at least as high (another job may have added since)."""
+    for k in changes:
+        if k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
+            if back[k] < want[k]:
+                return False
+        elif k == "runs" and _runs(want.get(k)) is not None:
+            have = {r["n"]: r for r in _runs(back.get(k)) or []}
+            if any(have.get(r["n"]) != r for r in _runs(want[k])):
+                return False
+        elif back.get(k) != want.get(k):
+            return False
+    return True
+
+
+class HandEdited(RuntimeError):
+    """The board's state was edited by hand: nothing is written on it."""
+
+
+class NotWritten(RuntimeError):
+    """The board kept changing: the job's keys were not written."""
+
+    def __init__(self, keys, attempts):
+        self.keys, self.attempts = sorted(keys), attempts
+        super().__init__(f"{', '.join(self.keys)} not written after {attempts} attempts, the comment kept changing")
+
+
+def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=None, rand=None):
+    """Write the job's `changes` on a board with a compare-and-swap (#1441).
+    read() gives (comment id, body, updated_at), None as the id when there is
+    no board; patch(id, text) writes it (creates it when the id is None);
+    render(state) is the comment's text. One attempt reads the board, applies
+    the changes (merge_changes, over the state the first attempt read),
+    reads it again and writes only when the id, `updated_at` and the body's
+    hash are those of the first read; then reads it back, and a key another
+    writer wrote over (a lost update) is written again. `changes` may be a
+    callable of the fresh state (the migration's), applied as set_keys; an
+    empty result writes nothing. A state edited by hand raises HandEdited;
+    after `attempts`, NotWritten. Returns the state written. Pure but for
+    read, patch, nap and rand."""
+    nap = nap or time.sleep
+    rand = rand or random.random
+    first = None
+    keys = set() if callable(changes) else set(changes)
+    for n in range(1, attempts + 1):
+        cid, body, at = read()
+        st, ok = parse_state(body)
+        if not ok:
+            raise HandEdited("the board's state was edited by hand while it was being written")
+        if callable(changes):
+            ch = changes(st)
+            if not ch:
+                return st
+            keys |= set(ch)
+            want = set_keys(st, ch)
+        else:
+            ch = changes
+            first = st if first is None else first
+            want = merge_changes(st, first, ch)
+        text = render(want)
+        cid2, body2, at2 = read()
+        if (cid2, at2, sha(body2 or "")) == (cid, at, sha(body or "")):
+            patch(cid, text)
+            back, ok = parse_state(read()[1])
+            if ok and _holds(back, want, ch):
+                return want
+        if n < attempts:
+            nap(min(BOARD_BACKOFF_MAX, backoff(n, rand)))
+    raise NotWritten(keys, attempts)
+
+
 # The labels that held them before (#802), which `migrate` moves onto the
 # boards and takes off.
 OLD_RE = re.compile(r"^autopilot:(?:(run|free|round)-([0-9]+)|(waiting|answered|catchup|core-wait))$")
