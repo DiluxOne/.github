@@ -1,0 +1,69 @@
+"""Several Claude tokens (#1400): scripts/claude-token.py chooses the one a
+job runs with, from the probes of the loaded tokens, with no stored state."""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "claude-token.py"
+FIXTURES = ROOT / "scripts" / "fixtures" / "claude-token"
+# 2026-12-21 05:00 UTC: the limit fixture resets at 7am (UTC), two hours on.
+NOW = 1766293200
+SEVEN = NOW + 2 * 3600
+NAMES = ["CLAUDE_CODE_OAUTH_TOKEN"] + [f"CLAUDE_CODE_OAUTH_TOKEN_{n}" for n in range(2, 11)]
+
+
+def tool():
+    assert SCRIPT.is_file(), "scripts/claude-token.py is the one place that chooses the token"
+    spec = importlib.util.spec_from_file_location("claude_token", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def probe(kind, code=None):
+    """A probe's (stdout, exit code), from the fixture KIND."""
+    text = (FIXTURES / f"{kind}.json").read_text(encoding="utf-8")
+    return text, (0 if kind == "ok" else 1) if code is None else code
+
+
+def limit_at(hour):
+    """The limit refusal that resets at HOUR (UTC) today."""
+    return json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                       "result": f"You've hit your weekly limit · resets {hour}am (UTC)"}), 1
+
+
+def run(tmp_path, loaded, probes, skip="", api_key=""):
+    """The script's CLI as the action runs it: probes in a directory."""
+    d = tmp_path / "probes"
+    d.mkdir(exist_ok=True)
+    for name, (text, code) in probes.items():
+        (d / f"{name}.out").write_text(text, encoding="utf-8")
+        (d / f"{name}.code").write_text(str(code), encoding="utf-8")
+    out, summary = tmp_path / "out", tmp_path / "summary"
+    p = subprocess.run([sys.executable, str(SCRIPT), "choose", "--dir", str(d), "--loaded", " ".join(loaded), "--skip", skip,
+                        "--now", str(NOW), "--output", str(out), "--summary", str(summary)] + (["--api-key"] if api_key else []),
+                       capture_output=True, text=True)
+    got = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()) if out.exists() else {}
+    return p.returncode, got, summary.read_text(encoding="utf-8") if summary.exists() else "", p.stdout + p.stderr
+
+
+def test_one_token_behaves_as_today(tmp_path):
+    """C1: one token that answers is used; one at its limit is the wait of
+    #1330, with that reset, run with the same token so its refusal writes it."""
+    ct = tool()
+    one = ["CLAUDE_CODE_OAUTH_TOKEN"]
+    got = ct.choose(one, {"CLAUDE_CODE_OAUTH_TOKEN": probe("ok")}, now=NOW)
+    assert (got["verdict"], got["name"], got["passed"]) == ("use", "CLAUDE_CODE_OAUTH_TOKEN", [])
+    got = ct.choose(one, {"CLAUDE_CODE_OAUTH_TOKEN": probe("limit")}, now=NOW)
+    assert (got["verdict"], got["name"], got["reset"]) == ("wait", "CLAUDE_CODE_OAUTH_TOKEN", SEVEN)
+    # The same through the CLI the action runs.
+    code, out, summary, _ = run(tmp_path, one, {"CLAUDE_CODE_OAUTH_TOKEN": probe("ok")})
+    assert code == 0 and out["verdict"] == "use" and out["name"] == "CLAUDE_CODE_OAUTH_TOKEN"
+    assert "`CLAUDE_CODE_OAUTH_TOKEN`" in summary
+    code, out, _, _ = run(tmp_path, one, {"CLAUDE_CODE_OAUTH_TOKEN": probe("limit")})
+    assert code == 0 and (out["verdict"], out["name"], out["reset"]) == ("wait", "CLAUDE_CODE_OAUTH_TOKEN", str(SEVEN))
+    # The script's own cases pass.
+    assert subprocess.run([sys.executable, str(SCRIPT), "--test"], capture_output=True).returncode == 0
