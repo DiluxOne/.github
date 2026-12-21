@@ -1162,8 +1162,12 @@ def lost_round_entry(prev, run, url, mode, since):
         c = prev.get("count")
         count = (c if isinstance(c, int) and not isinstance(c, bool) else 1) + 1
         since = since or str(prev.get("since") or "")
-    return {"run": str(run), "url": str(url), "artifact": LOST_ARTIFACT.format(run=run), "mode": mode or "run",
-            "since": str(since or ""), "count": count}
+    entry = {"run": str(run), "url": str(url), "artifact": LOST_ARTIFACT.format(run=run), "mode": mode or "run",
+             "since": str(since or ""), "count": count}
+    if prev:
+        # The first round lost in the row, which a person reads too (C3).
+        entry["first"] = str(prev.get("first") or prev.get("url") or "")
+    return entry
 
 
 def round_running_entry(run, url, at, since=""):
@@ -1298,12 +1302,27 @@ def lost_comment(entry, merged_pr=None):
                 f"left out of it: {url} (its artifact `{art}` holds them, as a patch `git am` applies). A person decides whether they "
                 "become a new change.")
     if lost_count(entry) >= 2:
+        first = entry.get("first") or "an earlier run"
         return (f"{LOST_MARK}\nThe branch moved again while the round that made up the lost one worked, so its commits were not pushed "
-                f"either: two rounds lost in a row. The work that was not pushed is in {url} (its artifact `{art}`, a patch `git am` "
-                "applies). The autopilot stops here: a person decides how it goes on, and nothing merges meanwhile.")
+                f"either: two rounds lost in a row ({first}, then {url}). The work that was not pushed is in {url} (its artifact `{art}`, "
+                "a patch `git am` applies, with the first round's commits applied again in it). The autopilot stops here: a person decides "
+                "how it goes on, and nothing merges meanwhile.")
     return (f"{LOST_MARK}\nThe branch moved while this round worked, so its commits were not pushed: {url} (its artifact `{art}`). It "
             "does not count, and another round starts on its own from the branch as it is, applies them again and does what was asked of "
             "this one. Nothing merges meanwhile.")
+
+
+def lost_end_actions(entry, pr, number, verdict, merged):
+    """What the end does on GitHub for a lost round (#1377), in order, as
+    (item kind, number, "comment" or "label", text): the comment on the
+    pull request (on the issue when it merged meanwhile, `merged`), and
+    `needs-human` on the second loss in a row (verdict `stopped`). Pure."""
+    if merged:
+        return [("issue", str(number), "comment", lost_comment(entry, merged_pr=pr))]
+    out = [("pr", str(pr), "comment", lost_comment(entry))]
+    if verdict == "stopped":
+        out.append(("pr", str(pr), "label", "needs-human"))
+    return out
 
 
 def freed_runs(state, n, free):
@@ -14976,13 +14995,12 @@ def main(argv):
             # #1377: said where it happened, with the link to the work: on
             # the issue when the pull request merged meanwhile; else on the
             # pull request, and the second loss in a row goes to a person.
-            if merged_lost:
-                gh("issue", "comment", str(number), "--repo", repo, "--body", lost_comment(lost_entry, merged_pr=pr))
-            else:
-                gh("pr", "comment", str(pr), "--repo", repo, "--body", lost_comment(lost_entry))
-            said()
-            if v == "stopped" and not merged_lost:
-                gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+            for kind, where, what, text in lost_end_actions(lost_entry, pr, number, v, merged_lost):
+                if what == "comment":
+                    gh(kind, "comment", where, "--repo", repo, "--body", text)
+                    said()
+                else:
+                    gh(kind, "edit", where, "--repo", repo, "--add-label", text)
         elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
             # #1292 C2: the engine's own stop, naming the files and hunks.
             default = os.environ.get("DEFAULT") or "main"

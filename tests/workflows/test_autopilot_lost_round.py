@@ -135,3 +135,38 @@ def test_c1_the_end_writes_it():
     assert "lost_board(st, mode" in src
     end = next(s for s in apply_steps() if s.get("id") == "end")
     assert end["env"].get("LOST_RUN") == "${{ github.run_id }}"
+
+
+# --- C3 ---------------------------------------------------------------------
+
+def test_c3_two_in_a_row_go_to_a_person_with_the_link():
+    ap = autopilot()
+    first = ap.lost_round_entry(None, "41", URL.format(41), "fix", "2026-12-19T07:01:56Z")
+    second = ap.lost_round_entry(first, "42", URL.format(42), "fix", "")
+    assert second["count"] == 2 and second["first"] == URL.format(41)
+    # What was asked stays the first round's.
+    assert second["since"] == "2026-12-19T07:01:56Z"
+    # No round starts: the end stops.
+    assert ap.end_verdict("fix", "8", False, False, 0, 0, False, 1, 5, lost_round=2) == "stopped"
+    # The comment names both runs, and the full URL of the work not pushed.
+    said = ap.lost_comment(second)
+    assert said.startswith(ap.LOST_MARK)
+    assert URL.format(42) in said and URL.format(41) in said and "dx-lost-42" in said
+    assert "a person" in said
+    # The make-up round is not started again from it.
+    pr = {"author_is_bot": True, "draft": False, "head": "h", "lost_round": 2, "labels": ["needs-human"]}
+    assert ap.next_step({"issue": {}, "lane": "x", "round": 1, "pr": pr})["action"] == "wait"
+
+
+def test_c3_the_end_adds_needs_human_on_the_second():
+    ap = autopilot()
+    first = ap.lost_round_entry(None, "41", URL.format(41), "fix", "")
+    second = ap.lost_round_entry(first, "42", URL.format(42), "fix", "")
+    # The first loss: said on the pull request, and the round continues.
+    assert ap.lost_end_actions(first, 8, 7, "continue", False) == [("pr", "8", "comment", ap.lost_comment(first))]
+    # The second: said on the pull request, and a person has it.
+    assert ap.lost_end_actions(second, 8, 7, "stopped", False) == [("pr", "8", "comment", ap.lost_comment(second)),
+                                                                   ("pr", "8", "label", "needs-human")]
+    # Merged meanwhile: said on the issue, what was left out.
+    assert ap.lost_end_actions(first, 8, 7, "stopped", True) == [("issue", "7", "comment", ap.lost_comment(first, merged_pr=8))]
+    assert "lost_end_actions(lost_entry, pr, number, v, merged_lost)" in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
