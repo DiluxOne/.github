@@ -1,0 +1,147 @@
+"""#1426: the hourly sweep reads every open autopilot pull request again.
+v7.48.0 put `isInMergeQueue` in its `gh pr view --json` list, a field the
+runners' `gh` does not know: every read failed, each pull request logged
+"could not be read" and nothing was retaken. The merge queue state is read
+through GraphQL (`autopilot.py in-merge-queue`) and merged into the pull
+request's JSON; the head's checks are read every page; and CI checks every
+field of the sweep's `gh pr view` / `gh pr list` lists against the
+installed `gh`'s JSON FIELDS."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import steps  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# `gh pr view --help`'s JSON FIELDS in the runners' gh (2.107.0): the stub
+# refuses any other field, as gh does.
+RUNNER_FIELDS = set("""additions assignees author autoMergeRequest baseRefName baseRefOid body changedFiles closed closedAt
+closingIssuesReferences comments commits createdAt deletions files fullDatabaseId headRefName headRefOid headRepository
+headRepositoryOwner id isCrossRepository isDraft labels latestReviews maintainerCanModify mergeCommit mergeStateStatus
+mergeable mergedAt mergedBy milestone number potentialMergeCommit projectCards projectItems reactionGroups reviewDecision
+reviewRequests reviews state statusCheckRollup title updatedAt url""".split())
+
+PR = {"number": 7, "isDraft": False, "mergeStateStatus": "BLOCKED", "labels": [{"name": "autopilot"}], "headRefOid": "abc",
+      "baseRefName": "main", "author": {"login": "dilux-bot[bot]"}, "closingIssuesReferences": [], "body": ""}
+
+# The fake gh: a Python script the stub runs with gh's arguments; FAKE_DATA
+# is the JSON of what it answers.
+FAKE = r'''
+import json, os, sys
+data = json.load(open(os.environ["FAKE_DATA"]))
+args = sys.argv[1:]
+line = " ".join(args)
+def pages(key, items):
+    chunks = [items[i:i + 100] for i in range(0, len(items), 100)] or [[]]
+    if "--slurp" in args:
+        print(json.dumps([{key: c, "total_count": len(items)} for c in chunks]))
+    else:
+        print(json.dumps({key: chunks[0], "total_count": len(items)}))
+if args[:2] == ["search", "prs"]:
+    print("o/r 7")
+elif args[:1] == ["search"]:
+    print("")
+elif args[:2] == ["pr", "view"]:
+    fields = args[args.index("--json") + 1].split(",")
+    bad = [f for f in fields if f not in data["fields"]]
+    if bad:
+        print(f'Unknown JSON field: "{bad[0]}"', file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({f: data["pr"].get(f) for f in fields}))
+elif args[:2] == ["api", "graphql"]:
+    q = next((a for a in args if a.startswith("query=")), "")
+    if "isInMergeQueue" in q and data.get("queue") is not None:
+        print(json.dumps({"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "abc", "isInMergeQueue": data["queue"]}}}}))
+    else:
+        print("graphql: no", file=sys.stderr)
+        sys.exit(1)
+elif "/check-runs" in line:
+    pages("check_runs", data["checks"])
+elif "actions/runs?head_sha=" in line:
+    pages("workflow_runs", data["runs"])
+elif "/rules/branches/" in line:
+    print("[[]]")
+elif "/branches/" in line:
+    print("{}")
+elif line.endswith("/logs"):
+    print("##[error]The operation was canceled.")
+elif "-X" in args and "POST" in args:
+    print("")
+elif "search/issues" in line:
+    print("0")
+else:
+    print("[]")
+'''
+
+
+def check(i, conclusion="success"):
+    return {"id": i, "name": f"unit-{i}", "status": "completed", "conclusion": conclusion, "app": {"slug": "github-actions"},
+            "details_url": f"https://github.com/o/r/actions/runs/900/job/{i}", "html_url": f"https://github.com/o/r/runs/{i}",
+            "started_at": "2026-12-20T10:00:00Z", "completed_at": "2026-12-20T10:30:00Z"}
+
+
+RUNS = [{"id": 900, "name": "CI", "status": "completed", "conclusion": "cancelled", "run_attempt": 1, "path": ".github/workflows/ci.yml",
+         "html_url": "https://github.com/o/r/actions/runs/900", "created_at": "2026-12-20T10:00:00Z"}]
+
+
+def sweep(tmp_path, checks, queue=False, fields=RUNNER_FIELDS):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    fake, data = tmp_path / "fake_gh.py", tmp_path / "fake.json"
+    fake.write_text(FAKE, encoding="utf-8")
+    data.write_text(json.dumps({"fields": sorted(fields), "pr": PR, "queue": queue, "checks": checks, "runs": RUNS}), encoding="utf-8")
+    s = steps.step("autopilot-sweep.yml", "Bring each one in step", job="sweep")
+    return steps.run(s, tmp_path, stubs={"gh": f'exec python3 -I "{fake}" "$@"', "claude": "exit 1", "sleep": ""},
+                     env={"REPO": "o/r", "OWNER": "o", "FAKE_DATA": str(data)})
+
+
+def reruns(ran):
+    return [c[-1] for c in ran.of("gh") if c[:3] == ["api", "-X", "POST"] and c[-1].endswith("/rerun")]
+
+
+def test_c1_the_sweep_reads_an_open_autopilot_pr(tmp_path):
+    ran = sweep(tmp_path, [check(1)])
+    log = ran.stdout + ran.stderr
+    assert "could not be read" not in log, log
+    assert re.search(r"^o/r#7: ", ran.stdout, re.M), log
+    views = [c for c in ran.of("gh") if c[:2] == ["pr", "view"]]
+    assert views and all(f in RUNNER_FIELDS for c in views for f in c[c.index("--json") + 1].split(","))
+
+
+def test_c1_an_unread_queue_state_counts_as_queued(tmp_path):
+    # GraphQL refuses: the warning names it, the pull request is still read
+    # and nothing is re-run on it this hour.
+    ran = sweep(tmp_path, [check(1, "cancelled")], queue=None)
+    log = ran.stdout + ran.stderr
+    assert "o/r#7: whether it is in the merge queue could not be read: it counts as queued" in log, log
+    assert re.search(r"^o/r#7: ", ran.stdout, re.M) and not reruns(ran), log
+
+
+def test_c1_in_merge_queue_reads_graphql():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot_in_queue", ROOT / "scripts/autopilot.py")
+    ap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ap)
+    seen = []
+
+    def answer(value):
+        def call(*a):
+            seen.append(a)
+            return json.dumps({"data": {"repository": {"pullRequest": {"isInMergeQueue": value}}}})
+        return call
+    assert ap.in_merge_queue("o/r", "7", call=answer(True)) is True
+    assert ap.in_merge_queue("o/r", 7, call=answer(False)) is False
+    # The repository and number go as variables, never into the query.
+    assert seen[0][:2] == ("api", "graphql") and "-F" in seen[0] and "p=7" in seen[0] and "o/r" not in seen[0][3]
+    for bad in (answer(None), answer("yes"), lambda *a: "not json"):
+        with pytest.raises(RuntimeError):
+            ap.in_merge_queue("o/r", 7, call=bad)
+    with pytest.raises(RuntimeError):
+        ap.in_merge_queue("o/r", "7; x", call=answer(True))

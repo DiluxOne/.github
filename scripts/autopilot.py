@@ -11385,6 +11385,24 @@ def latest_runs(runs):
     return list(newest.values())
 
 
+def in_merge_queue(repo, pr, call=None):
+    """Whether pull request PR of REPO is in the merge queue (#1426), from
+    GraphQL (QUEUED_QUERY): the runners' `gh pr view` does not know the
+    field. Raises RuntimeError when it could not be read."""
+    call = call or gh
+    if not repo or "/" not in str(repo) or not str(pr).isdigit():
+        raise RuntimeError(f"no pull request to read: {repo!r} #{pr!r}")
+    owner, name = str(repo).split("/", 1)
+    try:
+        data = json.loads(call("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"))
+        queued = data["data"]["repository"]["pullRequest"]["isInMergeQueue"]
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        raise RuntimeError(f"whether {repo}#{pr} is in the merge queue could not be read ({str(err)[:200]})") from err
+    if not isinstance(queued, bool):
+        raise RuntimeError(f"whether {repo}#{pr} is in the merge queue could not be read (gave {queued!r})")
+    return queued
+
+
 def head_failed_jobs(repo, head, run=None):
     """Every failed job at commit `head` (#1068 C5), the repository's own
     workflows' too (Plugin Check), each with its workflow's name: the jobs
@@ -13581,6 +13599,16 @@ def main(argv):
             return 2
         print(f"{repo}#{pr}: {'tried again' if what == 'retry' else 'not tried again'}: {why}")
         return 0 if what == "retry" else 1
+    if argv[:1] == ["in-merge-queue"]:
+        # #1426: `in-merge-queue` prints `true` or `false` for pull request
+        # PR of GITHUB_REPOSITORY (in_merge_queue); exit 2, with a warning,
+        # when it could not be read.
+        try:
+            print("true" if in_merge_queue(repo, pr) else "false")
+        except RuntimeError as err:
+            print(f"::warning::{str(err)[:300]}", file=sys.stderr)
+            return 2
+        return 0
     if argv[:1] == ["head-gates-failed"]:
         # #1292 C3: `head-gates-failed <sha>` prints `true` when a gate a
         # fix round fixes (failed_gates) failed at that commit, `false`
