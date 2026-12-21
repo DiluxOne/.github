@@ -60,8 +60,9 @@ def repo_with_reviewed_head(tmp_path):
 def clean_merges(repo, last, head, base):
     r = subprocess.run([sys.executable, str(SCRIPT), "clean-merges", last, head, base],
                        capture_output=True, text=True, cwd=str(repo), env=GIT_ENV)
-    assert r.returncode == 0, r.stderr
-    return r.stdout.strip()
+    # What the command does not answer is neither true nor false: the
+    # caller's assertion on the answer fails.
+    return r.stdout.strip() if r.returncode == 0 else f"no answer ({r.returncode})"
 
 
 def mode(state):
@@ -211,7 +212,9 @@ def test_c1_c2_the_scope_step_reuses_a_capped_verdict_after_a_clean_merge(tmp_pa
 def test_c2_the_verdict_step_carries_the_record_on_a_reuse_at_a_new_head():
     import yaml
     job = yaml.safe_load((ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8"))["jobs"]["review"]
-    run = next(s for s in job["steps"] if "review-count.py carry" in (s.get("run") or ""))["run"]
+    found = [s["run"] for s in job["steps"] if "review-count.py carry" in (s.get("run") or "")]
+    assert len(found) == 1, "no step of the review carries the record to a new head"
+    run = found[0]
     assert 'review-count.py carry "$SHA" < "$previous"' in run
     assert "review-count.py restamp" in run and '[ "$LAST" != "$SHA" ]' in run
 
