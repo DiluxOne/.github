@@ -1937,7 +1937,7 @@ OPEN_PRS = """query($o: String!, $n: String!) {
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
 # changes, so a verdict an older engine gave is decided again.
-DECIDE_VERSION = "1391.1"
+DECIDE_VERSION = "1421.1"
 
 
 def verdict_digest(text=None, version=DECIDE_VERSION):
@@ -4851,6 +4851,44 @@ def second_comment(record, run_url=""):
     return text
 
 
+SECOND_MISSING = "second review missing: "
+WIDENING_NOT_ASKED = "widening not asked: "
+
+
+def engine_refusal(asks, record, head=""):
+    """What the second review's RECORD at HEAD leaves unanswered of the
+    engine's ASKS (#1421, autonomy.engine_asks), "" when nothing: no
+    record of this head is "second review missing: …" (it runs at the
+    head, nobody is asked, C2); a record that blocks is "evidence
+    missing: …" with its summary, a fix round (C3); a control or a
+    widening the record does not answer `yes` (the sealed issue asks for
+    it), and a widening of its own reading (`widens`) it does not answer
+    `yes`, is "widening not asked: …", each by name (C4). Only the
+    record's structured keys are read (C11). Pure."""
+    asks = [str(a) for a in asks or []]
+    if not asks:
+        return ""
+    shown = "; ".join(asks)[:300]
+    if not isinstance(record, dict) or not record.get("sha") or (head and record.get("sha") != head):
+        at = f" at {head[:7]}" if head else ""
+        return f"{SECOND_MISSING}it is asked for {shown}, and no second review read this head{at}: it runs at the head"
+    if record.get("blocking") is not False:
+        said = one_line(str(record.get("summary") or ""), 300)
+        return f"{EVIDENCE_MISSING}the second review blocks{': ' + said if said else ''}"
+    asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
+    named = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
+    own = record.get("widens") if isinstance(record.get("widens"), list) else []
+    for w in own:
+        w = str(w).strip()
+        line = w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w
+        if w and line not in named:
+            named.append(line)
+    unasked = [a for a in named if asked.get(a) != "yes"]
+    if unasked:
+        return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
+    return ""
+
+
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
@@ -4936,11 +4974,24 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     person_lane = lane_name in autonomy.PERSON_LANES
     # #1391: a product's pull request of an issue a person accepted.
     product = person_lane and autonomy.is_product(policy)
+    # #1421: the engine's own pull request of an issue a person accepted:
+    # what used to be a person's asks the second review (engine_asks).
+    engine_own = person_lane and bool(policy.get("engine"))
     critical = criticality(body) == "critical"
-    if critical and not product:
+    if critical and not product and not engine_own:
         return False, "the issue is marked Critical: a person merges it"
     asks = []
-    if product:
+    engine = []
+    if engine_own:
+        # C10: a `security` (or another `person-merges`) label is still a
+        # person's, as today.
+        held = autonomy.person_reasons(policy, [], list(issue_labels or []) + list(pr_labels or []), [], [])
+        if held:
+            return False, autonomy.say_reasons(held)
+        engine = autonomy.engine_asks(policy, files, widening, sensitive, [] if review_reasons is False else review_reasons)
+        if critical:
+            engine.append("Critical: the issue is marked Critical")
+    elif product:
         held = autonomy.controls(policy, files, ["unknown"] if widening is None else list(widening))
         if held:
             return False, autonomy.say_reasons(held)
@@ -4967,7 +5018,8 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # The golden rule (#397, autonomy.py constitution_merge): a protected
     # path is a person's, but in the reproduced bug's lane when the change
     # widens no permission, lane or limit; then its own caps apply.
-    may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening))
+    may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening),
+                                            second=engine_own)
     if not may:
         return False, caps
     # Security-sensitive code (#287): a permission, a nonce, SQL, what runs
@@ -4994,7 +5046,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, f"complexity {complexity} is above the lane's {caps.get('max-complexity', 'none')}"
     # #1344: the reasons the review answers (its record at this head): one
     # answered yes or unsure, or not at all, is a person's.
-    if person_lane and not product and review_reasons is not False and review_reasons:
+    if person_lane and not product and not engine_own and review_reasons is not False and review_reasons:
         return False, autonomy.say_reasons(list(review_reasons))
     # G3 again, by the issue's Type: a Feature's Spec has its phases (#193).
     g3 = schema.check(body, "spec", issue_type=issue_type or None, threats=list(threats or []))
@@ -5036,7 +5088,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             missing.insert(0, f"`{TEST_FIRST_CHECK}` {said}{at}: each criterion's test must fail at the base and pass at the head")
         if missing:
             return False, EVIDENCE_MISSING + "; ".join(missing)
+    if engine:
+        refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
+        if refused:
+            return False, refused
     passed = ", its required check green at the head" if head_checks is not None else ""
+    if engine:
+        passed += ", a second review that does not block and finds the issue asks for " + "; ".join(engine)[:300]
     if asks:
         passed += ", its evidence for " + ", ".join(dict.fromkeys(a["reason"] for a in asks)) + " (a second review and the reasons' tests)"
     if head_checks is not None and fixed:
@@ -9734,6 +9792,16 @@ Clamp the value in Sum::add.
            dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
            dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
           ["rerun", "open", "supersede", "close", "", ""])
+    eng_asks = ["Controls: policy/autonomy.yml", "Widens: x.yml: job a gets contents: write"]
+    eng_rec = {"sha": "h", "blocking": False, "widens": [], "asked": {a: "yes" for a in eng_asks}}
+    check("#1421 engine_refusal: missing, of another head, blocking, not asked, answered; nothing asked, nothing refused",
+          [engine_refusal(eng_asks, None, "h").split(":")[0], engine_refusal(eng_asks, dict(eng_rec, sha="o"), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(eng_rec, blocking=True), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(eng_rec, asked={eng_asks[0]: "yes", eng_asks[1]: "unsure"}), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(eng_rec, widens=["a secret"]), "h"), engine_refusal(eng_asks, eng_rec, "h"),
+           engine_refusal([], None, "h")],
+          ["second review missing", "second review missing", "evidence missing", "widening not asked",
+           "widening not asked: Widens: a secret", "", ""])
     if not failed:
         print("all tests passed")
     return failed
