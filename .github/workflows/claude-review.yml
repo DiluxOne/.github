@@ -28,6 +28,11 @@ name: Claude review
 #      findings in the brief with the settled threads. A finding is settled
 #      in its own thread or in the conversation, one with a thread included
 #      (#871: that thread is resolved too).
+#      So is the verdict of a head the new one reached only by clean merges
+#      of the default branch (#1457, review-count.py clean-merges: git's own
+#      merge-tree writes each merge's tree, with no conflict), past the cap
+#      too, when the record answers every reason: the record is written again
+#      stamped with the new head (`reused_from`), so G7 reads it at the head.
 #   3. On a new push, Claude gets one brief file with everything: the diff
 #      since the last reviewed commit (or the whole PR the first time, or
 #      after a force-push, a rebase or a merge), the review profiles, the
@@ -474,12 +479,24 @@ jobs:
               else echo full; fi
               return
             fi
+            # #1457: a head that moved since the verdict only by clean merges
+            # of the default branch (git recomputes each one and gets its
+            # very tree), with a verdict that answers every reason, reuses
+            # that verdict. A central-ref without clean_merges runs as before.
+            local clean=false answered=false
+            if [ -n "$last" ] && [ "$last" != "$HEAD" ] && grep -q '^def clean_merges' .dx-central/scripts/review-count.py 2>/dev/null; then
+              clean=$(python3 .dx-central/scripts/review-count.py clean-merges "$last" "$HEAD" "$BASE" 2>/dev/null) || clean=false
+              answered=$(python3 .dx-central/scripts/review-count.py answered < "$RUNNER_TEMP/previous.json" 2>/dev/null) || answered=false
+              [ "$clean" = true ] || clean=false
+              [ "$answered" = true ] || answered=false
+            fi
             jq -n --argjson full "$FULL_LABEL" --arg last "$last" --arg head "$HEAD" --arg verdict "$has_verdict" \
                   --argjson settled "${settled_since:-0}" --argjson count "${count:-0}" --argjson max "${MAX_AUTO:-5}" \
                   --argjson own "$OWN" --argjson inc "$inc" --slurpfile prev "$RUNNER_TEMP/previous.json" \
-                  --argjson spent "$SPENT" --argjson ceiling "$CEILING" \
+                  --argjson spent "$SPENT" --argjson ceiling "$CEILING" --argjson clean "$clean" --argjson answered "$answered" \
                   '{full:$full, last:$last, head:$head, has_verdict:($verdict == "yes"), settled:$settled, count:$count, max:$max,
-                    own:$own, blocking:(($prev[0] // {}).blocking == true), incremental:$inc, spent:$spent, ceiling:$ceiling}' \
+                    own:$own, blocking:(($prev[0] // {}).blocking == true), incremental:$inc, spent:$spent, ceiling:$ceiling,
+                    clean_merge:$clean, answered:$answered}' \
               | python3 .dx-central/scripts/review-count.py mode
           }
 
@@ -494,7 +511,7 @@ jobs:
           # a push's run would, within a push's 30 minutes.
           if [ "$ACTION" = edited ] && [ "$FULL_LABEL" != true ] \
              && ! { [ "$last" = "$HEAD" ] && [ "$has_verdict" = yes ]; } \
-             && [ "$(pick_mode)" != capped ] && [ "$(pick_mode)" != over-budget ]; then
+             && [ "$(pick_mode)" != capped ] && [ "$(pick_mode)" != over-budget ] && [ "$(pick_mode)" != reuse ]; then
             # Up to 30 minutes, as long as a push's review job can run,
             # polled every 15 seconds (#694); the edit's job has 60.
             polls=0
@@ -1221,6 +1238,20 @@ jobs:
               echo "Commit ${SHA:0:7} was already reviewed: verdict reused (risk $risk, complexity $complexity, blocking $blocking). Nothing spent."
               # shellcheck disable=SC2016 # jq variable, not a shell one.
               body=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate | jq -r -s --arg bot "$BOT" '[.[][] | select(.user.login == $bot and (.body | startswith("<!-- dx-review -->"))) | .body] | first // ""')
+              # #1457: a verdict of an earlier head, reused because only clean
+              # merges of the default branch came since: the same record,
+              # stamped with this head (and `reused_from`), so G7 and the
+              # second review read it at the head as any other.
+              if [ -n "$LAST" ] && [ "$LAST" != "$SHA" ]; then
+                if ! carried=$(python3 .dx-central/scripts/review-count.py carry "$SHA" < "$previous"); then
+                  echo "::error::The verdict of ${LAST:0:7} could not be carried to ${SHA:0:7}: nothing merges on it."
+                  exit 1
+                fi
+                line="verdict of \`${LAST:0:7}\` carried to \`${SHA:0:7}\`: only clean merges of the default branch since"
+                echo "The $line."
+                body=$(printf '%s' "$body" | python3 .dx-central/scripts/review-count.py restamp "$carried" "> 🔁 The $line.")
+                post "$body"
+              fi
               if [ "$edited" = true ]; then
                 echo "::notice::The description changed since the review, so it counts as unchecked: no auto-merge until a push or the review:full label brings a new review."
                 if ! grep -q "description changed since" <<<"$body"; then

@@ -114,6 +114,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    base branch, so a change cannot pick its own reviewer), skips the
    repository's code rules for text-only changes, and after `max-auto-reviews`
    (5) keeps the last verdict until the `review:full` label asks for more.
+   A head that moved only by clean merges of the default branch (git
+   recomputes each merge and gets its very tree, no conflict resolved)
+   keeps the last verdict, stamped with the new head, when it answers every
+   reason, so the merge main brought in does not hand it to a person (#1457).
    The autopilot's own pull request whose last review blocked is reviewed
    past that cap, so its fix round's push is read (#1062); a review there
    that finds again exactly what the previous one found stops it with
