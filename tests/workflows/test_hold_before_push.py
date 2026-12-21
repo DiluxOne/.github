@@ -213,3 +213,24 @@ def test_c4_the_new_acceptance_s_seal_of_the_prd_as_it_stands_lets_the_round_wri
     seen = []
     code, said = fn("read_still_accepted")(lambda: now, lambda body: seen.append(body) or "match", lambda s: None, 7, "9")
     assert (code, said) == (0, "") and seen == ["## PRD\nas it stands\n"]
+
+
+# --- C5: a lane's own issue, with no `accepted`, pushes as today ----------
+
+def test_c5_a_lane_s_own_issue_is_never_held_nor_checked_against_a_seal():
+    st = fn("still_accepted")
+    parent = {"number": 189, "state": "OPEN", "repository": {"nameWithOwner": "DiluxOne/.github"}}
+    for lane in (issue("lane:bugfix-reproduced"), issue(parent=parent)):
+        for seal in ("match", "changed", "unsealed", ""):
+            assert st(lane, 7, seal, "9") == "", (lane, seal)
+        seen = []
+        code, said = fn("read_still_accepted")(lambda: lane, lambda body: seen.append(body) or "changed", lambda s: None, 7, "9")
+        assert (code, said, seen) == (0, "", []), (lane, said)
+
+
+def test_c5_the_apply_step_goes_on_to_the_push_when_it_may(tmp_path):
+    ran = run_step(tmp_path, "apply", "applied", still=0)
+    assert ["still-accepted"] in ran.of("autopilot.py"), ran.calls
+    assert "held" not in ran.output and "why" not in ran.output, ran.output
+    assert [c for c in ran.of("autopilot.py") if c[0] not in ("holder", "still-accepted")], ran.calls
+    assert not comments(ran) and not [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]], ran.calls
