@@ -42,7 +42,7 @@ def repo_with_reviewed_head(tmp_path):
     """main with a.txt; the branch `pr` adds b.txt (the reviewed head, LAST);
     main then moves on with c.txt."""
     repo = tmp_path / "r"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     ok(repo, "init", "-q", "-b", "main")
     write(repo, "a.txt", "one\ntwo\nthree\n")
     ok(repo, "commit", "-q", "-m", "base")
@@ -214,3 +214,36 @@ def test_c2_the_verdict_step_carries_the_record_on_a_reuse_at_a_new_head():
     run = next(s for s in job["steps"] if "review-count.py carry" in (s.get("run") or ""))["run"]
     assert 'review-count.py carry "$SHA" < "$previous"' in run
     assert "review-count.py restamp" in run and '[ "$LAST" != "$SHA" ]' in run
+
+
+def test_c3_a_commit_of_its_own_is_capped_as_today(tmp_path):
+    repo, last = repo_with_reviewed_head(tmp_path)
+    write(repo, "b.txt", "mine, changed\n")
+    ok(repo, "commit", "-q", "-m", "fix: mine again")
+    head, base = ok(repo, "rev-parse", "HEAD"), ok(repo, "rev-parse", "main")
+    assert clean_merges(repo, last, head, base) == "false"
+    assert mode(state(last, head, "false")) == "capped"
+    assert run_scope(tmp_path, repo, last, head, base, RECORD)["mode"] == "capped"
+    # A commit of its own and then a clean merge of main: still not clean.
+    ok(repo, "merge", "-q", "--no-edit", "main")
+    head2 = ok(repo, "rev-parse", "HEAD")
+    assert clean_merges(repo, last, head2, base) == "false"
+    assert mode(state(last, head2, "false")) == "capped"
+    # A clean merge, then a commit of its own on top: not clean either.
+    repo2, last2 = repo_with_reviewed_head(tmp_path / "two")
+    ok(repo2, "merge", "-q", "--no-edit", "main")
+    write(repo2, "e.txt", "after the merge\n")
+    ok(repo2, "commit", "-q", "-m", "feat: more")
+    assert clean_merges(repo2, last2, ok(repo2, "rev-parse", "HEAD"), ok(repo2, "rev-parse", "main")) == "false"
+
+
+def test_c3_a_commit_of_its_own_hidden_on_a_merges_second_side_is_not_clean(tmp_path):
+    repo, last = repo_with_reviewed_head(tmp_path)
+    # A side branch off main with a commit that is not main's, merged in.
+    ok(repo, "checkout", "-q", "-b", "side", "main")
+    write(repo, "f.txt", "not main's\n")
+    ok(repo, "commit", "-q", "-m", "side")
+    ok(repo, "checkout", "-q", "pr")
+    ok(repo, "merge", "-q", "--no-edit", "side")
+    head = ok(repo, "rev-parse", "HEAD")
+    assert clean_merges(repo, last, head, ok(repo, "rev-parse", "main")) == "false"
