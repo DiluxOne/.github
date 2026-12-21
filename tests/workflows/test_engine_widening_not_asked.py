@@ -118,8 +118,12 @@ def test_c4_the_brief_carries_the_asks_and_the_new_keys(tmp_path):
 
 
 def test_c4_the_answer_schema_has_the_keys():
-    wf = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
-    second = [l for l in wf.splitlines() if "--json-schema" in l and '"proves"' in l]
-    assert second, "no second review schema"
-    schema = json.loads(second[0].split("--json-schema '", 1)[1].rstrip("'"))
+    import shlex
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8"))
+    s = next(st for st in wf["jobs"]["second-review"]["steps"] if st.get("id") == "second-model")
+    args = shlex.split(s["with"]["claude_args"])
+    schema = json.loads(args[args.index("--json-schema") + 1])
     assert {"widens", "asked"} <= set(schema["required"]), schema["required"]
+    answer = schema["properties"]["asked"]["items"]["properties"]["answer"]
+    assert answer["enum"] == ["yes", "no", "unsure"], answer

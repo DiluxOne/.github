@@ -9,10 +9,10 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests" / "workflows"))
+from engine_steps import decide_step  # noqa: E402
 
 
 def load(name, file):
@@ -44,7 +44,7 @@ def test_c5_each_widening_is_named_with_its_question():
 
 def test_c5_no_text_asks_for_a_merge_an_approval_or_a_label():
     text = stop_text(WHY, 9)
-    said = text.split("> Log:")[0] + text.split("**Next:**")[1]
+    said = re.sub(r"^> Log: .*$", "", text, flags=re.M)
     assert not ASKS_A_PERSONS_STEP.search(said.replace("needs-human", "")), said
     assert ap.STOP in text and ap.AI_LINE in text
 
@@ -60,9 +60,11 @@ def test_c5_it_writes_the_issue_and_needs_human(monkeypatch):
     assert fn("DiluxOne/.github", 9, 8, "evidence missing: x") is False
 
 
-def test_c5_auto_merge_stops_with_it_before_a_person():
-    am = yaml.safe_load((ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8"))
-    run = next(s for s in am["jobs"]["decide"]["steps"] if s.get("id") == "autopilot")["run"]
-    assert 'autopilot.py" widening-stop' in run, "auto-merge.yml never calls widening-stop"
-    stop = run.index('autopilot.py" widening-stop')
-    assert run.index('autopilot.py" refusal-fix') < stop < run.index('person "$why"\n'), "widening-stop is not tried before a person"
+def test_c5_auto_merge_stops_with_it_before_a_person(tmp_path):
+    calls = decide_step(tmp_path / "stopped", WHY, exits={"widening-stop": 0})
+    subs = [c[:2] for c in calls]
+    assert subs == [["autopilot.py", "decide"], ["autopilot.py", "refusal-fix"], ["autopilot.py", "widening-stop"]], subs
+    assert calls[-1][2] == f"WHY={WHY}" and calls[-1][3] == "GH_TOKEN=round-token"
+    # A round left: the round, no stop.
+    calls = decide_step(tmp_path / "round", WHY, exits={"refusal-fix": 0})
+    assert [c[:2] for c in calls][-1] == ["autopilot.py", "refusal-fix"], calls
