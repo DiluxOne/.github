@@ -797,7 +797,7 @@ jobs:
           if [ "$rc" != 0 ]; then
             why=$(jq -r '.why // "the check failed"' <<<"$verdict" 2>/dev/null || echo "the check failed")
             # #1453: a rewrite that does not pass the schema is never saved.
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers could not be written into the issue:** the rewrite did not pass the schema check (%s), so it was not saved and the issue body is left as it was. Edit the issue to answer, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers could not be written into the issue:** the rewrite did not pass the check made before it is saved, the schema'"'"'s included (%s), so it was not saved and the issue body is left as it was. Edit the issue to answer, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null
             exit 0
           fi
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/body.md" < "$RUNNER_TEMP/new.md")
