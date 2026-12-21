@@ -129,6 +129,7 @@ def test_c1_in_merge_queue_reads_graphql():
     spec = importlib.util.spec_from_file_location("autopilot_in_queue", ROOT / "scripts/autopilot.py")
     ap = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ap)
+    assert hasattr(ap, "in_merge_queue"), "no in_merge_queue: the sweep cannot read the merge queue state"
     seen = []
 
     def answer(value):
@@ -186,3 +187,35 @@ def test_c2_the_head_s_failed_jobs_are_read_every_page():
     jobs = ap.head_failed_jobs("o/r", "abc", run=read)
     assert [(j["id"], j["workflow_name"]) for j in jobs] == [(5, "W101")]
     assert "--paginate" in seen[0] and "--slurp" in seen[0]
+
+
+def json_lists():
+    """[(subcommand, [field])] of every `gh pr view … --json <list>` and
+    `gh pr list … --json <list>` in the sweep's steps, through its YAML."""
+    found = []
+    for _, s in steps.steps_of("autopilot-sweep.yml"):
+        for line in str(s.get("run") or "").splitlines():
+            for m in re.finditer(r"\bgh pr (view|list)\b[^\n|;]*?--json[ =]([A-Za-z,]+)", line):
+                found.append((m.group(1), m.group(2).split(",")))
+    return found
+
+
+def gh_fields(sub):
+    """The JSON FIELDS the installed `gh pr SUB --help` prints."""
+    out = subprocess.run(["gh", "pr", sub, "--help"], capture_output=True, text=True, timeout=60,
+                         env={k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}).stdout
+    m = re.search(r"^JSON FIELDS\n(.*?)(?:\n\s*\n|\Z)", out, re.S | re.M)
+    assert m, f"`gh pr {sub} --help` prints no JSON FIELDS"
+    return {f.strip() for f in m.group(1).replace("\n", ",").split(",") if f.strip()}
+
+
+def test_c3_every_field_the_sweep_asks_gh_for_is_known():
+    if not shutil.which("gh"):
+        # CI's runner has the runners' gh: never passed there unchecked.
+        assert not os.environ.get("CI"), "no gh on PATH: the sweep's --json fields cannot be checked"
+        pytest.skip("no gh on PATH")
+    lists = json_lists()
+    assert {sub for sub, _ in lists} == {"view", "list"}, lists
+    known = {sub: gh_fields(sub) for sub in ("view", "list")}
+    unknown = [(sub, f) for sub, fields in lists for f in fields if f not in known[sub]]
+    assert not unknown, f"the installed gh does not know these fields of the sweep: {unknown}"
