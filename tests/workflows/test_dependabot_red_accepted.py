@@ -28,14 +28,17 @@ class Scripts:
     """The central scripts the pass runs (autonomy.py, receipts.py), faked:
     each call recorded with its arguments and environment."""
 
-    def __init__(self, accepts=True, seal_rc=0):
+    def __init__(self, accepts=True, seal_rc=0, accept_answer=None):
         self.calls = []
         self.accepts = accepts
         self.seal_rc = seal_rc
+        self.accept_answer = accept_answer
 
     def __call__(self, script, args, env):
         self.calls.append((script, tuple(args), dict(env)))
         if script == "autonomy.py" and args[:1] == ["lane-accept"]:
+            if self.accept_answer:
+                return self.accept_answer
             return (0, "the lane dependabot-red accepts it: opened by the lane's App\n", "") if self.accepts else (1, "the issue was edited by a person\n", "")
         if script == "receipts.py" and args[:1] == ["seal-prd"]:
             if self.seal_rc == 3:
@@ -309,3 +312,43 @@ def test_review_the_sweep_reads_busy_and_assignees_and_starts_nothing_under_a_ru
     mine = [{"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "CLOSED", "closingIssuesReferences": [{"number": 30}]}]
     assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], mine, calls)) == []
     assert started(calls) == []
+
+
+def test_review_a_failed_or_unread_lane_check_is_no_refusal(monkeypatch):
+    # A lane-accept that crashed or timed out (exit 2), or that could not
+    # read the issue (exit 1, "could not be read"), is no definite no: no
+    # comment, no `lane_refused`, the act fails and the next sweep asks again.
+    for answer in [(2, "", "timed out"), (1, "the issue could not be read\n", "")]:
+        ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {})}, accept_answer=answer)
+        calls = []
+        assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) != [], answer
+        assert comments(calls) == [] and refused_marks(scripts) == [], answer
+        assert scripts.of("receipts.py", "lane-decision") == [] and started(calls) == [], answer
+
+
+def test_review_the_lane_decision_links_the_sweeps_run(monkeypatch):
+    run = "https://github.com/DiluxOne/.github/actions/runs/123"
+    monkeypatch.setenv("RUN_URL", run)
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {})})
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [lane_issue(ap)], [], calls)) == []
+    decided = scripts.of("receipts.py", "lane-decision")
+    assert len(decided) == 1 and decided[0][2]["RUN"] == run and json.loads(decided[0][2]["EVIDENCE_JSON"])["run"] == run
+
+
+def test_review_the_lane_decision_record_has_that_run(tmp_path):
+    # receipts.py writes the record's `run` from RUN, not from the product's GITHUB_REPOSITORY.
+    import subprocess
+    run = "https://github.com/DiluxOne/.github/actions/runs/123"
+    out = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import receipts; print(receipts.run_url())",
+                          str(ROOT / "scripts")], env={"RUN": run, "GITHUB_REPOSITORY": PRODUCT, "GITHUB_RUN_ID": "9", "PATH": "/usr/bin:/bin"},
+                         capture_output=True, text=True, cwd=tmp_path)
+    assert out.stdout.strip() == run, out.stderr
+
+
+def test_review_an_issue_a_maintainer_accepted_is_left_to_that(monkeypatch):
+    ap, scripts = setup(monkeypatch, looks={30: ("unsealed", {})})
+    calls = []
+    issue = lane_issue(ap, labels=[{"name": "lane:dependabot-red"}, {"name": "accepted"}])
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [issue], [], calls)) == []
+    assert scripts.of("autonomy.py", "lane-accept") == [] and comments(calls) == [] and started(calls) == []

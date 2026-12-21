@@ -9844,6 +9844,14 @@ Clamp the value in Sum::add.
            dependabot_red_accept_step(dict(lane_i, seal="unsealed", board={"lane_refused": {"closed": True}}), (True, "open"))[0],
            dependabot_red_accept_step(dict(lane_i, seal="match"), (False, "off"))[0]],
           ["refuse", "", "", "accept", ""])
+    check("#1429 review: a maintainer's `accepted` on an unsealed lane issue: neither accepted again nor refused",
+          [dependabot_red_accept_step(dict(lane_i, seal="unsealed", labels=["lane:dependabot-red", "accepted"]), (True, "open"))[0],
+           dependabot_red_accept_step(dict(lane_i, seal="unsealed", labels=["lane:dependabot-red", "accepted"]), (False, "off"))[0]],
+          ["", ""])
+    check("#1429 review: lane-accept's failure or unread input is no decision; its definite no is",
+          [dependabot_red_unread(2, ""), dependabot_red_unread(1, "the issue could not be read"),
+           dependabot_red_unread(1, "the issue was edited by a person"), dependabot_red_unread(0, "accepts it")],
+          [True, True, False, False])
     if not failed:
         print("all tests passed")
     return failed
@@ -12696,7 +12704,8 @@ def dependabot_red_accept_step(issue, lane_open):
     person holds (a claim, an assignee: `assignees`), one whose autopilot
     pull request a person closed unmerged, one whose question waits on a
     person (`asked` on its board, `autopilot:waiting`), nor a start under
-    a run of it (`busy`: runs-busy's ids, or why they could not be read).
+    a run of it (`busy`: runs-busy's ids, or why they could not be read),
+    nor one a maintainer accepted (`accepted`) that is not sealed yet.
     Pure."""
     if not issue or str(issue.get("state") or "").upper() != "OPEN":
         return "", "the issue is not open"
@@ -12718,6 +12727,8 @@ def dependabot_red_accept_step(issue, lane_open):
     if board.get("asked") or WAITING in labels:
         return "", "the autopilot asked a question and waits for the answer"
     ok, why = lane_open
+    if "accepted" in labels and seal != "match":
+        return "", "a maintainer accepted it (`accepted`): its seal follows from that, not from the lane"
     if seal not in ("unsealed", "match"):
         return "", f"its seal reads {seal!r}: nothing is accepted or started"
     refused = board.get("lane_refused")
@@ -12820,6 +12831,14 @@ def dependabot_red_policy_ref():
     return ref.stdout.strip() if ref.returncode == 0 else ""
 
 
+def dependabot_red_unread(rc, said):
+    """True when autonomy.py lane-accept's answer (exit RC, output SAID) is
+    no decision (#1429): it failed (an exit other than 0 or 1: its crash,
+    a timeout) or something it decides on could not be read (a refusal
+    that says "could not be read"). Pure."""
+    return rc not in (0, 1) or (rc == 1 and "could not be read" in str(said or ""))
+
+
 def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
     """The lane issue's hand-off (#1429), what dependabot_red_accept_step
     says: `accept` runs autonomy.py lane-accept on it; on yes, the lane's
@@ -12838,6 +12857,10 @@ def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
         return
     rc, out, err = dependabot_red_script("autonomy.py", ["lane-accept"], env)
     said = inline_text((out or err).strip(), 300) or "the lane's check gave no reason"
+    if dependabot_red_unread(rc, said):
+        # A check that failed or could not read what it decides on is no
+        # definite no: nothing is said or kept, and the next sweep asks again.
+        raise RuntimeError(f"the lane's check failed (exit {rc}): {said}")
     if rc != 0:
         _dependabot_red_refuse(repo, n, said, False, read)
         return
@@ -12845,10 +12868,12 @@ def dependabot_red_hand_off(repo, issue, what, why, pr_number, read):
     if not policy_ref:
         raise RuntimeError("the policy's commit could not be read")
     evidence = {"why": said, "pr": int(pr_number) if str(pr_number).isdigit() else pr_number}
+    decision = dict(env, LANE=DEPENDABOT_LANE, DECIDED="policy", POLICY_REF=policy_ref)
     if os.environ.get("RUN_URL"):
-        evidence["run"] = os.environ["RUN_URL"]
-    rc, out, err = dependabot_red_script("receipts.py", ["lane-decision"], dict(env, LANE=DEPENDABOT_LANE, DECIDED="policy", POLICY_REF=policy_ref,
-                                                                                 EVIDENCE_JSON=json.dumps(evidence)))
+        # The sweep's own run (receipts.py reads RUN): GITHUB_REPOSITORY is
+        # the product's here, so the record's default link would be wrong.
+        evidence["run"] = decision["RUN"] = os.environ["RUN_URL"]
+    rc, out, err = dependabot_red_script("receipts.py", ["lane-decision"], dict(decision, EVIDENCE_JSON=json.dumps(evidence)))
     if rc != 0:
         raise RuntimeError(f"its lane decision could not be written: {(err or out).strip()[:200]}")
     body = os.path.join(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), f"dependabot-red-{n}.md")
