@@ -14718,6 +14718,18 @@ def main(argv):
         # #1392 C5: a stop of a round on checks red at the head names them.
         if pr and number:
             red_checks_load(repo, number, pr)
+        # #1377: the round is over, whatever its end: its `round_running`
+        # (its hold on the merge) goes first, before any way out below; a
+        # lost round keeps its anchor from it.
+        running_at_end = {}
+        if pr:
+            try:
+                st0, ok0 = board_state(repo, pr, "pr")
+                if ok0 and isinstance(st0.get("round_running"), dict):
+                    running_at_end = st0["round_running"]
+                    set_board(repo, pr, "pr", round_running=None)
+            except RuntimeError as err:
+                print(f"::warning::#{pr}'s board: the round under way could not be cleared ({str(err)[:200]}); its hold lapses on its own.")
         mode = os.environ.get("MODE", "start")
         core_wait = os.environ.get("CORE", "")
         if core_wait and pr:
@@ -14837,20 +14849,26 @@ def main(argv):
                 # `lost_round` on the board, the run free (a fix round's
                 # `rounds` put back, C6), and the round it was asked for
                 # (its anchor, from `round_running`) kept for the next one.
-                started_with = st.get("round_running") if isinstance(st.get("round_running"), dict) else {}
-                lost_entry = lost_round_entry(st.get("lost_round"), os.environ.get("LOST_RUN", ""), run_url, mode,
-                                              str(started_with.get("since") or ""))
+                started_with = running_at_end or (st.get("round_running") if isinstance(st.get("round_running"), dict) else {})
+                entry = lost_round_entry(st.get("lost_round"), os.environ.get("LOST_RUN", ""), run_url, mode, str(started_with.get("since") or ""))
                 try:
                     round_n = int(os.environ.get("ROUND") or 0)
                 except ValueError:
                     round_n = 0
-                changes = lost_board(st, mode, runs, round_n, lost_entry)
-                set_board(repo, pr, "pr", round_running=None, **changes)
-                st = dict(st, **changes)
-                cap = runs_cap(cap, st)
-                if _runs(st):
-                    runs, frees = run_numbers(st)[1], free_runs(st)
-                print(f"#{pr}: a lost round ({lost_entry['count']} in a row); its commits are the artifact {lost_entry['artifact']} (#1377).")
+                changes = lost_board(st, mode, runs, round_n, entry)
+                try:
+                    set_board(repo, pr, "pr", round_running=None, **changes)
+                    lost_entry = entry
+                except RuntimeError as err:
+                    # Unwritten, no round could find it: the end goes on as
+                    # #856's did, and a person sees it.
+                    print(f"::warning::#{pr}'s board: the lost round could not be written ({str(err)[:200]}).")
+                if lost_entry:
+                    st = dict(st, **changes)
+                    cap = runs_cap(cap, st)
+                    if _runs(st):
+                        runs, frees = run_numbers(st)[1], free_runs(st)
+                    print(f"#{pr}: a lost round ({lost_entry['count']} in a row); its commits are the artifact {lost_entry['artifact']} (#1377).")
             elif not refused and not spent:
                 # #856's refused run stops as before, and one that spent its
                 # budget (C7): never retried.
