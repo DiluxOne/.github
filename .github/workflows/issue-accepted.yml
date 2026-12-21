@@ -799,10 +799,23 @@ jobs:
           ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
           COMMENT_URL: ${{ github.event.comment.html_url }}
           POLICY_REF: ${{ steps.central.outputs.ref }}
+          LABEL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           jq -r '.body // ""' <<<"$OUT" > "$RUNNER_TEMP/new.md"
           [ -s "$RUNNER_TEMP/new.md" ] || { echo "The model wrote no body."; exit 0; }
+          # #1459: what is sealed in a decider's name is the sealed PRD with
+          # their answers, never someone's edit after the seal: the issue
+          # still carries the label when read again (the event's labels are
+          # a snapshot; an `unseal` run queued before may have taken it
+          # off), and the body rewritten is still the sealed one, as the
+          # `answer` job's step (a) asks. Else nothing is written.
+          if [ "$ACCEPTED" = true ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --paginate --jq '.[].name' > "$RUNNER_TEMP/labels.txt" || : > "$RUNNER_TEMP/labels.txt"
+            grep -qxF "$LABEL" "$RUNNER_TEMP/labels.txt" || { echo "::warning::#$NUMBER no longer carries \`$LABEL\`: the answers are not sealed into it."; exit 0; }
+            v=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py verify-prd) || true
+            [ "$v" = match ] || { echo "::warning::#$NUMBER's PRD is not the sealed one ($v): the answers are not written into it."; exit 0; }
+          fi
           # Written with a model's help: the AI line closes it (CONTRIBUTING.md).
           ai="🤖 AI-assisted · Claude Sonnet 5.5 (Anthropic)"
           if ! tail -n 1 "$RUNNER_TEMP/new.md" | grep -q '^🤖 AI-'; then printf '\n%s\n' "$ai" >> "$RUNNER_TEMP/new.md"; fi
@@ -1046,6 +1059,7 @@ jobs:
           OUT: ${{ steps.model.outputs.structured_output }}
           FIXED: ${{ steps.inputs.outputs.fixed }}
           ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
+          LABEL: ${{ inputs.label }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -1097,6 +1111,12 @@ jobs:
           # an accepted issue does: the bot's own `autopilot:continue`
           # starts the triage's `autopilot` job, and with no open pull
           # request of the autopilot's a continue is a start (#535).
+          # The event's labels are a snapshot: the live ones must still
+          # carry the label, else nothing starts.
+          live=""; [ "$ACCEPTED" != true ] || live=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --paginate --jq '.[].name' 2>/dev/null) || live=""
+          if [ "$ACCEPTED" = true ] && ! grep -qxF "$LABEL" <<<"$live"; then
+            echo "#$NUMBER no longer carries \`$LABEL\`: the autopilot does not start."; ACCEPTED=false
+          fi
           if [ "$ACCEPTED" = true ] && [ "$(jq -r '.enough and (.add | index("incomplete") | not)' <<<"$verdict")" = true ]; then
             gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label autopilot:continue >/dev/null 2>&1 || true
             gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label autopilot:continue >/dev/null

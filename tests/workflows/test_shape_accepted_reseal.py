@@ -37,7 +37,7 @@ def seals(fx):
     return sorted(p.name for p in (Path(fx) / "issues" / "5").glob("prd-*.json"))
 
 
-def setup(tmp_path, accepted=True, edit_fails=False):
+def setup(tmp_path, accepted=True, edit_fails=False, labels="accepted incomplete"):
     tmp_path.mkdir(parents=True, exist_ok=True)
     fx = tmp_path / "receipts"
     (fx / "issues" / "5").mkdir(parents=True)
@@ -47,13 +47,14 @@ def setup(tmp_path, accepted=True, edit_fails=False):
     edit = 'exit 1' if edit_fails else 'ls "$RECEIPTS_FIXTURE/issues/5" | wc -l > "$DX_SEALS_AT_EDIT"; cp "${@: -1}" "$DX_EDITED"'
     gh = f"""
 case "$*" in
+  *"/labels"*) printf '%s\n' $DX_LABELS ;;
   *"/comments --paginate"*) ;;
   "issue edit 5 --repo o/r --body-file "*) {edit} ;;
 esac
 """
     files = {"../temp/body.md": PRD, "../temp/fit.md": FIT}
     env = {"GH_TOKEN": "t", "NUMBER": "5", "LOGIN": "boss", "OUT": json.dumps({"body": NEW}), "ACCEPTED": "true" if accepted else "false",
-           "COMMENT_URL": URL, "DX_BOT_APP": "dilux-bot", "RECEIPTS_FIXTURE": str(fx), "ISSUE_TYPE": "Feature",
+           "COMMENT_URL": URL, "LABEL": "accepted", "DX_LABELS": labels, "DX_BOT_APP": "dilux-bot", "RECEIPTS_FIXTURE": str(fx), "ISSUE_TYPE": "Feature",
            "DX_EDITED": str(tmp_path / "edited.md"), "DX_SEALS_AT_EDIT": str(tmp_path / "seals-at-edit")}
     return gh, env, fx, files
 
@@ -93,6 +94,7 @@ def test_a_failed_edit_puts_the_previous_seal_back(tmp_path):
 GH = r"""
 case "$*" in
   *graphql*) echo "2026-01-01T00:00:00Z" ;;
+  *"/labels"*) printf '%s\n' $DX_LABELS ;;
   *dx-g1*) ;;
   *"/comments"*) echo "[]" ;;
   "api repos/o/r/issues/5 --jq .body // \"\"") cat "$DX_BODY" ;;
@@ -101,12 +103,12 @@ esac
 """
 
 
-def fit(tmp_path, out, accepted="true"):
+def fit(tmp_path, out, accepted="true", labels="accepted incomplete"):
     body = tmp_path / "body.md"
     body.write_text(NEW, encoding="utf-8")
     ran = run(step(WF, "apply", job="fit"), tmp_path, stubs={"gh": GH}, env={
         "GH_TOKEN": "t", "NUMBER": "5", "OUT": json.dumps(out), "ACCEPTED": accepted, "RUN_URL": "https://github.com/o/r/actions/runs/100",
-        "DX_BOT_APP": "dilux-bot", "DX_BODY": str(body)})
+        "DX_BOT_APP": "dilux-bot", "DX_BODY": str(body), "LABEL": "accepted", "DX_LABELS": labels})
     assert ran.code == 0, ran.stdout + ran.stderr
     calls = ran.of("gh")
     added = [c[c.index("--add-label") + 1] for c in calls if "--add-label" in c]
