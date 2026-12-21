@@ -6480,6 +6480,55 @@ def evidence_stop_apply(repo, pr, issue, why):
     return True
 
 
+def widening_names(why):
+    """The controls and widenings a refusal "widening not asked: …" names
+    (#1421), one each, without their "Controls: " or "Widens: " prefix
+    kept apart: (kind, name). Pure."""
+    why = str(why or "")
+    if why.startswith(WIDENING_NOT_ASKED):
+        why = why[len(WIDENING_NOT_ASKED):]
+    out = []
+    for piece in evidence_pieces(why):
+        if piece.startswith(autonomy.ENGINE_CONTROLS):
+            out.append(("control", piece[len(autonomy.ENGINE_CONTROLS):].strip()))
+        elif piece.startswith(autonomy.ENGINE_WIDENS):
+            out.append(("widens", piece[len(autonomy.ENGINE_WIDENS):].strip()))
+        elif piece.strip():
+            out.append(("widens", piece.strip()))
+    return out
+
+
+def widening_stop_text(why, pr):
+    """The issue's comment when the engine's pull request PR spent its
+    rounds while G7 still refuses it for what its issue does not ask
+    (#1421 C5): each control and widening, named, with one question
+    answered in words ("Is <it> wanted for this issue? Answer yes or no
+    here."); nothing asks for a person's step on the pull request. An
+    answer `yes` from someone who decides is read by the next round as
+    part of what the issue asks. Pure."""
+    names = widening_names(why)[:8] or [("widens", one_line(why, 300))]
+    lines = "\n".join(f"- Is {one_line(n, 300)} wanted for this issue? Answer yes or no here." if k == "widens" else
+                      f"- Is the change to {one_line(n, 300)} wanted for this issue? Answer yes or no here." for k, n in names)
+    text = (f"#{pr} spent its rounds and still widens what this issue does not ask for, as the second review, by another model, "
+            f"reads it, so it waits for your answer.\n\n{lines}\n\nWhat this issue asks decides it here, not a person's step on #{pr}.")
+    return stop_body(text, f"::error::G7 refused #{pr}: {one_line(why, 240)}",
+                     "answer each question above in words, yes or no, with why; the autopilot goes on from your answer.")
+
+
+def widening_stop_apply(repo, pr, issue, why):
+    """#1421 C5: the stop of the engine's pull request PR whose rounds ran
+    out while G7 still refuses it for a widening its issue does not ask:
+    widening_stop_text on its issue ISSUE and `needs-human` on PR, the
+    stop path's label. False when WHY is not such a refusal. Raises when
+    a write fails."""
+    if fixable_refusal(why) != "widening" or not issue:
+        return False
+    gh("issue", "comment", str(issue), "--repo", repo, "--body", widening_stop_text(why, pr))
+    gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    return True
+
+
 def respec_apply(repo, pr, head, board, issue, issue_labels):
     """#1391 C8, for auto-merge.yml: the Spec on the issue pull request
     `pr` closes no longer matches its seal (receipts.py verify-spec):
@@ -9842,6 +9891,11 @@ Clamp the value in Sum::add.
            engine_refusal([], None, "h")],
           ["second review missing", "second review missing", "evidence missing", "widening not asked",
            "widening not asked: Widens: a secret", "", ""])
+    check("#1421 C5 widening_names and widening_stop_text: each named, asked in words",
+          (widening_names("widening not asked: Widens: a: b; Controls: policy/x.yml"),
+           "Is a: b wanted for this issue? Answer yes or no here." in widening_stop_text("widening not asked: Widens: a: b", 3),
+           fixable_refusal("widening not asked: Widens: a: b")),
+          ([("widens", "a: b"), ("control", "policy/x.yml")], True, "widening"))
     if not failed:
         print("all tests passed")
     return failed
@@ -13787,6 +13841,30 @@ def main(argv):
             print(f"#{pr}: the review was already asked for this description")
             return 1
         print(f"#{pr}: its description changed after the review: a full review of {head[:12]} is asked for (review:full and an edit).")
+        return 0
+    if argv[:1] == ["widening-stop"]:
+        # #1421 C5, for auto-merge.yml once refusal-fix asked no round (the
+        # rounds spent): WHY, G7's refusal for a widening its issue does not
+        # ask, asked in words on the issue PR closes, and `needs-human`.
+        # Exit 0 when it stopped, 1 when it is not such a refusal.
+        why = os.environ.get("WHY", "")
+        try:
+            if fixable_refusal(why) != "widening":
+                print(f"not a refusal for a widening: {why}")
+                return 1
+            info = pr_json(repo, pr, "isDraft,author,labels,closingIssuesReferences")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+            if not issues or not widening_stop_apply(repo, pr, issues[0]["number"], why):
+                print("no issue to say it on")
+                return 1
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the stop could not be written ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its rounds are spent and it still widens what its issue does not ask: the issue asks, in words.")
         return 0
     if argv[:1] == ["evidence-stop"]:
         # #1391 C10, for auto-merge.yml once refusal-fix asked no round (the

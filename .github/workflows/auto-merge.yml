@@ -638,6 +638,11 @@ jobs:
             case $why in
               "evidence missing: "*)
                 if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" evidence-stop; then exit 0; fi ;;
+              # #1421 C5: the engine's change still widens what its issue
+              # does not ask once its rounds are spent: the issue asks, in
+              # words, whether each is wanted (`needs-human`), never a merge.
+              "widening not asked: "*)
+                if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" widening-stop; then exit 0; fi ;;
               # #1421 C2: the engine's change has no second review at this
               # head: the review of this head is asked again (its job runs
               # the second review), and nobody is asked to merge; asked

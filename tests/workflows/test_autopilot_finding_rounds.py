@@ -317,8 +317,9 @@ def test_the_decision_asks_for_the_review_with_a_token_for_that_alone():
     auto = next(s for s in steps_ if s.get("id") == "autopilot")
     assert auto["env"]["ROUND_TOKEN"] == "${{ steps.round-bot.outputs.token }}"
     # The round's token for those calls alone (#1391 C8, C10: and respec,
-    # evidence-stop; #1421: and the review asked again for a missing second review).
-    assert auto["run"].count("$ROUND_TOKEN") == 5
+    # evidence-stop; #1421: the review asked again for a missing second
+    # review, and widening-stop).
+    assert auto["run"].count("$ROUND_TOKEN") == 6
 
 
 def test_a_description_changed_after_the_review_asks_for_the_review_again(tmp_path):
