@@ -120,3 +120,97 @@ def test_c1_an_unanswered_record_or_no_fact_is_not_reused(tmp_path):
     assert clean_merges(repo, last, head, ok(repo, "rev-parse", f"{last}~1")) == "false"
     assert clean_merges(repo, last, last, ok(repo, "rev-parse", "main")) == "false"
     assert carry(None, head).returncode != 0 and carry(None, head).stdout == ""
+
+
+def autonomy():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autonomy", ROOT / "scripts/autonomy.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def g7_reads(comment, head):
+    """The record auto-merge.yml's G7 step reads at HEAD, with its own
+    marker and its own `select(.sha == $head)` filter."""
+    import re
+    flow = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
+    assert "jq -c --arg head \"$HEAD\" 'select(.sha == $head)' > \"$RUNNER_TEMP/review-record.json\"" in flow
+    found = re.findall(r"<!-- dx-review-record (.*)(?= -->)", comment)
+    r = subprocess.run(["jq", "-c", "--arg", "head", head, "select(.sha == $head)"], input=found[-1] if found else "",
+                       capture_output=True, text=True)
+    return json.loads(r.stdout) if r.stdout.strip() else None
+
+
+def restamp(comment, record, line):
+    r = subprocess.run([sys.executable, str(SCRIPT), "restamp", record, line], input=comment, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.rstrip("\n")
+
+
+def test_c2_the_carried_all_no_verdict_leaves_g7_no_reason_for_a_person(tmp_path):
+    repo, last = repo_with_reviewed_head(tmp_path)
+    ok(repo, "merge", "-q", "--no-edit", "main")
+    head = ok(repo, "rev-parse", "HEAD")
+    reviewed = {**RECORD, "sha": last}
+    comment = f"<!-- dx-review -->\n### Claude review\n<!-- dx-review-record {json.dumps(reviewed)} -->"
+    # Before: G7 reads no record at the new head, so it waits for a person.
+    assert g7_reads(comment, head) is None
+    carried = carry(reviewed, head)
+    assert carried.returncode == 0, carried.stderr
+    now = restamp(comment, carried.stdout.strip(), f"> 🔁 The verdict of `{last[:7]}` carried to `{head[:7]}`.")
+    assert now.startswith("<!-- dx-review -->\n> 🔁 The verdict of")
+    record = g7_reads(now, head)
+    assert record is not None and record["reused_from"] == last
+    assert autonomy().review_reasons(record) == []
+    # A reason the review answered `yes` still goes to a person.
+    yes = {**reviewed, "reasons": {**ANSWERED_NO, "rules": {"answer": "yes", "why": "x"}}}
+    assert [r[0] for r in autonomy().review_reasons(json.loads(carry(yes, head).stdout))] == ["Rules"]
+
+
+BOT = "dilux-bot[bot]"
+
+
+def run_scope(tmp_path, repo, last, head, base, record):
+    """claude-review.yml's scope step as written, gh stood in, on REPO."""
+    import yaml
+    job = yaml.safe_load((ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8"))["jobs"]["review"]
+    run = next(s for s in job["steps"] if s.get("id") == "scope")["run"]
+    rec = {**record, "sha": last}
+    comments = [{"user": {"login": BOT}, "body": f"<!-- dx-review -->\nSummary\n<!-- dx-review-record {json.dumps(rec)} -->"}]
+    (tmp_path / "comments.json").write_text(json.dumps(comments))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "gh").write_text(
+        "#!/bin/bash\n"
+        'case "$*" in\n'
+        "  *'pr view'*author*) echo true ;;\n"
+        "  *'pr view'*labels*) echo false ;;\n"
+        f"  *'/comments'*) cat '{tmp_path}/comments.json' ;;\n"
+        "esac\n")
+    (bin_dir / "gh").chmod(0o755)
+    out = tmp_path / "out"
+    out.write_text("")
+    if not (repo / ".dx-central").exists():
+        (repo / ".dx-central").symlink_to(ROOT)
+    env = dict(GIT_ENV, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(out), GITHUB_REPOSITORY="o/r", RUNNER_TEMP=str(tmp_path),
+               GITHUB_RUN_ID="1", GH_TOKEN="x", BOT=BOT, PR="9", HEAD=head, BASE=base, ACTION="synchronize", FLOOR="low", MAX_AUTO="5",
+               MODEL="m", EFFORT="low")
+    r = subprocess.run(["bash", "-c", run], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+
+
+def test_c1_c2_the_scope_step_reuses_a_capped_verdict_after_a_clean_merge(tmp_path):
+    repo, last = repo_with_reviewed_head(tmp_path)
+    ok(repo, "merge", "-q", "--no-edit", "main")
+    head, base = ok(repo, "rev-parse", "HEAD"), ok(repo, "rev-parse", "main")
+    assert run_scope(tmp_path, repo, last, head, base, RECORD)["mode"] == "reuse"
+
+
+def test_c2_the_verdict_step_carries_the_record_on_a_reuse_at_a_new_head():
+    import yaml
+    job = yaml.safe_load((ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8"))["jobs"]["review"]
+    run = next(s for s in job["steps"] if "review-count.py carry" in (s.get("run") or ""))["run"]
+    assert 'review-count.py carry "$SHA" < "$previous"' in run
+    assert "review-count.py restamp" in run and '[ "$LAST" != "$SHA" ]' in run

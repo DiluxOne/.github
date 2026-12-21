@@ -27,6 +27,10 @@ author's, and it never blocks.
                            the previous review record (JSON) on stdin: the
                            same record stamped with HEAD, `reused_from` its
                            old sha (#1457)
+  review-count.py restamp RECORD LINE
+                           the bot's dx-review comment on stdin: the same
+                           comment with RECORD as its record and LINE as its
+                           first line under the marker (#1457)
   review-count.py answered the previous review record (JSON) on stdin: true
                            when it answers all four reasons yes or no (#1457)
   review-count.py spent COST
@@ -183,6 +187,19 @@ def carry(record, head):
     return {**record, "sha": head, "reused_from": record["sha"]}
 
 
+CARRIED_LINE = "> 🔁 The verdict of "
+
+
+def restamp(body, record, line):
+    """The bot's dx-review comment BODY with its record marker holding
+    RECORD (carry's JSON) and LINE right under its `<!-- dx-review -->`
+    marker, a line of an earlier carry dropped (#1457). Pure."""
+    kept = "\n".join(l for l in str(body).split("\n") if not l.startswith(CARRIED_LINE))
+    kept = re.sub(r"<!-- dx-review-record .*? -->", lambda _m: f"<!-- dx-review-record {record} -->", kept)
+    head, sep, rest = kept.partition("<!-- dx-review -->")
+    return head + sep + ("\n" + line if sep else "") + rest
+
+
 def _amount(value):
     """A number of dollars, never negative: what cannot be read is 0."""
     try:
@@ -301,6 +318,9 @@ def self_test():
     check("#1457 carry: the same record at the new head",
           (carry({"sha": "a", "blocking": False, "count": 5}, "b"), carry(None, "b"), carry({"count": 1}, "b")),
           ({"sha": "b", "blocking": False, "count": 5, "reused_from": "a"}, None, None))
+    check("#1457 restamp: the new record and one carried line",
+          restamp('<!-- dx-review -->\n> 🔁 The verdict of old\nSummary\n<!-- dx-review-record {"sha":"a"} -->', '{"sha":"b"}', "> 🔁 The verdict of new"),
+          '<!-- dx-review -->\n> 🔁 The verdict of new\nSummary\n<!-- dx-review-record {"sha":"b"} -->')
     check("#1457 clean_merges: what is not a sha is false", (clean_merges("x", "y", "z"), clean_merges("a" * 40, "--all", "b" * 40)), (False, False))
     fd = lambda t, file="a.py", sev="major", **m: {"severity": sev, "file": file, "title": t, **m}
     check("#1062 C2 circles: the same findings again", circles({"findings": [fd("The X.")]}, {"findings": [fd("the  x"), fd("m", sev="minor")]}), "`a.py`: the x")
@@ -362,6 +382,16 @@ def main(argv):
             print("review-count.py: the previous record could not be read; nothing to carry", file=sys.stderr)
             return 1
         print(json.dumps(carried, separators=(",", ":")))
+        return 0
+    if argv[:1] == ["restamp"] and len(argv) == 3:
+        try:
+            record = json.loads(argv[1])
+        except ValueError:
+            record = None
+        if not isinstance(record, dict) or not record.get("sha"):
+            print("review-count.py: the record to stamp is not a record", file=sys.stderr)
+            return 1
+        print(restamp(sys.stdin.read(), json.dumps(record, separators=(",", ":")), argv[2]))
         return 0
     if argv == ["answered"]:
         try:
