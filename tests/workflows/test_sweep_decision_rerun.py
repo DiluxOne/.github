@@ -310,3 +310,29 @@ def test_a_persons_decision_names_the_engine_it_was_given_under(monkeypatch):
     assert mm.person("o/r", 8, HEAD, WHY) == 0
     assert 'decision="person"' in written[-1], written
     assert f"decision_ref={json.dumps(LATEST)}" in written[-1], written
+
+
+# #1477 C2 -------------------------------------------------------------------
+
+def test_a_persons_decision_is_re_run_once_per_head_and_release():
+    ap = autopilot()
+    done = person_board(decision_rerun_head=HEAD, decision_rerun_ref=LATEST)
+    assert ap.decision_rerun(pr("SUCCESS"), done, LATEST)[0] == ""
+    # A newer release: again, once.
+    assert ap.decision_rerun(pr("SUCCESS"), done, "e" * 40)[0] == "rerun"
+    # Re-run at another head: this head's, once.
+    assert ap.decision_rerun(pr("SUCCESS"), person_board(decision_rerun_head="d" * 40, decision_rerun_ref=LATEST), LATEST)[0] == "rerun"
+
+
+def test_a_second_sweep_re_runs_nothing(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy=autopilot().verdict_digest()))
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert w.reran(), w.calls
+    w.calls.clear()
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert not w.reran(), "within one release, once"
+    # The next release: the sweep runs it again.
+    monkeypatch.setenv("LATEST_REF", "e" * 40)
+    w.calls.clear()
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert w.reran(), w.calls
