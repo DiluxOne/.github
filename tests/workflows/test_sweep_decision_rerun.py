@@ -336,3 +336,19 @@ def test_a_second_sweep_re_runs_nothing(tmp_path, monkeypatch):
     w.calls.clear()
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
     assert w.reran(), w.calls
+
+
+# #1477 C3 -------------------------------------------------------------------
+
+def test_a_persons_decision_with_no_engine_named_is_decided_again_once(tmp_path, monkeypatch):
+    ap = autopilot()
+    # Written before #1477: no `decision_ref`, older than any release.
+    assert ap.decision_rerun(pr("SUCCESS"), person_board(ref=None), LATEST)[0] == "rerun"
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(ref=None, person_merges_policy=ap.verdict_digest()))
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert w.reran(), w.calls
+    st, _ = w.ap.board_state("o/r", 8, "pr")
+    assert w.ap.decision_rerun(pr("SUCCESS"), st, LATEST)[0] == ""
+    w.calls.clear()
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert not w.reran(), "once"
