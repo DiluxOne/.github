@@ -143,3 +143,12 @@ def test_every_token_refused_as_invalid_fails_with_no_wait(tmp_path):
     # The action's step fails with it, so the model's step never runs on it.
     action = (ROOT / ".github/actions/claude-token/action.yml").read_text(encoding="utf-8")
     assert 'exit "$rc"' in action
+
+
+def test_an_empty_number_is_skipped(tmp_path):
+    """C9: tokens 1 and 3, no 2, the first at its limit: the job runs
+    with the third."""
+    tool()
+    code, out, summary, _ = run(tmp_path, [NAMES[0], NAMES[2]], {NAMES[0]: probe("limit"), NAMES[2]: probe("ok")})
+    assert code == 0 and (out["verdict"], out["name"], out["number"]) == ("use", "CLAUDE_CODE_OAUTH_TOKEN_3", "3")
+    assert "CLAUDE_CODE_OAUTH_TOKEN_2" not in summary
