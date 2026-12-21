@@ -166,8 +166,9 @@ def callers():
         wf = yaml.safe_load(path.read_text(encoding="utf-8"))
         for job, j in (wf.get("jobs") or {}).items():
             uses = str(j.get("uses", ""))
-            target = uses.split("@")[0].rsplit("/", 1)[-1]
-            if target in takes:
+            # The called workflow's file name: the path's last part, before any @ref.
+            target = re.fullmatch(r"(?:.*/)?([^/@]*)(?:@.*)?", uses)
+            if target and target.group(1) in takes:
                 out.append((path.relative_to(ROOT).as_posix(), job, j))
     return takes, out
 
