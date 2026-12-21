@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1457,
+  "prd_sha256": "d52d6812d7dde0a7debd3c571c310659d18c536c5d050c29a8a59eefc58e338d",
+  "prd": "### Problem\n\nPull requests whose review was done and green stop and wait for a person only because the engine merged main into them, which no review needs to judge again.\n\n### Scope\n\n- `review-count.py mode` returns `reuse` when the commits since the last reviewed head are only merges of the default branch that brought no conflict resolution, and the record of that head answers every reason.\n- G7 reads the reused record for the new head.\n- A merge with conflicts resolved, or any other commit, is reviewed as today, cap included.\n\n### Out of scope\n\n- The value of the cap.\n\n### Acceptance criteria\n\nC1: Given a pull request capped at 5 reviews whose head moved only by a clean merge of main, when the review runs, then its mode is `reuse` and the last verdict holds for the new head.\nC2: Given that reused verdict answers every reason `no` and the checks are green, when G7 decides, then it asks no person for the merge.\nC3: Given a capped pull request whose new head adds a commit of its own, when the review runs, then its mode is `capped` as today.\nC4: Given a merge of main whose conflicts were resolved by hand or by a round, when the review runs, then it is not reused.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T06:41:21Z",
+  "policy": "DiluxOne/.github@71686fc11be5a23b548ea672e29086e28aa41adc",
+  "how": "own-bug"
+}
