@@ -4916,6 +4916,64 @@ def engine_refusal(asks, record, head=""):
     return ""
 
 
+ENGINE_MERGED_MARK = "<!-- dx-engine-merged -->"
+
+
+def merged_note(asks, accepter, sha, pr):
+    """The pull request's comment once the engine's change that needed the
+    second review merged (#1421 C8): a mention of ACCEPTER (whoever added
+    `accepted` last, a person; "" mentions nobody), each control it
+    changed and each widening (ASKS, as autonomy.engine_asks names them),
+    and how to undo it: a pull request that reverts the merge commit SHA.
+    Nothing in it asks for a step. Pure."""
+    who = f"@{accepter}" if accepter else "Whoever accepted its issue"
+    lines = "\n".join(f"- {one_line(a, 300)}" for a in list(asks or [])[:20]) or "- (none named)"
+    return (f"{ENGINE_MERGED_MARK}\n{who}: #{pr} merged with no person's step, after a second review by another model found its issue "
+            f"asks for what it changes in the engine's controls or widens (#1421):\n\n{lines}\n\n"
+            f"To undo it, open a pull request that reverts it: `git revert {sha}` (or GitHub's Revert button on #{pr}). "
+            f"Nothing waits on you: this is so you know.\n\n{AI_LINE}")
+
+
+def merged_note_plan(pulls, comments, issue, sha, bots=None):
+    """#1421 C8: (pull request, note) to post once SHA, a push to main, is
+    the merge of the engine's change that needed the second review; None
+    otherwise. PULLS: the pull requests the commit belongs to (REST); the
+    one whose merge commit is SHA, opened by the bot and labelled
+    `autopilot`. COMMENTS: its comments (REST); the bot's second-review
+    record at its head names what was asked (`asked`, Controls and
+    Widens); the note's marker already there by the bot: None (a re-run
+    posts nothing). ISSUE: the issue it closed, autonomy.ISSUE_QUERY's
+    shape, whose last `accepted` added by a person is mentioned. Pure."""
+    bots = tuple(bots or BOT_LOGINS)
+    pull = next((p for p in pulls or [] if isinstance(p, dict) and p.get("merge_commit_sha") == sha and p.get("merged_at")
+                 and (p.get("user") or {}).get("login") in bots
+                 and "autopilot" in [l.get("name") for l in p.get("labels") or [] if isinstance(l, dict)]), None)
+    if not pull:
+        return None
+    head = (pull.get("head") or {}).get("sha") or ""
+    mine = [c for c in comments or [] if isinstance(c, dict) and (c.get("user") or {}).get("login") in bots]
+    if any(str(c.get("body") or "").startswith(ENGINE_MERGED_MARK) for c in mine):
+        return None
+    record = None
+    for c in mine:
+        body = str(c.get("body") or "")
+        if body.startswith(SECOND_MARK):
+            for m in SECOND_RECORD.finditer(body):
+                try:
+                    rec = json.loads(m.group(1))
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("sha") == head:
+                    record = rec
+    asks = [a for a in ((record or {}).get("asked") or {}) if str(a).startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
+    if not asks:
+        return None
+    event = autonomy.last_label_event(issue or {}, "accepted") or {}
+    actor = event.get("actor") or {}
+    accepter = actor.get("login") if event.get("__typename") == "LabeledEvent" and actor.get("__typename") == "User" else ""
+    return pull.get("number"), merged_note(asks, accepter or "", sha, pull.get("number"))
+
+
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
@@ -14942,6 +15000,30 @@ def main(argv):
         if pol.get("engine") and pol.get("where"):
             for line in autonomy.engine_asks(pol, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else None):
                 print(line)
+        return 0
+    if argv[:1] == ["merged-note"]:
+        # #1421 C8, for pull-request.yml's `merged-note` job on a push to
+        # main (SHA): merged_note_plan on the pull request it merged, then
+        # its note, once. Exit 0 when posted or nothing to tell.
+        sha = os.environ.get("SHA", "")
+        try:
+            pulls = json.loads(gh("api", f"repos/{repo}/commits/{sha}/pulls") or "[]")
+            pull = next((p for p in pulls if isinstance(p, dict) and p.get("merge_commit_sha") == sha), None)
+            if not pull:
+                print(f"{sha[:12]} is no pull request's merge: nothing to tell")
+                return 0
+            comments = issue_comments(repo, pull["number"])
+            closing = pr_json(repo, pull["number"], "closingIssuesReferences").get("closingIssuesReferences") or []
+            issue = autonomy.read_issue(repo, closing[0]["number"]) if len(closing) == 1 else {}
+            planned = merged_note_plan(pulls, comments, issue, sha)
+            if not planned:
+                print(f"#{pull['number']}: nothing to tell (no second review asked, or told already)")
+                return 0
+            gh("pr", "comment", str(planned[0]), "--repo", repo, "--body", planned[1])
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"::warning::The note on the merged change could not be written ({str(err)[:300]}).")
+            return 1
+        print(f"#{planned[0]}: whoever accepted its issue is told what it changed and how to undo it.")
         return 0
     if argv[:1] == ["second-comment"]:
         # #1391: the second review's comment from its structured answer
