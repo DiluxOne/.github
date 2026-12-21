@@ -156,3 +156,38 @@ def test_c2_an_accepted_issue_goes_on_to_g3(tmp_path):
     assert ["still-accepted"] in ran.of("autopilot.py"), ran.calls
     assert "held" not in ran.output, ran.output
     assert ran.of("issue-schema.py"), ran.calls
+
+
+# --- C3: the PRD edited and the acceptance off: no code for the old text pushed
+
+def test_c3_a_prd_changed_since_its_seal_is_held_even_with_accepted():
+    said = fn("still_accepted")(issue("accepted"), 7, "changed", "9")
+    assert said.startswith(HELD_MARK) and "PRD changed" in said, said
+    # The comment quotes no issue text.
+    assert "## PRD" not in said
+
+
+def test_c3_an_accepted_issue_with_no_seal_fails_closed():
+    assert fn("still_accepted")(issue("accepted"), 7, "unsealed", "9").startswith(HELD_MARK)
+    assert fn("still_accepted")(issue("accepted"), 7, "", "9").startswith(HELD_MARK)
+
+
+def test_c3_the_seal_is_checked_on_the_issue_s_body_as_it_is_now():
+    seen = []
+    edited = dict(issue("accepted"), body="## PRD\nedited\n")
+    code, said = fn("read_still_accepted")(lambda: edited, lambda body: seen.append(body) or "changed", lambda s: None, 7, "9")
+    assert seen == ["## PRD\nedited\n"]
+    assert code == 1 and said.startswith(HELD_MARK), said
+
+
+def test_c3_edited_and_unaccepted_is_held_without_reading_the_seal():
+    seen = []
+    code, said = fn("read_still_accepted")(lambda: issue("autopilot"), lambda body: seen.append(body) or "match", lambda s: None, 7, "9")
+    assert code == 1 and said.startswith(HELD_MARK) and not seen
+
+
+def test_c3_the_apply_step_pushes_nothing_for_a_changed_prd(tmp_path):
+    ran = run_step(tmp_path, "apply", "applied", still=1, said=held_text("its PRD changed since it was accepted"))
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not [c for c in ran.of("autopilot.py") if c[0] not in ("holder", "still-accepted")], ran.calls
+    assert ran.output.get("held", "").startswith(HELD_MARK), ran.output
