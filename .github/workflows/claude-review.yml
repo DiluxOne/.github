@@ -57,7 +57,9 @@ name: Claude review
 #      the confirmed ones inline, each a thread to resolve.
 #   4. The verdict becomes labels (risk:*, complexity:*), one summary comment
 #      (updated on every push, with the run's cost) and this job's result: red
-#      when blocking. Threads the push fixed are resolved. Replies to a thread
+#      when blocking. Threads the push fixed are resolved; on a bot's pull
+#      request (not dilux-bot's, #1469), every thread no finding raises any
+#      more too (scripts/review-verify.py stale). Replies to a thread
 #      are answered by review-reply.yml. A review that does not finish (no
 #      structured verdict, or a changed file not examined, #953) is labelled
 #      risk:high and complexity:high, its type:* left as it is, and fails
