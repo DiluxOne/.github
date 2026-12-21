@@ -111,3 +111,20 @@ def test_a_token_that_answers_again_is_used_again_with_nothing_stored(tmp_path):
     # The script writes nowhere but its output and summary: nothing carries over.
     assert sorted(p.name for p in one.iterdir()) == ["out", "probes", "summary"]
     assert "--state" not in SCRIPT.read_text(encoding="utf-8") and "open(" not in tool().choose.__code__.co_names
+
+
+def test_a_refused_credential_is_skipped_and_named_to_replace(tmp_path):
+    """C7: the captured 401 answer on the first token, the second works:
+    the job runs with the second, and its summary names the secret to
+    replace."""
+    tool()
+    text, code_ = probe("invalid")
+    assert json.loads(text) == {"type": "result", "subtype": "success", "is_error": True,
+                                "result": "Failed to authenticate. API Error: 401 OAuth access token is invalid.",
+                                "api_error_status": 401, "total_cost_usd": 0} and code_ == 1
+    code, out, summary, _ = run(tmp_path, NAMES[:2], {NAMES[0]: probe("invalid"), NAMES[1]: probe("ok")})
+    assert code == 0 and (out["verdict"], out["name"], out["replace"]) == ("use", NAMES[1], NAMES[0])
+    assert "Replace the secret `CLAUDE_CODE_OAUTH_TOKEN`" in summary and "runs with the secret `CLAUDE_CODE_OAUTH_TOKEN_2`" in summary
+    # An expired or a revoked token is told by the same status, whatever its text.
+    other = json.dumps({"type": "result", "is_error": True, "result": "OAuth token has expired", "api_error_status": 401})
+    assert tool().classify(other, 1, NOW) == ("invalid", 0)
