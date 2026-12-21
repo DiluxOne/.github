@@ -79,7 +79,8 @@ def run_step(tmp_path, job, key, still=0, said="", was=""):
              "needs.draft.outputs.pr": "9", "needs.draft.outputs.branch": "fix/7-x", "needs.prep.outputs.branch": "fix/7-x",
              "needs.prep.outputs.started": "2026-12-19T06:00:00Z", "needs.prep.outputs.lane": "human-issue"}
     return run(job_step(job, key), tmp_path, central=False, files=files, stubs={"gh": gh, "git": "exit 0"}, exprs=exprs,
-               env={"STILL": str(still), "SAID": said, "WAS": was, "DX_BOT_APP": "dilux-bot", "GITHUB_REPOSITORY": "DiluxOne/x"})
+               env={"STILL": str(still), "SAID": said, "WAS": was, "DX_BOT_APP": "dilux-bot", "DX_BOT_LOGIN": "dilux-bot[bot]",
+                    "DX_BOT_ID": "1", "GITHUB_REPOSITORY": "DiluxOne/x"})
 
 
 def comments(ran):
@@ -198,7 +199,9 @@ def test_c3_the_apply_step_pushes_nothing_for_a_changed_prd(tmp_path):
 def test_c4_accepting_again_resumes_the_hold_this_round_wrote(tmp_path):
     from test_hold_by_accepted import may
     ran = run_step(tmp_path / "hold", "apply", "applied", still=1, said=held_text())
-    held = next(c for c in ran.of("receipts.py") if c[:2] == ["state", "set"])[2]
+    sets = [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]]
+    assert sets, ran.calls
+    held = sets[0][2]
     assert held.startswith("held="), held
     # The acceptance's start (prep, #1189) reads the same key from the board:
     # it clears the hold and adds the continue that resumes it.
