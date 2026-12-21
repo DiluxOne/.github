@@ -4879,6 +4879,34 @@ def second_comment(record, run_url=""):
 
 
 SECOND_MISSING = "second review missing: "
+ACCEPT_ASKED = "accept asked: "
+
+
+def decision_lane(policy, lane, issue):
+    """The lane G7 decides the engine's change under (#1421 C9): LANE, but
+    `human-issue` for an issue of a policy lane whose `accepted` a person
+    added last (person_accepted), in the organisation's own repository
+    only: a person accepted what the policy alone did not carry. Pure."""
+    if policy.get("engine") and policy.get("where") and lane and lane not in autonomy.PERSON_LANES and person_accepted(issue or {}):
+        return LANE
+    return lane
+
+
+def accept_ask_text(why, repo, issue, pr):
+    """#1421 C9: the issue's comment when the engine's change PR, of an
+    issue accepted by policy, touches a control or widens: what it
+    changes, and that `accepted` on the issue (its link) carries it, to
+    its second review; nothing else waits on a person. Pure."""
+    what = str(why or "")
+    what = what[len(ACCEPT_ASKED):] if what.startswith(ACCEPT_ASKED) else what
+    what = what.split(": only an issue a person accepted", 1)[0]
+    lines = "\n".join(f"- {one_line(p, 300)}" for p in evidence_pieces(what)[:8]) or f"- {one_line(what, 300)}"
+    return (f"{ACCEPT_ASK_MARK}\n#{pr} changes what an issue accepted by policy does not carry here (#1421):\n\n{lines}\n\n"
+            f"If it is wanted, a maintainer who decides here adds `accepted` to https://github.com/{repo}/issues/{issue}: "
+            f"a second review, by another model, then reads whether this issue asks for each one. Nothing else waits on a person.\n\n{AI_LINE}")
+
+
+ACCEPT_ASK_MARK = "<!-- dx-accept-asked -->"
 WIDENING_NOT_ASKED = "widening not asked: "
 
 
@@ -5105,6 +5133,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # widens no permission, lane or limit; then its own caps apply.
     may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening),
                                             second=engine_own)
+    if not may and policy.get("engine") and policy.get("where") and not person_lane:
+        # #1421 C9: in the engine, a change of an issue accepted by policy
+        # that touches a control or widens asks for `accepted` on its issue;
+        # once a person adds it, it is a person's issue (decision_lane).
+        held = autonomy.engine_asks(policy, files, widening) or [f"{autonomy.ENGINE_CONTROLS}{p}" for p in protected[:3]]
+        return False, (f"{ACCEPT_ASKED}{'; '.join(held)[:400]}: only an issue a person accepted carries it; "
+                       "add `accepted` to its issue if it is wanted")
     if not may:
         return False, caps
     # Security-sensitive code (#287): a permission, a nonce, SQL, what runs
@@ -13900,6 +13935,34 @@ def main(argv):
             return 1
         print(f"#{pr}: its description changed after the review: a full review of {head[:12]} is asked for (review:full and an edit).")
         return 0
+    if argv[:1] == ["accept-ask"]:
+        # #1421 C9, for auto-merge.yml: WHY, G7's "accept asked: …" on the
+        # engine's change of an issue accepted by policy: accept_ask_text on
+        # the issue PR closes, once (its marker). Exit 0 when asked or asked
+        # already, 1 when it is not such a refusal.
+        why = os.environ.get("WHY", "")
+        try:
+            if not why.startswith(ACCEPT_ASKED):
+                print(f"not a refusal that asks for accepted: {why}")
+                return 1
+            info = pr_json(repo, pr, "author,labels,closingIssuesReferences")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not an autopilot pull request of the bot's")
+                return 1
+            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+            if not issues:
+                print("no issue to ask it on")
+                return 1
+            number_ = issues[0]["number"]
+            if not any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
+                       for c in issue_comments(repo, number_)):
+                gh("issue", "comment", str(number_), "--repo", repo, "--body", accept_ask_text(why, repo, number_, pr))
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the ask could not be written ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its issue is asked for `accepted`; nobody is asked to merge it.")
+        return 0
     if argv[:1] == ["widening-stop"]:
         # #1421 C5, for auto-merge.yml once refusal-fix asked no round (the
         # rounds spent): WHY, G7's refusal for a widening its issue does not
@@ -14931,6 +14994,10 @@ def main(argv):
             return 1
         own, own_why = own_bug_status(repo, number, issue)
         name, why = which_lane(pol, issue, autonomy.read_run(issue, repo), repo, var, own, own_why)
+        if name and os.environ.get("DECISION") == "true":
+            # #1421 C9: G7 decides a policy lane's issue a person accepted
+            # as that person's.
+            name = decision_lane(pol, name, issue)
         print(name or why)
         if name:
             print(f"#{number}: lane {name}, {why}", file=sys.stderr)
