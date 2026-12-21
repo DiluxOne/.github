@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1467,
+  "prd_sha256": "4b1868db37b2679461947c9f74d46deed0e4f57a21f2f2e86e793cff71622bad",
+  "prd": "### Problem\n\nEvery dependency update of every product waits for the maintainer, who decided products merge on tests and reviews (#1391); bumps pile up and their security fixes wait.\n\n### Scope\n\n- `auto-merge.yml` sends a Dependabot pull request of a product (not DiluxOne/.github) to the same evidence decision as an autopilot pull request, with Dependabot's own facts (its update type from `dependabot/fetch-metadata`).\n- A `version-update:semver-major` bump, and one that changes a workflow, `.github/autonomy.yml`, `.github/review-policy.yml` or the `dx:org` block, stays a person's merge, with the reason on the board.\n- The `dependabot-red` lane is unchanged.\n\n### Out of scope\n\n- Pull requests written by people.\n\n### Acceptance criteria\n\nC1: Given a green Dependabot minor or patch bump of a product whose review is not blocking and answers every reason `no`, when the merge is decided, then it is enabled with no person's step.\nC2: Given a green Dependabot bump whose review answers Security `yes`, when the merge is decided, then it waits for the second review, as an autopilot pull request does.\nC3: Given a Dependabot major bump, when the merge is decided, then it waits for a person and the board says it is a major version.\nC4: Given a Dependabot pull request in DiluxOne/.github, when the merge is decided, then it is decided as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T12:27:27Z",
+  "policy": "DiluxOne/.github@33a4d6af102087054cfc912428480cad6982dfea",
+  "how": "own-bug"
+}
