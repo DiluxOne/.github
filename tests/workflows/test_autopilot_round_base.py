@@ -112,3 +112,37 @@ def test_c2_a_fix_without_its_own_test_fails_though_main_brought_one(tmp_path, m
     seen = round_test_first(ap, repo, monkeypatch, old, main)
     assert seen["tests"] == []
     assert seen["verdict"] == "fail"
+
+
+def no_merge(tmp_path):
+    """A branch that merged nothing: forked at OLD, `main` moved on to MAIN."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    write(repo, "src/a.py", "A = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "chore: start")
+    old = git(repo, "rev-parse", "HEAD")
+    write(repo, "tests/workflows/test_main.py", "def test_main():\n    assert True\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "feat: something on main")
+    main = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-qb", "fix/1-thing", old)
+    write(repo, "tests/workflows/test_pr.py", "def test_pr():\n    assert True\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fix: the thing (C1)")
+    return repo, old, main
+
+
+def test_c3_a_round_that_merged_nothing_keeps_todays_base(tmp_path, monkeypatch):
+    ap = load("autopilot", "scripts/autopilot.py")
+    repo, old, main = no_merge(tmp_path)
+    monkeypatch.chdir(repo)
+    assert ap.round_base(old, main) == old
+    assert ap.round_base(old, "") == old
+    assert ap.round_base("", main) == ""
+    assert ap.round_base(old, "0" * 40) == old
+    for dx_main in (main, None):
+        seen = round_test_first(ap, repo, monkeypatch, old, dx_main)
+        assert seen["base"] == old
+        assert seen["tests"] == ["tests/workflows/test_pr.py"]
