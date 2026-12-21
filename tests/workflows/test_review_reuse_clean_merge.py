@@ -247,3 +247,34 @@ def test_c3_a_commit_of_its_own_hidden_on_a_merges_second_side_is_not_clean(tmp_
     ok(repo, "merge", "-q", "--no-edit", "side")
     head = ok(repo, "rev-parse", "HEAD")
     assert clean_merges(repo, last, head, ok(repo, "rev-parse", "main")) == "false"
+
+
+def test_c4_a_merge_whose_conflicts_were_resolved_is_not_reused(tmp_path):
+    repo, last = repo_with_reviewed_head(tmp_path)
+    ok(repo, "checkout", "-q", "main")
+    write(repo, "a.txt", "one\nmain's two\nthree\n")
+    ok(repo, "commit", "-q", "-m", "main edits a")
+    ok(repo, "checkout", "-q", "pr")
+    write(repo, "a.txt", "one\nmy two\nthree\n")
+    ok(repo, "commit", "-q", "-m", "fix: my a")
+    last = ok(repo, "rev-parse", "HEAD")
+    assert git(repo, "merge", "-q", "--no-edit", "main").returncode != 0
+    # Resolved by hand (or by a round): the result is neither side.
+    write(repo, "a.txt", "one\nboth twos\nthree\n")
+    ok(repo, "commit", "-q", "--no-edit")
+    head, base = ok(repo, "rev-parse", "HEAD"), ok(repo, "rev-parse", "main")
+    assert len(ok(repo, "rev-list", "--parents", "-n", "1", head).split()) == 3
+    assert clean_merges(repo, last, head, base) == "false"
+    assert mode(state(last, head, "false")) != "reuse"
+    assert run_scope(tmp_path, repo, last, head, base, RECORD)["mode"] != "reuse"
+
+
+def test_c4_a_clean_merge_whose_tree_was_amended_is_not_reused(tmp_path):
+    repo, last = repo_with_reviewed_head(tmp_path)
+    ok(repo, "merge", "-q", "--no-edit", "main")
+    write(repo, "b.txt", "slipped into the merge\n")
+    ok(repo, "commit", "-q", "--amend", "--no-edit")
+    head, base = ok(repo, "rev-parse", "HEAD"), ok(repo, "rev-parse", "main")
+    assert len(ok(repo, "rev-list", "--parents", "-n", "1", head).split()) == 3
+    assert clean_merges(repo, last, head, base) == "false"
+    assert mode(state(last, head, "false")) != "reuse"
