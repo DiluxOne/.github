@@ -1,0 +1,132 @@
+"""#1429: an issue the sweep opens for the `dependabot-red` lane (#1392 C8)
+is accepted by policy when the lane takes it (`autonomy.py lane-accept`),
+its decision is on the receipts and its PRD is sealed, and the autopilot
+starts on it with no person's step (C1); one already open and unsealed is
+taken by the next sweep the same way (C2); when the lane does not take it
+(the lane off, DX_AUTOPILOT off), the issue says why, once (C3)."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from steps import step  # noqa: E402
+from test_dependabot_red_taken import FIX, dependabot_pr, fake_gh  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+PRODUCT = "DiluxOne/diluxone-offload-wordpress"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Scripts:
+    """The central scripts the pass runs (autonomy.py, receipts.py), faked:
+    each call recorded with its arguments and environment."""
+
+    def __init__(self, accepts=True, seal_rc=0):
+        self.calls = []
+        self.accepts = accepts
+        self.seal_rc = seal_rc
+
+    def __call__(self, script, args, env):
+        self.calls.append((script, tuple(args), dict(env)))
+        if script == "autonomy.py" and args[:1] == ["lane-accept"]:
+            return (0, "the lane dependabot-red accepts it: opened by the lane's App\n", "") if self.accepts else (1, "the issue was edited by a person\n", "")
+        if script == "receipts.py" and args[:1] == ["seal-prd"]:
+            if self.seal_rc == 3:
+                return 3, json.dumps({"errors": ["the Spec names no test"]}), ""
+            return self.seal_rc, "{}", ""
+        return 0, "", ""
+
+    def of(self, script, first):
+        return [c for c in self.calls if c[0] == script and c[1][:1] == (first,)]
+
+
+def setup(monkeypatch, lane=(True, "the lane dependabot-red is open in diluxone-offload-wordpress"), looks=None, **kw):
+    ap = load(f"autopilot_1429_{len(str(looks))}_{lane[0]}")
+    monkeypatch.setattr(ap.autonomy, "lane_open", lambda *a: lane)
+    monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda: {})
+    scripts = Scripts(**kw)
+    monkeypatch.setattr(ap, "dependabot_red_script", scripts, raising=False)
+    monkeypatch.setattr(ap, "dependabot_red_look", lambda repo, issue: (looks or {}).get(int(issue["number"]), ("unsealed", {})), raising=False)
+    return ap, scripts
+
+
+def lane_issue(ap, number=30, **kw):
+    body = ap.dependabot_red_issue(PRODUCT, dependabot_pr(), FIX)["body"]
+    issue = {"number": number, "state": "OPEN", "labels": [{"name": "lane:dependabot-red"}], "url": f"https://github.com/{PRODUCT}/issues/{number}",
+             "body": body}
+    issue.update(kw)
+    return issue
+
+
+def started(calls, number=30):
+    return [c for c in calls if c[:2] == ("issue", "edit") and c[2] == str(number) and "autopilot:continue" in c]
+
+
+def test_c1_the_issue_just_opened_is_accepted_sealed_and_started(monkeypatch):
+    ap, scripts = setup(monkeypatch)
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [], [], calls)) == []
+    assert len([c for c in calls if c[:3] == ("api", "-X", "POST")]) == 1
+    # Accepted by the lane's own check, on the issue just opened (#30).
+    accepted = scripts.of("autonomy.py", "lane-accept")
+    assert len(accepted) == 1 and accepted[0][2]["NUMBER"] == "30" and accepted[0][2]["GITHUB_REPOSITORY"] == PRODUCT
+    # Its decision on the receipts, by policy, with Dependabot's pull request.
+    decided = scripts.of("receipts.py", "lane-decision")
+    assert len(decided) == 1
+    env = decided[0][2]
+    assert env["LANE"] == "dependabot-red" and env["DECIDED"] == "policy" and env["NUMBER"] == "30" and env.get("POLICY_REF")
+    assert json.loads(env["EVIDENCE_JSON"])["pr"] == 12
+    # Its PRD sealed, by policy.
+    sealed = scripts.of("receipts.py", "seal-prd")
+    assert len(sealed) == 1 and sealed[0][2]["ACCEPTED_BY"] == "policy (lane dependabot-red)" and sealed[0][2].get("BODY")
+    # The start: `swept_start` on its board first, then the label that starts the autopilot.
+    marks = [c for c in scripts.of("receipts.py", "state") if any(a.startswith("swept_start=") and a != "swept_start=" for a in c[1])]
+    assert len(marks) == 1 and marks[0][2]["NUMBER"] == "30"
+    assert len(started(calls)) == 1
+    assert scripts.calls.index(marks[0]) > scripts.calls.index(sealed[0])
+
+
+def test_c1_a_label_not_added_takes_the_start_off_and_fails(monkeypatch):
+    ap, scripts = setup(monkeypatch)
+    calls = []
+    inner = fake_gh([dependabot_pr()], [], [], calls)
+
+    def read(*args):
+        if args[:2] == ("issue", "edit"):
+            calls.append(args)
+            raise RuntimeError("HTTP 502")
+        return inner(*args)
+    assert ap.dependabot_red_apply(PRODUCT, True, read) != []
+    sets = [c[1] for c in scripts.of("receipts.py", "state")]
+    assert any("swept_start=" in s for s in sets), sets
+
+
+def test_c1_the_step_names_the_hand_off():
+    ap = load("autopilot_1429_step")
+    step_ = getattr(ap, "dependabot_red_accept_step", None)
+    assert step_ is not None, "the sweep's pass names no hand-off step"
+    open_ = (True, "open")
+    base = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": []}
+    assert step_(dict(base, seal="unsealed", board={}), open_)[0] == "accept"
+    assert step_(dict(base, seal="match", board={}), open_)[0] == "start"
+    assert step_(dict(base, seal="match", board={"swept_start": "t"}), open_)[0] == ""
+    # Its PRD changed after the seal, or a seal that cannot be read: nothing.
+    assert step_(dict(base, seal="changed", board={}), open_)[0] == ""
+    assert step_(dict(base, seal="unknown", board={}), open_)[0] == ""
+    # The autopilot's own pull request, `needs-human`, or a closed issue: not the sweep's.
+    assert step_(dict(base, seal="unsealed", board={}, prs=[{"state": "OPEN"}]), open_)[0] == ""
+    assert step_(dict(base, seal="unsealed", board={}, labels=["needs-human"]), open_)[0] == ""
+    assert step_(dict(base, seal="unsealed", board={}, state="CLOSED"), open_)[0] == ""
+
+
+def test_c1_the_sweep_step_has_what_the_hand_off_reads():
+    s = step("autopilot-sweep.yml", "Take a red Dependabot pull request")
+    assert s["env"].get("DX_AUTOPILOT") == "${{ vars.DX_AUTOPILOT }}"
+    assert "RUN_URL" in s["env"]

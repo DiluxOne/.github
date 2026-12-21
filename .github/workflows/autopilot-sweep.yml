@@ -56,7 +56,8 @@ name: Autopilot in step with main
 # Dependabot pull request of a product (#1392 C8, the `dependabot-red`
 # lane) has its red checks run again the same way; once one is still red
 # after them, one Task issue that names it is opened for the autopilot
-# (autopilot.py dependabot-red), and Dependabot's is closed once the
+# (autopilot.py dependabot-red), accepted by the lane, sealed and started
+# in the same pass (#1429), and Dependabot's is closed once the
 # autopilot's own pull request supersedes it, or with the issue when the
 # autopilot cannot make it work; its branch is never pushed to. An issue that waits for another autopilot pull request
 # (a person's accepted one, or a lane's accepted by policy, found by its
@@ -731,13 +732,20 @@ jobs:
       # closes unfinished, Dependabot's, the issue and the autopilot's own
       # are closed with the reason and what would let the version in.
       # Dependabot's branch is never pushed to. With DX_AUTOPILOT off, or
-      # the lane off in the repository, nothing is taken.
+      # the lane off in the repository, nothing is taken. #1429: the lane's
+      # issue is accepted by policy when autonomy.py lane-accept says the
+      # lane takes it, its decision written on the receipts (this run's
+      # link, Dependabot's pull request) and its PRD sealed, then started
+      # as "Start a missed one" starts one (`swept_start`, then
+      # `autopilot:continue`): the one just opened in the same pass, one
+      # already open and unsealed by the next sweep.
       - name: Take a red Dependabot pull request
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           REPO: ${{ matrix.repo }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         run: |
           set -euo pipefail
           # Scripts older than #1392 take no Dependabot pull request.
