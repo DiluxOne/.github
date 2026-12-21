@@ -8,6 +8,7 @@ Real git, as test_autopilot_moved_branch.py: a bare origin, the lost round's
 commits refused by `applied` on a branch that moved, then the make-up round's
 commits pushed by the same step."""
 import importlib.util
+import inspect
 import json
 import subprocess
 from pathlib import Path
@@ -22,7 +23,17 @@ def autopilot():
     spec = importlib.util.spec_from_file_location("autopilot_lost_replay", ROOT / "scripts/autopilot.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    need(mod, "lost_round_entry", "round_running_entry", "end_clears")
     return mod
+
+
+def need(mod, *names, params=()):
+    """The change's functions are there: at the base, an assertion that
+    says which is missing, never an AttributeError or a TypeError."""
+    missing = [n for n in names if not hasattr(mod, n)]
+    assert not missing, f"missing: {', '.join(missing)}"
+    for fn, p in params:
+        assert p in inspect.signature(getattr(mod, fn)).parameters, f"{fn} has no {p}"
 
 
 def make_up_round(tmp_path, patch):

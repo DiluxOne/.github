@@ -6,6 +6,7 @@ branch as it is, with that patch and what was asked of the lost one (C1). Two
 in a row, a person is told, with the link to the work (C3). The lost round
 does not count (C6)."""
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 
@@ -22,7 +23,17 @@ def autopilot():
     spec = importlib.util.spec_from_file_location("autopilot_lost_round", ROOT / "scripts/autopilot.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    need(mod, "lost_round_entry", "lost_board", "lost_count", "with_lost", "lost_note", "write_lost_note", "lost_comment", "lost_end_actions", "end_clears", "round_running_entry", "LOST_MARK", params=[("end_verdict", "lost_round")])
     return mod
+
+
+def need(mod, *names, params=()):
+    """The change's functions are there: at the base, an assertion that
+    says which is missing, never an AttributeError or a TypeError."""
+    missing = [n for n in names if not hasattr(mod, n)]
+    assert not missing, f"missing: {', '.join(missing)}"
+    for fn, p in params:
+        assert p in inspect.signature(getattr(mod, fn)).parameters, f"{fn} has no {p}"
 
 
 def apply_steps():
@@ -204,4 +215,4 @@ def test_c6_the_make_up_round_is_not_held_back_by_the_cap():
 
 def test_c6_the_end_frees_it_on_the_board():
     src = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
-    assert "changes = lost_board(st, mode, runs, round_n, lost_entry)" in src
+    assert "changes = lost_board(st, mode, runs, round_n, entry)" in src

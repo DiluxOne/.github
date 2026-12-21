@@ -6,6 +6,7 @@ entry on the pull request's board as a free one, so it does not count
 towards the cap. Since #1377 the refused round is a lost round: the end
 writes `lost_round` on the board, and its verdict is a continue, once."""
 import importlib.util
+import inspect
 from pathlib import Path
 
 import yaml
@@ -82,5 +83,6 @@ def test_a_refused_run_continues_once():
     # a draft with criteria left, refused, has no free continue.
     assert ap.end_verdict("continue", "8", True, False, 1, 3, False, 2, 5) == "silent"
     # #1377: the first loss continues; the second in a row stops.
+    assert "lost_round" in inspect.signature(ap.end_verdict).parameters, "end_verdict has no lost_round"
     assert ap.end_verdict("continue", "8", True, False, 1, 3, False, 2, 5, lost_round=1) == "continue"
     assert ap.end_verdict("continue", "8", True, False, 1, 3, False, 2, 5, lost_round=2) == "stopped"

@@ -6,6 +6,7 @@ lost and not made up for (`lost_round`), the merge decision neither merges it
 it waits for (waiting.py). A board that cannot be read holds the merge."""
 import datetime
 import importlib.util
+import inspect
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +19,15 @@ def load(name, file):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def need(mod, *names, params=()):
+    """The change's functions are there: at the base, an assertion that
+    says which is missing, never an AttributeError or a TypeError."""
+    missing = [n for n in names if not hasattr(mod, n)]
+    assert not missing, f"missing: {', '.join(missing)}"
+    for fn, p in params:
+        assert p in inspect.signature(getattr(mod, fn)).parameters, f"{fn} has no {p}"
 
 
 def at(minutes_ago):
@@ -34,6 +44,7 @@ LOST = {"run": "41", "url": "https://github.com/o/r/actions/runs/41", "artifact"
 def merge_method(board, ok=True):
     """merge-method.py with its board read as BOARD and gh recorded."""
     mm = load("merge_method_hold", "merge-method.py")
+    need(mm, "read_board", "held", "merge_hold", "now")
     calls, written = [], []
     mm.read_board = lambda repo, pr: (board, ok)
     mm.gh = lambda *a: (calls.append(a), (0, "", ""))[1]
@@ -50,6 +61,7 @@ def merge_env(monkeypatch):
 
 def waiting_blocker(board, labels=("autopilot",), state="SUCCESS", draft=False):
     w = load("waiting_hold", "waiting.py")
+    need(w, "ROUND_UNDER_WAY", "LOST_MAKEUP", "LOST_TWICE", "now_")
     w.board_of = lambda item, read_all=None: (board, True)
     w.now_ = lambda: NOW
     pr = {"number": 326, "isDraft": draft, "author": {"login": "dilux-bot"}, "labels": {"nodes": [{"name": l} for l in labels]},
@@ -62,6 +74,7 @@ def waiting_blocker(board, labels=("autopilot",), state="SUCCESS", draft=False):
 
 def test_c4_the_hold_reads_a_round_under_way():
     rc = load("merge_method_rule", "merge-method.py")
+    need(rc, "merge_hold", "ROUND_HOLD_MINUTES")
     held = rc.merge_hold({"round_running": running()}, NOW)
     assert "round" in held and RUN in held
     # A round older than a round can run (it died before its end) holds no more.
@@ -128,6 +141,7 @@ def test_c4_next_step_waits_on_the_autopilot():
 
 def test_c4_the_sweep_decides_it_again_once_the_round_is_over():
     ap = load("autopilot_hold_rerun", "autopilot.py")
+    need(ap, params=[("decision_rerun", "now")])
     node = {"isDraft": False, "headRefOid": "h1",
             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [
                 {"__typename": "CheckRun", "name": "x", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
@@ -168,6 +182,7 @@ def test_c5_the_board_says_what_it_waits_for():
 
 def test_c5_the_sweep_does_not_decide_it_again_while_lost():
     ap = load("autopilot_hold_lost", "autopilot.py")
+    need(ap, params=[("decision_rerun", "now")])
     node = {"isDraft": False, "headRefOid": "h1",
             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [
                 {"__typename": "CheckRun", "name": "x", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
