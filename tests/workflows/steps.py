@@ -118,8 +118,18 @@ def step(wf, key, job=None):
 
 
 def expand(text, exprs):
-    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent)."""
-    return EXPR.sub(lambda m: str(exprs.get(m.group(1), "")), str(text))
+    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent).
+    An `a || b` of paths absent as a whole is the first of them EXPRS gives
+    a value (#1400: a repeat's output first, then its step's)."""
+    def one(m):
+        e = m.group(1)
+        if e in exprs or "||" not in e:
+            return str(exprs.get(e, ""))
+        parts = [p.strip() for p in e.split("||")]
+        if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", p) for p in parts):
+            return ""
+        return next((str(exprs[p]) for p in parts if exprs.get(p)), "")
+    return EXPR.sub(one, str(text))
 
 
 class Ran:

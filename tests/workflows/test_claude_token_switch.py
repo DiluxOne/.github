@@ -48,7 +48,7 @@ def assert_repeat(ss, model, switch, chooser, repeat):
     assert ids_[chooser]["uses"].startswith("./"), "the engine's own action, never the caller's"
     assert "steps." + switch + ".outputs.skip" in ids_[chooser]["with"]["skip"]
     assert "steps." + switch + ".outputs.go == 'true'" in ids_[repeat]["if"]
-    assert ids_[model]["with"]["claude_code_oauth_token"] == "${{ steps.token.outputs.token }}"
+    assert ids_[model]["with"]["claude_code_oauth_token"].endswith("steps.token.outputs.token }}")
     assert ids_[repeat]["with"]["claude_code_oauth_token"] == "${{ steps." + chooser + ".outputs.token }}"
     assert ids_[repeat]["with"]["anthropic_api_key"] == "${{ steps." + chooser + ".outputs.api-key }}"
     # The same step, from the files and commits it already has.
@@ -105,3 +105,51 @@ def test_c3_the_autopilot_goes_on_with_the_next_token(tmp_path, monkeypatch):
     assert before - 1 <= reset <= time.time() + 1, "a wait that has already passed"
     assert w.ap.model_limit_step(after, now=time.time() + 1)[0] == "continue"
     assert not w.for_a_person(), w.calls
+
+
+REVIEW_MODELS = ("claude", "more1", "more2", "more3", "verify")
+
+
+def resolve(text, ctx):
+    """TEXT with each `${{ }}` evaluated on CTX, a path it lacks being ''."""
+    def one(m):
+        names = steps.TOKEN.findall(m.group(1))
+        full = dict({n: "" for n in names if "." in n}, **ctx)
+        return str(steps.evaluate(m.group(1), full))
+    return steps.EXPR.sub(one, str(text))
+
+
+def test_c4_the_review_goes_on_with_the_next_token(tmp_path):
+    assert (ROOT / ".github/actions/claude-token/action.yml").is_file(), "the chooser is a composite action"
+    ss = job_steps("claude-review.yml", "review")
+    for m in REVIEW_MODELS:
+        ids = assert_repeat(ss, m, f"{m}-switch", f"{m}-token", f"{m}-next")
+        assert ids[f"{m}-next"].get("continue-on-error") is True, m
+        assert "steps.token.outputs.verdict != 'wait'" in ids[f"{m}-switch"]["if"]
+    second = job_steps("claude-review.yml", "second-review")
+    assert_repeat(second, "second-model", "second-model-switch", "second-model-token", "second-model-next")
+    review = steps.workflow("claude-review.yml")["jobs"]["review"]
+    verdict = by_id(review["steps"])["verdict"]
+    # The verdict reads the repeat's answer and log when it ran.
+    for m, var in (("claude", "EXECUTION_FILE"), ("more1", "MORE1_EXECUTION_FILE"), ("more2", "MORE2_EXECUTION_FILE"),
+                   ("more3", "MORE3_EXECUTION_FILE"), ("verify", "VERIFY_EXECUTION_FILE")):
+        assert f"steps.{m}-next.outputs.execution_file || steps.{m}.outputs.execution_file" in verdict["env"][var], var
+    assert "steps.claude-next.outputs.structured_output || steps.claude.outputs.structured_output" in verdict["env"]["OUT"]
+    # L0 refused for its limit, its repeat with the next token answered:
+    # the files the verdict reads show no limit, so neither model_limited
+    # nor blocking comes of it.
+    refused = execution_file(tmp_path / "l0.json", "You've hit your weekly limit · resets 7am (UTC)")
+    answered = execution_file(tmp_path / "l0-next.json", "{}", is_error=False)
+    ctx = {"steps.claude.outputs.execution_file": str(refused), "steps.claude-next.outputs.execution_file": str(answered),
+           "steps.claude.outputs.structured_output": "", "steps.claude-next.outputs.structured_output": '{"blocking": false}'}
+    files = [resolve(verdict["env"][v], ctx) for v in ("EXECUTION_FILE", "MORE1_EXECUTION_FILE", "VERIFY_EXECUTION_FILE")]
+    assert files[0] == str(answered)
+    assert resolve(verdict["env"]["OUT"], ctx) == '{"blocking": false}'
+    import subprocess
+    got = subprocess.run([sys.executable, str(ROOT / "scripts/autopilot.py"), "model-limit", *files], capture_output=True, text=True)
+    assert got.returncode == 0 and got.stdout.strip() == "", "no limit: the review is not model_limited"
+    # Without the repeat, the same refusal is #1330's wait, as before.
+    alone = {k: v for k, v in ctx.items() if "-next" not in k}
+    got = subprocess.run([sys.executable, str(ROOT / "scripts/autopilot.py"), "model-limit", resolve(verdict["env"]["EXECUTION_FILE"], alone)],
+                         capture_output=True, text=True)
+    assert got.stdout.strip().isdigit()

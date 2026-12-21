@@ -246,26 +246,28 @@ def switch(started, timeout, now=None, minutes=None):
     return left >= minutes, max(left, 0)
 
 
-def after(log_text, name, started, timeout, step=None, now=None, minutes=None):
+def after(log_text, name, started, timeout, step=None, now=None, minutes=None, margin=None, before=""):
     """What follows a model's step run with NAME whose log is LOG_TEXT, in a
     job STARTED (epoch) with TIMEOUT minutes, the step's own timeout STEP:
     {} when it was not refused for its limit; else {limited, skip:
     "NAME@RESET", go, minutes (the repeat's timeout: STEP at most, and the
-    job's margin after it kept), short (no repeat: a wait already passed)}.
-    Pure but for the clock."""
+    job's margin after it kept: TIMEOUT - STEP, or MARGIN), short (no
+    repeat: a wait already passed)}. BEFORE, the names already refused in
+    this job, stay in `skip`. Pure but for the clock."""
     now = time.time() if now is None else now
     reset = autopilot().model_limit(log_text or "", now)
     if not reset or not number_of(name):
         return {}
     go, left = switch(started, timeout, now, minutes)
     try:
-        margin = max(int(timeout) - int(step), 0) if step else 0
+        margin = int(margin) if str(margin or "").isdigit() else max(int(timeout) - int(step), 0) if step else 0
         cap = int(step) if step else left
     except (TypeError, ValueError):
         margin, cap = 0, left
     run_for = min(cap, left - margin)
     go = go and run_for > 0
-    return {"limited": "true", "skip": f"{name}@{int(reset)}", "go": "true" if go else "false",
+    kept = [p for p in str(before or "").split() if p.partition("@")[0] != name]
+    return {"limited": "true", "skip": " ".join(kept + [f"{name}@{int(reset)}"]), "go": "true" if go else "false",
             "minutes": str(max(run_for, 0)), "short": "false" if go else "true"}
 
 
@@ -357,6 +359,9 @@ def self_test():
     check("after a limit, time left", after(lim, FIRST, now - 60 * 60, 135, 120, now, 20),
           {"limited": "true", "skip": f"{FIRST}@{seven}", "go": "true", "minutes": "60", "short": "false"})
     check("after a limit, too little time", after(lim, FIRST, now - 116 * 60, 135, 120, now, 20)["short"], "true")
+    check("after a limit, the job's own margin and what was refused before",
+          after(lim, NAMES[1], now - 5 * 60, 30, 25, now, 20, 3, f"{FIRST}@{seven}"),
+          {"limited": "true", "skip": f"{FIRST}@{seven} {NAMES[1]}@{seven}", "go": "true", "minutes": "22", "short": "false"})
     check("after anything else, nothing", (after(busy[0], FIRST, now, 135, 120, now, 20), after(ok[0], FIRST, now, 135, 120, now, 20)), ({}, {}))
     print("all tests passed" if not failed else "FAILED")
     return 1 if failed else 0
@@ -373,8 +378,8 @@ def main(argv):
         return cli_choose(argv[1:])
     if argv[:1] == ["after"]:
         e = os.environ
-        got = after(read(e.get("LOG", "")) if e.get("LOG") else "", e.get("NAME", ""), e.get("STARTED"), e.get("TIMEOUT"),
-                    e.get("STEP") or None, None, policy_minutes())
+        got = after(read(e.get("LOG", "")) if e.get("LOG") else "", e.get("NAME", ""), e.get("STARTED") or e.get("DX_STARTED"),
+                    e.get("TIMEOUT"), e.get("STEP") or None, None, policy_minutes(), e.get("MARGIN") or None, e.get("SKIPPED", ""))
         lines = "".join(f"{k}={v}\n" for k, v in got.items()) or "go=false\n"
         print(lines, end="")
         if e.get("GITHUB_OUTPUT"):
