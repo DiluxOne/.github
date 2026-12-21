@@ -310,7 +310,7 @@ exit 0
 
 
 def stale(tmp_path, comments, events):
-    the_step = next(s for s in steps("issue-triage.yml", "stale") if s.get("name") == "Close the ones nobody answered")
+    the_step = next(s for s in steps("issue-triage.yml", "stale") if "--label needs-info" in s.get("run", ""))
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True)
     (bindir / "gh").write_text(FAKE_STALE_GH)

@@ -61,11 +61,11 @@ def test_a_caller_s_engine_job_failing_its_read_check_counts():
             "referenced_workflows": [{"path": "O/.github/.github/workflows/issue-triage.yml@v7"}],
             "failed_jobs": [{"name": "triage / stale", "steps": ["The items it could not read (#1437)"]}]}
     assert lane.engine_failure(run_, CENTRAL) is True
-    assert lane.READ_STEPS == ("The items it could not read (#1437)",)
+    assert getattr(lane, "READ_STEPS", None) == ("The items it could not read (#1437)",)
 
 
 def test_in_the_central_repository_s_own_runs_only_the_read_check_counts():
     never = {"conclusion": "startup_failure", "central_own": True, "repository": {"full_name": CENTRAL}}
     other = dict(SWEEP_FAILED, central_own=True, failed_jobs=[{"name": "x / y", "steps": ["Set up job"]}])
-    read = dict(SWEEP_FAILED, central_own=True, failed_jobs=[{"name": "sweep", "steps": list(lane.READ_STEPS)}])
+    read = dict(SWEEP_FAILED, central_own=True, failed_jobs=[{"name": "sweep", "steps": ["The items it could not read (#1437)"]}])
     assert [lane.engine_failure(r, CENTRAL) for r in (never, other, read)] == [False, False, True]
