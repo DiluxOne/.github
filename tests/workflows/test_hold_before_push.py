@@ -191,3 +191,25 @@ def test_c3_the_apply_step_pushes_nothing_for_a_changed_prd(tmp_path):
     assert ran.code == 0, ran.stdout + ran.stderr
     assert not [c for c in ran.of("autopilot.py") if c[0] not in ("holder", "still-accepted")], ran.calls
     assert ran.output.get("held", "").startswith(HELD_MARK), ran.output
+
+
+# --- C4: held that way, accepted again: a round starts from the PRD as it stands
+
+def test_c4_accepting_again_resumes_the_hold_this_round_wrote(tmp_path):
+    from test_hold_by_accepted import may
+    ran = run_step(tmp_path / "hold", "apply", "applied", still=1, said=held_text())
+    held = next(c for c in ran.of("receipts.py") if c[:2] == ["state", "set"])[2]
+    assert held.startswith("held="), held
+    # The acceptance's start (prep, #1189) reads the same key from the board:
+    # it clears the hold and adds the continue that resumes it.
+    back = may(tmp_path / "back", ["accepted"], mode="start", held=held.split("=", 1)[1])
+    assert back.output.get("go") == "false", back.stdout
+    assert [c for c in back.of("gh") if c[:2] == ["issue", "edit"] and "autopilot:continue" in c], back.calls
+    assert ["state", "set", "held="] in back.of("receipts.py"), back.calls
+
+
+def test_c4_the_new_acceptance_s_seal_of_the_prd_as_it_stands_lets_the_round_write():
+    now = dict(issue("accepted"), body="## PRD\nas it stands\n")
+    seen = []
+    code, said = fn("read_still_accepted")(lambda: now, lambda body: seen.append(body) or "match", lambda s: None, 7, "9")
+    assert (code, said) == (0, "") and seen == ["## PRD\nas it stands\n"]
