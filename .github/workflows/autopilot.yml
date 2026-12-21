@@ -752,20 +752,30 @@ jobs:
             refusal_fix_head=$(jq -r '.refusal_fix_head // "" | strings' <<<"$board_json")
             # #1391 C8: the Spec no longer matched its seal (`respec_head`).
             respec_head=$(jq -r '.respec_head // "" | strings' <<<"$board_json")
+            # #1377: a round lost when the branch moved under it
+            # (`lost_round`, its count, and the anchor of what was asked).
+            lost_round=$(jq -r '.lost_round.count? // 0 | numbers' <<<"$board_json" 2>/dev/null) || lost_round=0
+            [[ "$lost_round" =~ ^[0-9]+$ ]] || lost_round=0
+            lost_since=$(jq -r '.lost_round.since? // "" | strings' <<<"$board_json" 2>/dev/null) || lost_since=""
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
               --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
               --argjson checks_failed "$checks_failed" --argjson description_mismatch "$description_mismatch" --arg silent_retry "$silent_retry" \
               --arg refusal_fix_head "$refusal_fix_head" --arg respec_head "$respec_head" \
+              --argjson lost_round "$lost_round" --arg lost_since "$lost_since" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
                      labels: ($labels | split(",")), body: $body, answered: $answered, checks_failed: $checks_failed,
                      description_mismatch: $description_mismatch, silent_retry: $silent_retry,
-                     refusal_fix_head: $refusal_fix_head, respec_head: $respec_head}}' > "$RUNNER_TEMP/state.json"
+                     refusal_fix_head: $refusal_fix_head, respec_head: $respec_head, lost_round: $lost_round, lost_since: $lost_since}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
                 as=fix; echo "#$PR: $(jq -r .why <<<"$step")"
                 [ "$(jq -r '.answered // false' <<<"$step")" != true ] || echo "answered=true" >> "$GITHUB_OUTPUT"
+                # #1377: the round that makes up a lost one reads what was
+                # asked of it, from the lost round's anchor on.
+                lost_at=$(jq -r 'if .lost == true then (.since // "") else "" end' <<<"$step")
+                case $lost_at in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z) echo "answered_at=$lost_at" >> "$GITHUB_OUTPUT" ;; esac
                 if [ "$checks_failed" = true ] && [ "$(jq -r '"\(.action) \(.answered // false)"' <<<"$step")" = "fix false" ]; then
                   echo "checks_failed=true" >> "$GITHUB_OUTPUT"
                 fi
@@ -1431,6 +1441,10 @@ jobs:
           PR: ${{ steps.what.outputs.pr }}
           ROUND: ${{ steps.what.outputs.round }}
           RUNS: ${{ steps.what.outputs.runs }}
+          # #1377: `round_running` on the pull request's board, with the
+          # anchor of what the round reads (SINCE), until its end.
+          SINCE: ${{ steps.what.outputs.answered_at || steps.pending.outputs.answered_at }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         run: |
           set -euo pipefail
           # On the issue's board (#802), never in a label (#805: every
@@ -1567,6 +1581,13 @@ jobs:
           # the failed run's log, in .dx-io/retry.md, which the work's and
           # the fix round's prompts ask the agent to read first.
           python3 .dx-central/scripts/autopilot.py retry-note || echo "::warning::The last round's log could not be read for the agent."
+          # #1377: a round lost when the branch moved under it (`lost_round`
+          # on the board): its commits, the run's artifact, in
+          # .dx-io/lost.patch with a note, which the prompts ask the agent
+          # to apply again first. Scripts older than it have none.
+          if grep -q '^def write_lost_note' .dx-central/scripts/autopilot.py; then
+            python3 .dx-central/scripts/autopilot.py lost-note || echo "::warning::The lost round's commits could not be read for the agent."
+          fi
           # The pull requests' numbers and labels, for next-version.py in
           # `make pre-pr`: the work job's token does not read them (#585).
           # Most repositories' `make pre-pr` never asks, so a failure warns.
@@ -2890,6 +2911,29 @@ jobs:
             git fetch -q .dx-out/work.bundle HEAD
             new=$(git rev-parse FETCH_HEAD)
             REWORD=false
+            # #1377: a refused round's own commits (from the head it started
+            # from, START, else where it left the default branch; merges of
+            # main left out, as the replay does) are kept as a patch, which
+            # the next step uploads as the run's artifact `dx-lost-<run id>`
+            # and the round that makes it up applies again.
+            keep_lost() {
+              local from="${START:-}"
+              if [ -z "$from" ] || ! git merge-base --is-ancestor "$from" "$new" 2>/dev/null; then
+                from=$(git merge-base "origin/$DEFAULT" "$new" 2>/dev/null) || from=""
+              fi
+              if [ -n "$from" ] && git format-patch --stdout --no-merges "$from..$new" > .dx-out/lost.patch 2>/dev/null && [ -s .dx-out/lost.patch ]; then
+                echo "The round's $(git rev-list --count --no-merges "$from..$new") commit(s) are kept as a patch for the next round."
+              else
+                rm -f .dx-out/lost.patch; echo "::warning::The round's commits could not be kept as a patch."
+              fi
+            }
+            # #1377: the pull request merged while the agent worked (a
+            # person's merge): its commits have no branch to go to. Nothing
+            # is pushed; they are kept, and the end says on the issue what
+            # was left out. A state that cannot be read is not a merge.
+            if [ "$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state --jq .state 2>/dev/null || true)" = MERGED ]; then
+              echo "refused=merged" >> "$GITHUB_OUTPUT"; keep_lost; echo "::error::#$PR was merged while the agent worked: its commits are not pushed."; exit 1
+            fi
             if ! git merge-base --is-ancestor "origin/$BRANCH" "$new"; then
               # #699 C3: a fix round after a failed conventions check may
               # reword the branch's own commits, messages only: the same
@@ -2928,7 +2972,7 @@ jobs:
                     || echo "::warning::The agent's question or stop could not be posted (the log says why)."
                 }
                 if [ -z "$replayed" ]; then
-                  echo "refused=diverged" >> "$GITHUB_OUTPUT"; echo "::error::The agent's commits do not build on $BRANCH as GitHub has it: nothing is pushed."; final_words; exit 1
+                  echo "refused=diverged" >> "$GITHUB_OUTPUT"; keep_lost; echo "::error::The agent's commits do not build on $BRANCH as GitHub has it: nothing is pushed."; final_words; exit 1
                 fi
                 new=$replayed
                 echo "$BRANCH moved on GitHub while the agent worked: its $(git rev-list --count "origin/$BRANCH..$new") commit(s) are replayed on top."
@@ -3038,6 +3082,18 @@ jobs:
             python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl
           fi
 
+      # #1377: a lost round's commits (`applied` refused them: the branch
+      # moved, or the pull request merged, while the agent worked), as the
+      # run's artifact, which the round that makes it up applies again.
+      - name: The lost round's commits
+        if: always() && steps.applied.outputs.refused != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: dx-lost-${{ github.run_id }}
+          path: .dx-out/lost.patch
+          if-no-files-found: ignore
+
       # #1304: the round's workflow patch, as `workflows-patch` kept it, for
       # the `workflows` job (one larger than the board holds is read there).
       - name: The workflow patch
@@ -3137,7 +3193,13 @@ jobs:
           PREPR: ${{ steps.applied.outputs.prepr }}
           # #856 C1: `applied` refused the agent's commits, which do not
           # build on the branch as GitHub has it: the run is free.
+          # #1377: a lost round (`diverged`, or `merged`: the pull request
+          # merged meanwhile): `lost_round` on the board names this run and
+          # its artifact (LOST_RUN); the head the round started at
+          # (HEAD_START) tells a round that pushed, which clears it.
           REFUSED: ${{ steps.applied.outputs.refused }}
+          LOST_RUN: ${{ github.run_id }}
+          HEAD_START: ${{ needs.prep.outputs.head }}
           # #1304: `pending` while a workflow patch is on the board: the
           # `workflows` job after this one checks it and pushes it, or
           # refuses it, and either way the autopilot goes on; never a stop.
