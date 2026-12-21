@@ -50,6 +50,12 @@ and cleared once auto-merge turns on, with a person's merge (`person_merges`,
 `person_merges_head`, #1282) and a description that did not match
 (`description_mismatch_head`, #1318) an earlier decision wrote.
 
+Every end of the decision (#1477) writes `decision` (`person`, `failed`, or
+`merge` once auto-merge is on) and `decision_ref` (the engine's commit it
+ended under, engine_ref) on the board, in the same write: the hourly sweep
+decides again, once per head and release, a decision that asked a person
+under an engine older than the latest release (autopilot.py decision_rerun).
+
 Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BASE_REF (the base
 branch's name), PR, HEAD, BODY, WHY (person: why a person merges it),
 DESCRIPTION_MISMATCH (person: `true` when the review said the description
@@ -175,7 +181,7 @@ def failed(repo, pr, head, text):
     under (`merge_failed_ref`, #1274: the hourly sweep decides it again
     once a newer release is out); exit 1 either way."""
     ok, said = board(repo, pr, f"merge_failed={json.dumps(text)}", f"merge_failed_head={json.dumps(head)}",
-                     f"merge_failed_ref={json.dumps(engine_ref())}")
+                     f"merge_failed_ref={json.dumps(engine_ref())}", *decision_pairs("failed"))
     if not ok:
         print(f"::error::#{pr}'s board could not be written ({said}): {text}")
     return 1
@@ -269,14 +275,15 @@ def merge():
         print(f"::error::#{pr}: {text}")
         return failed(repo, pr, head, text)
     print(f"#{pr}: auto-merge on ({'the merge queue' if found == QUEUE else '--' + found}: {why}).")
-    # A failure, or a person's merge, an earlier run wrote is cleared; the
-    # board is written only when it holds one, and a clear that fails only
+    # #1477: how the decision ended, under which engine, written every
+    # time; a failure, or a person's merge, an earlier run wrote is cleared
+    # in the same write when the board holds one. A write that fails only
     # warns: the merge is on, and waiting.py reads either at its own head only.
-    if board_has_failure(repo, pr):
-        ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=", "merge_failed_ref=",
-                         "person_merges=", "person_merges_head=", "description_mismatch_head=", "merge_held_head=")
-        if not ok:
-            print(f"::warning::#{pr}'s earlier merge failure could not be cleared from its board ({said}).")
+    clear = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=",
+             "description_mismatch_head=", "merge_held_head=") if board_has_failure(repo, pr) else ()
+    ok, said = board(repo, pr, *clear, *decision_pairs("merge"))
+    if not ok:
+        print(f"::warning::#{pr}'s board could not record the decision{' or clear its earlier merge failure' if clear else ''} ({said}).")
     return 0
 
 

@@ -352,3 +352,42 @@ def test_a_persons_decision_with_no_engine_named_is_decided_again_once(tmp_path,
     w.calls.clear()
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
     assert not w.reran(), "once"
+
+
+# #1477 C4 -------------------------------------------------------------------
+
+def test_a_decision_under_the_latest_release_re_runs_nothing():
+    ap = autopilot()
+    assert ap.decision_rerun(pr("SUCCESS"), person_board(LATEST), LATEST)[0] == ""
+    # Another head's decision is that head's: its own pipeline decides.
+    assert ap.decision_rerun(pr("SUCCESS"), person_board(head="d" * 40), LATEST)[0] == ""
+    # A check red: nothing.
+    red = [{"__typename": "CheckRun", "name": "Tests", "status": "COMPLETED", "conclusion": "FAILURE"}]
+    assert ap.decision_rerun(pr("FAILURE", nodes=red), person_board(), LATEST)[0] == ""
+    # The latest release unknown: nothing to compare with.
+    assert ap.decision_rerun(pr("SUCCESS"), person_board(), "")[0] == ""
+    # A decision that merged, or a board with no decision: nothing, as today.
+    assert ap.decision_rerun(pr("SUCCESS"), {"decision": "merge", "decision_ref": OLDER}, LATEST)[0] == ""
+
+
+def test_every_end_of_the_decision_names_its_outcome_and_engine(monkeypatch):
+    mm = merge_method()
+    written = []
+    monkeypatch.setattr(mm, "board", lambda repo, pr, *pairs: (written.append(pairs), (True, ""))[1])
+    monkeypatch.setattr(mm, "engine_ref", lambda: LATEST)
+    assert mm.failed("o/r", 8, HEAD, "the merge failed: x") == 1
+    assert 'decision="failed"' in written[-1] and f"decision_ref={json.dumps(LATEST)}" in written[-1], written
+    # Auto-merge turned on: written every time, in one write, so the next sweep leaves it alone.
+    monkeypatch.setattr(mm, "board_has_failure", lambda repo, pr: False)
+    monkeypatch.setattr(mm, "method", lambda repo, base: ("squash", "ok"))
+    monkeypatch.setattr(mm, "gh", lambda *a: (0, "", ""))
+    for k, v in (("GITHUB_REPOSITORY", "o/r"), ("PR", "8"), ("HEAD", HEAD), ("BODY", "b"), ("BASE_REF", "main")):
+        monkeypatch.setenv(k, v)
+    written.clear()
+    assert mm.merge() == 0
+    assert written == [('decision="merge"', f"decision_ref={json.dumps(LATEST)}")], written
+    # With a failure on the board, the clear goes in the same write.
+    monkeypatch.setattr(mm, "board_has_failure", lambda repo, pr: True)
+    written.clear()
+    assert mm.merge() == 0
+    assert len(written) == 1 and "merge_failed=" in written[0] and 'decision="merge"' in written[0], written
