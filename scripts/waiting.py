@@ -288,6 +288,8 @@ def other_bot(author):
         return False
     typename = author.get("__typename") if isinstance(author, dict) else None
     return login.lower() in DEPENDABOT_LOGINS or login.endswith("[bot]") or login.startswith("app/") or typename == "Bot"
+
+
 # #1179: an autopilot pull request the merge queue kept dropping on one
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
 # its board), a role: nobody is mentioned.
