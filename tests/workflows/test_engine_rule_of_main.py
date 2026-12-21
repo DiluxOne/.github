@@ -226,7 +226,8 @@ def test_c6_the_verdict_job_runs_from_main_only():
     wf = yaml.safe_load(text)
     on = wf.get(True) or wf.get("on")
     assert list(on) == ["workflow_run"], on
-    assert on["workflow_run"]["workflows"] == ["Pull request"]
+    assert on["workflow_run"]["workflows"][0] == "Pull request"
+    assert set(on["workflow_run"]["workflows"]) <= {"Pull request", "Pull request edited"}
     assert on["workflow_run"]["types"] == ["completed"]
     for name, job in wf["jobs"].items():
         assert job["runs-on"] == "ubuntu-latest", name

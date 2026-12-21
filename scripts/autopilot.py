@@ -10213,7 +10213,11 @@ def engine_cli(mode, repo, pol):
         out("state", state); out("why", f"#{number}: {why}")
         return 0
     if mode == "engine-pr":
-        pulls = json.loads(gh("api", f"repos/{repo}/commits/{head}/pulls") or "[]")
+        try:
+            pulls = json.loads(gh("api", f"repos/{repo}/commits/{head}/pulls") or "[]")
+        except (RuntimeError, ValueError):
+            pulls = []  # a fork's head is not this repository's commit
+        pulls = pulls if isinstance(pulls, list) else []
         pull = next((p for p in pulls if isinstance(p, dict) and p.get("state") == "open" and (p.get("head") or {}).get("sha") == head
                      and (p.get("base") or {}).get("ref") == default), None)
         if pull is None:

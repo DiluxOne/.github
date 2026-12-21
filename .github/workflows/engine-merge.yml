@@ -8,7 +8,8 @@ name: Engine merge verdict
 # `main` requires by its `integration_id` on the pull request's head and on
 # the merge group. Who turns the auto-merge on then does not matter.
 #
-# It runs on `workflow_run`, which GitHub always runs from the default
+# It runs on `workflow_run` (of "Pull request" and "Pull request edited"),
+# which GitHub always runs from the default
 # branch's own file, never from the pull request's. It checks out `main`
 # alone and runs `main`'s scripts and policy, on `ubuntu-latest`, never a
 # self-hosted runner, with no cache. It takes nothing the pull request's run
@@ -36,7 +37,8 @@ name: Engine merge verdict
 
 on:
   workflow_run:
-    workflows: ["Pull request"]
+    # A review an edit runs again (pull-request-edited.yml) is read too.
+    workflows: ["Pull request", "Pull request edited"]
     types: [completed]
 
 permissions: {}
@@ -47,7 +49,8 @@ concurrency:
 
 jobs:
   verdict:
-    name: Engine merge verdict
+    # Not the check's name: this job's own check is GitHub Actions', on main.
+    name: Verdict from main
     if: >-
       vars.DX_ENGINE_MERGE_APP_ID != '' && vars.DX_ENGINE_MERGE_CLIENT_ID != '' &&
       (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group')
