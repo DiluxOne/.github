@@ -186,3 +186,23 @@ def test_running_out_of_tokens_never_uses_the_api_key(tmp_path):
     action = (ROOT / ".github/actions/claude-token/action.yml").read_text(encoding="utf-8")
     assert ("if grep -qx 'use-api-key=true' \"$result\"; then echo \"api-key=$API_KEY\" >> \"$GITHUB_OUTPUT\"; "
             "else echo \"api-key=\" >> \"$GITHUB_OUTPUT\"; fi") in action
+
+
+def test_a_caller_passing_only_the_first_secret_works_as_today(tmp_path):
+    """C15: only `token-1` given (a caller not yet brought up to date):
+    the same choice and outputs as today's single secret."""
+    tool()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_claude_token_wiring import run_action
+    ran, envs, summary = run_action(tmp_path / "one", {1: "sk-ant-oat-two"}, api_key="sk-ant-api-key")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert (ran.output["verdict"], ran.output["name"], ran.output["token"], ran.output["api-key"]) == \
+        ("use", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-two", "")
+    assert envs.splitlines() == ["CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-two"]
+    # At its limit, the model's step still gets it, and #1330's wait follows, as today.
+    ran, _, _ = run_action(tmp_path / "limit", {1: "sk-ant-oat-one"})
+    assert ran.code == 0 and (ran.output["verdict"], ran.output["token"]) == ("wait", "sk-ant-oat-one")
+    # No token: the API key alone, as today.
+    ran, envs, _ = run_action(tmp_path / "none", {}, api_key="sk-ant-api-key")
+    assert ran.code == 0 and (ran.output["verdict"], ran.output["token"], ran.output["api-key"]) == ("none", "", "sk-ant-api-key")
+    assert envs == "", "no call is made with no token"
