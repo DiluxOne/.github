@@ -391,3 +391,14 @@ def test_every_end_of_the_decision_names_its_outcome_and_engine(monkeypatch):
     written.clear()
     assert mm.merge() == 0
     assert len(written) == 1 and "merge_failed=" in written[0] and 'decision="merge"' in written[0], written
+
+
+def test_a_stale_verdict_still_asks_its_review_first(tmp_path, monkeypatch):
+    """#1391 stays beside #1477: a person's decision from an older engine and
+    another policy, whose review record lacks the `reasons`, asks for the
+    full review first instead of re-running a decision that has no reasons."""
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy="0" * 16))
+    asked = []
+    monkeypatch.setattr(w.ap, "stale_rereview", lambda repo, n, head, st, digest: (asked.append(n), True)[1])
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert asked == [8] and not w.reran(), w.calls

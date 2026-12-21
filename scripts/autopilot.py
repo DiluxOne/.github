@@ -2132,6 +2132,11 @@ def not_green(rollup):
     return names
 
 
+# #1477: decision_rerun's why for a person's merge an older engine asked
+# for, which the sweep lets #1391's stale verdict handle first.
+PERSON_RERUN = "its decision asked a person under an engine older than the latest release: it is decided again"
+
+
 def decision_rerun(pr, board, latest_ref, now=None):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
@@ -2186,7 +2191,7 @@ def decision_rerun(pr, board, latest_ref, now=None):
     if asked_here and latest and board.get("decision_ref") != latest and checks_done_green(rollup):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its decision that asked a person was already re-run at this head on the latest release"
-        return "rerun", "its decision asked a person under an engine older than the latest release: it is decided again"
+        return "rerun", PERSON_RERUN
     if str(rollup.get("state") or "").upper() in ("PENDING", "EXPECTED"):
         if board.get("decision_rerun_head") == head:
             return "", "its decision was already re-run at this head"
@@ -2346,7 +2351,9 @@ def sweep_decision_rerun(repo, latest_ref):
         # `verdict_rerun_policy` is written only once its action was taken
         # (the review asked for, or the decision re-run), so a failure, or
         # a head with no completed run yet, is tried again by the next sweep.
-        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what else []
+        # #1477's re-run of a person's merge gives way to it: a record
+        # without the `reasons` needs its review before any decision.
+        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what or why == PERSON_RERUN else []
         if stale:
             try:
                 comments = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100") or "[]")
