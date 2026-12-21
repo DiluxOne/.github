@@ -135,6 +135,11 @@
                              pull request (GitHub's link) opened before the
                              autopilot started (STARTED, or its own pull
                              request); exit 1 with why, 2 when unread
+  autopilot.py still-accepted  whether a round under way may write (#1375):
+                             the issue still carries `accepted` and its PRD
+                             matches its seal (a lane's own issue always
+                             may); exit 1 with the held comment, 2 when the
+                             issue or its seal is unread after 3 tries
   autopilot.py taken         whether the fix is already on its way (#807, on a
                              start): dilux-bot's open "The bug reproduced
                              from #N" issue of the `bugfix-reproduced` lane,
@@ -9516,6 +9521,14 @@ Clamp the value in Sum::add.
            unaccepted(iss1189("accepted"), 7, "9"), unaccepted(iss1189("lane:bugfix-reproduced"), 7, "")), (True, True, "", ""))
     check("#1189 C1 unaccepted: the delegated lane's sub-issue (a parent, no label) is the lane's, never held",
           unaccepted(iss1189(parent={"number": 189, "state": "OPEN", "repository": {"nameWithOwner": "DiluxOne/.github"}}), 7, "9"), "")
+    check("#1375 still_accepted: held without `accepted`, or with a changed or missing seal; a lane's issue never",
+          (still_accepted(iss1189("autopilot"), 7, "match", "9").startswith(HELD_MARK), still_accepted(iss1189("accepted"), 7, "match", "9"),
+           still_accepted(iss1189("accepted"), 7, "changed", "9").startswith(HELD_MARK), still_accepted(iss1189("accepted"), 7, "unsealed", "9").startswith(HELD_MARK),
+           still_accepted(iss1189("lane:bugfix-reproduced"), 7, "changed", "")), (True, "", True, True, ""))
+    _down = []
+    check("#1375 read_still_accepted: 3 tries, 10 s apart, then exit 2 with why; a hold of `accepted` is not re-said at the end",
+          (read_still_accepted(lambda: _down.append(1) or None, lambda b: "match", _down.append, 7, "9")[0], _down,
+           held_end_comment(HELD_MARK + " #7 is held"), bool(held_end_comment("a person claimed it"))), (2, [1, 10, 1, 10, 1], "", True))
     check("#696 C1 reaccepted: a person's pull request, or a closed one, is left alone",
           (reaccept_cmd(["accepted"], [], [{**pr696, "labels": ["needs-human"]}]), reaccept_cmd(["accepted"], [], [{**pr696, "state": "CLOSED"}])),
           ((0, "", []), (0, "", [])))

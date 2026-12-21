@@ -267,6 +267,12 @@ name: Autopilot
 # no longer carries it ends in `prep` before the agent, with one comment on
 # the issue and `held` on its board; adding `accepted` again resumes it (the
 # start adds the continue it refused). A lane's own issue is the lane's.
+# A round already under way reads it again before it writes (#1375,
+# scripts/autopilot.py still-accepted): `draft` before the draft opens and
+# `apply` before the push ask whether the issue still carries `accepted`
+# and its PRD matches its seal; held, nothing opens or is pushed, `held`
+# goes on its board with one comment, and the pull request stays as it
+# was; unread after 3 tries, nothing either, and the end says why.
 # A fix already on its way (#807, scripts/autopilot.py taken, on a start
 # only): dilux-bot's open "The bug reproduced from #N" issue of the
 # `bugfix-reproduced` lane, or an open pull request that closes the issue,
