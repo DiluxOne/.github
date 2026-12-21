@@ -147,3 +147,44 @@ def test_c13_only_the_chooser_names_the_tokens():
     import subprocess
     assert subprocess.run([sys.executable, str(ROOT / "scripts/agent-keys.py")], cwd=ROOT, capture_output=True).returncode == 0
     assert subprocess.run([sys.executable, str(ROOT / "scripts/agent-keys.py"), "--test"], capture_output=True).returncode == 0
+
+
+def callers():
+    """(path, job, job) of every job, in the workflows and the templates,
+    that calls a reusable workflow taking CLAUDE_CODE_OAUTH_TOKEN."""
+    takes = set()
+    for name, wf in workflows().items():
+        on = wf.get("on", wf.get(True)) or {}
+        call = on.get("workflow_call") if isinstance(on, dict) else None
+        if isinstance(call, dict) and "CLAUDE_CODE_OAUTH_TOKEN" in (call.get("secrets") or {}):
+            takes.add(name)
+            # The reusable workflow declares the ten, each optional.
+            for n in NAMES:
+                assert call["secrets"].get(n) == {"required": False}, (name, n)
+    out = []
+    for path in sorted(list((ROOT / ".github/workflows").glob("*.yml")) + list((ROOT / "workflow-templates").glob("*.yml"))):
+        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job, j in (wf.get("jobs") or {}).items():
+            uses = str(j.get("uses", ""))
+            target = uses.split("@")[0].rsplit("/", 1)[-1]
+            if target in takes:
+                out.append((path.relative_to(ROOT).as_posix(), job, j))
+    return takes, out
+
+
+def test_c14_every_caller_inherits_or_names_the_ten():
+    takes, found = callers()
+    assert {"autopilot.yml", "claude-review.yml", "issue-triage.yml", "nightly-review.yml", "security-fix.yml"} <= takes
+    named = set()
+    for path, job, j in found:
+        sec = j.get("secrets")
+        if sec == "inherit":
+            continue
+        assert isinstance(sec, dict), (path, job)
+        if not any(k.startswith("CLAUDE_CODE_OAUTH_TOKEN") for k in sec):
+            continue
+        for n in NAMES:
+            assert sec.get(n) == "${{ secrets.%s }}" % n, (path, job, n)
+        named.add(path)
+    assert {".github/workflows/issues.yml", "workflow-templates/issues.yml", "workflow-templates/nightly-review.yml",
+            "workflow-templates/security-fix.yml", "workflow-templates/security-patch.yml"} <= named
