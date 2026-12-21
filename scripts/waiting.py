@@ -1361,6 +1361,33 @@ def self_test():
               ("checks running", CHECKS))
     finally:
         globals()["board_of"] = real_board
+    # #1469: a bot's pull request (not dilux-bot) with open threads never
+    # waits on its author: on the review at its head while a check runs,
+    # else on whoever decides; a person's is asked as today.
+    check("#1469 other_bot: Dependabot, a [bot] or app/ login, a Bot; not dilux-bot nor a person",
+          [other_bot(a) for a in ("dependabot", {"login": "renovate[bot]"}, "app/x", {"login": "x", "__typename": "Bot"},
+                                  {"login": "dilux-bot", "__typename": "Bot"}, {"login": "alice", "__typename": "User"}, None)],
+          [True, True, True, True, False, False, False])
+    thr = lambda author, state: {"number": 1, "isDraft": False, "author": {"login": author}, "labels": {"nodes": []},  # noqa: E731
+                                 "reviewThreads": {"nodes": [{"isResolved": False}, {"isResolved": False}]},
+                                 "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": state, "contexts": {"nodes": [
+                                     {"__typename": "CheckRun", "name": "review", "status": "IN_PROGRESS" if state == "PENDING" else "COMPLETED",
+                                      "conclusion": None if state == "PENDING" else "SUCCESS"}]}}}}]}}
+    real_board, globals()["board_of"] = board_of, (lambda item, read_all=None: ({}, True))
+    try:
+        check("#1469 a bot's threads, a check running: the review at this head settles them",
+              blocker(thr("dependabot[bot]", "PENDING")), (f"2 unresolved threads, {THREADS_SETTLE}", AUTOPILOT))
+        check("#1469 a bot's threads, no check running: whoever decides",
+              blocker(thr("dependabot[bot]", "SUCCESS")), (f"2 unresolved threads {THREADS_RAISED}", MAINTAINER))
+        check("#1469 a person's threads: its author, as today", blocker(thr("alice", "SUCCESS")), ("2 unresolved threads", AUTHOR))
+    finally:
+        globals()["board_of"] = real_board
+    check("#1469 each text its own action, never 'resolve the conversations'",
+          [action(f"2 unresolved threads, {THREADS_SETTLE}").startswith("wait for the review"),
+           action(f"2 unresolved threads {THREADS_RAISED}").startswith("decide on the review's findings"),
+           action("2 unresolved threads").startswith("resolve the review's open conversations")], [True, True, True])
+    check("#1469 people() never names Dependabot nor an app",
+          people({"author": {"login": "app/x"}, "assignees": {"nodes": []}}, AUTHOR, ["boss"]) + people({"author": {"login": "dependabot"}}, AUTHOR, ["boss"]), [])
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 

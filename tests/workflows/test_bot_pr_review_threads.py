@@ -116,6 +116,17 @@ def test_c2_stale_prints_the_threads_the_latest_review_no_longer_raises(tmp_path
     assert stale_cli(tmp_path, [], {"findings": [STILL]}).stdout == ""
 
 
+def test_c2_an_earlier_finding_re_worded_keeps_its_thread(tmp_path):
+    # Review of #1470: an `earlier` finding is not posted again, and the
+    # model may re-word its title; its thread stays open, while a thread of
+    # another file nothing raises is still stale.
+    reworded = dict(STILL, title="the API is still called as before", line=12)
+    assert stale_cli(tmp_path, [FIXED, RAISED], {"findings": [reworded]}).stdout.split() == ["T_fixed"]
+    # A new (not `earlier`) finding re-worded is posted as a new thread, so
+    # the old one is stale.
+    assert stale_cli(tmp_path, [RAISED], {"findings": [dict(reworded, earlier=False)]}).stdout.split() == ["T_raised"]
+
+
 def test_c2_the_verdict_resolves_stale_threads_only_on_a_bot_authors_pull_request(tmp_path):
     minor_still = dict(STILL, severity="minor")
     ran, ids = verdict(tmp_path / "bot", "dependabot[bot]", "Bot", [minor_still])
