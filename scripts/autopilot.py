@@ -10262,6 +10262,35 @@ def git_out(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
 
+# #1374: the `main` the round fetched (the task step's `main` output), set
+# beside DX_BASE in the work job's steps and in verify's `make pre-pr`.
+MAIN_ENV = "DX_MAIN"
+
+
+def round_base(base, main, head="HEAD"):
+    """What the round compares with (#1374): once the `main` it fetched
+    (MAIN) is in HEAD (merged by the engine or by the agent), the merge base
+    of HEAD and MAIN; else BASE unchanged (a round that merged nothing, no
+    MAIN, no BASE, or a merge base git cannot read). It can only move to
+    that `main`, never to a commit the agent picks."""
+    if not base or not main:
+        return base
+    try:
+        inside = subprocess.run(["git", "merge-base", "--is-ancestor", main, head], capture_output=True, text=True, timeout=60)
+        if inside.returncode != 0:
+            return base
+        found = subprocess.run(["git", "merge-base", head, main], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return base
+    sha = found.stdout.strip()
+    return sha if found.returncode == 0 and sha else base
+
+
+def env_base(head="HEAD"):
+    """round_base from the job's environment (DX_BASE, DX_MAIN)."""
+    return round_base(os.environ.get("DX_BASE", ""), os.environ.get(MAIN_ENV, ""), head)
+
+
 def time_left(deadline, now):
     """The seconds left before a deadline in epoch seconds (DX_DEADLINE), at
     least 0; None when there is none: no limit, as before #673. Pure."""
@@ -10642,12 +10671,13 @@ def verify_title():
 
 def test_first_here(io, head, queued=None):
     """`check`'s and `verify run`'s Test first (#1149), from the job's
-    environment (DX_BASE, BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
+    environment (DX_BASE, moved by DX_MAIN as round_base says, #1374;
+    BRANCH, PR or NUMBER, DX_DEADLINE): its verdict,
     and what it said, kept in IO/test-first.md when IO is given. The
     type is QUEUED's when given (#1311), else the title queued in IO's
     outbox, else the pull request's current title (one an earlier run
     set, #1311), else the branch's."""
-    base = os.environ.get("DX_BASE", "")
+    base = env_base(head)
     subjects = git_out("log", "--reverse", "--format=%s", f"{base}..{head}").splitlines() if base else []
     branch = os.environ.get("BRANCH") or git_out("rev-parse", "--abbrev-ref", "HEAD")
     if queued is None:

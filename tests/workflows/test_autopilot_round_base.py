@@ -1,0 +1,104 @@
+"""A round that merges `main` compares with that `main` (#1374): once the
+engine or the agent merged the `main` the round fetched (DX_MAIN), what the
+round's Test first, its commits' titles and its `make pre-pr` compare with is
+the merge base of the head and that `main`, not the base written before the
+merge (DX_BASE), so the tests that came from `main` do not count as the pull
+request's. A round that merged nothing keeps DX_BASE."""
+import importlib.util
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GIT_ENV = dict(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+
+def git(d, *args):
+    return subprocess.run(["git", "-C", str(d), *args], check=True, capture_output=True, text=True,
+                          env={**os.environ, **GIT_ENV}).stdout.strip()
+
+
+def write(repo, path, text):
+    p = repo / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+def history(tmp_path, pr_test=True):
+    """A repository whose branch forked from `main` (OLD), then `main` added
+    tests/workflows/test_main.py (MAIN) and the branch its own change (with
+    tests/workflows/test_pr.py when PR_TEST), then merged that `main` in, as
+    the agent does after a conflict."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    write(repo, "src/a.py", "A = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "chore: start")
+    old = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-qb", "fix/1-thing")
+    write(repo, "src/a.py", "A = 2\n")
+    if pr_test:
+        write(repo, "tests/workflows/test_pr.py", "def test_pr():\n    assert True\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fix: the thing (C1)")
+    git(repo, "checkout", "-q", "main")
+    write(repo, "tests/workflows/test_main.py", "def test_main():\n    assert True\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "feat: something on main")
+    main = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "fix/1-thing")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    return repo, old, main, git(repo, "rev-parse", "HEAD")
+
+
+def planned_tests(repo, base, head):
+    """test-first.py's plan of changed tests: the files BASE...HEAD adds or
+    modifies, those under tests/."""
+    tf = load("test_first", "scripts/test-first.py")
+    return sorted(f for f in tf.changed(str(repo), base, head) if f.startswith("tests/"))
+
+
+def round_test_first(ap, repo, monkeypatch, base, main):
+    """test_first_here in REPO with DX_BASE=BASE and DX_MAIN=MAIN, its
+    run_test_first a recorder that plans the changed tests: what it was
+    given, the tests it planned and its verdict (fail: none planned)."""
+    seen = {}
+
+    def recorder(base_, head, title, number, left, central=None, env=None):
+        tests = planned_tests(repo, base_, head)
+        seen.update(base=base_, head=head, title=title, tests=tests)
+        return ("run", "") if tests else ("fail", "Test first: a fix pull request needs a test that fails before the change.")
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(ap, "run_test_first", recorder)
+    monkeypatch.setenv("DX_BASE", base)
+    if main is None:
+        monkeypatch.delenv("DX_MAIN", raising=False)
+    else:
+        monkeypatch.setenv("DX_MAIN", main)
+    monkeypatch.setenv("BRANCH", "fix/1-thing")
+    monkeypatch.delenv("DX_DEADLINE", raising=False)
+    verdict, _ = ap.test_first_here("", git(repo, "rev-parse", "HEAD"), queued="fix: the thing")
+    seen["verdict"] = verdict
+    return seen
+
+
+def test_c1_a_round_that_merged_main_plans_only_its_own_tests(tmp_path, monkeypatch):
+    ap = load("autopilot", "scripts/autopilot.py")
+    repo, old, main, head = history(tmp_path)
+    # Before the fix: from the old base, main's test counts as the change's.
+    assert planned_tests(repo, old, head) == ["tests/workflows/test_main.py", "tests/workflows/test_pr.py"]
+    seen = round_test_first(ap, repo, monkeypatch, old, main)
+    assert seen["base"] == main
+    assert seen["tests"] == ["tests/workflows/test_pr.py"]
