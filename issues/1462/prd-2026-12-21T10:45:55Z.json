@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1462,
+  "prd_sha256": "152fc97dc4d795864eb5f94264c702eda57dcffa916add02dc6667aae7cf8bf0",
+  "prd": "### Problem\n\nRounds fix the same inherited failure differently in several pull requests, outside their scope, so they conflict with each other and with the accepted fix, and what ships is whichever merges first.\n\n### Scope\n\n- The round's fix step reads the repository's open accepted issues and open autopilot pull requests, and skips a red check that one of them fixes, naming it.\n- The review flags as blocking a commit whose files are outside the issue's Spec and are changed by another open autopilot pull request of the same repository.\n\n### Out of scope\n\n- Inherited red checks with no issue that fixes them (#1461).\n\n### Acceptance criteria\n\nC1: Given a red check whose fix is the open accepted issue #A with a pull request changing `scripts/mutate.py`, when another pull request's round handles that red check, then it commits nothing to `scripts/mutate.py` and its board names #A.\nC2: Given a commit of a pull request that changes a file outside its issue's Spec which another open autopilot pull request of the repository changes, when the review runs, then it is a blocking finding that names that pull request.\nC3: Given a red check that no open accepted issue or pull request fixes, when the round handles it, then it is handled as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T10:45:55Z",
+  "policy": "DiluxOne/.github@63e8318bc0661cf782a2760ead79c6d69d140cbd",
+  "how": "own-bug"
+}
