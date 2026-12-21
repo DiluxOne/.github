@@ -9834,8 +9834,9 @@ Clamp the value in Sum::add.
            dependabot_red_accept_step(dict(lane_i, seal="match"), (True, "open"))[0],
            dependabot_red_accept_step(dict(lane_i, seal="match", board={"swept_start": "t"}), (True, "open"))[0],
            dependabot_red_accept_step(dict(lane_i, seal="unknown"), (True, "open"))[0],
-           dependabot_red_accept_step(dict(lane_i, seal="unsealed", prs=[{"state": "OPEN"}]), (True, "open"))[0]],
-          ["accept", "start", "", "", ""])
+           dependabot_red_accept_step(dict(lane_i, seal="unsealed", prs=[{"state": "OPEN"}]), (True, "open"))[0],
+           dependabot_red_accept_step(dict(lane_i, seal="match", board={"core_wait": ["a"]}), (True, "open"))[0]],
+          ["accept", "start", "", "", "", ""])
     check("#1429 C3 dependabot_red_accept_step: the lane closed says why once; the lane's own refusal stays, a closed lane's is taken again",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (False, "off"))[0],
            dependabot_red_accept_step(dict(lane_i, seal="unsealed", board={"lane_refused": {"closed": True}}), (False, "off"))[0],
@@ -12706,6 +12707,9 @@ def dependabot_red_accept_step(issue, lane_open):
         return "accept", why
     if board.get("swept_start"):
         return "", f"the sweep asked for its start once ({board.get('swept_start')})"
+    held = [k for k in SWEEP_HELD_KEYS if board.get(k)]
+    if held:
+        return "", f"another pass of the sweep holds it ({', '.join(held)})"
     return "start", "its PRD is sealed and its start was never asked for"
 
 
@@ -12933,7 +12937,7 @@ def dependabot_red_apply(repo, apply=False, read=None):
                     if str(p.get("state") or "").upper() == "OPEN":
                         read("pr", "close", str(p["number"]), "--repo", repo, "--comment", text)
                 print(f"{repo}#{n}: closed with its issue #{issue.get('number')}: {why}")
-        except RuntimeError as err:
+        except (RuntimeError, OSError) as err:
             print(f"::warning::{repo}#{n}: {what} failed ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
     return failed
