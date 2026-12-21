@@ -17,7 +17,11 @@ name: Auto-merge
 # scripts/merge-method.py person (#1282): it prints "A human merges this
 # one: <why>." and writes `person_merges` at the head on the board, which the
 # waiting view shows as "a person's merge: <why>" on the maintainer, not
-# "checks running"; turning auto-merge on clears it. On the autopilot's own
+# "checks running"; turning auto-merge on clears it. Both read the pull
+# request's board first (#1377): while a round of the autopilot works on it
+# (`round_running`) or a lost round is not made up for (`lost_round`), or the
+# board cannot be read, neither merges nor asks a person; each says why,
+# and the hourly sweep decides that head again once it is over. On the autopilot's own
 # pull request, a refusal a round can fix (#1345 C3, C4: a criterion the
 # review does not find met, a description the review found not to match
 # the code, a criterion's test no required check runs) asks for that round

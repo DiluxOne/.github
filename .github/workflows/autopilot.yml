@@ -64,7 +64,14 @@ name: Autopilot
 #                   so is one whose `make pre-pr` failed after the agent's
 #                   step (#673), or whose commits `apply` refused because
 #                   they do not build on the branch as GitHub has it (#856:
-#                   free, and it stops). A branch that moved on GitHub while
+#                   free; #1377: a lost round, its commits kept as the
+#                   run's artifact `dx-lost-<run id>` and `lost_round` on
+#                   the board, made up by the next round on its own, a
+#                   person told the second time in a row; while a round
+#                   works on it, `round_running`, or a lost one waits,
+#                   merge-method.py neither merges it nor asks a person).
+#                   A pull request merged while a round worked keeps its
+#                   commits the same way, said on the issue. A branch that moved on GitHub while
 #                   the agent worked (the sweep's merge of main, a person's
 #                   push) gets the agent's commits replayed on top when they
 #                   apply cleanly, and is refused only when they do not;
