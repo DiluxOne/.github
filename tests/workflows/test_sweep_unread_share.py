@@ -61,3 +61,37 @@ def test_nothing_tried_nothing_fails(tmp_path):
     loop, check = sweep(tmp_path, [], unread=set())
     assert loop.code == 0, loop.stdout + loop.stderr
     assert check.code == 0, check.stdout + check.stderr
+
+
+# The other engine jobs that loop over pull requests or issues and drop an
+# unread one with a warning: the same two files and the same last check.
+JOBS = [("autopilot-sweep.yml", "sweep"), ("issue-triage.yml", "stale"), ("issue-accepted.yml", "rerun"),
+        ("review-learnings.yml", "learn"), ("fork-run-approval.yml", "find")]
+
+
+def test_each_engine_loop_writes_what_it_could_not_read_and_checks_it():
+    for wf, job in JOBS:
+        found = [s for _, s in steps.steps_of(wf, job)]
+        names = [s.get("name") for s in found]
+        assert LAST in names, f"{wf} {job}"
+        last = found[names.index(LAST)]
+        assert last.get("if") == "always()" and "read-share.py check" in last["run"], f"{wf} {job}"
+        loops = [s for s in found[:names.index(LAST)] if "read-unread.txt" in (s.get("run") or "")]
+        assert loops and all("read-seen.txt" in s["run"] for s in loops), f"{wf} {job}"
+        assert any("gh-wait.sh --install" in (s.get("run") or "") for s in found), f"{wf} {job}: no waiting gh"
+
+
+def test_the_gate_rerun_goes_on_past_one_unread_and_warns(tmp_path):
+    gh = ('case "$*" in\n'
+          "  \"api graphql\"*) printf '1 a\\n2 b\\n3 c\\n' ;;\n"
+          '  *"head_sha=b"*) echo "HTTP 502" >&2; exit 1 ;;\n'
+          '  *"head_sha="*) echo "9 completed success" ;;\n'
+          "esac\n")
+    env = {"NUMBER": "7", "WORKFLOW": "Pull request"}
+    loop = steps.run(steps.step("issue-accepted.yml", "Re-run the failed gate of each pull request", job="rerun"),
+                     tmp_path, stubs={"gh": gh}, env=env)
+    assert loop.code == 0, loop.stdout + loop.stderr
+    assert "#1: its last run" in loop.stdout and "#3: its last run" in loop.stdout
+    check = steps.run(steps.step("issue-accepted.yml", LAST, job="rerun"), tmp_path, stubs={"gh": gh}, env=env)
+    assert check.code == 0, check.stdout + check.stderr
+    assert "::warning::1 of 3 pull requests could not be read: o/r#2." in check.stdout

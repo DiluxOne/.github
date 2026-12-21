@@ -160,7 +160,25 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      - env:
+      - name: The organisation's scripts (#1437)
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+
+      # GitHub's API rate limit and its 5xx answers (#925, #1437).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 5
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      - name: Re-run the failed gate of each pull request
+        env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number }}
           WORKFLOW: ${{ inputs.workflow }}
@@ -174,12 +192,15 @@ jobs:
             -F o="$owner" -F n="$name" -F i="$NUMBER" \
             --jq "[.data.repository.issue.timelineItems.nodes[] | (.subject // (select(.willCloseTarget) | .source)) | select(. != null and .state == \"OPEN\" and .repository.nameWithOwner == \"$GITHUB_REPOSITORY\") | \"\(.number) \(.headRefOid)\"] | unique | .[]")
           if [ -z "$prs" ]; then echo "No open pull request closes #$NUMBER."; exit 0; fi
+          # #1437: each one tried, and each one whose runs could not be read.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
           while read -r pr sha; do
+            echo "$GITHUB_REPOSITORY#$pr" >> "$RUNNER_TEMP/read-seen.txt"
             # By name through the API: `gh run list --workflow` cannot find a
             # workflow the organisation requires, which no file here holds.
             if ! last=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=100" \
               --jq "[.workflow_runs[] | select(.name == \"$WORKFLOW\")] | sort_by(.created_at) | last | \"\(.id // \"\") \(.status // \"\") \(.conclusion // \"\")\""); then
-              echo "::warning::#$pr: could not list its runs."; continue
+              echo "::warning::#$pr: could not list its runs."; echo "$GITHUB_REPOSITORY#$pr" >> "$RUNNER_TEMP/read-unread.txt"; continue
             fi
             read -r run status conclusion <<< "$last"
             if [ -z "$run" ]; then
@@ -199,6 +220,16 @@ jobs:
               echo "#$pr: its last run $run did not fail ($conclusion); nothing to re-run."
             fi
           done <<< "$prs"
+
+      # #1437: more than half of what its loop tried unread fails the job,
+      # with their names (scripts/read-share.py); the release watch rolls
+      # v7 back on this step's name. One unread warns and the loop goes on.
+      - name: The items it could not read (#1437)
+        if: always()
+        run: |
+          test -f .dx-central/scripts/read-share.py || exit 0
+          test -f "$RUNNER_TEMP/read-seen.txt" || test -f "$RUNNER_TEMP/read-unread.txt" || exit 0
+          python3 .dx-central/scripts/read-share.py check "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt" --what "pull requests"
 
   ready:
     name: Issue ready (G1)

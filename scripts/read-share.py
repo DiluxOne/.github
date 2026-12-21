@@ -19,14 +19,15 @@ The share is READ_SHARE_MAX (more than half fails). DX_READ_SHARE may set
 it lower, never higher: a caller cannot make the check looser. With none
 tried, nothing fails; one tried and unread is all of them, and fails.
 
-A line that is not `owner/repo#n` is counted as unread, never echoed: the
-files hold only what a search gave, and nothing else is printed."""
+A line that is not `owner/repo#n` (or `owner/repo`, for a loop over
+repositories) is counted as unread, never echoed: the files hold only what
+a search gave, and nothing else is printed."""
 import os
 import re
 import sys
 
 READ_SHARE_MAX = 0.5
-ITEM = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[0-9]+$")
+ITEM = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(#[0-9]+)?$")
 
 
 def share(env=None):
@@ -129,6 +130,7 @@ def self_test():
     odd = verdict(five, ["::error::boom", "o/r#1", "x"])
     ok("a line that is no item counts as unread", (odd[0], odd[1][0]),
        (False, "::warning::3 of 7 items could not be read: o/r#1 and 2 unnamed."))
+    ok("a repository is an item", verdict(["o/r", "o/s"], ["o/s"])[1], ["::warning::1 of 2 items could not be read: o/s."])
     ok("…and its text is not printed", "boom" in " ".join(verdict(five, ["::error::boom"])[1]), False)
     ok("duplicates count once", verdict(["o/r#1", "o/r#1", "o/r#2"], ["o/r#1", "o/r#1"])[0], False)
     ok("DX_READ_SHARE tightens", share({"DX_READ_SHARE": "0.1"}), 0.1)
