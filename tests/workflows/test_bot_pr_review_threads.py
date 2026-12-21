@@ -162,3 +162,18 @@ def test_c3_a_still_raised_major_blocks_and_the_board_names_who_decides(monkeypa
     what, who = wt.blocker(pr("dependabot", "Bot", RUNNING, "PENDING"), rounds=5)
     assert (what, who) == ("1 unresolved thread, which the review at this head settles", wt.AUTOPILOT)
     assert wt.action(what) == "wait for the review at this head, which resolves what it no longer raises"
+
+
+def test_c4_a_persons_pull_request_with_an_open_thread_still_asks_that_person(monkeypatch):
+    wt = load()
+    quiet(wt, monkeypatch)
+    for contexts, state in ((DONE, "SUCCESS"), (RUNNING, "PENDING")):
+        item = pr("alice", "User", contexts, state)
+        what, who = wt.blocker(item, rounds=5, deciders=("bob",))
+        assert (what, who) == ("1 unresolved thread", wt.AUTHOR)
+        assert wt.people(item, who, ("bob",)) == ["alice"]
+        assert wt.action(what) == "resolve the review's open conversations (1 unresolved thread)"
+    # The autopilot's own keeps waiting on the autopilot.
+    own = dict(pr("dilux-bot", "Bot"), labels={"nodes": [{"name": "autopilot"}]})
+    monkeypatch.setattr(wt, "BOT_LOGINS", ("dilux-bot",))
+    assert wt.blocker(own, rounds=5) == ("1 unresolved thread", wt.AUTOPILOT)
