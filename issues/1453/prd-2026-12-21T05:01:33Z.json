@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1453,
+  "prd_sha256": "a5f227ee90ce879af765cff1fda1c5f719383a67b125215fd844737d6f8b2ab5",
+  "prd": "### Problem\n\nAn issue whose questions were all answered never reaches `awaiting-acceptance`, and nothing tells the author why: the flow stops before a maintainer can accept it.\n\n### Scope\n\n- The G1 rewrite never writes a line into Acceptance criteria that is not a criterion of the schema's form.\n- The rewritten PRD passes `issue-schema.py check` before it is saved; when it does not, the rewrite is not saved and the comment says the answers could not be written in, so the author edits the issue.\n\n### Out of scope\n\n- The questions G1 asks.\n\n### Acceptance criteria\n\nC1: Given an answer that adds a fact to a criterion, when the rewrite runs, then the fact is in Scope or inside that criterion, and Acceptance criteria holds only `C<n>: Given \u2026, when \u2026, then \u2026` lines.\nC2: Given a rewrite whose result fails the schema, when it would be saved, then the issue body is left as it was and the bot's comment says so.\nC3: Given the answers to every question, when the rewrite is saved, then the issue is `awaiting-acceptance`, not `incomplete`.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T05:01:33Z",
+  "policy": "DiluxOne/.github@71686fc11be5a23b548ea672e29086e28aa41adc",
+  "how": "own-bug"
+}
