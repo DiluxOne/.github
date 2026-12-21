@@ -2,6 +2,16 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.50.0](https://github.com/DiluxOne/.github/releases/tag/v7.50.0) · 2026-12-21
+
+### Features
+
+- the board's state is written by one writer at a time ([#1468](https://github.com/DiluxOne/.github/pull/1468))
+
+### Fixes
+
+- removing accepted does not stop a round that is already running ([#1452](https://github.com/DiluxOne/.github/pull/1452))
+
 ## [7.49.0](https://github.com/DiluxOne/.github/releases/tag/v7.49.0) · 2026-12-21
 
 ### Features
@@ -16,6 +26,10 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 - g1's rewrite with the answers breaks the criteria and leaves the i… ([#1454](https://github.com/DiluxOne/.github/pull/1454))
 - a round that merges main counts main's tests as its own ([#1449](https://github.com/DiluxOne/.github/pull/1449))
 - since v7.48.0 the hourly sweep reads no pull request and retakes n… ([#1433](https://github.com/DiluxOne/.github/pull/1433))
+
+### Maintenance
+
+- release v7.49.0 ([#1471](https://github.com/DiluxOne/.github/pull/1471))
 
 ## [7.48.1](https://github.com/DiluxOne/.github/releases/tag/v7.48.1) · 2026-12-21
 
