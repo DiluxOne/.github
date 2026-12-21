@@ -744,15 +744,17 @@ jobs:
             jq -e 'type == "object"' <<<"$board_json" >/dev/null 2>&1 || board_json='{}'
             silent_retry=$(jq -r '.silent_retry // "" | strings' <<<"$board_json")
             refusal_fix_head=$(jq -r '.refusal_fix_head // "" | strings' <<<"$board_json")
+            # #1391 C8: the Spec no longer matched its seal (`respec_head`).
+            respec_head=$(jq -r '.respec_head // "" | strings' <<<"$board_json")
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
               --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
               --argjson checks_failed "$checks_failed" --argjson description_mismatch "$description_mismatch" --arg silent_retry "$silent_retry" \
-              --arg refusal_fix_head "$refusal_fix_head" \
+              --arg refusal_fix_head "$refusal_fix_head" --arg respec_head "$respec_head" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
                 pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
                      labels: ($labels | split(",")), body: $body, answered: $answered, checks_failed: $checks_failed,
                      description_mismatch: $description_mismatch, silent_retry: $silent_retry,
-                     refusal_fix_head: $refusal_fix_head}}' > "$RUNNER_TEMP/state.json"
+                     refusal_fix_head: $refusal_fix_head, respec_head: $respec_head}}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
@@ -762,6 +764,18 @@ jobs:
                   echo "checks_failed=true" >> "$GITHUB_OUTPUT"
                 fi
                 [ "$description_mismatch" != true ] || echo "description_mismatch=true" >> "$GITHUB_OUTPUT" ;;
+              respec)
+                # #1391 C8: G3 again on the issue's Spec, with the PRD as
+                # sealed, by the engine (no agent): sealed again, and the
+                # decision runs again on the edit it makes; else the end
+                # says what G3 found.
+                echo "#$PR: $(jq -r .why <<<"$step")"
+                gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/respec-body.md"
+                rtype=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq '.type.name // ""' 2>/dev/null || true)
+                if said=$(PR="$PR" NUMBER="$ISSUE" BODY="$RUNNER_TEMP/respec-body.md" ISSUE_TYPE="$rtype" python3 .dx-central/scripts/autopilot.py respec-run); then
+                  no_round "$said" "the decision runs again on the Spec sealed again"
+                fi
+                no_round "#$PR: $said" "an answer in words on the issue says how its Spec reads against the sealed PRD, and the autopilot goes on from it" ;;
               update)
                 echo "#$PR: $(jq -r .why <<<"$step")"
                 gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/update-branch" -f expected_head_sha="$head" >/dev/null

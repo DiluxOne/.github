@@ -349,6 +349,26 @@ jobs:
           KIND: wordpress-plugin
         run: python3 "$RUNNER_TEMP/dx-central/scripts/unit-suite.py" run
 
+  # #1391 C9: one check for the unit tests whatever the PHP versions the
+  # matrix runs (its names change with the PHP floor): the pack's
+  # `test-first` names "checks / Unit tests", which G7 reads as the
+  # required check that ran a unit test. Green only when every version's
+  # job passed.
+  unit-tests:
+    name: Unit tests
+    needs: unit
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every PHP version's unit tests passed
+        env:
+          RESULT: ${{ needs.unit.result }}
+        run: |
+          [ "$RESULT" = success ] || { echo "::error::The unit tests did not pass on every PHP version (${RESULT:-not run})."; exit 1; }
+          echo "The unit tests passed on every PHP version."
+
   static:
     name: ${{ matrix.gate.name }}
     needs: php

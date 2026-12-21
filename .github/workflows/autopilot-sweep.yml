@@ -741,6 +741,12 @@ jobs:
       # outputs reused, nothing paid again), with this token's actions:
       # write, and `decision_rerun_head` / `decision_rerun_ref` on its
       # board, so each head and each release runs it again once at most.
+      # #1391 C7: a stale verdict too, "a person merges it" decided under
+      # another policy (`person_merges_policy` on its board other than this
+      # engine's autopilot.py verdict_digest): its decision runs again, or,
+      # when the review's record at its head lacks the `reasons`, a full
+      # review is asked for first (rereview); once per digest
+      # (`verdict_rerun_policy`), with no person's step.
       # A board edited by hand re-runs nothing. The re-run job writes its
       # result to the board as the decision does.
       - name: Run the merge decision again

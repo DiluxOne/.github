@@ -105,6 +105,16 @@ name: Auto-merge
 # answers are its record's `reasons` at this head: one missing or unsure
 # is a person's. A workflow outside DiluxOne/.github that check finds
 # clean merges with the rest; other security-sensitive code is the review's.
+# #1391: in a product (every adopted repository but DiluxOne/.github) a
+# reason asks for evidence, not a person: the second review's record at
+# this head (claude-review.yml, job second-review), not blocking, and the
+# reason's test run green by its required check; a `fix` or `feat` needs
+# "Test first" green. What is missing is a fix round (`refusal-fix`,
+# kind `evidence`); once the rounds are spent, `evidence-stop` says on the
+# issue which evidence is missing. Only the engine's controls (its
+# policies, CODEOWNERS, .claude/**, the dx:org block, a workflow that
+# widens) stay a person's there. A Spec no longer matching its seal asks
+# G3 again (`respec`) instead of a person.
 # Its merge decision is written to the receipts (scripts/receipts.py
 # merge-decision, #804: the lane's `merge` rule, the head, the policy's commit),
 # never a label, before auto-merge is enabled; one in force is withdrawn first.
@@ -470,6 +480,11 @@ jobs:
           export BODY="$RUNNER_TEMP/body.md" FILES="$RUNNER_TEMP/files" HEAD_FILES="$RUNNER_TEMP/head" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
           # The Spec decided on must be the one the autopilot sealed at G3.
           if ! spec=$(NUMBER="$issue" python3 "$RUNNER_TEMP/central/scripts/receipts.py" verify-spec); then
+            # #1391 C8: on the autopilot's own pull request, G3 runs again
+            # (autopilot.py respec: `respec_head` on its board and
+            # `autopilot:continue`), and the board waits on the autopilot.
+            # Without the round's token, or already asked at this head, a person.
+            if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" respec; then exit 0; fi
             person "the Spec is not the one sealed at G3 ($spec)"
           fi
           # The lane it was worked under, read from GitHub's history: its
@@ -573,6 +588,14 @@ jobs:
             | grep -oP '<!-- dx-review-record \K.*(?= -->)' | tail -1 \
             | jq -c --arg head "$HEAD" 'select(.sha == $head)' > "$RUNNER_TEMP/review-record.json" 2>/dev/null || : > "$RUNNER_TEMP/review-record.json"
           export CRITERIA_VERDICT="$RUNNER_TEMP/review-record.json"
+          # #1391: the second review's record, when another model reviewed
+          # this head (claude-review.yml, job second-review): a product's
+          # reasons merge on it and their tests. None is no second review.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            | jq -r '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith("<!-- dx-second-review -->"))) | .body' \
+            | grep -oP '<!-- dx-second-review-record \K.*(?= -->)' | tail -1 \
+            | jq -c --arg head "$HEAD" 'select(.sha == $head)' > "$RUNNER_TEMP/second-review.json" 2>/dev/null || : > "$RUNNER_TEMP/second-review.json"
+          export SECOND_REVIEW="$RUNNER_TEMP/second-review.json"
           # #842: a criterion is met only when the required check that runs
           # its test concluded success at this head: the head's check runs
           # (the latest per name is kept by autopilot.py), the base branch's
@@ -609,6 +632,13 @@ jobs:
             # per head and within its rounds; spent, or anything else, a person.
             # Without the round's token, a person, as before.
             if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" refusal-fix; then exit 0; fi
+            # #1391 C10: a product's evidence still missing once its rounds
+            # are spent stops on its issue with what is missing and the
+            # questions answered in words (`needs-human`), never a merge asked.
+            case $why in
+              "evidence missing: "*)
+                if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" evidence-stop; then exit 0; fi ;;
+            esac
             # #1345 C5: a description changed after the review asks for a
             # full review of it, once per change (review:full, then an edit).
             if [ "$why" = "the description changed after the review" ] && [ -n "${ROUND_TOKEN:-}" ] \

@@ -162,6 +162,6 @@ def test_no_needs_human_goes_out_without_a_stop_built_by_the_formatter():
 def test_the_builders_go_through_stop_body():
     ap = autopilot()
     import inspect
-    for name in ("stop_comment", "silent_comment", "last_resort_comment", "cap_comment", "rounds_spent", "prepr_comment", "conflict_stop_body"):
+    for name in ("stop_comment", "silent_comment", "last_resort_comment", "cap_comment", "rounds_spent", "prepr_comment", "conflict_stop_body", "evidence_stop_text"):
         assert hasattr(ap, name), name
         assert "stop_body(" in inspect.getsource(getattr(ap, name)), name

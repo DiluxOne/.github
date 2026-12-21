@@ -178,7 +178,29 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    (`reasons`); an answer missing or `unsure` is a person's, and its `no`
    never cancels what git reads. Other security-sensitive code is the
    review's there, and a workflow that check finds clean merges with the
-   rest. Then the review, an agent that
+   rest. In a product (every adopted repository but DiluxOne/.github,
+   #1391) a reason asks for evidence instead of a person: a **second
+   review**, by another model that does not see the first one's answer
+   (claude-review.yml's `second-review` job, paid for only when a reason
+   holds or the review is unsure), that does not block, and for Access
+   and Security a test that an unauthorised user is refused, for No way
+   back a test that runs the change on data and shows what is kept or
+   restored, named in the Spec's tests (`- Access → <path>`) or by the
+   second review, added by the pull request and run green by its
+   required check; a `fix` or `feat` also needs "Test first" green. What
+   is missing is a fix round that names it; once the rounds are spent,
+   the issue says which evidence is missing, with questions answered in
+   words. An Access is a check lost (removed or loosened) or a grant, not
+   a check added (`when: lost`), or a REST route whose
+   `permission_callback` lets anyone in. Only the engine's controls stay a
+   person's there: `.github/autonomy.yml`, `.github/review-policy.yml`,
+   `.github/CODEOWNERS`, `.claude/**`, the `dx:org` block of `AGENTS.md`
+   and a workflow that widens a permission, a secret or a trigger. A Spec
+   that no longer matches its seal goes through G3 again (`respec`) and is
+   sealed again only when everyone who edited the issue since the bot
+   wrote it decides there (`who-decides`); else the issue says who, and a
+   verdict an older policy gave is decided again by the hourly sweep.
+   Then the review, an agent that
    did not write the code, found every acceptance criterion of the issue met
    at this head (G6, #193: the brief carries them, its record keeps the
    verdict), the Spec is complete and every criterion's test is a test

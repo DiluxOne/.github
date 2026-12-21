@@ -39,8 +39,10 @@ moved from one file to another, or changed in place, is not new.
 
 Security-sensitive code (#287) is another list in the same pack,
 `sensitive`: entries (`id`, `what`, `pattern` over one line, `when`: changed,
-the default, for a line added or removed, or removed, for one that only
-weakens when it goes; not `on`, which YAML reads as true, `access: true`
+the default, for a line added or removed, removed, for one that only
+weakens when it goes, or lost (#1391), for a line of the base that the
+head no longer holds as it was (a check removed or loosened; one added
+is not); not `on`, which YAML reads as true, `access: true`
 for one about who can get in, whose line starts with `access: `, #1344,
 and `fixtures`) a change may not touch without a
 person merging it, whatever its issue's Type: what a line the diff adds or
@@ -218,6 +220,24 @@ def touched_lines(base_text, head_text):
     return removed, added
 
 
+def lost_line(rx, base_text, head_text):
+    """The first line of BASE_TEXT that RX matches and that HEAD_TEXT no
+    longer holds as it was (#1391, `when: lost`): a multiset of the
+    matching lines per file, whitespace aside, so a check removed or
+    loosened (its argument changed) is lost, and one added or moved is
+    not. None when nothing is lost. Pure."""
+    def matching(text):
+        return [l for l in (text or "").splitlines() if rx.search(l)]
+    kept = Counter(squash(l) for l in matching(head_text))
+    for line in matching(base_text):
+        key = squash(line)
+        if kept[key] > 0:
+            kept[key] -= 1
+        else:
+            return line
+    return None
+
+
 def sensitive_findings(pack, changed, base_files, head_files):
     """The sensitive code the change touches, as (what, path, line) triples:
     a line added or removed that an entry's pattern matches. For an entry
@@ -235,7 +255,9 @@ def sensitive_findings(pack, changed, base_files, head_files):
             if not take(p):
                 continue
             removed, added = touched_lines(base_files.get(p), head_files.get(p))
-            if entry.get("when") == "removed":
+            if entry.get("when") == "lost":
+                hit = lost_line(rx, base_files.get(p), head_files.get(p))
+            elif entry.get("when") == "removed":
                 gone = Counter(squash(m.group(0)).lower() for l in removed for m in rx.finditer(l))
                 gone.subtract(squash(m.group(0)).lower() for l in added for m in rx.finditer(l))
                 hit = next((l for l in removed if any(gone[squash(m.group(0)).lower()] > 0 for m in rx.finditer(l))), None)
@@ -319,7 +341,7 @@ def self_test():
             eid = entry.get("id", "?")
             fx = entry.get("fixtures") or {}
             ok(f"{kind}/sensitive/{eid}: has what, a pattern, a `when` it knows, and fail and pass fixtures",
-               bool(entry.get("what")) and bool(entry.get("pattern")) and entry.get("when", "changed") in ("changed", "removed") and bool(fx.get("fail")) and bool(fx.get("pass"))
+               bool(entry.get("what")) and bool(entry.get("pattern")) and entry.get("when", "changed") in ("changed", "removed", "lost") and bool(fx.get("fail")) and bool(fx.get("pass"))
                and entry.get("access", False) in (True, False))
             one = dict(pack, sensitive=[entry])
             for i, f in enumerate(fx.get("fail") or []):
@@ -378,7 +400,12 @@ def self_test():
             write("includes/b.php", "<?php\nfunction b() { if ( ! current_user_can( 'edit_posts' ) ) { return 0; } do_action( 'dx_saved' ); return 2; }\n")
             sh("commit", "-qam", "fix: check")
             got_s = describe(check_sensitive("wordpress-plugin", sens_base, "HEAD"))
-            ok(f"git (#287): a permission check added is sensitive ({got_s})", any("permission" in g and "includes/b.php" in g for g in got_s))
+            ok(f"git (#1391): a permission check added is not Access ({got_s})", not any(g.startswith("access: ") for g in got_s))
+            checked = git("-C", d, "rev-parse", "HEAD").decode().strip()
+            write("includes/b.php", "<?php\nfunction b() { if ( ! current_user_can( 'read' ) ) { return 0; } do_action( 'dx_saved' ); return 2; }\n")
+            sh("commit", "-qam", "fix: loosen")
+            got_s = describe(check_sensitive("wordpress-plugin", checked, "HEAD"))
+            ok(f"git (#1391): a permission check loosened is Access ({got_s})", any(g.startswith("access: ") and "includes/b.php" in g for g in got_s))
             ok("git (#287): a kind with no list has nothing sensitive", check_sensitive("", sens_base, "HEAD") == [])
             ok("#287: a changed line that starts like a diff header still counts", touched_lines("<?php\n-- x\n", "<?php\n++$i;\n") == (["-- x"], ["++$i;"]))
             write("includes/b.php", "<?php\nadd_action( 'rest_api_init', function () {\n  register_rest_route( 'dx/v1', '/x', array() );\n} );\n")

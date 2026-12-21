@@ -412,7 +412,13 @@ def constitution_merge(policy, lane_name, protected, widening):
         # write permission) merges with the rest; any
         # other protected path there is still a person's.
         if not policy.get("engine"):
-            if not policy.get("where") or not all(WORKFLOW_PATH.match(f) and f.startswith(".github/workflows/") for f in protected):
+            # #1391: in a product, only the engine's controls are a
+            # person's; a protected path of its own is Rules, which asks a
+            # second review (asks_of), and a workflow that widens is held
+            # by `widening` below.
+            controls_held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in CONTROLS_ELSEWHERE)]
+            if not policy.get("where") or controls_held or not all(
+                    f.startswith(".github/workflows/") or any(fnmatch.fnmatch(f, p) for p in policy.get("repo-rules") or []) for f in protected):
                 caps = None
         else:
             held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in policy.get("person-only") or PERSON_ONLY_ALWAYS)]
@@ -542,6 +548,64 @@ def say_reasons(reasons):
         if part not in parts:
             parts.append(part)
     return "; ".join(parts)[:600] + ": a person merges it"
+
+
+# #1391: in a product (a repository other than the organisation's own,
+# named), the reasons ask for evidence instead of a person. What stays a
+# person's there is the engine's controls: the files that set the engine's
+# and the agents' rules (CONTROLS_ELSEWHERE: the policies, who decides and
+# the agents' settings) and anything scripts/no-widening.py reads as
+# widening (the organisation's block of AGENTS.md, a workflow that widens a
+# permission, a secret or a trigger, or what it cannot tell).
+CONTROLS_ELSEWHERE = RULES_ELSEWHERE
+# The test each reason asks (#1391), by the name a Spec's tests give it
+# (`- Access → <path>`, `- No way back → <path>`): Security asks Access's.
+REASON_TEST = {"Access": "Access", "Security": "Access", "No way back": "No way back"}
+# What each test must show, as a refusal names it.
+TEST_SHOWS = {"Access": "an unauthorised user is refused", "No way back": "the change, run on data, keeps what it must or can be restored"}
+
+
+def is_product(policy):
+    """Whether POLICY is in force in a product (#1391): a repository other
+    than the organisation's own, named (an unnamed one is neither, and
+    keeps every reason a person's)."""
+    return bool(policy.get("where")) and not policy.get("engine")
+
+
+def controls(policy, files, widening):
+    """The reasons that stay a person's in a product (#1391), as
+    person_reasons gives them: a file of CONTROLS_ELSEWHERE is Rules, and
+    each line of WIDENING (no-widening.py's, "unknown" included) its
+    reason. Pure."""
+    held = [r for r in person_reasons(policy, [], [], widening, [])]
+    shown = {(r, f) for r, f, _ in held}
+    for f in files or []:
+        if any(fnmatch.fnmatch(f, p) for p in CONTROLS_ELSEWHERE) and ("Rules", f) not in shown:
+            held.append(("Rules", f, "it changes the engine's controls"))
+            shown.add(("Rules", f))
+    return held
+
+
+def asks_of(reasons, answered):
+    """What each reason asks before a product's pull request merges
+    (#1391), as [{reason, file, why, second, test}]: REASONS from git
+    (person_reasons) ask a second review and, for Access, Security and No
+    way back, their test (REASON_TEST); ANSWERED (review_reasons' tuples)
+    the same for a `yes`, and a second review alone for an `unsure` or no
+    answer. [] when nothing holds: no second review is paid for. Pure."""
+    out = []
+    for name, where, why in list(reasons or []):
+        out.append({"reason": name, "file": where, "why": why, "second": True, "test": REASON_TEST.get(name)})
+    for name, where, why in list(answered or []):
+        said = str(why).startswith("the review says so")
+        out.append({"reason": name, "file": where, "why": why, "second": True, "test": REASON_TEST.get(name) if said else None})
+    return out
+
+
+def evidence_asked(reasons, record):
+    """asks_of REASONS (person_reasons, from git) and of the review's
+    RECORD at the head (review_reasons). Pure."""
+    return asks_of(reasons, review_reasons(record))
 
 
 def lane_app(origin):

@@ -877,6 +877,98 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     return unmet
 
 
+REASON_LINE = re.compile(r"^\s*[-*]\s*(Access|Security|No way back)\s*(?:→|->)\s*(.+)$", re.M)
+
+
+def reason_tests(body):
+    """{reason: [path]} of the reasons' tests the Spec's tests name (#1391):
+    a line `- Access → <path>` (Security's counts as Access's) or `- No way
+    back → <path>`. Read from the sealed Spec, never from the pull request's
+    text. Pure."""
+    sections, _ = schema.parse(body)
+    tests = next((t for h, t in sections if h == "Spec: tests"), "")
+    out = {}
+    for name, rest in REASON_LINE.findall(tests):
+        key = autonomy.REASON_TEST.get(name, name)
+        for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", rest):
+            if TESTISH.search(p) and p not in out.setdefault(key, []):
+                out[key].append(p)
+    return out
+
+
+def test_run_problem(path, head_files, changed, checks, required, decl, pr_type, at):
+    """Why the test at PATH proves nothing at the head (#842, #1391), or ""
+    when a required check that runs it concluded success. CHECKS None (the
+    old callers) asks only that it be there and changed."""
+    if path not in head_files or (changed is not None and path not in changed):
+        return f"`{path}` is not a test the pull request adds or changes"
+    if checks is None:
+        return ""
+    check = check_of(decl, path, pr_type)
+    if check is None:
+        return f"no required check runs `{path}`"
+    if check not in (required or []):
+        return f"`{check}` is not a required check"
+    if checks.get(check) == "success":
+        return ""
+    if check not in checks:
+        return f"`{check}` did not run{at}"
+    if checks.get(check) in (None, "pending"):
+        return f"`{check}` is pending{at}"
+    return f"`{check}` concluded {checks[check]}{at}"
+
+
+def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second):
+    """What evidence ASKS (autonomy.asks_of) lack at the head (#1391), one
+    line each, [] when every ask is met. A second review: SECOND, its record
+    at the head (dx-second-review-record), present, of this head, not
+    blocking, and, for a reason whose test is asked, finding that test
+    proves it (`proves`: {access: true}). A reason's test: named in the
+    sealed Spec (reason_tests), else by the second review (`tests`:
+    {access: [path]}), added or changed by the pull request, and run green
+    at the head by its required check. Nothing written in the issue, the pull
+    request or the code counts. Pure."""
+    if not asks:
+        return []
+    at = f" at {head_sha}" if head_sha else " at the head"
+    out = []
+    record = second if isinstance(second, dict) else None
+    if record is not None and head_sha and record.get("sha") and record.get("sha") != head_sha:
+        record = None
+    if any(a.get("second") for a in asks):
+        why = ", ".join(dict.fromkeys(f"{a['reason']}" + (f" ({a['file']})" if a.get("file") else "") for a in asks if a.get("second")))
+        if record is None:
+            out.append(f"a second review, by another model, has not judged it{at} ({why[:300]})")
+        elif record.get("blocking") is not False:
+            out.append("the second review blocks it" if record.get("blocking") is True else "the second review gave no verdict")
+    named = reason_tests(body)
+    proves = (record or {}).get("proves") if isinstance((record or {}).get("proves"), dict) else {}
+    found = (record or {}).get("tests") if isinstance((record or {}).get("tests"), dict) else {}
+    seen = set()
+    for a in asks:
+        test = a.get("test")
+        if not test or test in seen:
+            continue
+        seen.add(test)
+        shows = autonomy.TEST_SHOWS.get(test, "it")
+        where = f" ({a['file']})" if a.get("file") else ""
+        key = {"Access": "access", "No way back": "no-way-back"}.get(test, test)
+        # The sealed Spec's line first; else the test the second review
+        # names (a model that read the diff, never the pull request's text).
+        paths = named.get(test) or [p for p in (found.get(key) or []) if isinstance(p, str) and TESTISH.search(p)][:5]
+        if not paths:
+            out.append(f"{a['reason']}{where}: no test that {shows} (named on a `- {test} → <test>` line of the Spec's tests, or by the "
+                       "second review)")
+            continue
+        problems = [test_run_problem(p, set(head_files), changed, checks, required, decl, pr_type, at) for p in paths]
+        if all(problems):
+            out.append(f"{a['reason']}{where}: its test that {shows}: {problems[0]}")
+            continue
+        if record is not None and proves.get(key) is not True:
+            out.append(f"{a['reason']}{where}: the second review does not find that its test shows {shows}")
+    return out
+
+
 def criteria_evidence(body, head_files, changed=None, checks=None, required=None, decl=None, pr_type=""):
     """The ids of the criteria not met (criteria_unmet)."""
     return [i for i, _ in criteria_unmet(body, head_files, changed, checks, required, decl, pr_type)]
@@ -1843,6 +1935,87 @@ OPEN_PRS = """query($o: String!, $n: String!) {
 }"""
 
 
+# #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
+# changes, so a verdict an older engine gave is decided again.
+DECIDE_VERSION = "1391.1"
+
+
+def verdict_digest(text=None, version=DECIDE_VERSION):
+    """The digest of the policy a verdict was decided under (#1391 C7):
+    policy/autonomy.yml's TEXT (this checkout's when None) and decide's
+    rules (DECIDE_VERSION), 16 hex characters."""
+    if text is None:
+        try:
+            with open(os.path.join(HERE, "..", "policy", "autonomy.yml"), encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+    return hashlib.sha256(f"{version}\n{text}".encode("utf-8")).hexdigest()[:16]
+
+
+def record_at(comments, head, bot=None):
+    """The review's record at HEAD (#1391 C7): the last one dilux-bot's
+    review summaries carry whose `sha` is HEAD; None without one. Pure."""
+    bots = (bot,) if bot else (org.APP, org.BOT)
+    found = None
+    for c in comments or []:
+        body = str((c or {}).get("body") or "")
+        if (c.get("user") or {}).get("login") not in bots or not body.startswith(REVIEW_MARK):
+            continue
+        for raw in REVIEW_RECORD.findall(body):
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and head and record.get("sha") == head:
+                found = record
+    return found
+
+
+def stale_verdicts(boards, records, digest):
+    """The open pull requests whose verdict "a person merges it" came from
+    another policy (#1391 C7): BOARDS [{number, head, board}], whose board
+    holds `person_merges` at that head under a `person_merges_policy` other
+    than DIGEST (none: older than #1391), and not re-decided for DIGEST yet
+    (`verdict_rerun_policy`). RECORDS {number: the review's record at the
+    head}: one without `reasons` asks for the review again first
+    (`rereview`), else the decision runs again (`redecide`). Pure."""
+    out = []
+    for item in boards or []:
+        board = item.get("board") if isinstance(item.get("board"), dict) else {}
+        head = str(item.get("head") or "")
+        if not head or not board.get("person_merges") or board.get("person_merges_head") != head:
+            continue
+        if board.get("person_merges_policy") == digest or board.get("verdict_rerun_policy") == digest:
+            continue
+        record = (records or {}).get(item.get("number"))
+        has = isinstance(record, dict) and isinstance(record.get("reasons"), dict) and bool(record["reasons"])
+        out.append({"number": item.get("number"), "head": head, "action": "redecide" if has else "rereview"})
+    return out
+
+
+def stale_rereview(repo, n, head, board, digest):
+    """#1391 C7: a full review asked for pull request N at HEAD, whose
+    verdict came from another policy, then `verdict_rerun_policy` = DIGEST
+    on its board, in that order: a review that could not be asked for
+    leaves the mark unwritten, so the next sweep tries again. The ask is
+    forced: the board's `rereview` key may be left by an ask that failed
+    after writing it, which must not read as done. True when both were
+    done."""
+    try:
+        rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board, force=True)
+    except (RuntimeError, ValueError, KeyError) as err:
+        print(f"::warning::#{n}: the review could not be asked for ({str(err)[:200]}); the next sweep tries again.")
+        return False
+    print(f"#{n}: its verdict came from another policy: a full review is asked for, and its decision follows.")
+    try:
+        set_board(repo, n, "pr", verdict_rerun_policy=digest)
+    except RuntimeError as err:
+        print(f"::warning::#{n}: {str(err)[:200]}")
+        return False
+    return True
+
+
 def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
@@ -1854,6 +2027,7 @@ def sweep_decision_rerun(repo, latest_ref):
     data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
     nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
     failed = []
+    digest = verdict_digest()
     for node in nodes:
         if not isinstance(node, dict) or node.get("isDraft", True):
             continue
@@ -1876,6 +2050,25 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"#{n}: its board was edited by hand: nothing re-run.")
             continue
         what, why = decision_rerun(node, st, latest_ref)
+        # #1391 C7: a verdict an older policy gave is decided again, once
+        # per digest: a review first when its record lacks the `reasons`.
+        # `verdict_rerun_policy` is written only once its action was taken
+        # (the review asked for, or the decision re-run), so a failure, or
+        # a head with no completed run yet, is tried again by the next sweep.
+        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what else []
+        if stale:
+            try:
+                comments = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100") or "[]")
+                stale = stale_verdicts([{"number": n, "head": head, "board": st}], {n: record_at(comments, head)}, digest)
+            except (RuntimeError, ValueError) as err:
+                print(f"::warning::#{n}: its stale verdict could not be handled ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+                continue
+            if stale and stale[0]["action"] == "rereview":
+                if not stale_rereview(repo, n, head, st, digest):
+                    failed.append(n)
+                continue
+            what, why = "rerun", "its verdict came from another policy: it is decided again"
         print(f"#{n}: {what or 'nothing'}: {why}")
         if what != "rerun":
             continue
@@ -1890,16 +2083,27 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
             continue
         run_id, job_id = found
+        done = {}
         try:
             gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
             print(f"#{n}: the decision of run {run_id} runs again.")
+            if stale:
+                done["verdict_rerun_policy"] = digest
         except RuntimeError as err:
+            if stale:
+                # A stale verdict whose run is too old to re-run: a full
+                # review asks for a new decision instead; marked only when
+                # it was asked for.
+                print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}): a full review is asked for instead.")
+                if not stale_rereview(repo, n, head, st, digest):
+                    failed.append(n)
+                continue
             # Refused (a run too old to re-run, say): tried once for this
             # head and release all the same, so the sweep never asks again
             # every hour; the board still says what waits.
             print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}); a person or a new push decides it.")
         try:
-            set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None)
+            set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None, **done)
         except RuntimeError as err:
             print(f"::warning::{str(err)[:200]}")
             failed.append(n)
@@ -2950,6 +3154,11 @@ def next_step(state):
         if rnd > rounds:
             return wait("claim", "anyone", f"its last round ended without a result and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "retry": True, "why": "a silent end: one round from that run's log"}
+    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
+        # #1391 C8: its Spec no longer matches the Spec's seal: the engine
+        # checks it against G3 again, with the PRD as sealed, and seals it
+        # again (respec-run); no round, no person.
+        return {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
     if pr.get("refusal_fix_head") and pr.get("refusal_fix_head") == pr.get("head"):
         # #1345 C3: G7 refused it at this head for a finding a round can
         # fix (refusal-fix): a counted round that fixes it.
@@ -4598,10 +4807,54 @@ def review_record(path):
     return record if isinstance(record, dict) else None
 
 
+def second_review_asked(policy, files, labels, sensitive, record, body=""):
+    """Whether the second review, by another model, is paid for (#1391 C6):
+    only in a product (autonomy.is_product), and only when a reason asks
+    for one (autonomy.evidence_asked: git's reasons from FILES, LABELS and
+    SENSITIVE, and the first review's RECORD at the head) or the issue
+    (BODY) is marked Critical. Every `no` and nothing from git: False.
+    The controls (a person's anyway) ask none. Pure."""
+    if not autonomy.is_product(policy):
+        return False
+    if autonomy.controls(policy, files, []):
+        return False
+    reasons = autonomy.person_reasons(policy, files, labels, [], sensitive)
+    return bool(autonomy.evidence_asked(reasons, record)) or criticality(body or "") == "critical"
+
+
+SECOND_MARK = "<!-- dx-second-review -->"
+SECOND_RECORD = re.compile(r"<!-- dx-second-review-record (\{.*?\}) -->")
+
+
+def second_record(answer, head):
+    """The second review's record (#1391), from its structured ANSWER, for
+    HEAD: {sha, blocking, proves, tests, summary}; a missing or malformed
+    answer blocks, so nothing merges on it. Pure."""
+    answer = answer if isinstance(answer, dict) else {}
+    proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
+    tests = answer.get("tests") if isinstance(answer.get("tests"), dict) else {}
+    return {"sha": head, "blocking": answer.get("blocking") is not False,
+            "proves": {k: proves.get(k) is True for k in ("access", "no-way-back")},
+            "tests": {k: [str(p)[:200] for p in (tests.get(k) or []) if isinstance(p, str)][:5] for k in ("access", "no-way-back")},
+            "summary": one_line(str(answer.get("summary") or ""), 1500)}
+
+
+def second_comment(record, run_url=""):
+    """The second review's comment on the pull request (#1391): what it
+    found, and its record for G7. Pure."""
+    said = "does not block" if record.get("blocking") is False else "blocks"
+    proved = ", ".join(k for k, v in (record.get("proves") or {}).items() if v) or "nothing"
+    run = f" ([run]({run_url}))" if run_url else ""
+    text = (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
+            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n\n"
+            f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
+    return text
+
+
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False):
+           review_reasons=False, second_review=False):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -4642,7 +4895,14 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     answers, autonomy.review_reasons, or False when not asked, the old
     callers), named with its file; security-sensitive code holds there
     only when it is about access. widening None (the old callers) is
-    "unknown" to the golden rule and asks no reason of its own."""
+    "unknown" to the golden rule and asks no reason of its own.
+    #1391: in a product (autonomy.is_product) only the engine's controls
+    (autonomy.controls) are a person's; every other reason asks for
+    evidence (autonomy.asks_of): a second review, SECOND_REVIEW its record
+    at the head (None: none; False: not asked, the old callers), and the
+    reason's test, run green by a required check (evidence_missing).
+    What is missing is refused as "evidence missing: …", which
+    fixable_refusal sends back to the autopilot as a round."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -4673,10 +4933,22 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         if ev.get("spec") and repro_outcome != "passed":
             return False, (f"the reproduction test {ev['test']} did not pass when G7 ran it the {ev['way']} way at the head "
                            f"({repro_outcome or 'not run'})")
-    if criticality(body) == "critical":
-        return False, "the issue is marked Critical: a person merges it"
     person_lane = lane_name in autonomy.PERSON_LANES
-    if person_lane:
+    # #1391: a product's pull request of an issue a person accepted.
+    product = person_lane and autonomy.is_product(policy)
+    critical = criticality(body) == "critical"
+    if critical and not product:
+        return False, "the issue is marked Critical: a person merges it"
+    asks = []
+    if product:
+        held = autonomy.controls(policy, files, ["unknown"] if widening is None else list(widening))
+        if held:
+            return False, autonomy.say_reasons(held)
+        reasons = autonomy.person_reasons(policy, files, list(issue_labels or []) + list(pr_labels or []), [], sensitive)
+        asks = autonomy.asks_of(reasons, [] if review_reasons is False else review_reasons)
+        if critical:
+            asks.append({"reason": "Critical", "file": "", "why": "the issue is marked Critical", "second": True, "test": None})
+    elif person_lane:
         # #1344: the four reasons read from git and GitHub, before anything
         # else (the review's answers come after its blocking and caps); the
         # review's `no` never cancels one of them.
@@ -4685,7 +4957,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         if reasons:
             return False, autonomy.say_reasons(reasons)
     held = [l for l in issue_labels if l in (policy.get("person-merges") or ["security"])]
-    if held:
+    if held and not product:
         return False, f"the issue is labelled {held[0]}: a person merges it"
     import fnmatch
     # The repository's own protected set (#561, autonomy.protected_paths):
@@ -4722,7 +4994,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, f"complexity {complexity} is above the lane's {caps.get('max-complexity', 'none')}"
     # #1344: the reasons the review answers (its record at this head): one
     # answered yes or unsure, or not at all, is a person's.
-    if person_lane and review_reasons is not False and review_reasons:
+    if person_lane and not product and review_reasons is not False and review_reasons:
         return False, autonomy.say_reasons(list(review_reasons))
     # G3 again, by the issue's Type: a Feature's Spec has its phases (#193).
     g3 = schema.check(body, "spec", issue_type=issue_type or None, threats=list(threats or []))
@@ -4752,7 +5024,21 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, "no test at the head for " + ", ".join(absent) + " (G6)"
     if unmet:
         return False, "; ".join(why for _, why in unmet) + " (G6)"
+    if product:
+        missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
+                                   None if second_review is False else second_review)
+        # C5: each criterion's test must fail at the base and pass at the
+        # head, which "Test first" checks of a `fix` or `feat` pull request.
+        if head_checks is not None and pr_type in test_first.TESTED and head_checks.get(TEST_FIRST_CHECK) != "success":
+            at = f" at {head_sha}" if head_sha else " at the head"
+            state = head_checks.get(TEST_FIRST_CHECK)
+            said = "did not run" if state is None else ("is pending" if state == "pending" else f"concluded {state}")
+            missing.insert(0, f"`{TEST_FIRST_CHECK}` {said}{at}: each criterion's test must fail at the base and pass at the head")
+        if missing:
+            return False, EVIDENCE_MISSING + "; ".join(missing)
     passed = ", its required check green at the head" if head_checks is not None else ""
+    if asks:
+        passed += ", its evidence for " + ", ".join(dict.fromkeys(a["reason"] for a in asks)) + " (a second review and the reasons' tests)"
     if head_checks is not None and fixed:
         tests = next((t for h, t in schema.parse(body)[0] if h == "Spec: tests"), "")
         if any(is_fixed(fixed, p) for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", tests)):
@@ -5990,6 +6276,8 @@ def describe_fix_apply(repo, pr, head, body, board, issue, issue_labels, cap=Non
     return True
 
 
+# #1391: how decide starts a product's refusal for evidence it lacks.
+EVIDENCE_MISSING = "evidence missing: "
 REFUSAL_CRITERIA = re.compile(r"^the review does not find .+ met \(G6\)$")
 REFUSAL_UNTESTED = re.compile(r"(?:no required check runs `[^`]+`|`[^`]+` is not a required check)")
 
@@ -5999,8 +6287,11 @@ def fixable_refusal(why):
     decide's reason: `criteria` (the review does not find a criterion
     met), `description` (the description does not match the code),
     `untested` (a criterion's test no required check runs, criteria_unmet),
-    or "" for anything else, which stays a person's. Pure."""
+    `evidence` (#1391: a product's reason lacks its evidence, decide), or
+    "" for anything else, which stays a person's. Pure."""
     why = str(why or "").strip()
+    if why.startswith(EVIDENCE_MISSING):
+        return "evidence"
     if why == "the description does not match the code":
         return "description"
     if REFUSAL_CRITERIA.match(why):
@@ -6037,6 +6328,117 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     set_board(repo, pr, "pr", refusal_fix_head=head, refusal_fix_kind=kind, refusal_fix_why=one_line(why, 500), refusal_fix_rounds=done,
               **(extra or {}))
     return "asked"
+
+
+def evidence_pieces(why):
+    """The pieces of evidence a refusal "evidence missing: …" names
+    (#1391), one each. Pure."""
+    why = str(why or "")
+    if why.startswith(EVIDENCE_MISSING):
+        why = why[len(EVIDENCE_MISSING):]
+    out, depth, cur = [], 0, ""
+    for ch in why:
+        depth += ch in "(`" and 1 or 0
+        depth -= ch in ")" and 1 or 0
+        if ch == ";" and depth <= 0:
+            out.append(cur.strip())
+            cur, depth = "", 0
+            continue
+        cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return [p for p in out if p]
+
+
+def evidence_question(piece):
+    """The question, answered in words, that would let the autopilot get
+    the evidence PIECE lacks (#1391 C10). Pure."""
+    if "unauthorised user is refused" in piece:
+        return "Which behaviour shows an unauthorised user is refused here, and for whom?"
+    if "can be restored" in piece or piece.startswith("No way back"):
+        return "Which data must the change keep, or how is it brought back, so a test can show it?"
+    if TEST_FIRST_CHECK in piece:
+        return "Which behaviour does the change bring that its test fails on without it?"
+    if "second review" in piece:
+        return "What should the second reviewer know of the change's purpose that the issue does not say?"
+    return "What would show this, in a test the autopilot can write?"
+
+
+def evidence_stop_text(why, pr):
+    """The issue's comment when a product's pull request PR spent its rounds
+    still lacking evidence (#1391 C10): each missing piece, the question
+    that would let the autopilot get it, answered in words, and nothing
+    that asks for a person's review or merge. Pure."""
+    pieces = evidence_pieces(why)[:8] or [one_line(why, 300)]
+    lines = "\n".join(f"- {one_line(p, 300)}" for p in pieces)
+    asks = "\n".join(f"- {q}" for q in dict.fromkeys(evidence_question(p) for p in pieces))
+    why = (f"#{pr} spent its rounds and the evidence below is still missing, so it does not merge. Evidence decides it here, not a "
+           f"person.\n\n{lines}\n\nWhat would let the autopilot write the tests that show it:\n\n{asks}")
+    # #1062 C5: every stop that adds `needs-human` goes through stop_body.
+    return stop_body(why, f"::error::G7 refused #{pr}: {one_line(pieces[0], 240)}",
+                     f"answer the questions above in words on #{pr}; the autopilot goes on from your answer and writes the tests.")
+
+
+def evidence_stop_apply(repo, pr, issue, why):
+    """#1391 C10: the stop of a product's pull request PR whose rounds ran
+    out while G7 still refuses it for missing evidence: evidence_stop_text
+    on its issue ISSUE and `needs-human` on PR, the stop path's label.
+    False when WHY is not such a refusal. Raises when a write fails."""
+    if fixable_refusal(why) != "evidence" or not issue:
+        return False
+    gh("issue", "comment", str(issue), "--repo", repo, "--body", evidence_stop_text(why, pr))
+    gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    return True
+
+
+def respec_apply(repo, pr, head, board, issue, issue_labels):
+    """#1391 C8, for auto-merge.yml: the Spec on the issue pull request
+    `pr` closes no longer matches its seal (receipts.py verify-spec):
+    `autopilot:continue` on the issue and `respec_head` = head on the
+    board, whose run's next-step answers `spec` (as `respec`); once per
+    head. True when it asked. Raises when a write fails."""
+    board = board if isinstance(board, dict) else {}
+    if not head or not issue or board.get("respec_head") == head:
+        return False
+    if "autopilot:continue" not in (issue_labels or []):
+        gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    set_board(repo, pr, "pr", respec_head=head)
+    return True
+
+
+def respec_problems(body, issue_type=""):
+    """G3 again on the Spec in BODY (#1391 C8), by the issue's Type: its
+    errors, [] when it passes. The PRD is the sealed one: next_step waits
+    on a maintainer when it is not. Pure."""
+    g3 = schema.check(body or "", "spec", issue_type=issue_type or None)
+    return [] if g3["ok"] else list(g3["errors"])[:10]
+
+
+def respec_editors(edits, bots):
+    """#1391 C8: who edited the issue's body since the bot last wrote it
+    (the Spec appended, or sealed again), from its `userContentEdits`
+    nodes (editedAt, editor.login) in any order: the logins, "" for an
+    editor GitHub no longer names; every edit when the bot never wrote it.
+    The bots' own edits (BOTS) are left out. Pure."""
+    nodes = [(at, n) for n in edits or () if isinstance(n, dict) and (at := _edit_time(n.get("editedAt"))) is not None]
+    login = lambda n: str((n.get("editor") or {}).get("login") or "")
+    last_bot = max((at for at, n in nodes if login(n) in bots), default=None)
+    return [login(n) for at, n in sorted(nodes, key=lambda x: x[0]) if login(n) not in bots and (last_bot is None or at > last_bot)]
+
+
+def respec_refusal(editors, deciders):
+    """#1391 C8: why the Spec on the issue is not sealed again by the
+    engine, "" when it may be: every edit since the bot last wrote it was
+    by someone who decides here (DECIDERS, `who-decides`); an edit by
+    anyone else, by an account GitHub no longer names, or none that can be
+    read (EDITORS empty) is not blessed by G3 alone. Pure."""
+    if not editors:
+        return "no edit of the issue since its Spec was written could be read, so who changed the Spec is not known"
+    others = sorted({f"@{e}" if e else "a deleted account" for e in editors if not e or e not in (deciders or ())})
+    if others:
+        return f"its Spec was edited by {', '.join(others)}, who does not decide here (`who-decides`)"
+    return ""
 
 
 def refusal_of(board, head):
@@ -6132,7 +6534,7 @@ def rereview_body(body):
     return f"{REREVIEW_MARK}\n{body}"
 
 
-def rereview_apply(repo, pr, head, body, board):
+def rereview_apply(repo, pr, head, body, board, force=False):
     """#1345 C5: G7 refused pull request `pr` at `head` because its
     description changed after the review. A job of the run deciding cannot
     be re-run while it runs, and a re-run reads the old event's body and
@@ -6144,10 +6546,14 @@ def rereview_apply(repo, pr, head, body, board):
     decision read the new text. Once per change: the board's `rereview`,
     `<head>:<body_text(rereview_text(body))>`, written first, so the edit
     it makes itself asks for nothing more. True when it asked; False when
-    that change was asked for already. Raises when a write fails."""
+    that change was asked for already. Raises when a write fails. FORCE
+    (the sweep's stale verdict, #1391 C7) asks even when the key is there:
+    the key is written before the label and the body, so a matching key
+    may be an ask that failed half-way, and a False return there would be
+    read as done."""
     board = board if isinstance(board, dict) else {}
     key = f"{head}:{body_text(rereview_text(body))}"
-    if not head or board.get("rereview") == key:
+    if not head or (board.get("rereview") == key and not force):
         return False
     set_board(repo, pr, "pr", rereview=key)
     gh("label", "create", "review:full", "--color", "5319E7", "--description", "Ask the Claude review for a full pass on the next push",
@@ -6692,6 +7098,16 @@ def refusal_note(refusal):
     kind = refusal["kind"]
     if kind == "description":
         return f"G7, the merge decision, refused to merge it: {why}."
+    if kind == "evidence":
+        return (f"G7, the merge decision, refused to merge it: {why}. This change touches a reason (Security, Access, Rules or No way "
+                "back) that is proved by evidence, not by a person (#1391). For Access or Security, add a test that shows an unauthorised "
+                "user is refused; for No way back, a test that runs the change on data and shows what is kept, or that it can be restored. "
+                "Put it where a required check runs it (the `test-first:` declaration maps its path to that check). G7 finds it where the "
+                "issue's sealed Spec: tests names it (`- Access → <path>`, `- No way back → <path>`), or else where the second review, by "
+                "another model, names it in its record after reading the diff on the new head; the pull request's description is not read "
+                "for it, so a test the Spec does not name must plainly prove the reason in its own code. When `" + TEST_FIRST_CHECK + "` did not pass, a criterion's test also passes without the change (or "
+                "did not run): make each one fail at the base and pass at the head, on what the criterion asks. When no test can show it, "
+                "stop and say which behaviour would.")
     if kind == "criteria":
         return (f"G7, the merge decision, refused to merge it: {why}. The review's record at its head judged each acceptance criterion, and "
                 f"its summary in `{IO_DIR}/review.md` says what it did not find. Make each of those criteria met by the code and its test, "
@@ -8332,7 +8748,7 @@ Clamp the value in Sum::add.
                                                     sfiles, head + ["scripts/x.py"], "", widening=[])
     check("#561 C4 decide: scripts/ in a product repository that declares nothing merges by the lane's caps (high, #1344)",
           (sdec("o/product")[0], sdec("o/product", risk="high")[0]), (True, True))
-    check("#561 C4 decide: scripts/ in a product repository that declares it protected is a person's; in the organisation's own it merges (#1229)",
+    check("#561 C4 decide: scripts/ in a product repository that declares it protected asks evidence (#1391); in the organisation's own it merges (#1229)",
           (sdec("o/product", {"constitution": ["scripts/**"]})[0], sdec(sys.modules["org"].CENTRAL)[0], "scripts/x.py" in sdec("o/product", {"constitution": ["scripts/**"]})[1]),
           (False, True, True))
     # #1229: a person's accepted issue in the organisation's own repository.
@@ -13264,6 +13680,96 @@ def main(argv):
             return 1
         print(f"#{pr}: its description changed after the review: a full review of {head[:12]} is asked for (review:full and an edit).")
         return 0
+    if argv[:1] == ["evidence-stop"]:
+        # #1391 C10, for auto-merge.yml once refusal-fix asked no round (the
+        # rounds spent): WHY, G7's evidence refusal, on the issue PR closes
+        # with its questions, and `needs-human`. Exit 0 when it stopped, 1
+        # when it is not such a refusal (a person merges, as before).
+        why = os.environ.get("WHY", "")
+        try:
+            if fixable_refusal(why) != "evidence":
+                print(f"not a refusal for evidence: {why}")
+                return 1
+            info = pr_json(repo, pr, "isDraft,author,labels,closingIssuesReferences")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+            if not issues or not evidence_stop_apply(repo, pr, issues[0]["number"], why):
+                print("no issue to say it on")
+                return 1
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the stop could not be written ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its rounds are spent and its evidence is missing: the issue says which, with its questions.")
+        return 0
+    if argv[:1] in (["respec"], ["respec-run"]):
+        # #1391 C8. `respec`, for auto-merge.yml: the Spec is not the one
+        # sealed at G3: respec_apply on the bot's own ready autopilot pull
+        # request PR at HEAD; exit 0 when asked, 1 when a person merges.
+        # `respec-run`, for autopilot.yml's prep on next-step's `respec`:
+        # when every edit of the issue since the bot last wrote it is by
+        # someone who decides (respec_editors, respec_refusal), G3 again
+        # on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
+        # the Spec sealed again (receipts.py seal-spec), `respec_head`
+        # cleared and the description's mark toggled, so the edit decides
+        # it again with the review's verdict reused (exit 0); else its
+        # errors (exit 1).
+        head = os.environ.get("HEAD", "")
+        try:
+            info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences,body")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            board, intact = board_state(repo, pr, "pr")
+            if not intact:
+                print(f"#{pr}'s board was edited by hand: a person merges")
+                return 1
+            if argv[0] == "respec":
+                if head and info.get("headRefOid") != head:
+                    print(f"#{pr}'s head moved past {head[:12]}: the new head is decided again")
+                    return 1
+                issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+                issue = issues[0]["number"] if issues else None
+                issue_labels = json.loads(gh("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")) if issue else []
+                with contextlib.redirect_stdout(sys.stderr):
+                    asked = respec_apply(repo, pr, info.get("headRefOid") or head, board, issue, issue_labels)
+                print(f"#{pr}: its Spec no longer matches its seal: G3 runs again on it" if asked else f"#{pr}: G3 was already asked for again at this head")
+                return 0 if asked else 1
+            # Only an edit by someone who decides is sealed again: G3
+            # checks the Spec's form, not who wrote its Access or No way
+            # back lines.
+            owner, _, name = repo.partition("/")
+            data = json.loads(gh("api", "graphql", "-f", f"query={EDITS_QUERY}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))
+            editors = respec_editors(data["data"]["repository"]["issue"]["userContentEdits"]["nodes"] or [], BOT_LOGINS)
+            r = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "list", "answer"], env=dict(os.environ, NUMBER=str(number)),
+                               input="\n".join(e for e in editors if e) + "\n", capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"who decides could not be read ({(r.stderr or r.stdout).strip()[:300]})")
+                return 1
+            refused = respec_refusal(editors, {l.strip() for l in r.stdout.splitlines() if l.strip()})
+            if refused:
+                print(f"the Spec is not sealed again: {refused}")
+                return 1
+            spec = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
+            problems = respec_problems(spec, os.environ.get("ISSUE_TYPE", ""))
+            if problems:
+                print("the Spec on the issue does not pass G3: " + "; ".join(problems)[:400])
+                return 1
+            env = dict(os.environ, NUMBER=str(number))
+            r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "seal-spec"], env=env, capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"the Spec could not be sealed again ({(r.stderr or r.stdout).strip()[:300]})")
+                return 1
+            set_board(repo, pr, "pr", respec_head=None)
+            set_body(repo, pr, rereview_body(info.get("body") or ""))
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"G3 could not run again ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its Spec passes G3 and is sealed again: the decision runs again.")
+        return 0
     if argv[:1] == ["refusal-fix"]:
         # #1345 C3, C4, for auto-merge.yml's decision: G7 refused pull
         # request PR at HEAD for WHY. When a round can fix it
@@ -14234,6 +14740,22 @@ def main(argv):
                          retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal,
                          red_checks=red))
         return 0
+    if argv[:1] == ["second-asked"]:
+        # #1391 C6, for claude-review.yml: whether the second review runs.
+        read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+        asked = second_review_asked(pol, read_lines("FILES"), read_lines("ISSUE_LABELS") + read_lines("PR_LABELS"), read_lines("SENSITIVE"),
+                                    review_record(os.environ.get("CRITERIA_VERDICT", "")), body)
+        print("true" if asked else "false")
+        return 0
+    if argv[:1] == ["second-comment"]:
+        # #1391: the second review's comment from its structured answer
+        # (ANSWER, a JSON file) for HEAD; printed, posted by the workflow.
+        try:
+            answer = json.loads(open(os.environ.get("ANSWER", ""), encoding="utf-8").read() or "null")
+        except (OSError, ValueError):
+            answer = None
+        print(second_comment(second_record(answer, os.environ.get("HEAD", "")), os.environ.get("RUN_URL", "")))
+        return 0
     if argv[:1] == ["decide"]:
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
         ok, why = decide(pol, body, os.environ.get("RISK", ""), os.environ.get("COMPLEXITY", ""), os.environ.get("BLOCKING", ""),
@@ -14244,7 +14766,8 @@ def main(argv):
                          **check_evidence(os.environ, repo),
                          threats=g3_threats(body, read_lines("FILES"), os.environ.get("KIND", ""), read_lines("THREATS")),
                          pr_labels=read_lines("PR_LABELS"),
-                         review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))))
+                         review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))),
+                         second_review=review_record(os.environ.get("SECOND_REVIEW", "")))
         print(why)
         return 0 if ok else 1
     print(__doc__, file=sys.stderr)

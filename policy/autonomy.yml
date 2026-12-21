@@ -312,6 +312,13 @@ lanes:
   # (what the engine or the agents follow) and No way back (data deleted,
   # a change that cannot be undone). A repository's .github/autonomy.yml
   # can still lower `merge`.
+  # #1391: in a product (every adopted repository but DiluxOne/.github) the
+  # reasons ask for evidence instead of a person (scripts/autonomy.py
+  # evidence_asked; a second review by another model, and the reason's
+  # test run green by a required check), and so does a Critical issue;
+  # only the engine's controls (CONTROLS_ELSEWHERE, the dx:org block, a
+  # workflow that widens) stay a person's. In DiluxOne/.github nothing
+  # changes. The same holds for `delegated`.
   human-issue:
     description: An issue a person accepted, worked by the autopilot (#83) to a merged pull request unless it is marked Critical or one of the four reasons holds (Security, Access, Rules, No way back).
     accept: human

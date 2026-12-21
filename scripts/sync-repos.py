@@ -3139,6 +3139,32 @@ def sync_required_checks(full, contexts, mine, dry):
     print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {', '.join(contexts)}")
 
 
+def pack_checks_unrequired(decl, required):
+    """The `check:` names of a `test-first:` declaration DECL (its pack's,
+    repos.yml's and the repository's) that are not one of REQUIRED, the
+    repository's required checks (#1391 C9): a test such a check runs
+    cannot meet G7. Sorted, each once. Pure."""
+    want = {str(e["check"]).strip() for e in (decl or {}).get("tests") or []
+            if isinstance(e, dict) and isinstance(e.get("check"), str) and e["check"].strip()}
+    return sorted(want - set(required or []))
+
+
+def report_pack_checks(full, name, mine):
+    """Prints the pack's `check:` names that are not a required check of
+    the repository (#1391 C9): it fails nothing and changes no ruleset."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        ap = importlib.util.module_from_spec(importlib.util.spec_from_file_location("autopilot_checks", os.path.join(os.path.dirname(os.path.abspath(__file__)), "autopilot.py")))
+        ap.__spec__.loader.exec_module(ap)
+        decl = ap.test_declaration(full, {})
+    except Exception as err:  # noqa: BLE001  a report, never a failure
+        print(f"  the pack's test checks could not be read ({str(err)[:200]})")
+        return
+    required = {c for r in mine if r.get("enforcement") == "active" for c in required_checks(r)}
+    for check in pack_checks_unrequired(decl, required):
+        print(f"  the pack's test check \"{check}\" is not a required check of {name}: a test it runs cannot meet G7")
+
+
 def sync_own_checks(repo, dry):
     """Creates "own checks" where the kind asks for it and there is none: the
     pack's jobs' checks on the last merged pull requests, plus every check
@@ -3196,6 +3222,8 @@ def sync_own_checks(repo, dry):
             gh("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-", input_text=json.dumps(body))
             print(f"  \"{OWN}\" created with {len(contexts)} checks")
         mine = mine + [{"id": None, **body}]
+    if spec:
+        report_pack_checks(full, repo["name"], mine)
     gone = set(below_php_floor([c for r in mine for c in required_checks(r)], php_floor_of(full, default),
                                set(spec.get("jobs") or []))) if spec else set()
     for rid, rname in superseded(repo["name"], mine, org_rulesets(), pipeline, gone):

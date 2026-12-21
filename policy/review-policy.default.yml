@@ -92,6 +92,14 @@ review:
   medium: { model: claude-sonnet-5-5, effort: medium }
   high:   { model: claude-sonnet-5-5, effort: high }
 
+# The second review (#1391): when a reason (Security, Access, Rules, No way
+# back) holds on a product's pull request of an issue a person accepted, or
+# the review is unsure, another model reviews the diff, the sealed PRD and
+# the Spec without seeing the first review's answer, and says whether the
+# reasons' tests prove them (claude-review.yml, job second-review). Only the
+# organisation sets it: a repository cannot pick its own second reviewer.
+second-review: { model: claude-opus-5-5, effort: high }
+
 # The most one review run may spend, in USD. A repository can lower or raise it.
 budget-usd: 3
 
