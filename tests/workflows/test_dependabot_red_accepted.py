@@ -244,42 +244,51 @@ OPEN_ = (True, "open")
 BASE = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": []}
 
 
+def held(name, what="dependabot_red_accept_step"):
+    """The pass's function WHAT, looked up so that its absence (the code as
+    it was) fails an assertion, not an AttributeError."""
+    found = getattr(load(name), what, None)
+    assert found is not None, f"the sweep's pass has no {what}"
+    return found
+
+
 def test_review_a_claimed_or_assigned_issue_is_neither_accepted_nor_started():
-    ap = load("autopilot_1474_held")
+    step_ = held("autopilot_1474_held")
     for seal in ("unsealed", "match"):
-        what, why = ap.dependabot_red_accept_step(dict(BASE, seal=seal, board={}, labels=["lane:dependabot-red", "claimed"]), OPEN_)
+        what, why = step_(dict(BASE, seal=seal, board={}, labels=["lane:dependabot-red", "claimed"]), OPEN_)
         assert what == "" and "claimed" in why
-        what, why = ap.dependabot_red_accept_step(dict(BASE, seal=seal, board={}, assignees=[{"login": "alice"}]), OPEN_)
+        what, why = step_(dict(BASE, seal=seal, board={}, assignees=[{"login": "alice"}]), OPEN_)
         assert what == "" and "@alice" in why
     # Nor told it is refused: a person has it.
-    assert ap.dependabot_red_accept_step(dict(BASE, seal="unsealed", board={}, labels=["lane:dependabot-red", "claimed"]), (False, "off"))[0] == ""
+    assert step_(dict(BASE, seal="unsealed", board={}, labels=["lane:dependabot-red", "claimed"]), (False, "off"))[0] == ""
 
 
 def test_review_a_pull_request_a_person_closed_is_not_started_again():
-    ap = load("autopilot_1474_closed")
-    what, why = ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, prs=[{"number": 31, "state": "CLOSED"}]), OPEN_)
+    step_ = held("autopilot_1474_closed")
+    what, why = step_(dict(BASE, seal="match", board={}, prs=[{"number": 31, "state": "CLOSED"}]), OPEN_)
     assert what == "" and "closed" in why
 
 
 def test_review_a_question_waiting_starts_nothing():
-    ap = load("autopilot_1474_asked")
-    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={"asked": {"at": "t"}}), OPEN_)[0] == ""
-    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, labels=["lane:dependabot-red", "autopilot:waiting"]), OPEN_)[0] == ""
+    step_ = held("autopilot_1474_asked")
+    assert step_(dict(BASE, seal="match", board={"asked": {"at": "t"}}), OPEN_)[0] == ""
+    assert step_(dict(BASE, seal="match", board={}, labels=["lane:dependabot-red", "autopilot:waiting"]), OPEN_)[0] == ""
 
 
 def test_review_no_start_under_a_run_or_runs_unread():
-    ap = load("autopilot_1474_busy")
-    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, busy="123"), OPEN_)[0] == ""
-    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, busy="its runs could not be read"), OPEN_)[0] == ""
-    assert ap.dependabot_red_accept_step(dict(BASE, seal="match", board={}, busy=""), OPEN_)[0] == "start"
+    step_ = held("autopilot_1474_busy")
+    busy = held("autopilot_1474_busy_read", "dependabot_red_busy")
+    assert step_(dict(BASE, seal="match", board={}, busy="123"), OPEN_)[0] == ""
+    assert step_(dict(BASE, seal="match", board={}, busy="its runs could not be read"), OPEN_)[0] == ""
+    assert step_(dict(BASE, seal="match", board={}, busy=""), OPEN_)[0] == "start"
 
     def broken(*args):
         raise RuntimeError("HTTP 502")
-    assert ap.dependabot_red_busy(PRODUCT, 30, broken).strip() != ""
+    assert busy(PRODUCT, 30, broken).strip() != ""
 
     def idle(*args):
         return ""
-    assert ap.dependabot_red_busy(PRODUCT, 30, idle) == ""
+    assert busy(PRODUCT, 30, idle) == ""
 
 
 def test_review_the_sweep_reads_busy_and_assignees_and_starts_nothing_under_a_run(monkeypatch):
