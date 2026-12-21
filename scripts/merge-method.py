@@ -161,6 +161,14 @@ def engine_ref():
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def decision_pairs(outcome):
+    """The board's pairs of how the merge decision ended (#1477): `decision`
+    = OUTCOME (person, failed or merge) and `decision_ref` = the engine's
+    commit it ended under (engine_ref, "" when it cannot be told), which
+    the hourly sweep compares with the latest release."""
+    return f"decision={json.dumps(outcome)}", f"decision_ref={json.dumps(engine_ref())}"
+
+
 def failed(repo, pr, head, text):
     """`merge_failed` = text at `head` on the pull request's board, which
     the waiting view reads (waiting.py blocker), with the engine it failed
@@ -304,8 +312,10 @@ def person(repo, pr, head, why):
     mismatch = json.dumps(head) if os.environ.get("DESCRIPTION_MISMATCH") == "true" else ""
     # #1391 C7: the policy it was decided under, so the sweep decides it
     # again once a release changes that policy.
+    # #1477: and the engine that decided, so the sweep decides it again
+    # once a newer release is out.
     ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}",
-                     f"person_merges_policy={json.dumps(policy_digest())}")
+                     f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"))
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
@@ -362,14 +372,15 @@ def self_test():
     globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
     globals()["read_board"] = lambda repo, pr: ({}, True)
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
-          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}")]))
+          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"))]))
     said.clear()
     os.environ["DESCRIPTION_MISMATCH"] = "true"
     try:
         person("o/r", 8, "abc", "the description does not match the code")
     finally:
         os.environ.pop("DESCRIPTION_MISMATCH")
-    check("#1318 a mismatch writes its head too", said[0][-2], 'description_mismatch_head="abc"')
+    check("#1318 a mismatch writes its head too", said[0][2], 'description_mismatch_head="abc"')
+    check("#1477 person names the decision and its engine", said[0][-2:], ('decision="person"', f"decision_ref={json.dumps(engine_ref())}"))
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     # #1377: a round under way holds both the merge and the ask.
     said.clear()

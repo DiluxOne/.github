@@ -264,3 +264,49 @@ def test_the_latest_release_is_the_highest_major_tag():
 
 def test_the_sweep_passes_the_latest_release():
     assert "engine-ref.py latest" in SWEEP and "LATEST_REF" in SWEEP
+
+
+# #1477 C1 -------------------------------------------------------------------
+
+WHY = "risk is high (above the lane's medium)"
+
+
+def person_board(ref=OLDER, head=HEAD, **more):
+    """A board whose decision asked a person at HEAD, under the engine REF (None: no `decision_ref`)."""
+    board = {"person_merges": WHY, "person_merges_head": head, "decision": "person"}
+    if ref is not None:
+        board["decision_ref"] = ref
+    return dict(board, **more)
+
+
+def test_a_persons_decision_under_an_older_engine_runs_again():
+    ap = autopilot()
+    assert ap.decision_rerun(pr("SUCCESS"), person_board(), LATEST)[0] == "rerun"
+    # The pull request's own check of the decision is green too: no exception for it.
+    green = pr("SUCCESS", nodes=[{"__typename": "CheckRun", "name": "Review", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                                 {"__typename": "CheckRun", "name": "Pipeline / Auto-merge / Auto-merge decision",
+                                  "status": "COMPLETED", "conclusion": "SUCCESS"}])
+    assert ap.decision_rerun(green, person_board(), LATEST)[0] == "rerun"
+    # `person_merges` alone, as a board written before #1477 holds it, counts as well.
+    only = person_board()
+    only.pop("decision")
+    assert ap.decision_rerun(pr("SUCCESS"), only, LATEST)[0] == "rerun"
+
+
+def test_the_sweep_reruns_a_persons_decision_after_a_release(tmp_path, monkeypatch):
+    # Decided under today's policy (#1391 has nothing to say): the engine's commit alone asks for it.
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy=autopilot().verdict_digest()))
+    assert w.ap.main(["sweep", "decision-rerun"]) == 0
+    assert w.reran(), w.calls
+    st, intact = w.ap.board_state("o/r", 8, "pr")
+    assert intact and st.get("decision_rerun_head") == HEAD and st.get("decision_rerun_ref") == LATEST
+
+
+def test_a_persons_decision_names_the_engine_it_was_given_under(monkeypatch):
+    mm = merge_method()
+    written = []
+    monkeypatch.setattr(mm, "board", lambda repo, pr, *pairs: (written.append(pairs), (True, ""))[1])
+    monkeypatch.setattr(mm, "engine_ref", lambda: LATEST)
+    assert mm.person("o/r", 8, HEAD, WHY) == 0
+    assert 'decision="person"' in written[-1], written
+    assert f"decision_ref={json.dumps(LATEST)}" in written[-1], written
