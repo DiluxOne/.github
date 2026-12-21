@@ -4883,7 +4883,9 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     a file of that pattern (#887), the review's description_ok is not
     asked: the fixed change matches its description by construction; nor
     is the review's criteria_verdict (#894): its criteria are met by
-    construction, one marker per criterion being what it writes.
+    construction, one marker per criterion being what it writes; nor, in a
+    product (#1435), is `test-first / Test first` green: its file is among
+    the pack's `not-tests`, so that check is red on it by design.
     threats (#958): why the change needs its Spec's threats section, the
     trigger on the Spec and on the change (g3_threats): G3 is checked
     again with it, so a Bug whose code turned out to touch a workflow is
@@ -5029,7 +5031,11 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
                                    None if second_review is False else second_review)
         # C5: each criterion's test must fail at the base and pass at the
         # head, which "Test first" checks of a `fix` or `feat` pull request.
-        if head_checks is not None and pr_type in test_first.TESTED and head_checks.get(TEST_FIRST_CHECK) != "success":
+        # #1435: but not of the test repository's fixed change alone, whose
+        # file is among its pack's `not-tests`, so Test first is red on it
+        # by design; its criteria are met by its files (criteria_unmet).
+        if (head_checks is not None and pr_type in test_first.TESTED and not by_construction
+                and head_checks.get(TEST_FIRST_CHECK) != "success"):
             at = f" at {head_sha}" if head_sha else " at the head"
             state = head_checks.get(TEST_FIRST_CHECK)
             said = "did not run" if state is None else ("is pending" if state == "pending" else f"concluded {state}")
