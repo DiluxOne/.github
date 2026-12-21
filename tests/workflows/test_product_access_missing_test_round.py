@@ -117,5 +117,8 @@ def test_c3_the_rounds_prompt_names_the_missing_evidence():
     _, why = decide()
     note = ap.refusal_note({"kind": "evidence", "why": why})
     assert "no test that an unauthorised user is refused" in note and "Access → " in note, note
-    assert "A criterion is met only when" not in note and "Tests" in note and "required check" in note, note
+    assert "A criterion is met only when" not in note and "Spec: tests" in note and "required check" in note, note
+    # decide never reads the description for a reason's test: the note
+    # must not send the round to name it there.
+    assert "description's Tests" not in note and "description is not read" in note, note
     assert not any(p in note.lower() for p in ("a person merges", "ask a maintainer to merge")), note

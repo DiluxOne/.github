@@ -7096,10 +7096,10 @@ def refusal_note(refusal):
         return (f"G7, the merge decision, refused to merge it: {why}. This change touches a reason (Security, Access, Rules or No way "
                 "back) that is proved by evidence, not by a person (#1391). For Access or Security, add a test that shows an unauthorised "
                 "user is refused; for No way back, a test that runs the change on data and shows what is kept, or that it can be restored. "
-                "Put it where a required check runs it (the `test-first:` declaration maps its path to that check), and name it in the "
-                "description's Tests on its own line (`- Access → <path>`, `- No way back → <path>`), as the issue's Spec: tests does when "
-                "it already names one: the second review, by another model, reads the diff on the new head and names the test it finds "
-                "proves the reason. When `" + TEST_FIRST_CHECK + "` did not pass, a criterion's test also passes without the change (or "
+                "Put it where a required check runs it (the `test-first:` declaration maps its path to that check). G7 finds it where the "
+                "issue's sealed Spec: tests names it (`- Access → <path>`, `- No way back → <path>`), or else where the second review, by "
+                "another model, names it in its record after reading the diff on the new head; the pull request's description is not read "
+                "for it, so a test the Spec does not name must plainly prove the reason in its own code. When `" + TEST_FIRST_CHECK + "` did not pass, a criterion's test also passes without the change (or "
                 "did not run): make each one fail at the base and pass at the head, on what the criterion asks. When no test can show it, "
                 "stop and say which behaviour would.")
     if kind == "criteria":
