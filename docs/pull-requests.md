@@ -153,7 +153,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    autopilot as a round, `widening not asked`, then is asked in words on
    the issue; an issue of a policy lane asks for `accepted` instead; and
    on the push to main whoever accepted it is told what it changed and how
-   to undo it), it adds no
+   to undo it; the change never judges itself: it merges only on the
+   check "Engine merge verdict" that
+   [`engine-merge.yml`](../.github/workflows/engine-merge.yml) writes from
+   `main` with `main`'s scripts, and until `main`'s ruleset requires it G7
+   waits, `decided from main`), it adds no
    public surface of its kind (`surface.yml`) unless its issue is a Feature
    (escalation, #193; what cannot be told, in a repository `repos.yml` does
    not list or with several kinds, counts as surface; an unclassified

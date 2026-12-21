@@ -4944,6 +4944,162 @@ def engine_refusal(asks, record, head=""):
     return ""
 
 
+# #1421 C6: the change never judges itself. The verdict on the engine's
+# change that touches a control or widens is a check run of an App of its
+# own (not dilux-bot), required in the ruleset of `main` by its
+# `integration_id`; engine-merge.yml writes it from `main`'s file
+# (`workflow_run`), with `main`'s scripts and policy, G7 and the second
+# review inside, reading the pull request from the API and binding the
+# verdict to its head SHA. Until main requires it, G7 in the pull
+# request's own run turns no such merge on ("decided from main").
+ENGINE_MERGE_CHECK = "Engine merge verdict"
+DECIDED_FROM_MAIN = "decided from main: "
+# The states a required check passes on, as GitHub reads them.
+CHECK_PASSES = ("success", "neutral", "skipped")
+
+
+def engine_merge_source(event, ref, default_branch):
+    """#1421 C6: whether the run that decides is the one only `main` can
+    run: a `workflow_run`, which GitHub runs from the default branch's own
+    file, on that branch. Every other event (a pull request's own run, a
+    `pull_request_target`, a run of another ref) is not. Pure."""
+    default = str(default_branch or "").strip()
+    if not default or event != "workflow_run":
+        return False
+    return ref in (f"refs/heads/{default}", default)
+
+
+def engine_merge_ready(rules, app_id, context=ENGINE_MERGE_CHECK):
+    """#1421 C6: whether the settings the maintainer creates exist: the
+    rules of the default branch (REST `rules/branches/<branch>`, a list)
+    require CONTEXT from the App APP_ID by its `integration_id`. A check
+    of that name from another App, or from any App, is not it; anything
+    unreadable is not ready. Pure."""
+    try:
+        app = int(str(app_id).strip())
+    except ValueError:
+        return False
+    if not isinstance(rules, list):
+        return False
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        for c in ((rule.get("parameters") or {}).get("required_status_checks") or []):
+            if isinstance(c, dict) and c.get("context") == context and c.get("integration_id") == app:
+                return True
+    return False
+
+
+def engine_guard(env):
+    """#1421 C6: G7's guard in `decide`, from its environment: whether the
+    base branch's rules (REQUIRED_CHECKS, the file of JSON lines
+    auto-merge.yml reads) require the check of the engine-merge App
+    (ENGINE_MERGE_APP_ID), engine_merge_ready. Nothing, or anything
+    unreadable, is no guard: the command line fails closed."""
+    env = env or {}
+    return engine_merge_ready(read_json_lines(env.get("REQUIRED_CHECKS", "")), env.get("ENGINE_MERGE_APP_ID", ""))
+
+
+def required_unmet(required, checks, head, own=ENGINE_MERGE_CHECK):
+    """#1421 C6: what of the default branch's REQUIRED checks ({context,
+    integration_id}, from its rules) did not pass at HEAD in CHECKS (REST
+    check runs). Read by the App that wrote each, never by name alone: a
+    check of the same name from another App does not count; OWN (the
+    verdict itself) is not asked of itself. The last run of each counts.
+    Pure."""
+    out = []
+    for req in required or []:
+        if not isinstance(req, dict) or not req.get("context") or req.get("context") == own:
+            continue
+        app = req.get("integration_id")
+        runs = [c for c in checks or [] if isinstance(c, dict) and c.get("name") == req["context"]
+                and (not c.get("head_sha") or c.get("head_sha") == head)
+                and (app is None or (c.get("app") or {}).get("id") == app)]
+        if not runs:
+            out.append(f"{req['context']}: no run at {head[:7]}")
+            continue
+        last = runs[-1]
+        state = last.get("conclusion") if last.get("status", "completed") == "completed" else "pending"
+        if state not in CHECK_PASSES:
+            out.append(f"{req['context']}: {state or 'pending'}")
+    return out
+
+
+def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record):
+    """#1421 C6: the verdict from `main` on pull request PR (REST) at HEAD,
+    the run's head SHA, with main's POLICY: ("skip", why) when the pull
+    request is not open on DEFAULT at that head (nothing to say);
+    ("success", why) when it is not the engine's change that touches a
+    control or widens (another's, or one with no ask: decided as today;
+    an issue labelled `security` is a person's to merge, as today, C10);
+    ("failure", why) when main's rule refuses it: its ISSUE (ISSUE_QUERY's
+    shape) no longer accepted by a person (C9), its text not the SEALED
+    one, a REQUIRED check not passed at HEAD by its App (required_unmet),
+    or the second review's RECORD at HEAD leaving an ask unanswered
+    (engine_refusal, C2-C4); ("review", why) when only the second review
+    of main's job is missing; ("success", why) when it holds. FILES and
+    WIDENING (None or "unknown": a widening, C12) are read from git by
+    main's scripts. Only structured keys are read, never text (C11). Pure."""
+    pr = pr if isinstance(pr, dict) else {}
+    if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != default or not head \
+            or (pr.get("head") or {}).get("sha") != head:
+        return "skip", f"#{pr.get('number', '?')} is not open on {default} at {head[:7]}: nothing to say"
+    labels = [str(l.get("name") or "") for l in pr.get("labels") or [] if isinstance(l, dict)]
+    if (pr.get("user") or {}).get("login") not in BOT_LOGINS or "autopilot" not in labels:
+        return "success", "not the autopilot's pull request: its checks and its reviewers decide it, as today"
+    asks = autonomy.engine_asks(policy, list(files or []), None if widening is None else list(widening))
+    if not asks:
+        return "success", "it touches no control and widens nothing: G7 decides it, as today"
+    issue = issue if isinstance(issue, dict) else {}
+    issue_labels = [str(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or []) if isinstance(n, dict)]
+    held = [l for l in issue_labels + labels if l in (policy.get("person-merges") or ["security"])]
+    if held:
+        return "success", f"its issue is labelled {held[0]}: a person merges it, as today"
+    shown = "; ".join(asks)[:400]
+    if not person_accepted(issue):
+        return "failure", (f"{ACCEPT_ASKED}{shown}: only an issue a person accepted carries it; "
+                           "add `accepted` to its issue if it is wanted")
+    if not sealed:
+        return "failure", "its issue's text is not the one sealed when it was accepted: it is no longer accepted"
+    unmet = required_unmet(required, checks, head)
+    if unmet:
+        return "failure", "a required check did not pass at the head: " + "; ".join(unmet)[:400]
+    if not isinstance(record, dict) or not record.get("sha"):
+        return "review", f"the second review of main's job reads {head[:7]} for {shown}"
+    refused = engine_refusal(asks, record, head)
+    if refused:
+        return "failure", refused
+    return "success", f"merges by main's rule: a second review that does not block and finds the issue asks for {shown}"
+
+
+QUEUE_BRANCH = re.compile(r"^gh-readonly-queue/[^/].*/pr-(\d+)-[0-9a-f]{7,64}$")
+
+
+def merge_group_pr(head_branch):
+    """#1421 C6: the pull request a merge group's branch is for
+    (`gh-readonly-queue/<base>/pr-<n>-<sha>`), or None. Pure."""
+    m = QUEUE_BRANCH.match(str(head_branch or ""))
+    return int(m.group(1)) if m else None
+
+
+def carried_verdict(runs, head, app_id, context=ENGINE_MERGE_CHECK):
+    """#1421 C6: the merge group's verdict, carried from the pull request's
+    HEAD: the last check run CONTEXT at HEAD written by the App APP_ID
+    (RUNS, REST check runs), ("success", why) only when it passed; any
+    other App's run of that name, or none, is a failure. Pure."""
+    try:
+        app = int(str(app_id).strip())
+    except ValueError:
+        return "failure", "the engine-merge App is not configured"
+    mine = [r for r in runs or [] if isinstance(r, dict) and r.get("name") == context and (r.get("app") or {}).get("id") == app
+            and r.get("head_sha") == head]
+    if not mine:
+        return "failure", f"no verdict from main at the pull request's head {head[:7]}"
+    if mine[-1].get("conclusion") == "success":
+        return "success", f"the verdict from main at the pull request's head {head[:7]}"
+    return "failure", f"the verdict from main at {head[:7]} is {mine[-1].get('conclusion') or 'pending'}"
+
+
 ENGINE_MERGED_MARK = "<!-- dx-engine-merged -->"
 
 
@@ -5005,7 +5161,7 @@ def merged_note_plan(pulls, comments, issue, sha, bots=None):
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False, second_review=False):
+           review_reasons=False, second_review=False, main_guard=None):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -5053,7 +5209,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     at the head (None: none; False: not asked, the old callers), and the
     reason's test, run green by a required check (evidence_missing).
     What is missing is refused as "evidence missing: …", which
-    fixable_refusal sends back to the autopilot as a round."""
+    fixable_refusal sends back to the autopilot as a round.
+    #1421 C6: MAIN_GUARD (engine_guard) is whether main's rules require its
+    own verdict (engine_merge_ready);
+    without it, the engine's change that touches a control or widens is
+    refused "decided from main: …" once everything else holds: it waits on
+    main's verdict, never on a person and never on a round. None: not
+    asked (the old callers)."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -5212,6 +5374,9 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
         if refused:
             return False, refused
+        if main_guard is False:
+            return False, (f"{DECIDED_FROM_MAIN}it changes {'; '.join(engine)[:300]}, which only the verdict from main "
+                           f"(engine-merge.yml, the check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
     passed = ", its required check green at the head" if head_checks is not None else ""
     if engine:
         passed += ", a second review that does not block and finds the issue asks for " + "; ".join(engine)[:300]
@@ -9984,6 +10149,25 @@ Clamp the value in Sum::add.
            engine_refusal([], None, "h")],
           ["second review missing", "second review missing", "evidence missing", "widening not asked",
            "widening not asked: Widens: a secret", "", ""])
+    check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
+          [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
+           engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
+          [True, False, False, False])
+    eng_rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": ENGINE_MERGE_CHECK, "integration_id": 9}]}}]
+    check("#1421 C6 engine_merge_ready: main's rules require the App's check by its id; engine_guard fails closed",
+          [engine_merge_ready(eng_rules, "9"), engine_merge_ready(eng_rules, "8"), engine_merge_ready(eng_rules, ""), engine_merge_ready(None, "9"),
+           engine_guard({}), engine_guard({"ENGINE_MERGE_APP_ID": "9"})],
+          [True, False, False, False, False, False])
+    check("#1421 C6 required_unmet: by the App that owns the check, never by name; the verdict not asked of itself",
+          [required_unmet([{"context": "A", "integration_id": 1}, {"context": ENGINE_MERGE_CHECK, "integration_id": 9}],
+                          [{"name": "A", "app": {"id": 1}, "status": "completed", "conclusion": "success"}], "h"),
+           required_unmet([{"context": "A", "integration_id": 1}], [{"name": "A", "app": {"id": 2}, "conclusion": "success"}], "h")],
+          [[], ["A: no run at h"]])
+    check("#1421 C6 merge_group_pr and carried_verdict: the pull request's head, by the App",
+          [merge_group_pr("gh-readonly-queue/main/pr-12-abcdef1"), merge_group_pr("feat/1-x"),
+           carried_verdict([{"name": ENGINE_MERGE_CHECK, "app": {"id": 9}, "head_sha": "h", "conclusion": "success"}], "h", "9")[0],
+           carried_verdict([{"name": ENGINE_MERGE_CHECK, "app": {"id": 8}, "head_sha": "h", "conclusion": "success"}], "h", "9")[0]],
+          [12, None, "success", "failure"])
     check("#1421 C5 widening_names and widening_stop_text: each named, asked in words",
           (widening_names("widening not asked: Widens: a: b; Controls: policy/x.yml"),
            "Is a: b wanted for this issue? Answer yes or no here." in widening_stop_text("widening not asked: Widens: a: b", 3),
@@ -9999,6 +10183,71 @@ def gh(*args, input_text=None):
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip()[:300])
     return out.stdout
+
+
+def engine_cli(mode, repo, pol):
+    """#1421 C6, for engine-merge.yml (the verdict from main), each read
+    from the API with the job's tokens, nothing of the pull request's run
+    taken as true. Writes `key=value` lines to stdout (GITHUB_OUTPUT).
+    engine-pr: the open pull request on DEFAULT whose head is HEAD_SHA
+      (pr, base, head, issue: the one it closes, when one), or nothing.
+    engine-verdict: engine_verdict on PR at HEAD_SHA, FILES and WIDENING
+      (files of lines; WIDENING missing: unknown), SEALED (`match` when
+      receipts.py verify-prd said so), ANSWER (the second review's
+      structured answer of this job, a file; missing: none) -> state, why.
+    engine-carry: a merge group's (HEAD_BRANCH) verdict carried from its
+      pull request's head, by the App APP_ID (carried_verdict)."""
+    head = os.environ.get("HEAD_SHA", "")
+    default = os.environ.get("DEFAULT", "")
+    out = lambda k, v: print(f"{k}={one_line(str(v), 900)}")
+    if mode == "engine-carry":
+        number = merge_group_pr(os.environ.get("HEAD_BRANCH", ""))
+        if number is None:
+            out("state", "failure"); out("why", "not a merge group's branch"); return 0
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+        at = (pull.get("head") or {}).get("sha") or ""
+        pages = json.loads(gh("api", f"repos/{repo}/commits/{at}/check-runs?check_name={urllib.parse.quote(ENGINE_MERGE_CHECK)}&per_page=100",
+                              "--paginate", "--slurp") or "[]")
+        runs = sorted((r for page in pages for r in page.get("check_runs") or []), key=lambda r: str(r.get("completed_at") or r.get("started_at") or ""))
+        state, why = carried_verdict(runs, at, os.environ.get("APP_ID", ""))
+        out("state", state); out("why", f"#{number}: {why}")
+        return 0
+    if mode == "engine-pr":
+        pulls = json.loads(gh("api", f"repos/{repo}/commits/{head}/pulls") or "[]")
+        pull = next((p for p in pulls if isinstance(p, dict) and p.get("state") == "open" and (p.get("head") or {}).get("sha") == head
+                     and (p.get("base") or {}).get("ref") == default), None)
+        if pull is None:
+            # A fork's head is not this repository's commit: its open pulls.
+            pages = json.loads(gh("api", f"repos/{repo}/pulls?state=open&base={urllib.parse.quote(default)}&per_page=100", "--paginate", "--slurp") or "[]")
+            pull = next((p for page in pages for p in page if (p.get("head") or {}).get("sha") == head), None)
+        if pull is None:
+            return 0
+        issue = gh("pr", "view", str(pull["number"]), "--repo", repo, "--json", "closingIssuesReferences",
+                   "--jq", "[.closingIssuesReferences[].number] | select(length == 1) | .[0]").strip()
+        out("pr", pull["number"]); out("base", (pull.get("base") or {}).get("sha") or ""); out("head", head); out("issue", issue)
+        return 0
+    read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+    number = os.environ.get("PR", "")
+    pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+    issue_no = os.environ.get("ISSUE", "")
+    issue = autonomy.read_issue(repo, int(issue_no)) if issue_no.isdigit() else {}
+    rules = json.loads(gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(default)}?per_page=100", "--paginate", "--slurp") or "[]")
+    required = [c for page in rules for rule in page if isinstance(rule, dict) and rule.get("type") == "required_status_checks"
+                for c in ((rule.get("parameters") or {}).get("required_status_checks") or [])]
+    pages = json.loads(gh("api", f"repos/{repo}/commits/{head}/check-runs?per_page=100", "--paginate", "--slurp") or "[]")
+    checks = sorted((r for page in pages for r in page.get("check_runs") or []), key=lambda r: str(r.get("completed_at") or r.get("started_at") or ""))
+    record = None
+    if os.environ.get("ANSWER") and os.path.exists(os.environ["ANSWER"]):
+        try:
+            answer = json.loads(open(os.environ["ANSWER"], encoding="utf-8").read() or "null")
+        except ValueError:
+            answer = None
+        record = second_record(answer, head)
+    widening = read_lines("WIDENING") if os.environ.get("WIDENING") and os.path.exists(os.environ["WIDENING"]) else None
+    state, why = engine_verdict(pol, pull, head, default, read_lines("FILES"), widening, issue,
+                                os.environ.get("SEALED", "") == "match", required, checks, record)
+    out("state", state); out("why", why)
+    return 0
 
 
 def issue_comments(repo, number):
@@ -15089,6 +15338,15 @@ def main(argv):
                                     widening=read_lines("WIDENING") if os.environ.get("WIDENING") else None)
         print("true" if asked else "false")
         return 0
+    if argv[:1] == ["engine-source"]:
+        # #1421 C6, for engine-merge.yml: exit 0 only in the run only main
+        # can run (engine_merge_source: EVENT, REF, DEFAULT).
+        if engine_merge_source(os.environ.get("EVENT", ""), os.environ.get("REF", ""), os.environ.get("DEFAULT", "")):
+            return 0
+        print("Only a workflow_run from the default branch gives the engine's merge verdict.", file=sys.stderr)
+        return 1
+    if argv[:1] in (["engine-pr"], ["engine-verdict"], ["engine-carry"]):
+        return engine_cli(argv[0], repo, pol)
     if argv[:1] == ["engine-asks"]:
         # #1421, for claude-review.yml's second brief: what the engine's
         # change asks the second review (its controls and widenings, from
@@ -15142,7 +15400,8 @@ def main(argv):
                          threats=g3_threats(body, read_lines("FILES"), os.environ.get("KIND", ""), read_lines("THREATS")),
                          pr_labels=read_lines("PR_LABELS"),
                          review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))),
-                         second_review=review_record(os.environ.get("SECOND_REVIEW", "")))
+                         second_review=review_record(os.environ.get("SECOND_REVIEW", "")),
+                         main_guard=engine_guard(os.environ))
         print(why)
         return 0 if ok else 1
     print(__doc__, file=sys.stderr)
