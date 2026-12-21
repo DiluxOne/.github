@@ -168,3 +168,21 @@ def test_any_other_error_changes_no_token(tmp_path):
     # The action stops at the first call that is neither a limit nor a 401.
     action = (ROOT / ".github/actions/claude-token/action.yml").read_text(encoding="utf-8")
     assert "case \"$what\" in limit*|invalid*) ;; *) break ;; esac" in action
+
+
+def test_running_out_of_tokens_never_uses_the_api_key(tmp_path):
+    """C12: every token at its limit and ANTHROPIC_API_KEY loaded: the job
+    waits, and the API key is not given to the model."""
+    tool()
+    code, out, summary, _ = run(tmp_path, NAMES[:2], {NAMES[0]: probe("limit"), NAMES[1]: limit_at(9)}, api_key="loaded")
+    assert code == 0 and out["verdict"] == "wait" and out["use-api-key"] == "false"
+    assert "ANTHROPIC_API_KEY" not in summary
+    # With no token loaded at all, the API key is used, as before.
+    d = tmp_path / "none"
+    d.mkdir()
+    code, out, summary, _ = run(d, [], {}, api_key="loaded")
+    assert code == 0 and (out["verdict"], out["name"], out["use-api-key"]) == ("none", "", "true")
+    # The action gives `api-key` only on that answer.
+    action = (ROOT / ".github/actions/claude-token/action.yml").read_text(encoding="utf-8")
+    assert ("if grep -qx 'use-api-key=true' \"$result\"; then echo \"api-key=$API_KEY\" >> \"$GITHUB_OUTPUT\"; "
+            "else echo \"api-key=\" >> \"$GITHUB_OUTPUT\"; fi") in action
