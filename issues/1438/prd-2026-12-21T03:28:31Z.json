@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1438,
+  "prd_sha256": "43617cd784f7c86a7fb7df8f3d2a7388839f5811103a90d6cb77bdd32347784e",
+  "prd": "### Problem\n\nDependency chains break: work accepted by a lane or delegated from a plan waits for ever, which is what accepting a whole plan at once relies on.\n\n### Scope\n\n- Every path that starts or resumes work (the sweep's missed start, unblock, edit-start, the core queue) reads one predicate of acceptance from the seal, whatever label, lane or parent made it so.\n- A missed start is retried with a backoff, a set number of times, before it says so on the issue; it never hands it to a person for a start the engine lost.\n- An `autopilot:continue` with no autopilot run queued or in progress for a set time comes off and the start is asked again.\n\n### Out of scope\n\n- The lanes' own rules for acceptance.\n\n### Acceptance criteria\n\nC1: Given a delegated sub-issue blocked by an open issue, when the blocker closes as completed, then the sub-issue starts with no person's step.\nC2: Given an issue accepted by a lane that waited on the core, when the core frees, then it starts.\nC3: Given a start lost twice, when the sweep runs again after the backoff, then it starts it again.\nC4: Given an `autopilot:continue` with no run for longer than the set time, when the sweep runs, then the label comes off and a run starts.\nC5: Given the retired label `accepted-by:policy`, when the code is searched, then no path reads it.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T03:28:31Z",
+  "policy": "DiluxOne/.github@71686fc11be5a23b548ea672e29086e28aa41adc",
+  "how": "own-bug"
+}
