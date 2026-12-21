@@ -116,7 +116,9 @@ repro:
 # one, so a scenario's `feat` pull request has its "Test first" red; no
 # scenario's `expect` reads it, and the `pipeline` check decides on the
 # organisation's gates alone (org.yml `pipeline-gates`). G7 asks no required
-# check of that file (#860); any other test here still needs its own green.
+# check of that file (#860), nor Test first of a pull request that is the
+# fixed change alone (#1435, though the test repository is a product); any
+# other test or pull request here still needs its own green.
 test-first:
   # #1349: the most parallel jobs its tests are spread over (no limit on
   # how many tests: as many jobs as their ways' minutes need, up to this).
