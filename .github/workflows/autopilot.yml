@@ -2274,6 +2274,9 @@ jobs:
         env:
           DX_IO: ${{ github.workspace }}/.dx-io
           DX_BASE: ${{ steps.task.outputs.base }}
+          # #1374: the `main` the round fetched; once the head holds it (the
+          # agent merged it after a conflict), the round compares with it.
+          DX_MAIN: ${{ steps.task.outputs.main }}
           NUMBER: ${{ needs.prep.outputs.issue }}
           MODE: ${{ needs.prep.outputs.mode }}
         run: python3 .dx-central/scripts/autopilot.py fixed work
@@ -2287,6 +2290,9 @@ jobs:
         env:
           DX_IO: ${{ github.workspace }}/.dx-io
           DX_BASE: ${{ steps.task.outputs.base }}
+          # #1374: the `main` the round fetched; once the head holds it (the
+          # agent merged it after a conflict), the round compares with it.
+          DX_MAIN: ${{ steps.task.outputs.main }}
           # #673: `check` stops a `make pre-pr` still running then, and
           # `verify` runs it in full after this step.
           DX_DEADLINE: ${{ steps.task.outputs.deadline }}
@@ -2635,6 +2641,8 @@ jobs:
         timeout-minutes: 350
         env:
           DX_BASE: ${{ needs.work.outputs.base }}
+          # #1374: the round's `main`, as in the work job's steps.
+          DX_MAIN: ${{ needs.work.outputs.main }}
           DX_PULLS: ${{ github.workspace }}/.dx-io/pulls.json
           NUMBER: ${{ needs.prep.outputs.issue }}
           PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}

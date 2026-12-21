@@ -659,8 +659,10 @@ jobs:
   # from the body and those answers only. The rewrite is taken only when
   # issue-schema.py shape-check lets it (no text outside the sections, no
   # comment nor marker, no Spec, every section that was valid kept word for
-  # word); the bot edits the body, comments what changed, and labels it
-  # `awaiting-acceptance` once it passes. Anyone else's comment never
+  # word, and the whole schema passed: a rewrite that does not pass it is
+  # not saved, the body is left as it was and the comment says so, #1453);
+  # the bot edits the body, comments what changed, and the fit check labels
+  # it `awaiting-acceptance` once nothing is missing. Anyone else's comment never
   # reaches the rewrite: it is summarised apart, as data (#287). Nothing is
   # coded from it: a person reads the text before accepting it.
   # An accepted issue the fit check found `incomplete` (#1459) is shaped
@@ -824,7 +826,8 @@ jobs:
           rc=0; verdict=$(python3 .dx-central/scripts/issue-schema.py shape-check "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/new.md" "${fit[@]}") || rc=$?
           if [ "$rc" != 0 ]; then
             why=$(jq -r '.why // "the check failed"' <<<"$verdict" 2>/dev/null || echo "the check failed")
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers were not written into the issue:** the rewrite was refused (%s). The issue stays as it is; edit it by hand, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null
+            # #1453: a rewrite that does not pass the schema is never saved.
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers could not be written into the issue:** the rewrite did not pass the check made before it is saved, the schema'"'"'s included (%s), so it was not saved and the issue body is left as it was. Edit the issue to answer, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null
             exit 0
           fi
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/body.md" < "$RUNNER_TEMP/new.md")
@@ -852,33 +855,19 @@ jobs:
           add=$(jq -r '.add | join(",")' <<<"$verdict")
           for l in $(jq -r '.remove[]' <<<"$verdict"); do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
           [ -z "$add" ] || gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
-          g1=""
-          if [ "$(jq -r .ready <<<"$verdict")" = true ]; then
-            # #1347: the fit check, next, reads it against the repository
-            # and labels it; it stays `incomplete` until then.
-            echo "fit=true" >> "$GITHUB_OUTPUT"
-            if [ "$ACCEPTED" = true ]; then
-              state="It now follows the schema and is sealed again with the answers, so the acceptance stays: the fit check reads it against the repository next, and the autopilot starts once nothing is missing."
-            else
-              state="It now follows the schema: the fit check reads it against the repository next, and it is \`awaiting-acceptance\` once nothing is missing; a maintainer reads it and decides; nothing is coded before."
-            fi
+          # #1347, #1453: shape-check took it, so it passes the schema; the
+          # fit check, next, reads it against the repository and labels it.
+          echo "fit=true" >> "$GITHUB_OUTPUT"
+          if [ "$ACCEPTED" = true ]; then
+            state="It now follows the schema and is sealed again with the answers, so the acceptance stays: the fit check reads it against the repository next, and the autopilot starts once nothing is missing."
           else
-            asked=$(python3 .dx-central/scripts/issue-schema.py questions < "$RUNNER_TEMP/new.md")
-            state="It is still \`incomplete\`. What it still needs:"$'\n\n'"$asked"
-            if [ "$ACCEPTED" = true ]; then
-              g1="**Issue incomplete (G1):** what is missing before the autopilot can start; answer it in one comment (someone who decides here): the bot writes the answers into the PRD and seals it again:"$'\n\n'"$asked"$'\n\n'"It is checked again every time the issue is answered."
-            else
-              g1="**Issue incomplete (G1):** what is missing before a maintainer can accept it:"$'\n\n'"$asked"$'\n\n'"It is checked again every time the issue is edited or answered."
-            fi
+            state="It now follows the schema: the fit check reads it against the repository next, and it is \`awaiting-acceptance\` once nothing is missing; a maintainer reads it and decides; nothing is coded before."
           fi
           {
             printf '**The issue, rewritten with the answers (G1):** after @%s'"'"'s comment, a model with no tools wrote the answers of the author and the maintainers into the schema'"'"'s sections, checked before it was saved. Anyone else'"'"'s comment was left out.\n\n' "$LOGIN"
             printf '**What changed:**\n\n%s\n\n%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$changed" "$state"
           } > "$RUNNER_TEMP/shaped.md"
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/shaped.md" >/dev/null
-          # The G1 comment, kept up to date: the bot's own edit runs no check.
-          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
-          if [ -n "$id" ] && [ -n "$g1" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="<!-- dx-g1 -->"$'\n'"$g1"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null; fi
       - name: The others' summary, on the issue
         if: steps.summary.outputs.structured_output != ''
         env:
