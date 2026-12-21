@@ -205,7 +205,7 @@ def test_c4_accepting_again_resumes_the_hold_this_round_wrote(tmp_path):
     assert held.startswith("held="), held
     # The acceptance's start (prep, #1189) reads the same key from the board:
     # it clears the hold and adds the continue that resumes it.
-    back = may(tmp_path / "back", ["accepted"], mode="start", held=held.split("=", 1)[1])
+    back = may(tmp_path / "back", ["accepted"], mode="start", held=held.removeprefix("held="))
     assert back.output.get("go") == "false", back.stdout
     assert [c for c in back.of("gh") if c[:2] == ["issue", "edit"] and "autopilot:continue" in c], back.calls
     assert ["state", "set", "held="] in back.of("receipts.py"), back.calls
