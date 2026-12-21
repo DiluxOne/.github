@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1444,
+  "prd_sha256": "d733146702a59f11bd27f039ccfd825fb1e936f9802ab678e0df4d51b156476c",
+  "prd": "### Problem\n\nEvidence that a criterion is tested is read through `TESTISH` (`scripts/autopilot.py:318`), which knows only php, js, ts, py, go, rb and sh under `tests/`, plus `Test.php` and `test_*.py`. G6 (`criteria_unmet`), the reasons' evidence and the test-first gate use it, so a `foo_test.go`, `FooTest.java`, a C#, Rust, Swift, Kotlin or Dart test is \"no test at the head\" and never merges. `scripts/unit-suite.py:50` runs PHPUnit when a kind sets no unit suite.\n\n### Scope\n\n- What counts as a test file comes from the kind's pack (`test-first`), with a default list that covers the common languages.\n- A kind with no unit suite declared runs none and says so, instead of PHPUnit.\n- The organisation-wide review policy's low-risk paths keep only what is not WordPress-specific; the rest moves to the WordPress pack.\n\n### Out of scope\n\n- Writing new kinds.\n\n### Acceptance criteria\n\nC1: Given a Go test `foo_test.go` named in the Spec, when G6 runs, then it counts as the criterion's test.\nC2: Given a Java test `FooTest.java`, when G6 runs, then it counts.\nC3: Given a kind whose pack names its own test patterns, when G6 runs, then those are used.\nC4: Given a kind with no unit suite, when the unit job runs, then it runs no PHPUnit and says so.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T03:34:54Z",
+  "policy": "DiluxOne/.github@71686fc11be5",
+  "blocked_by": []
+}
