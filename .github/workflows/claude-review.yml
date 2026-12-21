@@ -28,6 +28,11 @@ name: Claude review
 #      findings in the brief with the settled threads. A finding is settled
 #      in its own thread or in the conversation, one with a thread included
 #      (#871: that thread is resolved too).
+#      So is the verdict of a head the new one reached only by clean merges
+#      of the default branch (#1457, review-count.py clean-merges: git's own
+#      merge-tree writes each merge's tree, with no conflict), past the cap
+#      too, when the record answers every reason: the record is written again
+#      stamped with the new head (`reused_from`), so G7 reads it at the head.
 #   3. On a new push, Claude gets one brief file with everything: the diff
 #      since the last reviewed commit (or the whole PR the first time, or
 #      after a force-push, a rebase or a merge), the review profiles, the
