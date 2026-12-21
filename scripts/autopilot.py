@@ -1998,10 +1998,12 @@ def stale_rereview(repo, n, head, board, digest):
     """#1391 C7: a full review asked for pull request N at HEAD, whose
     verdict came from another policy, then `verdict_rerun_policy` = DIGEST
     on its board, in that order: a review that could not be asked for
-    leaves the mark unwritten, so the next sweep tries again. True when
-    both were done."""
+    leaves the mark unwritten, so the next sweep tries again. The ask is
+    forced: the board's `rereview` key may be left by an ask that failed
+    after writing it, which must not read as done. True when both were
+    done."""
     try:
-        rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board)
+        rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board, force=True)
     except (RuntimeError, ValueError, KeyError) as err:
         print(f"::warning::#{n}: the review could not be asked for ({str(err)[:200]}); the next sweep tries again.")
         return False
@@ -6532,7 +6534,7 @@ def rereview_body(body):
     return f"{REREVIEW_MARK}\n{body}"
 
 
-def rereview_apply(repo, pr, head, body, board):
+def rereview_apply(repo, pr, head, body, board, force=False):
     """#1345 C5: G7 refused pull request `pr` at `head` because its
     description changed after the review. A job of the run deciding cannot
     be re-run while it runs, and a re-run reads the old event's body and
@@ -6544,10 +6546,14 @@ def rereview_apply(repo, pr, head, body, board):
     decision read the new text. Once per change: the board's `rereview`,
     `<head>:<body_text(rereview_text(body))>`, written first, so the edit
     it makes itself asks for nothing more. True when it asked; False when
-    that change was asked for already. Raises when a write fails."""
+    that change was asked for already. Raises when a write fails. FORCE
+    (the sweep's stale verdict, #1391 C7) asks even when the key is there:
+    the key is written before the label and the body, so a matching key
+    may be an ask that failed half-way, and a False return there would be
+    read as done."""
     board = board if isinstance(board, dict) else {}
     key = f"{head}:{body_text(rereview_text(body))}"
-    if not head or board.get("rereview") == key:
+    if not head or (board.get("rereview") == key and not force):
         return False
     set_board(repo, pr, "pr", rereview=key)
     gh("label", "create", "review:full", "--color", "5319E7", "--description", "Ask the Claude review for a full pass on the next push",

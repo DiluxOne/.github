@@ -109,7 +109,7 @@ def sweep(monkeypatch, reasons, fail=(), jobs=True):
             return ""
         raise AssertionError(args)
 
-    def rereview(repo, n, head, body, b):
+    def rereview(repo, n, head, body, b, force=False):
         calls.append(("rereview", n))
         if "rereview" in fail:
             raise RuntimeError("HTTP 502")
@@ -161,3 +161,43 @@ def test_c7_a_refused_rerun_asks_a_review_instead(monkeypatch):
 def test_c7_a_refused_rerun_and_review_are_tried_again(monkeypatch):
     board, writes, calls, failed = sweep(monkeypatch, reasons=True, fail=("rerun", "rereview"))
     assert not marked(board) and failed == [5]
+
+
+def test_c7_a_half_done_review_ask_is_asked_again(monkeypatch):
+    """The real rereview_apply writes the board's `rereview` key first; when
+    the label write after it fails, the next sweep must still ask for the
+    review (label and body), not read the key as done and mark it."""
+    board = {"person_merges": "Access: x: a person merges it", "person_merges_head": H, "person_merges_policy": OLD}
+    node = {"number": 5, "isDraft": False, "headRefOid": H, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
+    comments = [{"user": {"login": ap.BOT}, "body": f"{ap.REVIEW_MARK}\n<!-- dx-review-record {json.dumps({'sha': H})} -->"}]
+    state = {"fail_label": True}
+    asked, bodies = [], []
+
+    def gh(*args, input_text=None):
+        if args[:2] == ("api", "graphql"):
+            return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [node]}}}})
+        if args[0] == "api" and "comments" in args[1]:
+            return json.dumps(comments)
+        if args[:2] == ("label", "create"):
+            if state["fail_label"]:
+                raise RuntimeError("HTTP 502")
+            return ""
+        if args[:2] == ("pr", "edit"):
+            asked.append(args)
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item: (dict(board), True))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item, **keys: board.update(keys))
+    monkeypatch.setattr(ap, "set_body", lambda repo, n, body: bodies.append(body))
+    monkeypatch.setattr(ap, "pr_json", lambda repo, n, fields: {"body": "x"})
+    monkeypatch.setattr(ap, "checks_done_green", lambda rollup, but_decision=False: True)
+    monkeypatch.setattr(ap, "decision_rerun", lambda node, st, ref: ("", "nothing waits on a decision"))
+
+    failed = ap.sweep_decision_rerun("o/r", "f" * 40)
+    assert board.get("rereview") and not marked(board) and failed == [5] and not asked and not bodies
+
+    state["fail_label"] = False
+    failed = ap.sweep_decision_rerun("o/r", "f" * 40)
+    assert asked and any("review:full" in a for a in asked) and bodies and marked(board) and failed == []
