@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1448,
+  "prd_sha256": "e3ab6c02507bc2a41ca81e9be11b70011465debaf67879ae7519e68282e4185e",
+  "prd": "### Problem\n\nA pull request whose suite was cancelled or cut behind an aggregating check is never tested again: the sweep spends its re-runs on a job that only reads old results, and the work ends in a fix round or `needs-human` for nothing.\n\n### Scope\n\n- `head_check_steps` and `head_checks_apply` re-run the run's failed and cancelled jobs when the red check's job needs a job of the same run whose conclusion is not success; a lone job with no such needs is still re-run alone.\n- The attempt counted is the run's, as today.\n\n### Out of scope\n\n- How long suites may run on a busy runner pool (#1439).\n\n### Acceptance criteria\n\nC1: Given a run where `test` needs `unit` and `e2e`, and `e2e` was cancelled, when the sweep re-runs `test`, then it posts `rerun-failed-jobs` for that run and not `jobs/<id>/rerun`.\nC2: Given a red job with no needs, or whose needs all succeeded, when the sweep re-runs it, then it posts `jobs/<id>/rerun` for that job alone, as today.\nC3: Given the needs cannot be read, when the sweep re-runs the check, then it re-runs the run's failed jobs.\nC4: Given a run re-run this way, when its board is written, then the line names the run, the jobs that were red and that the whole run's failed jobs were re-run.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T03:58:54Z",
+  "policy": "DiluxOne/.github@71686fc11be5a23b548ea672e29086e28aa41adc",
+  "how": "own-bug"
+}
