@@ -56,6 +56,12 @@ What blocks a pull request, read from GitHub, the first that applies:
                        run of its issue); else the autopilot's
                        next sweep (#1392 C9)                   the autopilot
   unresolved threads   a review conversation is open          its author
+                       a bot's other than dilux-bot (#1469,
+                       other_bot): a check of its head is
+                       queued or running: the review at that
+                       head resolves what it no longer raises the autopilot
+                       none running: the review still raises
+                       it                                     the maintainer
   the autopilot's work an autopilot draft                     the autopilot
   a draft              someone else's draft                   its author
   its description      the autopilot's own, ready: the merge
@@ -169,7 +175,7 @@ FIELDS = """__typename
       }
       ... on PullRequest {
         number title url createdAt isDraft
-        author { login }
+        author { login __typename }
         repository { name nameWithOwner isPrivate }
         labels(first: 30) { nodes { name } }
         reviewThreads(first: 100) { nodes { isResolved } }
@@ -264,7 +270,24 @@ NEXT_SWEEP = "the autopilot's next sweep"
 DEPENDABOT_RED = "the autopilot's take of this red Dependabot update"
 DEPENDABOT_CENTRAL = "a red Dependabot update, which no lane takes here"
 DEPENDABOT_LOGINS = ("dependabot", "dependabot[bot]", "app/dependabot")
+# #1469: the review's threads on a pull request of a bot other than
+# dilux-bot, which cannot answer them: while a check of its head runs, the
+# review at that head resolves what it no longer raises; after it, what is
+# still open is a finding it still raises, whoever decides.
+THREADS_SETTLE = "which the review at this head settles"
+THREADS_RAISED = "the review still raises"
 BOARD_EDITED = "its board edited by hand"
+
+
+def other_bot(author):
+    """#1469: whether AUTHOR (a pull request's `author`, or its login) is
+    a bot other than dilux-bot: Dependabot, a `[bot]` or `app/` login, or
+    GraphQL's `__typename` Bot. Pure."""
+    login = str((author.get("login") if isinstance(author, dict) else author) or "")
+    if not login or login in BOT_LOGINS:
+        return False
+    typename = author.get("__typename") if isinstance(author, dict) else None
+    return login.lower() in DEPENDABOT_LOGINS or login.endswith("[bot]") or login.startswith("app/") or typename == "Bot"
 # #1179: an autopilot pull request the merge queue kept dropping on one
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
 # its board), a role: nobody is mentioned.
@@ -463,7 +486,14 @@ def blocker_of(pr, rounds=None, deciders=None):
         return FIX_ROUND, AUTOPILOT
     open_threads = sum(1 for t in ((pr.get("reviewThreads") or {}).get("nodes") or []) if not t.get("isResolved"))
     if open_threads:
-        return f"{open_threads} unresolved thread{'s' if open_threads > 1 else ''}", AUTOPILOT if autopilot else AUTHOR
+        count = f"{open_threads} unresolved thread{'s' if open_threads > 1 else ''}"
+        # #1469: a bot's pull request never waits on its author: the review
+        # at this head while one of its checks runs, else whoever decides.
+        if not autopilot and other_bot(pr.get("author")):
+            if state in ("PENDING", "EXPECTED") and not checks_idle(rollup):
+                return f"{count}, {THREADS_SETTLE}", AUTOPILOT
+            return f"{count} {THREADS_RAISED}", MAINTAINER
+        return count, AUTOPILOT if autopilot else AUTHOR
     if pr.get("isDraft"):
         return ("the autopilot's work", AUTOPILOT) if autopilot else ("a draft", AUTHOR)
     # #1267: the auto-merge could not turn on at this head (its method
@@ -660,6 +690,10 @@ ACTIONS = {
 
 
 def action(what):
+    if what.endswith(THREADS_SETTLE):
+        return "wait for the review at this head, which resolves what it no longer raises"
+    if what.endswith(THREADS_RAISED):
+        return f"decide on the review's findings still raised ({what}): fix them, or settle them in their conversations"
     if what.endswith("unresolved thread") or what.endswith("unresolved threads"):
         return f"resolve the review's open conversations ({what})"
     return ACTIONS.get(what, what)
@@ -681,7 +715,8 @@ def people(item, who, maintainers):
         found = [a.get("login") for a in ((item.get("assignees") or {}).get("nodes") or []) if a] or [author]
     else:
         found = []
-    return [p for p in found if p and p not in BOT_LOGINS and not p.endswith("[bot]")]
+    return [p for p in found if p and p not in BOT_LOGINS and not p.endswith("[bot]")
+            and p.lower() not in DEPENDABOT_LOGINS and not p.startswith("app/")]
 
 
 def step_of(item, what):
