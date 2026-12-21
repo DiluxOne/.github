@@ -100,3 +100,50 @@ def test_c11_no_value_is_printed_and_the_model_gets_one_token(tmp_path):
                 if "CLAUDE_CODE_OAUTH_TOKEN" in env:
                     assert FROM_CHOOSER.match(str(env["CLAUDE_CODE_OAUTH_TOKEN"])), (name, job, s.get("name"))
     assert seen >= 27
+
+
+def test_c13_only_the_chooser_names_the_tokens():
+    """Every step that gives the model a token takes it from the output of a
+    `.github/actions/claude-token` step that comes before it in its job; no
+    other step names a token's secret, the numbered ones included. Outside
+    the steps, only the reusable workflows' `secrets:` declarations and the
+    callers' pass-throughs name them."""
+    action()
+    secret = re.compile(r"secrets\.(CLAUDE_CODE_OAUTH_TOKEN(?:_\d+)?)\b")
+    choosers = 0
+    for name, wf in workflows().items():
+        for job, j in (wf.get("jobs") or {}).items():
+            # A caller's job passes them on, by name, to the reusable workflow.
+            if "uses" in j:
+                for k, v in (j.get("secrets") or {}).items() if isinstance(j.get("secrets"), dict) else ():
+                    for n in secret.findall(str(v)):
+                        assert n == k, (name, job, k)
+            ids = {}
+            for i, s in enumerate(j.get("steps") or []):
+                if s.get("id"):
+                    ids[s["id"]] = (i, s)
+                text = json.dumps(s)
+                if chooser(s):
+                    choosers += 1
+                    w = s.get("with") or {}
+                    assert {f"token-{n}" for n in range(1, 11)} <= set(w), (name, job)
+                    for n in range(1, 11):
+                        assert w[f"token-{n}"] == "${{ secrets.%s }}" % NAMES[n - 1], (name, job, n)
+                    assert w["api-key"] == "${{ secrets.ANTHROPIC_API_KEY }}"
+                    assert not secret.findall(json.dumps({k: v for k, v in s.items() if k != "with"})), (name, job)
+                    continue
+                assert not secret.findall(text), (name, job, s.get("id") or s.get("name"))
+                given = [str((s.get("with") or {}).get("claude_code_oauth_token", ""))] + [str((s.get("env") or {}).get("CLAUDE_CODE_OAUTH_TOKEN", ""))]
+                for g in [g for g in given if g]:
+                    m = FROM_CHOOSER.match(g)
+                    assert m, (name, job, s.get("id"), g)
+                    for ref in re.findall(r"steps\.([\w-]+)\.outputs\.token", g):
+                        assert ref in ids and ids[ref][0] < i and chooser(ids[ref][1]), (name, job, ref)
+            # Nothing in the job's own keys names them either.
+            rest = {k: v for k, v in j.items() if k not in ("steps", "secrets")}
+            assert not secret.findall(json.dumps(rest)), (name, job)
+    assert choosers >= 20
+    # The engine's scripts agree: agent-keys.py refuses a numbered token anywhere else.
+    import subprocess
+    assert subprocess.run([sys.executable, str(ROOT / "scripts/agent-keys.py")], cwd=ROOT, capture_output=True).returncode == 0
+    assert subprocess.run([sys.executable, str(ROOT / "scripts/agent-keys.py"), "--test"], capture_output=True).returncode == 0
