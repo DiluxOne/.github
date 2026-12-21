@@ -105,8 +105,10 @@ def test_an_incomplete_issue_is_shaped_by_its_answers_only():
     job = wf["jobs"]["shape"]
     cond = " ".join(job["if"].split())
     for part in ("github.event_name == 'issue_comment'", "!github.event.issue.pull_request", "github.event.comment.user.type != 'Bot'",
-                 "contains(github.event.issue.labels.*.name, 'incomplete')", "!contains(github.event.issue.labels.*.name, inputs.label)"):
+                 "contains(github.event.issue.labels.*.name, 'incomplete')"):
         assert part in cond, part
+    # An accepted issue found incomplete is shaped too (#1459).
+    assert "!contains(github.event.issue.labels.*.name, inputs.label)" not in cond
     steps = {s.get("id") or s.get("name"): s for s in job["steps"]}
     who = steps["who"]["run"]
     # Only the author's and the deciders' words reach the rewrite.

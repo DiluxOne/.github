@@ -670,8 +670,7 @@ jobs:
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' && !startsWith(github.event.comment.body, '/') &&
-      contains(github.event.issue.labels.*.name, 'incomplete') && !contains(github.event.issue.labels.*.name, inputs.label) &&
-      !contains(github.event.issue.labels.*.name, 'lane:release')
+      contains(github.event.issue.labels.*.name, 'incomplete') && !contains(github.event.issue.labels.*.name, 'lane:release')
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
@@ -703,7 +702,10 @@ jobs:
           permission-contents: read # CODEOWNERS and the seal, for who decides
           permission-pull-requests: read
       # Whose words reach the rewrite: the author's and those who decide,
-      # by the logins GitHub gives, never by what a comment says.
+      # by the logins GitHub gives, never by what a comment says. On an
+      # accepted issue (#1459) only those who decide: what is rewritten
+      # there is sealed as accepted, so the author is one only if they
+      # decide here.
       - name: The answers, and the others
         id: who
         env:
@@ -711,12 +713,13 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           LOGIN: ${{ github.event.comment.user.login }}
           AUTHOR: ${{ github.event.issue.user.login }}
+          ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
             --jq '[.[] | select(.user.type != "Bot" and (.body | startswith("/") | not)) | {login: .user.login, body, url: .html_url}]' | jq -s 'add // []' > "$RUNNER_TEMP/comments.json"
-          { echo "$AUTHOR"; jq -r '.[].login' "$RUNNER_TEMP/comments.json" | sort -u | python3 .dx-central/scripts/deciders.py list answer || true; } | sort -u > "$RUNNER_TEMP/answerers.txt"
+          { [ "$ACCEPTED" = true ] || echo "$AUTHOR"; jq -r '.[].login' "$RUNNER_TEMP/comments.json" | sort -u | python3 .dx-central/scripts/deciders.py list answer || true; } | sort -u > "$RUNNER_TEMP/answerers.txt"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)))] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/answers.json"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)) | not)] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/others.json"
           # The fit check's questions (#1347), from the bot's G1 comment
@@ -730,7 +733,8 @@ jobs:
             echo "$LOGIN answers: the body is rewritten with the answers."
             { echo "rewrite<<$eof"; BODY="$RUNNER_TEMP/body.md" ANSWERS="$RUNNER_TEMP/answers.json" FIT="$RUNNER_TEMP/fit.md" python3 .dx-central/scripts/issue-schema.py shape-prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
           else
-            echo "$LOGIN neither wrote the issue nor decides here: their comment is summarised apart, as data."
+            if [ "$ACCEPTED" = true ]; then echo "$LOGIN does not decide here: on an accepted issue their comment is summarised apart, as data."
+            else echo "$LOGIN neither wrote the issue nor decides here: their comment is summarised apart, as data."; fi
             { echo "others<<$eof"; BODY="$RUNNER_TEMP/body.md" OTHERS="$RUNNER_TEMP/others.json" python3 .dx-central/scripts/issue-schema.py shape-others; echo "$eof"; } >> "$GITHUB_OUTPUT"
           fi
       - name: A model with no tools rewrites the body
@@ -1070,7 +1074,8 @@ jobs:
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' && !startsWith(github.event.comment.body, '/') &&
-      contains(github.event.issue.labels.*.name, inputs.label) && !contains(github.event.issue.labels.*.name, 'lane:release')
+      contains(github.event.issue.labels.*.name, inputs.label) && !contains(github.event.issue.labels.*.name, 'incomplete') &&
+      !contains(github.event.issue.labels.*.name, 'lane:release')
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
