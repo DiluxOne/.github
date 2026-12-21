@@ -128,3 +128,18 @@ def test_a_refused_credential_is_skipped_and_named_to_replace(tmp_path):
     # An expired or a revoked token is told by the same status, whatever its text.
     other = json.dumps({"type": "result", "is_error": True, "result": "OAuth token has expired", "api_error_status": 401})
     assert tool().classify(other, 1, NOW) == ("invalid", 0)
+
+
+def test_every_token_refused_as_invalid_fails_with_no_wait(tmp_path):
+    """C8: every loaded token refused as expired, revoked or invalid: the
+    job fails naming the secrets to replace, and no wait is written."""
+    tool()
+    code, out, summary, said = run(tmp_path, NAMES[:2], {NAMES[0]: probe("invalid"), NAMES[1]: probe("invalid")})
+    assert code != 0
+    assert (out["verdict"], out["name"], out["reset"]) == ("invalid", "", "")
+    assert out["replace"] == f"{NAMES[0]} {NAMES[1]}"
+    assert "::error::" in said and NAMES[0] in said and NAMES[1] in said
+    assert "Secrets to replace: `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN_2`." in summary
+    # The action's step fails with it, so the model's step never runs on it.
+    action = (ROOT / ".github/actions/claude-token/action.yml").read_text(encoding="utf-8")
+    assert 'exit "$rc"' in action
