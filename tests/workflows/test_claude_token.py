@@ -152,3 +152,19 @@ def test_an_empty_number_is_skipped(tmp_path):
     code, out, summary, _ = run(tmp_path, [NAMES[0], NAMES[2]], {NAMES[0]: probe("limit"), NAMES[2]: probe("ok")})
     assert code == 0 and (out["verdict"], out["name"], out["number"]) == ("use", "CLAUDE_CODE_OAUTH_TOKEN_3", "3")
     assert "CLAUDE_CODE_OAUTH_TOKEN_2" not in summary
+
+
+def test_any_other_error_changes_no_token(tmp_path):
+    """C10: an overloaded service or a network error moves no token on:
+    the job goes on with that token, and ends as it does today."""
+    tool()
+    for kind, probes in (("overloaded", {NAMES[0]: probe("overloaded")}), ("network", {NAMES[0]: ("", 124)}),
+                         ("not json", {NAMES[0]: ("curl: (6) Could not resolve host", 1)})):
+        d = tmp_path / kind
+        d.mkdir()
+        code, out, summary, _ = run(d, NAMES[:3], probes)
+        assert code == 0 and (out["verdict"], out["name"], out["replace"], out["reset"]) == ("error", NAMES[0], "", ""), kind
+        assert "passed over" not in summary, kind
+    # The action stops at the first call that is neither a limit nor a 401.
+    action = (ROOT / ".github/actions/claude-token/action.yml").read_text(encoding="utf-8")
+    assert "case \"$what\" in limit*|invalid*) ;; *) break ;; esac" in action
