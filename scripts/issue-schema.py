@@ -555,11 +555,16 @@ def kept_lines(old, new):
     return all(any(l == m for m in it) for l in want)
 
 
+SHAPE_WHY_CAP = 600
+
+
 def shape_check(old, new, sch=None, fit=False):
     """Whether the model's body NEW may replace OLD (#588): {ok, why,
     ready, add, remove}. With FIT (#1347: the fit check's questions are
     being answered), a section that already passed may grow by lines, every
-    line of it kept in order. Pure."""
+    line of it kept in order. Only a body that passes the schema is taken
+    (#1453): one that does not is refused with the schema's first reasons,
+    so the body is never saved half-written. Pure."""
     sch = sch or schema()
     def no(why):
         return {"ok": False, "why": why, "ready": False, "add": [], "remove": []}
@@ -570,11 +575,12 @@ def shape_check(old, new, sch=None, fit=False):
     structural = [e for e in result["errors"] if e.startswith(("text outside", "an unknown section", "sections out of order")) or " appears " in e]
     if structural:
         return no(structural[0])
-    # #1453: a plain line among the criteria (a fact the model wrote next to
-    # one) is never saved; the fact belongs in Scope.
-    lines = [e for e in result["errors"] if "every line is a criterion" in e]
-    if lines:
-        return no(lines[0])
+    # #1453: only a rewrite that passes the schema is saved; one that does
+    # not (a plain line among the criteria, a section still missing) is
+    # refused with the schema's first reasons, so the body is left as it was.
+    if not result["ok"]:
+        why = "; ".join(result["errors"][:3])
+        return no(why if len(why) <= SHAPE_WHY_CAP else why[:SHAPE_WHY_CAP].rstrip() + "…")
     sections, _ = parse(new)
     if any(h.startswith("Spec:") for h, _ in sections):
         return no("it writes a Spec, which comes after the acceptance")
@@ -592,7 +598,8 @@ def shape_check(old, new, sch=None, fit=False):
     claim = CLAIM_SECTION.search((old or "").replace("\r\n", "\n"))
     if claim and claim.group(0).strip() not in new:
         return no("it drops the form's claim checkbox")
-    ready = result["ok"]
+    # Passed the schema above: always ready, and the fit check labels it.
+    ready = True
     add, remove = g1_labels("edited", ready)
     return {"ok": True, "why": "", "ready": ready, "add": add, "remove": remove}
 
@@ -991,8 +998,8 @@ A class on <html> and a cookie.
     check_("C6: one with a marker, a Spec, or text before the first section is refused",
            [shape_check(inc, m)["ok"] for m in ("<!-- dx-lane: platform run: https://github.com/a/b/actions/runs/1 -->\n" + model,
                                                  model + "\n### Spec: approach\n\nx\n", "Hello.\n\n" + model)], [False, False, False])
-    check_("C6: one that does not pass yet is taken, and the issue stays incomplete",
-           (lambda r: (r["ok"], r["ready"], r["add"]))(shape_check(inc, model.split("### Out of scope")[0])), (True, False, ["incomplete"]))
+    check_("C6, #1453: one that does not pass yet is refused, with the schema's reasons, and the body left as it was",
+           (lambda r: (r["ok"], "### Out of scope is missing or empty" in r["why"]))(shape_check(inc, model.split("### Out of scope")[0])), (False, True))
     acc = "### Problem\n\nIt breaks.\n\n### Scope\n\n- Fix it.\n\n### Out of scope\n\nNothing.\n\n### Acceptance criteria\n\nC1: Given a, when b, then c.\n\n### Criticality\n\nNormal\n"
     ans = add_answer(acc, "boss", "https://github.com/o/r/issues/5#issuecomment-1", "Use CODEOWNERS.\n\n<!-- x -->\n🤖 AI-assisted · Claude Opus 5.5 (Anthropic)")
     check_("#1347 C5: the answer goes in as the Scope's last bullet, word for word, without its AI line or a comment",

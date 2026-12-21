@@ -52,3 +52,39 @@ def test_c1_a_plain_line_under_the_criteria_is_refused_and_the_fact_in_scope_tak
     assert "Acceptance criteria" in beside["why"]
     scope = schema.shape_check(PRD, IN_SCOPE, fit=True)
     assert scope["ok"] is True and scope["ready"] is True, scope
+
+
+# The stand-in for GitHub in the step: every call recorded, no comment of the bot's.
+GH = 'case "$*" in *"/comments"*) ;; esac\n'
+PARTIAL = PRD.split("### Criticality")[0]
+
+
+def shaped(tmp_path, old, new):
+    import json
+    from steps import run, step
+    temp = Path(tmp_path) / "temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    (temp / "body.md").write_text(old, encoding="utf-8")
+    (temp / "fit.md").write_text("", encoding="utf-8")
+    return run(step("issue-accepted.yml", "shaped", job="shape"), tmp_path, stubs={"gh": GH}, env={
+        "GH_TOKEN": "t", "NUMBER": "5", "LOGIN": "alice", "DX_BOT_APP": "dilux-bot", "OUT": json.dumps({"body": new})})
+
+
+def test_c2_a_rewrite_that_fails_the_schema_is_refused_with_its_reasons():
+    r = schema.shape_check(PARTIAL, PARTIAL)
+    assert r["ok"] is False, r
+    assert "### Criticality is missing or empty" in r["why"]
+
+
+def test_c2_the_step_leaves_the_body_as_it_was_and_says_so(tmp_path):
+    ran = shaped(tmp_path, PARTIAL, PARTIAL)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    calls = ran.of("gh")
+    assert not any("--body-file" in c and c[:2] == ["issue", "edit"] for c in calls), calls
+    assert not any("--add-label" in c or "--remove-label" in c for c in calls), calls
+    said = [c[c.index("--body") + 1] for c in calls if c[:2] == ["issue", "comment"] and "--body" in c]
+    assert len(said) == 1, calls
+    assert "could not be written into the issue" in said[0]
+    assert "body is left as it was" in said[0]
+    assert "### Criticality is missing or empty" in said[0]
+    assert "fit" not in ran.output
