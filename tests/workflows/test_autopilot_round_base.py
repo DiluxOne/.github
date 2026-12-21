@@ -102,3 +102,13 @@ def test_c1_a_round_that_merged_main_plans_only_its_own_tests(tmp_path, monkeypa
     seen = round_test_first(ap, repo, monkeypatch, old, main)
     assert seen["base"] == main
     assert seen["tests"] == ["tests/workflows/test_pr.py"]
+
+
+def test_c2_a_fix_without_its_own_test_fails_though_main_brought_one(tmp_path, monkeypatch):
+    ap = load("autopilot", "scripts/autopilot.py")
+    repo, old, main, head = history(tmp_path, pr_test=False)
+    # From the old base, main's test would stand for the one the fix lacks.
+    assert planned_tests(repo, old, head) == ["tests/workflows/test_main.py"]
+    seen = round_test_first(ap, repo, monkeypatch, old, main)
+    assert seen["tests"] == []
+    assert seen["verdict"] == "fail"
