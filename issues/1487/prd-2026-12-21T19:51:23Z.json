@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1487,
+  "prd_sha256": "572b8be11f542468357d7ec8b06a19b82e0fd3d4ba93f18bcfa3af8983086220",
+  "prd": "### Problem\n\nA lane that accepts without a person still sends that person a request to accept, and a mention, on every such pull request: the maintainer is asked for a step the engine already took.\n\n### Scope\n\n- The pull request's and the issue's waiting view treat an acceptance by policy as an acceptance.\n\n### Out of scope\n\n- Which lanes accept by policy.\n\n### Acceptance criteria\n\nC1: Given an issue accepted by the `dependabot-red` lane with no `accepted` label and its autopilot pull request open, when the board is written, then it does not wait on the maintainer for an acceptance and no mention is sent.\nC2: Given an issue with neither the label nor an acceptance by policy, when the board is written, then it waits on the maintainer for the acceptance, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T19:51:23Z",
+  "policy": "DiluxOne/.github@04d35937816c38e9e4ab90da1ac9d9cb4d36a5a5",
+  "how": "own-bug"
+}
