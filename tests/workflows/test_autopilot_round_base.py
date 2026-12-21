@@ -138,6 +138,7 @@ def test_c3_a_round_that_merged_nothing_keeps_todays_base(tmp_path, monkeypatch)
     ap = load("autopilot", "scripts/autopilot.py")
     repo, old, main = no_merge(tmp_path)
     monkeypatch.chdir(repo)
+    assert hasattr(ap, "round_base"), "the autopilot has no round's base"
     assert ap.round_base(old, main) == old
     assert ap.round_base(old, "") == old
     assert ap.round_base("", main) == ""
@@ -162,6 +163,7 @@ def test_c4_the_round_and_the_pull_request_plan_the_same_tests(tmp_path, monkeyp
     git(repo, "merge", "-q", "--no-edit", head)
     assert planned_tests(repo, "HEAD^1", "HEAD") == seen["tests"] == ["tests/workflows/test_pr.py"]
     # The base everything else in the round compares with is the same one.
+    assert hasattr(ap, "env_base"), "the autopilot has no round's base"
     git(repo, "checkout", "-q", "fix/1-thing")
     env = ap.prepr_env("", {"DX_BASE": old, "DX_MAIN": main})
     assert env["DX_BASE"] == seen["base"] == main
@@ -179,8 +181,8 @@ def test_c4_the_work_job_and_verify_pass_the_rounds_main():
     wf = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text())
     steps = {s.get("name"): s for s in wf["jobs"]["work"]["steps"]}
     for name in ("The fixed change", "Claude works"):
-        assert steps[name]["env"]["DX_MAIN"] == "${{ steps.task.outputs.main }}", name
+        assert steps[name]["env"].get("DX_MAIN") == "${{ steps.task.outputs.main }}", name
     assert wf["jobs"]["work"]["outputs"]["main"] == "${{ steps.task.outputs.main }}"
     verify = {s.get("name"): s for s in wf["jobs"]["verify"]["steps"]}
-    assert verify["make pre-pr"]["env"]["DX_MAIN"] == "${{ needs.work.outputs.main }}"
+    assert verify["make pre-pr"]["env"].get("DX_MAIN") == "${{ needs.work.outputs.main }}"
     assert "work" in wf["jobs"]["verify"]["needs"]
