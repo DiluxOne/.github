@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1459,
+  "prd_sha256": "ee512581cf3cdfe9b2f0e155fcb92e1ed90a96f2e12f515c7a4811c27ba65cee",
+  "prd": "### Problem\n\nAn accepted issue that G1 later finds incomplete can never be completed by answering, which is the only step G1 asks for: the work stops with every question answered.\n\n### Scope\n\n- The comment handler sends an answer on an `incomplete` issue to G1's rewrite, accepted or not.\n- After the rewrite passes the schema and the fit check, an issue that carried `accepted` keeps it, sealed again with the answers, and starts as an accepted issue does.\n- An issue never carries `accepted` and `incomplete` with no path forward: G1 finding an accepted issue incomplete says on the board that the answers go in a comment.\n\n### Out of scope\n\n- Why the fit check found the accepted issue incomplete.\n\n### Acceptance criteria\n\nC1: Given an issue labelled `accepted` and `incomplete` with G1's questions, when a decider answers them in one comment, then the PRD is rewritten with the answers.\nC2: Given that rewrite passes the schema and the fit check, when it is saved, then `incomplete` comes off, `accepted` stays, and the seal is written again.\nC3: Given an issue that was not accepted and is `incomplete`, when its author answers, then the rewrite runs as today.\nC4: Given an accepted issue whose comment answers no question of G1 or of the autopilot, when it is read, then nothing changes, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-21T07:28:41Z",
+  "policy": "DiluxOne/.github@71686fc11be5a23b548ea672e29086e28aa41adc",
+  "how": "own-bug"
+}
