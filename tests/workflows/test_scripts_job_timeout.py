@@ -3,6 +3,7 @@
 20 in the merge queue on 2026-12-22) and below the merge queue's 60, so the
 check is never cancelled by its own timeout as the suite grows, and the
 queue never drops it first."""
+import re
 from pathlib import Path
 
 import yaml
@@ -11,8 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/pull-request.yml"
 JOB_NAME = "Scripts (self-tests)"
 FLOOR = 30
-# The merge queue's check_response_timeout_minutes (the main ruleset).
-QUEUE_LIMIT = 60
+# The merge queue's check_response_timeout_minutes, as sync-repos.py writes
+# it into the ruleset (QUEUE_RULE): read, never copied, so it cannot drift.
+QUEUE_LIMIT = int(re.search(r'"check_response_timeout_minutes":\s*(\d+)', (ROOT / "scripts/sync-repos.py").read_text(encoding="utf-8")).group(1))
 
 
 def scripts_job():
