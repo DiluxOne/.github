@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1540,
+  "prd_sha256": "4009731411fcf0ff85d99e35a45040d3511ce18c3c62edbfa7c09a8840fb6291",
+  "prd": "### Problem\n\nThe engine's own fixes wait in single file, so products and the plan stay blocked for days on changes that would not conflict.\n\n### Scope\n\n- `core_next` and the sweep's core start in scripts/autopilot.py and .github/workflows/autopilot-sweep.yml.\n- A setting for the most concurrent core starts per repository.\n\n### Out of scope\n\n- How a Spec's parts are read (#1512).\n\n### Acceptance criteria\n\nC1: Given two free waiters in one repository whose declared core parts do not overlap, when the sweep runs, then both start.\nC2: Given two free waiters whose declared core parts overlap, when the sweep runs, then the older starts and the newer waits for it.\nC3: Given more free, non-overlapping waiters than the limit of concurrent core starts, when the sweep runs, then only as many as the limit, counting the held starts, start, expedited ones first.\nC4: Given a held start, when a waiter's parts do not overlap with it, then the waiter is not told it waits for that start.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T22:57:15Z",
+  "policy": "DiluxOne/.github@34be0abf79772fb5528cee5e8cff8189aa5bcdd1",
+  "how": "own-bug"
+}
