@@ -6390,7 +6390,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy):
+def head_check_steps(required, runs, busy, notes=None):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -6410,8 +6410,11 @@ def head_check_steps(required, runs, busy):
       and `url`, for the board;
     - `unreadable`: something could not be read, or a check that is not
       GitHub Actions' bears a required name: nothing starts (`why`).
-    Pure."""
+    `notes`: read_head_checks' lines on a read it could not finish (#1440),
+    which the `unreadable` why carries. Pure."""
     if required is None or runs is None or busy is None:
+        if notes:
+            return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
         what = "the base branch's required checks" if required is None else "the head's check runs" if runs is None else "the head's workflow runs"
         return [{"step": "unreadable", "check": "", "why": f"{what} could not be read: nothing starts for it"}]
     by = collections.OrderedDict()
@@ -10140,6 +10143,58 @@ def gh(*args, input_text=None):
     return out.stdout
 
 
+# #1440: the most open pull requests one list reads (gh follows every page
+# up to it); a list that reaches it says so, and the rest wait for the next
+# sweep.
+OPEN_PRS_CAP = 1000
+
+
+class Incomplete(RuntimeError):
+    """A read that could not follow every page (#1440): fewer items read
+    than GitHub says there are (its own cap of 1000 on a list, or a page
+    lost). A RuntimeError, so every caller that treats a failed read as
+    unread does the same with it."""
+
+
+def all_pages(read, path, key=None):
+    """Every item of a REST list (#1440): `gh api PATH --paginate --slurp`
+    through READ (gh's stand-in), the items under KEY of each page (KEY
+    None: each page is the list). Raises Incomplete ("read N of M") when the
+    pages carry a `total_count` larger than what was read."""
+    read = read or gh
+    pages = json.loads(read("api", path, "--paginate", "--slurp") or "[]")
+    if isinstance(pages, dict):
+        pages = [pages]
+    items, total = [], None
+    for page in pages if isinstance(pages, list) else []:
+        if key is None:
+            items.extend(page if isinstance(page, list) else [])
+            continue
+        if not isinstance(page, dict):
+            continue
+        if isinstance(page.get("total_count"), int):
+            total = max(total or 0, page["total_count"])
+        items.extend(page.get(key) or [])
+    if total is not None and len(items) < total:
+        cap = " (GitHub's cap)" if len(items) >= 1000 else ""
+        raise Incomplete(f"read {len(items)} of {total}{cap}")
+    return items
+
+
+def open_prs(read, repo, *filters, fields="number"):
+    """The open pull requests of REPO (#1440): `gh pr list --state open
+    --limit OPEN_PRS_CAP` with FILTERS (`--label`, `--author`, ...) and
+    FIELDS, through READ (gh's stand-in). A list that reaches the cap says
+    so and returns what it read."""
+    read = read or gh
+    got = json.loads(read("pr", "list", "--repo", repo, "--state", "open", *filters, "--json", fields,
+                          "--limit", str(OPEN_PRS_CAP)) or "[]")
+    if len(got) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the list of open pull requests ({' '.join(filters) or 'all'}) reached its cap of {OPEN_PRS_CAP}: "
+              "the rest wait for the next sweep.")
+    return got
+
+
 def issue_comments(repo, number):
     """The issue's comments, every page, as the REST API gives them."""
     pages = json.loads(gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--slurp") or "[]")
@@ -12663,12 +12718,22 @@ def job_limit(workflow_text, job_name):
 LOG_TAIL = 8000
 
 
-def read_head_checks(repo, sha, base, read=None):
+def _unread(notes, line):
+    """#1440: a read that could not follow every page, said on one line and
+    kept in NOTES (a list, or None) for head_check_steps' why."""
+    print(line)
+    if isinstance(notes, list):
+        notes.append(line)
+
+
+def read_head_checks(repo, sha, base, read=None, notes=None):
     """The three reads head_check_steps needs (#1392), with `read` (gh's
     stand-in): the base branch's required checks (its rulesets and classic
     protection; none is an empty list), the head's check runs with every
-    attempt, and the head's workflow runs. Logs and time limits only for a
-    check that is red. Each read that fails gives None for its part."""
+    attempt, and the head's workflow runs, every page (#1440). Logs and time
+    limits only for a check that is red. Each read that fails gives None for
+    its part; one that could not read every page is also said, on one line
+    and in NOTES (a list) when given."""
     read = read or gh
     required = set()
     try:
@@ -12688,22 +12753,26 @@ def read_head_checks(repo, sha, base, read=None):
         required = None
     runs = None
     try:
-        pages = json.loads(read("api", f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100", "--paginate", "--slurp") or "[]")
         runs = []
-        for page in pages:
-            for c in (page or {}).get("check_runs") or []:
-                m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
-                runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
-                             "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
-                             "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+        for c in all_pages(read, f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100", "check_runs"):
+            m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
+            runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
+                         "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
+                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+    except Incomplete as err:
+        # #1440 C3: said, never judged on part of them.
+        runs = None
+        _unread(notes, f"the head's check runs: {err}")
     except (RuntimeError, ValueError, TypeError, AttributeError):
         runs = None
     busy = None
     try:
-        pages = json.loads(read("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--paginate", "--slurp") or "[]")
         busy = [{"id": r.get("id"), "status": r.get("status"), "conclusion": r.get("conclusion"), "run_attempt": r.get("run_attempt"),
                  "url": r.get("html_url") or "", "path": r.get("path") or ""}
-                for page in pages for r in (page or {}).get("workflow_runs") or []]
+                for r in all_pages(read, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")]
+    except Incomplete as err:
+        busy = None
+        _unread(notes, f"the head's workflow runs: {err}")
     except (RuntimeError, ValueError, TypeError, AttributeError):
         busy = None
     if runs:
@@ -13218,8 +13287,9 @@ def dependabot_red_apply(repo, apply=False, read=None):
         if not ok and not (issue and "seal" in issue):
             continue
         if issue is None:
-            required, runs, busy = read_head_checks(repo, pr.get("headRefOid") or "", pr.get("baseRefName") or "main", read)
-            steps = head_check_steps(required, runs, busy)
+            notes = []
+            required, runs, busy = read_head_checks(repo, pr.get("headRefOid") or "", pr.get("baseRefName") or "main", read, notes)
+            steps = head_check_steps(required, runs, busy, notes)
         if issue and "needs-human" in _labels(issue) and not issue.get("stop"):
             try:
                 said = issue_comments(repo, issue["number"])
@@ -14305,8 +14375,10 @@ def main(argv):
             with contextlib.redirect_stdout(sys.stderr):
                 bad = head_checks_apply(repo, pr, os.environ.get("ISSUE", ""), sha, steps if isinstance(steps, list) else [])
             return 1 if bad else 0
-        required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main")
-        steps = head_check_steps(required, runs, busy)
+        notes = []
+        with contextlib.redirect_stdout(sys.stderr):
+            required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main", notes=notes)
+        steps = head_check_steps(required, runs, busy, notes)
         for s in steps:
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
