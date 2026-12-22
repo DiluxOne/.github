@@ -145,3 +145,24 @@ def test_the_board_gets_the_reset_from_its_own_job_and_nobody_is_asked():
     assert perms.get("permission-contents") == "read" and perms.get("permission-pull-requests") == "write"
     text = yaml.safe_dump(rl)
     assert "needs-human" not in text and "--add-label" not in text
+
+
+def test_the_decision_s_log_says_no_person_merges_it_under_the_limit():
+    """Under the limit `person` exits 1 and writes nothing; the step's
+    fallback line "A human merges this one" is for a `person` that failed
+    otherwise, never printed while DX_RATE_NOTE holds a reset (#1535's
+    review)."""
+    text = WORKFLOW.read_text()
+    calls = re.findall(r'merge-method\.py" person[^\n]*', text)
+    assert calls, "the decision calls merge-method.py person"
+    for call in calls:
+        assert '|| [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one' in call, call
+
+
+def test_the_fallback_line_is_kept_without_a_note_and_dropped_with_one(tmp_path):
+    for note, want in (("", "A human merges this one: x."), ("1900000000\n", "")):
+        path = tmp_path / "note"
+        path.write_text(note)
+        out = subprocess.run(["bash", "-c", 'false || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: x."'],
+                             env={**os.environ, "DX_RATE_NOTE": str(path)}, capture_output=True, text=True)
+        assert out.returncode == 0 and out.stdout.strip() == want, (note, out)

@@ -2346,8 +2346,11 @@ def pr_rate_limit_step(board, head, now=None):
 
 
 def sweep_pr_rate_limited(repo, now=None):
-    """`sweep pr-rate-limited` (#1533): for each open autopilot pull
-    request of REPO whose board carries `rate_limited`, pr_rate_limit_step;
+    """`sweep pr-rate-limited` (#1533): for each open pull request of REPO
+    from a branch of REPO (a person's as well as the autopilot's: the
+    `rate-limited` jobs, the decision's skip and the waiting view cover
+    them all; a fork's never gets the board keys) whose board carries
+    `rate_limited`, pr_rate_limit_step;
     on `rerun`, the job it names (rate_limited_job) of the head's last run
     runs again (`POST …/jobs/{id}/rerun`, its dependents with it, with the
     sweep's actions: write), and `rate_limited_rerun` = the reset goes on
@@ -2355,8 +2358,8 @@ def sweep_pr_rate_limited(repo, now=None):
     in the log, and left to a push. A board edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     failed = []
-    for p in open_prs(gh, repo, "--label", "autopilot", fields="number,headRefOid"):
-        if not isinstance(p, dict) or not p.get("number"):
+    for p in open_prs(gh, repo, fields="number,headRefOid,isCrossRepository"):
+        if not isinstance(p, dict) or not p.get("number") or p.get("isCrossRepository"):
             continue
         n, head = p["number"], str(p.get("headRefOid") or "")
         try:

@@ -95,7 +95,8 @@ name: Autopilot in step with main
 # or a run; the key comes off first, so it runs again once.
 # A merge decision or a review GitHub's API rate limit stopped (#1533: the
 # `rate-limited` job of auto-merge.yml or claude-review.yml wrote
-# `rate_limited` at the head on an open autopilot pull request's board once
+# `rate_limited` at the head on the board of an open pull request of the
+# repository, the autopilot's or a person's, once
 # the limit reset) runs again once (scripts/autopilot.py sweep
 # pr-rate-limited, the step "Run again a job the rate limit stopped"): that
 # one job of the head's last run, its dependents with it, and
@@ -896,7 +897,8 @@ jobs:
             || { echo "::error::$REPO: a job the model's usage limit refused could not run again; see above."; exit 1; }
 
       # #1533: a merge decision or a review GitHub's API rate limit stopped
-      # (`rate_limited` on the board of an open autopilot pull request, at
+      # (`rate_limited` on the board of an open pull request of the
+      # repository, the autopilot's or a person's, at
       # its head, written by the `rate-limited` job of auto-merge.yml or
       # claude-review.yml once the limit reset) runs again once: that one
       # job of the head's last run, its dependents with it, with this

@@ -82,6 +82,14 @@ def test_the_pipelines_neither_decide_nor_start_a_round_on_a_review_the_limit_st
         assert "needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == '' &&" in fix, name
 
 
+def test_a_description_edit_s_run_neither_decides_nor_starts_a_round_on_it():
+    """pull-request-edited.yml's decision and round are copies of
+    pull-request.yml's guards (#1535's review): the same rate-limited term."""
+    js = jobs("pull-request-edited.yml")
+    assert "needs.review.outputs.rate-limited == ''" in js["auto-merge"]["if"]
+    assert "needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == '' &&" in js["autopilot-fix"]["if"]
+
+
 def board(**more):
     return {"rate_limited": RESET, "rate_limited_head": HEAD, "rate_limited_job": "review", **more}
 

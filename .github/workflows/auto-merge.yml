@@ -25,7 +25,8 @@ name: Auto-merge
 # job puts scripts/gh-wait.sh first on its PATH (#1533): gh waits on GitHub's
 # API rate limit within the job's time, and a reset past it is noted
 # (DX_RATE_NOTE); a decision the limit stopped is no decision: `person` and
-# `failed` write nothing, the `rate-limited` job writes `rate_limited=<reset>`
+# `failed` write nothing (nor does the step print "A human merges this
+# one"), the `rate-limited` job writes `rate_limited=<reset>`
 # on the board once the limit reset (no `needs-human`, no label), and the
 # hourly sweep decides it again once. On the autopilot's own
 # pull request, a refusal a round can fix (#1345 C3, C4: a criterion the
@@ -485,7 +486,7 @@ jobs:
           person() {
             mismatch=false
             [ "$1" != "the description does not match the code" ] || mismatch=${DESCRIPTION_MISMATCH:-false}
-            DESCRIPTION_MISMATCH="$mismatch" WHY="$1" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."
+            DESCRIPTION_MISMATCH="$mismatch" WHY="$1" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $1."
             exit 0
           }
           issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
@@ -751,7 +752,7 @@ jobs:
             PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           else
-            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $why."
           fi
           # The issue's one comment: the action and its URL while the revert
           # waits for a person; once it no longer does, it says so.
@@ -804,7 +805,7 @@ jobs:
           echo "label=$held" >> "$GITHUB_OUTPUT"
           if [ -n "$held" ]; then
             gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
-            WHY="it closes an issue labelled $held" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central-held/scripts/merge-method.py" person 2>/dev/null || echo "A human merges this one: it closes an issue labelled $held."
+            WHY="it closes an issue labelled $held" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central-held/scripts/merge-method.py" person 2>/dev/null || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: it closes an issue labelled $held."
           fi
 
       # A release pull request (#247): the decision to publish was taken when
@@ -852,7 +853,7 @@ jobs:
           export POLICY_REF; POLICY_REF=$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)
           DECIDED=withdrawn HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null \
             || { echo "::error::#$PR's merge decision could not be withdrawn on the receipts; a human merges this one."; exit 1; }
-          person() { WHY="$1" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."; exit 0; }
+          person() { WHY="$1" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $1."; exit 0; }
           [ "$(tr '[:upper:]' '[:lower:]' <<<"${DX_AUTOPILOT:-}")" != off ] || person "DX_AUTOPILOT is off"
           [ "$PR_AUTHOR" = "$DX_BOT_LOGIN" ] || person "the release pull request was not opened by $DX_BOT_LOGIN"
           [ "$BLOCKING" = false ] || person "the review is blocking"
@@ -961,7 +962,7 @@ jobs:
             PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           elif [ "$rc" = 1 ]; then
-            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $why."
           else
             echo "::error::The lane's decision failed (exit $rc); a human merges this one."; exit 1
           fi
@@ -1015,7 +1016,7 @@ jobs:
             # #1282: the board says a person merges it (merge-method.py person); a
             # central that cannot be fetched leaves only the line.
             test -f "$RUNNER_TEMP/central/scripts/merge-method.py" || { git init -q "$RUNNER_TEMP/central" && dx_retry git -C "$RUNNER_TEMP/central" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central"/scripts/config-overlay.sh "$RUNNER_TEMP/central"; }; } || true
-            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $why."
           fi
 
       # GitHub's API rate limit (#1533): a reset past this job's time, for
