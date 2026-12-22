@@ -66,6 +66,22 @@ def test_c2_settle_refuses_what_the_lane_does_not_take():
     assert (act, "not merged" in why) == ("refuse", True), why
 
 
+def test_c3_an_unread_compare_is_read_again_then_said_unread_not_unmerged(monkeypatch):
+    mod = autonomy()
+    calls = []
+    monkeypatch.setattr(mod, "gh_bytes", lambda *a: calls.append(a) or "")
+    facts = mod.read_org(SHA, sleep=lambda _s: None)
+    assert len(calls) == mod.ORG_COMPARE_TRIES >= 2
+    act, why = mod.settle(policy(mod), sync_issue(mod), None, REPO, "", {"org": lambda sha, _c=False: facts})
+    assert act == "unread", why
+    assert "could not be read" in why and "not merged" not in why
+    # Read again and answered on a later try: accepted.
+    answers = iter(["", "ahead"])
+    monkeypatch.setattr(mod, "gh_bytes", lambda *a: next(answers))
+    facts = mod.read_org(SHA, sleep=lambda _s: None)
+    assert mod.settle(policy(mod), sync_issue(mod), None, REPO, "", {"org": lambda sha, _c=False: facts})[0] == "accept"
+
+
 # --- auto-merge.yml's sync step, with a stand-in central checkout ---------
 
 RECEIPTS_STUB = """import json, os, sys
@@ -151,6 +167,14 @@ def test_c2_receipts_that_cannot_be_read_write_nothing(tmp_path):
     ran, written = run_sync_step(tmp_path, True, in_force_rc="2")
     assert ran.code == 0, ran.stdout + ran.stderr
     assert lane_writes(written) == [], written
+
+
+def test_c3_an_unread_compare_writes_nothing_and_says_it_could_not_be_read(tmp_path):
+    ran, written = run_sync_step(tmp_path, None)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert lane_writes(written) == [], written
+    assert "could not be read; the next decision tries again" in ran.stdout
+    assert "not merged" not in ran.stdout.split("could not be read; the next decision tries again")[0].splitlines()[-1]
 
 
 def test_c2_a_commit_not_merged_writes_nothing(tmp_path):

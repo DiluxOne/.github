@@ -1491,6 +1491,10 @@ def settle(policy, issue, run, repository, autopilot_var, sync):
     ok, why = lane_accepts(policy, issue, run, repository, autopilot_var, dict(sync, issue_only=True, org=org))
     if ok:
         return "accept", why
+    # In issue scope the compare is the last thing read: a refusal once it
+    # was read and gave no answer is the compare's.
+    if "facts" in read and (not read["facts"] or read["facts"].get("merged") is None):
+        return "unread", why
     return "refuse", why
 
 
@@ -2232,6 +2236,9 @@ def self_test():
         i, s = case
         return settle(p, i, None, sr, "", s)[0]
     check("#1532 C2: settle accepts a sync issue whose commit is merged", settles(sync_case()), "accept")
+    check("#1532 C3: settle says unread when the compare could not be read, refuse when not merged",
+          (settles(sync_case(merged=None)), settles(sync_case(merged=False)), settles(sync_case(author="someone", merged=None))),
+          ("unread", "refuse", "refuse"))
 
     import org as org_conf  # the module: `org` is the policy here
     check("#568: who may run the sync is org.yml's maintainers, unless the lane names them", (lane_people(org["lanes"]["org-sync"]["origin"]), lane_people({"people": ["x"]}), lane_people({"people": []})), (org_conf.MAINTAINERS, ["x"], []))

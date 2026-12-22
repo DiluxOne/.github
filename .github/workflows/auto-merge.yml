@@ -951,6 +951,8 @@ jobs:
               else
                 echo "::warning::#$issues: the receipts could not be read; the lane's decision is not written, the next decision tries again."
               fi
+            elif [ "$act" = unread ]; then
+              echo "::warning::#$issues: the commit it names could not be read; the next decision tries again ($settle_why)."
             elif [ "$act" = refuse ]; then
               echo "#$issues: the lane does not accept it: $settle_why."
             fi
