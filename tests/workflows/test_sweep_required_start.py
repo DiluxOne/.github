@@ -246,16 +246,29 @@ def test_c3_the_sweep_clears_a_stale_line(monkeypatch):
     assert reruns(calls) == [] and pushes == []
 
 
-def test_c3_the_workflow_runs_the_pass_after_the_decision_rerun():
-    text = (ROOT / ".github" / "workflows" / "autopilot-sweep.yml").read_text()
-    assert "- name: Start a required workflow that did not start (#1500)" in text
-    step = text.index("- name: Start a required workflow that did not start (#1500)")
-    assert text.index("- name: Run the merge decision again") < step
-    body = text[step:text.index("- name:", step + 10)]
-    assert "grep -q '\"required-start\"'" in body
-    assert "sweep required-start" in body
-    assert "steps.bot.outputs.token" in body
-    assert "read-unread.txt" in body
+def test_c3_the_workflow_runs_the_pass_after_the_decision_rerun(tmp_path):
+    from steps import run as run_step, steps_of
+    name = "Start a required workflow that did not start (#1500)"
+    names = [s.get("name") for _, s in steps_of("autopilot-sweep.yml")]
+    assert names.count(name) == 1
+    assert names.index("Run the merge decision again") < names.index(name)
+    s = dict(next(st for _, st in steps_of("autopilot-sweep.yml") if st.get("name") == name))
+    assert s["env"]["GH_TOKEN"] == "${{ steps.bot.outputs.token }}"
+    # The step runs the pass with the files of the read share (#1437), on
+    # scripts that have it; on older scripts it starts nothing.
+    fake = ("import json, os, sys\n# \"required-start\"\n"
+            "open(os.environ['DX_SEEN_ARGS'], 'w').write(json.dumps([sys.argv[1:], os.environ.get('READ_UNREAD', ''),"
+            " os.environ.get('GITHUB_REPOSITORY'), os.environ.get('GH_TOKEN')]))\n")
+    seen = tmp_path / "args.json"
+    ran = run_step(s, tmp_path / "new", central=False, files={".dx-central/scripts/autopilot.py": fake},
+                   exprs={"steps.bot.outputs.token": "tok", "matrix.repo": "DiluxOne/x"}, env={"DX_SEEN_ARGS": str(seen)})
+    assert ran.code == 0, ran.stderr
+    args, unread, repo, token = json.loads(seen.read_text())
+    assert args == ["sweep", "required-start"] and unread.endswith("read-unread.txt")
+    assert (repo, token) == ("DiluxOne/x", "tok")
+    old = run_step(s, tmp_path / "old", central=False, files={".dx-central/scripts/autopilot.py": fake.replace("required-start", "x")},
+                   env={"DX_SEEN_ARGS": str(tmp_path / "old.json")})
+    assert old.code == 0 and not (tmp_path / "old.json").exists()
 
 
 def test_c2_a_head_just_pushed_waits_for_its_run():
