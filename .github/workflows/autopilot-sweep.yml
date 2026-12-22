@@ -808,8 +808,8 @@ jobs:
       # GitHub did not start at an open, non-draft pull request's head:
       # a run that ended in `startup_failure` has no jobs, so no check is
       # ever absent and nothing above sees it. Its run is re-run once
-      # (this token's actions: write); with no run at the head, or a
-      # second startup_failure, one empty commit through the API on the
+      # (this token's actions: write); with no run at the head (one
+      # committed 15 minutes ago or more), or a second startup_failure, one empty commit through the API on the
       # autopilot's own branch (contents: write; the ruleset's workflow
       # runs on a push alone), once per head (`required_push_head`), never
       # on a person's, a fork's or a claimed branch nor while a round

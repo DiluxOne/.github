@@ -2236,7 +2236,7 @@ def decision_job(runs, jobs_of):
 OPEN_PRS = """query($o: String!, $n: String!) {
   repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
     number isDraft headRefOid baseRefName isCrossRepository author { login } labels(first: 30) { nodes { name } }
-    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
+    commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) {
       pageInfo { hasNextPage }
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
 }"""
@@ -2425,6 +2425,9 @@ def sweep_decision_rerun(repo, latest_ref):
 # #1500: a required workflow that GitHub did not start at a head.
 STARTUP_FAILURE = "startup_failure"
 REQUIRED_START_COMMIT = "chore: start the required workflow again"
+# A head younger than this may have its run on its way: no run is not yet
+# a run that did not start.
+REQUIRED_START_GRACE_MINUTES = 15
 
 
 def required_start_step(paths, runs, pr, board, now=None):
@@ -2442,7 +2445,9 @@ def required_start_step(paths, runs, pr, board, now=None):
       one empty commit on the autopilot's own branch (the ruleset's
       workflow runs on a push alone), when the branch is in the
       repository, no round holds it and the sweep did not push this head
-      already (`required_push_head`); else `unstarted`.
+      already (`required_push_head`); else `unstarted`. No run at a head
+      committed (`committed`, ISO) less than REQUIRED_START_GRACE_MINUTES
+      ago is nothing yet: its run may be on its way.
     `clear` when every required workflow started and the board still says
     one did not at this head; "" for nothing (a draft, no required
     workflow). Pure but for the clock (`now`, ISO, for a round's hold)."""
@@ -2455,6 +2460,8 @@ def required_start_step(paths, runs, pr, board, now=None):
         last = max(mine, key=lambda r: int(r.get("id") or 0)) if mine else None
         if last is not None and not (str(last.get("status") or "") == "completed" and str(last.get("conclusion") or "") == STARTUP_FAILURE):
             continue
+        if last is None and _young(pr.get("committed"), now):
+            return "", f"`{path}` has no run yet at {head[:12]}, pushed less than {REQUIRED_START_GRACE_MINUTES} minutes ago: the next sweep looks again", None
         if last is not None and int(last.get("run_attempt") or 1) <= 1:
             return "rerun", f"`{path}` ended in {STARTUP_FAILURE} at {head[:12]}: its run {last.get('id')} runs again", last.get("id")
         what = f"`{path}` {'ended in ' + STARTUP_FAILURE + ' again' if last is not None else 'has no run'} at {head[:12]}"
@@ -2470,6 +2477,20 @@ def required_start_step(paths, runs, pr, board, now=None):
     if board.get("required_unstarted_head") == head:
         return "clear", "every required workflow started at this head", None
     return "", "every required workflow started at this head", None
+
+
+def _young(at, now=None):
+    """Whether the ISO time AT is less than REQUIRED_START_GRACE_MINUTES
+    before NOW (ISO; the clock when empty). An unread time is not young.
+    Pure but for the clock."""
+    try:
+        when = datetime.datetime.fromisoformat(str(at or "").replace("Z", "+00:00"))
+        ref = datetime.datetime.fromisoformat(str(now).replace("Z", "+00:00")) if now else datetime.datetime.now(datetime.timezone.utc)
+    except ValueError:
+        return False
+    if when.tzinfo is None or ref.tzinfo is None:
+        return False
+    return ref - when < datetime.timedelta(minutes=REQUIRED_START_GRACE_MINUTES)
 
 
 def _read_share(name, item):
@@ -2502,7 +2523,7 @@ def sweep_required_start(repo, now=None):
         _read_share("READ_SEEN", f"{repo}#{n}")
         try:
             if base not in rules:
-                got = json.loads(gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(base, safe='')}") or "[]")
+                got = json.loads(gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(base, safe='')}?per_page=100") or "[]")
                 rules[base] = required_paths(got if isinstance(got, list) else [])
             paths = rules[base]
             runs = []
@@ -2521,7 +2542,9 @@ def sweep_required_start(repo, now=None):
             print(f"#{n}: its board was edited by hand: nothing started.")
             continue
         labels = {l.get("name") for l in ((node.get("labels") or {}).get("nodes") or []) if isinstance(l, dict)}
-        pr = {"number": n, "head": head, "isDraft": False, "isCrossRepository": node.get("isCrossRepository") is not False,
+        commits = (node.get("commits") or {}).get("nodes") or []
+        committed = (((commits[-1] if commits else {}) or {}).get("commit") or {}).get("committedDate")
+        pr = {"number": n, "head": head, "isDraft": False, "isCrossRepository": node.get("isCrossRepository") is not False, "committed": committed,
               "own": autopilots_own(node) and CLAIMED not in labels}
         what, why, run_id = required_start_step(paths, runs, pr, st, now)
         print(f"#{n}: {what or 'nothing'}: {why}")

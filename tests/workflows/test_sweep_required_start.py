@@ -118,7 +118,7 @@ def test_c1_the_sweep_reruns_the_run_at_the_head(monkeypatch):
     assert reruns(calls) == ["repos/o/r/actions/runs/7/rerun"]
     assert pushes == [] and failed == []
     assert any(c[1] == f"repos/o/r/actions/runs?head_sha={H}&per_page=100" for c in calls)
-    assert any(c[1] == "repos/o/r/rules/branches/main" for c in calls)
+    assert any(c[1] == "repos/o/r/rules/branches/main?per_page=100" for c in calls)
 
 
 def test_c1_a_refused_rerun_writes_the_board(monkeypatch):
@@ -256,3 +256,10 @@ def test_c3_the_workflow_runs_the_pass_after_the_decision_rerun():
     assert "sweep required-start" in body
     assert "steps.bot.outputs.token" in body
     assert "read-unread.txt" in body
+
+
+def test_c2_a_head_just_pushed_waits_for_its_run():
+    now = "2026-12-22T10:00:00Z"
+    young = fn("required_start_step")([REQUIRED], [], pr(committed="2026-12-22T09:55:00Z"), {}, now)
+    old = fn("required_start_step")([REQUIRED], [], pr(committed="2026-12-22T09:00:00Z"), {}, now)
+    assert (young[0], old[0]) == ("", "push")
