@@ -49,6 +49,11 @@ elif cmd[:1] == ["candidates"]:
     # #1438: the candidates of acceptance; FAKE_SHORT, a search gave less.
     print("o/r 9")
     sys.exit(3 if os.environ.get("FAKE_SHORT") else 0)
+elif cmd[:1] == ["continue-stale"]:
+    # #1438 C4: FAKE_STALE, its continue waited an hour with no run.
+    if os.environ.get("FAKE_STALE"):
+        print("its continue waited 61 minutes with no run"); sys.exit(0)
+    print("its continue is 5 minutes old"); sys.exit(1)
 elif cmd[:1] == ["accepted"]:
     # #1438: the one predicate; FAKE_UNACCEPTED, nothing accepts it.
     if os.environ.get("FAKE_UNACCEPTED"):

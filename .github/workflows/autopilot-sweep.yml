@@ -98,7 +98,12 @@ name: Autopilot in step with main
 # sweep start, the step "Start a missed one"); again 60 minutes after the
 # first, 120 after the second, three times at most (#1438 C3), and then it
 # says once on the issue that the engine lost its start (`swept_said`), with
-# no `needs-human` and nobody assigned.
+# no `needs-human` and nobody assigned. An issue whose `autopilot:continue`
+# waited 60 minutes or more with no autopilot run of it queued or in
+# progress (#1438 C4: scripts/autopilot.py continue-stale, runs-busy; a read
+# that fails counts as busy) has the label taken off and added again, its
+# new labeled event the start asked again (`continue_reset` and
+# `continue_resets` on its board first, three times at most).
 # An accepted issue whose run the infrastructure failed (#1062 C4: a job
 # with no verdict whose log shows the runner lost, killed or out of disk, or
 # GitHub's transient error; `infra_rerun` on its board, written by the run's
@@ -904,7 +909,7 @@ jobs:
             [ "$(jq -r '[.swept_said, .core_wait, .core_started, .rate_limited] | map(select(. != null and . != false and . != "" and . != [])) | length' <<<"$board")" = 0 ] || continue
             gh issue view "$n" --repo "$repo" --json body,labels > "$RUNNER_TEMP/issue.json" || { echo "::warning::$repo#$n could not be read."; continue; }
             labels=$(jq -c '[.labels[].name]' "$RUNNER_TEMP/issue.json")
-            ! jq -e 'index("lane:release") or index("autopilot:continue")' <<<"$labels" >/dev/null || continue
+            ! jq -e 'index("lane:release")' <<<"$labels" >/dev/null || continue
             jq -r '.body // ""' "$RUNNER_TEMP/issue.json" > "$RUNNER_TEMP/body.md"
             # The autopilot's pull requests, open and closed, once per
             # repository: `taken` leaves its own open draft out (#696). The
@@ -941,6 +946,28 @@ jobs:
             # parent made it so; unread, it waits for the next sweep.
             if ! why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted); then
               echo "$repo#$n: not started: ${why:-its acceptance could not be read}"; continue
+            fi
+            # #1438 C4: a continue asked for, with no autopilot run queued or
+            # in progress (a read that fails counts as busy) for an hour or
+            # more, comes off and goes on again: its new labeled event is
+            # the start asked again. Its time and count go on the board
+            # first; three times at most per issue. Any other continue is
+            # its own run's.
+            if jq -e 'index("autopilot:continue")' <<<"$labels" >/dev/null; then
+              busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+              if ! stale=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" BUSY="$busy" BOARD="$board" python3 .dx-central/scripts/autopilot.py continue-stale); then
+                echo "$repo#$n: a continue is already asked for: ${stale:-its time could not be read}"; continue
+              fi
+              echo "$repo#$n: $stale: the continue comes off and is asked again"
+              resets=$(jq -r '.continue_resets // 0 | numbers' <<<"$board"); resets=${resets:-0}
+              if ! GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "continue_reset=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" "continue_resets=$((resets + 1))" >/dev/null; then
+                echo "::warning::$repo#$n: its board could not be written; its continue is left."; continue
+              fi
+              if ! gh issue edit "$n" --repo "$repo" --remove-label "autopilot:continue" >/dev/null || ! gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null; then
+                echo "::warning::$repo#$n: its continue could not be asked again; the next sweep tries again."
+                failed="$failed $repo#$n"
+              fi
+              continue
             fi
             type=$(gh api "repos/$repo/issues/$n" --jq '.type.name // ""') || { echo "::warning::$repo#$n: its type could not be read; it is not started."; continue; }
             # The state next-step reads, gathered as the edit-start job of

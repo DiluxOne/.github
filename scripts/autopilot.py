@@ -3960,6 +3960,32 @@ def swept_comment(tries, at):
             "An answer, an edit or an acceptance that starts it still starts it as usual.\n\n" + AI_LINE)
 
 
+# #1438 C4: an `autopilot:continue` that waited this long with no autopilot
+# run queued or in progress is taken off and added again by the sweep, its
+# new labeled event the start asked again; CONTINUE_RESETS times at most per
+# issue (`continue_resets` on its board), so a continue every run refuses
+# is not asked for every hour.
+CONTINUE_STALE_MINUTES = 60
+CONTINUE_RESETS = 3
+
+
+def continue_stale(labeled_at, busy, now=None):
+    """Whether an issue's `autopilot:continue` is stale (#1438 C4): added at
+    LABELED_AT (its last LabeledEvent, UTC `%Y-%m-%dT%H:%M:%SZ`) at least
+    CONTINUE_STALE_MINUTES before NOW, with no autopilot run of it queued or
+    in progress (BUSY, runs-busy's ids; any text, a read that failed,
+    counts as busy, so it never doubles a run). A time that cannot be read
+    is not stale. Pure."""
+    if str(busy or "").strip():
+        return False
+    try:
+        at = datetime.datetime.strptime(str(labeled_at), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return False
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return now - at >= datetime.timedelta(minutes=CONTINUE_STALE_MINUTES)
+
+
 def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None):
     """Whether the hourly sweep starts an accepted issue whose start was
     missed (#1002 C3, autopilot-sweep.yml). Pure. `step`: next-step's answer
@@ -8976,6 +9002,12 @@ A class on html.
               {"swept_start": "2026-12-01T07:59:00Z", "swept_tries": 2}, {"swept_start": "2026-12-01T07:00:00Z", "swept_tries": 3},
               {"swept_start": "2026-12-01T07:00:00Z", "swept_tries": 3, "swept_said": "x"})],
           ["start", "", "start", "say", ""])
+    # #1438 C4: a continue an hour old with no run is stale; a run busy or
+    # unread, or a time that cannot be read, never.
+    check("#1438 C4: a stale continue",
+          [continue_stale("2026-12-01T08:59:00Z", b, t1438) for b in ("", "7", "(unreadable)")]
+          + [continue_stale("2026-12-01T09:01:00Z", "", t1438), continue_stale(None, "", t1438)],
+          [True, False, False, False, False])
     check("#1002 C4: the sweep starts nothing a person stopped (`needs-human`), claimed or holds as its assignee",
           (sweep_start(next_step(s1002), {}, ["accepted", "needs-human"])[0],
            sweep_start(next_step(dict(s1002, issue={"state": "OPEN", "labels": ["accepted", "claimed"]})), {}, ["accepted", "claimed"])[0],
@@ -14401,6 +14433,34 @@ def main(argv):
                                 closed_by_person(prs, got.get("number")), open_by_autopilot(prs, got.get("number")))
         print(f"{what}\t{why}")
         return 0
+    if argv[:1] == ["continue-stale"]:
+        # #1438 C4: whether issue NUMBER's `autopilot:continue` is stale
+        # (continue_stale), its last labeled event read from GitHub, BUSY
+        # runs-busy's ids (any text when unread), BOARD its board (JSON,
+        # for `continue_resets`): exit 0 when it is, 1 when not, 2 when the
+        # issue could not be read; prints why.
+        try:
+            issue = autonomy.read_issue(repo, number) or {}
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"#{number} could not be read ({str(err)[:200]})")
+            return 2
+        event = autonomy.last_label_event(issue, "autopilot:continue") or {}
+        at = event.get("createdAt") if event.get("__typename") == "LabeledEvent" else None
+        try:
+            board = json.loads(os.environ.get("BOARD") or "{}")
+            resets = int((board if isinstance(board, dict) else {}).get("continue_resets") or 0)
+        except (ValueError, TypeError):
+            resets = 0
+        if resets >= CONTINUE_RESETS:
+            print(f"its continue was asked again {resets} times already: the sweep asks no more")
+            return 1
+        busy = os.environ.get("BUSY", "")
+        if continue_stale(at, busy):
+            print(f"its continue was added at {at} and no autopilot run of it is queued or in progress")
+            return 0
+        print("an autopilot run of it is queued or in progress, or its runs could not be read" if busy.strip()
+              else f"its continue, added at {at or 'a time that could not be read'}, is not {CONTINUE_STALE_MINUTES} minutes old with no run")
+        return 1
     if argv[:1] == ["swept-comment"]:
         # #1438 C3: what the sweep says once on an issue whose start it
         # asked for TRIES times, the last at AT.
