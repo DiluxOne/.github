@@ -473,6 +473,27 @@ def which_lane(policy, issue, run, repository, autopilot_var, own_bug=False, own
     return None, f"no person accepted it, {own_why or 'no own-Bug seal accepts it'}, and no lane does ({why})"
 
 
+def acceptance(lane, why, seal):
+    """#1438: the one predicate of acceptance every path that starts or
+    resumes work reads (`autopilot.py accepted`), whatever label, lane or
+    parent made it so. (ok, why): LANE and WHY are which_lane's answer (a
+    person's `accepted`, a lane autonomy.lane_accepts verifies, its parent
+    for the delegated lane, an own-Bug seal), SEAL receipts.py verify-prd's
+    ("match", "changed", "unsealed"; "" when it could not be read). Accepted
+    when a lane takes it and its seal matches; the one exception is the
+    delegated lane's sub-issue still unsealed, which nothing seals before
+    its first run (autopilot.yml seals it then, #575). Never reads a label
+    itself: the retired `accepted-by:policy` (#804) is nothing here. Pure."""
+    if not lane:
+        return False, f"not accepted: {why}"
+    if seal == "match":
+        return True, f"accepted under the lane {lane} ({why}), its PRD as sealed"
+    if seal == "unsealed" and lane == autonomy.DELEGATED:
+        return True, f"accepted under the lane {lane} ({why}), unsealed until its first run seals it"
+    told = {"changed": "its PRD changed after its seal", "unsealed": "its PRD is not sealed"}.get(seal, "its seal could not be read")
+    return False, f"not accepted: the lane {lane} takes it ({why}), but {told}"
+
+
 def own_bug_status(repo, number, issue, may=None):
     """(accepted, why) for own_bug_of: why is what refused it."""
     try:
@@ -8977,6 +8998,12 @@ Clamp the value in Sum::add.
     check("#189 lane: a sub-issue a person accepted is worked under human-issue", which_lane(pol, sub, None, "DiluxOne/x", "")[0], LANE)
     adopt_issue = gql(["accepted", "lane:adopt"], [("accepted", "User", "soydiloreto")], author="dilux-bot[bot]", body=prd)
     check("#562 lane: an Adopt issue a maintainer accepted is never the autopilot's", which_lane(pol, adopt_issue, None, "DiluxOne/.github", "")[0], None)
+    # #1438 C1: the one predicate of acceptance: a lane and a matching seal,
+    # or a delegated sub-issue still unsealed; nothing else.
+    check("#1438 acceptance: a lane and its seal",
+          [acceptance(*a)[0] for a in (("delegated", "w", "unsealed"), ("delegated", "w", "match"), (LANE, "w", "match"),
+                                       (LANE, "w", "unsealed"), ("delegated", "w", "changed"), (LANE, "w", ""), (None, "w", "match"))],
+          [True, True, True, False, False, False, False])
     check("#84 lane: nobody accepted it, nothing starts", which_lane(pol, gql(["bug"], [], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("#84 lane: a bot's `accepted` is nobody's acceptance", which_lane(pol, gql(["accepted"], [("accepted", "Bot", "dilux-bot")], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("C2 (#564) lane: a maintainer's own Bug, sealed so by the triage, is worked under human-issue",
@@ -15531,6 +15558,29 @@ def main(argv):
         if name:
             print(f"#{number}: lane {name}, {why}", file=sys.stderr)
         return 0 if name else 1
+    if argv[:1] == ["accepted"]:
+        # #1438: whether issue NUMBER is accepted (acceptance(), the one
+        # predicate): exit 0 when it is, 1 when not, 2 when it could not be
+        # read; prints why. Its body and its seal are read now, never BODY.
+        try:
+            issue = autonomy.read_issue(repo, number)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"#{number} could not be read ({str(err)[:200]})")
+            return 2
+        if not issue:
+            print(f"#{number} could not be read")
+            return 2
+        own, own_why = own_bug_status(repo, number, issue)
+        name, why = which_lane(pol, issue, autonomy.read_run(issue, repo), repo, var, own, own_why)
+        try:
+            rc = _receipts()
+            seal = rc.verdict(issue.get("body") or "", rc.last_seal(repo, number))
+        except Exception as err:  # noqa: BLE001 — a seal that cannot be read is no acceptance
+            print(f"::warning::#{number}'s seal could not be read ({str(err)[:200]}).", file=sys.stderr)
+            seal = ""
+        ok, why = acceptance(name, why, seal)
+        print(f"#{number}: {why}")
+        return 0 if ok else 1
     if argv[:1] == ["may-start"]:
         no_way = bug_refusal(repo, lane_name, os.environ.get("ISSUE_TYPE"), os.environ.get("REPO_POLICY", ""))
         ok, why = may_start(pol, body, var, lane_name, no_way)
