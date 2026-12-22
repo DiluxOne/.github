@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1533,
+  "prd_sha256": "008821c5887ac399ed115dc09db5efe259b13681c98e4403be5441b42276c3b0",
+  "prd": "### Problem\n\nWhen the engine spends dilux-bot's budget, the pull requests it was working on wait for the maintainer, who can do nothing about a rate limit, and the queue of every product slows at once.\n\n### Scope\n\n- The review and merge-decision jobs' handling of a rate limit.\n- The sweep's re-run of a job a rate limit stopped.\n- The dispatches of the sweep, \"What waits\" and \"Organisation VM\" that a pending run already covers.\n\n### Out of scope\n\n- The budget itself (one App's hourly limit).\n\n### Acceptance criteria\n\nC1: Given a merge decision that hits \"API rate limit exceeded\", when it ends, then the pull request is neither `needs-human` nor asks for `accepted`, and its board records the reset time.\nC2: Given a review that hits the rate limit, when it ends, then no `needs-human` is added and the review runs again after the reset.\nC3: Given a recorded reset time in the past, when the sweep runs, then it starts the stopped decision or review again once.\nC4: Given a sweep of a repository already pending, when another dispatch for the same repository is asked, then it is not sent.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T14:58:11Z",
+  "policy": "DiluxOne/.github@6212d14493a9bc13fa4a52cb3e04f2f3f6780b38",
+  "how": "own-bug"
+}
