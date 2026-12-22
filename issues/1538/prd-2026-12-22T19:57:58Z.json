@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1538,
+  "prd_sha256": "344bb301943f9b44512d8b17aa63f30cbba0c4e76d820ef64a1c7533bfb31868",
+  "prd": "### Problem\n\nA decision the maintainer took is silently undone, and a chain of accepted issues stops without anyone being told.\n\n### Scope\n\n- The sweep's hold for an autopilot pull request a person closed unmerged.\n- The board's \"Waits on\" while that hold stands.\n\n### Out of scope\n\n- Reopening the old draft.\n\n### Acceptance criteria\n\nC1: Given an issue whose autopilot pull request a person closed unmerged, when a person who may decide adds `accepted` to the issue after the close, then the sweep starts it again.\nC2: Given an issue whose autopilot pull request a person closed unmerged, when a person who may decide answers on the issue after the close, then the sweep starts it again.\nC3: Given the hold still stands, when the board is written, then \"Waits on\" names the person and says what lifts the hold, never the autopilot.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T19:57:58Z",
+  "policy": "DiluxOne/.github@afcd96382b5766f47e3b436ca1b3790168308c2a",
+  "how": "own-bug"
+}
