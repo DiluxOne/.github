@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1517,
+  "prd_sha256": "19af5d9b40a32d29990d72208824443bd02b537df0106c9ba55485f79bddc273",
+  "prd": "### Problem\n\nIntegration tests are the level the pack itself lists for plugins, yet a change proven by them is the one level G7 cannot accept: the maintainer is asked to decide which checks main requires, a step the engine owns.\n\n### Scope\n\n- An `integration` reproduction way and a `test-first` entry with `check:` in kinds/wordpress-plugin/pack.yml.\n- The integration checks required on main of the repositories that run them (sync-repos.py), reported by own-checks when missing.\n\n### Out of scope\n\n- The integration suite's own content in each plugin.\n\n### Acceptance criteria\n\nC1: Given a wordpress-plugin pull request whose sealed Spec names a test under `tests/Integration/`, when its integration checks pass on the head, then G7 is met for that criterion and no person is asked.\nC2: Given that integration test fails at the base and passes at the head, when Test first runs, then it reproduces it through the `integration` way.\nC3: Given a wordpress-plugin repository that runs the integration jobs, when sync-repos.py applies its settings, then `tests / Integration (single site)` (and `(network)` where declared) are required checks of main.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T08:57:31Z",
+  "policy": "DiluxOne/.github@f1ac34752588d0471651803b79428604b2b6ce74",
+  "how": "own-bug"
+}
