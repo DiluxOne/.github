@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1515,
+  "prd_sha256": "5df763a490c9ab999e1b20b09830a1ad0901ac2070d3566a4b4596dea7e47b73",
+  "prd": "### Problem\n\nEvery pull request an engine defect stopped waits for a person after the defect is fixed: the maintainer is asked for a step the engine could take.\n\n### Scope\n\n- The stop on an engine set-up failure records the engine's commit and its cause.\n- The sweep re-runs such a pull request's failed checks once after a newer release, and continues the round if they pass.\n\n### Out of scope\n\n- Stops on the change's own failures.\n\n### Acceptance criteria\n\nC1: Given an autopilot pull request stopped on \"Setting up the way failed\" under engine commit A, when the latest release is commit B and the sweep runs, then its failed checks are re-run once.\nC2: Given those checks pass, when the sweep reads them, then the engine's `needs-human` comes off and `autopilot:continue` goes on its issue.\nC3: Given they fail again under B, when the next sweep runs, then nothing is re-run until a newer release.\nC4: Given a stop on the change's own failing test, when a release ships, then nothing is re-run.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T07:09:19Z",
+  "policy": "DiluxOne/.github@8d72ee2e71a1ce075d47cd4bf5c249204c14d2ae",
+  "how": "own-bug"
+}
