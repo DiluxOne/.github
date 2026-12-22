@@ -943,6 +943,12 @@ def release_issue(version, why, lane_run=""):
 # its scripts and configuration. A product's lint, test or review that fails
 # inside an engine job is the product's, and moves nothing back.
 ENGINE_STEPS = ("Set up job", "The organisation's configuration (#197)", "The organisation's scripts and policy", "The scripts")
+# #1437: the step that fails an engine job when its loop could not read
+# more than half of the pull requests or issues it tried
+# (scripts/read-share.py): a broken release that left every run green. It
+# counts in a caller's engine job and in the central repository's own runs
+# (the sweep runs there), where nothing else counts.
+READ_STEPS = ("The items it could not read (#1437)",)
 
 
 def run_key(run_):
@@ -962,13 +968,20 @@ def engine_failure(run_, central, before=None):
     move for the same event ended so too (`before`, {(repository,
     workflow id, event): conclusion}, #1043, #1094: GitHub's block of an
     event, not the engine); one whose earlier
-    run is not in `before` (unread, or none) still is. Pure."""
+    run is not in `before` (unread, or none) still is. A failed job in one
+    of READ_STEPS is the engine's too (#1437); in the central repository's
+    own runs, which the watch reads for it alone (`central_own`, when the
+    central repository is not adopted), it is the only failure that
+    counts. Pure."""
+    if run_.get("central_own"):
+        return run_.get("conclusion") == "failure" and any(
+            isinstance(j, dict) and any(st in READ_STEPS for st in j.get("steps") or []) for j in run_.get("failed_jobs") or [])
     if run_.get("conclusion") == "startup_failure":
         return (before or {}).get(run_key(run_)) != "startup_failure"
     if run_.get("conclusion") != "failure":
         return False
     engine = any(str(w.get("path", "")).startswith(f"{central}/.github/workflows/") for w in run_.get("referenced_workflows") or [])
-    return engine and any(isinstance(j, dict) and " / " in str(j.get("name", "")) and any(st in ENGINE_STEPS for st in j.get("steps") or [])
+    return engine and any(isinstance(j, dict) and " / " in str(j.get("name", "")) and any(st in ENGINE_STEPS + READ_STEPS for st in j.get("steps") or [])
                           for j in run_.get("failed_jobs") or [])
 
 
@@ -1112,7 +1125,9 @@ def watched_release(d):
 def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, minutes=30, every=120, root=".", read=None):
     """Returns the failed run it rolled back on, or None. `read` reads every
     repository's runs (a read-only token for the installation); `run`
-    writes, in this repository alone (its tags, issues and Release)."""
+    writes, in this repository alone (its tags, issues and Release). The
+    central repository's own runs are read too (#1437): there only a job
+    failed in READ_STEPS counts (engine_failure)."""
     read = read or run
     waited = 0
     # The last run before the move of each workflow that failed to start
@@ -1123,7 +1138,10 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
         # A read that fails is tried again at the next poll, never taken for
         # a quiet half hour: the last poll failing is an error.
         try:
-            runs = [r for full in adopted(org_name, prop, read) for r in runs_since(full, since, read, before)]
+            fulls = adopted(org_name, prop, read)
+            runs = [r for full in fulls for r in runs_since(full, since, read, before)]
+            if central not in fulls:
+                runs += [dict(r, central_own=True) for r in runs_since(central, since, read, before)]
             failed = ""
         except (RuntimeError, ValueError) as err:
             runs, failed = [], str(err)
@@ -1728,6 +1746,15 @@ def self_test():
         check("C6: a read that fails once is tried again at the next poll", (bad or {}).get("id"), 2)
         fake = Fake({"properties/values": props, "repos/O/a/actions/runs?": json.dumps(runs[:1])})
         check("C6: a quiet half hour moves nothing", (watch(moved_p, "O/.github", central, "O", "dx-adopted", since, run=fake, sleep=lambda s: None, every=600, root=root), fake.has("git")), (None, False))
+        swept = {"id": 40, "created_at": "2026-11-02T10:20:00Z", "conclusion": "failure", "html_url": "https://github.com/O/.github/actions/runs/40"}
+        own_read = Fake({"properties/values": props, f"repos/{central}/actions/runs?": json.dumps([swept]),
+                         "runs/40/jobs": json.dumps([{"name": "sweep (O/a)", "steps": list(READ_STEPS)}])})
+        fake = Fake({"gh release view": json.dumps({"body": "notes"})})
+        bad = watch(moved_p, "O/.github", central, "O", "dx-adopted", since, run=fake, sleep=lambda s: None, every=1800, root=root, read=own_read)
+        check("#1437 C3: the central repository's sweep failing its read check rolls v7 back",
+              ((bad or {}).get("id"), fake.has("git", "-C", root, "tag", "-f", "v7", "v7.10.0^{commit}")), (40, True))
+        check("#1437: in the central repository's own runs, nothing else counts",
+              engine_failure(dict(swept, central_own=True, failed_jobs=[{"name": "a / b", "steps": ["Set up job"]}]), central), False)
     twice = Fake({"issues?state=open": json.dumps([[]]), "repos/O/.github/issues": "https://github.com/O/.github/issues/77\n"})
     rows = [{"id": "callers", "ok": False, "why": ["not moved"], "run": "", "class": "harness"}, {"id": "callers", "ok": False, "why": ["not back"], "run": "", "class": "harness"}]
     filed, _ = file_reports(p, decide(p, rows)["filings"], "O/.github", twice)

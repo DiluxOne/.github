@@ -62,6 +62,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CENTRAL = os.path.normpath(os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
+import http_retry  # noqa: E402  GitHub's 5xx, retried (#1437)
 import policy as pol  # noqa: E402  the YAML reader and the packs (scripts/policy.py)
 import importlib.util  # noqa: E402
 
@@ -166,7 +167,7 @@ def installed(data, env=os.environ):
 def fetch(url, sha256):
     """The bytes at URL, or SystemExit when their SHA-256 is not SHA256."""
     req = urllib.request.Request(url, headers={"User-Agent": "dx-security-gate"})
-    with urllib.request.urlopen(req, timeout=300) as resp:  # noqa: S310  a pinned https URL
+    with http_retry.urlopen(req, timeout=300) as resp:  # noqa: S310  a pinned https URL
         body = resp.read()
     got = hashlib.sha256(body).hexdigest()
     if got != sha256:

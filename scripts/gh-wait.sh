@@ -6,7 +6,8 @@
 # failed on "API rate limit already exceeded for installation ID …" stopped
 # its issue or pull request until a person re-ran it. Every job of
 # autopilot.yml, claude-review.yml, review-reply.yml and release-lane.yml,
-# and autopilot-sweep.yml's `sweep` (#1177), installs this as the `gh` first on its PATH (`--install`), so the bash
+# autopilot-sweep.yml's `sweep` (#1177), and the engine jobs that loop over
+# pull requests or issues (#1437), installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
 #   gh-wait.sh <gh's arguments>   runs the real gh (the next `gh` on PATH
@@ -18,7 +19,17 @@
 #       and runs the same command again, its stdin replayed when it reads
 #       one (an argument `-`, `…=-` or `…@-`). A secondary limit, or no
 #       reset given, backs off DX_RATE_BACKOFF seconds (60), then twice
-#       that, and so on. Any other answer is gh's own, at once.
+#       that, and so on. GitHub's 502, 503 or 504 (#1437: "HTTP 50x" in
+#       gh's stderr, or in its JSON `message`) is tried again after
+#       DX_SERVER_BACKOFF seconds (5), doubled at each try, at most
+#       DX_SERVER_TRIES tries (4), never past DX_RATE_DEADLINE, its stdin
+#       replayed; then it prints `::error::GitHub answered HTTP <status> to
+#       \`gh <a> <b>…\` for <n> tries over <s> s: given up` and gh's own
+#       stderr, and exits with gh's status (no DX_RATE_NOTE: no rate
+#       limit). Only a read is tried again on a 5xx (`only_reads`): a 502
+#       or 504 on a write may come after GitHub did it, so a write's 5xx is
+#       gh's own, at once, unless DX_SERVER_RETRY_WRITES=1 says the
+#       caller's write is idempotent. Any other answer is gh's own, at once.
 #       The wait is bounded by DX_RATE_DEADLINE (epoch seconds; the job's
 #       end less 3 minutes, written by --install; an hour from the first
 #       limit when unset): a reset after it is not waited for: it prints
@@ -77,18 +88,90 @@ reads_stdin() {
   return 1
 }
 
+# Whether a gh call only reads (#1437): a 502 or 504 on a write may come
+# after GitHub did it, so only a read is tried again on a 5xx (any call when
+# DX_SERVER_RETRY_WRITES=1, for a caller whose write is idempotent). FEED is
+# the file of its stdin, for a GraphQL query read from it. A read: `gh api`
+# with no method but GET and no field or --input (or -X GET), a GraphQL
+# `query` (never a `mutation`), and the view/list subcommands below.
+only_reads() {
+  local feed=$1; shift
+  [ "${DX_SERVER_RETRY_WRITES:-}" != 1 ] || return 0
+  case ${1:-} in
+    api) ;;
+    search|status) return 0 ;;
+    auth) case ${2:-} in status|token) return 0 ;; esac; return 1 ;;
+    pr) case ${2:-} in view|list|diff|checks|status) return 0 ;; esac; return 1 ;;
+    issue) case ${2:-} in view|list|status) return 0 ;; esac; return 1 ;;
+    run) case ${2:-} in view|list|download|watch) return 0 ;; esac; return 1 ;;
+    release) case ${2:-} in view|list|download) return 0 ;; esac; return 1 ;;
+    workflow|repo|label|cache|secret|ruleset) case ${2:-} in view|list) return 0 ;; esac; return 1 ;;
+    variable) case ${2:-} in get|list) return 0 ;; esac; return 1 ;;
+    *) return 1 ;;
+  esac
+  shift
+  local a method="" fields=0 input="" query="" endpoint="" text=""
+  while [ $# -gt 0 ]; do
+    a=$1; shift
+    case $a in
+      -X|--method) method=${1:-}; shift ;;
+      -X*) method=${a#-X} ;;
+      --method=*) method=${a#--method=} ;;
+      -f|-F|--field|--raw-field)
+        fields=1; case ${1:-} in query=*) query=${1#query=} ;; esac; shift ;;
+      --field=*|--raw-field=*)
+        fields=1; a=${a#*=}; case $a in query=*) query=${a#query=} ;; esac ;;
+      --input) input=${1:-}; shift ;;
+      --input=*) input=${a#--input=} ;;
+      -H|--header|-q|--jq|-t|--template|-p|--preview|--hostname|--cache) shift ;;
+      -*) ;;
+      *) [ -n "$endpoint" ] || endpoint=$a ;;
+    esac
+  done
+  if [ "$endpoint" = graphql ]; then
+    if [ -n "$input" ]; then
+      [ "$input" != - ] || input=$feed
+      text=$(sed -nE 's/.*"query" *: *"([^"]*).*/\1/p' "$input" 2>/dev/null | head -n 1)
+    else
+      case $query in
+        @-) text=$(cat "$feed" 2>/dev/null) ;;
+        @*) text=$(cat "${query#@}" 2>/dev/null) ;;
+        *) text=$query ;;
+      esac
+    fi
+    text=$(printf '%s' "$text" | tr -d ' \t\r\n')
+    case $text in query*|"{"*) return 0 ;; esac
+    return 1
+  fi
+  method=$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')
+  case $method in
+    GET|HEAD) return 0 ;;
+    "") [ "$fields" -eq 0 ] && [ -z "$input" ] ;;
+    *) return 1 ;;
+  esac
+}
+
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 
-# "primary", "secondary" or nothing, from a failed call's stderr and stdout:
-# on stdout only GitHub's own answer counts (its JSON `message`), never an
-# issue's text that a failed call happened to print.
+# "primary", "secondary", "server" (GitHub's 502, 503 or 504, #1437) or
+# nothing, from a failed call's stderr and stdout: on stdout only GitHub's
+# own answer counts (its JSON `message`), never an issue's text that a
+# failed call happened to print.
 limit_of() {
   local err=$1 out=$2
   if grep -qiE 'API rate limit (already )?exceeded' "$err" 2>/dev/null \
     || grep -qiE '"message": *"API rate limit (already )?exceeded' "$out" 2>/dev/null; then echo primary
   elif grep -qiE 'secondary rate limit|abuse detection|HTTP 429|rate limit exceeded' "$err" 2>/dev/null \
     || grep -qiE '"message": *"[^"]*(secondary rate limit|abuse detection)' "$out" 2>/dev/null; then echo secondary
+  elif grep -qE 'HTTP 50[234]\b' "$err" 2>/dev/null \
+    || grep -qiE '"message": *"[^"]*(HTTP 50[234]|502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)' "$out" 2>/dev/null; then echo server
   fi
+}
+
+# GitHub's 5xx status in a failed call's output (502, 503 or 504), for the
+# give-up line.
+status_of() {
+  { grep -ohE 'HTTP 50[234]' "$1" 2>/dev/null; grep -ohE '"message": *"[^"]*' "$2" 2>/dev/null; } | grep -oE '50[234]' | head -n 1
 }
 
 # The latest reset among the exhausted resources, or nothing.
@@ -191,13 +274,15 @@ print(" ".join(out))
 }
 
 run() {
-  local gh rc kind reset wait now deadline tries=0
+  local gh rc kind reset wait now deadline tries=0 stries=0 sfirst=0 status
   gh=$(real_gh) || { echo "gh-wait.sh: no gh on PATH but this wrapper." >&2; exit 127; }
   TMP_DIR=$(mktemp -d)
   trap 'rm -rf "$TMP_DIR"' EXIT
   local tmp=$TMP_DIR
   local feed=/dev/stdin
   if reads_stdin "$@"; then cat > "$tmp/in"; feed="$tmp/in"; fi
+  local reads=0
+  if only_reads "$feed" "$@"; then reads=1; fi
   note_start "$gh"
   while :; do
     rc=0
@@ -211,9 +296,35 @@ run() {
       cat "$tmp/out"; cat "$tmp/err" >&2
       return "$rc"
     fi
-    tries=$((tries + 1))
     now=$(date +%s)
     deadline=${DX_RATE_DEADLINE:-$((now + 3600))}
+    # #1437: GitHub's 502, 503 or 504: DX_SERVER_BACKOFF seconds (5),
+    # doubled at each try, at most DX_SERVER_TRIES tries (4), never past
+    # the deadline; then gh's own failure, with its status named. No
+    # DX_RATE_NOTE: this is no rate limit.
+    if [ "$kind" = server ] && [ "$reads" -eq 0 ]; then
+      echo "gh: GitHub answered HTTP $(status_of "$tmp/err" "$tmp/out") to \`gh ${1:-} ${2:-}…\`, a write it may have done already: not tried again." >&2
+      cat "$tmp/out"; cat "$tmp/err" >&2
+      return "$rc"
+    fi
+    if [ "$kind" = server ]; then
+      local smax=${DX_SERVER_TRIES:-4} sback=${DX_SERVER_BACKOFF:-5}
+      case $smax in ''|*[!0-9]*) smax=4 ;; esac
+      case $sback in ''|*[!0-9]*) sback=5 ;; esac
+      stries=$((stries + 1))
+      [ "$sfirst" -gt 0 ] || sfirst=$now
+      wait=$(( sback << (stries - 1) ))
+      if [ "$stries" -ge "$smax" ] || [ $((now + wait)) -gt "$deadline" ]; then
+        status=$(status_of "$tmp/err" "$tmp/out")
+        echo "::error::GitHub answered HTTP ${status:-5xx} to \`gh ${1:-} ${2:-}…\` for $stries tries over $((now - sfirst)) s: given up" >&2
+        cat "$tmp/out"; cat "$tmp/err" >&2
+        return "$rc"
+      fi
+      echo "gh: GitHub answered HTTP $(status_of "$tmp/err" "$tmp/out") (try $stries of $smax): it waits ${wait} s and runs \`gh ${1:-} ${2:-}…\` again." >&2
+      sleep "$wait"
+      continue
+    fi
+    tries=$((tries + 1))
     reset=""
     [ "$kind" != primary ] || reset=$(reset_of "$gh")
     if [ -n "$reset" ] && [ "$reset" -gt "$now" ]; then
@@ -306,6 +417,39 @@ FAKE
   mkdir -p "$t/state" && printf .. > "$t/state/calls"
   rc=0; out=$(PATH="$t/bin:$PATH" T="$t" RESET=1900000000 DX_RATE_STATE="$t/state" GITHUB_STEP_SUMMARY="$t/summary" bash "$SELF" --spent) || rc=$?
   case $(cat "$t/summary" 2>/dev/null) in *"ran 2 calls through gh. The App's budget left: core 0 of ?"*) check "$rc" 0 "--spent: the calls and the budget left, in the summary" ;; *) check "$rc $out" "0 …ran 2 calls…" "--spent: the calls and the budget left, in the summary" ;; esac
+  # #1437: GitHub's 5xx, tried again with its stdin; given up after the tries.
+  rm -f "$t/n" "$t/stdin"
+  rc=0; out=$(printf '{"query":"query{x}"}' | "${base[@]}" RESET=0 DX_SERVER_BACKOFF=0 LIMIT="Server Error (HTTP 502)" bash "$SELF" api graphql --input - 2>/dev/null) || rc=$?
+  check "$rc $out $(cat "$t/n") $(tr '\n' ' ' < "$t/stdin")" '0 ok 2 {"query":"query{x}"} {"query":"query{x}"} ' "a 502 on a GraphQL query: tried again, its stdin replayed"
+  # A 5xx on a write may come after GitHub did it: one call, gh's own answer.
+  rm -f "$t/n"
+  rc=0; out=$(printf 'body' | "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 LIMIT="Server Error (HTTP 502)" bash "$SELF" api repos/o/r/issues --input - 2>&1) || rc=$?
+  case $out in *"a write it may have done already: not tried again"*) check "$rc $(cat "$t/n")" "1 1" "a 502 on a POST: one call, not tried again" ;; *) check "$out" "the not-tried-again line" "a 502 on a POST" ;; esac
+  rm -f "$t/n"
+  rc=0; printf 'body' | "${base[@]}" RESET=0 FAILS=1 DX_SERVER_BACKOFF=0 DX_SERVER_RETRY_WRITES=1 LIMIT="(HTTP 502)" bash "$SELF" issue comment 1 --body-file - >/dev/null 2>&1 || rc=$?
+  check "$rc $(cat "$t/n")" "0 2" "DX_SERVER_RETRY_WRITES=1: a write tried again"
+  local c want
+  for c in "0|pr view 1" "0|api repos/o/r/pulls" "0|api -X GET search/issues -f q=x" "0|api graphql -f query=query{x}" \
+           "0|api -H Accept:x repos/o/r" "0|search prs x" "0|run view 1" \
+           "1|api repos/o/r/issues -f title=x" "1|api -X PATCH repos/o/r" "1|api --method=DELETE repos/o/r" \
+           "1|api graphql -f query=mutation{x}" "1|issue create -t x" "1|issue comment 1 -b x" "1|pr create" "1|workflow run x" "1|pr merge 1"; do
+    want=${c%%|*}; rc=0
+    # shellcheck disable=SC2086  # the arguments, split on purpose
+    DX_SERVER_RETRY_WRITES='' only_reads /dev/null ${c#*|} || rc=1
+    check "$rc" "$want" "only_reads: ${c#*|}"
+  done
+  printf '{"query": "mutation { x }"}' > "$t/q"
+  rc=0; only_reads "$t/q" api graphql --input - || rc=1; check "$rc" 1 "only_reads: a mutation on stdin is a write"
+  rm -f "$t/n"
+  rc=0; out=$("${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=3 LIMIT="Server Error (HTTP 503)" bash "$SELF" pr view 1 2>&1) || rc=$?
+  case $out in *"::error::GitHub answered HTTP 503 to \`gh pr view…\` for 3 tries over "*) check "$rc $(cat "$t/n")" "1 3" "a 503 that lasts: given up after DX_SERVER_TRIES, with gh's status" ;; *) check "$out" "the ::error:: line" "a 503 that lasts: given up" ;; esac
+  rm -f "$t/n"
+  rc=0; "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=lots LIMIT="(HTTP 502)" bash "$SELF" pr view 1 >/dev/null 2>&1 || rc=$?
+  check "$rc $(cat "$t/n")" "1 4" "DX_SERVER_TRIES that is no number: the default 4"
+  printf '{"message": "502 Bad Gateway"}\n' > "$t/o"; printf 'gh: (HTTP 502)\n' > "$t/e"
+  check "$(limit_of /dev/null "$t/o") $(limit_of "$t/e" /dev/null)" "server server" "a 5xx, in stderr or GitHub's JSON answer"
+  printf 'body: HTTP 502 in an issue\n' > "$t/o"
+  check "$(limit_of /dev/null "$t/o")" "" "a 5xx in an issue's text is not GitHub's answer"
   rc=0; reads_stdin api x -F "body=@-" || rc=1; check "$rc" 0 "body=@- reads stdin"
   rc=0; reads_stdin pr view 1 || rc=1; check "$rc" 1 "pr view reads none"
   [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

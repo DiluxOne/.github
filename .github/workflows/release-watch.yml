@@ -13,7 +13,12 @@ name: Release watch
 # in one of the engine's own steps, moves `v7` back to `previous` with a
 # lease on the watched release's commit: when a later release moved `v7`
 # first, `v7` stays there, and the bug and the release say why
-# (docs/versioning.md).
+# (docs/versioning.md). An engine job that failed in "The items it could
+# not read (#1437)" (more than half of the pull requests or issues its loop
+# tried went unread, scripts/read-share.py) counts as the engine's too, and
+# the watch reads this repository's own runs as well, where the sweep runs:
+# there that step is the only failure that counts (release-lane.py
+# READ_STEPS), with the same read-only token.
 #
 # Its `watch` job holds the concurrency group `release-lane-move`, which
 # the lane's `act` holds while it moves `v7`: a release waits for a watch,

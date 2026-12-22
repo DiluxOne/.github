@@ -1090,14 +1090,38 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: read
           permission-issues: write
-      - env:
+      # Only for the read check and the waiting gh: a fetch that fails
+      # leaves the job as it was before #1437 (both are skipped then).
+      - name: The organisation's scripts (#1437)
+        continue-on-error: true
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::warning::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); the job goes on without the read check and the waiting gh."; exit 1; }
+
+      # GitHub's API rate limit and its 5xx answers (#925, #1437).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 5
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      - name: Close the ones nobody answered
+        env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           DAYS: ${{ inputs.stale-days }}
           BOT: ${{ steps.bot.outputs.app-slug }}[bot]
         run: |
           set -euo pipefail
           cutoff=$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+          # #1437: each one tried, and each one whose wait could not be read.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
           for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label needs-info --limit 100 --json number --jq '.[].number'); do
+            echo "$GITHUB_REPOSITORY#$n" >> "$RUNNER_TEMP/read-seen.txt"
             # Someone answered after the bot asked: the label comes off and a person looks.
             author=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n/comments" --paginate 2>/dev/null | jq -rs 'add | last | .user.login // empty' 2>/dev/null || echo "")
             if [ -n "$author" ] && [ "$author" != "$BOT" ]; then
@@ -1107,11 +1131,35 @@ jobs:
             # issue migrated from could-not-reproduce is not closed for an old
             # comment. When that cannot be read, the issue stays open.
             when=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n/events" --paginate 2>/dev/null | jq -rs 'add | map(select(.event == "labeled" and .label.name == "needs-info")) | last | .created_at // empty' 2>/dev/null || echo "")
-            if [ -z "$when" ] || ! [ "$when" \< "$cutoff" ]; then continue; fi
+            if [ -z "$when" ]; then echo "::warning::#$n: when needs-info was added could not be read; it stays open."; echo "$GITHUB_REPOSITORY#$n" >> "$RUNNER_TEMP/read-unread.txt"; continue; fi
+            if ! [ "$when" \< "$cutoff" ]; then continue; fi
             gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Closing for now: the information asked for above did not arrive in %s days. Reopen it, or open a new issue, whenever you can add it.\n\n<sub>🤖 AI triage · scheduled</sub>' "$DAYS")" >/dev/null
             gh issue close "$n" --repo "$GITHUB_REPOSITORY" --reason "not planned" >/dev/null
             echo "Closed #$n."
           done
+
+      # #1437: more than half of what its loop tried unread fails the job,
+      # with their names (scripts/read-share.py); the release watch rolls
+      # v7 back on this step's name. One unread warns and the loop goes on.
+      - name: The items it could not read (#1437)
+        if: always()
+        run: |
+          test -f .dx-central/scripts/read-share.py || exit 0
+          test -f "$RUNNER_TEMP/read-seen.txt" || test -f "$RUNNER_TEMP/read-unread.txt" || exit 0
+          python3 .dx-central/scripts/read-share.py check "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt" --what "needs-info issues"
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # When a person accepts an issue: the autopilot (#83) works it to a pull
   # request, if the autopilot is on and the issue is ready (autopilot.yml

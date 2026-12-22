@@ -398,10 +398,12 @@ jobs:
             full "$RUNNER_TEMP/found.txt" "the open issues labelled autopilot:$wait"; cat "$RUNNER_TEMP/found.txt" >> "$RUNNER_TEMP/old.txt"
           done
           sort -u "$RUNNER_TEMP/old.txt" > "$RUNNER_TEMP/old-items.txt"
+          # #1437: what it tried and could not move, for the job's last step.
           while read -r repo n item <&3; do
             [ -n "$repo" ] || continue
+            echo "$repo#$n" >> "$RUNNER_TEMP/read-seen.txt"
             GITHUB_REPOSITORY="$repo" NUMBER="$n" ITEM="$item" python3 .dx-central/scripts/receipts.py migrate \
-              || echo "::warning::$repo#$n: its old labels could not be moved onto its board; they stay, and the next sweep tries again."
+              || { echo "::warning::$repo#$n: its old labels could not be moved onto its board; they stay, and the next sweep tries again."; echo "$repo#$n" >> "$RUNNER_TEMP/read-unread.txt"; }
           done 3< "$RUNNER_TEMP/old-items.txt"
 
       - name: Bring each one in step
@@ -417,8 +419,13 @@ jobs:
           gh search prs "${where[@]}" --state open --label autopilot --limit 100 --json repository,number \
             --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/prs.txt"
           failed=""
+          # #1437: each one tried, and each one it could not read, for the
+          # job's last step (scripts/read-share.py), which fails the job
+          # when more than half went unread; the loop goes on past one.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
+            echo "$repo#$n" >> "$RUNNER_TEMP/read-seen.txt"
             # GitHub works out the merge state after main moves: UNKNOWN
             # until then, read again; still unknown, the next sweep has it.
             for _ in 1 2 3 4 5; do
@@ -426,7 +433,7 @@ jobs:
               [ "$(jq -r .mergeStateStatus <<<"$pr")" = UNKNOWN ] || break
               sleep 5
             done
-            [ -n "$pr" ] || { echo "::warning::$repo#$n could not be read."; continue; }
+            [ -n "$pr" ] || { echo "::warning::$repo#$n could not be read."; echo "$repo#$n" >> "$RUNNER_TEMP/read-unread.txt"; continue; }
             # #1426: the runners' `gh pr view` does not know isInMergeQueue
             # (asking for it failed every read): GraphQL gives it, merged
             # into the pull request's JSON. Unread, it counts as queued:
@@ -984,6 +991,18 @@ jobs:
           [ -z "$failed" ] || echo "::error::the missed start could not be asked for on$failed."
           [ -z "$short" ] || echo "::error::${short#; }."
           [ -z "$failed$short" ] || exit 1
+
+      # #1437: the items its loops could not read. More than half of them
+      # unread fails the job, with their names: a broken engine release
+      # shows red here instead of every run staying green, and the release
+      # watch (release-lane.py READ_STEPS) rolls v7 back on this step's
+      # name. An older checkout has no check, and its loops write no file.
+      - name: The items it could not read (#1437)
+        if: always()
+        run: |
+          test -f .dx-central/scripts/read-share.py || exit 0
+          test -f "$RUNNER_TEMP/read-seen.txt" || test -f "$RUNNER_TEMP/read-unread.txt" || exit 0
+          python3 .dx-central/scripts/read-share.py check "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt" --what "pull requests and issues"
 
       # The job's spend of the App's shared budget, in its summary (#1200).
       - name: The API calls it spent
