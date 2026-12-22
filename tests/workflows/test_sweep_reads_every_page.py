@@ -228,3 +228,33 @@ def test_c3_the_next_pages_of_checks_are_followed_then_judged(monkeypatch, capsy
     pages["k2"] = (None, False, "SUCCESS")
     calls, boards, failed = decision_sweep(monkeypatch, rest)
     assert boards == [5] and failed == []
+
+
+def test_c2_the_required_start_sweep_reads_150_open_pull_requests_and_every_run(monkeypatch, capsys):
+    # #1500's sweep, merged from main, reads the open pull requests and the
+    # runs at each head: every page of both, as the decision sweep does.
+    ap = autopilot()
+    pages = graphql_pages([pr_node(n) for n in range(1, 151)])
+    required = ".github/workflows/org-pull-request.yml"
+    rules = [{"type": "workflows", "parameters": {"workflows": [{"path": required, "repository_id": 1, "ref": "refs/heads/main"}]}}]
+    # 101 runs at a head: the required workflow's own run is on the second page.
+    runs = [{"id": i, "path": f".github/workflows/w{i}.yml", "status": "completed", "conclusion": "success", "run_attempt": 1}
+            for i in range(1, 101)] + [{"id": 101, "path": required, "status": "completed", "conclusion": "success", "run_attempt": 1}]
+
+    def gh(*args, input_text=None):
+        if args[:2] == ("api", "graphql"):
+            return json.dumps(pages if "--paginate" in args else pages[0])
+        if "/rules/branches/" in args[1]:
+            return json.dumps(rules)
+        if "head_sha=" in args[1]:
+            chunks = [{"total_count": len(runs), "workflow_runs": runs[i:i + 100]} for i in range(0, len(runs), 100)]
+            return json.dumps(chunks if "--paginate" in args else chunks[0])
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item: ({}, True))
+    monkeypatch.setattr(ap, "set_board", lambda *a, **k: None)
+    monkeypatch.setattr(ap, "review_push", lambda *a, **k: (_ for _ in ()).throw(AssertionError("pushed")))
+    assert ap.sweep_required_start("o/r", "2026-12-22T10:00:00Z") == []
+    said = [line for line in capsys.readouterr().out.splitlines() if ": nothing: every required workflow started" in line]
+    assert len(said) == 150, f"read {len(said)} of the 150 open pull requests, or a head's runs on one page"

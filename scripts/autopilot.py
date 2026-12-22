@@ -2280,6 +2280,15 @@ OPEN_PRS = """query($o: String!, $n: String!, $endCursor: String) {
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
 }"""
 
+def open_pr_nodes(owner, name):
+    """Every open pull request of OWNER/NAME as OPEN_PRS reads it (#1440):
+    `gh api graphql --paginate --slurp` follows `$endCursor` to the last
+    page; the nodes of every page, in order."""
+    pages = json.loads(gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "[]")
+    return [node for page in (pages if isinstance(pages, list) else [pages]) if isinstance(page, dict)
+            for node in (((page.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []]
+
+
 # #1440: the next pages of one pull request's head checks, after OPEN_PRS'
 # first.
 ROLLUP_REST = """query($o: String!, $n: String!, $pr: Int!, $after: String) {
@@ -2426,9 +2435,7 @@ def sweep_decision_rerun(repo, latest_ref):
     and release. A board edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     owner, _, name = repo.partition("/")
-    pages = json.loads(gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "[]")
-    nodes = [node for page in (pages if isinstance(pages, list) else [pages]) if isinstance(page, dict)
-             for node in (((page.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []]
+    nodes = open_pr_nodes(owner, name)
     failed = []
     digest = verdict_digest()
     for node in nodes:
@@ -2611,8 +2618,7 @@ def sweep_required_start(repo, now=None):
     Returns the pull requests it could not read, each also in the
     READ_UNREAD file (#1437)."""
     owner, _, name = repo.partition("/")
-    data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
-    nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+    nodes = open_pr_nodes(owner, name)
     failed, rules = [], {}
     for node in nodes:
         if not isinstance(node, dict) or node.get("isDraft", True):
@@ -2626,7 +2632,8 @@ def sweep_required_start(repo, now=None):
             paths = rules[base]
             runs = []
             if paths:
-                runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") or "{}").get("workflow_runs") or []
+                # #1440: every page of the head's runs, or unread.
+                runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
                 st, intact = board_state(repo, n, "pr")
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its required workflows could not be read ({str(err)[:200]}); the next sweep tries again.")
