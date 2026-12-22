@@ -1019,8 +1019,10 @@ def sync_accepts(name, lane, issue, repository, sync):
     if mode not in runs:
         return False, f"a {mode} run is not one of the lane's ({', '.join(sorted(runs))})"
     facts = sync["org"](org) if sync.get("org") else None
-    if not facts or facts.get("merged") is not True:
-        return False, f"{CENTRAL}@{org[:12]}, the change it names, is not merged into main (or could not be read)"
+    if not facts or facts.get("merged") is None:
+        return False, f"{CENTRAL}@{org[:12]}, the change it names, could not be read (GitHub's compare failed); the next check tries again"
+    if facts.get("merged") is not True:
+        return False, f"{CENTRAL}@{org[:12]}, the change it names, is not merged into main"
     what = f"lane {name}, a {mode} run of sync-repos.py by {author} bringing it in line with {CENTRAL}@{org[:12]}"
     if sync.get("issue_only"):
         return True, f"accepted by policy: {what}"
@@ -1568,12 +1570,31 @@ def org_sources(ref):
     return out
 
 
-def read_org(sha, contents=False):
+# #1521: the most times read_org reads the compare, and the pause between
+# two tries, in seconds.
+ORG_COMPARE_TRIES = 3
+ORG_COMPARE_PAUSE = 5
+
+
+def read_org(sha, contents=False, sleep=None):
     """Whether a commit of DiluxOne/.github is merged into main, and with
     `contents`, the files a sync run writes from at that commit, and at
-    main now (`main`): what a stale run would roll back shows there."""
-    status = gh_bytes("api", f"repos/{CENTRAL}/compare/{sha}...main", "--jq", ".status")
-    facts = {"merged": (status or "").strip() in ("ahead", "identical")}
+    main now (`main`): what a stale run would roll back shows there. The
+    compare is read up to ORG_COMPARE_TRIES times, with a pause of
+    ORG_COMPARE_PAUSE seconds (`sleep`, time.sleep by default) between
+    tries, when gh fails or gives no status (#1521); `merged` is None
+    when no try could read it."""
+    sleep = sleep or time.sleep
+    status = ""
+    for attempt in range(ORG_COMPARE_TRIES):
+        if attempt:
+            sleep(ORG_COMPARE_PAUSE)
+        status = (gh_bytes("api", f"repos/{CENTRAL}/compare/{sha}...main?per_page=1", "--jq", ".status") or "").strip()
+        if status:
+            break
+    # True for ahead or identical, False for any other status read, None
+    # when no try could read it (#1521 C3).
+    facts = {"merged": status in ("ahead", "identical") if status else None}
     if contents:
         facts.update(org_sources(sha))
         facts["main"] = org_sources("main")
@@ -2228,6 +2249,20 @@ def self_test():
     del no_history[0]["lastEditedAt"]
     check("C2: an edit history that was not read", sync_ok(no_history, scope="issue"), False)
     check("C2: a commit that is not merged here", sync_ok(sync_case(merged=False), scope="issue"), False)
+    why_of = lambda case: lane_accepts(pol, case[0], None, sr, "", dict(case[1], issue_only=True))[1]
+    check("#1521 C3: a compare no try could read says so, distinct from not merged",
+          ("could not be read" in why_of(sync_case(merged=None)), "could not be read" in why_of(sync_case(merged=False)),
+           "not merged" in why_of(sync_case(merged=False))), (True, False, True))
+    _reads = []
+    _real_gh_bytes = gh_bytes
+    try:
+        globals()["gh_bytes"] = lambda *a: _reads.append(a) or ([None, "ahead\n"][len(_reads) - 1] if len(_reads) <= 2 else None)
+        check("#1521 C2: a failed compare read is tried again", (read_org(sha, sleep=lambda s: None)["merged"], len(_reads)), (True, 2))
+        _reads.clear()
+        globals()["gh_bytes"] = lambda *a: _reads.append(a) and None
+        check("#1521 C3: three failed reads are unread, not unmerged", (read_org(sha, sleep=lambda s: None)["merged"], len(_reads)), (None, 3))
+    finally:
+        globals()["gh_bytes"] = _real_gh_bytes
     check("C2: a kind of run the lane does not know", sync_ok(sync_case(body=sync_marker("org-sync", sr, "labels", sha, {})), scope="issue"), False)
     check("C2: a Type other than Task", sync_ok(sync_case(typ="Feature"), scope="issue"), False)
     check("C2: the marker copied into another issue: its pull request's files are not the run's", sync_ok(sync_case(marker_files={".github/CODEOWNERS": "* @other\n", "AGENTS.md": agents_head})), False)
