@@ -5,6 +5,18 @@
                              GitHub: a lane's own issue that lane accepts
                              (autonomy.py), else `human-issue` when a person
                              accepted it; prints the lane, or why none, exit 1
+  autopilot.py accepted      the one predicate of acceptance (#1438): a lane
+                             takes it and its seal matches, or a delegated
+                             sub-issue still unsealed; exit 0, 1 when not,
+                             2 when it could not be read
+  autopilot.py accept-queries / candidates
+                             the searches of the issues that may be accepted,
+                             read from the policy, and what they find (`repo
+                             n`; exit 3 when a search gave less, #1438)
+  autopilot.py continue-stale  whether an issue's `autopilot:continue` waited
+                             an hour with no run (#1438 C4)
+  autopilot.py swept-comment what the sweep says once on an issue whose start
+                             it lost three times (#1438 C3)
   autopilot.py may-start     whether the autopilot may start on an issue now
                              (LANE); prints why; exit 0 when it may. A bug
                              (ISSUE_TYPE) only in a repository that declares
