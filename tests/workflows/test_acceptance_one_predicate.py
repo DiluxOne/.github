@@ -173,3 +173,44 @@ def test_c2_a_candidate_no_lane_accepts_does_not_start(tmp_path):
     assert ran.code == 0, ran.stdout + ran.stderr
     assert not [c for c in ran.of("gh") if "autopilot:continue" in c], ran.stdout
     assert "o/r#5: its core is free, but it does not start" in ran.stdout
+
+
+# --- C5: no path reads the retired `accepted-by:policy` (#804). Only the
+# by-hand migration that takes it off (policy-receipts.{yml,py}) names it;
+# a script's docstrings, comments and self-test may still say it is retired.
+
+RETIRED = "accepted-by:policy"
+MIGRATION = {"policy-receipts.yml", "policy-receipts.py"}
+
+
+def code_strings(path):
+    """The string literals of a script's code that hold RETIRED: neither a
+    docstring nor in its self-test (a function named self_test, or nested
+    in one). Comments are not code."""
+    import ast
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docs, tested = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                docs.add(id(first.value))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.lstrip("_").startswith("self_test"):
+            tested |= {id(n) for n in ast.walk(node)}
+    return [n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and RETIRED in n.value and id(n) not in docs | tested]
+
+
+def test_c5_no_workflow_or_script_reads_the_retired_label():
+    workflows = [p.name for p in sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+                 if p.name not in MIGRATION and RETIRED in p.read_text(encoding="utf-8")]
+    assert workflows == [], f"{RETIRED} is read in {workflows}"
+    scripts = {p.name: code_strings(p) for p in sorted((ROOT / "scripts").glob("*.py")) if p.name not in MIGRATION}
+    assert {k: v for k, v in scripts.items() if v} == {}, f"{RETIRED} is read in these scripts' code"
+
+
+def test_c5_the_retired_label_is_still_recorded_and_migrated():
+    # Its record and its migration stay: they are what takes it off.
+    assert RETIRED in (ROOT / "labels.yml").read_text(encoding="utf-8")
+    assert RETIRED in (ROOT / ".github" / "workflows" / "policy-receipts.yml").read_text(encoding="utf-8")
+    assert RETIRED in (ROOT / "scripts" / "policy-receipts.py").read_text(encoding="utf-8")
