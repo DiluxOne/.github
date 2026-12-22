@@ -332,9 +332,11 @@ jobs:
             cat "$RUNNER_TEMP/found.txt" >> "$RUNNER_TEMP/repos.txt"
             for label in autopilot:waiting autopilot:answered autopilot:catchup autopilot:core-wait; do found issues "$label"; done
             # #1438: the candidates of acceptance, whose repositories the
-            # sweep reads; a search that fails or gives less fails the run.
+            # sweep reads: a search that fails (exit 4) fails the run; one
+            # that gives less than it found (exit 3, search's cap) warns, and
+            # the repositories found are still swept.
             rc=0; REPO="" python3 .dx-central/scripts/autopilot.py candidates > "$RUNNER_TEMP/found.txt" || rc=$?
-            case $rc in 0) ;; 3) echo "::warning::the candidates of acceptance: a search gave less than it found (above)." ;; *) exit "$rc" ;; esac
+            case $rc in 0) ;; 3) echo "::warning::the candidates of acceptance: a search gave less than it found (above)." ;; *) echo "::error::the candidates of acceptance could not be searched (above), so a repository to sweep may be missed."; exit "$rc" ;; esac
             cut -d' ' -f1 "$RUNNER_TEMP/found.txt" >> "$RUNNER_TEMP/repos.txt"
           fi
           list=$({ grep -E "^$OWNER/[A-Za-z0-9._-]+\$" "$RUNNER_TEMP/repos.txt" || true; } | sort -u | jq -Rnc '[inputs | select(length > 0)]')

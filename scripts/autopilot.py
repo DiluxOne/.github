@@ -3078,10 +3078,12 @@ def candidates(queries, scope, search):
     """#1438: the open issues each of QUERIES finds within SCOPE (`repo:o/r`
     or `user:o`), as sorted unique (repo, number), and what it could not
     give: [why] for a query whose search failed or found more than it gave
-    (search's cap), so the caller still works those read and then fails.
+    (search's cap), so the caller still works those read and then fails,
+    and [why] of the failed searches alone (a search down is no short
+    one: the CLI exits 4 for it, 3 for a short one).
     SEARCH(q, page) -> {total_count, items: [{number, repository_url}]}
     (raises when it fails). Pure but for SEARCH."""
-    found, short = set(), []
+    found, short, failed = set(), [], []
     for q in queries:
         full, got, total, page = f"is:issue is:open {q} {scope}", 0, None, 1
         try:
@@ -3099,10 +3101,11 @@ def candidates(queries, scope, search):
                 page += 1
         except (RuntimeError, ValueError, TypeError, AttributeError) as err:
             short.append(f"the open issues of {q} could not be searched ({str(err)[:200]}), so one may be missed")
+            failed.append(short[-1])
             continue
         if total > got:
             short.append(f"the search found {total} open issues of {q} and gave {got}: one past them is missed")
-    return sorted(found), short
+    return sorted(found), short, failed
 
 
 def gh_search(q, page):
@@ -9167,8 +9170,12 @@ Clamp the value in Sum::add.
     page = {"total_count": 101, "items": [{"number": i, "repository_url": "https://api.github.com/repos/o/r"} for i in range(100)]}
     check("#1438 candidates: every page read, a short search said",
           (candidates(["q"], "repo:o/r", lambda q, p: page if p == 1 else {"items": [{"number": 100, "repository_url": "https://api.github.com/repos/o/r"}]})[0][-1:],
-           len(candidates(["q"], "repo:o/r", lambda q, p: dict(page, total_count=2000) if p < 11 else {})[1])),
-          ([("o/r", 100)], 1))
+           candidates(["q"], "repo:o/r", lambda q, p: dict(page, total_count=2000) if p < 11 else {})[1:]),
+          ([("o/r", 100)], (["the search found 2000 open issues of q and gave 1000: one past them is missed"], [])))
+    def _down(q, p):
+        raise RuntimeError("HTTP 502")
+    check("#1438 candidates: a failed search is said as failed, not only short",
+          [len(x) for x in candidates(["q"], "repo:o/r", _down)], [0, 1, 1])
     check("#84 lane: nobody accepted it, nothing starts", which_lane(pol, gql(["bug"], [], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("#84 lane: a bot's `accepted` is nobody's acceptance", which_lane(pol, gql(["accepted"], [("accepted", "Bot", "dilux-bot")], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("C2 (#564) lane: a maintainer's own Bug, sealed so by the triage, is worked under human-issue",
@@ -15786,16 +15793,17 @@ def main(argv):
         return 0
     if argv[:1] == ["candidates"]:
         # #1438: `repo number` of each open issue accept-queries finds in
-        # REPO (OWNER/NAME), else in OWNER's repositories; exit 3 when a
-        # search failed or gave less than it found (those read are still
-        # printed, for the caller to work and then fail), named on stderr.
+        # REPO (OWNER/NAME), else in OWNER's repositories; exit 4 when a
+        # search failed, 3 when one gave less than it found (those read are
+        # still printed, for the caller to work and then fail), named on
+        # stderr.
         scope = f"repo:{os.environ['REPO']}" if os.environ.get("REPO") else f"user:{os.environ.get('OWNER', '')}"
-        found, short = candidates(accept_queries(pol), scope, gh_search)
+        found, short, failed = candidates(accept_queries(pol), scope, gh_search)
         for r, n in found:
             print(f"{r} {n}")
         for why in short:
             print(f"::warning::{why}.", file=sys.stderr)
-        return 3 if short else 0
+        return 4 if failed else 3 if short else 0
     if argv[:1] == ["may-start"]:
         no_way = bug_refusal(repo, lane_name, os.environ.get("ISSUE_TYPE"), os.environ.get("REPO_POLICY", ""))
         ok, why = may_start(pol, body, var, lane_name, no_way)

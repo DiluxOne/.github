@@ -144,13 +144,13 @@ def test_c2_the_candidates_name_every_lane_and_a_sub_issue():
     # The searches: every page read, a short one said.
     pages = {("q1", 1): {"total_count": 2, "items": [{"number": 5, "repository_url": "https://api.github.com/repos/o/r"}]},
              ("q2", 1): {"total_count": 0, "items": []}}
-    found, short = ap.candidates(["q1", "q2"], "repo:o/r", lambda q, p: pages[(q.split()[2], p)])
-    assert found == [("o/r", 5)] and len(short) == 1 and "found 2" in short[0]
+    found, short, failed = ap.candidates(["q1", "q2"], "repo:o/r", lambda q, p: pages[(q.split()[2], p)])
+    assert found == [("o/r", 5)] and len(short) == 1 and "found 2" in short[0] and failed == []
 
     def broken(q, p):
         raise RuntimeError("HTTP 502")
-    found, short = ap.candidates(["q1"], "repo:o/r", broken)
-    assert found == [] and "could not be searched" in short[0]
+    found, short, failed = ap.candidates(["q1"], "repo:o/r", broken)
+    assert found == [] and "could not be searched" in short[0] and failed == short
 
 
 def test_c2_a_sub_issue_waiting_on_the_core_starts_once_it_frees(tmp_path):
@@ -214,3 +214,32 @@ def test_c5_the_retired_label_is_still_recorded_and_migrated():
     assert RETIRED in (ROOT / "labels.yml").read_text(encoding="utf-8")
     assert RETIRED in (ROOT / ".github" / "workflows" / "policy-receipts.yml").read_text(encoding="utf-8")
     assert RETIRED in (ROOT / "scripts" / "policy-receipts.py").read_text(encoding="utf-8")
+
+
+# The sweep's `repos` job: a candidates search that fails is no short one.
+
+def repos_step(tmp_path, search_arm):
+    """The `repos` job's "The repositories" step, every search empty but
+    the candidates' (SEARCH_ARM, the stub's body for `search/issues`)."""
+    gh = ('case "$*" in\n'
+          f"  *search/issues*) {search_arm} ;;\n"
+          "  'search '*) ;;\n"
+          "  *) exit 1 ;;\n"
+          "esac\n")
+    return run(step("autopilot-sweep.yml", "The repositories", job="repos"), tmp_path / "run", stubs={"gh": gh},
+               env={"GH_TOKEN": "t", "OWNER": "o", "REPO": ""})
+
+
+def test_a_failed_candidates_search_fails_the_repos_job(tmp_path):
+    ran = repos_step(tmp_path, "echo 'HTTP 502' >&2; exit 1")
+    assert ran.code == 4, ran.stdout + ran.stderr
+    assert "could not be searched" in ran.stdout + ran.stderr
+    assert "list" not in ran.output
+
+
+def test_a_short_candidates_search_only_warns_in_the_repos_job(tmp_path):
+    many = json.dumps({"total_count": 1500, "items": [{"number": 1, "repository_url": "https://api.github.com/repos/o/r"}]})
+    ran = repos_step(tmp_path, f"echo '{many}'")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "gave less than it found" in ran.stdout
+    assert json.loads(ran.output["list"]) == ["o/r"]
