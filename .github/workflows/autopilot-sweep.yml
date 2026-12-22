@@ -986,8 +986,16 @@ jobs:
             # more, comes off and goes on again: its new labeled event is
             # the start asked again. Its time and count go on the board
             # first; three times at most per issue. Any other continue is
-            # its own run's.
+            # its own run's. The holds of a missed start come first (#1497's
+            # review: `needs-human`, a claim, an assignee, a pull request a
+            # person closed unmerged; autopilot.py continue-held): the run
+            # would refuse a held one, so its continue is left.
             if jq -e 'index("autopilot:continue")' <<<"$labels" >/dev/null; then
+              holder=""; rc=0; why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
+              [ "$rc" -eq 0 ] || holder=${why:-who holds it could not be read}
+              if ! held=$(LABELS="$labels" HOLDER="$holder" PRS="$prs" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py continue-held); then
+                echo "$repo#$n: its continue is left: ${held:-what holds it could not be read}"; continue
+              fi
               busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if ! stale=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" BUSY="$busy" BOARD="$board" python3 .dx-central/scripts/autopilot.py continue-stale); then
                 echo "$repo#$n: a continue is already asked for: ${stale:-its time could not be read}"; continue

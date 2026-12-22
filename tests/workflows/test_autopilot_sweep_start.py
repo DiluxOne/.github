@@ -42,7 +42,7 @@ cmd = sys.argv[1:]
 open(os.path.join(os.environ["RUNNER_TEMP"], "central.log"), "a").write(os.path.basename(sys.argv[0]) + " " + " ".join(cmd) + "\\n")
 open(os.environ["DX_CALLS"], "a").write(json.dumps([os.path.basename(sys.argv[0])] + cmd) + "\\n")
 board = json.loads(os.environ.get("FAKE_BOARD") or "{}")
-if cmd[:1] in (["next-step"], ["swept-comment"]) or cmd[:2] == ["sweep", "start"]:
+if cmd[:1] in (["next-step"], ["swept-comment"], ["continue-held"]) or cmd[:2] == ["sweep", "start"]:
     sys.argv = [REAL] + cmd
     runpy.run_path(REAL, run_name="__main__")
 elif cmd[:1] == ["candidates"]:

@@ -15,6 +15,9 @@
                              n`; exit 3 when a search gave less, #1438)
   autopilot.py continue-stale  whether an issue's `autopilot:continue` waited
                              an hour with no run (#1438 C4)
+  autopilot.py continue-held whether a hold (`needs-human`, a claim, an
+                             assignee, a pull request a person closed)
+                             leaves a stale continue as it is (#1438 C4)
   autopilot.py swept-comment what the sweep says once on an issue whose start
                              it lost three times (#1438 C3)
   autopilot.py may-start     whether the autopilot may start on an issue now
@@ -4169,6 +4172,25 @@ def continue_stale(labeled_at, busy, now=None):
         return False
     now = now or datetime.datetime.now(datetime.timezone.utc)
     return now - at >= datetime.timedelta(minutes=CONTINUE_STALE_MINUTES)
+
+
+def continue_held(labels, holder, closed):
+    """Why an issue's stale `autopilot:continue` is left as it is (#1438 C4,
+    #1497's review), or "" when it may be asked again: the holds `sweep
+    start` applies to a missed start, which the run would refuse all the
+    same: `needs-human` (a stop that waits on a person), a claim, a person
+    who holds it (HOLDER, `autopilot.py holder`'s why; any text holds), and
+    an autopilot pull request of it a person closed unmerged (CLOSED). Pure."""
+    labels = list(labels or ())
+    if "needs-human" in labels:
+        return "the autopilot stopped and a person has it (`needs-human`)"
+    if "claimed" in labels:
+        return "a person claimed it (`claimed`)"
+    if str(holder or "").strip():
+        return str(holder).strip()
+    if closed:
+        return "a person closed its autopilot pull request unmerged"
+    return ""
 
 
 def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None):
@@ -9203,6 +9225,12 @@ A class on html.
           [continue_stale("2026-12-01T08:59:00Z", b, t1438) for b in ("", "7", "(unreadable)")]
           + [continue_stale("2026-12-01T09:01:00Z", "", t1438), continue_stale(None, "", t1438)],
           [True, False, False, False, False])
+    # #1497's review: the holds of a missed start hold a stale continue too.
+    check("#1438 C4: a held issue's stale continue is left",
+          [bool(continue_held(l, h, c)) for l, h, c in (
+              (["accepted", "autopilot:continue"], "", False), (["accepted", "needs-human"], "", False),
+              (["accepted", "claimed"], "", False), (["accepted"], "it is assigned to @alice", False), (["accepted"], "", True))],
+          [False, True, True, True, True])
     check("#1002 C4: the sweep starts nothing a person stopped (`needs-human`), claimed or holds as its assignee",
           (sweep_start(next_step(s1002), {}, ["accepted", "needs-human"])[0],
            sweep_start(next_step(dict(s1002, issue={"state": "OPEN", "labels": ["accepted", "claimed"]})), {}, ["accepted", "claimed"])[0],
@@ -14643,6 +14671,23 @@ def main(argv):
                                 closed_by_person(prs, got.get("number")), open_by_autopilot(prs, got.get("number")))
         print(f"{what}\t{why}")
         return 0
+    if argv[:1] == ["continue-held"]:
+        # #1438 C4, #1497's review: whether issue NUMBER's stale continue is
+        # left for a hold (continue_held): LABELS its labels (JSON), HOLDER
+        # `holder`'s why when a person holds it, PRS a file of `gh pr list
+        # --state all --label autopilot`'s JSON. Exit 0 when nothing holds
+        # it, 1 when something does (why on stdout).
+        try:
+            labels = json.loads(os.environ.get("LABELS") or "[]")
+            with open(os.environ.get("PRS") or os.devnull, encoding="utf-8") as fh:
+                prs = json.loads(fh.read() or "[]")
+        except (OSError, ValueError) as err:
+            print(f"its labels or its pull requests could not be read ({str(err)[:200]})")
+            return 1
+        why = continue_held(labels if isinstance(labels, list) else [], os.environ.get("HOLDER", ""),
+                            closed_by_person(prs if isinstance(prs, list) else [], number))
+        print(why or "nothing holds it")
+        return 1 if why else 0
     if argv[:1] == ["continue-stale"]:
         # #1438 C4: whether issue NUMBER's `autopilot:continue` is stale
         # (continue_stale), its last labeled event read from GitHub, BUSY

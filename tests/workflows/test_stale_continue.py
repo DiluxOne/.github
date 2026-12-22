@@ -82,3 +82,29 @@ def test_c4_a_continue_not_stale_is_left(tmp_path):
     assert ran.code == 0, ran.stdout + ran.stderr
     assert not [c for c in ran.of("gh") if c[:2] == ["issue", "edit"]], ran.stdout
     assert not continued(ran)
+
+
+def test_c4_a_held_issue_s_continue_is_left():
+    # #1497's review: the holds `sweep start` applies (`needs-human`, a
+    # claim, an assignee, a pull request a person closed unmerged) hold a
+    # stale continue too; the run would refuse it, so it is not asked again.
+    ap = autopilot()
+    assert hasattr(ap, "continue_held"), "scripts/autopilot.py has no continue_held"
+    assert ap.continue_held(["accepted", "autopilot:continue"], "", False) == ""
+    for labels, holder, closed in ((["accepted", "needs-human"], "", False), (["accepted", "claimed"], "", False),
+                                   (["accepted"], "it is assigned to @alice", False), (["accepted"], "", True)):
+        assert ap.continue_held(labels, holder, closed), (labels, holder, closed)
+
+
+def test_c4_the_sweep_leaves_a_held_issue_s_stale_continue(tmp_path):
+    closed = json.dumps([{"number": 12, "body": "Closes #9", "state": "CLOSED", "mergedAt": None}])
+    cases = ({"labels": ("accepted", "autopilot:continue", "needs-human")},
+             {"labels": ("accepted", "autopilot:continue", "claimed")},
+             {"FAKE_HOLDER": "it is assigned to @alice"},
+             {"closed": closed})
+    for i, case in enumerate(cases):
+        case = dict({"labels": ("accepted", "autopilot:continue")}, **case)
+        ran, log = sweep(tmp_path / str(i), FAKE_STALE="1", **case)
+        assert ran.code == 0, ran.stdout + ran.stderr
+        assert not [c for c in ran.of("gh") if c[:2] == ["issue", "edit"]], (case, ran.stdout)
+        assert not any(c.startswith("receipts.py state set continue_reset=") for c in log), (case, log)
