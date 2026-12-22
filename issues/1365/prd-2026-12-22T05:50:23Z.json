@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 1365,
+  "prd_sha256": "e1557a9bc99ee4fa739c6e106986289efaef6340279874f0443e113b89e5f2c0",
+  "prd": "### Problem\n\nNo shared check measures coverage. Some repositories measure it, each in its own way; the rest do not, and coverage can go down with every merge with nobody told.\n\n### Scope\n\n- **Measured by the engine**, the same way everywhere, from a standard report (LCOV, Clover or Cobertura) that the suites the repository already runs write, all levels joined.\n- **New and changed lines** reach 90 %.\n- **The repository's total never goes down** past a small tolerance for noise, against the base of the pull request.\n- Both numbers are data in `policy/`. A repository may raise them, never lower them.\n- **What cannot be covered** is excluded by a list in the repository's policy, with a reason for each line. A pull request that adds one fails, unless a criterion of its issue asks for it.\n- **In two stages** for each repository, as the levels: it reports, then it blocks. What it has on the day it starts is its baseline.\n- **The weekly numbers** show each repository's coverage, how it moved and its stage.\n\n### Out of scope\n\n- Which level each change needs, and whether a test detects a fault.\n\n### Acceptance criteria\n\nC1: Given a pull request whose new lines are covered at 80 %, when it is checked in a repository that blocks, then it fails and names the lines.\nC2: Given a pull request that lowers the total past the tolerance, when it is checked, then it fails with both numbers.\nC3: Given a line covered only by an end-to-end test, when it is measured, then it counts as covered.\nC4: Given a report that is missing, broken or of another commit, when the check ends, then it fails as \"could not measure\", never as 0 % nor as passed.\nC5: Given a change with no line that can be covered, when it is checked, then it passes and says so.\nC6: Given a pull request that excludes a file with no criterion that asks for it, when it is checked, then it fails naming it.\nC7: Given a repository that reports, when it falls short, then the pull request says what is missing and is not blocked by it.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T05:50:23Z",
+  "policy": "DiluxOne/.github@efdffe344d6f",
+  "blocked_by": [
+    "DiluxOne/.github#1364"
+  ]
+}
