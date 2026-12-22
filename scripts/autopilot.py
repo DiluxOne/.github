@@ -3106,8 +3106,10 @@ def candidates(queries, scope, search):
 
 
 def gh_search(q, page):
-    """One page of GitHub's issue search for Q (candidates' SEARCH)."""
-    return json.loads(gh("api", "-X", "GET", "search/issues", "-f", f"q={q}", "-f", f"per_page={SEARCH_PAGE}", "-f", f"page={page}") or "{}")
+    """One page of GitHub's issue search for Q (candidates' SEARCH), its
+    advanced search, which knows `has:parent-issue`."""
+    return json.loads(gh("api", "-X", "GET", "search/issues", "-f", f"q={q}", "-f", f"per_page={SEARCH_PAGE}", "-f", f"page={page}",
+                         "-f", "advanced_search=true") or "{}")
 
 
 def policy_lane_labels(policy=None):
