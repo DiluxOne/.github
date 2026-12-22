@@ -69,6 +69,12 @@ def test_c1_the_prompt_leaves_it_red_and_names_the_issue():
     assert first and first in prompt and ap.red_checks_note([MUTATION, UNIT]) not in prompt
 
 
+def loader(ap):
+    fn = getattr(ap, "red_checks_elsewhere_load", None)
+    assert fn is not None, "the round reads no open issue or pull request that may fix a red check"
+    return fn
+
+
 def test_c1_the_board_names_the_issue():
     rc = load("receipts_red_elsewhere", "receipts.py")
     state = {"red_checks_elsewhere": [{"check": "tests / mutation", "issue": 182, "pr": 190, "files": ["scripts/mutate.py"]}]}
@@ -84,7 +90,7 @@ def push(ap, monkeypatch, board, changed, spec=SPEC):
     monkeypatch.setattr(ap, "issue_comments", lambda repo, n: [])
     monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (board, True))
     monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"body": "### Problem\n\nx\n\n" + spec}))
-    monkeypatch.setattr(ap, "branch_changed_files", lambda branch: list(changed))
+    monkeypatch.setattr(ap, "branch_changed_files", lambda branch: list(changed), raising=False)
     monkeypatch.setattr(ap, "leave_queue", lambda repo, pr: "")
     monkeypatch.setattr(ap, "api_push", lambda branch: pushed.append(branch) or 0)
     return ap.push_branch("o/r", "8", "7"), pushed
@@ -113,7 +119,7 @@ def test_c1_the_matches_are_read_and_go_on_the_board():
                     "closingIssuesReferences": [{"number": 90}]}
         return json.dumps(PRS + [stranger, dict(PRS[0], number=8, closingIssuesReferences=[{"number": 7}])])
 
-    got = ap.red_checks_elsewhere_load("o/r", "7", "8", [MUTATION, UNIT], LOG, read=read, write=lambda repo, n, **k: written.append((n, k)))
+    got = loader(ap)("o/r", "7", "8", [MUTATION, UNIT], LOG, read=read, write=lambda repo, n, **k: written.append((n, k)))
     assert [m["issue"] for m in got] == [182]
     assert written == [("7", {"red_checks_elsewhere": got})]
 
@@ -134,13 +140,13 @@ def test_c3_a_list_that_cannot_be_read_is_a_warning_and_no_match(capsys):
     def read(*args):
         raise RuntimeError("HTTP 502")
 
-    assert ap.red_checks_elsewhere_load("o/r", "7", "8", [UNIT], LOG, read=read, write=lambda *a, **k: None) == []
+    assert loader(ap)("o/r", "7", "8", [UNIT], LOG, read=read, write=lambda *a, **k: None) == []
     assert "::warning::" in capsys.readouterr().err
 
 
 def test_c3_no_red_check_reads_nothing_and_clears_the_board():
     ap = autopilot()
     asked, written = [], []
-    got = ap.red_checks_elsewhere_load("o/r", "7", "8", [], LOG, read=lambda *a: asked.append(a) or "[]",
+    got = loader(ap)("o/r", "7", "8", [], LOG, read=lambda *a: asked.append(a) or "[]",
                                        write=lambda repo, n, **k: written.append(k))
     assert got == [] and asked == [] and written == [{"red_checks_elsewhere": None}]
