@@ -7821,6 +7821,8 @@ A class on html.
           required_start_step([".github/workflows/p.yml"], [], p1500, {})[0], "push")
     check("#1500 C2 never on a branch that is not the autopilot's",
           required_start_step([".github/workflows/p.yml"], [], dict(p1500, own=False), {})[0], "unstarted")
+    check("#1500 C3 a required workflow that succeeded at the head starts nothing",
+          required_start_step([".github/workflows/p.yml"], [dict(r1500, conclusion="success")], p1500, {})[0], "")
     check("#842 C2 decide's evidence: a read that failed is no check", check_evidence({"HEAD_CHECKS": "/nonexistent", "TITLE": "fix: x"}, "o/r")["head_checks"], {})
     check("decide: a test the pull request does not touch proves nothing", ok(files=["header.php"]), False)
     check("decide: never a pull request someone else opened", decide(pol, spec, "medium", "medium", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "", "soydiloreto")[0], False)

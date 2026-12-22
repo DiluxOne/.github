@@ -108,6 +108,12 @@ name: Autopilot in step with main
 # the merge decision again", with the token's actions: write; it reads
 # the checks, statusCheckRollup, with its checks: read and statuses: read,
 # which a private repository needs, #1339).
+# An open, non-draft pull request whose required workflow did not start at
+# its head (#1500: its run ended in `startup_failure`, or there is none)
+# has that run re-run once, or, on the autopilot's own branch, one empty
+# commit pushed through the API to start it; else its board says so
+# (scripts/autopilot.py sweep required-start, the step "Start a required
+# workflow that did not start (#1500)").
 #
 # Until none is left (#802), it first moves the flow's old labels
 # (`autopilot:run-N`, `free-N`, `round-N`, `waiting`, `answered`, `catchup`,
@@ -797,6 +803,32 @@ jobs:
           latest=$(python3 .dx-central/scripts/engine-ref.py latest) || { echo "::warning::The latest release could not be read: no failed decision is re-run this hour."; latest=""; }
           LATEST_REF="$latest" GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep decision-rerun \
             || { echo "::error::$REPO: a merge decision could not be re-run; the next sweep tries again."; exit 1; }
+
+      # #1500: a required workflow (the base's `workflows` rules) that
+      # GitHub did not start at an open, non-draft pull request's head:
+      # a run that ended in `startup_failure` has no jobs, so no check is
+      # ever absent and nothing above sees it. Its run is re-run once
+      # (this token's actions: write); with no run at the head, or a
+      # second startup_failure, one empty commit through the API on the
+      # autopilot's own branch (contents: write; the ruleset's workflow
+      # runs on a push alone), once per head (`required_push_head`), never
+      # on a person's, a fork's or a claimed branch nor while a round
+      # runs. Otherwise `required_unstarted_head` on its board, which the
+      # waiting view names. A board edited by hand starts nothing.
+      - name: Start a required workflow that did not start (#1500)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1500 have no such pass.
+          grep -q '"required-start"' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref start no required workflow."; exit 0; }
+          # #1437: each pull request read, and each it could not read.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
+          READ_SEEN="$RUNNER_TEMP/read-seen.txt" READ_UNREAD="$RUNNER_TEMP/read-unread.txt" GITHUB_REPOSITORY="$REPO" \
+            python3 .dx-central/scripts/autopilot.py sweep required-start \
+            || { echo "::error::$REPO: a required workflow that did not start could not be handled; see above."; exit 1; }
 
       # #1330: a job the model refused for its usage limit (`model_limited`
       # on the board of an open autopilot pull request or an accepted

@@ -216,3 +216,43 @@ def test_c2_a_persons_pull_request_with_no_run_is_named_on_its_board(monkeypatch
     person = node(author={"login": "someone"}, labels={"nodes": []})
     calls, writes, pushes, failed = sweep(monkeypatch, [], nodes=[person])
     assert pushes == [] and writes == [(5, {"required_unstarted_head": H})]
+
+
+# C3: the required workflow succeeded at the head: nothing is started.
+
+def test_c3_a_success_starts_nothing():
+    what, why, _ = fn("required_start_step")([REQUIRED], [run(conclusion="success")], pr(), {})
+    assert what == "", why
+
+
+def test_c3_a_run_under_way_or_failed_starts_nothing():
+    for r in (run(status="in_progress", conclusion=None), run(status="queued", conclusion=None), run(conclusion="failure")):
+        assert fn("required_start_step")([REQUIRED], [r], pr(), {})[0] == ""
+
+
+def test_c3_a_success_after_the_rerun_clears_the_board():
+    what, _, _ = fn("required_start_step")([REQUIRED], [run(conclusion="success", attempt=2)], pr(), {"required_unstarted_head": H})
+    assert what == "clear"
+
+
+def test_c3_the_sweep_starts_nothing_on_a_success(monkeypatch):
+    calls, writes, pushes, failed = sweep(monkeypatch, [run(conclusion="success")])
+    assert reruns(calls) == [] and pushes == [] and writes == [] and failed == []
+
+
+def test_c3_the_sweep_clears_a_stale_line(monkeypatch):
+    calls, writes, pushes, failed = sweep(monkeypatch, [run(conclusion="success")], board={"required_unstarted_head": H})
+    assert writes == [(5, {"required_unstarted_head": None})]
+    assert reruns(calls) == [] and pushes == []
+
+
+def test_c3_the_workflow_runs_the_pass_after_the_decision_rerun():
+    text = (ROOT / ".github" / "workflows" / "autopilot-sweep.yml").read_text()
+    assert "- name: Start a required workflow that did not start (#1500)" in text
+    step = text.index("- name: Start a required workflow that did not start (#1500)")
+    assert text.index("- name: Run the merge decision again") < step
+    body = text[step:text.index("- name:", step + 10)]
+    assert "grep -q '\"required-start\"'" in body
+    assert "sweep required-start" in body
+    assert "steps.bot.outputs.token" in body
+    assert "read-unread.txt" in body
