@@ -73,6 +73,11 @@ What blocks a pull request, read from GitHub, the first that applies:
                        the autopilot's round that corrects it  the autopilot
                        its rounds are spent, or the same
                        description after that round            the maintainer
+  the required         the hourly sweep could not start the
+  workflow did not     required workflow at its head (#1500,
+  start at its head    `required_unstarted_head`: its run ended
+                       in startup_failure, or there is none)  the maintainer
+                       on someone else's pull request          its author
   the merge's failure  the auto-merge could not turn on at its
                        head (#1267: scripts/merge-method.py,
                        `merge_failed` on its board): its method
@@ -282,6 +287,9 @@ DEPENDABOT_LOGINS = ("dependabot", "dependabot[bot]", "app/dependabot")
 THREADS_SETTLE = "which the review at this head settles"
 THREADS_RAISED = "the review still raises"
 BOARD_EDITED = "its board edited by hand"
+# #1500 C4: a required workflow GitHub did not start at the head, which the
+# hourly sweep could not start again (`required_unstarted_head`).
+REQUIRED_UNSTARTED = "the required workflow did not start at its head"
 
 
 def other_bot(author):
@@ -543,6 +551,12 @@ def blocker_of(pr, rounds=None, deciders=None):
         run = board.get("round_running")
         url = str(run.get("url") or "") if isinstance(run, dict) else ""
         return (f"{ROUND_UNDER_WAY}: {url}" if url.startswith("https://github.com/") else ROUND_UNDER_WAY), AUTOPILOT
+    # #1500 C4: the hourly sweep could not start the required workflow at
+    # this head (autopilot.py sweep required-start: a re-run or push GitHub
+    # refused, a branch it may not push, or a second time): its checks
+    # never come, so no merge and no "checks running".
+    if head and board.get("required_unstarted_head") == head:
+        return REQUIRED_UNSTARTED, MAINTAINER if autopilot else AUTHOR
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
@@ -704,6 +718,7 @@ ACTIONS = {
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed: the autopilot's next sweep runs it again, or starts a fix round from its output",
     NEXT_SWEEP: "nothing runs for it now: the autopilot's next sweep runs its red or missing checks again, or starts its fix round",
+    REQUIRED_UNSTARTED: "find why GitHub could not start the required workflow at this head (its run ended in startup_failure, or there is none, and the sweep could not start it again), then push to start it",
     "its required checks have not run": "find why its required checks did not start (a workflow that does not trigger on it, or one cancelled before its jobs)",
     OWN_SAME: "its own check fails the same way after the autopilot's round: read it and decide (take it over, or close it)",
     DESCRIPTION_SAME: "the review still finds its description does not match the code after the autopilot's round: correct it, or take it over",
@@ -1407,6 +1422,10 @@ def self_test():
         check("#1282 a person's merge the decision said, at its head, ahead of checks running",
               (blocker(pend("h1")), blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]}))),
               (("a person's merge: risk is high", MAINTAINER), ("checks running", CHECKS)))
+        globals()["board_of"] = lambda item, read_all=None: ({"required_unstarted_head": "h1"}, True)
+        check("#1500 C4 a required workflow the sweep could not start at the head, ahead of checks running; not at a later head",
+              (blocker(pend("h1")), blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]}))),
+              ((REQUIRED_UNSTARTED, AUTHOR), ("checks running", CHECKS)))
         globals()["board_of"] = lambda item, read_all=None: (dict(held), True)
         check("#1267 at a later head, it is its checks' again", blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]})),
               ("checks running", CHECKS))
