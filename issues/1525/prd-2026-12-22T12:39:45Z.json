@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1525,
+  "prd_sha256": "7fe31b9019151610ff5ac556de9abc2c508d033e6ccd5c4e5ce7bb6faef0e2e6",
+  "prd": "### Problem\n\nThe same update is worked twice, two autopilot runs spend the cap and the review twice, and two pull requests conflict on the same files.\n\n### Scope\n\n- `dependabot_red_step` and the issue lookup it reads.\n\n### Out of scope\n\n- Dependabot's own configuration.\n\n### Acceptance criteria\n\nC1: Given an open lane issue whose Dependabot pull request was on `dependabot/composer/composer-c15cba939e`, when a new red Dependabot pull request on `dependabot/composer/composer-a9330080aa` is swept, then no new issue is opened and the new pull request is superseded with a link to the open issue's work.\nC2: Given no open lane issue for that group, when the new pull request is red after its re-runs, then the lane opens its issue as today.\nC3: Given two different groups of the same ecosystem, when each is swept, then each gets its own issue.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T12:39:45Z",
+  "policy": "DiluxOne/.github@5082611e90bd45aa1ac77b3cffd8d8af4224eec9",
+  "how": "own-bug"
+}
