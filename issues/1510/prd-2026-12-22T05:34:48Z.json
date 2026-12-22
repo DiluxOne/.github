@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1510,
+  "prd_sha256": "9f2b0340eb666c9caaa9f60e89ecb51989df66439a057577024ab6bf7203c1c1",
+  "prd": "### Problem\n\nNo engine change can reach main while the required self-tests are cut by their own timeout in the merge queue.\n\n### Scope\n\n- `Scripts (self-tests)` times out at 45 minutes.\n- The timeout test checks the floor of 15 and that it stays below the merge queue's 60.\n\n### Out of scope\n\n- Sharding the suite (#1509).\n\n### Acceptance criteria\n\nC1: Given `pull-request.yml`, when the timeout test runs, then `Scripts (self-tests)` has a timeout of at least 15 and below 60 minutes.\nC2: Given the workflow on this change, when the job is read, then its `timeout-minutes` is 45.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T05:34:48Z",
+  "policy": "DiluxOne/.github@8ebfb23b6aa7c39d7c997678fad9ec2ea220a837",
+  "how": "own-bug"
+}
