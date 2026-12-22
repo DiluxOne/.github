@@ -70,3 +70,82 @@ def test_c1_230_checks_over_three_pages_rerun_each_cancelled_one():
     assert len(runs) == 230 and busy == [] and required == []
     steps = ap.head_check_steps(required, runs, busy)
     assert sorted((s["step"], s["id"]) for s in steps) == [("rerun", i) for i in CANCELLED]
+
+
+def pr_node(n):
+    return {"number": n, "isDraft": False, "headRefOid": f"h{n}",
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING", "contexts": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"__typename": "CheckRun", "name": "unit", "status": "IN_PROGRESS", "conclusion": None}]}}}}]}}
+
+
+def graphql_pages(nodes, size=100):
+    pages = [nodes[i:i + size] for i in range(0, len(nodes), size)]
+    return [{"data": {"repository": {"pullRequests": {
+        "pageInfo": {"hasNextPage": i < len(pages) - 1, "endCursor": f"c{i}"}, "nodes": page}}}} for i, page in enumerate(pages)]
+
+
+def test_c2_the_decision_sweep_reads_150_open_pull_requests_over_two_pages(monkeypatch, capsys):
+    ap = autopilot()
+    pages = graphql_pages([pr_node(n) for n in range(1, 151)])
+    calls = []
+
+    def gh(*args, input_text=None):
+        calls.append(args)
+        if args[:2] == ("api", "graphql"):
+            # GitHub gives one page a call: every page only when it is followed.
+            return json.dumps(pages if "--paginate" in args else pages[0])
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ap, "gh", gh)
+    assert "$endCursor" in ap.OPEN_PRS and "after: $endCursor" in ap.OPEN_PRS
+    assert ap.sweep_decision_rerun("o/r", "f" * 40) == []
+    said = [line for line in capsys.readouterr().out.splitlines() if ": nothing: checks not green" in line]
+    assert len(said) == 150, f"read {len(said)} of the 150 open pull requests"
+    assert "#150: nothing: checks not green: unit (in_progress)" in said
+
+
+def test_c2_open_prs_asks_for_the_cap_and_says_when_it_reaches_it(capsys):
+    ap = autopilot()
+    asked = []
+
+    def read(*args):
+        asked.append(args)
+        return json.dumps([{"number": n} for n in range(1, (150 if len(asked) == 1 else ap.OPEN_PRS_CAP) + 1)])
+
+    assert len(ap.open_prs(read, "o/r", "--label", "autopilot", fields="number")) == 150
+    limit = asked[0][asked[0].index("--limit") + 1]
+    assert limit == str(ap.OPEN_PRS_CAP) == "1000"
+    assert "::warning::" not in capsys.readouterr().out
+    assert len(ap.open_prs(read, "o/r", "--label", "autopilot")) == 1000
+    assert "reached its cap of 1000" in capsys.readouterr().out
+    # Every list of open pull requests in the engine goes through it: none
+    # cut at 100 or 200, none at gh's default of 30.
+    for script in ("autopilot.py", "claim.py"):
+        text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if '"pr", "list"' in line and '"--state", "all"' not in line and "def open_prs" not in line:
+                assert script == "autopilot.py" and "read(\"pr\", \"list\", \"--repo\", repo, \"--state\", \"open\", *filters" in line \
+                    or "OPEN_PRS_CAP" in line or '"1000"' in line, f"{script}: {line.strip()}"
+
+
+# gh for the step: `search prs` gives FOUND pull requests, up to its
+# `--limit`; every other call fails, so the loop over them ends at once.
+SEARCH = """if [ "$1 $2" = "search prs" ]; then
+  limit=30; prev=""; for a in "$@"; do [ "$prev" = --limit ] && limit=$a; prev=$a; done
+  n=$(( FOUND < limit ? FOUND : limit ))
+  for i in $(seq 1 "$n"); do echo "o/r $i"; done
+  exit 0
+fi
+exit 1"""
+
+
+def test_c2_the_sweep_brings_in_step_up_to_1000_and_warns_at_the_cap(tmp_path):
+    from steps import run, step
+    s = step("autopilot-sweep.yml", "Bring each one in step")
+    for found, listed, warned in ((150, 150, False), (1200, 1000, True)):
+        ran = run(s, tmp_path / str(found), env={"OWNER": "o", "REPO": "", "FOUND": str(found)}, stubs={"gh": SEARCH})
+        search = [c for c in ran.of("gh") if c[:2] == ["search", "prs"]]
+        assert search and search[0][search[0].index("--limit") + 1] == "1000"
+        assert len((ran.temp / "prs.txt").read_text().splitlines()) == listed
+        assert ("::warning::the open autopilot pull requests: the search gave its 1000 at most" in ran.stdout) is warned

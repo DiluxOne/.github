@@ -2219,9 +2219,12 @@ def decision_job(runs, jobs_of):
 
 
 # The open pull requests the sweep reads, with their head's checks (#1274),
-# as waiting.py reads them.
-OPEN_PRS = """query($o: String!, $n: String!) {
-  repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+# as waiting.py reads them; every page of them (#1440: `gh api graphql
+# --paginate` follows `$endCursor`).
+OPEN_PRS = """query($o: String!, $n: String!, $endCursor: String) {
+  repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
     number isDraft headRefOid
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
       pageInfo { hasNextPage }
@@ -2320,8 +2323,9 @@ def sweep_decision_rerun(repo, latest_ref):
     and release. A board edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     owner, _, name = repo.partition("/")
-    data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
-    nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+    pages = json.loads(gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "[]")
+    nodes = [node for page in (pages if isinstance(pages, list) else [pages]) if isinstance(page, dict)
+             for node in (((page.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []]
     failed = []
     digest = verdict_digest()
     for node in nodes:
@@ -12527,8 +12531,7 @@ def sweep_model_limited(repo, now=None):
     the action, so a job runs again once; a board that cannot be cleared is
     left for the next pass, with nothing done. Returns what failed."""
     failed = []
-    prs = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,closingIssuesReferences,headRefOid",
-                        "--limit", "100") or "[]")
+    prs = open_prs(gh, repo, "--label", "autopilot", fields="number,closingIssuesReferences,headRefOid")
     items = [(p.get("number"), "pr", next((c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")), None),
               str(p.get("headRefOid") or "")) for p in prs if isinstance(p, dict)]
     seen = set()
@@ -12994,8 +12997,7 @@ def dependabot_red_items(repo, read=None):
     request is no longer open (the autopilot's own to close). Raised when a
     list cannot be read."""
     read = read or gh
-    prs = json.loads(read("pr", "list", "--repo", repo, "--author", "app/dependabot", "--state", "open", "--limit", "100",
-                          "--json", "number,title,author,headRefName,headRefOid,baseRefName,url,state") or "[]")
+    prs = open_prs(read, repo, "--author", "app/dependabot", fields="number,title,author,headRefName,headRefOid,baseRefName,url,state")
     issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
@@ -13919,7 +13921,7 @@ def main(argv):
             print("no issue number (ISSUE)")
             return 2
         try:
-            listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,author,headRefOid", "--limit", "200"))
+            listed = open_prs(gh, repo, "--label", "autopilot", fields="number,author,headRefOid")
             prs = []
             for p in listed:
                 # Only the bot's own pull requests, which carry its mark.
@@ -14168,8 +14170,7 @@ def main(argv):
             body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
         else:
             body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,isDraft,files,author,closingIssuesReferences",
-                               "--limit", "100") or "[]")
+        listed = open_prs(gh, repo, "--label", "autopilot", fields="number,isDraft,files,author,closingIssuesReferences")
         bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
         mine = int(pr or 0)
         if not mine and number:
