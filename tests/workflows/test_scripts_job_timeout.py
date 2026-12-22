@@ -1,6 +1,8 @@
-"""The required tests check leaves the suite room (#852): the Scripts
-(self-tests) job's timeout is at least 15 minutes, so the check is never
-cancelled by its own timeout as the suite grows."""
+"""The required tests check leaves the suite room (#852, #1510): the Scripts
+(self-tests) job's timeout is at least 30 minutes (the suite took more than
+20 in the merge queue on 2026-12-22) and below the merge queue's 60, so the
+check is never cancelled by its own timeout as the suite grows, and the
+queue never drops it first."""
 from pathlib import Path
 
 import yaml
@@ -8,7 +10,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/pull-request.yml"
 JOB_NAME = "Scripts (self-tests)"
-FLOOR = 15
+FLOOR = 30
+# The merge queue's check_response_timeout_minutes (the main ruleset).
+QUEUE_LIMIT = 60
 
 
 def scripts_job():
@@ -26,3 +30,8 @@ def test_scripts_job_timeout_leaves_room():
     timeout = scripts_job().get("timeout-minutes")
     assert isinstance(timeout, int) and not isinstance(timeout, bool), f"{JOB_NAME} timeout-minutes is {timeout!r}, not a number"
     assert timeout >= FLOOR, f"{JOB_NAME} timeout-minutes is {timeout}, below {FLOOR}"
+
+
+def test_scripts_job_timeout_below_the_queue():
+    timeout = scripts_job().get("timeout-minutes")
+    assert isinstance(timeout, int) and timeout < QUEUE_LIMIT, f"{JOB_NAME} timeout-minutes is {timeout!r}, not below the merge queue's {QUEUE_LIMIT}"
