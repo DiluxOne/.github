@@ -67,7 +67,10 @@ jobs:
     # order: after the "Test first" check too (#842), whose verdict at the
     # head G7 reads for a criterion's test.
     needs: [review, test-first]
-    if: always() && needs.review.result != 'skipped'
+    # #1533: not on a review GitHub's API rate limit stopped, as
+    # pull-request.yml's decision: the hourly sweep reviews it again, and
+    # this decision after it, once.
+    if: always() && needs.review.result != 'skipped' && needs.review.outputs.rate-limited == ''
     # Its `repro` job reads the lane issue a reproduced bug's fix closes (#397).
     permissions:
       contents: read
@@ -116,12 +119,14 @@ jobs:
     # with the `autopilot` label, ready, at its head, in this repository),
     # on a review that blocks or ended without its verdict, or found the
     # description wrong, and only one this run made (`fresh`): a verdict
-    # reused from the push's run is the push's round's to fix. The round's
+    # reused from the push's run is the push's round's to fix; never on a
+    # review GitHub's API rate limit stopped (#1533: the hourly sweep
+    # reviews it again). The round's
     # own guards (superseded, the rounds cap) are autopilot.yml's.
     # order: after every gate the review waits on, as pull-request.yml's
     # round, so it never starts while the conventions still run.
     needs: [conventions, review, autopilot-key]
-    if: always() && github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.review.outputs.description-mismatch == 'true') && needs.review.outputs.fresh == 'true' && needs.review.outputs.current != 'false' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+    if: always() && github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.review.outputs.description-mismatch == 'true') && needs.review.outputs.fresh == 'true' && needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == '' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
     # The agent's jobs read the repository with the job's own token (#287).
     permissions:
       contents: read

@@ -6,8 +6,10 @@
 # failed on "API rate limit already exceeded for installation ID …" stopped
 # its issue or pull request until a person re-ran it. Every job of
 # autopilot.yml, claude-review.yml, review-reply.yml and release-lane.yml,
-# autopilot-sweep.yml's `sweep` (#1177), and the engine jobs that loop over
-# pull requests or issues (#1437), installs this as the `gh` first on its PATH (`--install`), so the bash
+# autopilot-sweep.yml's `sweep` (#1177), the engine jobs that loop over
+# pull requests or issues (#1437), and auto-merge.yml's `decide` and the
+# `rate-limited` jobs of auto-merge.yml and claude-review.yml (#1533),
+# installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
 #   gh-wait.sh <gh's arguments>   runs the real gh (the next `gh` on PATH
@@ -25,8 +27,12 @@
 #       DX_SERVER_TRIES tries (4), never past DX_RATE_DEADLINE, its stdin
 #       replayed; then it prints `::error::GitHub answered HTTP <status> to
 #       \`gh <a> <b>…\` for <n> tries over <s> s: given up` and gh's own
-#       stderr, and exits with gh's status (no DX_RATE_NOTE: no rate
-#       limit). Only a read is tried again on a 5xx (`only_reads`): a 502
+#       stderr, and exits with gh's status: no DX_RATE_NOTE, but in a job
+#       that sets DX_SERVER_NOTE=1 (#1533: the review of claude-review.yml
+#       and the decision of auto-merge.yml), where an outage ends as the
+#       rate limit does: now plus DX_SERVER_LATER seconds (300) is noted
+#       in DX_RATE_NOTE as the reset, so no person is asked and the hourly
+#       sweep runs the job again once. Only a read is tried again on a 5xx (`only_reads`): a 502
 #       or 504 on a write may come after GitHub did it, so a write's 5xx is
 #       gh's own, at once, unless DX_SERVER_RETRY_WRITES=1 says the
 #       caller's write is idempotent. Any other answer is gh's own, at once.
@@ -39,7 +45,10 @@
 #       calls no API to note it: the limit is spent then. The job reads the
 #       note into its outputs, and a later job writes `rate_limited=<reset>`
 #       on the issue's board once the reset passed (autopilot.yml
-#       `rate-limited`, `--until`), so the hourly sweep continues the issue.
+#       `rate-limited`, `--until`), so the hourly sweep continues the issue;
+#       on a pull request's (#1533: the merge decision or the review, the
+#       `rate-limited` jobs of auto-merge.yml and claude-review.yml), so the
+#       hourly sweep runs that job again once.
 #   gh-wait.sh --until RESET      sleeps until RESET (epoch seconds) plus
 #       DX_RATE_SLACK, at most DX_RATE_UNTIL_MAX seconds (4500): the job
 #       that writes the board waits there for a fresh limit. A RESET that is
@@ -187,14 +196,19 @@ if out:
     print(max(out))'
 }
 
-give_up() {
+# Writes AT (epoch seconds) to DX_RATE_NOTE, unless a later one is there.
+note_reset() {
   local at=$1 was
+  [ -n "${DX_RATE_NOTE:-}" ] || return 0
+  was=$(cat "$DX_RATE_NOTE" 2>/dev/null || echo 0)
+  case $was in ''|*[!0-9]*) was=0 ;; esac
+  [ "$was" -ge "$at" ] || echo "$at" > "$DX_RATE_NOTE" 2>/dev/null || true
+}
+
+give_up() {
+  local at=$1
   echo "::error::GitHub's API rate limit for the App resets at $(iso "$at"), after this job's time: left for the next run" >&2
-  if [ -n "${DX_RATE_NOTE:-}" ]; then
-    was=$(cat "$DX_RATE_NOTE" 2>/dev/null || echo 0)
-    case $was in ''|*[!0-9]*) was=0 ;; esac
-    [ "$was" -ge "$at" ] || echo "$at" > "$DX_RATE_NOTE" 2>/dev/null || true
-  fi
+  note_reset "$at"
   exit 1
 }
 
@@ -300,8 +314,8 @@ run() {
     deadline=${DX_RATE_DEADLINE:-$((now + 3600))}
     # #1437: GitHub's 502, 503 or 504: DX_SERVER_BACKOFF seconds (5),
     # doubled at each try, at most DX_SERVER_TRIES tries (4), never past
-    # the deadline; then gh's own failure, with its status named. No
-    # DX_RATE_NOTE: this is no rate limit.
+    # the deadline; then gh's own failure, with its status named, and no
+    # DX_RATE_NOTE but where DX_SERVER_NOTE=1 (#1533).
     if [ "$kind" = server ] && [ "$reads" -eq 0 ]; then
       echo "gh: GitHub answered HTTP $(status_of "$tmp/err" "$tmp/out") to \`gh ${1:-} ${2:-}…\`, a write it may have done already: not tried again." >&2
       cat "$tmp/out"; cat "$tmp/err" >&2
@@ -317,6 +331,14 @@ run() {
       if [ "$stries" -ge "$smax" ] || [ $((now + wait)) -gt "$deadline" ]; then
         status=$(status_of "$tmp/err" "$tmp/out")
         echo "::error::GitHub answered HTTP ${status:-5xx} to \`gh ${1:-} ${2:-}…\` for $stries tries over $((now - sfirst)) s: given up" >&2
+        # #1533: a job that opts in (DX_SERVER_NOTE=1) ends on GitHub's
+        # outage as on its rate limit: the note, DX_SERVER_LATER s ahead.
+        if [ "${DX_SERVER_NOTE:-}" = 1 ]; then
+          local later=${DX_SERVER_LATER:-300}
+          case $later in ''|*[!0-9]*) later=300 ;; esac
+          echo "::error::GitHub's outage: left for the next run, after $(iso $((now + later)))" >&2
+          note_reset $((now + later))
+        fi
         cat "$tmp/out"; cat "$tmp/err" >&2
         return "$rc"
       fi
@@ -360,7 +382,7 @@ self_test() {
   # The job's own note and deadline are never the self-test's (#962): a case
   # that gives up would write the job's note, and the job would believe the
   # API's rate limit spent.
-  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE
+  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE DX_SERVER_NOTE DX_SERVER_LATER
   TMP_DIR=$(mktemp -d)
   trap 'rm -rf "$TMP_DIR"' EXIT
   t=$TMP_DIR
@@ -443,6 +465,20 @@ FAKE
   rm -f "$t/n"
   rc=0; out=$("${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=3 LIMIT="Server Error (HTTP 503)" bash "$SELF" pr view 1 2>&1) || rc=$?
   case $out in *"::error::GitHub answered HTTP 503 to \`gh pr view…\` for 3 tries over "*) check "$rc $(cat "$t/n")" "1 3" "a 503 that lasts: given up after DX_SERVER_TRIES, with gh's status" ;; *) check "$out" "the ::error:: line" "a 503 that lasts: given up" ;; esac
+  # #1533: an outage noted as a rate limit only where the job opts in.
+  rm -f "$t/note"
+  rc=0; "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=2 DX_RATE_NOTE="$t/note" LIMIT="(HTTP 503)" bash "$SELF" pr view 1 >/dev/null 2>&1 || rc=$?
+  check "$rc $(test -e "$t/note" && echo noted || echo none)" "1 none" "a 503 given up, no DX_SERVER_NOTE: no note"
+  local before; before=$(date +%s)
+  rc=0; "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=2 DX_SERVER_NOTE=1 DX_SERVER_LATER=600 DX_RATE_NOTE="$t/note" LIMIT="(HTTP 503)" bash "$SELF" pr view 1 >/dev/null 2>&1 || rc=$?
+  out=$(cat "$t/note" 2>/dev/null || echo 0)
+  if [ "$rc" = 1 ] && [ "$out" -ge $((before + 600)) ] && [ "$out" -le $(( $(date +%s) + 600 )) ]; then check ok ok "DX_SERVER_NOTE=1: a 503 given up notes now plus DX_SERVER_LATER"; else check "$rc $out" "1 ~$((before + 600))" "DX_SERVER_NOTE=1: a 503 given up notes now plus DX_SERVER_LATER"; fi
+  echo 9999999999 > "$t/note"
+  "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=2 DX_SERVER_NOTE=1 DX_RATE_NOTE="$t/note" LIMIT="(HTTP 503)" bash "$SELF" pr view 1 >/dev/null 2>&1
+  check "$(cat "$t/note")" 9999999999 "DX_SERVER_NOTE=1: a later reset already noted is kept"
+  rm -f "$t/note"
+  printf 'body' | "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_NOTE=1 DX_RATE_NOTE="$t/note" LIMIT="(HTTP 502)" bash "$SELF" api repos/o/r/issues --input - >/dev/null 2>&1
+  check "$(test -e "$t/note" && echo noted || echo none)" none "DX_SERVER_NOTE=1: a write's 5xx, not tried again, notes nothing"
   rm -f "$t/n"
   rc=0; "${base[@]}" RESET=0 FAILS=9 DX_SERVER_BACKOFF=0 DX_SERVER_TRIES=lots LIMIT="(HTTP 502)" bash "$SELF" pr view 1 >/dev/null 2>&1 || rc=$?
   check "$rc $(cat "$t/n")" "1 4" "DX_SERVER_TRIES that is no number: the default 4"

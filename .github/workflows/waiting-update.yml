@@ -150,6 +150,18 @@ jobs:
           permission-metadata: read
       # A failed request is a warning, never a red required run: the next
       # event's request, or the daily sweep, rewrites the view.
+      # #1533: the engine's scripts, for pending-run.py alone; none fetched,
+      # the view is asked for as before.
+      - name: The organisation's scripts
+        continue-on-error: true
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD \
+            || echo "::warning::The engine's scripts could not be fetched: the view is asked for without reading the pending runs."
+
       - name: Ask for the view
         continue-on-error: true
         env:
@@ -157,6 +169,11 @@ jobs:
           CENTRAL: ${{ github.repository_owner }}/.github
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "::warning::No App token for $CENTRAL: the daily sweep rewrites the \"What waits\" view."; exit 0; fi
+          # #1533: a rewrite already pending reads the boards when it starts:
+          # none is asked again. Unread (exit 2), or older scripts, it asks.
+          rc=1
+          if test -f .dx-central/scripts/pending-run.py; then rc=0; python3 .dx-central/scripts/pending-run.py covers waiting-digest.yml || rc=$?; fi
+          if [ "$rc" -eq 0 ]; then exit 0; fi
           if gh api -X POST "repos/$CENTRAL/actions/workflows/waiting-digest.yml/dispatches" -f ref=main --silent; then
             echo "Asked waiting-digest.yml to rewrite the view."
           else

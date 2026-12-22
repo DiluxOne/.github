@@ -2293,6 +2293,116 @@ def decision_job(runs, jobs_of):
     return None
 
 
+# #1533: the review job of the pipelines, as GitHub names it in a run
+# (`review / Claude review`); its `rate-limited` job's name ends otherwise.
+REVIEW_JOB_NAME = "Claude review"
+
+
+def rate_limited_job(runs, jobs_of, job):
+    """(run id, job id) of the job GitHub's API rate limit stopped (#1533):
+    for JOB `decision`, the decision as decision_job finds it; for `review`,
+    the review job (its name ends with REVIEW_JOB_NAME) of the head's last
+    run that holds one. None while that run has not completed, or when no
+    run holds one. Pure but for jobs_of."""
+    if job == "decision":
+        return decision_job(runs, jobs_of)
+    if job != "review":
+        return None
+    for run in runs or []:
+        if not isinstance(run, dict):
+            continue
+        jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
+        found = next((j for j in jobs if str(j.get("name") or "").endswith(REVIEW_JOB_NAME)), None)
+        if found is None:
+            continue
+        if run.get("status") != "completed":
+            return None
+        return run.get("id"), found.get("id")
+    return None
+
+
+def pr_rate_limit_step(board, head, now=None):
+    """What the hourly sweep does for a pull request whose decision or
+    review GitHub's API rate limit stopped (#1533, `rate_limited` on its
+    board): `rerun` once the reset passed, at `rate_limited_head` = HEAD,
+    when `rate_limited_rerun` is not that reset yet; "" otherwise (not
+    reset yet, another head, already re-run, or none). Pure but for the
+    clock. Returns (what, why)."""
+    board = board if isinstance(board, dict) else {}
+    reset = pr_rate_reset(board)
+    if not reset:
+        return "", "no job of it waits for GitHub's API rate limit"
+    job = str(board.get("rate_limited_job") or "")
+    if job not in ("decision", "review"):
+        return "", f"its board names no job the rate limit stopped ({job or 'none'})"
+    if not head or str(board.get("rate_limited_head") or "") != head:
+        return "", "the rate limit stopped a job of an earlier head: its head's own runs decide it"
+    if str(board.get("rate_limited_rerun") or "") == str(reset):
+        return "", f"its {job} was already run again after the reset of {model_when(reset)}"
+    now = time.time() if now is None else now
+    if reset > now:
+        return "", f"GitHub's API rate limit resets at {model_when(reset)}"
+    return "rerun", f"GitHub's API rate limit has reset ({model_when(reset)}): its {job} runs again"
+
+
+def sweep_pr_rate_limited(repo, now=None):
+    """`sweep pr-rate-limited` (#1533): for each open pull request of REPO
+    from a branch of REPO (a person's as well as the autopilot's: the
+    `rate-limited` jobs, the decision's skip and the waiting view cover
+    them all; a fork's never gets the board keys) whose board carries
+    `rate_limited`, pr_rate_limit_step;
+    on `rerun`, the job it names (rate_limited_job) of the head's last run
+    runs again (`POST …/jobs/{id}/rerun`, its dependents with it, with the
+    sweep's actions: write), and `rate_limited_rerun` = the reset goes on
+    the board, so it runs once; a re-run GitHub refuses is marked too, said
+    in the log, and left to a push. A board edited by hand re-runs nothing
+    (#802). Returns the pull requests it could not handle."""
+    failed = []
+    for p in open_prs(gh, repo, fields="number,headRefOid,isCrossRepository"):
+        if not isinstance(p, dict) or not p.get("number") or p.get("isCrossRepository"):
+            continue
+        n, head = p["number"], str(p.get("headRefOid") or "")
+        try:
+            st, intact = board_state(repo, n, "pr")
+        except RuntimeError as err:
+            print(f"::warning::#{n}: {str(err)[:200]}")
+            failed.append(n)
+            continue
+        if not st.get("rate_limited"):
+            continue
+        if not intact:
+            print(f"#{n}: its board was edited by hand: nothing re-run.")
+            continue
+        what, why = pr_rate_limit_step(st, head, now)
+        print(f"#{n}: {what or 'nothing'}: {why}")
+        if what != "rerun":
+            continue
+        job = st.get("rate_limited_job")
+        try:
+            runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
+            found = rate_limited_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [], job)
+        except (RuntimeError, ValueError, AttributeError) as err:
+            print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+            continue
+        if found is None:
+            print(f"#{n}: no completed run of its head holds its {job}: left to the next sweep.")
+            continue
+        run_id, job_id = found
+        url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
+        try:
+            gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
+            print(f"#{n}: its {job} runs again: {url}")
+        except RuntimeError as err:
+            print(f"::warning::#{n}: GitHub refused to run its {job} again ({url}: {str(err)[:200]}); its next push runs it.")
+        try:
+            set_board(repo, n, "pr", rate_limited_rerun=pr_rate_reset(st))
+        except RuntimeError as err:
+            print(f"::warning::#{n}: its board could not note the re-run ({str(err)[:200]}).")
+            failed.append(n)
+    return failed
+
+
 # The open pull requests the sweep reads, with their head's checks (#1274),
 # as waiting.py reads them; every page of them (#1440: `gh api graphql
 # --paginate` follows `$endCursor`).
@@ -4038,6 +4148,29 @@ def merge_hold_of(running, lost, now=None):
     return _merge_method().merge_hold(board, when or datetime.datetime.now(datetime.timezone.utc))
 
 
+def pr_rate_reset(board):
+    """The reset (epoch seconds) of GitHub's API rate limit on a pull
+    request's board (#1533, `rate_limited`, written by the `rate-limited`
+    job of auto-merge.yml or claude-review.yml), 0 when there is none or it
+    is no number of 12 digits at most. Pure."""
+    value = (board if isinstance(board, dict) else {}).get("rate_limited")
+    if isinstance(value, bool):
+        return 0
+    text = str(value if value is not None else "")
+    return int(text) if re.fullmatch(r"[0-9]{1,12}", text) and int(text) > 0 else 0
+
+
+def pr_rate_held(board, head):
+    """Whether the pull request's decision or review at HEAD waits for
+    GitHub's API rate limit (#1533): `rate_limited` on its board at
+    `rate_limited_head` = HEAD, not re-run for that reset yet
+    (`rate_limited_rerun`). Pure."""
+    board = board if isinstance(board, dict) else {}
+    reset = pr_rate_reset(board)
+    return bool(reset and head and str(board.get("rate_limited_head") or "") == head
+                and str(board.get("rate_limited_rerun") or "") != str(reset))
+
+
 def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
     """sweep_step's answer from the head's checks (#1392, head_check_steps):
     ("", why) when a read failed (C10: nothing starts); `continue` on a
@@ -4045,11 +4178,16 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
     person's `needs-human` and a continue already asked for hold. While the
     pull request's board (`pr_board`) carries `model_limited` (#1330), the
     head's checks ask for nothing: it waits for the model's reset, which
-    `sweep model-limited` starts again, never a re-run or a round. Pure."""
+    `sweep model-limited` starts again, never a re-run or a round. So
+    while it carries `rate_limited` at the head, not re-run yet (#1533,
+    pr_rate_held): its decision or review waits for GitHub's API rate
+    limit, which `sweep pr-rate-limited` runs again. Pure."""
     bad = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "unreadable"]
     if bad:
         return "", f"its checks could not be read ({bad[0].get('why') or 'unread'}): nothing starts for it"
     if isinstance(pr_board, dict) and pr_board.get("model_limited"):
+        return "", ""
+    if pr_rate_held(pr_board, str((pr or {}).get("headRefOid") or "")):
         return "", ""
     if "needs-human" in labels:
         return "", ""
@@ -9474,6 +9612,20 @@ A class on html.
           (model_limit_step(ml, now=t1330)[0], model_limit_step(ml, now=t1330 + 61)[0],
            model_limit_step({"model_limited": {"reset": t1330, "job": "fix"}}, now=t1330 + 1)[0], model_limit_step({}, now=t1330)[0]),
           ("", "rerun", "continue", ""))
+    # #1533: a decision or a review the rate limit stopped runs again once,
+    # after the reset, at its head; the head's checks ask nothing meanwhile.
+    b1533 = {"rate_limited": 100, "rate_limited_head": "h", "rate_limited_job": "review"}
+    check("#1533 pr_rate_limit_step: re-run once after the reset, at its head",
+          (pr_rate_limit_step(b1533, "h", 200)[0], pr_rate_limit_step(b1533, "h", 50)[0], pr_rate_limit_step(b1533, "x", 200)[0],
+           pr_rate_limit_step({**b1533, "rate_limited_rerun": 100}, "h", 200)[0], pr_rate_limit_step({}, "h", 200)[0]),
+          ("rerun", "", "", "", ""))
+    check("#1533 head_steps_step: nothing while the rate limit holds at the head",
+          (head_steps_step([{"step": "fix", "check": "review / Claude review"}], {"headRefOid": "h"}, pr_board=b1533),
+           head_steps_step([{"step": "fix", "check": "review / Claude review"}], {"headRefOid": "h"}, pr_board={**b1533, "rate_limited_rerun": 100})[0]),
+          (("", ""), "continue"))
+    check("#1533 rate_limited_job: the review job, never its rate-limited job",
+          rate_limited_job([{"id": 1, "status": "completed"}], lambda r: [{"id": 3, "name": "review / Claude review · left to the rate limit"},
+                                                                        {"id": 4, "name": "review / Claude review"}], "review"), (1, 4))
     s1002 = {"issue": {"state": "OPEN", "labels": ["accepted"]}, "lane": "human-issue", "may_start": [True, "ready"], "seal": "match", "spec": True}
     t1438 = datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc)
     check("#1002 C3: the sweep starts a missed start, with no run, no continue, no wait and no draft a person closed",
@@ -14934,11 +15086,22 @@ def main(argv):
         # REPO now, for item NUMBER, at the ref of WORKFLOW_REF
         # (job.workflow_ref), with GH_TOKEN (actions: write there alone).
         # An input that does not match its pattern asks nothing and exits 2.
+        # One already pending for REPO is not asked again (#1533).
         try:
             args = sweep_dispatch(os.environ.get("REPO", ""), os.environ.get("NUMBER", ""), os.environ.get("WORKFLOW_REF", ""))
         except ValueError as err:
             print(f"::error::No sweep is asked for: {err}.")
             return 2
+        # #1533: a sweep of this repository already pending (or the hourly
+        # one) reads the same state when it starts: none is asked again. A
+        # read that fails asks all the same.
+        try:
+            pending_run = _load("pending_run", "pending-run.py")
+            if pending_run.covers(pending_run.read_runs(args[4], "autopilot-sweep.yml", gh), args[8][5:]):
+                print(f"A sweep of {args[8][5:]} is already pending on {args[4]}: none is asked again.")
+                return 0
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"The pending sweeps could not be read ({str(err)[:200]}): it is asked all the same.")
         gh(*args)
         print(f"Asked {args[4]}'s autopilot-sweep.yml at {args[6]} to sweep {args[8][5:]}" + (f" for #{args[10][7:]}." if args[10][7:] else "."))
         return 0
@@ -15006,6 +15169,17 @@ def main(argv):
             failed = sweep_model_limited(repo)
         except (RuntimeError, ValueError) as err:
             print(f"::warning::The open pull requests and accepted issues could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
+    if argv[:2] == ["sweep", "pr-rate-limited"]:
+        # #1533: the open autopilot pull requests of GITHUB_REPOSITORY whose
+        # decision or review GitHub's API rate limit stopped (`rate_limited`
+        # on the board): once the reset passed, that job runs again, once.
+        # Exit 1 when something could not be done.
+        try:
+            failed = sweep_pr_rate_limited(repo)
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1
         return 1 if failed else 0
     if argv[:2] == ["sweep", "decision-rerun"]:

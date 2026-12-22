@@ -93,7 +93,9 @@ def test_c1_the_dispatch_asks_autopilot_sweep_yml_for_that_repo_and_number(tmp_p
                     env={"REPO": "o/r", "NUMBER": "12", "GH_TOKEN": "t",
                          "WORKFLOW_REF": "o/.github/.github/workflows/autopilot-sweep.yml@refs/tags/v7"})
     assert ran.code == 0, ran.stdout + ran.stderr
-    assert ran.of("gh") == [["workflow", "run", "autopilot-sweep.yml", "--repo", "o/.github", "--ref", "v7",
+    # #1533: first the pending sweeps (none read here: it asks all the same).
+    assert ran.of("gh") == [["api", "repos/o/.github/actions/workflows/autopilot-sweep.yml/runs?per_page=50"],
+                            ["workflow", "run", "autopilot-sweep.yml", "--repo", "o/.github", "--ref", "v7",
                              "-f", "repo=o/r", "-f", "number=12"]], ran.calls
 
 

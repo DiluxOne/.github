@@ -93,6 +93,14 @@ name: Autopilot in step with main
 # job the model's limit refused"): the review's failed jobs re-run, with the
 # token's actions: write, or `autopilot:continue` on the issue for a round
 # or a run; the key comes off first, so it runs again once.
+# A merge decision or a review GitHub's API rate limit stopped (#1533: the
+# `rate-limited` job of auto-merge.yml or claude-review.yml wrote
+# `rate_limited` at the head on the board of an open pull request of the
+# repository, the autopilot's or a person's, once
+# the limit reset) runs again once (scripts/autopilot.py sweep
+# pr-rate-limited, the step "Run again a job the rate limit stopped"): that
+# one job of the head's last run, its dependents with it, and
+# `rate_limited_rerun` on the board.
 # An accepted issue whose start was missed (#1002: an edit, a comment or a
 # refused run that started nothing) gets its `autopilot:continue`, with
 # `swept_start` (the time) and `swept_tries` (the count) on its board, when
@@ -893,6 +901,25 @@ jobs:
           grep -q '^def sweep_model_limited' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref run no refused job again."; exit 0; }
           GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep model-limited \
             || { echo "::error::$REPO: a job the model's usage limit refused could not run again; see above."; exit 1; }
+
+      # #1533: a merge decision or a review GitHub's API rate limit stopped
+      # (`rate_limited` on the board of an open pull request of the
+      # repository, the autopilot's or a person's, at
+      # its head, written by the `rate-limited` job of auto-merge.yml or
+      # claude-review.yml once the limit reset) runs again once: that one
+      # job of the head's last run, its dependents with it, with this
+      # token's actions: write; `rate_limited_rerun` on the board says it ran.
+      - name: Run again a job the rate limit stopped
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1533 have no such pass.
+          grep -q '^def sweep_pr_rate_limited' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref run no stopped job again."; exit 0; }
+          GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep pr-rate-limited \
+            || { echo "::error::$REPO: a job the rate limit stopped could not run again; see above."; exit 1; }
 
       # #1002 C3: an accepted issue whose start was missed (an edit, a
       # comment or a refused run that started nothing) is started, and

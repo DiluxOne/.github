@@ -155,6 +155,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -328,6 +329,12 @@ DESCRIPTION_SAME = "its description still does not match after its round"
 # its board, merge-method.py merge_hold), or whose lost round is being made up
 # (`lost_round`, count 1), waits on the autopilot, ahead of its checks and of
 # a person's merge; two lost in a row (count 2) are a person's.
+# #1533: one whose merge decision or review GitHub's API rate limit stopped
+# at its head (`rate_limited` at `rate_limited_head` on its board, not re-run
+# yet: `rate_limited_rerun`) waits on that limit, a role: nobody is
+# mentioned; the hourly sweep runs the job again once the limit reset.
+RATE_LIMIT_WHO = "GitHub's API rate limit"
+RATE_LIMIT_WAIT = "GitHub's API rate limit, until {when}: the engine runs its {job} again on its own then"
 ROUND_UNDER_WAY = "a round under way"
 LOST_MAKEUP = "a lost round being made up"
 LOST_TWICE = "two rounds lost in a row"
@@ -436,6 +443,19 @@ def bug_open(url):
     return _BUGS[url]
 
 
+def rate_limit_wait(board, head):
+    """The reset (epoch seconds) for which the pull request at HEAD waits
+    on GitHub's API rate limit (#1533), 0 when it does not: `rate_limited`
+    (a number of 12 digits at most) at `rate_limited_head` = HEAD, and no
+    `rate_limited_rerun` of that reset. Pure."""
+    board = board if isinstance(board, dict) else {}
+    value = board.get("rate_limited")
+    text = "" if value is None or isinstance(value, bool) else str(value)
+    if not re.fullmatch(r"[0-9]{1,12}", text) or not head or str(board.get("rate_limited_head") or "") != head:
+        return 0
+    return int(text) if str(board.get("rate_limited_rerun") or "") != text else 0
+
+
 def blocker_of(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
@@ -475,6 +495,14 @@ def blocker_of(pr, rounds=None, deciders=None):
         return "its question", MAINTAINER
     if any("accepted" not in names(i.get("labels")) and i.get("laneAccepted") is not True for i in issues):
         return "an acceptance", MAINTAINER
+    # #1533: its decision or review was stopped by GitHub's API rate limit
+    # at this head: the engine runs it again once the limit reset, ahead of
+    # the failed check that left.
+    reset = rate_limit_wait(board, head)
+    if reset:
+        job = "review" if board.get("rate_limited_job") == "review" else "merge decision"
+        when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset))
+        return RATE_LIMIT_WAIT.format(when=when, job=job), RATE_LIMIT_WHO
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
     state = checks_state(rollup)
