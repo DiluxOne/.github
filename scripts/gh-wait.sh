@@ -6,8 +6,10 @@
 # failed on "API rate limit already exceeded for installation ID …" stopped
 # its issue or pull request until a person re-ran it. Every job of
 # autopilot.yml, claude-review.yml, review-reply.yml and release-lane.yml,
-# autopilot-sweep.yml's `sweep` (#1177), and the engine jobs that loop over
-# pull requests or issues (#1437), installs this as the `gh` first on its PATH (`--install`), so the bash
+# autopilot-sweep.yml's `sweep` (#1177), the engine jobs that loop over
+# pull requests or issues (#1437), and auto-merge.yml's `decide` and the
+# `rate-limited` jobs of auto-merge.yml and claude-review.yml (#1533),
+# installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
 #   gh-wait.sh <gh's arguments>   runs the real gh (the next `gh` on PATH
@@ -39,7 +41,10 @@
 #       calls no API to note it: the limit is spent then. The job reads the
 #       note into its outputs, and a later job writes `rate_limited=<reset>`
 #       on the issue's board once the reset passed (autopilot.yml
-#       `rate-limited`, `--until`), so the hourly sweep continues the issue.
+#       `rate-limited`, `--until`), so the hourly sweep continues the issue;
+#       on a pull request's (#1533: the merge decision or the review, the
+#       `rate-limited` jobs of auto-merge.yml and claude-review.yml), so the
+#       hourly sweep runs that job again once.
 #   gh-wait.sh --until RESET      sleeps until RESET (epoch seconds) plus
 #       DX_RATE_SLACK, at most DX_RATE_UNTIL_MAX seconds (4500): the job
 #       that writes the board waits there for a fresh limit. A RESET that is
