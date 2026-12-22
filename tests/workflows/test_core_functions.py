@@ -87,3 +87,19 @@ def test_c2_specs_that_name_the_same_function_wait_in_order():
     assert (ap.core_busy(dec.spec_entries(two), core, both, mine=31), ap.core_busy(dec.spec_entries(one), core, both, mine=30)) == (30, 0)
     # The same function name in another core file is another function.
     assert ap.core_busy(["scripts/org.py::core_busy"], core, [{"number": 30, "entries": ["scripts/autopilot.py::core_busy"]}]) == 0
+
+
+def test_c3_a_spec_that_names_the_whole_file_waits_as_today():
+    ap, dec = autopilot(), deciders()
+    core = ap.org.core(ap.org.load())
+    whole, func = body("scripts/autopilot.py"), body("scripts/autopilot.py::prompt_spec")
+    assert dec.spec_entries(whole)[0] == "scripts/autopilot.py"
+    # Another open pull request changes any one function of it: the issue waits.
+    got = others(ap, [pr(30, 20)], {20: func}, {30: hunk("prompt_spec")})
+    assert ap.core_busy(dec.spec_entries(whole), core, got) == 30
+    # And the other way round: one whose Spec names the whole file holds it from a Spec that names a function.
+    got = others(ap, [pr(30, 20)], {20: whole}, {30: hunk("core_busy")})
+    assert ap.core_busy(dec.spec_entries(func), core, got) == 30
+    # A malformed function entry (not a Python file, not an identifier) counts whole.
+    assert ap.core_busy([".github/workflows/autopilot.yml::x", "scripts/autopilot.py::a-b"], core,
+                        [{"number": 30, "entries": ["scripts/autopilot.py::core_busy"]}]) == 30
