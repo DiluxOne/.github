@@ -2227,9 +2227,63 @@ OPEN_PRS = """query($o: String!, $n: String!, $endCursor: String) {
     nodes {
     number isDraft headRefOid
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
-      pageInfo { hasNextPage }
+      pageInfo { hasNextPage endCursor }
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
 }"""
+
+# #1440: the next pages of one pull request's head checks, after OPEN_PRS'
+# first.
+ROLLUP_REST = """query($o: String!, $n: String!, $pr: Int!, $after: String) {
+  repository(owner: $o, name: $n) { pullRequest(number: $pr) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } }
+}"""
+# The most checks of one head the sweep reads (#1440): past them, it says so.
+ROLLUP_CAP = 1000
+
+
+def rollup_rest(read, repo, number, rollup, head=""):
+    """Every page of a head's checks (#1440): while ROLLUP's `contexts`
+    (OPEN_PRS' statusCheckRollup) has a next page, it is read with
+    ROLLUP_REST through READ (gh's stand-in) and its nodes added, up to
+    ROLLUP_CAP. A page that cannot be read, a head that moved (HEAD, when
+    given) or the cap leaves `hasNextPage` true, so checks_done_green says
+    no and not_green says "more checks than were read"; the reason is
+    returned ("" when every page was read). ROLLUP is changed in place."""
+    read = read or gh
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict):
+        return ""
+    owner, _, name = repo.partition("/")
+    nodes = list(contexts.get("nodes") or [])
+    page = contexts.get("pageInfo") or {}
+    why = ""
+    while page.get("hasNextPage"):
+        if not page.get("endCursor"):
+            why = "its next page has no cursor"
+            break
+        if len(nodes) >= ROLLUP_CAP:
+            why = f"read {len(nodes)}, the cap"
+            break
+        try:
+            data = json.loads(read("api", "graphql", "-f", f"query={ROLLUP_REST}", "-f", f"o={owner}", "-f", f"n={name}",
+                                   "-F", f"pr={int(number)}", "-f", f"after={page['endCursor']}") or "{}")
+            commit = (((((data.get("data") or {}).get("repository") or {}).get("pullRequest") or {}).get("commits") or {}).get("nodes") or [{}])[-1]["commit"]
+            more = commit["statusCheckRollup"]["contexts"]
+            if head and commit.get("oid") and commit["oid"] != head:
+                why = "its head moved while its checks were read"
+                break
+            if not more.get("nodes") and (more.get("pageInfo") or {}).get("hasNextPage"):
+                why = "a page of it was empty and said more follow"
+                break
+            nodes += list(more.get("nodes") or [])
+            page = more.get("pageInfo") or {}
+        except (RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError) as err:
+            why = f"its next page could not be read ({str(err)[:200]})"
+            break
+    contexts["nodes"] = nodes
+    contexts["pageInfo"] = dict(page, hasNextPage=bool(why) or bool(page.get("hasNextPage")))
+    return why
 
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
@@ -2336,6 +2390,10 @@ def sweep_decision_rerun(repo, latest_ref):
         # Before its board is read: every check green, but a failed
         # decision's own (decision_rerun tells which applies).
         rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup")
+        # #1440: every page of its checks, or said and nothing decided.
+        short = rollup_rest(gh, repo, n, rollup, head)
+        if short:
+            print(f"#{n}: more checks than were read: {short}.")
         if not checks_done_green(rollup, but_decision=True):
             # Named, never passed over in silence (#1282).
             print(f"#{n}: nothing: checks not green: {', '.join(not_green(rollup)) or 'its checks could not be read'}")
@@ -2375,7 +2433,7 @@ def sweep_decision_rerun(repo, latest_ref):
         if what != "rerun":
             continue
         try:
-            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=30") or "{}").get("workflow_runs") or []
+            runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
@@ -10092,6 +10150,27 @@ Clamp the value in Sum::add.
            [(s["step"], s["target"]) for s in head_check_steps(["unit"], [], [{"id": 5, "status": "completed", "conclusion": "cancelled", "run_attempt": 1}])],
            [s["step"] for s in head_check_steps(None, [], [])], [s["step"] for s in head_check_steps(["unit"], [dict(hc(1), app="x")], [])]),
           (["rerun"], ["fix"], ["rerun"], ["fix"], ["passed-second"], [("rerun", "run")], ["unreadable"], ["unreadable"]))
+    # #1440: every page read, a short read said; the open lists at the cap.
+    paged = json.dumps([{"total_count": 3, "check_runs": [{"id": 1}, {"id": 2}]}, {"total_count": 3, "check_runs": [{"id": 3}]}])
+    short = json.dumps([{"total_count": 1230, "check_runs": [{"id": i} for i in range(1000)]}])
+    try:
+        all_pages(lambda *a: short, "p", "check_runs")
+        said = ""
+    except Incomplete as err:
+        said = str(err)
+    check("#1440 all_pages: every page flattened; fewer than total_count is Incomplete, said with its count",
+          (len(all_pages(lambda *a: paged, "p", "check_runs")), said, isinstance(Incomplete("x"), RuntimeError)),
+          (3, "read 1000 of 1230 (GitHub's cap)", True))
+    check("#1440 head_check_steps: a read cut short is unreadable, with the line that says it",
+          head_check_steps(["unit"], None, [], ["the head's check runs: read 1000 of 1230"])[0]["why"].startswith("the head's check runs: read 1000 of 1230"), True)
+    asked = []
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        listed = open_prs(lambda *a: asked.append(a) or json.dumps([{"number": n} for n in range(OPEN_PRS_CAP)]), "o/r", "--label", "autopilot")
+    check("#1440 open_prs: asks for the cap and says when it reaches it",
+          (len(listed), asked[0][asked[0].index("--limit") + 1], "reached its cap of 1000" in out.getvalue()), (1000, "1000", True))
+    roll = {"contexts": {"pageInfo": {"hasNextPage": True, "endCursor": "k"}, "nodes": [{"name": "a"}]}}
+    check("#1440 rollup_rest: a next page that cannot be read leaves more than were read",
+          (bool(rollup_rest(lambda *a: (_ for _ in ()).throw(RuntimeError("HTTP 502")), "o/r", 5, roll)), roll["contexts"]["pageInfo"]["hasNextPage"]), (True, True))
     check("#1392 test_failed: a test's failure in the log; None unread", [test_failed("FAILED tests/x.py::t"), test_failed("canceled"), test_failed(None)],
           [True, False, None])
     check("#1392 core_can_move: a ready one, an accepted unblocked draft; not an unaccepted or blocked draft",
@@ -11902,8 +11981,7 @@ def head_failed_jobs(repo, head, run=None):
     could not be read. run is for the self-test. Every page of the head's
     runs is read (#1426), as read_head_checks does."""
     run = run or gh
-    pages = json.loads(run("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "--paginate", "--slurp") or "[]")
-    runs = [r for page in pages for r in page["workflow_runs"]]
+    runs = all_pages(run, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
     out = []
     for r in latest_runs(runs):
         if r.get("status") == "completed" and r.get("conclusion") not in ("failure", "timed_out"):
@@ -11947,7 +12025,7 @@ def default_head_jobs(repo):
     Raises when one could not be read."""
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
-    runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"))["workflow_runs"]
+    runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
     jobs = []
     for r in runs:
         pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
@@ -12225,7 +12303,7 @@ def main_head_compare(repo, line, key=None):
     MAIN_LOGS_MAX of them. Raises when the runs could not be read."""
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
-    runs = latest_runs(json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"))["workflow_runs"])
+    runs = latest_runs(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs"))
     logs = []
     for r in runs:
         if r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
@@ -13945,7 +14023,7 @@ def main(argv):
             except RuntimeError as err:
                 print(f"#{n}: the branch was not updated ({str(err)[:200]}); its failed runs run again.")
             try:
-                runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
+                runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             except (RuntimeError, ValueError, KeyError) as err:
                 print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]})")
                 continue

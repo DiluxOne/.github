@@ -149,3 +149,80 @@ def test_c2_the_sweep_brings_in_step_up_to_1000_and_warns_at_the_cap(tmp_path):
         assert search and search[0][search[0].index("--limit") + 1] == "1000"
         assert len((ran.temp / "prs.txt").read_text().splitlines()) == listed
         assert ("::warning::the open autopilot pull requests: the search gave its 1000 at most" in ran.stdout) is warned
+
+
+def test_c3_1000_of_1230_check_runs_is_unreadable_said_and_reruns_nothing(capsys):
+    ap = autopilot()
+    notes = []
+    required, runs, busy = ap.read_head_checks("o/r", "abc", "main", read=head_read(total=1230, served=1000), notes=notes)
+    assert runs is None
+    line = capsys.readouterr().out
+    assert "the head's check runs: read 1000 of 1230" in line
+    steps = ap.head_check_steps(required, runs, busy, notes)
+    assert [s["step"] for s in steps] == ["unreadable"] and "1000 of 1230" in steps[0]["why"]
+    posted = []
+    assert ap.head_checks_apply("o/r", 7, 3, "abc", steps, call=lambda *a: posted.append(a) or "", board=lambda *a, **k: None) == []
+    assert posted == []
+
+
+def red_rollup_node(n, cursor="k1"):
+    node = pr_node(n)
+    node["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = {"state": "SUCCESS", "contexts": {
+        "pageInfo": {"hasNextPage": True, "endCursor": cursor},
+        "nodes": [{"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}
+    return node
+
+
+def decision_sweep(monkeypatch, rest):
+    """sweep_decision_rerun on one open pull request (#5) whose head has more
+    checks than the first page: REST answers the read of the next page (a
+    function of the cursor), or raises. What it read and wrote."""
+    ap = autopilot()
+    calls, boards = [], []
+
+    def gh(*args, input_text=None):
+        calls.append(args)
+        if args[:2] == ("api", "graphql"):
+            query = next(a for a in args if a.startswith("query="))
+            if "pullRequest(number:" in query:
+                cursor = next((a.removeprefix("after=") for a in args if a.startswith("after=")), None)
+                return json.dumps(rest(cursor))
+            return json.dumps(graphql_pages([red_rollup_node(5)]))
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item: (boards.append(n) or {}, True))
+    monkeypatch.setattr(ap, "decision_rerun", lambda node, st, ref: ("", "nothing waits on a decision"))
+    monkeypatch.setattr(ap, "stale_verdicts", lambda *a: [])
+    failed = ap.sweep_decision_rerun("o/r", "f" * 40)
+    return calls, boards, failed
+
+
+def test_c3_a_next_page_of_checks_that_cannot_be_read_decides_nothing(monkeypatch, capsys):
+    def rest(cursor):
+        raise RuntimeError("HTTP 502")
+
+    ap_calls, boards, failed = decision_sweep(monkeypatch, rest)
+    out = capsys.readouterr().out
+    assert boards == [] and not any(c[:3] == ("api", "-X", "POST") for c in ap_calls)
+    assert "#5: nothing: checks not green: more checks than were read" in out
+    # The next page was asked for, with its cursor as a variable.
+    assert any("after=k1" in c for c in ap_calls)
+
+
+def test_c3_the_next_pages_of_checks_are_followed_then_judged(monkeypatch, capsys):
+    pages = {"k1": ("k2", True, "SUCCESS"), "k2": (None, False, "FAILURE")}
+
+    def rest(cursor):
+        nxt, more, concl = pages[cursor]
+        return {"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+            "pageInfo": {"hasNextPage": more, "endCursor": nxt},
+            "nodes": [{"__typename": "CheckRun", "name": f"c-{cursor}", "status": "COMPLETED", "conclusion": concl}]}}}}]}}}}}
+
+    calls, boards, failed = decision_sweep(monkeypatch, rest)
+    out = capsys.readouterr().out
+    # Both pages read: the red check on the last one keeps the decision back.
+    assert "#5: nothing: checks not green: c-k2 (failure)" in out and boards == []
+    pages["k2"] = (None, False, "SUCCESS")
+    calls, boards, failed = decision_sweep(monkeypatch, rest)
+    assert boards == [5] and failed == []
