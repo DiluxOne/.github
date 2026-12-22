@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 1370,
+  "prd_sha256": "6c3d1109b18b9b845e56d8b2e7dac2c0d3023d6b795d50285dd95eac7f75d99e",
+  "prd": "### Problem\n\nParts in different repositories merge and are released at different times. Each can be right on its own and still break what users have installed, or fail together.\n\n### Scope\n\n- **Each part works with the released version of the others.** The tests of the one that uses something run against the released version of the one that offers it, and against its `main`.\n- **What would break it goes in two steps**: add the new, then remove the old once the released version of every repository of the family no longer uses it.\n- A part that needs a released version of another waits for that release.\n- **The end.** One test walks the whole journey with every repository of the PRD at its merged version. The last part carries it, and it runs again from then on. The parent closes only when it and every criterion pass; what fails becomes one more part.\n\n### Out of scope\n\n- Publishing a product to its users, which is always a person's.\n\n### Acceptance criteria\n\nC1: Given a part that removes a function the released version of another repository uses, when its tests run, then it fails naming both.\nC2: Given the new function added and the old one kept, when the same tests run, then it passes.\nC3: Given a part that needs a version not released yet, when the other merges, then it waits; when the release is published, then it starts.\nC4: Given every part merged and the test of the journey failing, when the end is decided, then the parent stays open and one more part opens with what failed.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T05:50:34Z",
+  "policy": "DiluxOne/.github@efdffe344d6f",
+  "blocked_by": [
+    "DiluxOne/.github#1369"
+  ]
+}
