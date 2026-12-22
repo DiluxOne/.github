@@ -3474,10 +3474,11 @@ def diff_functions(diff, core):
 
     def close():
         paths = [p for p in dict.fromkeys(files) if p and org.core_key(p, core) is not None]
+        one = len(set(files)) == 1
         for p in paths:
-            if len(set(files)) > 1 or not p.endswith(".py") or not state.get("hunks"):
+            if not one or not p.endswith(".py") or not state.get("hunks"):
                 add(p)
-        for p in paths if len(set(files)) == 1 and paths[0].endswith(".py") else []:
+                continue
             for func in state.get("changed") or []:
                 add(p if func is None else f"{p}::{func}")
 
@@ -9286,6 +9287,20 @@ A class on html.
           core_undeclared(["docs/x.md", "scripts/autopilot.py"], ["docs/x.md", "scripts/autopilot.py", ".github/workflows/a.yml", "README.md"], core),
           [".github/workflows/a.yml"])
     check("#1177 C6: the comment names the undeclared files", "`.github/workflows/a.yml`" in core_comment(5, [".github/workflows/a.yml"]), True)
+    # #1512: the core is shared by function of a core Python file.
+    ap_fn = "scripts/autopilot.py"
+    check("#1512: different functions share nothing; the same one, or the whole file, does",
+          (core_busy([f"{ap_fn}::a"], core, [{"number": 5, "entries": [f"{ap_fn}::b"]}]),
+           core_busy([f"{ap_fn}::a"], core, [{"number": 5, "entries": [f"{ap_fn}::a"]}]),
+           core_busy([ap_fn], core, [{"number": 5, "entries": [f"{ap_fn}::b"]}]),
+           core_busy([f"{ap_fn}::a"], core, [{"number": 5, "files": [ap_fn]}])), (0, 5, 5, 5))
+    ap_diff = (f"diff --git a/{ap_fn} b/{ap_fn}\n--- a/{ap_fn}\n+++ b/{ap_fn}\n@@ -3,3 +3,3 @@ def a(x):\n     y = 1\n-    z = 2\n+    z = 3\n"
+               "@@ -20,2 +20,2 @@ def a(x):\n-LIMIT = 1\n+LIMIT = 2\n")
+    check("#1512: a diff's functions, and a change outside any function counts whole",
+          diff_functions(ap_diff, core), [f"{ap_fn}::a", ap_fn])
+    check("#1512: what the Spec does not name, by function or whole",
+          (core_undeclared([f"{ap_fn}::a"], [f"{ap_fn}::a", f"{ap_fn}::b"], core), core_undeclared([ap_fn], [f"{ap_fn}::b", ap_fn], core),
+           core_undeclared([f"{ap_fn}::a"], [ap_fn], core)), ([f"{ap_fn}::b"], [], [ap_fn]))
     # #1177 C1, C3: the sweep's dispatch, its inputs checked first.
     check("#1177 C1: a caller at v7 asks the sweep at v7, for its repository and item",
           sweep_dispatch("DiluxOne/x", "12", "DiluxOne/.github/.github/workflows/autopilot-sweep.yml@refs/tags/v7"),

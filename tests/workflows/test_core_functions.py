@@ -125,3 +125,39 @@ def test_c4_a_function_the_spec_does_not_name_is_undeclared_and_waits():
     assert ap.core_undeclared(["scripts/autopilot.py"], mine, core) == []
     assert ap.diff_entries(["scripts/autopilot.py"], None, core) == ["scripts/autopilot.py"]
     assert ap.core_undeclared(spec, ["scripts/autopilot.py"], core) == ["scripts/autopilot.py"]
+
+
+def raw(path, header, lines):
+    return (f"diff --git a/{path} b/{path}\nindex 1..2 100644\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -1,{sum(1 for l in lines if l[0] != '+')} +1,{sum(1 for l in lines if l[0] != '-')} @@{header}\n" + "".join(l + "\n" for l in lines))
+
+
+def test_c5_a_change_outside_any_function_counts_as_the_whole_file():
+    ap = autopilot()
+    core = ap.org.core(ap.org.load())
+    p = "scripts/autopilot.py"
+    cases = {
+        "an import, in a hunk with no context": raw(p, "", [" import os", "-import re", "+import ret", " "]),
+        "a constant under its own line": raw(p, " def a():", ["     return 1", " ", "-LIMIT = 1", "+LIMIT = 2"]),
+        "a line under a constant's header": raw(p, " LIMIT = {", ['     "a": 1,', '-    "b": 2,', '+    "b": 3,']),
+        "a method of a class": raw(p, " class Box:", ["     def a(self):", "-        return 1", "+        return 2"]),
+        "a decorator": raw(p, " def a():", ["     return 1", " ", "-@cache", "+@lru_cache", " def b():"]),
+        "a column-0 line of a string": raw(p, " def a():", ['     text = """', "-Some words", "+Other words", '     """']),
+        "an indented header (another diff driver)": raw(p, "     def inner():", ["         x = 1", "-        y = 2", "+        y = 3"]),
+    }
+    for why, diff in cases.items():
+        assert ap.diff_functions(diff, core) == [p], why
+    # Inside a function, the function; a new function at the end of another, both.
+    assert ap.diff_functions(raw(p, " def a():", ["     x = 1", "-    y = 2", "+    y = 3"]), core) == [f"{p}::a"]
+    assert ap.diff_functions(raw(p, " async def a(x):", ["     x = 1", "+", "+def b():", "+    return 2"]), core) == [f"{p}::a", f"{p}::b"]
+    # A core file that is not Python, a renamed one and one with no hunk count whole; a file outside the core, never.
+    assert ap.diff_functions(raw(".github/workflows/autopilot.yml", " jobs:", ["   a:", "-    x: 1", "+    x: 2"]), core) == [".github/workflows/autopilot.yml"]
+    renamed = f"diff --git a/{p} b/scripts/autopilot2.py\nsimilarity index 90%\nrename from {p}\nrename to scripts/autopilot2.py\n"
+    assert ap.diff_functions(renamed + raw(p, " def a():", ["-    y = 2", "+    y = 3"]).split("\n", 1)[1], core) == [p]
+    assert ap.diff_functions(f"diff --git a/{p} b/{p}\nold mode 100644\nnew mode 100755\n", core) == [p]
+    assert ap.diff_functions(raw("docs/agents.md", "", ["-a", "+b"]), core) == []
+    # A changed line that looks like a file header stays a line of its hunk (a column-0 one: the whole file), never another file.
+    assert ap.diff_functions(raw(p, " def a():", ["--- a/scripts/org.py", "++++ b/scripts/org.py"]), core) == [p]
+    # So the change outside any function waits for any other change to the file.
+    assert ap.core_busy(ap.diff_functions(cases["an import, in a hunk with no context"], core), core,
+                        [{"number": 30, "entries": [f"{p}::core_busy"]}]) == 30
