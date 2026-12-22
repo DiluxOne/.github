@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.51.2](https://github.com/DiluxOne/.github/releases/tag/v7.51.2) · 2026-12-22
+
+### Fixes
+
+- the sweep's continue fires on an issue that kept the label ([#1531](https://github.com/DiluxOne/.github/pull/1531))
+
 ## [7.51.1](https://github.com/DiluxOne/.github/releases/tag/v7.51.1) · 2026-12-22
 
 ### Fixes
@@ -11,6 +17,10 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 ### CI
 
 - **deps:** Bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#1524](https://github.com/DiluxOne/.github/pull/1524))
+
+### Maintenance
+
+- release v7.51.1 ([#1528](https://github.com/DiluxOne/.github/pull/1528))
 
 ## [7.51.0](https://github.com/DiluxOne/.github/releases/tag/v7.51.0) · 2026-12-22
 
