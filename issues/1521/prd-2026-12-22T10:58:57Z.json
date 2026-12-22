@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1521,
+  "prd_sha256": "14eadadefe183f329045a838247b4d7b9b81b9e5cc2251d22f15e2202f7727d7",
+  "prd": "### Problem\n\nThe organisation's shared files stay out of step in a repository for days, and the maintainer is asked to find why GitHub did not start a workflow on a branch only the engine writes.\n\n### Scope\n\n- The sweep's `required-start` pass treats a sync branch as the engine's own and refreshes it.\n- `read_org` retries and tells \"not merged\" from \"could not be read\".\n\n### Out of scope\n\n- Why GitHub fails to start a workflow.\n\n### Acceptance criteria\n\nC1: Given a sync pull request whose required workflow ended in startup_failure after the sweep's re-run, when the next sweep runs, then the sync runs again for that repository and the pull request gets a new head, and no person is asked.\nC2: Given a lane issue naming a commit of DiluxOne/.github that compare reports `ahead` of, when the lane is checked, then it is merged.\nC3: Given the compare read fails, when the lane is checked, then the reason says it could not be read, distinct from not merged.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T10:58:57Z",
+  "policy": "DiluxOne/.github@96b477bb0f93134c826eb84ea090170bcc7b42c9",
+  "how": "own-bug"
+}
