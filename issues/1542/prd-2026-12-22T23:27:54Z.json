@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1542,
+  "prd_sha256": "623727909a6f1e11284b42a6f369d3b6f767ed91aee3221d8f0104eac481de67",
+  "prd": "### Problem\n\nThe pull requests the rate limit stopped today stay with the maintainer, who can do nothing about it, although the engine now knows how to retry them.\n\n### Scope\n\n- The sweep's handling of earlier stops whose reason is the rate limit or a 5xx from GitHub.\n\n### Out of scope\n\n- Stops for any other reason.\n\n### Acceptance criteria\n\nC1: Given an open pull request with `needs-human` whose last stop names \"API rate limit exceeded\", when the sweep runs, then `needs-human` comes off and the stopped job runs again once.\nC2: Given an open pull request with `needs-human` whose last stop names an HTTP 5xx from GitHub, when the sweep runs, then the same happens.\nC3: Given a stop for any other reason, when the sweep runs, then `needs-human` stays.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T23:27:54Z",
+  "policy": "DiluxOne/.github@98a7e67b0cc4c89ad74a2b497787ffde2601fac5",
+  "how": "own-bug"
+}
