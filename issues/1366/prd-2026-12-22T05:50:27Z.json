@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 1366,
+  "prd_sha256": "14ade50fea4da6d676afb1d7b272cd2d500969b612c5f020235b221f5ab2f32e",
+  "prd": "### Problem\n\nCoverage says that a line ran, not that a test would notice if it were wrong. A test that calls the code and asserts nothing covers it, and an agent asked for coverage can write such tests.\n\n### Scope\n\n- On the lines a pull request changes, the code is broken on purpose, one small change at a time, and the tests that cover the line run. A test must fail.\n- No model takes part. Each kind's pack names its tool, as data; a kind with none says so and is not checked.\n- **What it may cost**, as data in `policy/`: how many changes at most and how many minutes. Lines of security, access and stored data go first. What was not tried is said.\n- A change that no test noticed is named with its file, its line and what was changed. Past a limit kept as data, the check fails.\n- A change that alters nothing a test could see is set aside by a line of the repository's policy with its reason.\n- In two stages for each repository: it reports, then it blocks.\n\n### Out of scope\n\n- The whole repository at once.\n\n### Acceptance criteria\n\nC1: Given a test that runs the changed line and asserts nothing, when the check runs, then it names the line and that no test noticed.\nC2: Given a test that asserts the result, when the same line is broken, then it counts as detected.\nC3: Given more possible changes than the limit, when it runs, then it stops at the limit and says how many were not tried.\nC4: Given the tool failing to run, when the check ends, then it says it could not check, never that it passed.\nC5: Given a kind with no tool, when its pull request is checked, then it says that this is not checked there.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T05:50:27Z",
+  "policy": "DiluxOne/.github@efdffe344d6f",
+  "blocked_by": [
+    "DiluxOne/.github#1365"
+  ]
+}
