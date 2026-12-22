@@ -15083,11 +15083,22 @@ def main(argv):
         # REPO now, for item NUMBER, at the ref of WORKFLOW_REF
         # (job.workflow_ref), with GH_TOKEN (actions: write there alone).
         # An input that does not match its pattern asks nothing and exits 2.
+        # One already pending for REPO is not asked again (#1533).
         try:
             args = sweep_dispatch(os.environ.get("REPO", ""), os.environ.get("NUMBER", ""), os.environ.get("WORKFLOW_REF", ""))
         except ValueError as err:
             print(f"::error::No sweep is asked for: {err}.")
             return 2
+        # #1533: a sweep of this repository already pending (or the hourly
+        # one) reads the same state when it starts: none is asked again. A
+        # read that fails asks all the same.
+        try:
+            pending_run = _load("pending_run", "pending-run.py")
+            if pending_run.covers(pending_run.read_runs(args[4], "autopilot-sweep.yml", gh), args[8][5:]):
+                print(f"A sweep of {args[8][5:]} is already pending on {args[4]}: none is asked again.")
+                return 0
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"The pending sweeps could not be read ({str(err)[:200]}): it is asked all the same.")
         gh(*args)
         print(f"Asked {args[4]}'s autopilot-sweep.yml at {args[6]} to sweep {args[8][5:]}" + (f" for #{args[10][7:]}." if args[10][7:] else "."))
         return 0

@@ -1,4 +1,7 @@
 name: Organisation VM
+# #1533: the action in the run's title, so runner-wake.yml asks no start
+# while one is pending (scripts/pending-run.py).
+run-name: ${{ format('Organisation VM · {0}', inputs.action || 'auto') }}
 
 # Not reusable. The private repositories run the shared workflows on the
 # organisation's own runners (all but the release, the credentials check and
@@ -37,7 +40,9 @@ name: Organisation VM
 # with their links, closed when none waits that long (#154), and first
 # cancels the runs of pull requests closed without merging, which nothing
 # reads and which would hold the VM (#341). The decisions are
-# scripts/runner-demand.sh, with its self-test.
+# scripts/runner-demand.sh, with its self-test. The run's title carries its
+# action (`run-name`, #1533): runner-wake.yml sends no `start` while a run
+# that starts the VM is pending (scripts/pending-run.py).
 #
 # What runs there, and with what: the private repositories' jobs, the review
 # and the issue triage among them, with the Claude token and dilux-bot's key.
