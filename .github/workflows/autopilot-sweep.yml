@@ -766,7 +766,10 @@ jobs:
       # request whose head's checks all finished green while GitHub still
       # expects one (the waiting view's "checks running" with nothing
       # running, C1), or whose last decision failed under an engine older
-      # than the latest release (`merge_failed_ref` on its board, C2):
+      # than the latest release (`merge_failed_ref` on its board, C2), or
+      # whose decision asked a person under an engine older than the
+      # latest release (`decision_ref` on its board, none counting as
+      # older, #1477):
       # only the decision job of its head's last pipeline run (the review's
       # outputs reused, nothing paid again), with this token's actions:
       # write, and `decision_rerun_head` / `decision_rerun_ref` on its

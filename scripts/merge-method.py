@@ -50,6 +50,12 @@ and cleared once auto-merge turns on, with a person's merge (`person_merges`,
 `person_merges_head`, #1282) and a description that did not match
 (`description_mismatch_head`, #1318) an earlier decision wrote.
 
+Every end of the decision (#1477) writes `decision` (`person`, `failed`, or
+`merge` once auto-merge is on) and `decision_ref` (the engine's commit it
+ended under, engine_ref) on the board, in the same write: the hourly sweep
+decides again, once per head and release, a decision that asked a person
+under an engine older than the latest release (autopilot.py decision_rerun).
+
 Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BASE_REF (the base
 branch's name), PR, HEAD, BODY, WHY (person: why a person merges it),
 DESCRIPTION_MISMATCH (person: `true` when the review said the description
@@ -161,13 +167,21 @@ def engine_ref():
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def decision_pairs(outcome):
+    """The board's pairs of how the merge decision ended (#1477): `decision`
+    = OUTCOME (person, failed or merge) and `decision_ref` = the engine's
+    commit it ended under (engine_ref, "" when it cannot be told), which
+    the hourly sweep compares with the latest release."""
+    return f"decision={json.dumps(outcome)}", f"decision_ref={json.dumps(engine_ref())}"
+
+
 def failed(repo, pr, head, text):
     """`merge_failed` = text at `head` on the pull request's board, which
     the waiting view reads (waiting.py blocker), with the engine it failed
     under (`merge_failed_ref`, #1274: the hourly sweep decides it again
     once a newer release is out); exit 1 either way."""
     ok, said = board(repo, pr, f"merge_failed={json.dumps(text)}", f"merge_failed_head={json.dumps(head)}",
-                     f"merge_failed_ref={json.dumps(engine_ref())}")
+                     f"merge_failed_ref={json.dumps(engine_ref())}", *decision_pairs("failed"))
     if not ok:
         print(f"::error::#{pr}'s board could not be written ({said}): {text}")
     return 1
@@ -261,14 +275,15 @@ def merge():
         print(f"::error::#{pr}: {text}")
         return failed(repo, pr, head, text)
     print(f"#{pr}: auto-merge on ({'the merge queue' if found == QUEUE else '--' + found}: {why}).")
-    # A failure, or a person's merge, an earlier run wrote is cleared; the
-    # board is written only when it holds one, and a clear that fails only
+    # #1477: how the decision ended, under which engine, written every
+    # time; a failure, or a person's merge, an earlier run wrote is cleared
+    # in the same write when the board holds one. A write that fails only
     # warns: the merge is on, and waiting.py reads either at its own head only.
-    if board_has_failure(repo, pr):
-        ok, said = board(repo, pr, "merge_failed=", "merge_failed_head=", "merge_failed_ref=",
-                         "person_merges=", "person_merges_head=", "description_mismatch_head=", "merge_held_head=")
-        if not ok:
-            print(f"::warning::#{pr}'s earlier merge failure could not be cleared from its board ({said}).")
+    clear = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=",
+             "description_mismatch_head=", "merge_held_head=") if board_has_failure(repo, pr) else ()
+    ok, said = board(repo, pr, *clear, *decision_pairs("merge"))
+    if not ok:
+        print(f"::warning::#{pr}'s board could not record the decision{' or clear its earlier merge failure' if clear else ''} ({said}).")
     return 0
 
 
@@ -304,8 +319,10 @@ def person(repo, pr, head, why):
     mismatch = json.dumps(head) if os.environ.get("DESCRIPTION_MISMATCH") == "true" else ""
     # #1391 C7: the policy it was decided under, so the sweep decides it
     # again once a release changes that policy.
+    # #1477: and the engine that decided, so the sweep decides it again
+    # once a newer release is out.
     ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}",
-                     f"person_merges_policy={json.dumps(policy_digest())}")
+                     f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"))
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
@@ -362,14 +379,15 @@ def self_test():
     globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
     globals()["read_board"] = lambda repo, pr: ({}, True)
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
-          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}")]))
+          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"))]))
     said.clear()
     os.environ["DESCRIPTION_MISMATCH"] = "true"
     try:
         person("o/r", 8, "abc", "the description does not match the code")
     finally:
         os.environ.pop("DESCRIPTION_MISMATCH")
-    check("#1318 a mismatch writes its head too", said[0][-2], 'description_mismatch_head="abc"')
+    check("#1318 a mismatch writes its head too", said[0][2], 'description_mismatch_head="abc"')
+    check("#1477 person names the decision and its engine", said[0][-2:], ('decision="person"', f"decision_ref={json.dumps(engine_ref())}"))
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     # #1377: a round under way holds both the merge and the ask.
     said.clear()
