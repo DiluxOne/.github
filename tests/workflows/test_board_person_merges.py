@@ -42,7 +42,9 @@ def test_person_mode_writes_the_reason_at_the_head(monkeypatch, capsys):
     # #1477: and how the decision ended, under which engine.
     assert written == [("o/r", "8", (f"person_merges={json.dumps(WHY)}", f"person_merges_head={json.dumps(HEAD)}", "description_mismatch_head=",
                                      f"person_merges_policy={json.dumps(mm.policy_digest())}", 'decision="person"',
-                                     f"decision_ref={json.dumps(mm.engine_ref())}"))], written
+                                     f"decision_ref={json.dumps(mm.engine_ref())}",
+                                     # #1533: a decision clears a rate limit an earlier run met.
+                                     "rate_limited=", "rate_limited_head=", "rate_limited_job=", "rate_limited_rerun="))], written
 
 
 def test_a_board_that_cannot_be_written_only_warns(monkeypatch, capsys):

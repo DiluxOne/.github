@@ -21,7 +21,13 @@ name: Auto-merge
 # request's board first (#1377): while a round of the autopilot works on it
 # (`round_running`) or a lost round is not made up for (`lost_round`), or the
 # board cannot be read, neither merges nor asks a person; each says why,
-# and the hourly sweep decides that head again once it is over. On the autopilot's own
+# and the hourly sweep decides that head again once it is over. The decide
+# job puts scripts/gh-wait.sh first on its PATH (#1533): gh waits on GitHub's
+# API rate limit within the job's time, and a reset past it is noted
+# (DX_RATE_NOTE); a decision the limit stopped is no decision: `person` and
+# `failed` write nothing, the `rate-limited` job writes `rate_limited=<reset>`
+# on the board once the limit reset (no `needs-human`, no label), and the
+# hourly sweep decides it again once. On the autopilot's own
 # pull request, a refusal a round can fix (#1345 C3, C4: a criterion the
 # review does not find met, a description the review found not to match
 # the code, a criterion's test no required check runs) asks for that round
@@ -333,6 +339,11 @@ jobs:
     permissions:
       contents: read
       checks: read
+    # #1533: a reset of GitHub's API rate limit past this job's time, for
+    # the `rate-limited` job; the engine it ran under, for that job's scripts.
+    outputs:
+      rate-limited: ${{ steps.rate.outputs.reset }}
+      engine: ${{ steps.engine.outputs.ref }}
     steps:
       - name: App token
         id: bot
@@ -390,6 +401,19 @@ jobs:
           [ -n "$ref" ] || { echo "::warning::The engine could not be resolved: the run's own commit is used."; ref="$OWN"; }
           echo "The engine's scripts: $ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # GitHub's API rate limit (#1533, as #925 for the autopilot's jobs): gh
+      # waits for its reset within this job's time (scripts/gh-wait.sh),
+      # before the job's first gh, the Python scripts' calls included; a
+      # reset past it is noted in DX_RATE_NOTE, and merge-method.py `person`
+      # and `failed` then write nothing: a run the limit stopped is no
+      # decision.
+      - name: The waiting gh (#1533)
+        env:
+          TIMEOUT: 5
+        run: |
+          if test -f "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh"; then bash "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh" --install "$TIMEOUT"
+          else echo "::warning::The engine's scripts could not be fetched: this job's calls do not wait on the API's rate limit."; fi
 
       # The JUnit report of the repro job's run (#397): data, read below.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -993,3 +1017,76 @@ jobs:
             test -f "$RUNNER_TEMP/central/scripts/merge-method.py" || { git init -q "$RUNNER_TEMP/central" && dx_retry git -C "$RUNNER_TEMP/central" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central"/scripts/config-overlay.sh "$RUNNER_TEMP/central"; }; } || true
             WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
           fi
+
+      # GitHub's API rate limit (#1533): a reset past this job's time, for
+      # the `rate-limited` job, kept to 12 digits.
+      - name: The rate limit's reset (#1533)
+        id: rate
+        if: always()
+        run: |
+          f="${DX_RATE_NOTE:-}"
+          if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
+
+  # --- GitHub's API rate limit: the board, once the limit reset (#1533) -----
+  # The decision gave up on a reset past its own time: scripts/gh-wait.sh
+  # noted it with no API call, and merge-method.py wrote no person's merge
+  # and no failure. This job sleeps until that reset, then, with a fresh
+  # limit and a fresh token, writes `rate_limited=<reset>`,
+  # `rate_limited_head` and `rate_limited_job=decision` on the pull
+  # request's board (merge-method.py rate-limited), and nothing else: no
+  # `needs-human`, no label. The hourly sweep (autopilot-sweep.yml, `sweep
+  # pr-rate-limited`) runs the decision again once.
+  rate-limited:
+    name: Auto-merge decision · left to the rate limit
+    needs: decide
+    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.decide.outputs.rate-limited != '' }}
+    runs-on: ubuntu-latest # fresh: it holds the key, and sleeps on no shared runner (#287)
+    timeout-minutes: 80
+    permissions: {}
+    steps:
+      - name: The organisation's scripts
+        env:
+          REF: ${{ needs.decide.outputs.engine || inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      # No API call before the reset.
+      - name: Until the limit resets
+        id: reset
+        env:
+          RESETS: ${{ needs.decide.outputs.rate-limited }}
+        run: |
+          set -euo pipefail
+          at=0
+          for r in $RESETS; do case $r in *[!0-9]*|?????????????*) ;; *) [ "$r" -le "$at" ] || at=$r ;; esac; done
+          echo "at=$at" >> "$GITHUB_OUTPUT"
+          bash .dx-central/scripts/gh-wait.sh --until "$at"
+
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # the board's seal row (receipts branch)
+          permission-pull-requests: write # the pull request's board
+
+      - name: The waiting gh (#1533)
+        env:
+          TIMEOUT: 80
+        run: bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      - name: The pull request's board
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          RESET: ${{ steps.reset.outputs.at }}
+          JOB: decision
+        run: python3 .dx-central/scripts/merge-method.py rate-limited

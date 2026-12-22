@@ -21,6 +21,14 @@ from GitHub, never left out, and the merge itself.
                            `description_mismatch_head` = HEAD too, which the
                            view shows as the autopilot's fix round, else it
                            is cleared; a write that fails only warns (exit 0)
+  merge-method.py rate-limited   the decision or the review of pull
+                           request PR at HEAD was stopped by GitHub's API
+                           rate limit (#1533): `rate_limited` = RESET (epoch
+                           seconds), `rate_limited_head` = HEAD and
+                           `rate_limited_job` = JOB (`decision` or `review`)
+                           on its board, and nothing else; the hourly sweep
+                           runs that job again once (autopilot.py
+                           sweep_pr_rate_limited)
   merge-method.py --test   self-test, without the network
 
 Both `merge` and `person` read the pull request's board first (#1377): while
@@ -49,6 +57,14 @@ A failure is written on the pull request's board (`merge_failed`, at
 and cleared once auto-merge turns on, with a person's merge (`person_merges`,
 `person_merges_head`, #1282) and a description that did not match
 (`description_mismatch_head`, #1318) an earlier decision wrote.
+
+#1533: a decision that met GitHub's API rate limit is no decision. The
+decide job puts scripts/gh-wait.sh first on its PATH, which notes a reset
+past the job's time in DX_RATE_NOTE; while that note holds a reset,
+`person` and `failed` write nothing on the board (no `person_merges`, no
+`merge_failed`: a read the limit failed never turns into "a person merges
+it" or "not accepted") and exit 1. `merge` and `person` clear the
+`rate_limited*` keys with the board's other failure keys.
 
 Every end of the decision (#1477) writes `decision` (`person`, `failed`, or
 `merge` once auto-merge is on) and `decision_ref` (the engine's commit it
@@ -175,11 +191,63 @@ def decision_pairs(outcome):
     return f"decision={json.dumps(outcome)}", f"decision_ref={json.dumps(engine_ref())}"
 
 
+# #1533: the board's keys of a job GitHub's API rate limit stopped.
+RATE_KEYS = ("rate_limited", "rate_limited_head", "rate_limited_job", "rate_limited_rerun")
+RATE_JOBS = ("decision", "review")
+
+
+def rate_reset(path=None):
+    """The reset (epoch seconds) scripts/gh-wait.sh noted in DX_RATE_NOTE
+    (#1533) when a call of this job met GitHub's API rate limit past the
+    job's time, kept to its first 12 digits; 0 when there is none."""
+    path = os.environ.get("DX_RATE_NOTE", "") if path is None else path
+    if not path:
+        return 0
+    try:
+        with open(path) as f:
+            digits = re.sub(r"[^0-9]", "", f.read())[:12]
+    except OSError:
+        return 0
+    return int(digits) if digits else 0
+
+
+def rate_held(pr):
+    """Whether this job met the rate limit (rate_reset): then the decision
+    says so and writes nothing. Pure but for the note."""
+    reset = rate_reset()
+    if not reset:
+        return False
+    when = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(f"::warning::#{pr}: GitHub's API rate limit stopped this decision (it resets at {when}): nothing is written, "
+          "nobody is asked; the board gets the reset once it passed, and the hourly sweep decides it again (#1533).")
+    return True
+
+
+def rate_limited(repo, pr, head, reset, job):
+    """`rate_limited` = RESET, `rate_limited_head` = HEAD and
+    `rate_limited_job` = JOB on the pull request's board (#1533), and
+    nothing else. Exit 1 when RESET is not a number of 12 digits at most,
+    JOB is not one of RATE_JOBS, or the write fails."""
+    reset = str(reset or "").strip()
+    if not re.fullmatch(r"[0-9]{1,12}", reset) or int(reset) <= 0 or job not in RATE_JOBS or not pr:
+        print(f"::error::rate-limited needs PR, RESET (epoch seconds) and JOB ({' or '.join(RATE_JOBS)}); got [{pr}] [{reset}] [{job}].")
+        return 1
+    ok, said = board(repo, pr, f"rate_limited={int(reset)}", f"rate_limited_head={json.dumps(head)}", f"rate_limited_job={json.dumps(job)}")
+    if not ok:
+        print(f"::error::#{pr}'s board could not be written ({said}).")
+        return 1
+    print(f"#{pr}: its {job} was stopped by GitHub's API rate limit; the hourly sweep runs it again once (#1533).")
+    return 0
+
+
 def failed(repo, pr, head, text):
     """`merge_failed` = text at `head` on the pull request's board, which
     the waiting view reads (waiting.py blocker), with the engine it failed
     under (`merge_failed_ref`, #1274: the hourly sweep decides it again
-    once a newer release is out); exit 1 either way."""
+    once a newer release is out); exit 1 either way. Under the rate limit
+    (#1533, rate_held) nothing is written."""
+    if rate_held(pr):
+        return 1
     ok, said = board(repo, pr, f"merge_failed={json.dumps(text)}", f"merge_failed_head={json.dumps(head)}",
                      f"merge_failed_ref={json.dumps(engine_ref())}", *decision_pairs("failed"))
     if not ok:
@@ -280,7 +348,7 @@ def merge():
     # in the same write when the board holds one. A write that fails only
     # warns: the merge is on, and waiting.py reads either at its own head only.
     clear = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=",
-             "description_mismatch_head=", "merge_held_head=") if board_has_failure(repo, pr) else ()
+             "description_mismatch_head=", "merge_held_head=", *(f"{k}=" for k in RATE_KEYS)) if board_has_failure(repo, pr) else ()
     ok, said = board(repo, pr, *clear, *decision_pairs("merge"))
     if not ok:
         print(f"::warning::#{pr}'s board could not record the decision{' or clear its earlier merge failure' if clear else ''} ({said}).")
@@ -293,7 +361,7 @@ def board_has_failure(repo, pr):
     it, so the clear is tried."""
     env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
     env.pop("BODY", None)
-    for key in ("merge_failed", "person_merges", "description_mismatch_head", "merge_held_head"):
+    for key in ("merge_failed", "person_merges", "description_mismatch_head", "merge_held_head", "rate_limited"):
         r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", key], env=env, capture_output=True, text=True)
         if r.returncode != 0 or r.stdout.strip() not in ("", "null"):
             return True
@@ -304,8 +372,11 @@ def person(repo, pr, head, why):
     """A person merges it (#1282): the decision's line, and `person_merges`
     = why at `person_merges_head` = head on the pull request's board, which
     the waiting view reads (waiting.py blocker). A write that fails only
-    warns: the decision stands. Exit 0."""
+    warns: the decision stands. Exit 0. Under the rate limit (#1533,
+    rate_held) nothing is written, and exit 1."""
     why = first_line(why, 300) or "the decision gave no reason"
+    if rate_held(pr):
+        return 1
     # #1377: nobody is asked to merge it while a round works on it, or a
     # lost one is not made up for: its next head is decided again.
     wait = held(repo, pr, head)
@@ -322,7 +393,7 @@ def person(repo, pr, head, why):
     # #1477: and the engine that decided, so the sweep decides it again
     # once a newer release is out.
     ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}",
-                     f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"))
+                     f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"), *(f"{k}=" for k in RATE_KEYS))
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
@@ -379,7 +450,8 @@ def self_test():
     globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
     globals()["read_board"] = lambda repo, pr: ({}, True)
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
-          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"))]))
+          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"),
+                *(f"{k}=" for k in RATE_KEYS))]))
     said.clear()
     os.environ["DESCRIPTION_MISMATCH"] = "true"
     try:
@@ -387,7 +459,7 @@ def self_test():
     finally:
         os.environ.pop("DESCRIPTION_MISMATCH")
     check("#1318 a mismatch writes its head too", said[0][2], 'description_mismatch_head="abc"')
-    check("#1477 person names the decision and its engine", said[0][-2:], ('decision="person"', f"decision_ref={json.dumps(engine_ref())}"))
+    check("#1477 person names the decision and its engine", said[0][-2 - len(RATE_KEYS):len(said[0]) - len(RATE_KEYS)], ('decision="person"', f"decision_ref={json.dumps(engine_ref())}"))
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     # #1377: a round under way holds both the merge and the ask.
     said.clear()
@@ -401,6 +473,21 @@ def self_test():
     check("#1377 a lost round not made up for holds, whatever its age; a dead round's hold lapses",
           (bool(merge_hold({"lost_round": {"url": "u", "count": 1}}, now())),
            merge_hold({"round_running": {"at": "2026-01-01T00:00:00Z"}}, now())), (True, ""))
+    # #1533: a decision the rate limit stopped writes nothing.
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write("1900000000\n")
+    os.environ["DX_RATE_NOTE"] = f.name
+    try:
+        said.clear()
+        check("#1533 under the rate limit: person and failed write nothing, exit 1",
+              (person("o/r", 8, "abc", "risk"), globals()["failed"]("o/r", 8, "abc", "x"), said), (1, 1, []))
+    finally:
+        os.environ.pop("DX_RATE_NOTE")
+        os.unlink(f.name)
+    check("#1533 rate-limited writes the reset, the head and the job", (rate_limited("o/r", 8, "abc", "1900000000", "review"), said[-1:]),
+          (0, [("rate_limited=1900000000", 'rate_limited_head="abc"', 'rate_limited_job="review"')]))
+    check("#1533 rate-limited refuses a reset that is no number", rate_limited("o/r", 8, "abc", "9" * 13, "review"), 1)
     return failed
 
 
@@ -419,6 +506,9 @@ def main(argv):
         return merge()
     if mode == "person":
         return person(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
+    if mode == "rate-limited":
+        return rate_limited(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""),
+                            os.environ.get("RESET", ""), os.environ.get("JOB", ""))
     print(__doc__, file=sys.stderr)
     return 64
 
