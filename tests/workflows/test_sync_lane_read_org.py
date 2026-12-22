@@ -69,3 +69,20 @@ def test_c2_identical_is_merged_and_behind_is_not(monkeypatch):
     for status in ("behind\n", "diverged\n"):
         compare(monkeypatch, [status])
         assert au.read_org(SHA)["merged"] is False
+
+
+def test_c3_every_read_failing_is_unread_not_unmerged(monkeypatch):
+    calls, slept = compare(monkeypatch, [None, "", None, "ahead\n"])
+    assert au.read_org(SHA)["merged"] is None
+    assert len(calls) == 3, "three tries at most"
+
+
+def test_c3_the_reason_says_it_could_not_be_read(monkeypatch):
+    (ok, unread), _ = verdict(monkeypatch, [None, None, None])
+    assert ok is False
+    assert "could not be read" in unread
+    (ok2, behind), _ = verdict(monkeypatch, ["behind\n"])
+    assert ok2 is False
+    assert "not merged" in behind and "could not be read" not in behind
+    assert "not merged" not in unread
+    assert unread != behind
