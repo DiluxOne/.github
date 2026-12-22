@@ -2906,7 +2906,9 @@ jobs:
           core_check() {
             core_checked=true
             local files
-            if files=$(git diff --name-only "origin/$DEFAULT...$1") && core=$(FILES="$files" python3 .dx-central/scripts/autopilot.py core-diff); then
+            # #1512: the diff itself too (DIFF), for the functions it changes.
+            if files=$(git diff --name-only "origin/$DEFAULT...$1") && git diff "origin/$DEFAULT...$1" > "$RUNNER_TEMP/core.diff" \
+                && core=$(FILES="$files" DIFF="$RUNNER_TEMP/core.diff" python3 .dx-central/scripts/autopilot.py core-diff); then
               [ -z "$core" ] || echo "#$PR's diff touches the core #$core already changes: it stays a draft."
             else
               core=unread
