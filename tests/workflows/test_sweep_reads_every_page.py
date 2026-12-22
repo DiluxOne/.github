@@ -17,6 +17,9 @@ def autopilot():
     spec = importlib.util.spec_from_file_location("autopilot_every_page", ROOT / "scripts/autopilot.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # The engine's readers of every page (#1440), which each test drives.
+    missing = [n for n in ("all_pages", "open_prs", "rollup_rest", "OPEN_PRS_CAP") if not hasattr(mod, n)]
+    assert not missing, f"the engine has no reader of every page: {', '.join(missing)}"
     return mod
 
 
@@ -60,7 +63,6 @@ def head_read(total=230, served=None, seen=None):
 
 def test_c1_230_checks_over_three_pages_rerun_each_cancelled_one():
     ap = autopilot()
-    assert callable(getattr(ap, "all_pages", None)), "the head's checks are read through the shared reader of every page"
     # The shared reader follows every page and flattens them.
     pages = json.dumps([{"total_count": 230, "check_runs": [{"id": i} for i in range(a, b)]}
                         for a, b in ((1, 101), (101, 201), (201, 231))])
