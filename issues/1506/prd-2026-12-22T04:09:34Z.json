@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1506,
+  "prd_sha256": "c808d4970b4ae71e582fef521df9cef8e4e2ae82dcd1f211a7cfb5296e20233d",
+  "prd": "### Problem\n\nEvery change to a plugin that needs another of ours (every Pro plugin) cannot prove a fix with an end-to-end test: its rounds stop for the maintainer on an environment the engine could have built.\n\n### Scope\n\n- The pack's wp-env set-up brings the plugins of `requires-plugins-from` beside the repository before starting WordPress, in `Test first` and in the autopilot's run.\n\n### Out of scope\n\n- Plugins from outside the organisation.\n\n### Acceptance criteria\n\nC1: Given diluxone-users-pro-wordpress with `requires-plugins-from` naming the free plugin, when `Test first` sets up WordPress, then `../diluxone-users-wordpress` exists and `wp-env start` succeeds.\nC2: Given the autopilot's round on that repository, when it runs `make pre-pr`, then the free plugin is checked out beside it before the e2e specs run.\nC3: Given a plugin with no `requires-plugins-from`, when `Test first` sets up WordPress, then nothing else is checked out, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T04:09:34Z",
+  "policy": "DiluxOne/.github@8ebfb23b6aa7c39d7c997678fad9ec2ea220a837",
+  "how": "own-bug"
+}
