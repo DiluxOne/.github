@@ -2,6 +2,24 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.50.8](https://github.com/DiluxOne/.github/releases/tag/v7.50.8) · 2026-12-22
+
+### Fixes
+
+- issues accepted by a lane or delegated are never started again ([#1497](https://github.com/DiluxOne/.github/pull/1497))
+
+### Documentation
+
+- **review:** weekly review lessons 2026-12-21 ([#1466](https://github.com/DiluxOne/.github/pull/1466))
+
+### CI
+
+- **deps:** Bump shivammathur/setup-php from 2.40.0 to 2.41.0 ([#1465](https://github.com/DiluxOne/.github/pull/1465))
+
+### Maintenance
+
+- release v7.50.7 ([#1516](https://github.com/DiluxOne/.github/pull/1516))
+
 ## [7.50.7](https://github.com/DiluxOne/.github/releases/tag/v7.50.7) · 2026-12-22
 
 ### Fixes
