@@ -789,6 +789,32 @@ def autopilots_own(pr):
     return author in BOT_LOGINS and "autopilot" in names
 
 
+def sync_branch(node, policy):
+    """Whether an open pull request is an org-sync run's own (#1521):
+    dilux-bot opened it (BOT_LOGINS), its branch is in the repository (not
+    cross-repository) and its `headRefName` matches the `branch` of one of
+    the org-sync lane's `origin.runs` in POLICY (policy/autonomy.yml, as
+    autonomy.load reads it), `{issue}` read as a number. The branch name is
+    matched against a pattern built with re.escape, never run. Pure."""
+    if not isinstance(node, dict) or node.get("isCrossRepository") is not False:
+        return False
+    author = node.get("author")
+    author = (author or {}).get("login") if isinstance(author, dict) else author
+    if author not in BOT_LOGINS:
+        return False
+    ref = str(node.get("headRefName") or "")
+    lane = ((policy or {}).get("lanes") or {}).get("org-sync") if isinstance(policy, dict) else None
+    runs = ((lane or {}).get("origin") or {}).get("runs") if isinstance(lane, dict) else None
+    for run in (runs or {}).values() if isinstance(runs, dict) else []:
+        branch = str((run or {}).get("branch") or "") if isinstance(run, dict) else ""
+        if not branch:
+            continue
+        pattern = "".join(r"[0-9]+" if part == "{issue}" else re.escape(part) for part in re.split(r"(\{issue\})", branch))
+        if ref and re.fullmatch(pattern, ref):
+            return True
+    return False
+
+
 def taken_why(found):
     """The one line that says where the fix already is (#807)."""
     prs = " and ".join(f"[#{p['number']}]({p['url']})" for p in found["prs"])
@@ -2274,7 +2300,7 @@ OPEN_PRS = """query($o: String!, $n: String!, $endCursor: String) {
   repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo { hasNextPage endCursor }
     nodes {
-    number isDraft headRefOid baseRefName isCrossRepository author { login } labels(first: 30) { nodes { name } }
+    number isDraft headRefOid headRefName baseRefName isCrossRepository author { login } labels(first: 30) { nodes { name } }
     commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
@@ -2620,6 +2646,12 @@ def sweep_required_start(repo, now=None):
     owner, _, name = repo.partition("/")
     nodes = open_pr_nodes(owner, name)
     failed, rules = [], {}
+    # #1521: an org-sync run's branch is the engine's own too.
+    try:
+        policy = autonomy.load(os.path.join(HERE, "..", "policy", "autonomy.yml"))
+    except (OSError, ValueError, subprocess.SubprocessError) as err:
+        print(f"::warning::policy/autonomy.yml could not be read ({str(err)[:200]}): no sync branch is the engine's in this sweep.")
+        policy = {}
     for node in nodes:
         if not isinstance(node, dict) or node.get("isDraft", True):
             continue
@@ -2650,7 +2682,7 @@ def sweep_required_start(repo, now=None):
         commits = (node.get("commits") or {}).get("nodes") or []
         committed = (((commits[-1] if commits else {}) or {}).get("commit") or {}).get("committedDate")
         pr = {"number": n, "head": head, "isDraft": False, "isCrossRepository": node.get("isCrossRepository") is not False, "committed": committed,
-              "own": autopilots_own(node) and CLAIMED not in labels}
+              "own": (autopilots_own(node) or sync_branch(node, policy)) and CLAIMED not in labels}
         what, why, run_id = required_start_step(paths, runs, pr, st, now)
         print(f"#{n}: {what or 'nothing'}: {why}")
         keys = {}
@@ -8104,6 +8136,12 @@ A class on html.
           required_start_step([".github/workflows/p.yml"], [], dict(p1500, own=False), {})[0], "unstarted")
     check("#1500 C3 a required workflow that succeeded at the head starts nothing",
           required_start_step([".github/workflows/p.yml"], [dict(r1500, conclusion="success")], p1500, {})[0], "")
+    pol1521 = {"lanes": {"org-sync": {"origin": {"runs": {"files": {"branch": "chore/{issue}-org-shared-files"}}}}}}
+    n1521 = {"headRefName": "chore/12-org-shared-files", "isCrossRepository": False, "author": {"login": BOT_LOGINS[0]}}
+    check("#1521 C1 an org-sync run's branch, by dilux-bot, in the repository, is the engine's", sync_branch(n1521, pol1521), True)
+    check("#1521 C1 never a fork's, a person's or another branch",
+          [sync_branch(dict(n1521, **m), pol1521) for m in ({"isCrossRepository": True}, {"author": {"login": "someone"}}, {"headRefName": "chore/x-org-shared-files"})],
+          [False, False, False])
     check("#842 C2 decide's evidence: a read that failed is no check", check_evidence({"HEAD_CHECKS": "/nonexistent", "TITLE": "fix: x"}, "o/r")["head_checks"], {})
     check("decide: a test the pull request does not touch proves nothing", ok(files=["header.php"]), False)
     check("decide: never a pull request someone else opened", decide(pol, spec, "medium", "medium", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "", "soydiloreto")[0], False)
