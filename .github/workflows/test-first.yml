@@ -34,7 +34,10 @@ name: Test first
 #         and at the head go to the job summary and its log; a test that
 #         could not run (#1047) says why, with its last error lines, which
 #         the autopilot quotes when it stops on it. A way's `relay:` runs the
-#         calls its run cannot make itself (scripts/repro-run.sh).
+#         calls its run cannot make itself (scripts/repro-run.sh). The
+#         plugins the base's caller names in `requires-plugins-from` are
+#         fetched, anonymously, and put beside the tree (`../<repo>`, #1506)
+#         before a way's setup runs; nothing when it names none.
 #
 #         #1349: no limit on the number of tests. `run` is a matrix over the
 #         plan's `shards`, parallel jobs up to the declaration's `jobs:`
@@ -176,6 +179,23 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+      # #1506: the plugins it requires (`requires-plugins-from`, its caller
+      # of plugin-tests-wp.yml, else of plugin-checks-wp.yml), read from the
+      # BASE's working tree where Setup left it, so a pull request cannot
+      # add a fetch; each fetched anonymously (no token: the organisation's
+      # public plugins; a private one fails, naming it) into
+      # $RUNNER_TEMP/dx-beside, which BESIDE names for repro-run.sh to put
+      # beside the tree (`../<repo>`, where the repository's own configuration
+      # points). Nothing when it names none.
+      - name: The plugins it requires (requires-plugins-from)
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          req=$(python3 .dx-central/scripts/pre-pr.py required-plugins .)
+          if [ -z "$req" ]; then echo "No requires-plugins-from: nothing to fetch beside the plugin."; exit 0; fi
+          REQUIRES=$req bash .dx-central/scripts/required-plugins.sh beside "$RUNNER_TEMP/dx-beside"
+          echo "BESIDE=$RUNNER_TEMP/dx-beside" >> "$GITHUB_ENV"
       # The tools the kind's unit suite prepares with (#1069, the pack's
       # `unit:`, scripts/unit-suite.py: msgfmt for a plugin's translations),
       # from the runner's apt, when a test runs in the unit sandbox: every
@@ -306,6 +326,23 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+      # #1506: the plugins it requires (`requires-plugins-from`, its caller
+      # of plugin-tests-wp.yml, else of plugin-checks-wp.yml), read from the
+      # BASE's working tree where Setup left it, so a pull request cannot
+      # add a fetch; each fetched anonymously (no token: the organisation's
+      # public plugins; a private one fails, naming it) into
+      # $RUNNER_TEMP/dx-beside, which BESIDE names for repro-run.sh to put
+      # beside the tree (`../<repo>`, where the repository's own configuration
+      # points). Nothing when it names none.
+      - name: The plugins it requires (requires-plugins-from)
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          req=$(python3 .dx-central/scripts/pre-pr.py required-plugins .)
+          if [ -z "$req" ]; then echo "No requires-plugins-from: nothing to fetch beside the plugin."; exit 0; fi
+          REQUIRES=$req bash .dx-central/scripts/required-plugins.sh beside "$RUNNER_TEMP/dx-beside"
+          echo "BESIDE=$RUNNER_TEMP/dx-beside" >> "$GITHUB_ENV"
       # The tools the kind's unit suite prepares with (#1069, the pack's
       # `unit:`, scripts/unit-suite.py: msgfmt for a plugin's translations),
       # from the runner's apt, when a test runs in the unit sandbox: every
