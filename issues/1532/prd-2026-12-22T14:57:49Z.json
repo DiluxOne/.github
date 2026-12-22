@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1532,
+  "prd_sha256": "064095d835bce809c72f9e537784ed42e49709ef31f8d17aacb86863202427ad",
+  "prd": "### Problem\n\nThe organisation's shared files stay out of step in every repository whose sync pull request needed a refresh, and the maintainer is asked twice for a step the engine owns.\n\n### Scope\n\n- The review's description match on a pull request whose newest commits change no file.\n- The org-sync lane's acceptance after a refresh.\n\n### Out of scope\n\n- Why the required workflow failed to start.\n\n### Acceptance criteria\n\nC1: Given a sync pull request whose newest commit changes no file, when it is reviewed, then the description is matched against the whole diff from its base, and a match does not send it to a person.\nC2: Given a lane issue naming a commit that compare reports `ahead` of, when the sync pull request is decided, then the issue is accepted by the lane and the maintainer is not asked.\nC3: Given compare cannot be read, when the lane is checked, then it is read again before it says \"could not be read\", distinct from \"not merged\".\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T14:57:49Z",
+  "policy": "DiluxOne/.github@6212d14493a9bc13fa4a52cb3e04f2f3f6780b38",
+  "how": "own-bug"
+}
