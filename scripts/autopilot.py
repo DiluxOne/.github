@@ -3400,8 +3400,9 @@ def policy_lane_labels(policy=None):
 
 def core_busy(spec_files, core, others, mine=0, mine_released=False):
     """The open autopilot pull request an issue waits for (#563): when the
-    Spec's files touch the core (globs), the lowest-numbered other one
-    (`others`: [{number, files}]) whose diff touches it; 0 when none. With
+    Spec's entries (SPEC_FILES: paths, or `path::function`, #1512) touch the
+    core (globs), the lowest-numbered other one (`others`: [{number,
+    entries or files}]) that shares it (core_shares); 0 when none. With
     `mine`, the issue's own open pull request (#1177 C6: its diff is checked
     too), only an older one counts, so two open drafts never wait on each
     other. Pure."""
@@ -3415,22 +3416,168 @@ def core_busy(spec_files, core, others, mine=0, mine_released=False):
         n = int(other.get("number") or 0)
         if other.get("holds") is False:
             continue
-        if n != int(mine or 0) and (not mine or (bool(other.get("released")), n) < me) and mine_keys & core_keys(other.get("files"), core):
+        theirs = other["entries"] if other.get("entries") is not None else other.get("files")
+        if n != int(mine or 0) and (not mine or (bool(other.get("released")), n) < me) and core_shares(spec_files, theirs, core):
             return n
     return 0
 
 
+CORE_FUNC = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def core_entry(entry):
+    """#1512: (path, function) of a Spec's or a diff's entry: a
+    `path::function` of a Python file gives its function; any other entry,
+    a malformed one too, its whole path (function None). Pure."""
+    path, _, func = str(entry or "").partition("::")
+    if func and path.endswith(".py") and CORE_FUNC.fullmatch(func):
+        return path, func
+    return path, None
+
+
+def core_shares(mine, theirs, core):
+    """#1512: whether two lists of entries share the core: both touch the
+    same part of it (org.core_key), and there either one has a whole path
+    (a file named alone, a file that is not Python, a change outside any
+    function) or both name the same `path::function`. Pure."""
+    def parts(entries):
+        out = {}
+        for e in entries or []:
+            path, func = core_entry(e)
+            key = org.core_key(path, core)
+            if key is not None:
+                out.setdefault(key, set()).add((path, func))
+        return out
+    a, b = parts(mine), parts(theirs)
+    return any(any(f is None for _, f in a[k] | b[k]) or a[k] & b[k] for k in a.keys() & b.keys())
+
+
 def core_keys(files, core):
-    """#694: the parts of the core FILES touch (org.core_key): the test
-    repository's is one directory per scenario. Pure."""
-    return {k for k in (org.core_key(f, core) for f in files or []) if k is not None}
+    """#694: the parts of the core FILES (paths, or `path::function`,
+    #1512) touch (org.core_key): the test repository's is one directory per
+    scenario. Pure."""
+    return {k for k in (org.core_key(core_entry(f)[0], core) for f in files or []) if k is not None}
 
 
 def core_undeclared(spec_files, files, core):
-    """#1177 C6: the core files of a branch's diff (FILES) that its Spec does
-    not list, sorted, for the comment that names them. Pure."""
-    listed = set(spec_files or [])
-    return sorted({f for f in files or [] if f not in listed and org.core_key(f, core) is not None})
+    """#1177 C6: the core entries of a branch's diff (FILES: paths, or
+    `path::function`, #1512) that its Spec does not cover, sorted, for the
+    comment that names them: a function the Spec names neither alone nor
+    by its whole file, a whole path the Spec does not name whole. Pure."""
+    listed = {core_entry(e) for e in spec_files or []}
+    whole = {p for p, f in listed if f is None}
+    out = set()
+    for e in files or []:
+        path, func = core_entry(e)
+        if org.core_key(path, core) is None or path in whole or (func is not None and (path, func) in listed):
+            continue
+        out.add(path if func is None else f"{path}::{func}")
+    return sorted(out)
+
+
+CORE_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@ ?(.*)$")
+CORE_DEF = re.compile(r"(?:async[ \t]+)?def[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")
+
+
+def diff_functions(diff, core):
+    """#1512: the core entries a unified diff (git's default context, no
+    diff driver) changes, in order, once each. For a core Python file, the
+    top-level `def` each changed line (`+` or `-`) falls in, as
+    `path::function`: from the hunk header's context (the last column-0
+    line before the hunk) and each column-0 line inside it, the old side's
+    for a removed line and the new side's for an added one. A changed line
+    under any other column-0 line (an import, a constant, a class, a
+    decorator, a string), in a hunk with no context, in a renamed file or a
+    file with no hunk gives the whole path, as does any core file that is
+    not Python: every doubt counts as the whole file, so a misread only
+    makes a pull request wait. Pure."""
+    out = []
+
+    def add(entry):
+        if entry not in out:
+            out.append(entry)
+
+    def top(text):
+        m = CORE_DEF.match(text)
+        return m.group(1) if m else None
+
+    files = []
+    state = {}
+
+    def close():
+        paths = [p for p in dict.fromkeys(files) if p and org.core_key(p, core) is not None]
+        one = len(set(files)) == 1
+        for p in paths:
+            if not one or not p.endswith(".py") or not state.get("hunks"):
+                add(p)
+                continue
+            for func in state.get("changed") or []:
+                add(p if func is None else f"{p}::{func}")
+
+    lines = (diff or "").split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if line.startswith("diff --git "):
+            if files:
+                close()
+            m = re.match(r"diff --git a/(\S+) b/(\S+)$", line)
+            files, state = ([m.group(1), m.group(2)] if m else ["\0"]), {"changed": [], "hunks": 0}
+            continue
+        for head in ("rename from ", "rename to ", "--- a/", "+++ b/"):
+            if line.startswith(head) and files:
+                files.append(line[len(head):].split("\t")[0])
+        m = CORE_HUNK.match(line)
+        if not m or not files:
+            continue
+        state["hunks"] += 1
+        left = int(m.group(1) if m.group(1) is not None else 1)
+        right = int(m.group(2) if m.group(2) is not None else 1)
+        context = m.group(3)
+        head = top(context) if context[:1] not in ("", " ", "\t") else None
+        old, new = {head}, {head}
+        # The context is the old side's: when nothing at column 0 changed
+        # between the hunks, the new side is where the last hunk left it.
+        if state.get("ends") and state["ends"][0] == {head} and state["ends"][1] != {head}:
+            new = {head} | state["ends"][1]
+        while i < len(lines) and (left > 0 or right > 0):
+            body = lines[i]
+            i += 1
+            tag, text = body[:1], body[1:]
+            if tag == "\\":
+                continue
+            if tag not in (" ", "-", "+"):
+                i -= 1
+                break
+            col0 = text[:1] not in ("", " ", "\t") and text.strip() != ""
+            if tag in (" ", "-"):
+                left -= 1
+                if col0:
+                    old = {top(text)}
+            if tag in (" ", "+"):
+                right -= 1
+                if col0:
+                    new = {top(text)}
+            if tag != " ":
+                for func in sorted(old if tag == "-" else new, key=str):
+                    if func not in state["changed"]:
+                        state["changed"].append(func)
+        state["ends"] = (old, new)
+    if files:
+        close()
+    return out
+
+
+def diff_entries(files, diff, core):
+    """#1512: a branch's entries: diff_functions of DIFF, and each of FILES
+    (its changed paths) the diff does not account for as its whole path;
+    FILES alone, whole, when DIFF is None (unread). Pure."""
+    if diff is None:
+        return list(files or [])
+    got = diff_functions(diff, core)
+    seen = {core_entry(e)[0] for e in got}
+    return got + [f for f in dict.fromkeys(files or []) if f not in seen]
 
 
 def sweep_dispatch(repo, number, workflow_ref):
@@ -6080,7 +6227,7 @@ First, judge the PRD (G1's rubric, #193): is the problem clear, is every criteri
 
 Your task in this step is the Spec, nothing else. Read the code you need to plan the change, then write these sections, and nothing else, into the file `{IO_DIR}/spec.md`, and run `NUMBER={number} {HELPER} spec {IO_DIR}/spec.md` (the workflow appends them to the issue when you end):
    ### Spec: approach  (how, in a few lines)
-   ### Spec: files     (the files you will touch)
+   ### Spec: files     (the files you will touch, one per line; for a Python file of the engine's core (org.yml `core`), each top-level function you will change on its own line as `path::function`, e.g. `scripts/autopilot.py::core_busy`, so other changes to that file's other functions are not held; the path alone for the whole file, or for a change outside any function)
    ### Spec: tests     ({tests}){phases}{guided_spec(mode)}
 
 {protected_rule(ev, number, repo)}
@@ -9178,6 +9325,20 @@ A class on html.
           core_undeclared(["docs/x.md", "scripts/autopilot.py"], ["docs/x.md", "scripts/autopilot.py", ".github/workflows/a.yml", "README.md"], core),
           [".github/workflows/a.yml"])
     check("#1177 C6: the comment names the undeclared files", "`.github/workflows/a.yml`" in core_comment(5, [".github/workflows/a.yml"]), True)
+    # #1512: the core is shared by function of a core Python file.
+    ap_fn = "scripts/autopilot.py"
+    check("#1512: different functions share nothing; the same one, or the whole file, does",
+          (core_busy([f"{ap_fn}::a"], core, [{"number": 5, "entries": [f"{ap_fn}::b"]}]),
+           core_busy([f"{ap_fn}::a"], core, [{"number": 5, "entries": [f"{ap_fn}::a"]}]),
+           core_busy([ap_fn], core, [{"number": 5, "entries": [f"{ap_fn}::b"]}]),
+           core_busy([f"{ap_fn}::a"], core, [{"number": 5, "files": [ap_fn]}])), (0, 5, 5, 5))
+    ap_diff = (f"diff --git a/{ap_fn} b/{ap_fn}\n--- a/{ap_fn}\n+++ b/{ap_fn}\n@@ -3,3 +3,3 @@ def a(x):\n     y = 1\n-    z = 2\n+    z = 3\n"
+               "@@ -20,2 +20,2 @@ def a(x):\n-LIMIT = 1\n+LIMIT = 2\n")
+    check("#1512: a diff's functions, and a change outside any function counts whole",
+          diff_functions(ap_diff, core), [f"{ap_fn}::a", ap_fn])
+    check("#1512: what the Spec does not name, by function or whole",
+          (core_undeclared([f"{ap_fn}::a"], [f"{ap_fn}::a", f"{ap_fn}::b"], core), core_undeclared([ap_fn], [f"{ap_fn}::b", ap_fn], core),
+           core_undeclared([f"{ap_fn}::a"], [ap_fn], core)), ([f"{ap_fn}::b"], [], [ap_fn]))
     # #1177 C1, C3: the sweep's dispatch, its inputs checked first.
     check("#1177 C1: a caller at v7 asks the sweep at v7, for its repository and item",
           sweep_dispatch("DiluxOne/x", "12", "DiluxOne/.github/.github/workflows/autopilot-sweep.yml@refs/tags/v7"),
@@ -13177,19 +13338,24 @@ def red_checks_load(repo, issue, pr, io=""):
     return red
 
 
-def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, write=None, lanes=None):
+def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, write=None, lanes=None, core=None, diff_of=None):
     """The open autopilot pull requests core_busy weighs (#1392 C6, C7):
-    {number, files, holds, released} each. A draft whose issue is not
-    accepted (nor a lane's) or is blocked by an open issue holds nothing:
-    it lets go of the core, keeps its branch, and `core_released` goes on
-    its issue's board once, so it waits its turn after the others when it
-    can move again. A read that fails keeps it holding. read, blocked_of,
-    board_of and write are gh, blockers, board_state and set_board's
-    stand-ins, for the tests."""
+    {number, files, entries, holds, released} each. A draft whose issue is
+    not accepted (nor a lane's) or is blocked by an open issue holds
+    nothing: it lets go of the core, keeps its branch, and `core_released`
+    goes on its issue's board once, so it waits its turn after the others
+    when it can move again. A read that fails keeps it holding. With CORE
+    (#1512), its `entries` are its issue's Spec entries and the functions
+    its diff changes (diff_functions); a read of either that fails gives
+    its files as whole paths. read, blocked_of, board_of, write and diff_of
+    are gh, blockers, board_state, set_board and `gh pr diff`'s stand-ins,
+    for the tests."""
+    import deciders  # the Spec's entries, read as who-decides reads them
     read = read or gh
     blocked_of = blocked_of or blockers
     board_of = board_of or board_state
     write = write or set_board
+    diff_of = diff_of or (lambda n: read("pr", "diff", str(n), "--repo", repo))
     lanes = policy_lane_labels() if lanes is None else lanes
     out = []
     for p in bots:
@@ -13197,10 +13363,12 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
         files = [f.get("path") for f in p.get("files") or []]
         issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
         holds, released = True, False
+        body = None
         if p.get("isDraft") and issues and n != int(mine or 0):
             issue = issues[0]
             try:
-                got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state") or "{}")
+                got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state" + (",body" if core else "")) or "{}")
+                body = got.get("body") if core else None
                 labels = [l.get("name") for l in got.get("labels") or []]
                 try:
                     blocked = blocked_of(repo, issue)
@@ -13218,7 +13386,23 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
             except (RuntimeError, ValueError, KeyError, TypeError) as err:
                 print(f"::warning::{repo}#{n}: whether its draft can move could not be read ({str(err)[:200]}): it holds the core.", file=sys.stderr)
                 holds = True
-        out.append({"number": n, "files": files, "holds": holds, "released": released})
+        elif core and issues and n != int(mine or 0):
+            try:
+                body = json.loads(read("issue", "view", str(issues[0]), "--repo", repo, "--json", "body") or "{}").get("body")
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+                print(f"::warning::{repo}#{n}: its issue's Spec could not be read ({str(err)[:200]}): its files count whole.", file=sys.stderr)
+        entries = list(files)
+        if core and holds and n != int(mine or 0) and (body is not None or not issues):
+            diff = None
+            if any(str(f).endswith(".py") and org.core_key(f, core) is not None for f in files):
+                try:
+                    diff = diff_of(n)
+                except (RuntimeError, ValueError, OSError) as err:
+                    print(f"::warning::{repo}#{n}: its diff could not be read ({str(err)[:200]}): its files count whole.", file=sys.stderr)
+                    diff = None
+                entries = diff_entries(files, diff, core) if diff is not None else list(files)
+            entries += [e for e in deciders.spec_entries(body or "") if e not in entries]
+        out.append({"number": n, "files": files, "entries": entries, "holds": holds, "released": released})
     return out
 
 
@@ -14687,7 +14871,11 @@ def main(argv):
         # read here; when it names one, the diff's core files the Spec does
         # not list go on the issue's board (`core_files`, which the sweep
         # checks again) and in $GITHUB_OUTPUT (`core`, `core_files`). A read
-        # that fails exits non-zero.
+        # that fails exits non-zero. #1512: the Spec's entries name functions
+        # of a core Python file (`path::function`); FILES may too (the
+        # sweep passes `core_files` back); for `core-diff`, DIFF (a file:
+        # the branch's diff against the default branch) gives the functions
+        # its diff changes, FILES whole when it is absent.
         files = [f.strip() for f in os.environ.get("FILES", "").splitlines() if f.strip()]
         core = org.core_of(org.load(), repo)
         if not core:
@@ -14696,6 +14884,10 @@ def main(argv):
             if not core_keys(files, core) or not pr_json(repo, pr, "isDraft").get("isDraft"):
                 return 0
             body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
+            diff_path = os.environ.get("DIFF", "")
+            if diff_path and os.path.exists(diff_path):
+                with open(diff_path, encoding="utf-8", errors="replace") as fh:
+                    files = diff_entries(files, fh.read(), core)
         else:
             body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
         listed = open_prs(gh, repo, "--label", "autopilot", fields="number,isDraft,files,author,closingIssuesReferences")
@@ -14704,9 +14896,9 @@ def main(argv):
         if not mine and number:
             own = [p["number"] for p in bots if any(str(c.get("number")) == str(number) for c in p.get("closingIssuesReferences") or [])]
             mine = min(own) if own else 0
-        others = core_others(repo, bots, mine)
-        import deciders  # the Spec's files, read as who-decides reads them
-        spec = deciders.spec_files(body)
+        others = core_others(repo, bots, mine, core=core)
+        import deciders  # the Spec's entries, read as who-decides reads them
+        spec = deciders.spec_entries(body)
         mine_released = False
         if number:
             try:

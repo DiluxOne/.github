@@ -72,8 +72,9 @@ spec:
     required: true
   - id: files
     heading: "Spec: files"
-    description: The files it touches.
+    description: "The files it touches, one per line. For a file of the engine's core (org.yml `core`) in Python, the top-level functions it changes, one per line as `path::function` (`scripts/autopilot.py::core_busy`, #1512); the path alone means the whole file."
     required: true
+    format: files
   - id: tests
     heading: "Spec: tests"
     description: "One line per criterion: C1 → the test that proves it."
