@@ -24,6 +24,8 @@ def sweep(tmp_path, numbers, unread):
     gh = ('case "$*" in\n'
           f'  "search prs"*) printf "{found}\\n" ;;\n'
           f"{cases}"
+          # #1438: autopilot.py candidates' search finds no issue.
+          '  "api -X GET search/issues"*"-f page="*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
           "esac\n")
     stubs = {"gh": gh, "claude": "exit 1", "sleep": ""}

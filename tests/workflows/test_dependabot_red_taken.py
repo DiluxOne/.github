@@ -100,7 +100,7 @@ def test_c8_the_issue_is_a_task_the_lane_accepts():
 def test_c8_its_pull_request_supersedes_dependabots_or_both_close():
     ap = load("autopilot_c8_close", "autopilot.py")
     mine = {"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "author": {"login": BOT}}
-    issue = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red", "accepted-by:policy"], "prs": [mine],
+    issue = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [mine],
              "url": f"https://github.com/{PRODUCT}/issues/30"}
     what, why = ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, issue)
     assert what == "supersede" and mine["url"] in why

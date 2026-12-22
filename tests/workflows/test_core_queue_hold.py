@@ -17,7 +17,19 @@ from pathlib import Path
 
 import yaml
 
+from accepted_fx import graphql_case, person_issue, search_arm, seal, write_issues
+
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def accepted_arms(tmp_path, fx):
+    """#1438: #9 and #7, accepted by a person and sealed, are what the
+    candidates' search of `accepted` gives (autopilot.py candidates, then
+    autopilot.py accepted)."""
+    for n in (7, 9):
+        seal(fx, n)
+    return (graphql_case(write_issues(tmp_path, {7: person_issue(7), 9: person_issue(9)}))
+            + search_arm([9, 7], when="'label:\"accepted\"'") + search_arm())
 NOW = datetime.datetime(2026, 12, 14, 12, 0, tzinfo=datetime.timezone.utc)
 
 
@@ -90,8 +102,7 @@ class World:
             'case "$*" in\n'
             "  'search prs'*) ;;\n"
             f"  'search issues'*'--label expedite '*) {'echo o/r 9' if expedite else ':'} ;;\n"
-            "  'search issues'*) printf 'o/r 9\\no/r 7\\n' ;;\n"
-            "  *'search/issues'*) echo 2 ;;\n"
+            + accepted_arms(tmp_path, self.fx) +
             "  *'--json body'*) echo body ;;\n"
             f"  'run list --repo o/r --status in_progress'*) {'echo 4242' if busy else ':'} ;;\n"
             "  'run view 4242'*) printf '%s\\n' 'Autopilot (continue) · may it run · #7' 'Autopilot (continue) · the agent' ;;\n"

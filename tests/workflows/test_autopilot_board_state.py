@@ -14,6 +14,8 @@ from pathlib import Path
 
 import yaml
 
+from accepted_fx import graphql_case, person_issue, seal, write_issues
+
 ROOT = Path(__file__).resolve().parents[2]
 SEVEN = re.compile(r"autopilot:(?:run-|free-|round-|waiting\b|answered\b|catchup\b|core-wait\b)")
 
@@ -51,6 +53,7 @@ class World:
         self.tmp = tmp_path
         self.fx = tmp_path / "fx"
         self.fx.mkdir()
+        seal(self.fx, 7)
         (tmp_path / ".dx-central").symlink_to(ROOT)
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
@@ -65,8 +68,12 @@ class World:
             'case "$*" in\n'
             "  'search prs'*) echo 'o/r 8' ;;\n"
             "  *'--add-label autopilot:continue'*) [ -z \"${FAIL_CONTINUE-}\" ] || exit 1 ;;\n"
-            "  'search issues'*) [ -z \"${CORE_WAITS-}\" ] || echo 'o/r 7' ;;\n"
-            "  *'search/issues'*) [ \"${TOTAL-0}\" = fail ] && exit 1; echo \"${TOTAL-0}\" ;;\n"
+            # #1438: the candidates' search (autopilot.py candidates) gives
+            # #7 for `accepted` with CORE_WAITS; TOTAL is what it found.
+            + graphql_case(write_issues(tmp_path, {7: person_issue(7)})) +
+            "  *'search/issues'*) [ \"${TOTAL-0}\" = fail ] && exit 1; t=0 n=\n"
+            "    case \"$*\" in *'label:\"accepted\"'*) t=${TOTAL-0}; n=${CORE_WAITS:+'{\"number\": 7, \"repository_url\": \"https://api.github.com/repos/o/r\"}'} ;; esac\n"
+            "    echo \"{\\\"total_count\\\": $t, \\\"items\\\": [$n]}\" ;;\n"
             f"  *'pr view 8'*number,isDraft*) cat \"{tmp_path / 'pr.json'}\" ;;\n"
             "  *'--json labels'*) echo '[]' ;;\n"
             "  *'--json body'*) echo body ;;\n"
@@ -174,13 +181,16 @@ def test_the_sweep_fails_when_the_search_for_the_core_waits_gave_less_than_it_fo
     (after starting those it read), as it does when the count is unread."""
     w = World(tmp_path)
     run = step("autopilot-sweep.yml", "sweep", "Bring each one in step")["run"]
-    for total, why in (("1500", "found 1500"), ("fail", "could not be counted")):
+    # #1438: the candidates' searches (autopilot.py candidates) say what
+    # they could not give on stderr, and the step fails.
+    for total, why in (("1500", "found 1500"), ("fail", "could not be searched")):
         done = subprocess.run(["bash", "-c", run], env=dict(w.env, OWNER="o", REPO="", TOTAL=total), capture_output=True, text=True,
                               timeout=120, cwd=w.tmp)
-        assert done.returncode != 0 and why in done.stdout, done.stdout + done.stderr
+        assert done.returncode != 0 and why in done.stderr, done.stdout + done.stderr
+        assert "could not give every candidate of acceptance" in done.stdout or "could not be searched" in done.stdout, done.stdout
         # the pull requests were still brought in step first
         assert "o/r#8: continue" in done.stdout
-    assert 'search/issues -f q=is:issue is:open label:"accepted" user:o -f per_page=1' in w.log.read_text()
+    assert 'search/issues -f q=is:issue is:open label:"accepted" user:o -f per_page=100' in w.log.read_text()
     w.run(run, OWNER="o", REPO="o/r", TOTAL="0")
     assert "label:\"accepted\" repo:o/r" in w.log.read_text()
 
