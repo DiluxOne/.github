@@ -555,7 +555,10 @@ def graphql_board(item, bots, read_all=None):
 # then passed when the sweep ran them again at that head, with both runs'
 # links), and on an issue's, `red_checks` / `red_checks_head` /
 # `red_checks_log` (#1392 C2, C4, C5: the checks still red at its pull
-# request's head after their re-runs, for the fix round to read first).
+# request's head after their re-runs, for the fix round to read first),
+# and `red_checks_elsewhere` (#1462 C1: those another open accepted issue
+# fixes, {check, issue, pr, files}, which the round leaves red and whose
+# pull request's files push_branch keeps it from changing).
 # And on a pull request's board, `round_started` (#1373: when the
 # autopilot's last round on it started, so the round that waited behind it
 # knows which deciders' comments it could have read, autopilot.py pending).
@@ -984,6 +987,23 @@ def rule_named(rule, policy):
     return f"{name} ({rule_link(policy)})" if (rule or "").startswith("policy/autonomy.yml") else name
 
 
+def elsewhere_row(found):
+    """The Red checks fixed elsewhere row (#1462 C1): each red check the
+    round leaves to the open accepted issue that fixes it, with that
+    issue and its pull request, from the state's `red_checks_elsewhere`
+    (autopilot.py red_checks_elsewhere_load), cleaned; none when there are
+    none."""
+    if not isinstance(found, list):
+        return None
+    cells = []
+    for m in found[:10]:
+        if not isinstance(m, dict) or not str(m.get("issue") or "").isdigit():
+            continue
+        pr = f", pull request #{m['pr']}" if str(m.get("pr") or "").isdigit() else ""
+        cells.append(f"`{clean(m.get('check')).replace('`', '')}`: #{m['issue']}{pr}")
+    return f"| Red checks fixed elsewhere | {'; '.join(cells)} |" if cells else None
+
+
 def nightly_row(n):
     """The Also failing row (#1328): the tests a later nightly run failed
     that the issue's PRD does not name, from the state's `nightly`
@@ -1055,6 +1075,9 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         rows.append(f"| G7 Merged | ✓ #{merged.get('pull_request')} by {by} at {merged.get('at')}; receipt in `receipts/issues/{number}/merged-{merged.get('at')}.json` |")
     if not intact:
         rows.append("| State | ✗ the board's state was edited by hand: the bot sets nothing on it and mentions nobody; a maintainer restores it |")
+    row = elsewhere_row((state or {}).get("red_checks_elsewhere")) if intact else None
+    if row:
+        rows.append(row)
     row = waits_row((state or {}).get("waits")) if intact else None
     if row:
         rows.append(row)

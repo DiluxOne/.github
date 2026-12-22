@@ -1,0 +1,115 @@
+"""#1462 C1, C3: a fix round leaves alone a red check that another open
+accepted issue fixes. `red_checks_elsewhere` (pure) matches the check to the
+issue, by its exact name or by a file its autopilot pull request changes
+named in the check's output; `prompt_fix` says to leave it red and names
+#A, the issue's board names #A (receipts.py `board_text`), and
+`push_branch` refuses to push a commit to that pull request's files outside
+the round's own Spec. With no match, all of it is as before (C3)."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MUTATION = {"check": "tests / mutation", "url": "https://github.com/o/r/actions/runs/9/job/1", "conclusion": "failure", "limit": None, "minutes": 4}
+UNIT = {"check": "tests / unit", "url": "https://github.com/o/r/actions/runs/9/job/2", "conclusion": "failure", "limit": None, "minutes": 2}
+LOG = ("### tests / mutation (failure, https://github.com/o/r/actions/runs/9/job/1)\n\n"
+       "Traceback (most recent call last):\n  File \"scripts/mutate.py\", line 120, in price\nAssertionError: kill map\n\n"
+       "### tests / unit (failure, https://github.com/o/r/actions/runs/9/job/2)\n\nFAILED tests/test_header.py::test_title\n")
+ISSUES = [{"number": 182, "title": "fix: the mutation job prices a kill map wrong", "body": "The mutation job fails on main."},
+          {"number": 90, "title": "docs: a page", "body": "Nothing about checks."}]
+PRS = [{"number": 190, "title": "fix: price the kill map once", "body": "Closes #182.", "author": {"login": "app/dilux-bot"},
+        "files": [{"path": "scripts/mutate.py"}, {"path": "tests/test_mutate.py"}], "closingIssuesReferences": [{"number": 182}]}]
+SPEC = "### Spec: files\n\n- src/header.php\n- tests/test_header.py\n"
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def autopilot():
+    return load("autopilot_red_elsewhere", "autopilot.py")
+
+
+def matcher(ap):
+    fn = getattr(ap, "red_checks_elsewhere", None)
+    assert fn is not None, "the round has no way to match a red check to the issue that fixes it"
+    return fn
+
+
+def test_c1_the_red_check_is_matched_to_the_issue_that_fixes_it():
+    ap = autopilot()
+    got = matcher(ap)([MUTATION, UNIT], LOG, ISSUES, PRS)
+    assert got == [{"check": "tests / mutation", "issue": 182, "pr": 190, "files": ["scripts/mutate.py", "tests/test_mutate.py"]}]
+    # By the check's exact name in the issue alone, with no pull request yet.
+    named = [{"number": 200, "title": "fix: `tests / unit` fails on main", "body": ""}]
+    assert matcher(ap)([UNIT], "", named, []) == [{"check": "tests / unit", "issue": 200, "pr": None, "files": []}]
+    # A name inside another word is not the check's name.
+    assert matcher(ap)([UNIT], "", [{"number": 201, "title": "fix: tests / units", "body": ""}], []) == []
+    # Several issues: the lowest number first.
+    two = [dict(ISSUES[0]), {"number": 150, "title": "fix: `tests / mutation`", "body": ""}]
+    assert matcher(ap)([MUTATION], LOG, two, PRS)[0]["issue"] == 150
+
+
+def test_c1_the_prompt_leaves_it_red_and_names_the_issue():
+    ap = autopilot()
+    found = matcher(ap)([MUTATION, UNIT], LOG, ISSUES, PRS)
+    prompt = ap.prompt_fix("o/r", "8", 2, 5, red_checks=[MUTATION, UNIT], elsewhere=found)
+    assert "`tests / mutation` is fixed by #182 (pull request #190): leave it red" in prompt
+    assert "scripts/mutate.py" in prompt
+    # It is no longer among the checks the round fixes first; the other is.
+    first = ap.red_checks_note([c for c in [MUTATION, UNIT] if c["check"] != "tests / mutation"])
+    assert first and first in prompt and ap.red_checks_note([MUTATION, UNIT]) not in prompt
+
+
+def test_c1_the_board_names_the_issue():
+    rc = load("receipts_red_elsewhere", "receipts.py")
+    state = {"red_checks_elsewhere": [{"check": "tests / mutation", "issue": 182, "pr": 190, "files": ["scripts/mutate.py"]}]}
+    board = rc.board_text(7, True, None, None, state=state)
+    assert "| Red checks fixed elsewhere | `tests / mutation`: #182, pull request #190 |" in board
+    assert "Red checks fixed elsewhere" not in rc.board_text(7, True, None, None, state={})
+
+
+def push(ap, monkeypatch, board, changed, spec=SPEC):
+    pushed = []
+    monkeypatch.setenv("BRANCH", "fix/7-header")
+    monkeypatch.setattr(ap, "adopted_record", lambda comments: None)
+    monkeypatch.setattr(ap, "issue_comments", lambda repo, n: [])
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (board, True))
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"body": "### Problem\n\nx\n\n" + spec}))
+    monkeypatch.setattr(ap, "branch_changed_files", lambda branch: list(changed))
+    monkeypatch.setattr(ap, "leave_queue", lambda repo, pr: "")
+    monkeypatch.setattr(ap, "api_push", lambda branch: pushed.append(branch) or 0)
+    return ap.push_branch("o/r", "8", "7"), pushed
+
+
+def test_c1_the_round_commits_nothing_to_the_fixing_pull_requests_files(monkeypatch, capsys):
+    ap = autopilot()
+    board = {"red_checks_elsewhere": [{"check": "tests / mutation", "issue": 182, "pr": 190, "files": ["scripts/mutate.py"]}]}
+    rc, pushed = push(ap, monkeypatch, board, ["src/header.php", "scripts/mutate.py"])
+    out = capsys.readouterr().out
+    assert rc != 0 and pushed == []
+    assert "Not pushed:" in out and "#182" in out and "scripts/mutate.py" in out
+    # A file the round's own Spec lists is its own to change.
+    rc, pushed = push(ap, monkeypatch, board, ["scripts/mutate.py"], spec=SPEC + "- scripts/mutate.py\n")
+    assert rc == 0 and pushed == ["fix/7-header"]
+
+
+def test_c1_the_matches_are_read_and_go_on_the_board():
+    ap = autopilot()
+    written = []
+
+    def read(*args):
+        if args[:2] == ("issue", "list"):
+            return json.dumps(ISSUES + [{"number": 7, "title": "tests / mutation, its own", "body": ""}])
+        stranger = {"number": 191, "title": "tests / unit", "body": "", "author": {"login": "someone"}, "files": [{"path": "tests/test_header.py"}],
+                    "closingIssuesReferences": [{"number": 90}]}
+        return json.dumps(PRS + [stranger, dict(PRS[0], number=8, closingIssuesReferences=[{"number": 7}])])
+
+    got = ap.red_checks_elsewhere_load("o/r", "7", "8", [MUTATION, UNIT], LOG, read=read, write=lambda repo, n, **k: written.append((n, k)))
+    assert [m["issue"] for m in got] == [182]
+    assert written == [("7", {"red_checks_elsewhere": got})]
