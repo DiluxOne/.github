@@ -70,3 +70,20 @@ def test_c1_specs_that_name_different_functions_both_start():
     # ... and the other way round.
     got = others(ap, [pr(31, 21)], {21: two}, {31: hunk("prompt_spec")})
     assert ap.core_busy(dec.spec_entries(one), core, got) == 0
+
+
+def test_c2_specs_that_name_the_same_function_wait_in_order():
+    ap, dec = autopilot(), deciders()
+    core = ap.org.core(ap.org.load())
+    one, two = body("scripts/autopilot.py::core_busy"), body("scripts/autopilot.py::core_busy")
+    # The older one's pull request (#30, for #20) changes core_busy: #21's Spec names it too, so it waits.
+    got = others(ap, [pr(30, 20)], {20: one}, {30: hunk("core_busy")})
+    assert ap.core_busy(dec.spec_entries(two), core, got) == 30
+    # Its Spec alone holds it, before its diff changes the function.
+    got = others(ap, [pr(30, 20)], {20: one}, {30: hunk("prompt_spec")})
+    assert ap.core_busy(dec.spec_entries(two), core, got) == 30
+    # Both open: only the newer draft waits for the older one, never the other way round.
+    both = [{"number": 30, "entries": ["scripts/autopilot.py::core_busy"]}, {"number": 31, "entries": ["scripts/autopilot.py::core_busy"]}]
+    assert (ap.core_busy(dec.spec_entries(two), core, both, mine=31), ap.core_busy(dec.spec_entries(one), core, both, mine=30)) == (30, 0)
+    # The same function name in another core file is another function.
+    assert ap.core_busy(["scripts/org.py::core_busy"], core, [{"number": 30, "entries": ["scripts/autopilot.py::core_busy"]}]) == 0
