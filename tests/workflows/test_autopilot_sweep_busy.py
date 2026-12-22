@@ -26,6 +26,8 @@ def sweep(tmp_path, runs):
           '  "search prs"*) echo "o/r 5" ;;\n'
           f"  \"pr view 5\"*) echo '{json.dumps(PR)}' ;;\n"
           "  \"issue view 7\"*) echo '[\"accepted\"]' ;;\n"
+          # #1438: autopilot.py candidates' search finds no issue.
+          '  "api -X GET search/issues"*"-f page="*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
           f"{runs}"
           "esac\n")
@@ -86,6 +88,8 @@ def test_the_runs_are_read_only_on_an_update(tmp_path):
           '  "search prs"*) echo "o/r 5" ;;\n'
           f"  \"pr view 5\"*) echo '{json.dumps(clean)}' ;;\n"
           "  \"issue view 7\"*) echo '[\"accepted\"]' ;;\n"
+          # #1438: autopilot.py candidates' search finds no issue.
+          '  "api -X GET search/issues"*"-f page="*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
           "esac\n")
     ran = steps.run(s, tmp_path, stubs={"gh": gh, "sleep": ""}, env={"REPO": "o/r", "OWNER": "o"})

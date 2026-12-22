@@ -5,6 +5,21 @@
                              GitHub: a lane's own issue that lane accepts
                              (autonomy.py), else `human-issue` when a person
                              accepted it; prints the lane, or why none, exit 1
+  autopilot.py accepted      the one predicate of acceptance (#1438): a lane
+                             takes it and its seal matches, or a delegated
+                             sub-issue still unsealed; exit 0, 1 when not,
+                             2 when it could not be read
+  autopilot.py accept-queries / candidates
+                             the searches of the issues that may be accepted,
+                             read from the policy, and what they find (`repo
+                             n`; exit 3 when a search gave less, #1438)
+  autopilot.py continue-stale  whether an issue's `autopilot:continue` waited
+                             an hour with no run (#1438 C4)
+  autopilot.py continue-held whether a hold (`needs-human`, a claim, an
+                             assignee, a pull request a person closed)
+                             leaves a stale continue as it is (#1438 C4)
+  autopilot.py swept-comment what the sweep says once on an issue whose start
+                             it lost three times (#1438 C3)
   autopilot.py may-start     whether the autopilot may start on an issue now
                              (LANE); prints why; exit 0 when it may. A bug
                              (ISSUE_TYPE) only in a repository that declares
@@ -473,6 +488,27 @@ def which_lane(policy, issue, run, repository, autopilot_var, own_bug=False, own
     return None, f"no person accepted it, {own_why or 'no own-Bug seal accepts it'}, and no lane does ({why})"
 
 
+def acceptance(lane, why, seal):
+    """#1438: the one predicate of acceptance every path that starts or
+    resumes work reads (`autopilot.py accepted`), whatever label, lane or
+    parent made it so. (ok, why): LANE and WHY are which_lane's answer (a
+    person's `accepted`, a lane autonomy.lane_accepts verifies, its parent
+    for the delegated lane, an own-Bug seal), SEAL receipts.py verify-prd's
+    ("match", "changed", "unsealed"; "" when it could not be read). Accepted
+    when a lane takes it and its seal matches; the one exception is the
+    delegated lane's sub-issue still unsealed, which nothing seals before
+    its first run (autopilot.yml seals it then, #575). Never reads a label
+    itself: the retired `accepted-by:policy` (#804) is nothing here. Pure."""
+    if not lane:
+        return False, f"not accepted: {why}"
+    if seal == "match":
+        return True, f"accepted under the lane {lane} ({why}), its PRD as sealed"
+    if seal == "unsealed" and lane == autonomy.DELEGATED:
+        return True, f"accepted under the lane {lane} ({why}), unsealed until its first run seals it"
+    told = {"changed": "its PRD changed after its seal", "unsealed": "its PRD is not sealed"}.get(seal, "its seal could not be read")
+    return False, f"not accepted: the lane {lane} takes it ({why}), but {told}"
+
+
 def own_bug_status(repo, number, issue, may=None):
     """(accepted, why) for own_bug_of: why is what refused it."""
     try:
@@ -873,6 +909,26 @@ def head_checks(rows):
     return {n: c for n, (_, c) in latest.items()}
 
 
+def required_paths(rules):
+    """The workflow paths the base branch's `workflows` rules require
+    (#842, #1500), sorted. Pure."""
+    paths = set()
+    for rule in rules or []:
+        if isinstance(rule, dict) and rule.get("type") == "workflows":
+            params = rule.get("parameters") or {}
+            paths |= {w.get("path") for w in params.get("workflows") or [] if isinstance(w, dict) and w.get("path")}
+    return sorted(paths)
+
+
+def of_required(path, paths):
+    """Whether a run's PATH is one of PATHS, the required workflows': a
+    required workflow's run may name its path from its own repository
+    (owner/repo/.github/workflows/x.yml@ref), so the path is its ending.
+    Pure."""
+    path = str(path or "").split("@", 1)[0]
+    return any(path == p or path.endswith("/" + p) for p in paths or ())
+
+
 def required_of(rules, runs, rows):
     """The check names the base branch requires (#842), sorted: its rules'
     `required_status_checks` contexts, and the checks of every job of a
@@ -880,19 +936,12 @@ def required_of(rules, runs, rows):
     told by their check suite: the runs at the head (RUNS, the Actions
     API's `workflow_runs`) of that workflow's path. Pure."""
     names = set()
-    paths = set()
+    paths = required_paths(rules)
     for rule in rules or []:
         params = (rule or {}).get("parameters") or {}
         if rule.get("type") == "required_status_checks":
             names |= {c.get("context") for c in params.get("required_status_checks") or [] if c.get("context")}
-        elif rule.get("type") == "workflows":
-            paths |= {w.get("path") for w in params.get("workflows") or [] if w.get("path")}
-    # A required workflow's run may name its path from its own repository
-    # (owner/repo/.github/workflows/x.yml@ref): the path is its ending.
-    def of_rule(path):
-        path = (path or "").split("@", 1)[0]
-        return any(path == p or path.endswith("/" + p) for p in paths)
-    suites = {r.get("check_suite_id") for r in runs or [] if of_rule(r.get("path"))}
+    suites = {r.get("check_suite_id") for r in runs or [] if of_required(r.get("path"), paths)}
     names |= {r["name"] for r in rows or [] if r.get("name") and ((r.get("check_suite") or {}).get("id") in suites - {None})}
     return sorted(names)
 
@@ -2225,8 +2274,8 @@ OPEN_PRS = """query($o: String!, $n: String!, $endCursor: String) {
   repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo { hasNextPage endCursor }
     nodes {
-    number isDraft headRefOid
-    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
+    number isDraft headRefOid baseRefName isCrossRepository author { login } labels(first: 30) { nodes { name } }
+    commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
 }"""
@@ -2469,6 +2518,161 @@ def sweep_decision_rerun(repo, latest_ref):
             failed.append(n)
     return failed
 
+
+
+# #1500: a required workflow that GitHub did not start at a head.
+STARTUP_FAILURE = "startup_failure"
+REQUIRED_START_COMMIT = "chore: start the required workflow again"
+# A head younger than this may have its run on its way: no run is not yet
+# a run that did not start.
+REQUIRED_START_GRACE_MINUTES = 15
+
+
+def required_start_step(paths, runs, pr, board, now=None):
+    """What the hourly sweep does about the required workflows at a pull
+    request's head (#1500): (what, why, run id). PATHS, the workflow paths
+    the base's `workflows` rules require (required_paths); RUNS, the
+    Actions runs at the head (`workflow_runs`); PR, its number, head,
+    isDraft, isCrossRepository and `own` (the autopilot's, not claimed);
+    BOARD, its board. For each required path, its latest run at the head:
+    - queued, in progress, or completed with any other conclusion than
+      `startup_failure` (a failure is the pipeline's and head-checks'):
+      nothing for it;
+    - `startup_failure` on its first attempt: `rerun`, that run (C1);
+    - none at all (C2), or `startup_failure` on a later attempt: `push`,
+      one empty commit on the autopilot's own branch (the ruleset's
+      workflow runs on a push alone), when the branch is in the
+      repository, no round holds it and the sweep did not push this head
+      already (`required_push_head`); else `unstarted`. No run at a head
+      committed (`committed`, ISO) less than REQUIRED_START_GRACE_MINUTES
+      ago is nothing yet: its run may be on its way.
+    `clear` when every required workflow started and the board still says
+    one did not at this head; "" for nothing (a draft, no required
+    workflow). Pure but for the clock (`now`, ISO, for a round's hold)."""
+    head = str((pr or {}).get("head") or "")
+    board = board if isinstance(board, dict) else {}
+    if not paths or not head or (pr or {}).get("isDraft", True):
+        return "", "no required workflow to start" if not paths else "a draft, or no head: nothing to start", None
+    for path in sorted(paths):
+        mine = [r for r in runs or [] if isinstance(r, dict) and of_required(r.get("path"), [path])]
+        last = max(mine, key=lambda r: int(r.get("id") or 0)) if mine else None
+        if last is not None and not (str(last.get("status") or "") == "completed" and str(last.get("conclusion") or "") == STARTUP_FAILURE):
+            continue
+        if last is None and _young(pr.get("committed"), now):
+            return "", f"`{path}` has no run yet at {head[:12]}, pushed less than {REQUIRED_START_GRACE_MINUTES} minutes ago: the next sweep looks again", None
+        if last is not None and int(last.get("run_attempt") or 1) <= 1:
+            return "rerun", f"`{path}` ended in {STARTUP_FAILURE} at {head[:12]}: its run {last.get('id')} runs again", last.get("id")
+        what = f"`{path}` {'ended in ' + STARTUP_FAILURE + ' again' if last is not None else 'has no run'} at {head[:12]}"
+        rid = last.get("id") if last else None
+        if not pr.get("own") or pr.get("isCrossRepository", True) is not False:
+            return "unstarted", f"{what}, on a branch that is not the autopilot's: a person finds why GitHub did not start it", rid
+        if board.get("required_push_head") == head:
+            return "unstarted", f"{what}, after the sweep's own push: a person finds why GitHub did not start it", rid
+        hold = merge_hold_of(board.get("round_running"), board.get("lost_round"), now)
+        if hold:
+            return "unstarted", f"{what}, and {hold}: nothing is pushed under it", rid
+        return "push", f"{what}: one empty commit starts it", rid
+    if board.get("required_unstarted_head") == head:
+        return "clear", "every required workflow started at this head", None
+    return "", "every required workflow started at this head", None
+
+
+def _young(at, now=None):
+    """Whether the ISO time AT is less than REQUIRED_START_GRACE_MINUTES
+    before NOW (ISO; the clock when empty). An unread time is not young.
+    Pure but for the clock."""
+    try:
+        when = datetime.datetime.fromisoformat(str(at or "").replace("Z", "+00:00"))
+        ref = datetime.datetime.fromisoformat(str(now).replace("Z", "+00:00")) if now else datetime.datetime.now(datetime.timezone.utc)
+    except ValueError:
+        return False
+    if when.tzinfo is None or ref.tzinfo is None:
+        return False
+    return ref - when < datetime.timedelta(minutes=REQUIRED_START_GRACE_MINUTES)
+
+
+def _read_share(name, item):
+    """One `repo#n` line in the read-share file the sweep's step names in
+    env NAME (#1437); nothing without one."""
+    path = os.environ.get(name, "")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(item + "\n")
+
+
+def sweep_required_start(repo, now=None):
+    """`sweep required-start` (#1500): for each open, non-draft pull
+    request of REPO, required_start_step on its base's required workflows
+    and the runs at its head; a `rerun` re-runs that run (`actions:
+    write`), a `push` makes one empty commit through the API (review_push)
+    and writes `required_push_head`; `unstarted`, or a re-run or push
+    GitHub refuses, writes `required_unstarted_head` on its board, which
+    the waiting view reads. A board edited by hand starts nothing (#802).
+    Returns the pull requests it could not read, each also in the
+    READ_UNREAD file (#1437)."""
+    owner, _, name = repo.partition("/")
+    data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
+    nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+    failed, rules = [], {}
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("isDraft", True):
+            continue
+        n, head, base = node.get("number"), str(node.get("headRefOid") or ""), str(node.get("baseRefName") or "")
+        _read_share("READ_SEEN", f"{repo}#{n}")
+        try:
+            if base not in rules:
+                got = json.loads(gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(base, safe='')}?per_page=100") or "[]")
+                rules[base] = required_paths(got if isinstance(got, list) else [])
+            paths = rules[base]
+            runs = []
+            if paths:
+                runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") or "{}").get("workflow_runs") or []
+                st, intact = board_state(repo, n, "pr")
+        except (RuntimeError, ValueError, AttributeError) as err:
+            print(f"::warning::#{n}: its required workflows could not be read ({str(err)[:200]}); the next sweep tries again.")
+            _read_share("READ_UNREAD", f"{repo}#{n}")
+            failed.append(n)
+            continue
+        if not paths:
+            print(f"#{n}: nothing: its base requires no workflow.")
+            continue
+        if not intact:
+            print(f"#{n}: its board was edited by hand: nothing started.")
+            continue
+        labels = {l.get("name") for l in ((node.get("labels") or {}).get("nodes") or []) if isinstance(l, dict)}
+        commits = (node.get("commits") or {}).get("nodes") or []
+        committed = (((commits[-1] if commits else {}) or {}).get("commit") or {}).get("committedDate")
+        pr = {"number": n, "head": head, "isDraft": False, "isCrossRepository": node.get("isCrossRepository") is not False, "committed": committed,
+              "own": autopilots_own(node) and CLAIMED not in labels}
+        what, why, run_id = required_start_step(paths, runs, pr, st, now)
+        print(f"#{n}: {what or 'nothing'}: {why}")
+        keys = {}
+        if what == "rerun":
+            try:
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun")
+                print(f"#{n}: run {run_id} runs again at {head[:12]}.")
+            except RuntimeError as err:
+                print(f"::warning::#{n}: GitHub refused to re-run run {run_id} ({str(err)[:200]}): its board says the required workflow did not start.")
+                what = "unstarted"
+        elif what == "push":
+            try:
+                pushed = review_push(repo, n, message=REQUIRED_START_COMMIT)
+                print(f"#{n}: one empty commit, {pushed[:12]}, on its branch starts the required workflow.")
+                keys["required_push_head"] = pushed
+            except (RuntimeError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::#{n}: GitHub refused the empty commit ({str(err)[:200]}): its board says the required workflow did not start.")
+                what = "unstarted"
+        if what == "unstarted" and st.get("required_unstarted_head") != head:
+            keys["required_unstarted_head"] = head
+        elif what == "clear":
+            keys["required_unstarted_head"] = None
+        if keys:
+            try:
+                set_board(repo, n, "pr", **keys)
+            except RuntimeError as err:
+                print(f"::warning::{str(err)[:200]}")
+                failed.append(n)
+    return failed
 
 SILENT = "<!-- dx-autopilot-silent -->"
 # #1345: a silent end the end sent back to the engine, with its run's log:
@@ -3079,6 +3283,69 @@ def core_can_move(draft, labels, lane_labels, blocked):
     if "accepted" not in labels and not labels & set(lane_labels or []):
         return False
     return not blocked
+
+
+def accept_queries(policy):
+    """#1438: the search qualifiers of the issues that may be accepted, read
+    from POLICY: `accepted` (a person's), one `lane:<name>` per lane that
+    accepts by policy with no parent, `has:parent-issue` when a lane is
+    recognised by its parent (the delegated lane's sub-issue carries no
+    label), and `autopilot:continue` (a start asked for). Being a candidate
+    is not acceptance: each one found goes through `autopilot.py accepted`.
+    A lane a person accepts needs `accepted`, which the first finds. Never
+    `accepted-by:policy` (#804). Pure."""
+    lanes = [(k, v) for k, v in ((policy or {}).get("lanes") or {}).items() if isinstance(v, dict) and v.get("accept") == "policy"]
+    out = ['label:"accepted"']
+    out += [f'label:"lane:{k}"' for k, v in lanes if not (v.get("origin") or {}).get("parent")]
+    if any((v.get("origin") or {}).get("parent") for _, v in lanes):
+        out.append("has:parent-issue")
+    out.append('label:"autopilot:continue"')
+    return out
+
+
+# Search gives 1000 results at most, 100 a page.
+SEARCH_CAP, SEARCH_PAGE = 1000, 100
+
+
+def candidates(queries, scope, search):
+    """#1438: the open issues each of QUERIES finds within SCOPE (`repo:o/r`
+    or `user:o`), as sorted unique (repo, number), and what it could not
+    give: [why] for a query whose search failed or found more than it gave
+    (search's cap), so the caller still works those read and then fails,
+    and [why] of the failed searches alone (a search down is no short
+    one: the CLI exits 4 for it, 3 for a short one).
+    SEARCH(q, page) -> {total_count, items: [{number, repository_url}]}
+    (raises when it fails). Pure but for SEARCH."""
+    found, short, failed = set(), [], []
+    for q in queries:
+        full, got, total, page = f"is:issue is:open {q} {scope}", 0, None, 1
+        try:
+            while True:
+                res = search(full, page)
+                total = int(res.get("total_count") or 0) if total is None else total
+                items = res.get("items") or []
+                for it in items:
+                    m = re.search(r"/repos/([^/]+/[^/]+)$", str(it.get("repository_url") or ""))
+                    if m and str(it.get("number") or "").isdigit():
+                        found.add((m.group(1), int(it["number"])))
+                got += len(items)
+                if len(items) < SEARCH_PAGE or got >= min(total, SEARCH_CAP):
+                    break
+                page += 1
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            short.append(f"the open issues of {q} could not be searched ({str(err)[:200]}), so one may be missed")
+            failed.append(short[-1])
+            continue
+        if total > got:
+            short.append(f"the search found {total} open issues of {q} and gave {got}: one past them is missed")
+    return sorted(found), short, failed
+
+
+def gh_search(q, page):
+    """One page of GitHub's issue search for Q (candidates' SEARCH), its
+    advanced search, which knows `has:parent-issue`."""
+    return json.loads(gh("api", "-X", "GET", "search/issues", "-f", f"q={q}", "-f", f"per_page={SEARCH_PAGE}", "-f", f"page={page}",
+                         "-f", "advanced_search=true") or "{}")
 
 
 def policy_lane_labels(policy=None):
@@ -3914,7 +4181,81 @@ def open_by_autopilot(prs, number):
                and str(number) in CLOSES_NUMBER.findall(p.get("body") or "") for p in prs or [])
 
 
-def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False):
+# #1438 C3: a missed start is asked for again with a backoff, up to
+# SWEEP_START_TRIES starts: SWEEP_START_BACKOFF_MINUTES after the first, twice
+# that after the second. After the last, the sweep says once on the issue,
+# with SWEPT_MARK, that the engine lost its start; it hands it to nobody.
+SWEEP_START_TRIES = 3
+SWEEP_START_BACKOFF_MINUTES = 60
+SWEPT_MARK = "<!-- dx-autopilot-swept -->"
+
+
+def swept_tries(board):
+    """How many times the sweep asked for the issue's start (#1438): its
+    board's `swept_tries`, a legacy `swept_start` with no count counting as
+    one. Pure."""
+    board = board if isinstance(board, dict) else {}
+    try:
+        n = int(board.get("swept_tries") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return max(n, 1 if board.get("swept_start") else 0)
+
+
+def swept_comment(tries, at):
+    """What the sweep says once on an issue whose start it asked for TRIES
+    times, the last at AT, with no run taking it (#1438 C3). Pure."""
+    return (f"{SWEPT_MARK}\n**The engine lost this issue's start.** The hourly sweep asked for it {tries} times, the last at {at}, "
+            "and no autopilot run took it up. It asks no more on its own: this is a gap of the engine, not a step anyone here has to take. "
+            "An answer, an edit or an acceptance that starts it still starts it as usual.\n\n" + AI_LINE)
+
+
+# #1438 C4: an `autopilot:continue` that waited this long with no autopilot
+# run queued or in progress is taken off and added again by the sweep, its
+# new labeled event the start asked again; CONTINUE_RESETS times at most per
+# issue (`continue_resets` on its board), so a continue every run refuses
+# is not asked for every hour.
+CONTINUE_STALE_MINUTES = 60
+CONTINUE_RESETS = 3
+
+
+def continue_stale(labeled_at, busy, now=None):
+    """Whether an issue's `autopilot:continue` is stale (#1438 C4): added at
+    LABELED_AT (its last LabeledEvent, UTC `%Y-%m-%dT%H:%M:%SZ`) at least
+    CONTINUE_STALE_MINUTES before NOW, with no autopilot run of it queued or
+    in progress (BUSY, runs-busy's ids; any text, a read that failed,
+    counts as busy, so it never doubles a run). A time that cannot be read
+    is not stale. Pure."""
+    if str(busy or "").strip():
+        return False
+    try:
+        at = datetime.datetime.strptime(str(labeled_at), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return False
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return now - at >= datetime.timedelta(minutes=CONTINUE_STALE_MINUTES)
+
+
+def continue_held(labels, holder, closed):
+    """Why an issue's stale `autopilot:continue` is left as it is (#1438 C4,
+    #1497's review), or "" when it may be asked again: the holds `sweep
+    start` applies to a missed start, which the run would refuse all the
+    same: `needs-human` (a stop that waits on a person), a claim, a person
+    who holds it (HOLDER, `autopilot.py holder`'s why; any text holds), and
+    an autopilot pull request of it a person closed unmerged (CLOSED). Pure."""
+    labels = list(labels or ())
+    if "needs-human" in labels:
+        return "the autopilot stopped and a person has it (`needs-human`)"
+    if "claimed" in labels:
+        return "a person claimed it (`claimed`)"
+    if str(holder or "").strip():
+        return str(holder).strip()
+    if closed:
+        return "a person closed its autopilot pull request unmerged"
+    return ""
+
+
+def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None):
     """Whether the hourly sweep starts an accepted issue whose start was
     missed (#1002 C3, autopilot-sweep.yml). Pure. `step`: next-step's answer
     from the issue's state (a hold, an unmatched seal, a question asked, a
@@ -3922,18 +4263,29 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False):
     `board`: its board; `labels`: its labels; `busy`: runs-busy's ids (or
     any text when they could not be read); `closed`: a person closed its
     autopilot pull request unmerged; `drafted`: its autopilot pull request
-    is open. Only next-step's start (`spec` or
-    `draft`, as `start`), once (`swept_start`), with no wait of the sweep's
-    other passes on its board, no `needs-human` (C4: a claim, an assignee,
-    a question asked already make next-step wait), no continue already
-    asked for and no run
-    queued or in progress. Returns (what, why): `start` or ""."""
+    is open. Only next-step's start (`spec` or `draft`, as `start`), with
+    no wait of the sweep's other passes on its board, no `needs-human` (C4:
+    a claim, an assignee, a question asked already make next-step wait), no
+    continue already asked for and no run queued or in progress. #1438 C3:
+    started again once the backoff since the last (`swept_start`) passed,
+    up to SWEEP_START_TRIES starts (`swept_tries`); after the last, `say`,
+    once (`swept_said`). Returns (what, why): `start`, `say` or ""."""
     step, board, labels = step or {}, board if isinstance(board, dict) else {}, list(labels or ())
-    held = [k for k in SWEEP_HELD_KEYS if board.get(k) not in (None, False, "", [])]
-    if "swept_start" in held:
-        return "", f"the sweep already started it once ({board.get('swept_start')}): a person takes it from here"
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    held = [k for k in SWEEP_HELD_KEYS if k != "swept_start" and board.get(k) not in (None, False, "", [])]
     if held:
         return "", f"its board says `{held[0]}`: the sweep's other pass has it"
+    tries = swept_tries(board)
+    if tries >= SWEEP_START_TRIES and board.get("swept_said"):
+        return "", f"the sweep asked for its start {tries} times and said so ({board.get('swept_said')})"
+    if 0 < tries < SWEEP_START_TRIES:
+        wait = datetime.timedelta(minutes=SWEEP_START_BACKOFF_MINUTES * 2 ** (tries - 1))
+        try:
+            last = datetime.datetime.strptime(str(board.get("swept_start")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            last = None  # a time that cannot be read waits for nothing: the tries are capped
+        if last is not None and now - last < wait:
+            return "", f"the sweep asked for its start {tries} time(s), the last at {board.get('swept_start')}: it asks again {int(wait.total_seconds() // 60)} minutes after"
     if "autopilot:continue" in labels:
         return "", "a continue is already asked for"
     if "needs-human" in labels:
@@ -3948,7 +4300,9 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False):
         return "", str(step.get("why") or "next-step starts nothing")
     if str(busy or "").strip():
         return "", "an autopilot run of it is queued or in progress, or its runs could not be read"
-    return "start", f"a missed start: {step.get('why')}"
+    if tries >= SWEEP_START_TRIES:
+        return "say", f"a missed start the sweep asked for {tries} times: it says so once and asks no more"
+    return "start", f"a missed start{f' (try {tries + 1} of {SWEEP_START_TRIES})' if tries else ''}: {step.get('why')}"
 
 
 # The autopilot's refusal of an accepted issue for its shape (#699 C2): said
@@ -7733,6 +8087,16 @@ A class on html.
                        {"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/p.yml"}]}}],
                       [{"path": "O/.github/.github/workflows/p.yml@refs/tags/v7", "check_suite_id": 9}, {"path": ".github/workflows/q.yml", "check_suite_id": 8}],
                       [{"name": "t / T", "check_suite": {"id": 9}}, {"name": "q", "check_suite": {"id": 8}}]), ["t / T", "x"])
+    p1500 = {"number": 5, "head": "a" * 40, "isDraft": False, "isCrossRepository": False, "own": True}
+    r1500 = {"id": 7, "path": "O/.github/.github/workflows/p.yml@refs/heads/main", "status": "completed", "conclusion": "startup_failure", "run_attempt": 1}
+    check("#1500 C1 a required workflow that ended in startup_failure runs again",
+          required_start_step([".github/workflows/p.yml"], [r1500], p1500, {})[::2], ("rerun", 7))
+    check("#1500 C2 no run of the required workflow at the autopilot's head: one empty commit",
+          required_start_step([".github/workflows/p.yml"], [], p1500, {})[0], "push")
+    check("#1500 C2 never on a branch that is not the autopilot's",
+          required_start_step([".github/workflows/p.yml"], [], dict(p1500, own=False), {})[0], "unstarted")
+    check("#1500 C3 a required workflow that succeeded at the head starts nothing",
+          required_start_step([".github/workflows/p.yml"], [dict(r1500, conclusion="success")], p1500, {})[0], "")
     check("#842 C2 decide's evidence: a read that failed is no check", check_evidence({"HEAD_CHECKS": "/nonexistent", "TITLE": "fix: x"}, "o/r")["head_checks"], {})
     check("decide: a test the pull request does not touch proves nothing", ok(files=["header.php"]), False)
     check("decide: never a pull request someone else opened", decide(pol, spec, "medium", "medium", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "", "soydiloreto")[0], False)
@@ -8905,12 +9269,33 @@ A class on html.
            model_limit_step({"model_limited": {"reset": t1330, "job": "fix"}}, now=t1330 + 1)[0], model_limit_step({}, now=t1330)[0]),
           ("", "rerun", "continue", ""))
     s1002 = {"issue": {"state": "OPEN", "labels": ["accepted"]}, "lane": "human-issue", "may_start": [True, "ready"], "seal": "match", "spec": True}
-    check("#1002 C3: the sweep starts a missed start once, with no run, no continue, no wait and no draft a person closed",
+    t1438 = datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc)
+    check("#1002 C3: the sweep starts a missed start, with no run, no continue, no wait and no draft a person closed",
           (sweep_start(next_step(s1002), {}, ["accepted"])[0], sweep_start(next_step(dict(s1002, spec=False)), {})[0],
-           sweep_start(next_step(s1002), {"swept_start": "t"})[0], sweep_start(next_step(s1002), {"core_wait": ["a"]})[0],
+           sweep_start(next_step(s1002), {"swept_start": "2026-12-01T09:30:00Z"}, now=t1438)[0], sweep_start(next_step(s1002), {"core_wait": ["a"]})[0],
            sweep_start(next_step(s1002), {}, ["autopilot:continue"])[0], sweep_start(next_step(s1002), {}, busy="7")[0],
            sweep_start(next_step(s1002), {}, closed=True)[0], sweep_start(next_step(dict(s1002, seal="changed")), {})[0]),
           ("start", "start", "", "", "", "", "", ""))
+    # #1438 C3: again after the backoff (60, then 120 minutes), three times
+    # at most; then said once, never a person's step.
+    check("#1438 C3: a lost start asked again after its backoff, then said once",
+          [sweep_start(next_step(s1002), b, now=t1438)[0] for b in (
+              {"swept_start": "2026-12-01T08:59:00Z"}, {"swept_start": "2026-12-01T08:01:00Z", "swept_tries": 2},
+              {"swept_start": "2026-12-01T07:59:00Z", "swept_tries": 2}, {"swept_start": "2026-12-01T07:00:00Z", "swept_tries": 3},
+              {"swept_start": "2026-12-01T07:00:00Z", "swept_tries": 3, "swept_said": "x"})],
+          ["start", "", "start", "say", ""])
+    # #1438 C4: a continue an hour old with no run is stale; a run busy or
+    # unread, or a time that cannot be read, never.
+    check("#1438 C4: a stale continue",
+          [continue_stale("2026-12-01T08:59:00Z", b, t1438) for b in ("", "7", "(unreadable)")]
+          + [continue_stale("2026-12-01T09:01:00Z", "", t1438), continue_stale(None, "", t1438)],
+          [True, False, False, False, False])
+    # #1497's review: the holds of a missed start hold a stale continue too.
+    check("#1438 C4: a held issue's stale continue is left",
+          [bool(continue_held(l, h, c)) for l, h, c in (
+              (["accepted", "autopilot:continue"], "", False), (["accepted", "needs-human"], "", False),
+              (["accepted", "claimed"], "", False), (["accepted"], "it is assigned to @alice", False), (["accepted"], "", True))],
+          [False, True, True, True, True])
     check("#1002 C4: the sweep starts nothing a person stopped (`needs-human`), claimed or holds as its assignee",
           (sweep_start(next_step(s1002), {}, ["accepted", "needs-human"])[0],
            sweep_start(next_step(dict(s1002, issue={"state": "OPEN", "labels": ["accepted", "claimed"]})), {}, ["accepted", "claimed"])[0],
@@ -9042,6 +9427,26 @@ Clamp the value in Sum::add.
     check("#189 lane: a sub-issue a person accepted is worked under human-issue", which_lane(pol, sub, None, "DiluxOne/x", "")[0], LANE)
     adopt_issue = gql(["accepted", "lane:adopt"], [("accepted", "User", "soydiloreto")], author="dilux-bot[bot]", body=prd)
     check("#562 lane: an Adopt issue a maintainer accepted is never the autopilot's", which_lane(pol, adopt_issue, None, "DiluxOne/.github", "")[0], None)
+    # #1438 C1: the one predicate of acceptance: a lane and a matching seal,
+    # or a delegated sub-issue still unsealed; nothing else.
+    check("#1438 acceptance: a lane and its seal",
+          [acceptance(*a)[0] for a in (("delegated", "w", "unsealed"), ("delegated", "w", "match"), (LANE, "w", "match"),
+                                       (LANE, "w", "unsealed"), ("delegated", "w", "changed"), (LANE, "w", ""), (None, "w", "match"))],
+          [True, True, True, False, False, False, False])
+    # #1438 C2: the candidates' searches, read from the policy: a person's,
+    # each policy lane's, a sub-issue, a continue; never accepted-by:policy.
+    check("#1438 accept-queries: from the policy",
+          accept_queries({"lanes": {"p": {"accept": "policy"}, "d": {"accept": "policy", "origin": {"parent": "x"}}, "h": {"accept": "human"}}}),
+          ['label:"accepted"', 'label:"lane:p"', "has:parent-issue", 'label:"autopilot:continue"'])
+    page = {"total_count": 101, "items": [{"number": i, "repository_url": "https://api.github.com/repos/o/r"} for i in range(100)]}
+    check("#1438 candidates: every page read, a short search said",
+          (candidates(["q"], "repo:o/r", lambda q, p: page if p == 1 else {"items": [{"number": 100, "repository_url": "https://api.github.com/repos/o/r"}]})[0][-1:],
+           candidates(["q"], "repo:o/r", lambda q, p: dict(page, total_count=2000) if p < 11 else {})[1:]),
+          ([("o/r", 100)], (["the search found 2000 open issues of q and gave 1000: one past them is missed"], [])))
+    def _down(q, p):
+        raise RuntimeError("HTTP 502")
+    check("#1438 candidates: a failed search is said as failed, not only short",
+          [len(x) for x in candidates(["q"], "repo:o/r", _down)], [0, 1, 1])
     check("#84 lane: nobody accepted it, nothing starts", which_lane(pol, gql(["bug"], [], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("#84 lane: a bot's `accepted` is nobody's acceptance", which_lane(pol, gql(["accepted"], [("accepted", "Bot", "dilux-bot")], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("C2 (#564) lane: a maintainer's own Bug, sealed so by the triage, is worked under human-issue",
@@ -14376,6 +14781,17 @@ def main(argv):
             print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1
         return 1 if failed else 0
+    if argv[:2] == ["sweep", "required-start"]:
+        # #1500: the open pull requests of GITHUB_REPOSITORY whose required
+        # workflow did not start at their head (sweep_required_start):
+        # re-run, pushed again on the autopilot's own branch, or named on
+        # the board. Exit 1 when one could not be read.
+        try:
+            failed = sweep_required_start(repo)
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
     if argv[:2] == ["sweep", "rate-limited"]:
         # An accepted issue's board on stdin (#925), its labels in LABELS
         # (comma-separated): `continue` or nothing, then a tab and why.
@@ -14391,7 +14807,8 @@ def main(argv):
         # An accepted issue's missed start (#1002 C3): {step: next-step's
         # answer, board, labels, busy: runs-busy's ids, prs: `gh pr list
         # --state all --label autopilot`'s JSON, number} on stdin; prints
-        # `start` or nothing, then a tab and why.
+        # `start`, `say` (#1438 C3: its tries spent) or nothing, then a tab
+        # and why.
         try:
             got = json.load(sys.stdin)
         except ValueError as err:
@@ -14402,6 +14819,56 @@ def main(argv):
         what, why = sweep_start(got.get("step") or {}, got.get("board") or {}, got.get("labels") or [], got.get("busy") or "",
                                 closed_by_person(prs, got.get("number")), open_by_autopilot(prs, got.get("number")))
         print(f"{what}\t{why}")
+        return 0
+    if argv[:1] == ["continue-held"]:
+        # #1438 C4, #1497's review: whether issue NUMBER's stale continue is
+        # left for a hold (continue_held): LABELS its labels (JSON), HOLDER
+        # `holder`'s why when a person holds it, PRS a file of `gh pr list
+        # --state all --label autopilot`'s JSON. Exit 0 when nothing holds
+        # it, 1 when something does (why on stdout).
+        try:
+            labels = json.loads(os.environ.get("LABELS") or "[]")
+            with open(os.environ.get("PRS") or os.devnull, encoding="utf-8") as fh:
+                prs = json.loads(fh.read() or "[]")
+        except (OSError, ValueError) as err:
+            print(f"its labels or its pull requests could not be read ({str(err)[:200]})")
+            return 1
+        why = continue_held(labels if isinstance(labels, list) else [], os.environ.get("HOLDER", ""),
+                            closed_by_person(prs if isinstance(prs, list) else [], number))
+        print(why or "nothing holds it")
+        return 1 if why else 0
+    if argv[:1] == ["continue-stale"]:
+        # #1438 C4: whether issue NUMBER's `autopilot:continue` is stale
+        # (continue_stale), its last labeled event read from GitHub, BUSY
+        # runs-busy's ids (any text when unread), BOARD its board (JSON,
+        # for `continue_resets`): exit 0 when it is, 1 when not, 2 when the
+        # issue could not be read; prints why.
+        try:
+            issue = autonomy.read_issue(repo, number) or {}
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"#{number} could not be read ({str(err)[:200]})")
+            return 2
+        event = autonomy.last_label_event(issue, "autopilot:continue") or {}
+        at = event.get("createdAt") if event.get("__typename") == "LabeledEvent" else None
+        try:
+            board = json.loads(os.environ.get("BOARD") or "{}")
+            resets = int((board if isinstance(board, dict) else {}).get("continue_resets") or 0)
+        except (ValueError, TypeError):
+            resets = 0
+        if resets >= CONTINUE_RESETS:
+            print(f"its continue was asked again {resets} times already: the sweep asks no more")
+            return 1
+        busy = os.environ.get("BUSY", "")
+        if continue_stale(at, busy):
+            print(f"its continue was added at {at} and no autopilot run of it is queued or in progress")
+            return 0
+        print("an autopilot run of it is queued or in progress, or its runs could not be read" if busy.strip()
+              else f"its continue, added at {at or 'a time that could not be read'}, is not {CONTINUE_STALE_MINUTES} minutes old with no run")
+        return 1
+    if argv[:1] == ["swept-comment"]:
+        # #1438 C3: what the sweep says once on an issue whose start it
+        # asked for TRIES times, the last at AT.
+        print(swept_comment(os.environ.get("TRIES", str(SWEEP_START_TRIES)), os.environ.get("AT", "")))
         return 0
     if argv[:1] == ["sweep"]:
         # One open autopilot pull request after a merge into main (#561 C2):
@@ -15682,6 +16149,46 @@ def main(argv):
         if name:
             print(f"#{number}: lane {name}, {why}", file=sys.stderr)
         return 0 if name else 1
+    if argv[:1] == ["accepted"]:
+        # #1438: whether issue NUMBER is accepted (acceptance(), the one
+        # predicate): exit 0 when it is, 1 when not, 2 when it could not be
+        # read; prints why. Its body and its seal are read now, never BODY.
+        try:
+            issue = autonomy.read_issue(repo, number)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"#{number} could not be read ({str(err)[:200]})")
+            return 2
+        if not issue:
+            print(f"#{number} could not be read")
+            return 2
+        own, own_why = own_bug_status(repo, number, issue)
+        name, why = which_lane(pol, issue, autonomy.read_run(issue, repo), repo, var, own, own_why)
+        try:
+            rc = _receipts()
+            seal = rc.verdict(issue.get("body") or "", rc.last_seal(repo, number))
+        except Exception as err:  # noqa: BLE001 — a seal that cannot be read is no acceptance
+            print(f"::warning::#{number}'s seal could not be read ({str(err)[:200]}).", file=sys.stderr)
+            seal = ""
+        ok, why = acceptance(name, why, seal)
+        print(f"#{number}: {why}")
+        return 0 if ok else 1
+    if argv[:1] == ["accept-queries"]:
+        # #1438: the search qualifiers of the candidates, one per line.
+        print("\n".join(accept_queries(pol)))
+        return 0
+    if argv[:1] == ["candidates"]:
+        # #1438: `repo number` of each open issue accept-queries finds in
+        # REPO (OWNER/NAME), else in OWNER's repositories; exit 4 when a
+        # search failed, 3 when one gave less than it found (those read are
+        # still printed, for the caller to work and then fail), named on
+        # stderr.
+        scope = f"repo:{os.environ['REPO']}" if os.environ.get("REPO") else f"user:{os.environ.get('OWNER', '')}"
+        found, short, failed = candidates(accept_queries(pol), scope, gh_search)
+        for r, n in found:
+            print(f"{r} {n}")
+        for why in short:
+            print(f"::warning::{why}.", file=sys.stderr)
+        return 4 if failed else 3 if short else 0
     if argv[:1] == ["may-start"]:
         no_way = bug_refusal(repo, lane_name, os.environ.get("ISSUE_TYPE"), os.environ.get("REPO_POLICY", ""))
         ok, why = may_start(pol, body, var, lane_name, no_way)

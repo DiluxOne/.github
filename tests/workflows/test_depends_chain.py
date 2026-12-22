@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 
+from accepted_fx import graphql_case, person_issue, seal, write_issues
 from steps import ROOT, run, step
 
 AUTOPILOT = ROOT / "scripts" / "autopilot.py"
@@ -72,8 +73,7 @@ def test_a_closed_starts_b_and_c_still_waits_for_b(tmp_path):
 GH = r"""
 case "$*" in
   *"issues/1/dependencies/blocking"*) printf 'o/r#2\n' ;;
-  "api repos/o/r/issues/2 --jq [.labels[].name] | join(\",\")") echo "accepted,type:feature" ;;
-esac
+{graphql}esac
 """
 
 
@@ -81,7 +81,10 @@ def test_a_closing_asks_for_the_sweep_of_b_alone(tmp_path):
     fx = tmp_path / "api.json"
     fx.write_text(json.dumps(api("closed", "completed")), encoding="utf-8")
     s = step("issue-triage.yml", "unblocked", job="unblock")
-    ran = run(s, tmp_path, stubs={"gh": GH}, env={"GH_TOKEN": "t", "NUMBER": "1", "GITHUB_REPOSITORY": "o/r", "DX_API_FIXTURE": str(fx),
+    # #1438: #2 is accepted by the one predicate (a person's `accepted`, its seal).
+    seal(tmp_path / "receipts", 2)
+    gh = GH.replace("{graphql}", graphql_case(write_issues(tmp_path / "gql", {2: person_issue(2)})))
+    ran = run(s, tmp_path, stubs={"gh": gh}, env={"GH_TOKEN": "t", "NUMBER": "1", "GITHUB_REPOSITORY": "o/r", "DX_API_FIXTURE": str(fx),
                                                   "RECEIPTS_FIXTURE": str(tmp_path / "receipts")})
     assert ran.code == 0, ran.stdout + ran.stderr
     assert ran.output.get("start", "").split() == ["o/r#2"], ran.stdout + ran.stderr

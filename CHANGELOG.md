@@ -2,11 +2,42 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.50.7](https://github.com/DiluxOne/.github/releases/tag/v7.50.7) · 2026-12-22
+
+### Fixes
+
+- a required workflow that failed to start blocks a green pull reque… ([#1501](https://github.com/DiluxOne/.github/pull/1501))
+- the self-tests time out at 45 minutes, below the queue's 60 ([#1511](https://github.com/DiluxOne/.github/pull/1511))
+
+### Maintenance
+
+- release v7.50.6 ([#1513](https://github.com/DiluxOne/.github/pull/1513))
+
+## [7.50.6](https://github.com/DiluxOne/.github/releases/tag/v7.50.6) · 2026-12-22
+
+### Fixes
+
+- test first cannot start wp-env for a plugin that needs a sibling p… ([#1507](https://github.com/DiluxOne/.github/pull/1507))
+
+## [7.50.5](https://github.com/DiluxOne/.github/releases/tag/v7.50.5) · 2026-12-22
+
+### Fixes
+
+- the sweep ends green when it read no pull request, and the watch m… ([#1491](https://github.com/DiluxOne/.github/pull/1491))
+
+### Maintenance
+
+- release v7.50.5 ([#1499](https://github.com/DiluxOne/.github/pull/1499))
+
 ## [7.50.4](https://github.com/DiluxOne/.github/releases/tag/v7.50.4) · 2026-12-22
 
 ### Fixes
 
 - a release that changes the merge decision never re-decides waiting… ([#1490](https://github.com/DiluxOne/.github/pull/1490))
+
+### Maintenance
+
+- release v7.50.4 ([#1495](https://github.com/DiluxOne/.github/pull/1495))
 
 ## [7.50.3](https://github.com/DiluxOne/.github/releases/tag/v7.50.3) · 2026-12-21
 

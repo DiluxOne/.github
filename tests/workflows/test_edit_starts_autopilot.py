@@ -1,8 +1,9 @@
 """An edit that makes an accepted issue pass starts the autopilot, with no
 label (#699 C2). The autopilot that refuses an accepted issue for its shape
 (G1) says so on the issue, once, with the refusal mark, and notes it on the
-issue's board (`shape_refused`); an `edited` event of an issue that carries
-`accepted` or `accepted-by:policy` and that note runs next-step from the
+issue's board (`shape_refused`); an `edited` event of an issue that is
+accepted (#1438: `autopilot.py accepted`, the one predicate, whatever
+label, lane or parent made it so) and carries that note runs next-step from the
 issue's state, and a `spec` step (G1 passes now, the seal still matches, no
 Spec, no pull request, nobody holds it) starts the autopilot as an
 acceptance does. A change of the sealed PRD still needs `accepted` again
@@ -63,10 +64,10 @@ def test_the_edit_job_runs_next_step_on_an_accepted_issues_edit():
     job = jobs()["edit-start"]
     cond = " ".join(str(job["if"]).split())
     assert "github.event.action == 'edited'" in cond
-    assert "contains(github.event.issue.labels.*.name, 'accepted')" in cond
-    assert "contains(github.event.issue.labels.*.name, 'accepted-by:policy')" in cond
+    # #1438: no list of labels in the condition; the step reads the predicate.
+    assert "'accepted'" not in cond
     run = "\n".join(s.get("run", "") for s in job["steps"])
-    for piece in ("state get shape_refused", "autopilot.py lane", "autopilot.py holder", "receipts.py verify-prd",
+    for piece in ("autopilot.py accepted", "state get shape_refused", "autopilot.py lane", "autopilot.py holder", "receipts.py verify-prd",
                   "autopilot.py may-start", "autopilot.py taken", "autopilot.py next-step", "autopilot.py edit-starts",
                   "state set shape_refused="):
         assert piece in run, piece
