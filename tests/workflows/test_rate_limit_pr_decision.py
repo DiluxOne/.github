@@ -27,6 +27,10 @@ def load():
     spec = importlib.util.spec_from_file_location("merge_method_1533", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # The change's functions are there: at the base, an assertion that says
+    # which is missing, never an AttributeError.
+    missing = [n for n in ("rate_reset", "rate_held", "rate_limited", "RATE_KEYS") if not hasattr(mod, n)]
+    assert not missing, f"missing: {', '.join(missing)}"
     return mod
 
 
@@ -109,11 +113,13 @@ def install_step(s):
 def test_the_decision_waits_on_the_limit_and_notes_its_reset():
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
     steps = jobs["decide"]["steps"]
-    first = next(i for i, s in enumerate(steps) if CALLS_GH.search(str(s.get("run") or "")) and not install_step(s))
+    first = next((i for i, s in enumerate(steps) if CALLS_GH.search(str(s.get("run") or "")) and not install_step(s)), None)
+    assert first is not None
     installs = [i for i, s in enumerate(steps) if install_step(s)]
     assert installs and installs[0] < first, "the waiting gh is on PATH before the decision's first gh"
     assert str(steps[installs[0]]["env"]["TIMEOUT"]) == str(jobs["decide"]["timeout-minutes"])
     rate = steps[-1]
+    assert rate.get("id") == "rate" and "rate-limited" in (jobs["decide"].get("outputs") or {})
     assert rate.get("id") == "rate" and rate.get("if") == "always()" and "DX_RATE_NOTE" in rate["run"]
     assert "tr -dc 0-9" in rate["run"] and "cut -c1-12" in rate["run"]
     assert jobs["decide"]["outputs"]["rate-limited"] == "${{ steps.rate.outputs.reset }}"
@@ -121,7 +127,8 @@ def test_the_decision_waits_on_the_limit_and_notes_its_reset():
 
 def test_the_board_gets_the_reset_from_its_own_job_and_nobody_is_asked():
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
-    rl = jobs["rate-limited"]
+    rl = jobs.get("rate-limited")
+    assert rl, "auto-merge.yml has a rate-limited job"
     assert "decide" in (rl["needs"] if isinstance(rl["needs"], list) else [rl["needs"]])
     assert rl["if"].startswith("${{ always()") and "needs.decide.outputs.rate-limited" in rl["if"]
     assert "head.repo.full_name == github.repository" in rl["if"]
