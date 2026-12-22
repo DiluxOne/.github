@@ -113,3 +113,31 @@ def test_c1_the_matches_are_read_and_go_on_the_board():
     got = ap.red_checks_elsewhere_load("o/r", "7", "8", [MUTATION, UNIT], LOG, read=read, write=lambda repo, n, **k: written.append((n, k)))
     assert [m["issue"] for m in got] == [182]
     assert written == [("7", {"red_checks_elsewhere": got})]
+
+
+# C3: a red check nothing fixes is handled as today.
+def test_c3_no_match_changes_nothing(monkeypatch):
+    ap = autopilot()
+    assert matcher(ap)([UNIT], LOG, ISSUES, PRS) == []
+    assert matcher(ap)([], LOG, ISSUES, PRS) == []
+    assert ap.prompt_fix("o/r", "8", 2, 5, red_checks=[UNIT], elsewhere=[]) == ap.prompt_fix("o/r", "8", 2, 5, red_checks=[UNIT])
+    rc, pushed = push(ap, monkeypatch, {}, ["src/header.php", "scripts/mutate.py"])
+    assert rc == 0 and pushed == ["fix/7-header"]
+
+
+def test_c3_a_list_that_cannot_be_read_is_a_warning_and_no_match(capsys):
+    ap = autopilot()
+
+    def read(*args):
+        raise RuntimeError("HTTP 502")
+
+    assert ap.red_checks_elsewhere_load("o/r", "7", "8", [UNIT], LOG, read=read, write=lambda *a, **k: None) == []
+    assert "::warning::" in capsys.readouterr().err
+
+
+def test_c3_no_red_check_reads_nothing_and_clears_the_board():
+    ap = autopilot()
+    asked, written = [], []
+    got = ap.red_checks_elsewhere_load("o/r", "7", "8", [], LOG, read=lambda *a: asked.append(a) or "[]",
+                                       write=lambda repo, n, **k: written.append(k))
+    assert got == [] and asked == [] and written == [{"red_checks_elsewhere": None}]
