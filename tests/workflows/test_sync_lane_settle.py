@@ -27,6 +27,7 @@ def autonomy():
     mod = importlib.util.module_from_spec(spec)
     sys.path.insert(0, str(ROOT / "scripts"))
     spec.loader.exec_module(mod)
+    assert callable(getattr(mod, "settle", None)), "autonomy.py has no settle: the lane is not asked again"
     return mod
 
 
