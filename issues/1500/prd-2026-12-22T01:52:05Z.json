@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1500,
+  "prd_sha256": "34bf165b29fa01368c468180d6a65427cdbb889e0e4d885d54e0817e7b9a666a",
+  "prd": "### Problem\n\nFinished, green pull requests of every product can be held by GitHub for good after any release, with nothing in the engine's view that says why or starts them again: the merge the engine decides never happens.\n\n### Scope\n\n- The sweep detects a required workflow whose run at the head ended in `startup_failure` or is missing, and starts it again.\n- The waiting view says \"the required workflow did not start at its head\" for such a pull request.\n\n### Out of scope\n\n- Why the required workflow failed to start on those heads.\n\n### Acceptance criteria\n\nC1: Given an open pull request whose required workflow run at its head ended in `startup_failure`, when the sweep runs, then it starts that workflow again for the head.\nC2: Given an open pull request with no run of the required workflow at its head, when the sweep runs, then it starts it.\nC3: Given the required workflow succeeded at the head, when the sweep runs, then nothing is started for it.\nC4: Given a pull request whose required workflow could not be started, when its board is written, then it says the required workflow did not start at its head.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T01:52:05Z",
+  "policy": "DiluxOne/.github@cec39e5e5b2aef6c71fffe29ce64669fd9abddc5",
+  "how": "own-bug"
+}
