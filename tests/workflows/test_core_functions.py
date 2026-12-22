@@ -1,0 +1,72 @@
+"""#1512: the engine's core is shared by function, not by whole file. A Spec
+names a function of a core Python file as `path::function`; two autopilot
+pull requests wait for each other only when they change a common function
+of a core file, or one of them names (or changes outside any function) a
+whole core file. Pure `diff_functions`, `core_busy`, `core_undeclared` and
+`deciders.spec_entries`, and `core_others` with gh stood in."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def autopilot():
+    return load("autopilot_core_functions", "scripts/autopilot.py")
+
+
+def deciders():
+    return load("deciders_core_functions", "scripts/deciders.py")
+
+
+def body(*files):
+    return ("### Problem\n\nx\n\n### Spec: approach\n\nDo it.\n\n### Spec: files\n\n"
+            + "".join(f"- `{f}`\n" for f in files) + "- `docs/agents.md`\n\n### Spec: tests\n\n- C1 → tests/x.py\n")
+
+
+def hunk(func, line="    x = 1"):
+    """A diff of scripts/autopilot.py whose one hunk changes a line of FUNC."""
+    return ("diff --git a/scripts/autopilot.py b/scripts/autopilot.py\nindex 1..2 100644\n"
+            "--- a/scripts/autopilot.py\n+++ b/scripts/autopilot.py\n"
+            f"@@ -10,7 +10,7 @@ def {func}(repo, number):\n     a = 1\n     b = 2\n     c = 3\n-{line}\n+{line}2\n     d = 4\n")
+
+
+def pr(n, issue):
+    return {"number": n, "isDraft": False, "files": [{"path": "scripts/autopilot.py"}, {"path": "docs/agents.md"}],
+            "closingIssuesReferences": [{"number": issue}], "author": {"login": "dilux-bot"}}
+
+
+def others(ap, prs, bodies, diffs):
+    def read(*args):
+        if args[:2] == ("issue", "view"):
+            return json.dumps({"labels": [{"name": "accepted"}], "state": "OPEN", "body": bodies[int(args[2])]})
+        raise AssertionError(args)
+
+    return ap.core_others("o/r", prs, read=read, blocked_of=lambda repo, n: [], board_of=lambda repo, n: ({}, True),
+                          write=lambda repo, n, **k: None, lanes=[], core=ap.org.core(ap.org.load()), diff_of=lambda n: diffs[n])
+
+
+def test_c1_specs_that_name_different_functions_both_start():
+    ap, dec = autopilot(), deciders()
+    core = ap.org.core(ap.org.load())
+    one, two = body("scripts/autopilot.py::core_busy"), body("scripts/autopilot.py::prompt_spec")
+    assert dec.spec_entries(one)[0] == "scripts/autopilot.py::core_busy"
+    # who-decides and the impact check keep reading paths.
+    assert dec.spec_files(one)[0] == "scripts/autopilot.py"
+    # #20 started first (its pull request changes core_busy): #21 is not held by it ...
+    got = others(ap, [pr(30, 20)], {20: one}, {30: hunk("core_busy")})
+    assert set(got[0]["entries"]) >= {"scripts/autopilot.py::core_busy"}
+    assert "scripts/autopilot.py" not in got[0]["entries"]
+    assert ap.core_busy(dec.spec_entries(two), core, got) == 0
+    # ... and the other way round.
+    got = others(ap, [pr(31, 21)], {21: two}, {31: hunk("prompt_spec")})
+    assert ap.core_busy(dec.spec_entries(one), core, got) == 0
