@@ -162,7 +162,10 @@ def test_c4_one_concurrency_group_per_repository_for_the_hourly_and_the_dispatch
 def test_c4_the_hourly_list_is_the_repositories_with_something_to_sweep(tmp_path):
     gh = ('case "$*" in\n'
           '  "search prs --owner o --state open --label autopilot "*) printf "o/a\\no/b\\n" ;;\n'
-          '  "search issues --owner o --state open --label accepted "*) printf "o/b\\no/c\\n" ;;\n'
+          # #1438: the candidates of acceptance (autopilot.py candidates).
+          '  *search/issues*\'label:"accepted"\'*"-f page="*) echo \'{"total_count": 2, "items": ['
+          '{"number": 1, "repository_url": "https://api.github.com/repos/o/b"}, {"number": 2, "repository_url": "https://api.github.com/repos/o/c"}]}\' ;;\n'
+          '  *search/issues*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "search issues --owner o --state open --label autopilot:core-wait "*) echo "o/d" ;;\n'
           "esac\n")
     ran = steps.run(job_step("repos", "list"), tmp_path, stubs={"gh": gh}, env={"REPO": "", "OWNER": "o", "GH_TOKEN": "t"})

@@ -3040,6 +3040,64 @@ def core_can_move(draft, labels, lane_labels, blocked):
     return not blocked
 
 
+def accept_queries(policy):
+    """#1438: the search qualifiers of the issues that may be accepted, read
+    from POLICY: `accepted` (a person's), one `lane:<name>` per lane that
+    accepts by policy with no parent, `has:parent-issue` when a lane is
+    recognised by its parent (the delegated lane's sub-issue carries no
+    label), and `autopilot:continue` (a start asked for). Being a candidate
+    is not acceptance: each one found goes through `autopilot.py accepted`.
+    A lane a person accepts needs `accepted`, which the first finds. Never
+    `accepted-by:policy` (#804). Pure."""
+    lanes = [(k, v) for k, v in ((policy or {}).get("lanes") or {}).items() if isinstance(v, dict) and v.get("accept") == "policy"]
+    out = ['label:"accepted"']
+    out += [f'label:"lane:{k}"' for k, v in lanes if not (v.get("origin") or {}).get("parent")]
+    if any((v.get("origin") or {}).get("parent") for _, v in lanes):
+        out.append("has:parent-issue")
+    out.append('label:"autopilot:continue"')
+    return out
+
+
+# Search gives 1000 results at most, 100 a page.
+SEARCH_CAP, SEARCH_PAGE = 1000, 100
+
+
+def candidates(queries, scope, search):
+    """#1438: the open issues each of QUERIES finds within SCOPE (`repo:o/r`
+    or `user:o`), as sorted unique (repo, number), and what it could not
+    give: [why] for a query whose search failed or found more than it gave
+    (search's cap), so the caller still works those read and then fails.
+    SEARCH(q, page) -> {total_count, items: [{number, repository_url}]}
+    (raises when it fails). Pure but for SEARCH."""
+    found, short = set(), []
+    for q in queries:
+        full, got, total, page = f"is:issue is:open {q} {scope}", 0, None, 1
+        try:
+            while True:
+                res = search(full, page)
+                total = int(res.get("total_count") or 0) if total is None else total
+                items = res.get("items") or []
+                for it in items:
+                    m = re.search(r"/repos/([^/]+/[^/]+)$", str(it.get("repository_url") or ""))
+                    if m and str(it.get("number") or "").isdigit():
+                        found.add((m.group(1), int(it["number"])))
+                got += len(items)
+                if len(items) < SEARCH_PAGE or got >= min(total, SEARCH_CAP):
+                    break
+                page += 1
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            short.append(f"the open issues of {q} could not be searched ({str(err)[:200]}), so one may be missed")
+            continue
+        if total > got:
+            short.append(f"the search found {total} open issues of {q} and gave {got}: one past them is missed")
+    return sorted(found), short
+
+
+def gh_search(q, page):
+    """One page of GitHub's issue search for Q (candidates' SEARCH)."""
+    return json.loads(gh("api", "-X", "GET", "search/issues", "-f", f"q={q}", "-f", f"per_page={SEARCH_PAGE}", "-f", f"page={page}") or "{}")
+
+
 def policy_lane_labels(policy=None):
     """The `lane:<name>` labels of the lanes that accept by policy, with no
     parent (the sweep's own list of the issues that wait for the core). """
@@ -9004,6 +9062,16 @@ Clamp the value in Sum::add.
           [acceptance(*a)[0] for a in (("delegated", "w", "unsealed"), ("delegated", "w", "match"), (LANE, "w", "match"),
                                        (LANE, "w", "unsealed"), ("delegated", "w", "changed"), (LANE, "w", ""), (None, "w", "match"))],
           [True, True, True, False, False, False, False])
+    # #1438 C2: the candidates' searches, read from the policy: a person's,
+    # each policy lane's, a sub-issue, a continue; never accepted-by:policy.
+    check("#1438 accept-queries: from the policy",
+          accept_queries({"lanes": {"p": {"accept": "policy"}, "d": {"accept": "policy", "origin": {"parent": "x"}}, "h": {"accept": "human"}}}),
+          ['label:"accepted"', 'label:"lane:p"', "has:parent-issue", 'label:"autopilot:continue"'])
+    page = {"total_count": 101, "items": [{"number": i, "repository_url": "https://api.github.com/repos/o/r"} for i in range(100)]}
+    check("#1438 candidates: every page read, a short search said",
+          (candidates(["q"], "repo:o/r", lambda q, p: page if p == 1 else {"items": [{"number": 100, "repository_url": "https://api.github.com/repos/o/r"}]})[0][-1:],
+           len(candidates(["q"], "repo:o/r", lambda q, p: dict(page, total_count=2000) if p < 11 else {})[1])),
+          ([("o/r", 100)], 1))
     check("#84 lane: nobody accepted it, nothing starts", which_lane(pol, gql(["bug"], [], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("#84 lane: a bot's `accepted` is nobody's acceptance", which_lane(pol, gql(["accepted"], [("accepted", "Bot", "dilux-bot")], author="someone", body=prd), None, "DiluxOne/x", "")[0], None)
     check("C2 (#564) lane: a maintainer's own Bug, sealed so by the triage, is worked under human-issue",
@@ -15581,6 +15649,22 @@ def main(argv):
         ok, why = acceptance(name, why, seal)
         print(f"#{number}: {why}")
         return 0 if ok else 1
+    if argv[:1] == ["accept-queries"]:
+        # #1438: the search qualifiers of the candidates, one per line.
+        print("\n".join(accept_queries(pol)))
+        return 0
+    if argv[:1] == ["candidates"]:
+        # #1438: `repo number` of each open issue accept-queries finds in
+        # REPO (OWNER/NAME), else in OWNER's repositories; exit 3 when a
+        # search failed or gave less than it found (those read are still
+        # printed, for the caller to work and then fail), named on stderr.
+        scope = f"repo:{os.environ['REPO']}" if os.environ.get("REPO") else f"user:{os.environ.get('OWNER', '')}"
+        found, short = candidates(accept_queries(pol), scope, gh_search)
+        for r, n in found:
+            print(f"{r} {n}")
+        for why in short:
+            print(f"::warning::{why}.", file=sys.stderr)
+        return 3 if short else 0
     if argv[:1] == ["may-start"]:
         no_way = bug_refusal(repo, lane_name, os.environ.get("ISSUE_TYPE"), os.environ.get("REPO_POLICY", ""))
         ok, why = may_start(pol, body, var, lane_name, no_way)

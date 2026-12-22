@@ -1,13 +1,17 @@
 """#1231: an issue a lane accepted by policy (no `accepted` label, only its
 `lane:<name>`) that waits on the core starts once the core is free, like a
 person's accepted issue. autopilot-sweep.yml's "Bring each one in step" run
-with gh stood in and scripts/receipts.py's fixture boards."""
+with gh stood in and scripts/receipts.py's fixture boards. #1438: the
+candidates are autopilot.py accept-queries' searches, and the one
+predicate (autopilot.py accepted) says it is accepted."""
 import os
 import re
 import subprocess
 from pathlib import Path
 
 import yaml
+
+from accepted_fx import graphql_case, lane_issue, lane_run, search_arm, seal, write_issues
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,21 +33,24 @@ class World:
         bin_dir.mkdir()
         self.log = tmp_path / "calls.log"
         self.log.write_text("")
+        issue = lane_issue(9, label[len("lane:"):]) if label.startswith("lane:") else None
+        if issue:
+            seal(self.fx, 9, issue["body"])
         (bin_dir / "gh").write_text(
             "#!/bin/bash\n"
             f'echo "gh $*" >> "{self.log}"\n'
             'case "$*" in\n'
+            + (graphql_case(write_issues(tmp_path, {9: issue})) if issue else "") +
+            search_arm([9], when=f"'label:\"{label}\"'") + search_arm() +
             "  'search prs'*) ;;\n"
-            f"  'search issues'*'--label {label} '*) echo 'o/r 9' ;;\n"
             "  'search issues'*) ;;\n"
-            f"  *'search/issues'*'label:\"{label}\"'*) echo 1 ;;\n"
-            "  *'search/issues'*) echo 0 ;;\n"
             "  *'--json body'*) echo body ;;\n"
             "esac\n")
         (bin_dir / "gh").chmod(0o755)
         self.tmp = tmp_path
         self.env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", RUNNER_TEMP=str(tmp_path), GITHUB_REPOSITORY="o/r",
-                        RECEIPTS_FIXTURE=str(self.fx), OWNER="o", REPO="o/r", DX_BOT_APP="dilux-bot", DX_BOT_LOGIN="dilux-bot[bot]")
+                        RECEIPTS_FIXTURE=str(self.fx), OWNER="o", REPO="o/r", DX_BOT_APP="dilux-bot", DX_BOT_LOGIN="dilux-bot[bot]",
+                        LANE_RUN=str(lane_run(tmp_path, "issue-repro.yml")))
         self.env.pop("DX_IO", None)
 
     def run(self, run, **env):
@@ -65,6 +72,7 @@ def test_c1_a_reproduced_bug_waiting_on_a_free_core_starts(tmp_path):
 def test_c2_it_searches_accepted_and_each_policy_lane_never_a_persons_lane(tmp_path):
     w = World(tmp_path, "accepted")
     w.run(sweep_run())
-    searched = set(re.findall(r"gh search issues .*?--label (\S+)", w.log.read_text()))
-    assert {"accepted", "lane:bugfix-reproduced", "lane:platform", "lane:org-sync", "lane:security-carry"} <= searched
-    assert not searched & {"lane:release", "lane:adopt"}
+    searched = set(re.findall(r'gh api -X GET search/issues -f q=is:issue is:open (.*?) repo:o/r', w.log.read_text()))
+    assert {'label:"accepted"', 'label:"lane:bugfix-reproduced"', 'label:"lane:platform"', 'label:"lane:org-sync"',
+            'label:"lane:security-carry"', "has:parent-issue"} <= searched
+    assert not searched & {'label:"lane:release"', 'label:"lane:adopt"', 'label:"lane:human-issue"'}

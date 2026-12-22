@@ -50,6 +50,7 @@ def accepted(tmp_path, number, issues, sealed=()):
 
 def test_c1_acceptance_takes_a_delegated_sub_issue_unsealed():
     ap = autopilot()
+    assert hasattr(ap, "acceptance"), "scripts/autopilot.py has no acceptance"
     assert ap.acceptance("delegated", "a sub-issue of o/r#1", "unsealed")[0] is True
     assert ap.acceptance("delegated", "a sub-issue of o/r#1", "match")[0] is True
     # Any other lane needs its seal to match; a changed PRD is no acceptance.
@@ -99,3 +100,76 @@ def test_c1_the_edit_start_reads_the_predicate_not_labels():
     assert "labels.*.name, 'accepted'" not in job["if"]
     assert "lane:release" in job["if"] and "edited" in job["if"]
     assert "autopilot.py accepted" in step(TRIAGE, "step", job="edit-start")["run"]
+
+
+# --- C2: an issue accepted by a lane that waited on the core starts once
+# the core frees.
+
+SEARCH_EMPTY = '{"total_count": 0, "items": []}'
+
+
+def sweep_world(tmp_path, issues, found, sealed=()):
+    """The sweep's core pass of o/r: ISSUES ({n: issue}) read through a stub
+    gh, FOUND ({qualifier: [n]}) what each search of the candidates gives,
+    SEALED the issues whose PRD is sealed. Returns (gh's body, env)."""
+    fx = tmp_path / "receipts"
+    fx.mkdir(parents=True, exist_ok=True)
+    for n in sealed:
+        seal(fx, n)
+    arms = "".join(f"  *search/issues*'{q}'*) echo '{json.dumps({'total_count': len(ns), 'items': [{'number': n, 'repository_url': 'https://api.github.com/repos/o/r'} for n in ns]})}' ;;\n"
+                   for q, ns in found.items())
+    gh = ('case "$*" in\n' + graphql_case(write_issues(tmp_path, issues)) + arms +
+          f"  *search/issues*) echo '{SEARCH_EMPTY}' ;;\n"
+          "  *'--json body'*) echo body ;;\n"
+          "esac\n")
+    env = {"GH_TOKEN": "t", "OWNER": "o", "REPO": "o/r", "GITHUB_REPOSITORY": "o/r", "RECEIPTS_FIXTURE": str(fx),
+           "DX_BOT_APP": "dilux-bot", "DX_BOT_LOGIN": "dilux-bot[bot]"}
+    return gh, env
+
+
+def board_set(env, number, *pairs):
+    done = subprocess.run([sys.executable, str(ROOT / "scripts" / "receipts.py"), "state", "set", *pairs],
+                          env={**os.environ, **env, "NUMBER": str(number)}, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_c2_the_candidates_name_every_lane_and_a_sub_issue():
+    ap = autopilot()
+    assert hasattr(ap, "accept_queries") and hasattr(ap, "candidates"), "scripts/autopilot.py has no accept_queries"
+    pol = {"lanes": {"platform": {"accept": "policy"}, "delegated": {"accept": "policy", "origin": {"parent": "accepted-by-a-person"}},
+                     "human-issue": {"accept": "human"}}}
+    got = ap.accept_queries(pol)
+    assert got == ['label:"accepted"', 'label:"lane:platform"', "has:parent-issue", 'label:"autopilot:continue"']
+    assert not any("accepted-by:policy" in q for q in got)
+    # The searches: every page read, a short one said.
+    pages = {("q1", 1): {"total_count": 2, "items": [{"number": 5, "repository_url": "https://api.github.com/repos/o/r"}]},
+             ("q2", 1): {"total_count": 0, "items": []}}
+    found, short = ap.candidates(["q1", "q2"], "repo:o/r", lambda q, p: pages[(q.split()[2], p)])
+    assert found == [("o/r", 5)] and len(short) == 1 and "found 2" in short[0]
+
+    def broken(q, p):
+        raise RuntimeError("HTTP 502")
+    found, short = ap.candidates(["q1"], "repo:o/r", broken)
+    assert found == [] and "could not be searched" in short[0]
+
+
+def test_c2_a_sub_issue_waiting_on_the_core_starts_once_it_frees(tmp_path):
+    gh, env = sweep_world(tmp_path, {5: sub_issue(5)}, {"has:parent-issue": [5]})
+    board_set(env, 5, "core_wait=3")
+    ran = run(step("autopilot-sweep.yml", "Bring each one in step", job="sweep"), tmp_path / "run", stubs={"gh": gh}, env=env)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert ["issue", "edit", "5", "--repo", "o/r", "--add-label", "autopilot:continue"] in ran.of("gh"), ran.stdout + ran.stderr
+    # Its candidates were searched from the policy: the sub-issue's among them.
+    qs = [c[c.index("-f") + 1] for c in ran.of("gh") if "search/issues" in c]
+    assert any("has:parent-issue" in q for q in qs) and not any("accepted-by:policy" in q for q in qs)
+
+
+def test_c2_a_candidate_no_lane_accepts_does_not_start(tmp_path):
+    loose = sub_issue(5)
+    loose["parent"]["labels"] = {"nodes": []}
+    gh, env = sweep_world(tmp_path, {5: loose}, {"has:parent-issue": [5]})
+    board_set(env, 5, "core_wait=3")
+    ran = run(step("autopilot-sweep.yml", "Bring each one in step", job="sweep"), tmp_path / "run", stubs={"gh": gh}, env=env)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not [c for c in ran.of("gh") if "autopilot:continue" in c], ran.stdout
+    assert "o/r#5: its core is free, but it does not start" in ran.stdout

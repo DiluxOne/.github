@@ -82,6 +82,7 @@ GH = r"""case "$*" in
   "issue view 7 --repo o/r --json labels "*) echo '[]' ;;
   "issue edit "*) cp "$RECEIPTS_FIXTURE/comments/7/board.md" "$RUNNER_TEMP/board-at-edit.md"; exit "${EDIT_RC:-0}" ;;
   "search issues "*) ;;
+  "api -X GET search/issues "*"-f page="*) echo '{"total_count": 0, "items": []}' ;;
   "api -X GET search/issues "*) echo 0 ;;
 esac"""
 

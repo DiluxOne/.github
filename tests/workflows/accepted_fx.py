@@ -73,3 +73,30 @@ def seal(fx, number, body=BODY):
     d.mkdir(parents=True, exist_ok=True)
     (d / "prd-2026-12-01T00-00-00Z.json").write_text(json.dumps({"kind": "prd-seal", "issue": number, "prd_sha256": receipts().prd_hash(body)}),
                                                     encoding="utf-8")
+
+
+def lane_issue(number, lane, run_id=42, repo="o/r", app="dilux-bot", body=BODY):
+    """An issue a lane opened and labelled (autonomy.lane_accepts' general
+    origin: its App, the run its marker names, LANE_RUN its run)."""
+    marker = f"<!-- dx-lane: {lane} run: https://github.com/{repo}/actions/runs/{run_id} -->\n"
+    issue = person_issue(number, labels=(f"lane:{lane}",), body=marker + body)
+    issue["author"] = {"login": f"{app}[bot]"}
+    issue["timelineItems"]["nodes"].append({"__typename": "LabeledEvent", "createdAt": "2026-12-01T00:00:00Z",
+                                            "label": {"name": f"lane:{lane}"}, "actor": {"__typename": "Bot", "login": f"{app}[bot]"}})
+    return issue
+
+
+def lane_run(tmp_path, workflow, run_id=42):
+    """LANE_RUN's file: the run that opened a lane's issue."""
+    p = Path(tmp_path) / "lane-run.json"
+    p.write_text(json.dumps({"id": run_id, "path": f".github/workflows/{workflow}"}), encoding="utf-8")
+    return p
+
+
+def search_arm(numbers=(), total=None, when="", repo="o/r"):
+    """A gh stub's `case` arm that answers autopilot.py candidates' search
+    (`search/issues ... -f page=N`) with NUMBERS; WHEN, a quoted piece of the
+    pattern (e.g. `'label:"accepted"'`) that picks the query."""
+    items = [{"number": n, "repository_url": f"https://api.github.com/repos/{repo}"} for n in numbers]
+    body = json.dumps({"total_count": len(items) if total is None else total, "items": items})
+    return f"  *search/issues*{when}*'-f page='*) echo '{body}' ;;\n"
