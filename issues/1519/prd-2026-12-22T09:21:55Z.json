@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1519,
+  "prd_sha256": "efdbbdc9616610d0e235121d5cee055bbb7259873dd1c1fe670fb87fbf052b09",
+  "prd": "### Problem\n\nThe engine spends a product's cap on its own incidents and then asks the maintainer to extend it, a step the engine itself caused.\n\n### Scope\n\n- Which runs the cap counts (scripts/autopilot.py `run_numbers`, `may_continue`).\n- A finished pull request is never stopped by the cap.\n\n### Out of scope\n\n- The cap's value in the policy.\n\n### Acceptance criteria\n\nC1: Given a pull request with 4 counted runs and one run started by the sweep's re-decision that pushed nothing, when the next run is decided, then the count is 4 and it continues.\nC2: Given a pull request with every criterion met and no red check, when the cap is reached, then it is not stopped as `needs-human` and goes to the merge decision.\nC3: Given 5 runs that each pushed a fix for a red check of the change, when the sixth is asked, then it stops on the cap as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T09:21:55Z",
+  "policy": "DiluxOne/.github@f1ac34752588d0471651803b79428604b2b6ce74",
+  "how": "own-bug"
+}
