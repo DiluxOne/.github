@@ -122,7 +122,8 @@ name: Claude review
 # `rate_limited=<reset>` and `rate_limited_job=review` on the board once the
 # limit reset (no `needs-human`, no label), and the hourly sweep re-runs the
 # review once (autopilot.py sweep_pr_rate_limited). A review that ran clears
-# those keys.
+# those keys. GitHub's 5xx, given up after its tries, ends the same way
+# (DX_SERVER_NOTE=1), and only a review that failed sets the output.
 
 on:
   workflow_call:
@@ -283,6 +284,11 @@ jobs:
     # minutes a review job has: an edit's job gets longer to outlast it, and
     # only that wait uses the extra 30 (#832).
     timeout-minutes: ${{ github.event.action == 'edited' && 60 || 30 }}
+    # #1533: GitHub's 5xx that gh-wait.sh gave up on is noted as its rate
+    # limit is (DX_RATE_NOTE): the `rate-limited` job and the sweep run
+    # this job again, and no person is asked.
+    env:
+      DX_SERVER_NOTE: "1"
     # Skipped only on a `false` answer: a head job that failed gives none,
     # and the review runs (a skipped check would pass the ruleset).
     if: >-
@@ -1748,11 +1754,13 @@ jobs:
             "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
           fi
 
-      # GitHub's API rate limit (#1533): a reset past this job's time, for
-      # the `rate-limited` job and the callers, kept to 12 digits.
+      # GitHub's API rate limit or outage (#1533): a reset past this job's
+      # time, for the `rate-limited` job and the callers, kept to 12
+      # digits; only on a review that failed, so a late call that gave up
+      # with its failure tolerated stops no finished review.
       - name: The rate limit's reset (#1533)
         id: rate
-        if: always()
+        if: failure()
         run: |
           f="${DX_RATE_NOTE:-}"
           if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi

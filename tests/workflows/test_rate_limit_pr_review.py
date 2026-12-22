@@ -35,11 +35,22 @@ def test_the_review_notes_the_reset_into_an_output_of_the_workflow():
     wf = yaml.safe_load((WF / "claude-review.yml").read_text())
     review = wf["jobs"]["review"]
     rate = review["steps"][-1]
-    assert rate.get("id") == "rate" and rate.get("if") == "always()" and "DX_RATE_NOTE" in rate["run"]
+    # Only a review that failed: a late call of a finished review that gave
+    # up (its failure tolerated) leaves the review standing.
+    assert rate.get("id") == "rate" and rate.get("if") == "failure()" and "DX_RATE_NOTE" in rate["run"]
     assert "tr -dc 0-9" in rate["run"] and "cut -c1-12" in rate["run"]
     assert review["outputs"]["rate-limited"] == "${{ steps.rate.outputs.reset }}"
     on = wf.get("on") or wf.get(True)
     assert on["workflow_call"]["outputs"]["rate-limited"]["value"] == "${{ jobs.review.outputs.rate-limited }}"
+
+
+def test_an_outage_of_github_ends_the_review_as_the_rate_limit_does():
+    """A review that gave up on GitHub's 5xx (gh-wait.sh, DX_SERVER_NOTE=1)
+    notes it as a reset, so its `rate-limited` job and the sweep take it,
+    and no fix round ends on `needs-human`."""
+    review = jobs("claude-review.yml")["review"]
+    assert str(review.get("env", {}).get("DX_SERVER_NOTE")) == "1"
+    assert str(jobs("auto-merge.yml")["decide"].get("env", {}).get("DX_SERVER_NOTE")) == "1"
 
 
 def test_the_review_s_board_gets_the_reset_from_its_own_job_and_nobody_is_asked():

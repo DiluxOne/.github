@@ -28,7 +28,8 @@ name: Auto-merge
 # `failed` write nothing (nor does the step print "A human merges this
 # one"), the `rate-limited` job writes `rate_limited=<reset>`
 # on the board once the limit reset (no `needs-human`, no label), and the
-# hourly sweep decides it again once. On the autopilot's own
+# hourly sweep decides it again once. GitHub's 5xx, given up after its
+# tries, ends the same way (DX_SERVER_NOTE=1). On the autopilot's own
 # pull request, a refusal a round can fix (#1345 C3, C4: a criterion the
 # review does not find met, a description the review found not to match
 # the code, a criterion's test no required check runs) asks for that round
@@ -336,6 +337,11 @@ jobs:
     name: Auto-merge decision
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 5
+    # #1533: GitHub's 5xx that gh-wait.sh gave up on is noted as its rate
+    # limit is (DX_RATE_NOTE): the `rate-limited` job and the sweep run
+    # this job again, and no person is asked.
+    env:
+      DX_SERVER_NOTE: "1"
     # After the optional `repro` job, skipped for every other pull request
     # (#257, scripts/needs-chain.py).
     needs: repro
