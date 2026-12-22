@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1496,
+  "prd_sha256": "ff35a436d5dbb44a8cfbd3bb783140be044ff2e70ac6b59ce6ed31f0f7bd20e7",
+  "prd": "### Problem\n\nThe decision of #1397 that no product pull request waits for the maintainer does not hold for lanes with caps: the riskier Dependabot updates, exactly the ones the evidence should decide, still wait for him.\n\n### Scope\n\n- For a product repository, a lane's `merge` caps that are not met hand the decision to the evidence path of #1397 instead of a person's merge.\n\n### Out of scope\n\n- Lanes in DiluxOne/.github itself, whose merges stay a person's where `person-only` says so.\n- Changing the caps.\n\n### Acceptance criteria\n\nC1: Given a product pull request in the `dependabot-red` lane rated risk high, with every criterion's evidence green, when the merge decision runs, then it merges on evidence and mentions no person.\nC2: Given the same pull request with evidence missing, when the decision runs, then it follows #1397's path for missing evidence, not \"above the lane's\" cap.\nC3: Given a lane pull request within its caps, when the decision runs, then it merges on its own, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T00:51:22Z",
+  "policy": "DiluxOne/.github@0978d7d0decbc65ba945272f8a443d4d6df7fb33",
+  "how": "own-bug"
+}
