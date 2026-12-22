@@ -167,3 +167,52 @@ def test_c1_an_unread_pull_request_is_returned(monkeypatch):
 def test_c1_no_workflows_rule_on_the_base_starts_nothing():
     what, _, _ = fn("required_start_step")([], [run()], pr(), {})
     assert what == ""
+
+
+# C2: no run of the required workflow at the head: the sweep starts it, by
+# one empty commit on the autopilot's own branch (review_push).
+
+def test_c2_no_run_at_the_head_is_pushed_on_the_autopilots_branch():
+    what, why, _ = fn("required_start_step")([REQUIRED], [], pr(), {})
+    assert what == "push", why
+
+
+def test_c2_a_second_startup_failure_is_pushed_too():
+    what, _, _ = fn("required_start_step")([REQUIRED], [run(attempt=2)], pr(), {})
+    assert what == "push"
+
+
+def test_c2_a_head_the_sweep_pushed_already_is_named_not_pushed_again():
+    what, _, _ = fn("required_start_step")([REQUIRED], [], pr(), {"required_push_head": H})
+    assert what == "unstarted"
+
+
+def test_c2_a_persons_or_a_forks_branch_is_never_pushed():
+    for other in (pr(own=False), pr(isCrossRepository=True)):
+        what, _, _ = fn("required_start_step")([REQUIRED], [], other, {})
+        assert what == "unstarted"
+
+
+def test_c2_never_while_a_round_runs():
+    now = "2026-12-22T10:00:00Z"
+    running = {"run": "1", "url": "https://github.com/o/r/actions/runs/1", "at": "2026-12-22T09:50:00Z"}
+    what, _, _ = fn("required_start_step")([REQUIRED], [], pr(), {"round_running": running}, now)
+    assert what == "unstarted"
+
+
+def test_c2_the_sweep_pushes_and_marks_the_head(monkeypatch):
+    calls, writes, pushes, failed = sweep(monkeypatch, [])
+    assert pushes == [(5, ap.REQUIRED_START_COMMIT)]
+    assert writes == [(5, {"required_push_head": NEW})]
+    assert reruns(calls) == [] and failed == []
+
+
+def test_c2_a_refused_push_writes_the_board(monkeypatch):
+    calls, writes, pushes, failed = sweep(monkeypatch, [], fail=("push",))
+    assert writes == [(5, {"required_unstarted_head": H})]
+
+
+def test_c2_a_persons_pull_request_with_no_run_is_named_on_its_board(monkeypatch):
+    person = node(author={"login": "someone"}, labels={"nodes": []})
+    calls, writes, pushes, failed = sweep(monkeypatch, [], nodes=[person])
+    assert pushes == [] and writes == [(5, {"required_unstarted_head": H})]

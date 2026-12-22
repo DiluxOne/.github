@@ -2424,7 +2424,7 @@ def sweep_decision_rerun(repo, latest_ref):
 
 # #1500: a required workflow that GitHub did not start at a head.
 STARTUP_FAILURE = "startup_failure"
-REQUIRED_START_COMMIT = "chore: start the required workflow again [dx-autopilot]"
+REQUIRED_START_COMMIT = "chore: start the required workflow again"
 
 
 def required_start_step(paths, runs, pr, board, now=None):
@@ -2458,7 +2458,15 @@ def required_start_step(paths, runs, pr, board, now=None):
         if last is not None and int(last.get("run_attempt") or 1) <= 1:
             return "rerun", f"`{path}` ended in {STARTUP_FAILURE} at {head[:12]}: its run {last.get('id')} runs again", last.get("id")
         what = f"`{path}` {'ended in ' + STARTUP_FAILURE + ' again' if last is not None else 'has no run'} at {head[:12]}"
-        return "unstarted", f"{what}: a person finds why GitHub did not start it", last.get("id") if last else None
+        rid = last.get("id") if last else None
+        if not pr.get("own") or pr.get("isCrossRepository", True) is not False:
+            return "unstarted", f"{what}, on a branch that is not the autopilot's: a person finds why GitHub did not start it", rid
+        if board.get("required_push_head") == head:
+            return "unstarted", f"{what}, after the sweep's own push: a person finds why GitHub did not start it", rid
+        hold = merge_hold_of(board.get("round_running"), board.get("lost_round"), now)
+        if hold:
+            return "unstarted", f"{what}, and {hold}: nothing is pushed under it", rid
+        return "push", f"{what}: one empty commit starts it", rid
     if board.get("required_unstarted_head") == head:
         return "clear", "every required workflow started at this head", None
     return "", "every required workflow started at this head", None
@@ -2524,6 +2532,14 @@ def sweep_required_start(repo, now=None):
                 print(f"#{n}: run {run_id} runs again at {head[:12]}.")
             except RuntimeError as err:
                 print(f"::warning::#{n}: GitHub refused to re-run run {run_id} ({str(err)[:200]}): its board says the required workflow did not start.")
+                what = "unstarted"
+        elif what == "push":
+            try:
+                pushed = review_push(repo, n, message=REQUIRED_START_COMMIT)
+                print(f"#{n}: one empty commit, {pushed[:12]}, on its branch starts the required workflow.")
+                keys["required_push_head"] = pushed
+            except (RuntimeError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::#{n}: GitHub refused the empty commit ({str(err)[:200]}): its board says the required workflow did not start.")
                 what = "unstarted"
         if what == "unstarted" and st.get("required_unstarted_head") != head:
             keys["required_unstarted_head"] = head
@@ -7801,6 +7817,10 @@ A class on html.
     r1500 = {"id": 7, "path": "O/.github/.github/workflows/p.yml@refs/heads/main", "status": "completed", "conclusion": "startup_failure", "run_attempt": 1}
     check("#1500 C1 a required workflow that ended in startup_failure runs again",
           required_start_step([".github/workflows/p.yml"], [r1500], p1500, {})[::2], ("rerun", 7))
+    check("#1500 C2 no run of the required workflow at the autopilot's head: one empty commit",
+          required_start_step([".github/workflows/p.yml"], [], p1500, {})[0], "push")
+    check("#1500 C2 never on a branch that is not the autopilot's",
+          required_start_step([".github/workflows/p.yml"], [], dict(p1500, own=False), {})[0], "unstarted")
     check("#842 C2 decide's evidence: a read that failed is no check", check_evidence({"HEAD_CHECKS": "/nonexistent", "TITLE": "fix: x"}, "o/r")["head_checks"], {})
     check("decide: a test the pull request does not touch proves nothing", ok(files=["header.php"]), False)
     check("decide: never a pull request someone else opened", decide(pol, spec, "medium", "medium", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "", "soydiloreto")[0], False)
