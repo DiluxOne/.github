@@ -114,7 +114,7 @@ jobs:
     needs: [review, test-first]
     # #888: not on a run whose commit is no longer the head (its review
     # was skipped); the head's run decides.
-    if: always() && github.event_name == 'pull_request' && github.repository != 'DiluxOne/.github' && needs.review.result != 'skipped' && needs.review.outputs.current != 'false'
+    if: always() && github.event_name == 'pull_request' && github.repository != 'DiluxOne/.github' && needs.review.result != 'skipped' && needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == ''
     # Its `repro` job reads the lane issue a reproduced bug's fix closes (#397).
     permissions:
       contents: read
@@ -208,7 +208,7 @@ jobs:
     # must not spend a round, the push's run has it.
     # #888: nor on a run whose commit is no longer the head: the head's run
     # starts the round.
-    if: always() && github.event_name == 'pull_request' && github.repository != 'DiluxOne/.github' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.conventions.result == 'failure' || needs.security-gate.result == 'failure' || needs.test-first.result == 'failure' || needs.review.outputs.description-mismatch == 'true' || needs.conventions.result == 'cancelled' || needs.security-gate.result == 'cancelled' || needs.test-first.result == 'cancelled') && needs.review.outputs.current != 'false' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (github.event.action != 'edited' || needs.review.outputs.fresh == 'true')
+    if: always() && github.event_name == 'pull_request' && github.repository != 'DiluxOne/.github' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.conventions.result == 'failure' || needs.security-gate.result == 'failure' || needs.test-first.result == 'failure' || needs.review.outputs.description-mismatch == 'true' || needs.conventions.result == 'cancelled' || needs.security-gate.result == 'cancelled' || needs.test-first.result == 'cancelled') && needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == '' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (github.event.action != 'edited' || needs.review.outputs.fresh == 'true')
     # The agent's jobs read the repository with the job's own token (#287).
     permissions:
       contents: read

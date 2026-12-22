@@ -4038,6 +4038,29 @@ def merge_hold_of(running, lost, now=None):
     return _merge_method().merge_hold(board, when or datetime.datetime.now(datetime.timezone.utc))
 
 
+def pr_rate_reset(board):
+    """The reset (epoch seconds) of GitHub's API rate limit on a pull
+    request's board (#1533, `rate_limited`, written by the `rate-limited`
+    job of auto-merge.yml or claude-review.yml), 0 when there is none or it
+    is no number of 12 digits at most. Pure."""
+    value = (board if isinstance(board, dict) else {}).get("rate_limited")
+    if isinstance(value, bool):
+        return 0
+    text = str(value if value is not None else "")
+    return int(text) if re.fullmatch(r"[0-9]{1,12}", text) and int(text) > 0 else 0
+
+
+def pr_rate_held(board, head):
+    """Whether the pull request's decision or review at HEAD waits for
+    GitHub's API rate limit (#1533): `rate_limited` on its board at
+    `rate_limited_head` = HEAD, not re-run for that reset yet
+    (`rate_limited_rerun`). Pure."""
+    board = board if isinstance(board, dict) else {}
+    reset = pr_rate_reset(board)
+    return bool(reset and head and str(board.get("rate_limited_head") or "") == head
+                and str(board.get("rate_limited_rerun") or "") != str(reset))
+
+
 def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
     """sweep_step's answer from the head's checks (#1392, head_check_steps):
     ("", why) when a read failed (C10: nothing starts); `continue` on a
@@ -4045,11 +4068,16 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
     person's `needs-human` and a continue already asked for hold. While the
     pull request's board (`pr_board`) carries `model_limited` (#1330), the
     head's checks ask for nothing: it waits for the model's reset, which
-    `sweep model-limited` starts again, never a re-run or a round. Pure."""
+    `sweep model-limited` starts again, never a re-run or a round. So
+    while it carries `rate_limited` at the head, not re-run yet (#1533,
+    pr_rate_held): its decision or review waits for GitHub's API rate
+    limit, which `sweep pr-rate-limited` runs again. Pure."""
     bad = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "unreadable"]
     if bad:
         return "", f"its checks could not be read ({bad[0].get('why') or 'unread'}): nothing starts for it"
     if isinstance(pr_board, dict) and pr_board.get("model_limited"):
+        return "", ""
+    if pr_rate_held(pr_board, str((pr or {}).get("headRefOid") or "")):
         return "", ""
     if "needs-human" in labels:
         return "", ""

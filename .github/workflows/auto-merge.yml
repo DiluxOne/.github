@@ -1090,3 +1090,14 @@ jobs:
           RESET: ${{ steps.reset.outputs.at }}
           JOB: decision
         run: python3 .dx-central/scripts/merge-method.py rate-limited
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi

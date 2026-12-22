@@ -114,6 +114,13 @@ name: Claude review
 # its PATH as `gh` (`--install` with the job's timeout-minutes), so a call
 # that finds the App's calls spent waits for the reset, within the job's
 # time less 3 minutes (DX_RATE_DEADLINE), and runs again instead of failing.
+# A reset past it (#1533) is noted (DX_RATE_NOTE) into the review's
+# `rate-limited` output, a workflow output too: the callers then neither
+# decide the merge nor start a fix round, the `rate-limited` job writes
+# `rate_limited=<reset>` and `rate_limited_job=review` on the board once the
+# limit reset (no `needs-human`, no label), and the hourly sweep re-runs the
+# review once (autopilot.py sweep_pr_rate_limited). A review that ran clears
+# those keys.
 
 on:
   workflow_call:
@@ -159,6 +166,9 @@ on:
       fresh:
         description: true when this run reviewed the pull request (its mode neither reuse, capped nor over-budget, #928, #1062); a verdict reused from an earlier run leaves it false, so an edit's caller never starts a second fix round on it.
         value: ${{ jobs.review.outputs.fresh }}
+      rate-limited:
+        description: "The reset (epoch seconds) of GitHub's API rate limit that stopped the review past its job's time (#1533), empty otherwise: the callers neither decide the merge nor start a fix round on it; the `rate-limited` job writes it on the board once it passed, and the hourly sweep reviews it again."
+        value: ${{ jobs.review.outputs.rate-limited }}
     secrets:
       # The maintainer's Claude subscription (`claude setup-token`); the API
       # key is used only when it is missing.
@@ -308,6 +318,8 @@ jobs:
       auto-merge: ${{ steps.policy.outputs.auto_merge }}
       fresh: ${{ steps.verdict.outputs.fresh }}
       second-review: ${{ steps.second.outputs.asked }}
+      # #1533: a reset of GitHub's API rate limit past this job's time.
+      rate-limited: ${{ steps.rate.outputs.reset }}
     steps:
       # For the run's cost in its summary (#694, scripts/model-cache.py).
       - name: The job's start
@@ -1584,6 +1596,23 @@ jobs:
           echo "asked=$asked" >> "$GITHUB_OUTPUT"
           echo "Second review asked: $asked."
 
+      # #1533: a review that ran at this head clears a rate limit an
+      # earlier run of it met (the `rate-limited` job's keys), so the sweep
+      # re-runs nothing and the view waits on it no more. A board that
+      # cannot be read or written only warns.
+      - name: The rate limit an earlier run met, cleared (#1533)
+        if: always() && steps.verdict.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -uo pipefail
+          grep -qs rate_limited .dx-central/scripts/merge-method.py || exit 0
+          was=$(ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state get rate_limited 2>/dev/null) || was=""
+          case $was in ''|null) exit 0 ;; esac
+          ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set rate_limited= rate_limited_head= rate_limited_job= rate_limited_rerun= >/dev/null \
+            || echo "::warning::#$PR's board: the rate limit an earlier run met could not be cleared."
+
       - name: Resolve the bot's earlier threads
         # Resolving a review thread needs write access to the repository, so
         # this token is minted after the model has run and is used only by the
@@ -1706,6 +1735,91 @@ jobs:
         run: |
           # Only a waiting gh that knows --spent (an older one passes it on
           # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
+      # GitHub's API rate limit (#1533): a reset past this job's time, for
+      # the `rate-limited` job and the callers, kept to 12 digits.
+      - name: The rate limit's reset (#1533)
+        id: rate
+        if: always()
+        run: |
+          f="${DX_RATE_NOTE:-}"
+          if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
+
+  # --- GitHub's API rate limit: the board, once the limit reset (#1533) -----
+  # The review gave up on a reset past its own time: scripts/gh-wait.sh
+  # noted it with no API call. This job sleeps until that reset, then, with
+  # a fresh limit and a fresh token, writes `rate_limited=<reset>`,
+  # `rate_limited_head` and `rate_limited_job=review` on the pull request's
+  # board (merge-method.py rate-limited), and nothing else: no
+  # `needs-human`, no label. The callers decide nothing and start no fix
+  # round on it (the `rate-limited` output); the hourly sweep
+  # (autopilot-sweep.yml, `sweep pr-rate-limited`) runs the review again
+  # once, and the decision after it.
+  rate-limited:
+    name: Claude review · left to the rate limit
+    needs: review
+    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.review.outputs.rate-limited != '' }}
+    runs-on: ubuntu-latest # fresh: it holds the key, and sleeps on no shared runner (#287)
+    timeout-minutes: 80
+    permissions: {}
+    steps:
+      - name: The organisation's scripts
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      # No API call before the reset.
+      - name: Until the limit resets
+        id: reset
+        env:
+          RESETS: ${{ needs.review.outputs.rate-limited }}
+        run: |
+          set -euo pipefail
+          at=0
+          for r in $RESETS; do case $r in *[!0-9]*|?????????????*) ;; *) [ "$r" -le "$at" ] || at=$r ;; esac; done
+          echo "at=$at" >> "$GITHUB_OUTPUT"
+          bash .dx-central/scripts/gh-wait.sh --until "$at"
+
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # the board's seal row (receipts branch)
+          permission-pull-requests: write # the pull request's board
+
+      - name: The waiting gh (#1533)
+        env:
+          TIMEOUT: 80
+        run: bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      - name: The pull request's board
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          RESET: ${{ steps.reset.outputs.at }}
+          JOB: review
+        run: python3 .dx-central/scripts/merge-method.py rate-limited
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
           w="$RUNNER_TEMP/dx-gh/gh"
           if grep -qs -e --spent "$w"; then
             "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
