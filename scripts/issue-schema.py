@@ -357,6 +357,24 @@ def repository_rules(text):
     return rules, errors
 
 
+def spec_file_errors(text):
+    """#1512: the `Spec: files` lines that name a function wrongly: a line
+    names a path, or a top-level function of a Python file as
+    `path::function`; any other `::` is refused, with how to write it."""
+    errors = []
+    for line in (text or "").splitlines():
+        line = line.strip().lstrip("-*").strip()
+        tick = re.match(r"`([^`]+)`", line)
+        word = tick.group(1) if tick else (line.split() or [""])[0].rstrip(",;:")
+        if "::" not in word:
+            continue
+        path, _, func = word.partition("::")
+        if not path.endswith(".py") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", func):
+            errors.append(f"`{word[:80]}` is not a function of a Python file: name one as `path/file.py::function` "
+                          "(a top-level def, one per line), or the path alone for the whole file")
+    return errors
+
+
 def check(body, stage="prd", sch=None, issue_type=None, threats=None):
     """The body against the schema. threats (#958): why the change needs its
     `Spec: threats` section (scripts/impact.py threats), one line per entry
@@ -435,6 +453,9 @@ def check(body, stage="prd", sch=None, issue_type=None, threats=None):
                 errors.append(f"### {h}: one of {', '.join(s.get('values') or [])}")
         elif fmt == "repositories":
             for e in repository_rules(t)[1]:
+                errors.append(f"### {h}: {e}")
+        elif fmt == "files":
+            for e in spec_file_errors(t):
                 errors.append(f"### {h}: {e}")
         elif fmt == "covers-criteria":
             missing = [i for i in ids if not re.search(rf"\b{i}\b", t)]
@@ -820,6 +841,10 @@ A class on <html> and a cookie.
 - C2 → tests/e2e/persist.spec.ts
 """
     check_("passes: a complete PRD", check(good)["ok"], True)
+    fn_spec = spec.replace("- header.php\n", "- `scripts/a.py::run_it`\n- scripts/a.py\n- `header.php::x`\n- scripts/b.py::not-a-name\n")
+    check_("#1512: a Spec names a function of a Python file as path::function; any other :: is refused",
+           ([e[:40] for e in check(fn_spec, "spec")["errors"]], check(spec.replace("- header.php\n", "- `scripts/a.py::run_it`\n"), "spec")["ok"]),
+           (["### Spec: files: `header.php::x` is not ", "### Spec: files: `scripts/b.py::not-a-na"], True))
     check_("#1157 without_spec: the Spec goes, the PRD stays", without_spec("### Problem\n\nx\n\n### Spec: tests\n\n- C1\n"), "### Problem\n\nx\n")
     check_("#1157 without_spec: a Spec mid-body goes, the PRD after it stays", without_spec("### Problem\n\nx\n\n### Spec: tests\n\n- C1\n\n### Criticality\n\nNormal\n"), "### Problem\n\nx\n\n### Criticality\n\nNormal\n")
     check_("#1157 without_spec: a Spec heading inside a fence is text", without_spec("### Problem\n\n```\n### Spec: tests\n```\n\nmore\n"), "### Problem\n\n```\n### Spec: tests\n```\n\nmore\n")

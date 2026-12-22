@@ -6195,7 +6195,7 @@ First, judge the PRD (G1's rubric, #193): is the problem clear, is every criteri
 
 Your task in this step is the Spec, nothing else. Read the code you need to plan the change, then write these sections, and nothing else, into the file `{IO_DIR}/spec.md`, and run `NUMBER={number} {HELPER} spec {IO_DIR}/spec.md` (the workflow appends them to the issue when you end):
    ### Spec: approach  (how, in a few lines)
-   ### Spec: files     (the files you will touch)
+   ### Spec: files     (the files you will touch, one per line; for a Python file of the engine's core (org.yml `core`), each top-level function you will change on its own line as `path::function`, e.g. `scripts/autopilot.py::core_busy`, so other changes to that file's other functions are not held; the path alone for the whole file, or for a change outside any function)
    ### Spec: tests     ({tests}){phases}{guided_spec(mode)}
 
 {protected_rule(ev, number, repo)}

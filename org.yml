@@ -86,7 +86,11 @@ test-repo: diluxone-test
 # other issue whose Spec touches one, and says on it which pull request it
 # waits for (scripts/autopilot.py next_step, wait `core`); nor, once its
 # draft is open, does a diff that touches one (#1177 C6). The release lane's
-# files are core too (#1177 C7).
+# files are core too (#1177 C7). In a core Python file it goes by top-level
+# function (#1512): a Spec names each one it changes as `path::function`
+# (the path alone, the whole file), and two changes wait for each other only
+# when they share a function, or one takes the whole file (named alone, a
+# line outside any function) or a core file that is not Python.
 core:
   - scripts/autopilot.py
   - scripts/sync-repos.py

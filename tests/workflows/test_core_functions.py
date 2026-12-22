@@ -33,11 +33,18 @@ def body(*files):
             + "".join(f"- `{f}`\n" for f in files) + "- `docs/agents.md`\n\n### Spec: tests\n\n- C1 → tests/x.py\n")
 
 
+HEAD = ("diff --git a/scripts/autopilot.py b/scripts/autopilot.py\nindex 1..2 100644\n"
+        "--- a/scripts/autopilot.py\n+++ b/scripts/autopilot.py\n")
+
+
+def one_hunk(func, at=10, line="    x = 1"):
+    """One hunk of scripts/autopilot.py that changes a line of FUNC."""
+    return f"@@ -{at},5 +{at},5 @@ def {func}(repo, number):\n     a = 1\n     b = 2\n-{line}\n+{line}2\n     d = 4\n"
+
+
 def hunk(func, line="    x = 1"):
     """A diff of scripts/autopilot.py whose one hunk changes a line of FUNC."""
-    return ("diff --git a/scripts/autopilot.py b/scripts/autopilot.py\nindex 1..2 100644\n"
-            "--- a/scripts/autopilot.py\n+++ b/scripts/autopilot.py\n"
-            f"@@ -10,7 +10,7 @@ def {func}(repo, number):\n     a = 1\n     b = 2\n     c = 3\n-{line}\n+{line}2\n     d = 4\n")
+    return HEAD + one_hunk(func, line=line)
 
 
 def pr(n, issue):
@@ -110,7 +117,7 @@ def test_c4_a_function_the_spec_does_not_name_is_undeclared_and_waits():
     core = ap.org.core(ap.org.load())
     spec = dec.spec_entries(body("scripts/autopilot.py::core_busy"))
     # The draft (#31)'s diff changes core_busy, which its Spec names, and prompt_spec, which it does not.
-    diff = hunk("core_busy") + hunk("prompt_spec").split("index 1..2 100644\n", 1)[1].split("+++ b/scripts/autopilot.py\n", 1)[1]
+    diff = HEAD + one_hunk("core_busy") + one_hunk("prompt_spec", at=90)
     mine = ap.diff_entries(["scripts/autopilot.py", "docs/agents.md"], diff, core)
     assert set(mine) == {"scripts/autopilot.py::core_busy", "scripts/autopilot.py::prompt_spec", "docs/agents.md"}
     assert ap.core_undeclared(spec, mine, core) == ["scripts/autopilot.py::prompt_spec"]
@@ -152,8 +159,9 @@ def test_c5_a_change_outside_any_function_counts_as_the_whole_file():
     assert ap.diff_functions(raw(p, " async def a(x):", ["     x = 1", "+", "+def b():", "+    return 2"]), core) == [f"{p}::a", f"{p}::b"]
     # A core file that is not Python, a renamed one and one with no hunk count whole; a file outside the core, never.
     assert ap.diff_functions(raw(".github/workflows/autopilot.yml", " jobs:", ["   a:", "-    x: 1", "+    x: 2"]), core) == [".github/workflows/autopilot.yml"]
-    renamed = f"diff --git a/{p} b/scripts/autopilot2.py\nsimilarity index 90%\nrename from {p}\nrename to scripts/autopilot2.py\n"
-    assert ap.diff_functions(renamed + raw(p, " def a():", ["-    y = 2", "+    y = 3"]).split("\n", 1)[1], core) == [p]
+    renamed = (f"diff --git a/{p} b/scripts/autopilot2.py\nsimilarity index 90%\nrename from {p}\nrename to scripts/autopilot2.py\n"
+               f"--- a/{p}\n+++ b/scripts/autopilot2.py\n@@ -1,1 +1,1 @@ def a():\n-    y = 2\n+    y = 3\n")
+    assert ap.diff_functions(renamed, core) == [p]
     assert ap.diff_functions(f"diff --git a/{p} b/{p}\nold mode 100644\nnew mode 100755\n", core) == [p]
     assert ap.diff_functions(raw("docs/agents.md", "", ["-a", "+b"]), core) == []
     # A changed line that looks like a file header stays a line of its hunk (a column-0 one: the whole file), never another file.
