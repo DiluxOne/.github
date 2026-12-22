@@ -906,6 +906,26 @@ def head_checks(rows):
     return {n: c for n, (_, c) in latest.items()}
 
 
+def required_paths(rules):
+    """The workflow paths the base branch's `workflows` rules require
+    (#842, #1500), sorted. Pure."""
+    paths = set()
+    for rule in rules or []:
+        if isinstance(rule, dict) and rule.get("type") == "workflows":
+            params = rule.get("parameters") or {}
+            paths |= {w.get("path") for w in params.get("workflows") or [] if isinstance(w, dict) and w.get("path")}
+    return sorted(paths)
+
+
+def of_required(path, paths):
+    """Whether a run's PATH is one of PATHS, the required workflows': a
+    required workflow's run may name its path from its own repository
+    (owner/repo/.github/workflows/x.yml@ref), so the path is its ending.
+    Pure."""
+    path = str(path or "").split("@", 1)[0]
+    return any(path == p or path.endswith("/" + p) for p in paths or ())
+
+
 def required_of(rules, runs, rows):
     """The check names the base branch requires (#842), sorted: its rules'
     `required_status_checks` contexts, and the checks of every job of a
@@ -913,19 +933,12 @@ def required_of(rules, runs, rows):
     told by their check suite: the runs at the head (RUNS, the Actions
     API's `workflow_runs`) of that workflow's path. Pure."""
     names = set()
-    paths = set()
+    paths = required_paths(rules)
     for rule in rules or []:
         params = (rule or {}).get("parameters") or {}
         if rule.get("type") == "required_status_checks":
             names |= {c.get("context") for c in params.get("required_status_checks") or [] if c.get("context")}
-        elif rule.get("type") == "workflows":
-            paths |= {w.get("path") for w in params.get("workflows") or [] if w.get("path")}
-    # A required workflow's run may name its path from its own repository
-    # (owner/repo/.github/workflows/x.yml@ref): the path is its ending.
-    def of_rule(path):
-        path = (path or "").split("@", 1)[0]
-        return any(path == p or path.endswith("/" + p) for p in paths)
-    suites = {r.get("check_suite_id") for r in runs or [] if of_rule(r.get("path"))}
+    suites = {r.get("check_suite_id") for r in runs or [] if of_required(r.get("path"), paths)}
     names |= {r["name"] for r in rows or [] if r.get("name") and ((r.get("check_suite") or {}).get("id") in suites - {None})}
     return sorted(names)
 
@@ -2255,8 +2268,8 @@ def decision_job(runs, jobs_of):
 # as waiting.py reads them.
 OPEN_PRS = """query($o: String!, $n: String!) {
   repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-    number isDraft headRefOid
-    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
+    number isDraft headRefOid baseRefName isCrossRepository author { login } labels(first: 30) { nodes { name } }
+    commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) {
       pageInfo { hasNextPage }
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
 }"""
@@ -2440,6 +2453,161 @@ def sweep_decision_rerun(repo, latest_ref):
             failed.append(n)
     return failed
 
+
+
+# #1500: a required workflow that GitHub did not start at a head.
+STARTUP_FAILURE = "startup_failure"
+REQUIRED_START_COMMIT = "chore: start the required workflow again"
+# A head younger than this may have its run on its way: no run is not yet
+# a run that did not start.
+REQUIRED_START_GRACE_MINUTES = 15
+
+
+def required_start_step(paths, runs, pr, board, now=None):
+    """What the hourly sweep does about the required workflows at a pull
+    request's head (#1500): (what, why, run id). PATHS, the workflow paths
+    the base's `workflows` rules require (required_paths); RUNS, the
+    Actions runs at the head (`workflow_runs`); PR, its number, head,
+    isDraft, isCrossRepository and `own` (the autopilot's, not claimed);
+    BOARD, its board. For each required path, its latest run at the head:
+    - queued, in progress, or completed with any other conclusion than
+      `startup_failure` (a failure is the pipeline's and head-checks'):
+      nothing for it;
+    - `startup_failure` on its first attempt: `rerun`, that run (C1);
+    - none at all (C2), or `startup_failure` on a later attempt: `push`,
+      one empty commit on the autopilot's own branch (the ruleset's
+      workflow runs on a push alone), when the branch is in the
+      repository, no round holds it and the sweep did not push this head
+      already (`required_push_head`); else `unstarted`. No run at a head
+      committed (`committed`, ISO) less than REQUIRED_START_GRACE_MINUTES
+      ago is nothing yet: its run may be on its way.
+    `clear` when every required workflow started and the board still says
+    one did not at this head; "" for nothing (a draft, no required
+    workflow). Pure but for the clock (`now`, ISO, for a round's hold)."""
+    head = str((pr or {}).get("head") or "")
+    board = board if isinstance(board, dict) else {}
+    if not paths or not head or (pr or {}).get("isDraft", True):
+        return "", "no required workflow to start" if not paths else "a draft, or no head: nothing to start", None
+    for path in sorted(paths):
+        mine = [r for r in runs or [] if isinstance(r, dict) and of_required(r.get("path"), [path])]
+        last = max(mine, key=lambda r: int(r.get("id") or 0)) if mine else None
+        if last is not None and not (str(last.get("status") or "") == "completed" and str(last.get("conclusion") or "") == STARTUP_FAILURE):
+            continue
+        if last is None and _young(pr.get("committed"), now):
+            return "", f"`{path}` has no run yet at {head[:12]}, pushed less than {REQUIRED_START_GRACE_MINUTES} minutes ago: the next sweep looks again", None
+        if last is not None and int(last.get("run_attempt") or 1) <= 1:
+            return "rerun", f"`{path}` ended in {STARTUP_FAILURE} at {head[:12]}: its run {last.get('id')} runs again", last.get("id")
+        what = f"`{path}` {'ended in ' + STARTUP_FAILURE + ' again' if last is not None else 'has no run'} at {head[:12]}"
+        rid = last.get("id") if last else None
+        if not pr.get("own") or pr.get("isCrossRepository", True) is not False:
+            return "unstarted", f"{what}, on a branch that is not the autopilot's: a person finds why GitHub did not start it", rid
+        if board.get("required_push_head") == head:
+            return "unstarted", f"{what}, after the sweep's own push: a person finds why GitHub did not start it", rid
+        hold = merge_hold_of(board.get("round_running"), board.get("lost_round"), now)
+        if hold:
+            return "unstarted", f"{what}, and {hold}: nothing is pushed under it", rid
+        return "push", f"{what}: one empty commit starts it", rid
+    if board.get("required_unstarted_head") == head:
+        return "clear", "every required workflow started at this head", None
+    return "", "every required workflow started at this head", None
+
+
+def _young(at, now=None):
+    """Whether the ISO time AT is less than REQUIRED_START_GRACE_MINUTES
+    before NOW (ISO; the clock when empty). An unread time is not young.
+    Pure but for the clock."""
+    try:
+        when = datetime.datetime.fromisoformat(str(at or "").replace("Z", "+00:00"))
+        ref = datetime.datetime.fromisoformat(str(now).replace("Z", "+00:00")) if now else datetime.datetime.now(datetime.timezone.utc)
+    except ValueError:
+        return False
+    if when.tzinfo is None or ref.tzinfo is None:
+        return False
+    return ref - when < datetime.timedelta(minutes=REQUIRED_START_GRACE_MINUTES)
+
+
+def _read_share(name, item):
+    """One `repo#n` line in the read-share file the sweep's step names in
+    env NAME (#1437); nothing without one."""
+    path = os.environ.get(name, "")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(item + "\n")
+
+
+def sweep_required_start(repo, now=None):
+    """`sweep required-start` (#1500): for each open, non-draft pull
+    request of REPO, required_start_step on its base's required workflows
+    and the runs at its head; a `rerun` re-runs that run (`actions:
+    write`), a `push` makes one empty commit through the API (review_push)
+    and writes `required_push_head`; `unstarted`, or a re-run or push
+    GitHub refuses, writes `required_unstarted_head` on its board, which
+    the waiting view reads. A board edited by hand starts nothing (#802).
+    Returns the pull requests it could not read, each also in the
+    READ_UNREAD file (#1437)."""
+    owner, _, name = repo.partition("/")
+    data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
+    nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+    failed, rules = [], {}
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("isDraft", True):
+            continue
+        n, head, base = node.get("number"), str(node.get("headRefOid") or ""), str(node.get("baseRefName") or "")
+        _read_share("READ_SEEN", f"{repo}#{n}")
+        try:
+            if base not in rules:
+                got = json.loads(gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(base, safe='')}?per_page=100") or "[]")
+                rules[base] = required_paths(got if isinstance(got, list) else [])
+            paths = rules[base]
+            runs = []
+            if paths:
+                runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") or "{}").get("workflow_runs") or []
+                st, intact = board_state(repo, n, "pr")
+        except (RuntimeError, ValueError, AttributeError) as err:
+            print(f"::warning::#{n}: its required workflows could not be read ({str(err)[:200]}); the next sweep tries again.")
+            _read_share("READ_UNREAD", f"{repo}#{n}")
+            failed.append(n)
+            continue
+        if not paths:
+            print(f"#{n}: nothing: its base requires no workflow.")
+            continue
+        if not intact:
+            print(f"#{n}: its board was edited by hand: nothing started.")
+            continue
+        labels = {l.get("name") for l in ((node.get("labels") or {}).get("nodes") or []) if isinstance(l, dict)}
+        commits = (node.get("commits") or {}).get("nodes") or []
+        committed = (((commits[-1] if commits else {}) or {}).get("commit") or {}).get("committedDate")
+        pr = {"number": n, "head": head, "isDraft": False, "isCrossRepository": node.get("isCrossRepository") is not False, "committed": committed,
+              "own": autopilots_own(node) and CLAIMED not in labels}
+        what, why, run_id = required_start_step(paths, runs, pr, st, now)
+        print(f"#{n}: {what or 'nothing'}: {why}")
+        keys = {}
+        if what == "rerun":
+            try:
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun")
+                print(f"#{n}: run {run_id} runs again at {head[:12]}.")
+            except RuntimeError as err:
+                print(f"::warning::#{n}: GitHub refused to re-run run {run_id} ({str(err)[:200]}): its board says the required workflow did not start.")
+                what = "unstarted"
+        elif what == "push":
+            try:
+                pushed = review_push(repo, n, message=REQUIRED_START_COMMIT)
+                print(f"#{n}: one empty commit, {pushed[:12]}, on its branch starts the required workflow.")
+                keys["required_push_head"] = pushed
+            except (RuntimeError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::#{n}: GitHub refused the empty commit ({str(err)[:200]}): its board says the required workflow did not start.")
+                what = "unstarted"
+        if what == "unstarted" and st.get("required_unstarted_head") != head:
+            keys["required_unstarted_head"] = head
+        elif what == "clear":
+            keys["required_unstarted_head"] = None
+        if keys:
+            try:
+                set_board(repo, n, "pr", **keys)
+            except RuntimeError as err:
+                print(f"::warning::{str(err)[:200]}")
+                failed.append(n)
+    return failed
 
 SILENT = "<!-- dx-autopilot-silent -->"
 # #1345: a silent end the end sent back to the engine, with its run's log:
@@ -7832,6 +8000,16 @@ A class on html.
                        {"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/p.yml"}]}}],
                       [{"path": "O/.github/.github/workflows/p.yml@refs/tags/v7", "check_suite_id": 9}, {"path": ".github/workflows/q.yml", "check_suite_id": 8}],
                       [{"name": "t / T", "check_suite": {"id": 9}}, {"name": "q", "check_suite": {"id": 8}}]), ["t / T", "x"])
+    p1500 = {"number": 5, "head": "a" * 40, "isDraft": False, "isCrossRepository": False, "own": True}
+    r1500 = {"id": 7, "path": "O/.github/.github/workflows/p.yml@refs/heads/main", "status": "completed", "conclusion": "startup_failure", "run_attempt": 1}
+    check("#1500 C1 a required workflow that ended in startup_failure runs again",
+          required_start_step([".github/workflows/p.yml"], [r1500], p1500, {})[::2], ("rerun", 7))
+    check("#1500 C2 no run of the required workflow at the autopilot's head: one empty commit",
+          required_start_step([".github/workflows/p.yml"], [], p1500, {})[0], "push")
+    check("#1500 C2 never on a branch that is not the autopilot's",
+          required_start_step([".github/workflows/p.yml"], [], dict(p1500, own=False), {})[0], "unstarted")
+    check("#1500 C3 a required workflow that succeeded at the head starts nothing",
+          required_start_step([".github/workflows/p.yml"], [dict(r1500, conclusion="success")], p1500, {})[0], "")
     check("#842 C2 decide's evidence: a read that failed is no check", check_evidence({"HEAD_CHECKS": "/nonexistent", "TITLE": "fix: x"}, "o/r")["head_checks"], {})
     check("decide: a test the pull request does not touch proves nothing", ok(files=["header.php"]), False)
     check("decide: never a pull request someone else opened", decide(pol, spec, "medium", "medium", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts"], head, "", "soydiloreto")[0], False)
@@ -14422,6 +14600,17 @@ def main(argv):
         # release's commit (scripts/engine-ref.py latest; empty, only C1).
         try:
             failed = sweep_decision_rerun(repo, os.environ.get("LATEST_REF", "").strip())
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
+    if argv[:2] == ["sweep", "required-start"]:
+        # #1500: the open pull requests of GITHUB_REPOSITORY whose required
+        # workflow did not start at their head (sweep_required_start):
+        # re-run, pushed again on the autopilot's own branch, or named on
+        # the board. Exit 1 when one could not be read.
+        try:
+            failed = sweep_required_start(repo)
         except (RuntimeError, ValueError) as err:
             print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1
