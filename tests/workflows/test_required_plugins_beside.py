@@ -210,3 +210,30 @@ def test_c2_a_folder_already_there_is_kept(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
     assert "already there" in done.stdout
     assert sorted(p.name for p in mine.iterdir()) == ["mine.txt"]
+
+
+def test_c3_no_requires_plugins_from_prints_nothing(tmp_path):
+    work = plugin(tmp_path / "w" / "diluxone-users-wordpress", requires=None)
+    done = subprocess.run(["python3", str(ROOT / "scripts" / "pre-pr.py"), "required-plugins", str(work)],
+                          capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout == "", (done.returncode, done.stdout, done.stderr)
+
+
+def test_c3_test_first_fetches_nothing_without_it(tmp_path):
+    s = step("test-first.yml", STEP, job="again")
+    ran = run(s, tmp_path / "step", env={"GIT_BASE": "file:///nowhere"},
+              exprs={"github.repository_owner": "DiluxOne"},
+              files={".github/workflows/tests.yml": caller(None)})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "nothing to fetch" in ran.stdout
+    assert not (ran.temp / "dx-beside").exists()
+    env = tmp_path / "step" / "env"
+    assert not env.exists() or "BESIDE" not in env.read_text()
+
+
+def test_c3_run_ref_with_no_beside_leaves_the_tree_alone_in_its_parent(tmp_path):
+    work = plugin(tmp_path / "w" / "diluxone-users-wordpress", requires=None)
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    outcome, done = run_ref(work, None, ['[ "$(ls -A ..)" = diluxone-users-wordpress ]'], rt)
+    assert outcome == "outcome=passed", done.stdout[-2000:] + done.stderr[-2000:]
