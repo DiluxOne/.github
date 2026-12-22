@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 1368,
+  "prd_sha256": "3f8c400de388036776cbc36426f25c9155e03ba30935f7b0eeca9f481ae662cc",
+  "prd": "### Problem\n\nWriting the families by hand means reading every repository to know what each one does and which others it needs, and doing it again each time one changes.\n\n### Scope\n\n- **The engine proposes.** It reads every repository and looks for evidence: a dependency the code declares (a plugin header, a package manifest), or functions, hooks or an API of one used by another. A likeness of names is a hint, is said to be one, and never puts a repository in a family.\n- **A maintainer decides.** The proposal is one issue in the private repository of the list, with a table: family, repository, what it does and the evidence. They correct it in words (\"that one goes on its own\"), the table is redrawn, and they accept it. Then one pull request writes `families.yml`. Nothing changes before.\n- **Each repository's own section** (what it offers and needs) goes as a pull request to that repository once the families are accepted.\n- **It stays true.** A new repository, or a new dependency between families, becomes a proposal. One that was refused is not made again without new evidence.\n- **What it may cost** is capped in `policy/`. A repository that did not change is not read again.\n\n### Out of scope\n\n- Changing a family with no maintainer's acceptance.\n\n### Acceptance criteria\n\nC1: Given a plugin whose header requires another, when it proposes, then both are in one family with that header as the evidence.\nC2: Given two repositories with alike names and no other evidence, when it proposes, then neither enters a family for it, and the hint is shown.\nC3: Given an answer that a repository goes on its own, when the table is redrawn, then it has no family and the rest does not change.\nC4: Given a proposal nobody accepted, when time passes, then `families.yml` is as it was.\nC5: Given a new repository, when the daily check runs twice, then it is proposed once.\nC6: Given a second run with no change in any repository, when it ends, then no model ran.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T05:50:32Z",
+  "policy": "DiluxOne/.github@efdffe344d6f",
+  "blocked_by": [
+    "DiluxOne/.github#1367"
+  ]
+}
