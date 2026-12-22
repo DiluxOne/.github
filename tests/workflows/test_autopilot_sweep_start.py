@@ -2,8 +2,10 @@
 C3, C4). An accepted issue the autopilot holds (nobody claimed it), with no
 run queued or in progress, no open pull request and no stop waiting on a
 person, gets dilux-bot's `autopilot:continue` (a continue with no pull
-request is a start, and opens the draft when the Spec is there), once:
-`swept_start` goes on its board first and the sweep never clears it. One
+request is a start, and opens the draft when the Spec is there):
+`swept_start` and `swept_tries` go on its board first, and it is asked
+again after a backoff, three times at most (#1438 C3,
+test_missed_start_backoff.py). One
 whose autopilot pull request a person closed unmerged is left (the
 maintainer's answer on #1003: the sweep recovers a missed start, never
 undoes a decision). next-step (scripts/autopilot.py) is the one judge of
@@ -40,9 +42,18 @@ cmd = sys.argv[1:]
 open(os.path.join(os.environ["RUNNER_TEMP"], "central.log"), "a").write(os.path.basename(sys.argv[0]) + " " + " ".join(cmd) + "\\n")
 open(os.environ["DX_CALLS"], "a").write(json.dumps([os.path.basename(sys.argv[0])] + cmd) + "\\n")
 board = json.loads(os.environ.get("FAKE_BOARD") or "{}")
-if cmd[:1] == ["next-step"] or cmd[:2] == ["sweep", "start"]:
+if cmd[:1] in (["next-step"], ["swept-comment"]) or cmd[:2] == ["sweep", "start"]:
     sys.argv = [REAL] + cmd
     runpy.run_path(REAL, run_name="__main__")
+elif cmd[:1] == ["candidates"]:
+    # #1438: the candidates of acceptance; FAKE_SHORT, a search gave less.
+    print("o/r 9")
+    sys.exit(3 if os.environ.get("FAKE_SHORT") else 0)
+elif cmd[:1] == ["accepted"]:
+    # #1438: the one predicate; FAKE_UNACCEPTED, nothing accepts it.
+    if os.environ.get("FAKE_UNACCEPTED"):
+        print("#9: not accepted: no person accepted it"); sys.exit(1)
+    print("#9: accepted under the lane human-issue")
 elif cmd[:2] == ["state", "get"]:
     if os.environ.get("FAKE_BOARD_FAILS"):
         sys.exit(1)
@@ -143,10 +154,25 @@ def test_a_missed_start_is_started_once(tmp_path):
     assert "o/r#9: a missed start: it starts" in ran.stdout
 
 
-def test_the_key_on_the_board_starts_nothing_again(tmp_path):
+def test_the_key_on_the_board_starts_it_again_only_after_the_backoff(tmp_path):
+    # #1438 C3: one try an hour ago or more starts it again; a recent one
+    # waits for the backoff.
     ran, log = sweep(tmp_path, FAKE_BOARD='{"swept_start": "2026-11-26T10:07:00Z"}')
     assert ran.code == 0, ran.stdout + ran.stderr
+    assert len(continued(ran)) == 1 and len(marked(log)) == 1, ran.stdout
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ran, log = sweep(tmp_path / "recent", FAKE_BOARD=json.dumps({"swept_start": now}))
+    assert ran.code == 0, ran.stdout + ran.stderr
     assert not continued(ran) and not marked(log), ran.stdout
+
+
+def test_an_issue_the_predicate_does_not_accept_is_not_started(tmp_path):
+    # #1438: a candidate is not an acceptance.
+    ran, log = sweep(tmp_path, FAKE_UNACCEPTED="1")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not continued(ran) and not marked(log), ran.stdout
+    assert "o/r#9: not started: #9: not accepted" in ran.stdout
 
 
 def test_a_run_queued_or_in_progress_or_unreadable_starts_nothing(tmp_path):
@@ -205,11 +231,10 @@ def test_a_full_list_of_pull_requests_starts_nothing(tmp_path):
 
 
 def test_a_short_issue_search_still_sweeps_and_then_fails(tmp_path):
-    for i, total in enumerate(("1001", "''")):
-        ran, log = sweep(tmp_path / str(i), TOTAL=total)
-        assert len(continued(ran)) == 1, ran.stdout
-        assert ran.code != 0
-        assert "labelled accepted" in ran.stdout + ran.stderr
+    ran, log = sweep(tmp_path, FAKE_SHORT="1")
+    assert len(continued(ran)) == 1, ran.stdout
+    assert ran.code != 0
+    assert "could not give every candidate of acceptance" in ran.stdout + ran.stderr
 
 
 def test_the_closed_pull_requests_are_read_once_per_repository(tmp_path):
@@ -233,7 +258,8 @@ def test_a_continue_that_cannot_be_asked_for_takes_the_key_off(tmp_path):
     ran = steps.run(s, tmp_path, central=False, files=files, stubs={"gh": gh}, env={"REPO": "o/r", "OWNER": "o", "GH_TOKEN": "t"})
     log = (ran.temp / "central.log").read_text().splitlines()
     assert ran.code == 1, ran.stdout
-    assert "receipts.py state set swept_start=" in log
+    # #1438 C3: the try is taken back, as the board was before it.
+    assert "receipts.py state set swept_start=null swept_tries=null" in log, log
 
 
 def test_sweep_start_is_next_steps_start_and_nothing_else():
@@ -242,7 +268,11 @@ def test_sweep_start_is_next_steps_start_and_nothing_else():
     step = autopilot.next_step(state)
     assert autopilot.sweep_start(step, {}, ["accepted"], "")[0] == "start"
     assert autopilot.sweep_start(autopilot.next_step(dict(state, spec=False)), {}, ["accepted"], "")[0] == "start"
-    assert autopilot.sweep_start(step, {"swept_start": "t"}, ["accepted"], "")[0] == ""
+    # #1438 C3: a try within its backoff waits; three tries are said, once.
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert autopilot.sweep_start(step, {"swept_start": now}, ["accepted"], "")[0] == ""
+    assert autopilot.sweep_start(step, {"swept_start": now, "swept_tries": 3}, ["accepted"], "")[0] == "say"
     assert autopilot.sweep_start(step, {}, ["accepted", "autopilot:continue"], "")[0] == ""
     assert autopilot.sweep_start(step, {}, ["accepted"], "4242")[0] == ""
     assert autopilot.sweep_start(step, {}, ["accepted"], "", closed=True)[0] == ""

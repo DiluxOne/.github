@@ -3931,7 +3931,36 @@ def open_by_autopilot(prs, number):
                and str(number) in CLOSES_NUMBER.findall(p.get("body") or "") for p in prs or [])
 
 
-def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False):
+# #1438 C3: a missed start is asked for again with a backoff, up to
+# SWEEP_START_TRIES starts: SWEEP_START_BACKOFF_MINUTES after the first, twice
+# that after the second. After the last, the sweep says once on the issue,
+# with SWEPT_MARK, that the engine lost its start; it hands it to nobody.
+SWEEP_START_TRIES = 3
+SWEEP_START_BACKOFF_MINUTES = 60
+SWEPT_MARK = "<!-- dx-autopilot-swept -->"
+
+
+def swept_tries(board):
+    """How many times the sweep asked for the issue's start (#1438): its
+    board's `swept_tries`, a legacy `swept_start` with no count counting as
+    one. Pure."""
+    board = board if isinstance(board, dict) else {}
+    try:
+        n = int(board.get("swept_tries") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return max(n, 1 if board.get("swept_start") else 0)
+
+
+def swept_comment(tries, at):
+    """What the sweep says once on an issue whose start it asked for TRIES
+    times, the last at AT, with no run taking it (#1438 C3). Pure."""
+    return (f"{SWEPT_MARK}\n**The engine lost this issue's start.** The hourly sweep asked for it {tries} times, the last at {at}, "
+            "and no autopilot run took it up. It asks no more on its own: this is a gap of the engine, not a step anyone here has to take. "
+            "An answer, an edit or an acceptance that starts it still starts it as usual.\n\n" + AI_LINE)
+
+
+def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None):
     """Whether the hourly sweep starts an accepted issue whose start was
     missed (#1002 C3, autopilot-sweep.yml). Pure. `step`: next-step's answer
     from the issue's state (a hold, an unmatched seal, a question asked, a
@@ -3939,18 +3968,29 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False):
     `board`: its board; `labels`: its labels; `busy`: runs-busy's ids (or
     any text when they could not be read); `closed`: a person closed its
     autopilot pull request unmerged; `drafted`: its autopilot pull request
-    is open. Only next-step's start (`spec` or
-    `draft`, as `start`), once (`swept_start`), with no wait of the sweep's
-    other passes on its board, no `needs-human` (C4: a claim, an assignee,
-    a question asked already make next-step wait), no continue already
-    asked for and no run
-    queued or in progress. Returns (what, why): `start` or ""."""
+    is open. Only next-step's start (`spec` or `draft`, as `start`), with
+    no wait of the sweep's other passes on its board, no `needs-human` (C4:
+    a claim, an assignee, a question asked already make next-step wait), no
+    continue already asked for and no run queued or in progress. #1438 C3:
+    started again once the backoff since the last (`swept_start`) passed,
+    up to SWEEP_START_TRIES starts (`swept_tries`); after the last, `say`,
+    once (`swept_said`). Returns (what, why): `start`, `say` or ""."""
     step, board, labels = step or {}, board if isinstance(board, dict) else {}, list(labels or ())
-    held = [k for k in SWEEP_HELD_KEYS if board.get(k) not in (None, False, "", [])]
-    if "swept_start" in held:
-        return "", f"the sweep already started it once ({board.get('swept_start')}): a person takes it from here"
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    held = [k for k in SWEEP_HELD_KEYS if k != "swept_start" and board.get(k) not in (None, False, "", [])]
     if held:
         return "", f"its board says `{held[0]}`: the sweep's other pass has it"
+    tries = swept_tries(board)
+    if tries >= SWEEP_START_TRIES and board.get("swept_said"):
+        return "", f"the sweep asked for its start {tries} times and said so ({board.get('swept_said')})"
+    if 0 < tries < SWEEP_START_TRIES:
+        wait = datetime.timedelta(minutes=SWEEP_START_BACKOFF_MINUTES * 2 ** (tries - 1))
+        try:
+            last = datetime.datetime.strptime(str(board.get("swept_start")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            last = None  # a time that cannot be read waits for nothing: the tries are capped
+        if last is not None and now - last < wait:
+            return "", f"the sweep asked for its start {tries} time(s), the last at {board.get('swept_start')}: it asks again {int(wait.total_seconds() // 60)} minutes after"
     if "autopilot:continue" in labels:
         return "", "a continue is already asked for"
     if "needs-human" in labels:
@@ -3965,7 +4005,9 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False):
         return "", str(step.get("why") or "next-step starts nothing")
     if str(busy or "").strip():
         return "", "an autopilot run of it is queued or in progress, or its runs could not be read"
-    return "start", f"a missed start: {step.get('why')}"
+    if tries >= SWEEP_START_TRIES:
+        return "say", f"a missed start the sweep asked for {tries} times: it says so once and asks no more"
+    return "start", f"a missed start{f' (try {tries + 1} of {SWEEP_START_TRIES})' if tries else ''}: {step.get('why')}"
 
 
 # The autopilot's refusal of an accepted issue for its shape (#699 C2): said
@@ -8919,12 +8961,21 @@ A class on html.
            model_limit_step({"model_limited": {"reset": t1330, "job": "fix"}}, now=t1330 + 1)[0], model_limit_step({}, now=t1330)[0]),
           ("", "rerun", "continue", ""))
     s1002 = {"issue": {"state": "OPEN", "labels": ["accepted"]}, "lane": "human-issue", "may_start": [True, "ready"], "seal": "match", "spec": True}
-    check("#1002 C3: the sweep starts a missed start once, with no run, no continue, no wait and no draft a person closed",
+    t1438 = datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc)
+    check("#1002 C3: the sweep starts a missed start, with no run, no continue, no wait and no draft a person closed",
           (sweep_start(next_step(s1002), {}, ["accepted"])[0], sweep_start(next_step(dict(s1002, spec=False)), {})[0],
-           sweep_start(next_step(s1002), {"swept_start": "t"})[0], sweep_start(next_step(s1002), {"core_wait": ["a"]})[0],
+           sweep_start(next_step(s1002), {"swept_start": "2026-12-01T09:30:00Z"}, now=t1438)[0], sweep_start(next_step(s1002), {"core_wait": ["a"]})[0],
            sweep_start(next_step(s1002), {}, ["autopilot:continue"])[0], sweep_start(next_step(s1002), {}, busy="7")[0],
            sweep_start(next_step(s1002), {}, closed=True)[0], sweep_start(next_step(dict(s1002, seal="changed")), {})[0]),
           ("start", "start", "", "", "", "", "", ""))
+    # #1438 C3: again after the backoff (60, then 120 minutes), three times
+    # at most; then said once, never a person's step.
+    check("#1438 C3: a lost start asked again after its backoff, then said once",
+          [sweep_start(next_step(s1002), b, now=t1438)[0] for b in (
+              {"swept_start": "2026-12-01T08:59:00Z"}, {"swept_start": "2026-12-01T08:01:00Z", "swept_tries": 2},
+              {"swept_start": "2026-12-01T07:59:00Z", "swept_tries": 2}, {"swept_start": "2026-12-01T07:00:00Z", "swept_tries": 3},
+              {"swept_start": "2026-12-01T07:00:00Z", "swept_tries": 3, "swept_said": "x"})],
+          ["start", "", "start", "say", ""])
     check("#1002 C4: the sweep starts nothing a person stopped (`needs-human`), claimed or holds as its assignee",
           (sweep_start(next_step(s1002), {}, ["accepted", "needs-human"])[0],
            sweep_start(next_step(dict(s1002, issue={"state": "OPEN", "labels": ["accepted", "claimed"]})), {}, ["accepted", "claimed"])[0],
@@ -14337,7 +14388,8 @@ def main(argv):
         # An accepted issue's missed start (#1002 C3): {step: next-step's
         # answer, board, labels, busy: runs-busy's ids, prs: `gh pr list
         # --state all --label autopilot`'s JSON, number} on stdin; prints
-        # `start` or nothing, then a tab and why.
+        # `start`, `say` (#1438 C3: its tries spent) or nothing, then a tab
+        # and why.
         try:
             got = json.load(sys.stdin)
         except ValueError as err:
@@ -14348,6 +14400,11 @@ def main(argv):
         what, why = sweep_start(got.get("step") or {}, got.get("board") or {}, got.get("labels") or [], got.get("busy") or "",
                                 closed_by_person(prs, got.get("number")), open_by_autopilot(prs, got.get("number")))
         print(f"{what}\t{why}")
+        return 0
+    if argv[:1] == ["swept-comment"]:
+        # #1438 C3: what the sweep says once on an issue whose start it
+        # asked for TRIES times, the last at AT.
+        print(swept_comment(os.environ.get("TRIES", str(SWEEP_START_TRIES)), os.environ.get("AT", "")))
         return 0
     if argv[:1] == ["sweep"]:
         # One open autopilot pull request after a merge into main (#561 C2):
