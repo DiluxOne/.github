@@ -1568,12 +1568,28 @@ def org_sources(ref):
     return out
 
 
-def read_org(sha, contents=False):
+# #1521: the most times read_org reads the compare, and the pause between
+# two tries, in seconds.
+ORG_COMPARE_TRIES = 3
+ORG_COMPARE_PAUSE = 5
+
+
+def read_org(sha, contents=False, sleep=None):
     """Whether a commit of DiluxOne/.github is merged into main, and with
     `contents`, the files a sync run writes from at that commit, and at
-    main now (`main`): what a stale run would roll back shows there."""
-    status = gh_bytes("api", f"repos/{CENTRAL}/compare/{sha}...main", "--jq", ".status")
-    facts = {"merged": (status or "").strip() in ("ahead", "identical")}
+    main now (`main`): what a stale run would roll back shows there. The
+    compare is read up to ORG_COMPARE_TRIES times, with a pause of
+    ORG_COMPARE_PAUSE seconds (`sleep`, time.sleep by default) between
+    tries, when gh fails or gives no status (#1521)."""
+    sleep = sleep or time.sleep
+    status = ""
+    for attempt in range(ORG_COMPARE_TRIES):
+        if attempt:
+            sleep(ORG_COMPARE_PAUSE)
+        status = (gh_bytes("api", f"repos/{CENTRAL}/compare/{sha}...main?per_page=1", "--jq", ".status") or "").strip()
+        if status:
+            break
+    facts = {"merged": status in ("ahead", "identical")}
     if contents:
         facts.update(org_sources(sha))
         facts["main"] = org_sources("main")
