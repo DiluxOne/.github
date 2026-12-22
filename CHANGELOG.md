@@ -2,11 +2,25 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.51.1](https://github.com/DiluxOne/.github/releases/tag/v7.51.1) · 2026-12-22
+
+### Fixes
+
+- a sync pull request whose required workflow never starts waits for… ([#1523](https://github.com/DiluxOne/.github/pull/1523))
+
+### CI
+
+- **deps:** Bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#1524](https://github.com/DiluxOne/.github/pull/1524))
+
 ## [7.51.0](https://github.com/DiluxOne/.github/releases/tag/v7.51.0) · 2026-12-22
 
 ### Features
 
 - engine changes share the core when their Specs name different fun… ([#1520](https://github.com/DiluxOne/.github/pull/1520))
+
+### Maintenance
+
+- release v7.51.0 ([#1526](https://github.com/DiluxOne/.github/pull/1526))
 
 ## [7.50.9](https://github.com/DiluxOne/.github/releases/tag/v7.50.9) · 2026-12-22
 
