@@ -268,7 +268,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    caller job a template's but the repository's own inputs), the review
    does not block and its description is true, within the lane's caps; a
    job that changes its permissions or the secrets it passes, a new one
-   too, is high risk and waits for a person. Any other pull request: a human, with [`scripts/squash-merge.sh`](../scripts/squash-merge.sh)
+   too, is high risk and waits for a person. Before that decision the lane's
+   verdict on its issue is read again (`autonomy.py lane-settle`, #1532): an
+   issue the lane accepts now is accepted on the receipts, so no maintainer
+   is asked for it, and a compare that cannot be read writes nothing and is
+   never said "not merged". Any other pull request: a human, with [`scripts/squash-merge.sh`](../scripts/squash-merge.sh)
    `<owner/repo> <number>` (description verbatim, then the credits' trailers: the Credits block's people and the commits' human co-authors, never a model or a bot, `scripts/credits.py`), or
    GitHub's auto-merge when the floor is low, the verdict is low risk and low
    complexity, nothing blocks, the author is trusted and the policy says

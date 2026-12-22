@@ -72,7 +72,10 @@ def run_scope(tmp_path, own, blocking):
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "commit", "-q", "--allow-empty", "-m", "feat: one (C1)")
     reviewed = git(repo, "rev-parse", "HEAD")
-    git(repo, "commit", "-q", "--allow-empty", "-m", "fix: the review's findings")
+    # A push that changes a file: an empty range is reviewed full (#1532).
+    (repo / "pushed.txt").write_text("pushed\n")
+    git(repo, "add", "pushed.txt")
+    git(repo, "commit", "-q", "-m", "fix: the review's findings")
     head = git(repo, "rev-parse", "HEAD")
     rec = {"sha": reviewed, "count": 5, "risk": "low", "complexity": "low", "blocking": blocking}
     comments = [{"user": {"login": BOT}, "body": f"<!-- dx-review -->\nSummary\n<!-- dx-review-record {json.dumps(rec)} -->"}]

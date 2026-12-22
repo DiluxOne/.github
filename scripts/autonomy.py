@@ -16,6 +16,11 @@
   autonomy.py lane-announce what a lane's label on an issue means, as JSON
                             for issue-accepted.yml: {"act": "skip", "accept"
                             or "refuse", "comment": what to say on the issue}
+  autonomy.py lane-settle   the sync lane's verdict on the issue NUMBER
+                            names, read again when its pull request is
+                            decided (auto-merge.yml, #1532), as JSON:
+                            {"act": "accept", "unread" (the compare could
+                            not be read), "refuse" or "skip", "why"}
   autonomy.py lane-merge    whether a sync lane's pull request (org-sync), or
                             a security patch's carry (security-carry, #287),
                             merges on its own: exit 0 when it does, 1 when a
@@ -1471,6 +1476,28 @@ def announce(policy, issue, run, repository, autopilot_var, label, policy_sha, s
                       "so it waits for a maintainer, who accepts it by hand (`accepted`) or closes it.")
 
 
+def settle(policy, issue, run, repository, autopilot_var, sync):
+    """(act, why) for a sync lane's issue when its pull request is decided
+    (#1532): "accept" when the lane accepts it in issue scope (its commit's
+    compare `ahead` or `identical`), "unread" when the compare of the
+    commit it names could not be read (read_org's tries spent), never said
+    "not merged", and "refuse" otherwise. Pure: `sync` as sync_accepts()
+    reads it."""
+    read = {}
+
+    def org(sha, *more):
+        read["facts"] = (sync.get("org") or (lambda *_: None))(sha, *more)
+        return read["facts"]
+    ok, why = lane_accepts(policy, issue, run, repository, autopilot_var, dict(sync, issue_only=True, org=org))
+    if ok:
+        return "accept", why
+    # In issue scope the compare is the last thing read: a refusal once it
+    # was read and gave no answer is the compare's.
+    if "facts" in read and (not read["facts"] or read["facts"].get("merged") is None):
+        return "unread", why
+    return "refuse", why
+
+
 def sync_module():
     """scripts/sync-repos.py, for its with_block()."""
     spec = importlib.util.spec_from_file_location("sync_repos", os.path.join(HERE, "sync-repos.py"))
@@ -2205,6 +2232,14 @@ def self_test():
         i, s = case
         return sync_merge(p, i, sr, "", s, review or green)
 
+    def settles(case, p=pol):
+        i, s = case
+        return settle(p, i, None, sr, "", s)[0]
+    check("#1532 C2: settle accepts a sync issue whose commit is merged", settles(sync_case()), "accept")
+    check("#1532 C3: settle says unread when the compare could not be read, refuse when not merged",
+          (settles(sync_case(merged=None)), settles(sync_case(merged=False)), settles(sync_case(author="someone", merged=None))),
+          ("unread", "refuse", "refuse"))
+
     import org as org_conf  # the module: `org` is the policy here
     check("#568: who may run the sync is org.yml's maintainers, unless the lane names them", (lane_people(org["lanes"]["org-sync"]["origin"]), lane_people({"people": ["x"]}), lane_people({"people": []})), (org_conf.MAINTAINERS, ["x"], []))
     m = merge(org, {"lanes": {"org-sync": {"origin": {"people": ["someone"]}}}})
@@ -2592,6 +2627,22 @@ def main():
         act, comment = announce(policy_in_force(), issue, read_run(issue, repository), repository, var,
                                 os.environ.get("LANE", ""), sha, sync_from_env(repository, True))
         print(json.dumps({"act": act, "comment": comment}))
+        return 0
+    if mode == "lane-settle":
+        # #1532: the lane's verdict on a sync issue, read again when its
+        # pull request is decided: {"act": accept|unread|refuse|skip, "why"}.
+        repository = os.environ["GITHUB_REPOSITORY"]
+        try:
+            issue = issue_from_env(repository)
+            policy = policy_in_force()
+        except (RuntimeError, OSError, ValueError, KeyError) as exc:
+            print(json.dumps({"act": "unread", "why": f"the issue could not be read ({exc})"}))
+            return 0
+        if not issue or not sync_lane_of(policy, issue):
+            print(json.dumps({"act": "skip", "why": "no sync lane's issue"}))
+            return 0
+        act, why = settle(policy, issue, read_run(issue, repository), repository, var, sync_from_env(repository, True))
+        print(json.dumps({"act": act, "why": why}))
         return 0
     if mode == "lane-merge":
         repository = os.environ["GITHUB_REPOSITORY"]

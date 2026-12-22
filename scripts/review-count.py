@@ -18,7 +18,9 @@ author's, and it never blocks.
                            only when the findings cannot be counted
   review-count.py mode     the scope's facts (a JSON object) on stdin: the
                            review's mode, full, incremental, reuse,
-                           capped or over-budget (#1062)
+                           capped or over-budget (#1062); an empty
+                           range since the last review (`empty_range`) is
+                           full (#1532)
   review-count.py clean-merges LAST HEAD BASE
                            reads git: true when every commit since LAST is a
                            clean merge of the default branch (BASE), the tree
@@ -86,7 +88,11 @@ def mode(s):
     A head that moved since the verdict only by clean merges of the default
     branch (`clean_merge`, clean_merges) is `reuse` too when the verdict
     answers every reason (`answered`, #1457): git proved its content is the
-    reviewed head's plus main's, so neither the cap nor the ceiling holds."""
+    reviewed head's plus main's, so neither the cap nor the ceiling holds.
+    A range since the last review that changes no file (`empty_range`, an
+    empty commit such as a sync pull request's refresh, #1523) is `full`,
+    never `incremental`: an empty diff would leave the description nothing
+    to match, so the whole pull request from its base is reviewed (#1532)."""
     last = s.get("last") or ""
     verdict = s.get("has_verdict") is True
     if s.get("full") is not True:
@@ -102,6 +108,8 @@ def mode(s):
     if ceiling > 0 and spent_so_far >= ceiling:
         return "over-budget"
     if s.get("full") is True:
+        return "full"
+    if s.get("empty_range") is True:
         return "full"
     return "incremental" if last and s.get("incremental") is True else "full"
 

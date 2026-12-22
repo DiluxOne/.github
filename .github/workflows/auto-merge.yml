@@ -143,6 +143,11 @@ name: Auto-merge
 # changes its permissions or the secrets it passes (high risk: a person);
 # the review does not block, its description is true, and risk and
 # complexity are within the lane's caps. Its merge decision goes on the receipts.
+# First the lane's verdict on the issue is read again (autonomy.py
+# lane-settle, #1532): an issue it accepts now, with no lane decision in
+# force, is accepted on the receipts (DECIDED=policy), so the maintainer is
+# not asked to accept it; a compare that cannot be read, after read_org's
+# tries, writes nothing and says so, never "not merged".
 # Never in DiluxOne/.github, and nothing while DX_AUTOPILOT is off.
 #
 # A release pull request (#247: it closes one issue `Release X.Y.Z` with
@@ -877,7 +882,11 @@ jobs:
       # DiluxOne/.github its issue names holds, no job changes its
       # permissions or secrets, the review does not block and its
       # description is true, within the lane's caps. Any other pull request
-      # goes on to the usual decision.
+      # goes on to the usual decision. Before that, the lane's verdict on
+      # the issue is read again (autonomy.py lane-settle, #1532): an issue
+      # the lane accepts now is accepted on the receipts (DECIDED=policy,
+      # as issue-accepted.yml writes it), so no maintainer is asked for it;
+      # a compare that cannot be read writes nothing.
       - name: A sync run's pull request
         id: lane
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.held.outputs.label == ''
@@ -914,6 +923,39 @@ jobs:
             : > "$RUNNER_TEMP/repo-autonomy.yml"
           else
             rc=1; why="the repository's .github/autonomy.yml could not be read"
+          fi
+          # #1532: the lane's verdict on the issue, read again now: an issue
+          # the lane refused when it was labelled (its commit's compare not
+          # yet readable) and accepts now is accepted on the receipts, so no
+          # maintainer is asked to accept it by hand. A compare that cannot
+          # be read writes nothing and is never said "not merged"; a lane
+          # decision already in force is not written again; a central-ref
+          # without lane-settle skips this.
+          if [ "$rc" = 0 ] && grep -q '^def settle' "$RUNNER_TEMP/central/scripts/autonomy.py"; then
+            settled=$(NUMBER=$issues REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 "$RUNNER_TEMP/central/scripts/autonomy.py" lane-settle) || settled='{"act":"unread","why":"the lane could not be asked"}'
+            act=$(jq -r '.act // ""' <<<"$settled" 2>/dev/null) || act=""
+            settle_why=$(jq -r '.why // ""' <<<"$settled" 2>/dev/null) || settle_why=""
+            if [ "$act" = accept ]; then
+              lane_rc=0
+              NUMBER=$issues python3 "$RUNNER_TEMP/central/scripts/receipts.py" lane >/dev/null 2>&1 || lane_rc=$?
+              if [ "$lane_rc" = 1 ]; then
+                evidence=$(jq -c --arg label "lane:$lane" --arg pr "$PR" '{label: $label, pull_request: ($pr | tonumber), verdict: .act, why: .why}' <<<"$settled")
+                if NUMBER=$issues LANE="$lane" DECIDED=policy POLICY_REF="$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)" EVIDENCE_JSON="$evidence" \
+                     python3 "$RUNNER_TEMP/central/scripts/receipts.py" lane-decision >/dev/null; then
+                  echo "#$issues: $settle_why; the lane's decision is on the receipts now."
+                else
+                  echo "::warning::#$issues: $settle_why, but the lane's decision could not be written on the receipts; the next decision tries again."
+                fi
+              elif [ "$lane_rc" = 0 ]; then
+                echo "#$issues: the lane's decision is already in force."
+              else
+                echo "::warning::#$issues: the receipts could not be read; the lane's decision is not written, the next decision tries again."
+              fi
+            elif [ "$act" = unread ]; then
+              echo "::warning::#$issues: the commit it names could not be read; the next decision tries again ($settle_why)."
+            elif [ "$act" = refuse ]; then
+              echo "#$issues: the lane does not accept it: $settle_why."
+            fi
           fi
           if [ "$rc" = 0 ]; then
             why=$(NUMBER=$issues REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 "$RUNNER_TEMP/central/scripts/autonomy.py" lane-merge) || rc=$?
