@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.50.6](https://github.com/DiluxOne/.github/releases/tag/v7.50.6) · 2026-12-22
+
+### Fixes
+
+- test first cannot start wp-env for a plugin that needs a sibling p… ([#1507](https://github.com/DiluxOne/.github/pull/1507))
+
 ## [7.50.5](https://github.com/DiluxOne/.github/releases/tag/v7.50.5) · 2026-12-22
 
 ### Fixes
 
 - the sweep ends green when it read no pull request, and the watch m… ([#1491](https://github.com/DiluxOne/.github/pull/1491))
+
+### Maintenance
+
+- release v7.50.5 ([#1499](https://github.com/DiluxOne/.github/pull/1499))
 
 ## [7.50.4](https://github.com/DiluxOne/.github/releases/tag/v7.50.4) · 2026-12-22
 
