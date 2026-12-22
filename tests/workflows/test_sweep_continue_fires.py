@@ -12,6 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/autopilot-sweep.yml"
 ADD = re.compile(r'--add-label\s+"?autopilot:continue"?')
 REMOVE = re.compile(r'--remove-label\s+"?autopilot:continue"?')
+# The line before counts only when it is the remove command itself, on the
+# same issue variable, never a comment that names it.
+BEFORE = re.compile(r'^\s*gh issue edit "(\$\w+)" --repo "\$repo" --remove-label "autopilot:continue"')
+ISSUE = re.compile(r'gh issue edit "(\$\w+)"')
 
 
 def asks():
@@ -26,5 +30,5 @@ def test_the_sweep_asks_the_continue_somewhere():
 
 def test_every_continue_takes_the_label_off_first():
     stale = [n for n, line, before in asks()
-             if not (REMOVE.search(line) and REMOVE.search(line).start() < ADD.search(line).start()) and not REMOVE.search(before)]
+             if not (REMOVE.search(line) and REMOVE.search(line).start() < ADD.search(line).start()) and not (BEFORE.match(before) and ISSUE.search(line) and BEFORE.match(before).group(1) == ISSUE.search(line).group(1))]
     assert not stale, f"{WORKFLOW.name} adds autopilot:continue without taking it off first at lines {stale}: on an issue that kept the label, no run starts (#1530)"
