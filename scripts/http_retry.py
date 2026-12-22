@@ -12,7 +12,8 @@ An HTTP 502, 503 or 504 is tried again after DX_SERVER_BACKOFF seconds (5),
 doubled at each try, at most DX_SERVER_TRIES tries (4), never past
 DX_RATE_DEADLINE (epoch seconds, the job's end, written by gh-wait.sh
 --install); then the last HTTPError is raised, as without the retry. Any
-other answer or error is the caller's, at once.
+other answer or error is the caller's, at once. Only a GET or HEAD is tried
+again: a 502 or 504 on a write may come after GitHub did it.
 
     http_retry.py --test
 """
@@ -45,7 +46,8 @@ def urlopen(url, timeout=30, opener=None, sleep=time.sleep, clock=time.time, env
         try:
             return opener(url, timeout=timeout)
         except urllib.error.HTTPError as exc:
-            if exc.code not in SERVER:
+            method = url.get_method() if isinstance(url, urllib.request.Request) else "GET"
+            if exc.code not in SERVER or method not in ("GET", "HEAD"):
                 raise
             wait = backoff << (attempt - 1)
             if attempt >= tries or (deadline and clock() + wait > deadline):
@@ -99,6 +101,12 @@ def self_test():
         ok("a 404 is the caller's", "no error", "HTTPError")
     except urllib.error.HTTPError as exc:
         ok("a 404 is the caller's, at once", (exc.code, len(calls)), (404, 1))
+    opener, calls = answers(502, 502)
+    try:
+        urlopen(urllib.request.Request("https://x/y", data=b"{}"), opener=opener, sleep=lambda s: None, env={})
+        ok("a 502 on a POST", "no error", "HTTPError")
+    except urllib.error.HTTPError as exc:
+        ok("a 502 on a POST is not tried again: it may have been done", (exc.code, len(calls)), (502, 1))
     if failed:
         sys.exit(1)
     print("http_retry.py: all passed")
