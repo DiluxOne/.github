@@ -5277,6 +5277,12 @@ def _names_check(text, name):
     return bool(name) and re.search(r"(?<![\w/-])" + re.escape(name) + r"(?![\w/-])", str(text or "")) is not None
 
 
+def _names_file(text, path):
+    """Whether TEXT names the file PATH (an absolute path ending in it
+    counts; `data.py` does not name `a.py`). Pure."""
+    return bool(path) and re.search(r"(?<![\w.-])" + re.escape(path) + r"(?![\w/-])", str(text or "")) is not None
+
+
 def red_checks_elsewhere(red, log, issues, prs):
     """#1462 C1: each red check another open accepted issue fixes, as
     {check, issue, pr, files}. An issue (of ISSUES, {number, title, body})
@@ -5312,7 +5318,7 @@ def red_checks_elsewhere(red, log, issues, prs):
             hit = None
             for p in mine:
                 files = [str(f.get("path")) for f in p.get("files") or [] if isinstance(f, dict) and f.get("path")]
-                if named or any(f in output for f in files):
+                if named or any(_names_file(output, f) for f in files):
                     hit = {"check": name, "issue": n, "pr": num(p.get("number")), "files": files}
                     break
             if hit is None and named:
@@ -11472,10 +11478,11 @@ def push_elsewhere_refused(repo, number, branch):
     bad = elsewhere_refused(found, changed, spec_files)
     if not bad:
         return ""
-    said = "; ".join(f"`{f}` is #{m.get('pr')}'s, the pull request of #{m.get('issue')}, which fixes `{m.get('check')}`"
-                     if m.get("pr") else f"`{f}` is #{m.get('issue')}'s, which fixes `{m.get('check')}`" for f, m in bad[:10])
-    return (f"Not pushed: the round's commits change files outside this issue's Spec that another open accepted issue's fix changes: {said}. "
-            "Leave that check red, take the change to those files out of the commits, and push again.")
+    said = "; ".join(f"#{m.get('issue')} fixes `{m.get('check')}` and its pull request #{m.get('pr')} changes `{f}`"
+                     if m.get("pr") else f"#{m.get('issue')} fixes `{m.get('check')}` and `{f}`" for f, m in bad[:10])
+    # The issue and the file first: the stop quotes the line's first 300 characters.
+    return (f"Not pushed: {said}, outside this issue's Spec. Leave that check red, take the change to those files out of "
+            "the round's commits, and push again.")
 
 
 def push_branch(repo, pr, number):

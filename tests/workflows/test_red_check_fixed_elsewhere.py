@@ -50,6 +50,9 @@ def test_c1_the_red_check_is_matched_to_the_issue_that_fixes_it():
     assert matcher(ap)([UNIT], "", named, []) == [{"check": "tests / unit", "issue": 200, "pr": None, "files": []}]
     # A name inside another word is not the check's name.
     assert matcher(ap)([UNIT], "", [{"number": 201, "title": "fix: tests / units", "body": ""}], []) == []
+    # A longer path that only ends in the file's name is not the file.
+    other = "### tests / mutation (failure, u)\n\nFile \"old_scripts/mutate.py\", line 3\n"
+    assert matcher(ap)([MUTATION], other, ISSUES, PRS) == []
     # Several issues: the lowest number first.
     two = [dict(ISSUES[0]), {"number": 150, "title": "fix: `tests / mutation`", "body": ""}]
     assert matcher(ap)([MUTATION], LOG, two, PRS)[0]["issue"] == 150
