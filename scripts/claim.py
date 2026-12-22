@@ -65,6 +65,8 @@ def _load(name, file):
 
 CLAIMED, LONG, FIRST, LIST = "claimed", "claim:long", "good first issue", "run:claims"
 MARK = "dx-claim"
+# #1440: the most open pull requests one list reads (autopilot.py's own).
+OPEN_PRS_CAP = 1000
 TEST_MARK = "dx-claim-test"
 ADOPT_MARK = "dx-adopt"
 LINK_MARK = "dx-claim-link"
@@ -944,9 +946,16 @@ def daily(repo, cfg, when):
     for n in gh("issue", "list", "--repo", repo, "--state", "open", "--label", FIRST, "--json", "number,labels", "--jq",
                 f'.[] | select([.labels[].name] | index("{CLAIMED}") == null) | .number').split():
         given_up.append((n, "kept for a newcomer (`good first issue`)"))
-    for line in gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--label", "needs-human", "--json", "closingIssuesReferences",
-                   "--jq", ".[].closingIssuesReferences[].number").split():
-        given_up.append((line, "the autopilot reached its cap"))
+    # #1440: every one up to the cap, never gh's default of 30; one that
+    # reaches the cap is said, and the rest wait for the next day.
+    stopped = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--label", "needs-human", "--json", "closingIssuesReferences", "--limit", str(OPEN_PRS_CAP))
+                         or "[]")
+    if len(stopped) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the open autopilot pull requests labelled needs-human reached the cap of {OPEN_PRS_CAP}: the rest wait for the next day.")
+    for p in stopped:
+        for ref in (p or {}).get("closingIssuesReferences") or []:
+            if (ref or {}).get("number"):
+                given_up.append((str(ref["number"]), "the autopilot reached its cap"))
     write_list(repo, daily_list(repo, claims, waiting, given_up))
     return start, failed
 

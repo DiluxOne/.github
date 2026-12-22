@@ -37,10 +37,13 @@ name: Autopilot in step with main
 # runs-busy, with the token's actions: read): the run's apply step would
 # find its branch moved and lose the round; it is left for the next pass,
 # and so is one whose runs cannot be read. A pull request whose state GitHub has not worked out yet is left
-# to the next sweep. Every open autopilot pull request, draft or ready, has
-# the checks at its head read with every attempt (#1392: autopilot.py
-# head-checks, its base branch's required checks, the head's check runs and
-# workflow runs): a check cancelled or timed out with no test failed, or
+# to the next sweep. The open autopilot pull requests are read up to the
+# search's cap of 1000, and a list that reaches it is said (#1440). Every
+# open autopilot pull request, draft or ready, has
+# the checks at its head read with every attempt and every page (#1392,
+# #1440: autopilot.py head-checks, its base branch's required checks, the
+# head's check runs and workflow runs; a read that cannot follow every page
+# is said, with what it read of how many, and nothing starts for it): a check cancelled or timed out with no test failed, or
 # failed on an error of the runner, or required and absent with nothing
 # queued or running (its cancelled run re-run whole), runs again, the first
 # run and two more; a failed one runs once more; then a counted fix round
@@ -455,8 +458,11 @@ jobs:
           # The catch-up and the wait for the core are on the issue's board
           # (#802), never in a label (#805).
           if [ -n "$REPO" ]; then where=(--repo "$REPO"); else where=(--owner "$OWNER"); fi
-          gh search prs "${where[@]}" --state open --label autopilot --limit 100 --json repository,number \
+          # Search gives 1000 at most (#1440): a list that reaches it is
+          # said, and the rest wait for the next sweep.
+          gh search prs "${where[@]}" --state open --label autopilot --limit 1000 --json repository,number \
             --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/prs.txt"
+          [ "$(wc -l < "$RUNNER_TEMP/prs.txt")" -lt 1000 ] || echo "::warning::the open autopilot pull requests: the search gave its 1000 at most; the rest wait for the next sweep."
           failed=""
           # #1437: each one tried, and each one it could not read, for the
           # job's last step (scripts/read-share.py), which fails the job

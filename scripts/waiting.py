@@ -191,7 +191,7 @@ FIELDS = """__typename
         reviewThreads(first: 100) { nodes { isResolved } }
         comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
-          pageInfo { hasNextPage }
+          pageInfo { hasNextPage endCursor }
           nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } }
         closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } labels(first: 30) { nodes { name } } parent { number }
           comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } } } }
@@ -897,6 +897,60 @@ def gh(*args):
     return res.stdout
 
 
+# #1440: the next pages of one pull request's head checks, after FIELDS'
+# first; at most CHECKS_CAP of them.
+CHECKS_REST = """query($o: String!, $n: String!, $pr: Int!, $after: String) {
+  repository(owner: $o, name: $n) { pullRequest(number: $pr) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } } } }
+}"""
+CHECKS_CAP = 1000
+
+
+def follow_contexts(item, read=None):
+    """Every page of a pull request's head checks (#1440): while ITEM's
+    `contexts` has a next page, CHECKS_REST reads it through READ (gh's
+    stand-in) and its nodes are added, up to CHECKS_CAP. One that cannot be
+    read, or a head that moved, leaves `hasNextPage` true, so the view
+    keeps GitHub's state and says more checks exist than were read instead
+    of judging on the first page; that is said on stderr. Returns ITEM."""
+    if not isinstance(item, dict) or not is_pr(item):
+        return item
+    commits = (item.get("commits") or {}).get("nodes") or []
+    commit = ((commits[-1] if commits else {}) or {}).get("commit") or {}
+    contexts = (commit.get("statusCheckRollup") or {}).get("contexts")
+    if not isinstance(contexts, dict) or not (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return item
+    read = read or gh
+    owner, _, name = str((item.get("repository") or {}).get("nameWithOwner") or "").partition("/")
+    got, page, why = list(contexts.get("nodes") or []), contexts.get("pageInfo") or {}, ""
+    while page.get("hasNextPage"):
+        if not page.get("endCursor") or len(got) >= CHECKS_CAP:
+            why = f"read {len(got)}, the cap" if page.get("endCursor") else "its next page has no cursor"
+            break
+        try:
+            data = json.loads(read("api", "graphql", "-f", f"query={CHECKS_REST}", "-f", f"o={owner}", "-f", f"n={name}",
+                                   "-F", f"pr={int(item.get('number'))}", "-f", f"after={page['endCursor']}") or "{}")
+            at = data["data"]["repository"]["pullRequest"]["commits"]["nodes"][-1]["commit"]
+            more = at["statusCheckRollup"]["contexts"]
+        except (RuntimeError, ValueError, TypeError, KeyError, IndexError) as err:
+            why = f"its next page could not be read ({str(err)[:200]})"
+            break
+        if commit.get("oid") and at.get("oid") and at["oid"] != commit["oid"]:
+            why = "its head moved while its checks were read"
+            break
+        if not more.get("nodes") and (more.get("pageInfo") or {}).get("hasNextPage"):
+            why = "a page of it was empty and said more follow"
+            break
+        got += list(more.get("nodes") or [])
+        page = more.get("pageInfo") or {}
+    contexts["nodes"] = got
+    contexts["pageInfo"] = dict(page, hasNextPage=bool(why) or bool(page.get("hasNextPage")))
+    if why:
+        print(f"{owner}/{name}#{item.get('number')}: more checks than were read: {why}.", file=sys.stderr)
+    return item
+
+
 # #966: the search's page sizes. 50 per page took more than GitHub's 10 s
 # and answered 504; 25 answered in 4.9 s. A page that fails with a 502,
 # 503 or 504 is asked again from the same cursor with the next, smaller
@@ -961,7 +1015,7 @@ def fetch(owner):
                                        f"({', '.join(map(str, tried))} per page): {err}") from None
                 size += 1
         page = json.loads(text)["data"]["search"]
-        out += [n for n in page["nodes"] if n]
+        out += [follow_contexts(n) for n in page["nodes"] if n]
         if not page["pageInfo"]["hasNextPage"]:
             return out
         after = page["pageInfo"]["endCursor"]
@@ -1072,7 +1126,7 @@ def update(repo, number, maintainers, read=None, put=None, red=None, own=None, d
     own_fix_own and describe_fix_own. Returns the waits."""
     if read is None:
         owner, name = repo.split("/", 1)
-        read = lambda: json.loads(gh("api", "graphql", "-f", f"query={ONE}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))["data"]["repository"]["issueOrPullRequest"]
+        read = lambda: follow_contexts(json.loads(gh("api", "graphql", "-f", f"query={ONE}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))["data"]["repository"]["issueOrPullRequest"])
     item = read()
     if item and item.get("state") == "OPEN":
         lane_accepted(item)
@@ -1458,6 +1512,26 @@ def self_test():
            action("2 unresolved threads").startswith("resolve the review's open conversations")], [True, True, True])
     check("#1469 people() never names Dependabot nor an app",
           people({"author": {"login": "app/x"}, "assignees": {"nodes": []}}, AUTHOR, ["boss"]) + people({"author": {"login": "dependabot"}}, AUTHOR, ["boss"]), [])
+
+    # #1440: a head's checks past the first page are followed; a page that
+    # cannot be read keeps "more than were read", never judged on the first.
+    def paged(ok):
+        item = {"__typename": "PullRequest", "number": 4, "isDraft": False, "repository": {"nameWithOwner": "o/r"},
+                "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "FAILURE", "contexts": {
+                    "pageInfo": {"hasNextPage": True, "endCursor": "k1"},
+                    "nodes": [{"__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+
+        def read(*args):
+            if not ok:
+                raise RuntimeError("HTTP 502")
+            assert "after=k1" in args
+            return json.dumps({"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"contexts": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"__typename": "CheckRun", "name": "b", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}}}})
+        rollup = follow_contexts(item, read)["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        return failed_checks(rollup), rollup["contexts"]["pageInfo"]["hasNextPage"], checks_idle(rollup)
+    check("#1440 the next page of a head's checks is read: its failure counts", paged(True), (["b"], False, True))
+    check("#1440 a next page that cannot be read stays unread: nothing judged idle on the first", paged(False), ([], True, False))
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 

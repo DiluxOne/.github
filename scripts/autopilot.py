@@ -2268,14 +2268,80 @@ def decision_job(runs, jobs_of):
 
 
 # The open pull requests the sweep reads, with their head's checks (#1274),
-# as waiting.py reads them.
-OPEN_PRS = """query($o: String!, $n: String!) {
-  repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+# as waiting.py reads them; every page of them (#1440: `gh api graphql
+# --paginate` follows `$endCursor`).
+OPEN_PRS = """query($o: String!, $n: String!, $endCursor: String) {
+  repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
     number isDraft headRefOid baseRefName isCrossRepository author { login } labels(first: 30) { nodes { name } }
     commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) {
-      pageInfo { hasNextPage }
+      pageInfo { hasNextPage endCursor }
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
 }"""
+
+def open_pr_nodes(owner, name):
+    """Every open pull request of OWNER/NAME as OPEN_PRS reads it (#1440):
+    `gh api graphql --paginate --slurp` follows `$endCursor` to the last
+    page; the nodes of every page, in order."""
+    pages = json.loads(gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "[]")
+    return [node for page in (pages if isinstance(pages, list) else [pages]) if isinstance(page, dict)
+            for node in (((page.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []]
+
+
+# #1440: the next pages of one pull request's head checks, after OPEN_PRS'
+# first.
+ROLLUP_REST = """query($o: String!, $n: String!, $pr: Int!, $after: String) {
+  repository(owner: $o, name: $n) { pullRequest(number: $pr) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } }
+}"""
+# The most checks of one head the sweep reads (#1440): past them, it says so.
+ROLLUP_CAP = 1000
+
+
+def rollup_rest(read, repo, number, rollup, head=""):
+    """Every page of a head's checks (#1440): while ROLLUP's `contexts`
+    (OPEN_PRS' statusCheckRollup) has a next page, it is read with
+    ROLLUP_REST through READ (gh's stand-in) and its nodes added, up to
+    ROLLUP_CAP. A page that cannot be read, a head that moved (HEAD, when
+    given) or the cap leaves `hasNextPage` true, so checks_done_green says
+    no and not_green says "more checks than were read"; the reason is
+    returned ("" when every page was read). ROLLUP is changed in place."""
+    read = read or gh
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict):
+        return ""
+    owner, _, name = repo.partition("/")
+    nodes = list(contexts.get("nodes") or [])
+    page = contexts.get("pageInfo") or {}
+    why = ""
+    while page.get("hasNextPage"):
+        if not page.get("endCursor"):
+            why = "its next page has no cursor"
+            break
+        if len(nodes) >= ROLLUP_CAP:
+            why = f"read {len(nodes)}, the cap"
+            break
+        try:
+            data = json.loads(read("api", "graphql", "-f", f"query={ROLLUP_REST}", "-f", f"o={owner}", "-f", f"n={name}",
+                                   "-F", f"pr={int(number)}", "-f", f"after={page['endCursor']}") or "{}")
+            commit = (((((data.get("data") or {}).get("repository") or {}).get("pullRequest") or {}).get("commits") or {}).get("nodes") or [{}])[-1]["commit"]
+            more = commit["statusCheckRollup"]["contexts"]
+            if head and commit.get("oid") and commit["oid"] != head:
+                why = "its head moved while its checks were read"
+                break
+            if not more.get("nodes") and (more.get("pageInfo") or {}).get("hasNextPage"):
+                why = "a page of it was empty and said more follow"
+                break
+            nodes += list(more.get("nodes") or [])
+            page = more.get("pageInfo") or {}
+        except (RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError) as err:
+            why = f"its next page could not be read ({str(err)[:200]})"
+            break
+    contexts["nodes"] = nodes
+    contexts["pageInfo"] = dict(page, hasNextPage=bool(why) or bool(page.get("hasNextPage")))
+    return why
 
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
@@ -2369,8 +2435,7 @@ def sweep_decision_rerun(repo, latest_ref):
     and release. A board edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     owner, _, name = repo.partition("/")
-    data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
-    nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+    nodes = open_pr_nodes(owner, name)
     failed = []
     digest = verdict_digest()
     for node in nodes:
@@ -2381,6 +2446,10 @@ def sweep_decision_rerun(repo, latest_ref):
         # Before its board is read: every check green, but a failed
         # decision's own (decision_rerun tells which applies).
         rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup")
+        # #1440: every page of its checks, or said and nothing decided.
+        short = rollup_rest(gh, repo, n, rollup, head)
+        if short:
+            print(f"#{n}: more checks than were read: {short}.")
         if not checks_done_green(rollup, but_decision=True):
             # Named, never passed over in silence (#1282).
             print(f"#{n}: nothing: checks not green: {', '.join(not_green(rollup)) or 'its checks could not be read'}")
@@ -2420,7 +2489,7 @@ def sweep_decision_rerun(repo, latest_ref):
         if what != "rerun":
             continue
         try:
-            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=30") or "{}").get("workflow_runs") or []
+            runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
@@ -2549,8 +2618,7 @@ def sweep_required_start(repo, now=None):
     Returns the pull requests it could not read, each also in the
     READ_UNREAD file (#1437)."""
     owner, _, name = repo.partition("/")
-    data = json.loads(gh("api", "graphql", "-f", f"query={OPEN_PRS}", "-f", f"o={owner}", "-f", f"n={name}") or "{}")
-    nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
+    nodes = open_pr_nodes(owner, name)
     failed, rules = [], {}
     for node in nodes:
         if not isinstance(node, dict) or node.get("isDraft", True):
@@ -2564,7 +2632,8 @@ def sweep_required_start(repo, now=None):
             paths = rules[base]
             runs = []
             if paths:
-                runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") or "{}").get("workflow_runs") or []
+                # #1440: every page of the head's runs, or unread.
+                runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
                 st, intact = board_state(repo, n, "pr")
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its required workflows could not be read ({str(err)[:200]}); the next sweep tries again.")
@@ -6744,7 +6813,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy):
+def head_check_steps(required, runs, busy, notes=None):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -6764,8 +6833,11 @@ def head_check_steps(required, runs, busy):
       and `url`, for the board;
     - `unreadable`: something could not be read, or a check that is not
       GitHub Actions' bears a required name: nothing starts (`why`).
-    Pure."""
+    `notes`: read_head_checks' lines on a read it could not finish (#1440),
+    which the `unreadable` why carries. Pure."""
     if required is None or runs is None or busy is None:
+        if notes:
+            return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
         what = "the base branch's required checks" if required is None else "the head's check runs" if runs is None else "the head's workflow runs"
         return [{"step": "unreadable", "check": "", "why": f"{what} could not be read: nothing starts for it"}]
     by = collections.OrderedDict()
@@ -10490,6 +10562,27 @@ Clamp the value in Sum::add.
            [(s["step"], s["target"]) for s in head_check_steps(["unit"], [], [{"id": 5, "status": "completed", "conclusion": "cancelled", "run_attempt": 1}])],
            [s["step"] for s in head_check_steps(None, [], [])], [s["step"] for s in head_check_steps(["unit"], [dict(hc(1), app="x")], [])]),
           (["rerun"], ["fix"], ["rerun"], ["fix"], ["passed-second"], [("rerun", "run")], ["unreadable"], ["unreadable"]))
+    # #1440: every page read, a short read said; the open lists at the cap.
+    paged = json.dumps([{"total_count": 3, "check_runs": [{"id": 1}, {"id": 2}]}, {"total_count": 3, "check_runs": [{"id": 3}]}])
+    short = json.dumps([{"total_count": 1230, "check_runs": [{"id": i} for i in range(1000)]}])
+    try:
+        all_pages(lambda *a: short, "p", "check_runs")
+        said = ""
+    except Incomplete as err:
+        said = str(err)
+    check("#1440 all_pages: every page flattened; fewer than total_count is Incomplete, said with its count",
+          (len(all_pages(lambda *a: paged, "p", "check_runs")), said, isinstance(Incomplete("x"), RuntimeError)),
+          (3, "read 1000 of 1230 (GitHub's cap)", True))
+    check("#1440 head_check_steps: a read cut short is unreadable, with the line that says it",
+          head_check_steps(["unit"], None, [], ["the head's check runs: read 1000 of 1230"])[0]["why"].startswith("the head's check runs: read 1000 of 1230"), True)
+    asked = []
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        listed = open_prs(lambda *a: asked.append(a) or json.dumps([{"number": n} for n in range(OPEN_PRS_CAP)]), "o/r", "--label", "autopilot")
+    check("#1440 open_prs: asks for the cap and says when it reaches it",
+          (len(listed), asked[0][asked[0].index("--limit") + 1], "reached its cap of 1000" in out.getvalue()), (1000, "1000", True))
+    roll = {"contexts": {"pageInfo": {"hasNextPage": True, "endCursor": "k"}, "nodes": [{"name": "a"}]}}
+    check("#1440 rollup_rest: a next page that cannot be read leaves more than were read",
+          (bool(rollup_rest(lambda *a: (_ for _ in ()).throw(RuntimeError("HTTP 502")), "o/r", 5, roll)), roll["contexts"]["pageInfo"]["hasNextPage"]), (True, True))
     check("#1392 test_failed: a test's failure in the log; None unread", [test_failed("FAILED tests/x.py::t"), test_failed("canceled"), test_failed(None)],
           [True, False, None])
     check("#1392 core_can_move: a ready one, an accepted unblocked draft; not an unaccepted or blocked draft",
@@ -10543,6 +10636,58 @@ def gh(*args, input_text=None):
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip()[:300])
     return out.stdout
+
+
+# #1440: the most open pull requests one list reads (gh follows every page
+# up to it); a list that reaches it says so, and the rest wait for the next
+# sweep.
+OPEN_PRS_CAP = 1000
+
+
+class Incomplete(RuntimeError):
+    """A read that could not follow every page (#1440): fewer items read
+    than GitHub says there are (its own cap of 1000 on a list, or a page
+    lost). A RuntimeError, so every caller that treats a failed read as
+    unread does the same with it."""
+
+
+def all_pages(read, path, key=None):
+    """Every item of a REST list (#1440): `gh api PATH --paginate --slurp`
+    through READ (gh's stand-in), the items under KEY of each page (KEY
+    None: each page is the list). Raises Incomplete ("read N of M") when the
+    pages carry a `total_count` larger than what was read."""
+    read = read or gh
+    pages = json.loads(read("api", path, "--paginate", "--slurp") or "[]")
+    if isinstance(pages, dict):
+        pages = [pages]
+    items, total = [], None
+    for page in pages if isinstance(pages, list) else []:
+        if key is None:
+            items.extend(page if isinstance(page, list) else [])
+            continue
+        if not isinstance(page, dict):
+            continue
+        if isinstance(page.get("total_count"), int):
+            total = max(total or 0, page["total_count"])
+        items.extend(page.get(key) or [])
+    if total is not None and len(items) < total:
+        cap = " (GitHub's cap)" if len(items) >= 1000 else ""
+        raise Incomplete(f"read {len(items)} of {total}{cap}")
+    return items
+
+
+def open_prs(read, repo, *filters, fields="number"):
+    """The open pull requests of REPO (#1440): `gh pr list --state open
+    --limit OPEN_PRS_CAP` with FILTERS (`--label`, `--author`, ...) and
+    FIELDS, through READ (gh's stand-in). A list that reaches the cap says
+    so and returns what it read."""
+    read = read or gh
+    got = json.loads(read("pr", "list", "--repo", repo, "--state", "open", *filters, "--json", fields,
+                          "--limit", str(OPEN_PRS_CAP)) or "[]")
+    if len(got) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the list of open pull requests ({' '.join(filters) or 'all'}) reached its cap of {OPEN_PRS_CAP}: "
+              "the rest wait for the next sweep.")
+    return got
 
 
 def issue_comments(repo, number):
@@ -12248,8 +12393,7 @@ def head_failed_jobs(repo, head, run=None):
     could not be read. run is for the self-test. Every page of the head's
     runs is read (#1426), as read_head_checks does."""
     run = run or gh
-    pages = json.loads(run("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "--paginate", "--slurp") or "[]")
-    runs = [r for page in pages for r in page["workflow_runs"]]
+    runs = all_pages(run, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
     out = []
     for r in latest_runs(runs):
         if r.get("status") == "completed" and r.get("conclusion") not in ("failure", "timed_out"):
@@ -12293,7 +12437,7 @@ def default_head_jobs(repo):
     Raises when one could not be read."""
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
-    runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"))["workflow_runs"]
+    runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
     jobs = []
     for r in runs:
         pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
@@ -12571,7 +12715,7 @@ def main_head_compare(repo, line, key=None):
     MAIN_LOGS_MAX of them. Raises when the runs could not be read."""
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
-    runs = latest_runs(json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"))["workflow_runs"])
+    runs = latest_runs(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs"))
     logs = []
     for r in runs:
         if r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
@@ -12877,8 +13021,7 @@ def sweep_model_limited(repo, now=None):
     the action, so a job runs again once; a board that cannot be cleared is
     left for the next pass, with nothing done. Returns what failed."""
     failed = []
-    prs = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,closingIssuesReferences,headRefOid",
-                        "--limit", "100") or "[]")
+    prs = open_prs(gh, repo, "--label", "autopilot", fields="number,closingIssuesReferences,headRefOid")
     items = [(p.get("number"), "pr", next((c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")), None),
               str(p.get("headRefOid") or "")) for p in prs if isinstance(p, dict)]
     seen = set()
@@ -13068,12 +13211,22 @@ def job_limit(workflow_text, job_name):
 LOG_TAIL = 8000
 
 
-def read_head_checks(repo, sha, base, read=None):
+def _unread(notes, line):
+    """#1440: a read that could not follow every page, said on one line and
+    kept in NOTES (a list, or None) for head_check_steps' why."""
+    print(line)
+    if isinstance(notes, list):
+        notes.append(line)
+
+
+def read_head_checks(repo, sha, base, read=None, notes=None):
     """The three reads head_check_steps needs (#1392), with `read` (gh's
     stand-in): the base branch's required checks (its rulesets and classic
     protection; none is an empty list), the head's check runs with every
-    attempt, and the head's workflow runs. Logs and time limits only for a
-    check that is red. Each read that fails gives None for its part."""
+    attempt, and the head's workflow runs, every page (#1440). Logs and time
+    limits only for a check that is red. Each read that fails gives None for
+    its part; one that could not read every page is also said, on one line
+    and in NOTES (a list) when given."""
     read = read or gh
     required = set()
     try:
@@ -13093,22 +13246,26 @@ def read_head_checks(repo, sha, base, read=None):
         required = None
     runs = None
     try:
-        pages = json.loads(read("api", f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100", "--paginate", "--slurp") or "[]")
         runs = []
-        for page in pages:
-            for c in (page or {}).get("check_runs") or []:
-                m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
-                runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
-                             "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
-                             "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+        for c in all_pages(read, f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100", "check_runs"):
+            m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
+            runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
+                         "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
+                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+    except Incomplete as err:
+        # #1440 C3: said, never judged on part of them.
+        runs = None
+        _unread(notes, f"the head's check runs: {err}")
     except (RuntimeError, ValueError, TypeError, AttributeError):
         runs = None
     busy = None
     try:
-        pages = json.loads(read("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--paginate", "--slurp") or "[]")
         busy = [{"id": r.get("id"), "status": r.get("status"), "conclusion": r.get("conclusion"), "run_attempt": r.get("run_attempt"),
                  "url": r.get("html_url") or "", "path": r.get("path") or ""}
-                for page in pages for r in (page or {}).get("workflow_runs") or []]
+                for r in all_pages(read, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")]
+    except Incomplete as err:
+        busy = None
+        _unread(notes, f"the head's workflow runs: {err}")
     except (RuntimeError, ValueError, TypeError, AttributeError):
         busy = None
     if runs:
@@ -13330,8 +13487,7 @@ def dependabot_red_items(repo, read=None):
     request is no longer open (the autopilot's own to close). Raised when a
     list cannot be read."""
     read = read or gh
-    prs = json.loads(read("pr", "list", "--repo", repo, "--author", "app/dependabot", "--state", "open", "--limit", "100",
-                          "--json", "number,title,author,headRefName,headRefOid,baseRefName,url,state") or "[]")
+    prs = open_prs(read, repo, "--author", "app/dependabot", fields="number,title,author,headRefName,headRefOid,baseRefName,url,state")
     issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
@@ -13623,8 +13779,9 @@ def dependabot_red_apply(repo, apply=False, read=None):
         if not ok and not (issue and "seal" in issue):
             continue
         if issue is None:
-            required, runs, busy = read_head_checks(repo, pr.get("headRefOid") or "", pr.get("baseRefName") or "main", read)
-            steps = head_check_steps(required, runs, busy)
+            notes = []
+            required, runs, busy = read_head_checks(repo, pr.get("headRefOid") or "", pr.get("baseRefName") or "main", read, notes)
+            steps = head_check_steps(required, runs, busy, notes)
         if issue and "needs-human" in _labels(issue) and not issue.get("stop"):
             try:
                 said = issue_comments(repo, issue["number"])
@@ -14254,7 +14411,7 @@ def main(argv):
             print("no issue number (ISSUE)")
             return 2
         try:
-            listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,author,headRefOid", "--limit", "200"))
+            listed = open_prs(gh, repo, "--label", "autopilot", fields="number,author,headRefOid")
             prs = []
             for p in listed:
                 # Only the bot's own pull requests, which carry its mark.
@@ -14278,7 +14435,7 @@ def main(argv):
             except RuntimeError as err:
                 print(f"#{n}: the branch was not updated ({str(err)[:200]}); its failed runs run again.")
             try:
-                runs = json.loads(gh("api", f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
+                runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             except (RuntimeError, ValueError, KeyError) as err:
                 print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]})")
                 continue
@@ -14503,8 +14660,7 @@ def main(argv):
             body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
         else:
             body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--json", "number,isDraft,files,author,closingIssuesReferences",
-                               "--limit", "100") or "[]")
+        listed = open_prs(gh, repo, "--label", "autopilot", fields="number,isDraft,files,author,closingIssuesReferences")
         bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
         mine = int(pr or 0)
         if not mine and number:
@@ -14772,8 +14928,10 @@ def main(argv):
             with contextlib.redirect_stdout(sys.stderr):
                 bad = head_checks_apply(repo, pr, os.environ.get("ISSUE", ""), sha, steps if isinstance(steps, list) else [])
             return 1 if bad else 0
-        required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main")
-        steps = head_check_steps(required, runs, busy)
+        notes = []
+        with contextlib.redirect_stdout(sys.stderr):
+            required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main", notes=notes)
+        steps = head_check_steps(required, runs, busy, notes)
         for s in steps:
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
