@@ -135,3 +135,78 @@ def test_c1_beside_fetches_into_its_folder_and_refuses_another_owner(tmp_path):
     done = subprocess.run(["bash", str(ROOT / "scripts" / "required-plugins.sh"), "beside", str(tmp_path / "out3")],
                           env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode != 0 and "DiluxOne/no-such-repo@main" in done.stderr
+
+
+BESIDE_LINE = 'required-plugins.sh" beside ..'
+
+
+def pre_pr():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pre_pr", ROOT / "scripts" / "pre-pr.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def pack_make():
+    return yaml.safe_load((KIND / "pack.yml").read_text())["pre-pr-make"]
+
+
+def test_c2_make_pre_pr_brings_them_beside_before_wp_env_and_the_e2e_specs():
+    text = subprocess.run(["python3", str(ROOT / "scripts" / "pre-pr.py"), "render", "wordpress-plugin"],
+                          capture_output=True, text=True, check=True).stdout
+    lines = text.splitlines()
+    at = [i for i, line in enumerate(lines) if BESIDE_LINE in line]
+    assert len(at) == 1, "dx.mk brings no required plugin beside the checkout"
+    start = [i for i, line in enumerate(lines) if "npx wp-env start" in line]
+    e2e = [i for i, line in enumerate(lines) if 'e2e-run.sh" run' in line]
+    config = [i for i, line in enumerate(lines) if 'pre-pr.py" wp-env' in line]
+    assert start and e2e and config and at[0] < config[0] < start[0] < e2e[0], (at, config, start, e2e)
+    make = pack_make()
+    assert any(BESIDE_LINE in text for text in make["needed-by"]["wp-env"]["run"]), "it is part of the wp-env set-up"
+    lean = pre_pr().render(make, gate=False, own=["integration", "e2e"])
+    assert BESIDE_LINE not in lean, "a repository that runs integration and E2E itself fetches nothing"
+
+
+def make_line(work, tmp_path, base, origin):
+    """The pack's line, rendered into a dx.mk of its own and run by make
+    from WORK, the checkout, with this repository as the central."""
+    found = [text for text in pack_make()["run"] if BESIDE_LINE in text]
+    assert len(found) == 1, "the pack's pre-pr brings no required plugin beside the checkout"
+    line = found[0]
+    mk = tmp_path / "dx.mk"
+    mk.write_text(pre_pr().render({"run": [f"central={ROOT}", line]}, gate=False))
+    if origin:
+        git(work, "remote", "add", "origin", origin)
+    env = {**os.environ, "GIT_BASE": base}
+    env.pop("GH_TOKEN", None)
+    return subprocess.run(["make", "-s", "-f", str(mk), "pre-pr"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_c2_the_line_creates_the_sibling_from_the_origins_owner(tmp_path):
+    base = org(tmp_path)
+    work = plugin(tmp_path / "w" / "diluxone-users-pro-wordpress")
+    done = make_line(work, tmp_path, base, "git@github.com:DiluxOne/diluxone-users-pro-wordpress.git")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (work.parent / FREE / MAIN).is_file()
+    assert sorted(p.name for p in work.parent.iterdir()) == sorted([work.name, FREE])
+
+
+def test_c2_without_an_origin_the_owner_is_diluxone(tmp_path):
+    base = org(tmp_path)
+    work = plugin(tmp_path / "w" / "diluxone-users-pro-wordpress")
+    done = make_line(work, tmp_path, base, None)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (work.parent / FREE / MAIN).is_file()
+
+
+def test_c2_a_folder_already_there_is_kept(tmp_path):
+    base = org(tmp_path)
+    work = plugin(tmp_path / "w" / "diluxone-users-pro-wordpress")
+    mine = work.parent / FREE
+    mine.mkdir()
+    (mine / "mine.txt").write_text("my own clone\n")
+    done = make_line(work, tmp_path, base, "https://github.com/DiluxOne/diluxone-users-pro-wordpress.git")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "already there" in done.stdout
+    assert sorted(p.name for p in mine.iterdir()) == ["mine.txt"]

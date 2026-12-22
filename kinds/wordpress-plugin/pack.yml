@@ -88,7 +88,14 @@ pre-pr:
 # the checkout, DX_TOOLS, the organisation's checkout and TMPDIR mounted
 # where they are. A person sets DX_PHP_IMAGE or DX_RUN to run another.
 # A plugin without a .distignore fails first (#1288), naming the command
-# that adds the pack's default (`distignore` below).
+# that adds the pack's default (`distignore` below). The plugins its caller
+# names in `requires-plugins-from` (scripts/pre-pr.py required-plugins) are
+# fetched beside the checkout, `../<repo>`, where a Pro plugin's own
+# .wp-env.json points, before its wp-env config is written (#1506,
+# scripts/required-plugins.sh beside): from the organisation that `origin`
+# names (else DiluxOne), with GH_TOKEN only when the environment has one,
+# else anonymously (a private one then fails, naming it); a folder already
+# there (a person's own clone) is kept as it is.
 pre-pr-make:
   image: composer:2
   run:
@@ -108,6 +115,7 @@ pre-pr-make:
     - bash "$central/kinds/wordpress-plugin/offline-setup.sh" apply
     - WP_ENV_CORE=$(bash "$central/kinds/wordpress-plugin/wp-core.sh")
     - export WP_ENV_CORE
+    - 'req=$(python3 "$central/scripts/pre-pr.py" required-plugins); if [ -n "$req" ]; then url=$(git remote get-url origin 2>/dev/null || true); owner=${url%/*}; owner=${owner##*[:/]}; REQUIRES=$req OWNER=${owner:-DiluxOne} bash "$central/scripts/required-plugins.sh" beside ..; fi'
     - ports=$(python3 "$central/scripts/pre-pr.py" wp-env build/pre-pr)
     - read -r WP_ENV_PORT WP_ENV_TESTS_PORT <<< "$ports"
     - export WP_ENV_PORT WP_ENV_TESTS_PORT WP_BASE_URL="http://localhost:$WP_ENV_PORT" WP_NETWORK_URL="http://localhost:$WP_ENV_TESTS_PORT"
@@ -149,6 +157,7 @@ pre-pr-make:
       run:
         - npm ci
         - 'offline-setup.sh" apply'
+        - 'required-plugins.sh" beside ..'
         - WP_ENV_CORE=$(
         - export WP_ENV_CORE
         - 'pre-pr.py" wp-env'
