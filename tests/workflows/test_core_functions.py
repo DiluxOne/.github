@@ -103,3 +103,25 @@ def test_c3_a_spec_that_names_the_whole_file_waits_as_today():
     # A malformed function entry (not a Python file, not an identifier) counts whole.
     assert ap.core_busy([".github/workflows/autopilot.yml::x", "scripts/autopilot.py::a-b"], core,
                         [{"number": 30, "entries": ["scripts/autopilot.py::core_busy"]}]) == 30
+
+
+def test_c4_a_function_the_spec_does_not_name_is_undeclared_and_waits():
+    ap, dec = autopilot(), deciders()
+    core = ap.org.core(ap.org.load())
+    spec = dec.spec_entries(body("scripts/autopilot.py::core_busy"))
+    # The draft (#31)'s diff changes core_busy, which its Spec names, and prompt_spec, which it does not.
+    diff = hunk("core_busy") + hunk("prompt_spec").split("index 1..2 100644\n", 1)[1].split("+++ b/scripts/autopilot.py\n", 1)[1]
+    mine = ap.diff_entries(["scripts/autopilot.py", "docs/agents.md"], diff, core)
+    assert set(mine) == {"scripts/autopilot.py::core_busy", "scripts/autopilot.py::prompt_spec", "docs/agents.md"}
+    assert ap.core_undeclared(spec, mine, core) == ["scripts/autopilot.py::prompt_spec"]
+    # An older open pull request changes prompt_spec: the draft waits its turn.
+    older = [{"number": 30, "entries": ["scripts/autopilot.py::prompt_spec"]}]
+    assert ap.core_busy(spec + mine, core, older, mine=31) == 30
+    # The sweep checks it again with what the board kept (`core_files`): it still waits.
+    assert ap.core_busy(spec + ap.core_undeclared(spec, mine, core), core, older, mine=31) == 30
+    # The comment names it.
+    assert "`scripts/autopilot.py::prompt_spec`" in ap.core_comment(30, ap.core_undeclared(spec, mine, core))
+    # A Spec that names the whole file covers every function of it; a diff unread counts its files whole.
+    assert ap.core_undeclared(["scripts/autopilot.py"], mine, core) == []
+    assert ap.diff_entries(["scripts/autopilot.py"], None, core) == ["scripts/autopilot.py"]
+    assert ap.core_undeclared(spec, ["scripts/autopilot.py"], core) == ["scripts/autopilot.py"]
