@@ -174,8 +174,9 @@ def test_c3_an_unread_compare_writes_nothing_and_says_it_could_not_be_read(tmp_p
     ran, written = run_sync_step(tmp_path, None)
     assert ran.code == 0, ran.stdout + ran.stderr
     assert lane_writes(written) == [], written
-    assert "could not be read; the next decision tries again" in ran.stdout
-    assert "not merged" not in ran.stdout.split("could not be read; the next decision tries again")[0].splitlines()[-1]
+    said = [line for line in ran.stdout.splitlines() if "could not be read; the next decision tries again" in line]
+    assert said, ran.stdout
+    assert not any("not merged" in line for line in said), said
 
 
 def test_c2_a_commit_not_merged_writes_nothing(tmp_path):
