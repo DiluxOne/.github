@@ -141,7 +141,9 @@ def sweep(tmp_path, labels=("accepted",), closed="[]", **env):
 
 
 def continued(ran):
-    return [c for c in ran.of("gh") if c[:2] == ["issue", "edit"] and "autopilot:continue" in c]
+    """The continues the sweep asked: the adds of the label (#1530: each one
+    follows its remove, checked by test_sweep_continue_fires.py)."""
+    return [c for c in ran.of("gh") if c[:2] == ["issue", "edit"] and "--add-label" in c and "autopilot:continue" in c]
 
 
 def marked(log):
@@ -153,9 +155,12 @@ def test_a_missed_start_is_started_once(tmp_path):
     assert ran.code == 0, ran.stdout + ran.stderr
     assert continued(ran) == [["issue", "edit", "9", "--repo", "o/r", "--add-label", "autopilot:continue"]], ran.stdout
     assert len(marked(log)) == 1
-    # The key goes on before the label.
+    # The key goes on before the label, which comes off first and goes on
+    # again so GitHub sends its event (#1530).
     order = [c[0] for c in ran.calls if c[:3] == ["receipts.py", "state", "set"] or (c[:3] == ["gh", "issue", "edit"])]
-    assert order == ["receipts.py", "gh"], ran.calls
+    assert order == ["receipts.py", "gh", "gh"], ran.calls
+    edits = [c for c in ran.calls if c[:3] == ["gh", "issue", "edit"]]
+    assert "--remove-label" in edits[0] and "--add-label" in edits[1], edits
     assert "o/r#9: a missed start: it starts" in ran.stdout
 
 

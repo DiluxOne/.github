@@ -35,7 +35,9 @@ name: Claude review
 #      stamped with the new head (`reused_from`), so G7 reads it at the head.
 #   3. On a new push, Claude gets one brief file with everything: the diff
 #      since the last reviewed commit (or the whole PR the first time, or
-#      after a force-push, a rebase or a merge), the review profiles, the
+#      after a force-push, a rebase or a merge, or when the range since the
+#      last review changes no file, an empty refresh commit, #1532), the
+#      review profiles, the
 #      repository's AGENTS.md and docs/architecture.md, the design system its
 #      screens follow when the change touches one (repos.yml), its own
 #      earlier findings and threads. It reviews the new range, says what was fixed,
@@ -485,6 +487,11 @@ jobs:
             if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null \
                && git merge-base --is-ancestor "$last" "$HEAD" \
                && [ -z "$(git rev-list --merges "$last..$HEAD")" ]; then inc=true; fi
+            # #1532: a range that changes no file (a sync pull request's
+            # refresh, an empty commit) is reviewed whole: an empty diff
+            # leaves the description nothing to match.
+            local empty=false
+            if [ "$inc" = true ] && [ "$last" != "$HEAD" ] && git diff --quiet "$last" "$HEAD" 2>/dev/null; then empty=true; fi
             if ! grep -q '^def mode' .dx-central/scripts/review-count.py 2>/dev/null; then
               if [ "$FULL_LABEL" = true ]; then echo full
               elif [ "$last" = "$HEAD" ] && [ "$has_verdict" = yes ] && [ "${settled_since:-0}" = 0 ]; then echo reuse
@@ -508,9 +515,10 @@ jobs:
                   --argjson settled "${settled_since:-0}" --argjson count "${count:-0}" --argjson max "${MAX_AUTO:-5}" \
                   --argjson own "$OWN" --argjson inc "$inc" --slurpfile prev "$RUNNER_TEMP/previous.json" \
                   --argjson spent "$SPENT" --argjson ceiling "$CEILING" --argjson clean "$clean" --argjson answered "$answered" \
+                  --argjson empty "$empty" \
                   '{full:$full, last:$last, head:$head, has_verdict:($verdict == "yes"), settled:$settled, count:$count, max:$max,
                     own:$own, blocking:(($prev[0] // {}).blocking == true), incremental:$inc, spent:$spent, ceiling:$ceiling,
-                    clean_merge:$clean, answered:$answered}' \
+                    clean_merge:$clean, answered:$answered, empty_range:$empty}' \
               | python3 .dx-central/scripts/review-count.py mode
           }
 

@@ -657,6 +657,7 @@ jobs:
                 fi
                 # The continue not asked for, the catch-up comes off again
                 # (a later continue may be a counted run) and the step fails.
+                gh issue edit "$issue" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
                 gh issue edit "$issue" --repo "$repo" --add-label "autopilot:continue" >/dev/null && continue
                 echo "::warning::$repo#$issue: the continue could not be asked for; its catch-up comes off."
                 failed="$failed $repo#$issue"
@@ -713,6 +714,7 @@ jobs:
               echo "$repo#$n: ${rl#*$'\t'}"
               if [ "${rl%%$'\t'*}" = continue ]; then
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+                gh issue edit "$n" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
                 gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null \
                   || { echo "::warning::$repo#$n: the continue could not be asked for; the next sweep tries again."; failed="$failed $repo#$n"; }
               fi
@@ -763,6 +765,10 @@ jobs:
                   echo "::warning::$repo#$n: its board could not be written; no continue."; continue
                 fi
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+                # #1530: off first, as everywhere the sweep asks the continue:
+                # GitHub sends no event for a label the issue still carries
+                # from an earlier run, and the start would never run.
+                gh issue edit "$n" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
                 gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null && continue
                 # The continue not asked for, the wait goes back on and the
                 # start comes off, so the next sweep starts it, and the step
@@ -1132,6 +1138,7 @@ jobs:
               echo "::warning::$repo#$n: its board could not be written; no continue."; continue
             fi
             gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+            gh issue edit "$n" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
             gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null && continue
             # The continue not asked for, the try is taken back, so the
             # next sweep tries it, and the step fails.

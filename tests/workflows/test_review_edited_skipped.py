@@ -51,7 +51,10 @@ def run_scope(tmp_path, checks, comments_after=None, comments=None):
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "commit", "-q", "--allow-empty", "-m", "fix: one (C1)")
     reviewed = git(repo, "rev-parse", "HEAD")
-    git(repo, "commit", "-q", "--allow-empty", "-m", "chore: ready")
+    # A push that changes a file: an empty range is reviewed full (#1532).
+    (repo / "pushed.txt").write_text("pushed\n")
+    git(repo, "add", "pushed.txt")
+    git(repo, "commit", "-q", "-m", "chore: ready")
     head = git(repo, "rev-parse", "HEAD")
     comments = comments if comments is not None else [record(reviewed)]
     bin_dir = tmp_path / "bin"
