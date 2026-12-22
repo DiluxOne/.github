@@ -1,0 +1,13 @@
+{
+  "kind": "prd-seal",
+  "issue": 1369,
+  "prd_sha256": "91ac31e64c01809440bd097c687fef51a5ace518b0d6f57ae96a2f450adcaa4c",
+  "prd": "### Problem\n\nA PRD that needs several repositories names them by hand, one part for each (`scripts/decision.py`). Nothing says which repositories are affected, and the parts have no order.\n\n### Scope\n\n- **The family gives the candidates.** When a PRD of a repository with a family is accepted, the engine says for each repository of it: affected, and by what, or not affected, and why.\n- **The split of a PRD (#1357) works across repositories** with the same rules: each criterion in exactly one part, contracts between parts first, the same cap on what it may cost. A repository may have several parts.\n- **The order** is GitHub's \"blocked by\": the part that offers something blocks the one that uses it.\n- **Accepted once.** The parent's acceptance covers a part where the person who accepted may decide. Today the engine does not look at that in the part's repository (`scripts/autonomy.py`, the `delegated` lane); this adds it. Elsewhere, that repository's own maintainer is asked.\n- **Private and public.** When a private repository is affected, the whole record (the table, the contracts, who is affected) lives in an issue of a private repository. A public issue says only its own part, and \"a private repository\" for the rest.\n- The `Repositories` section written by hand keeps working, with the same rules.\n\n### Out of scope\n\n- Releases between the parts and the test of the whole journey: the next issue.\n- A PRD across two families.\n\n### Acceptance criteria\n\nC1: Given a family of two where one uses a function of the other, and a PRD that changes it, when it is split, then both have a part, and the one that offers it blocks the other.\nC2: Given a family of four where two are affected, when it is split, then the other two are listed with the reason and no issue opens there.\nC3: Given a parent accepted by someone who decides in both repositories, when the parts open, then neither asks for another acceptance; given one where they do not decide, then its maintainer is asked.\nC4: Given a PRD written on a public issue that affects a private repository, when it is split, then no public text names that repository or says what its part does.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-22T05:50:32Z",
+  "policy": "DiluxOne/.github@efdffe344d6f",
+  "blocked_by": [
+    "DiluxOne/.github#1357",
+    "DiluxOne/.github#1367"
+  ]
+}
