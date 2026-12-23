@@ -169,6 +169,12 @@ archived and not excluded in repos.yml:
             workflow can be found for, keeps it off, and the drift check
             names the check and the workflow; else the queue would wait for
             checks that never run.
+  environments  the environments of this repository that hold a key
+            (#1529, org.yml `environments`: `engine-merge`, dilux-gate's,
+            and `release`, dilux-release's): each limited to its branches
+            and tags by custom deployment policies, any other policy
+            deleted, and never bypassed by an admin. Once, not per
+            repository; not in `all`. `check` lists what differs.
   all       labels, settings, files, own-checks and merge-queue, in that order.
   adopt     one repository repos.yml lists, brought in the flow with no step
             by hand (#562): labels, settings, security, rulesets (its
@@ -244,6 +250,7 @@ archived and not excluded in repos.yml:
             run's end. It calls no API.
 
   sync-repos.py <labels|settings|security|rulesets|files|dependabot|pre-pr|own-checks|merge-queue|callers|project|i18n|all> [--repo NAME ...] [--dry-run]
+  sync-repos.py environments [--dry-run]
   sync-repos.py retire-labels [--repo NAME ...] [--dry-run]
   sync-repos.py adopt --repo NAME [--dry-run]
   sync-repos.py pending
@@ -3697,6 +3704,111 @@ def org_drift(conf):
     names = sorted(((conf or {}).get("repos") or {}))
     found += test_repo_drift(conf, org.CATALOGS, packs, login, test_identity_permissions(names, login) if login else {})
     found += org_drift_security(conf)
+    found += environments_drift(environments_conf(org.load()))
+    return found
+
+
+# The environments of the central repository that hold a key (#1529):
+# org.yml `environments`, each limited to its branches and tags by custom
+# deployment policies and never bypassed by an admin. A key lives only
+# where main (or a release tag) opens it, so a pull request's code, or a
+# run from any other branch, never reaches it.
+def _raises(fn):
+    try:
+        fn()
+    except (ValueError, TypeError):
+        return True
+    return False
+
+
+def environments_conf(conf):
+    """org.yml `environments` as {name: {branches, tags}}. Raises on one
+    that names no branch or tag (any branch could deploy) or asks for an
+    admin bypass: the sync never writes either."""
+    out = {}
+    for name, spec in sorted(((conf or {}).get("environments") or {}).items()):
+        spec = spec or {}
+        if spec.get("admin-bypass"):
+            raise ValueError(f"org.yml environments.{name}: an admin may never bypass it (#1529)")
+        branches = [str(b) for b in spec.get("branches") or []]
+        tags = [str(t) for t in spec.get("tags") or []]
+        if not branches and not tags:
+            raise ValueError(f"org.yml environments.{name}: no branch or tag, so any branch could deploy to it (#1529)")
+        out[str(name)] = {"branches": branches, "tags": tags}
+    return out
+
+
+def environment_body(spec):
+    """The environment's PUT body: custom policies alone, no admin bypass."""
+    return {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+
+def wanted_policies(spec):
+    return {(b, "branch") for b in spec.get("branches") or []} | {(t, "tag") for t in spec.get("tags") or []}
+
+
+def environment_drift(name, spec, got, policies):
+    """What differs between the environment GitHub holds (`got`, its GET, None
+    when it has none; `policies`, its deployment branch policies) and the
+    data, as lines. Pure."""
+    fix = "(`sync-repos.py environments`)"
+    if got is None:
+        return [f"the environment `{name}` of {org.CENTRAL} does not exist {fix}"]
+    found = []
+    if got.get("can_admins_bypass", True):
+        found.append(f"the environment `{name}` lets an admin bypass it {fix}")
+    policy = got.get("deployment_branch_policy") or {}
+    if not policy.get("custom_branch_policies") or policy.get("protected_branches"):
+        found.append(f"the environment `{name}` is not limited to its branches and tags, {', '.join(sorted(p for p, _ in wanted_policies(spec)))} {fix}")
+        return found
+    have = {(p.get("name"), p.get("type") or "branch") for p in policies or []}
+    want = wanted_policies(spec)
+    for pat, kind in sorted(have - want):
+        found.append(f"the environment `{name}` may be deployed to from the {kind} `{pat}`, which org.yml does not name {fix}")
+    for pat, kind in sorted(want - have):
+        found.append(f"the environment `{name}` lacks its {kind} `{pat}` {fix}")
+    return found
+
+
+def environment_policies(full, name, run=None):
+    run = run or gh
+    out = run("api", f"repos/{full}/environments/{name}/deployment-branch-policies?per_page=100", check=False)
+    if out.returncode != 0:
+        return []
+    return (json.loads(out.stdout or "{}") or {}).get("branch_policies") or []
+
+
+def sync_environments(envs, dry, run=None, repo=None):
+    """Each environment of org.yml `environments` in the central repository,
+    as the data says (#1529): no admin bypass, custom policies alone, its
+    branches and tags added and any other policy deleted."""
+    run = run or gh
+    full = repo or org.CENTRAL
+    for name, spec in sorted(envs.items()):
+        if dry:
+            print(f"  would set the environment `{name}` of {full}: no admin bypass, {', '.join(sorted(p for p, _ in wanted_policies(spec)))} alone")
+            continue
+        run("api", "-X", "PUT", f"repos/{full}/environments/{name}", "--input", "-", input_text=json.dumps(environment_body(spec)))
+        have = environment_policies(full, name, run)
+        want = wanted_policies(spec)
+        for p in have:
+            if (p.get("name"), p.get("type") or "branch") not in want:
+                run("api", "-X", "DELETE", f"repos/{full}/environments/{name}/deployment-branch-policies/{p['id']}")
+        known = {(p.get("name"), p.get("type") or "branch") for p in have}
+        for pat, kind in sorted(want - known):
+            run("api", "-X", "POST", f"repos/{full}/environments/{name}/deployment-branch-policies", "--input", "-",
+                input_text=json.dumps({"name": pat, "type": kind}))
+        print(f"  the environment `{name}`: no admin bypass, {', '.join(sorted(p for p, _ in want))} alone")
+
+
+def environments_drift(envs, run=None):
+    """environment_drift of each, read from GitHub."""
+    run = run or gh
+    found = []
+    for name, spec in sorted(envs.items()):
+        out = run("api", f"repos/{org.CENTRAL}/environments/{name}", check=False)
+        got = json.loads(out.stdout or "{}") if out.returncode == 0 else None
+        found += environment_drift(name, spec, got, environment_policies(org.CENTRAL, name, run) if got else [])
     return found
 
 
@@ -5086,6 +5198,59 @@ def adopt_test(check, conf, labels, block):
           "no Project" in _said(lambda: sync_project({"name": "x"}, {"repos": {"x": {"kinds": []}}}, False)))
 
 
+def environments_test(check):
+    """#1529 C3: the environments of the central repository that hold a key
+    (`engine-merge`, `release`) are data, org.yml `environments`: each limited
+    to its branches (`main`) and tags, by custom policies, never protected
+    branches, and never bypassed by an admin. What GitHub holds otherwise is
+    drift, and `sync-repos.py environments` writes it back, against a
+    stand-in for gh."""
+    data = environments_conf(org.load())
+    check("#1529 C3: org.yml names engine-merge and release", {"engine-merge", "release"} <= set(data), sorted(data))
+    check("#1529 C3: each is limited to main", all(spec["branches"] == ["main"] for spec in data.values()), data)
+    check("#1529 C3: engine-merge takes no tag", data["engine-merge"]["tags"] == [], data["engine-merge"])
+    body = environment_body(data["release"])
+    check("#1529 C3: no admin bypasses it, and custom policies alone deploy",
+          body == {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}, body)
+    check("#1529 C3: an admin bypass in org.yml is refused, never written",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": ["main"], "admin-bypass": True}}})), "")
+    check("#1529 C3: an environment open to every branch is refused",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": []}}})), "")
+    good = {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+    pols = [{"id": 1, "name": "main", "type": "branch"}]
+    spec = {"branches": ["main"], "tags": []}
+    check("#1529 C3: an environment as the data says has no drift", environment_drift("engine-merge", spec, good, pols) == [], environment_drift("engine-merge", spec, good, pols))
+    lines = environment_drift("engine-merge", spec, dict(good, can_admins_bypass=True), pols + [{"id": 2, "name": "*", "type": "branch"}])
+    check("#1529 C3: an admin bypass and a branch beyond main are drift",
+          len(lines) == 2 and any("admin" in ln for ln in lines) and any("`*`" in ln for ln in lines), lines)
+    check("#1529 C3: an environment GitHub lacks is drift", environment_drift("release", spec, None, []) != [], "")
+    check("#1529 C3: an environment any branch may deploy to is drift",
+          environment_drift("engine-merge", spec, {"can_admins_bypass": False, "deployment_branch_policy": None}, []) != [], "")
+
+    class Out:
+        def __init__(self, stdout="", returncode=0):
+            self.stdout, self.returncode, self.stderr = stdout, returncode, ""
+    calls = []
+
+    def fake(*args, check=True, input_text=None):
+        joined = " ".join(args)
+        calls.append((joined, json.loads(input_text) if input_text else None))
+        if joined.endswith("/deployment-branch-policies?per_page=100"):
+            return Out(json.dumps({"branch_policies": [{"id": 7, "name": "*", "type": "branch"}, {"id": 8, "name": "main", "type": "branch"}]}))
+        return Out("{}")
+    sync_environments({"engine-merge": spec}, False, run=fake, repo="o/.github")
+    said = [c for c, _ in calls]
+    check("#1529 C3: the sync writes no admin bypass and custom policies",
+          calls[0] == ("api -X PUT repos/o/.github/environments/engine-merge --input -", good), calls[:1])
+    check("#1529 C3: the sync deletes a policy beyond the data and keeps main",
+          "api -X DELETE repos/o/.github/environments/engine-merge/deployment-branch-policies/7" in said
+          and not any(c.startswith("api -X POST") for c in said)
+          and not any(c.endswith("/8") for c in said), said)
+    calls.clear()
+    sync_environments({"engine-merge": spec}, True, run=fake, repo="o/.github")
+    check("#1529 C3: a dry run writes nothing", all(" -X " not in c for c, _ in calls), calls)
+
+
 def required_split_test(check):
     """#748 C2: the required workflow split out of "org: main" into "org:
     required workflow", which leaves the test repository out by the test
@@ -5974,14 +6139,14 @@ def self_test():
     # #748: with gh refused, a call org_drift makes that the test does not
     # stand in for fails here, not only on a runner with no token.
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": "Someone-Else"}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: []), \
-            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
+            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
         got = org_drift(tconf)
     check("C4 (#739): the drift check asks GitHub about DX_TEST_LOGIN's login, and names it",
           got == ["the test identity someone-else has `write` on plugin: it may accept only in the test repository; take it back to read"], got)
     stale = {"name": MAIN_RULESET, "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}, **property_condition()},
              "rules": [{"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/x.yml", "ref": "refs/tags/v6"}]}}]}
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": ""}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: [stale]), \
-            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), \
+            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), \
             um.patch(__name__ + ".test_identity_permissions", lambda names, login: {}):
         got = org_drift({"repos": {}})
     check("#748: the drift check holds the org's rulesets against the current major",
@@ -6163,6 +6328,7 @@ def self_test():
     check("superseded: nothing when the organisation's are not active", superseded("r", mine, paused, pipe) == [], superseded("r", mine, paused, pipe))
     signed_test(check)
     permissions_test(check)
+    environments_test(check)
     triggers_test(check)
     # Its fixtures are of a repository "r" repos.yml stands in as listing.
     real_listed = globals()["listed"]
@@ -6504,7 +6670,7 @@ def self_test():
 
 
 MODES = ("labels", "settings", "security", "rulesets", "files", "dependabot", "pre-pr", "own-checks", "merge-queue", "callers", "project", "i18n",
-         "all", "adopt", "pending", "check", "retire-labels")
+         "environments", "all", "adopt", "pending", "check", "retire-labels")
 
 
 GUARD_SECONDS = 3600
@@ -6604,6 +6770,13 @@ def main(argv):
             print(f"pending: {exc}", file=sys.stderr)
             return 1
         print("\n".join(names or []))
+        return 0
+    if what == "environments":
+        try:
+            sync_environments(environments_conf(org.load()), dry)
+        except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"  failed: {exc}")
+            return 1
         return 0
     if what == "rulesets":
         try:

@@ -9,6 +9,34 @@ central: DiluxOne/.github
 bot:
   app: dilux-bot
   id: 333187390
+# One identity per role (#1529): dilux-bot writes (comments, labels, the
+# autopilot's branches), dilux-gate decides (the check `Merge verdict`,
+# .github/workflows/merge-verdict.yml) and dilux-release publishes (the
+# engine's tags and releases). Each key lives in an environment of the
+# central repository, `environments` below.
+identities:
+  gate:
+    app: dilux-gate
+    id: 6345823
+    check: Merge verdict
+    environment: engine-merge
+  release:
+    app: dilux-release
+    environment: release
+# The environments of the central repository that hold a key (#1529,
+# scripts/sync-repos.py environments): each deployable only from the
+# branches and tags it names, by custom policies, never bypassed by an
+# admin (the sync refuses `admin-bypass: true` and an environment that
+# names neither). `engine-merge` holds dilux-gate's key (DX_GATE_PRIVATE_KEY,
+# DX_GATE_APP_ID); `release` holds dilux-release's (DILUX_RELEASE_PRIVATE_KEY)
+# and the release lane's secrets, and takes the engine's release tags too,
+# whose push publishes the GitHub Release (engine-release.yml).
+environments:
+  engine-merge:
+    branches: [main]
+  release:
+    branches: [main]
+    tags: ["v*.*.*"]
 # The private repository where security work happens (#194, #287): the
 # advisories' fixes, the patches, the nightly review, and where a
 # vulnerability posted in a public issue is moved, out of sight.
