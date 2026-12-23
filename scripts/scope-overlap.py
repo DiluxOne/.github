@@ -13,6 +13,12 @@ review's Verdict step (claude-review.yml) adds them to the review's
 findings before the findings decide whether it blocks (review-count.py
 blocking).
 
+A finding an open thread of the bot already raises (the same file and
+title, `--open`, the review's open-threads.json) is marked `earlier`, so
+the review does not post it again (review-verify.py inline); an open
+overlap thread no finding raises any more is listed (`--stale-out`), for the
+Verdict to resolve, as no model ever raises it (#1541's review).
+
 A pull request with no single closing issue (an empty issue body), or an
 issue with no Spec: files, gets none: there is nothing to compare with. A
 list of pull requests that cannot be read, or a history that cannot be,
@@ -21,7 +27,11 @@ paths are untrusted text: compared as strings, never run.
 
 Usage:
   scope-overlap.py findings --spec ISSUE.md --base SHA --head SHA --others PRS.json [--pr N] [--bot LOGIN]
-      the findings as a JSON list on stdout. PRS.json: `gh pr list --label
+                           [--open OPEN.json] [--stale-out FILE]
+      the findings as a JSON list on stdout; with --open, those an open
+      thread raises marked `earlier`, and with --stale-out the ids of the
+      open overlap threads none raises written to FILE, one per line, only
+      when the comparison was made (never on a list that cannot be read). PRS.json: `gh pr list --label
       autopilot --json number,files,author`; the pull request N is left
       out, and with --bot (the App's `<slug>[bot]`) any whose author is
       not that App.
@@ -30,11 +40,14 @@ Usage:
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX = 50
+# The title findings_of gives, which only this script raises.
+TITLE = re.compile(r"^Commit [0-9a-f]{7} changes .*, outside the issue's Spec, which open autopilot pull request ")
 
 
 def _impact():
@@ -103,9 +116,48 @@ def findings_of(commits, listed, theirs):
     return out
 
 
+def thread_title(body):
+    """The title of a bot thread's first comment, `**<severity>**: <title>`
+    (claude-review.yml, "inline"), or None. Pure."""
+    m = re.match(r"^\*\*[a-z_]+\*\*: (.*)$", str(body or "").split("\n", 1)[0].strip())
+    return m.group(1).strip() if m else None
+
+
+def raised(threads):
+    """{(path, title): id} of the open threads THREADS (open-threads.json). Pure."""
+    out = {}
+    for t in threads if isinstance(threads, list) else []:
+        if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"]:
+            title = thread_title(t.get("finding"))
+            if title is not None:
+                out[(str(t.get("path") or ""), title)] = t["id"]
+    return out
+
+
+def mark_earlier(found, threads):
+    """FOUND with `earlier` set on each finding an open thread already
+    raises (its file and title), so it is not posted again. Pure."""
+    have = raised(threads)
+    return [{**f, "earlier": True} if (f["file"], f["title"].strip()) in have else f for f in found]
+
+
+def stale(threads, found):
+    """The ids of the open overlap threads (TITLE) that no finding of FOUND
+    raises any more: the overlap is gone, and no model raises them. Pure."""
+    now = {(str(f.get("file") or ""), str(f.get("title") or "").strip()) for f in found if isinstance(f, dict)}
+    return [i for (path, title), i in raised(threads).items() if TITLE.match(title) and (path, title) not in now]
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.loads(fh.read() or "[]")
+
+
 def commits(base, head, cwd=None):
-    """[(sha, subject, [files])] of BASE..HEAD, oldest first, merges left out."""
-    out = subprocess.run(["git", "log", "--reverse", "--no-merges", "--name-only", "--format=%x00%H %s", f"{base}..{head}"],
+    """[(sha, subject, [files])] of BASE..HEAD, oldest first, merges of the
+    base left out: the first-parent line only, so the commits a merge of
+    the base brings in are not the pull request's."""
+    out = subprocess.run(["git", "log", "--reverse", "--first-parent", "--no-merges", "--name-only", "--format=%x00%H %s", f"{base}..{head}"],
                          cwd=cwd, capture_output=True, text=True, check=True).stdout
     got = []
     for chunk in out.split("\x00")[1:]:
@@ -130,9 +182,20 @@ def main(argv):
     except OSError:
         body = ""
     listed = spec_files(body) if body.strip() else None
-    if listed is None:
-        print("[]")
+    try:
+        threads = read_json(arg(argv, "--open")) if arg(argv, "--open") else []
+    except (OSError, ValueError):
+        threads = []
+
+    def done(found):
+        print(json.dumps(mark_earlier(found, threads)))
+        if arg(argv, "--stale-out"):
+            with open(arg(argv, "--stale-out"), "w", encoding="utf-8") as fh:
+                fh.write("".join(f"{i}\n" for i in stale(threads, found)))
         return 0
+
+    if listed is None:
+        return done([])
     try:
         others = json.loads(open(arg(argv, "--others"), encoding="utf-8").read() or "[]")
         if not isinstance(others, list):
@@ -141,9 +204,9 @@ def main(argv):
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         print(f"::warning::The other open autopilot pull requests or this one's commits could not be read ({str(err)[:200]}): "
               "no finding of a commit outside the Spec on another pull request's file.", file=sys.stderr)
-        found = []
-    print(json.dumps(found))
-    return 0
+        print("[]")
+        return 0
+    return done(found)
 
 
 def self_test():
@@ -168,6 +231,13 @@ def self_test():
     check("findings_of: one blocker on the other's file outside the Spec", [(f["severity"], f["file"]) for f in got], [("blocker", "scripts/b.py")])
     check("findings_of: it names the commit and the pull request", "abcdef1" in got[0]["title"] and "#9" in got[0]["title"], True)
     check("findings_of: no Spec, none", findings_of([("a", "s", ["scripts/b.py"])], None, {"scripts/b.py": [9]}), [])
+    t = {"id": "T1", "path": "scripts/b.py", "finding": f"**blocker**: {got[0]['title']}\n\ndetail"}
+    old = {"id": "T2", "path": "scripts/c.py", "finding": "**blocker**: Commit 1234567 changes scripts/c.py, outside the issue's Spec, which open autopilot pull request #9 changes"}
+    model = {"id": "T3", "path": "scripts/d.py", "finding": "**major**: something the model raised"}
+    check("mark_earlier: a finding an open thread raises is earlier", [f.get("earlier") for f in mark_earlier(got, [t])], [True])
+    check("mark_earlier: none open, not earlier", [f.get("earlier") for f in mark_earlier(got, [])], [None])
+    check("stale: only the overlap thread no finding raises", stale([t, old, model], got), ["T2"])
+    check("stale: no finding, every overlap thread", sorted(stale([t, old, model], [])), ["T1", "T2"])
     check("bot_logins: both forms", bot_logins("dilux-bot[bot]"), {"dilux-bot", "dilux-bot[bot]", "app/dilux-bot"})
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
