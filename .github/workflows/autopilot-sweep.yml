@@ -51,7 +51,12 @@ name: Autopilot in step with main
 # long it ran, which the round reads first). One that passed the second
 # time is named on the pull request's board (`passed_second`, both runs'
 # links). A read that fails starts nothing for it, and the log says why;
-# nothing re-runs in the merge queue or under the issue's run. One the
+# nothing re-runs in the merge queue or under the issue's run. Nothing
+# re-runs, and no continue is asked, for a pull request whose issue the
+# one predicate (#1547, autopilot.py accepted: a person's `accepted`, a
+# policy lane, a delegated sub-issue's parent) does not say is accepted:
+# it is held as it is, with one line that says why, and goes on in the
+# first pass after `accepted` is back; unread, it waits for the next. One the
 # autopilot stopped on a failure main had too, or on a tool the runner
 # lacked, is tried once more when main moved past the commit the stop was
 # compared with and passes that check (#1392 C12: autopilot.py
@@ -463,6 +468,8 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ matrix.repo }}
+          # #1547: what the hold's predicate reads, as the start pass does.
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
         run: |
           set -euo pipefail
           # The catch-up and the wait for the core are on the issue's board
@@ -575,6 +582,34 @@ jobs:
             if [ "$head_steps" != null ] && jq -e 'any(.[]; .step == "passed-second")' >/dev/null <<<"$head_steps"; then
               GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c '[.[] | select(.step == "passed-second")]' <<<"$head_steps")" || true
+            fi
+            # #1547: a re-run or a continue only for an issue the one
+            # predicate (#1438, autopilot.py accepted) says is accepted: a
+            # person's `accepted`, a policy lane, a delegated sub-issue's
+            # parent. Its repository's .github/autonomy.yml is read once,
+            # into the start pass's cache. Not accepted, the pull request is
+            # left as it is, with one line; unread, it waits for the next
+            # pass (fails closed). The next pass after `accepted` is back
+            # goes on as before.
+            if [ -n "$issue" ] && { [ "$what" = rerun ] || [ "$what" = continue ]; }; then
+              conf="$RUNNER_TEMP/conf/${repo//\//_}"
+              if [ ! -d "$conf" ]; then
+                mkdir -p "$conf"
+                for f in autonomy review-policy; do
+                  gh api "repos/$repo/contents/.github/$f.yml" -H "Accept: application/vnd.github.raw" > "$conf/$f.yml" 2> "$conf/$f.err" && continue
+                  : > "$conf/$f.yml"
+                  grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
+                done
+              fi
+              if [ -f "$conf/unreadable" ]; then
+                echo "$repo#$n: left for the next pass: its acceptance could not be read"; continue
+              fi
+              rc=0; held=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted) || rc=$?
+              case $rc in
+                0) ;;
+                1) held=${held%%$'\n'*}; echo "$repo#$n: held: its issue #$issue is not accepted (${held:-nobody accepted it}): no check re-run, no continue asked"; continue ;;
+                *) echo "$repo#$n: left for the next pass: its acceptance could not be read"; continue ;;
+              esac
             fi
             case $what in
               rerun)
