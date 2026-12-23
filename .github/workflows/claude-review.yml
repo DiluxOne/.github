@@ -204,7 +204,7 @@ jobs:
   # review check passes the ruleset, so without an answer the review runs.
   head:
     name: Current head
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     permissions:
       contents: read
@@ -282,7 +282,7 @@ jobs:
     # order: after the head's read (#888), so a stale run never joins the
     # group below.
     needs: head
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     # An edit may wait for its push's review, which itself can take the 30
     # minutes a review job has: an edit's job gets longer to outlast it, and
     # only that wait uses the extra 30 (#832).
@@ -419,6 +419,25 @@ jobs:
           fi
           export CHANGED_FILES
           python3 .dx-central/scripts/policy.py
+
+      # #1595: the description the pull request has now. A run that runs again
+      # keeps its event's, which a round may have rewritten since: that one is
+      # taken only when it cannot be read. Data, never run: a random delimiter
+      # closes it.
+      - name: The description, as it is now
+        id: description
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/description-now.md"; then
+            echo "::warning::The description could not be read now: the one of this run's event is reviewed."
+            printf '%s\n' "$EVENT_BODY" > "$RUNNER_TEMP/description-now.md"
+          fi
+          end="dx-$(openssl rand -hex 16)"
+          { echo "body<<$end"; cat "$RUNNER_TEMP/description-now.md"; echo "$end"; } >> "$GITHUB_OUTPUT"
 
       - name: Scope (previous verdict, range, model)
         id: scope
@@ -644,7 +663,7 @@ jobs:
         env:
           PR: ${{ github.event.pull_request.number }}
           TITLE: ${{ github.event.pull_request.title }}
-          BODY: ${{ github.event.pull_request.body }}
+          BODY: ${{ steps.description.outputs.body }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
           MODE: ${{ steps.scope.outputs.mode }}
@@ -1219,7 +1238,7 @@ jobs:
         id: verdict
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          BODY: ${{ github.event.pull_request.body }}
+          BODY: ${{ steps.description.outputs.body }}
           BOT: ${{ steps.bot.outputs.app-slug }}[bot]
           PR: ${{ github.event.pull_request.number }}
           OUT: ${{ steps.whole.outputs.answer || steps.claude.outputs.structured_output || steps.reuse.outputs.answer || steps.fixedrev.outputs.answer }}
@@ -1931,7 +1950,7 @@ jobs:
   second-review:
     name: Second review
     needs: review
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 30
     if: >-
       !cancelled() &&

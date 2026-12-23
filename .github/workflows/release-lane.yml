@@ -100,7 +100,11 @@ name: Release lane
 # dispatch; its run-name says which run of "Pull request" and its commit. The jobs that push tags and hold the test
 # identity's tokens (DX_TEST_TOKEN, and DX_TEST_FORK_TOKEN, which may fork
 # the test repository, #694) run in the `release` environment, which only
-# main may use.
+# main (and the engine's release tags) may use. The tags (`v7-next`,
+# `vX.Y.Z`, `v7`) and the GitHub Release are dilux-release's (#1529: its
+# key, DILUX_RELEASE_PRIVATE_KEY, in that environment alone); dilux-bot
+# keeps the release pull request, the issues and the test repository's
+# callers, and the central repository's tag rulesets refuse its token.
 #
 # GitHub's API rate limit (#925): each job first puts scripts/gh-wait.sh on
 # its PATH as `gh` (`--install` with the job's timeout-minutes), so a call
@@ -202,11 +206,26 @@ jobs:
           # calls at @v7-next): GitHub refuses that push without it.
           permission-workflows: write
 
+      # dilux-release's token (#1529): the engine's tags (`v7-next` here) are its
+      # alone, from the `release` environment, which only main and the
+      # engine's release tags open; the central repository's tag rulesets
+      # refuse dilux-bot's (scripts/sync-repos.py tag-bypass).
+      - name: dilux-release's token (contents, this repository)
+        id: release
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # git pushes `v7-next` with the checkout's credentials: dilux-release's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
+          token: ${{ steps.release.outputs.token }}
 
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
@@ -724,11 +743,26 @@ jobs:
           permission-statuses: read
           permission-actions: read
 
+      # dilux-release's token (#1529): the engine's tags (`vX.Y.Z`, `v7`) and its GitHub Release are its
+      # alone, from the `release` environment, which only main and the
+      # engine's release tags open; the central repository's tag rulesets
+      # refuse dilux-bot's (scripts/sync-repos.py tag-bypass).
+      - name: dilux-release's token (contents, this repository)
+        id: release
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # git pushes the tags with the checkout's credentials: dilux-release's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
+          token: ${{ steps.release.outputs.token }}
 
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
@@ -753,6 +787,8 @@ jobs:
           # through the API, which GitHub signs (the ruleset refuses an
           # unsigned one, #780); CHANGELOG.md needs no `workflows`.
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The GitHub Release, with dilux-release's (release-lane.py as_release).
+          DX_RELEASE_TOKEN: ${{ steps.release.outputs.token }}
           PLAN: ${{ needs.plan.outputs.plan }}
           SCENARIO_GROUPS: ${{ needs.move.outputs.groups }}
           # What passed on this candidate in an earlier lane (#929), and the

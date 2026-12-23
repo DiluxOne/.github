@@ -254,7 +254,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    through, with a pointer to the new line), never `Closes`, the criteria,
    their ticks or the Credits; the new body is set before the round's commits are pushed,
    and a round with no commit adds `review:full`, so the review reads the
-   new description in full. When no pipeline round runs for it, the merge
+   new description in full. In a product no pipeline run follows an edited
+   description, so the hourly sweep runs the head's last one again, once
+   per review asked for (`rereview_ran` on the board, #1595; never before the latest release's
+   review reads the description live), and the
+   review reads the description as it is then. When no pipeline round runs for it, the merge
    decision writes the mismatch on the board (`description_mismatch_head`,
    #1318), which waits on the autopilot's round instead of a person's
    merge, and a continue runs it (`autopilot.py describe-fix`), under the
