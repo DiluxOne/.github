@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1605,
+  "prd_sha256": "ffb8264d64926ad5553bbd7ddb05b20e73d2369ba12bdae1824374471bd26826",
+  "prd": "### Problem\n\nA finished pull request of the autopilot waits for a person because of a link GitHub did not make, which nobody can see from the message.\n\n### Scope\n\n- The reads of the closing issue in `auto-merge.yml`'s autopilot decision and its reproduction job, in `claude-review.yml` and in `review-reply.yml`.\n\n### Out of scope\n\n- Why GitHub did not link it.\n- A pull request of a person or from a fork: GitHub's link alone, as today.\n- The steps of `auto-merge.yml` for a revert, a release, a lane or a person's pull request.\n\n### Acceptance criteria\n\nC1: Given an autopilot pull request of the repository's own branch with no link from GitHub, whose `Closes #n` and branch both name n, when the merge decision runs, then it decides with issue n and does not ask a person because it closes no issue.\nC2: Given that its body and its branch name different issues, when the merge decision runs, then it asks a person, as today.\nC3: Given a pull request that GitHub did link, when the merge decision runs, then it uses GitHub's issues, and more than one still goes to a person.\nC4: Given the pull request of C1, when the review or the reply to a review runs, then it reads issue n.\nC5: Given a pull request that is not the autopilot's own or comes from a fork, when any of them runs, then only GitHub's link counts.\nC6: Given that the closing issue could not be read, when the merge decision runs, then nothing is set to merge.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T22:39:36Z",
+  "policy": "DiluxOne/.github@7886452094abceefbf8d81b73a83849296f1893a",
+  "how": "own-bug"
+}
