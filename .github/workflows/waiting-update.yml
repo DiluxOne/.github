@@ -81,7 +81,7 @@ jobs:
        (github.event_name == 'workflow_run' && inputs.pull-request != '')) &&
       !(github.event_name == 'issue_comment' && github.event.comment.user.type == 'Bot') &&
       !contains(join(github.event.issue.labels.*.name, ','), 'run:')
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 10
     concurrency:
       group: waiting-${{ github.repository }}-${{ inputs.pull-request || github.event.issue.number || github.event.pull_request.number }}
@@ -145,7 +145,7 @@ jobs:
     name: The "What waits" view
     # order: the view after the board's update, which it lists.
     needs: update
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # No concurrency group (#1004): one shared between items had GitHub
     # cancel the caller's required run in a burst. The rewrite is
@@ -209,7 +209,7 @@ jobs:
   main-red:
     name: The pull requests that waited on a failure on main
     if: github.event_name == 'issues' && github.event.action == 'closed' && contains(github.event.issue.labels.*.name, 'ci:weekly')
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 10
     permissions: {}
     steps:

@@ -169,6 +169,17 @@ archived and not excluded in repos.yml:
             workflow can be found for, keeps it off, and the drift check
             names the check and the workflow; else the queue would wait for
             checks that never run.
+  environments  the environments of this repository that hold a key
+            (#1529, org.yml `environments`: `engine-merge`, dilux-gate's,
+            and `release`, dilux-release's): each limited to its branches
+            and tags by custom deployment policies, any other policy
+            deleted, and never bypassed by an admin. Once, not per
+            repository; not in `all`. `check` lists what differs.
+  tag-bypass  the rulesets on the engine's moving tags (`vN`, `vN-next`,
+            #1529) that apply to this repository: its own let no App but
+            dilux-release (org.yml `identities.release`) bypass them, so
+            dilux-bot's token cannot move `v7`; an organisation's lets
+            dilux-release too and keeps its other Apps. Once; not in `all`.
   all       labels, settings, files, own-checks and merge-queue, in that order.
   adopt     one repository repos.yml lists, brought in the flow with no step
             by hand (#562): labels, settings, security, rulesets (its
@@ -244,6 +255,7 @@ archived and not excluded in repos.yml:
             run's end. It calls no API.
 
   sync-repos.py <labels|settings|security|rulesets|files|dependabot|pre-pr|own-checks|merge-queue|callers|project|i18n|all> [--repo NAME ...] [--dry-run]
+  sync-repos.py environments|tag-bypass [--dry-run]
   sync-repos.py retire-labels [--repo NAME ...] [--dry-run]
   sync-repos.py adopt --repo NAME [--dry-run]
   sync-repos.py pending
@@ -3078,65 +3090,88 @@ def required_checks_of(name):
     return list(got) if got else None
 
 
-def required_status_rule(contexts):
+def required_verdict(name, conf=None):
+    """The merge verdict repository NAME's "own checks" requires (#1529 C6),
+    as {"context", "integration_id"}: dilux-gate's check, by its App's id
+    (org.yml `identities.gate`), so a check of the same name another App
+    creates (a pull request's own YAML, GitHub Actions) does not count. The
+    central repository alone for now (the maintainer's answer on #1529: the
+    other repositories wait for their own issue, which first publishes the
+    verdict there); None elsewhere, or when org.yml names no gate."""
+    gate = identity("gate", conf)
+    if name != org.CENTRAL.split("/", 1)[1] or not gate.get("check") or not gate.get("id"):
+        return None
+    return {"context": str(gate["check"]), "integration_id": int(gate["id"])}
+
+
+def required_status_rule(contexts, verdict=None):
     """The rule requiring exactly these checks (#842), not strict: the merge
-    queue is off where repos.yml names them."""
+    queue is off where repos.yml names them; and VERDICT (#1529), the merge
+    verdict pinned to its App's integration id, when given."""
     return {"type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": False, "do_not_enforce_on_create": False,
-        "required_status_checks": [{"context": c} for c in contexts]}}
+        "required_status_checks": [{"context": c} for c in contexts] + ([dict(verdict)] if verdict else [])}}
 
 
-def own_checks_body(contexts):
-    """The body of a new "own checks" requiring exactly CONTEXTS (#842), on
-    the default branch, its conditions complete. Pure."""
+def own_checks_body(contexts, verdict=None):
+    """The body of a new "own checks" requiring exactly CONTEXTS (#842), and
+    VERDICT when given (#1529), on the default branch, its conditions
+    complete. Pure."""
     return complete({"name": OWN, "target": "branch", "enforcement": "active", "bypass_actors": [],
                      "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-                     "rules": [required_status_rule(contexts)]}, keys=("ref_name",))
+                     "rules": [required_status_rule(contexts, verdict)]}, keys=("ref_name",))
 
 
-def with_required_checks(ruleset, contexts):
+def with_required_checks(ruleset, contexts, verdict=None):
     """The existing "own checks" as the PUT takes it (#842): every field as
     the GET gave it, its conditions whole, but its `required_status_checks`
-    rule, now requiring exactly CONTEXTS. Raises rather than send a ruleset
-    with no `ref_name`. Pure."""
+    rule, now requiring exactly CONTEXTS (and VERDICT, #1529). Raises rather
+    than send a ruleset with no `ref_name`. Pure."""
     body = writable(ruleset)
     rules = [r for r in ruleset.get("rules") or [] if r.get("type") != "required_status_checks"]
-    body["rules"] = rules + [required_status_rule(contexts)]
+    body["rules"] = rules + [required_status_rule(contexts, verdict)]
     return complete(body, keys=("ref_name",))
 
 
-def required_checks_drift(ruleset, contexts):
+def required_checks_drift(ruleset, contexts, verdict=None):
     """Whether "own checks" (None: there is none) requires other than
-    exactly CONTEXTS, or strictly, or not on the default branch."""
+    exactly CONTEXTS (and VERDICT, from its App alone, #1529), or strictly,
+    or not on the default branch."""
     if ruleset is None:
         return True
     rules = [r for r in ruleset.get("rules") or [] if r.get("type") == "required_status_checks"]
     params = (rules[0].get("parameters") or {}) if len(rules) == 1 else {}
     refs = ((ruleset.get("conditions") or {}).get("ref_name") or {}).get("include") or []
-    # The contexts alone: GitHub may give each its `integration_id`.
-    return (len(rules) != 1 or sorted(required_checks(ruleset)) != sorted(contexts)
+    wanted = list(contexts) + ([verdict["context"]] if verdict else [])
+    # The contexts alone: GitHub may give each its `integration_id`; the
+    # verdict's must be its App's (#1529 C1), never any App's.
+    pinned = not verdict or any(c.get("context") == verdict["context"] and c.get("integration_id") == verdict["integration_id"]
+                                for c in params.get("required_status_checks") or [])
+    return (len(rules) != 1 or sorted(required_checks(ruleset)) != sorted(wanted) or not pinned
             or params.get("strict_required_status_checks_policy") is not False
             or ruleset.get("enforcement") != "active" or not set(refs) & MAIN_REFS)
 
 
-def sync_required_checks(full, contexts, mine, dry):
+def sync_required_checks(full, contexts, mine, dry, verdict=None):
     """Writes "own checks" for a repository whose repos.yml entry names its
-    `required-checks` (#842): a POST when it has none, else a PUT of the
+    `required-checks` (#842), with VERDICT, the merge verdict by its App's
+    id, when given (#1529): a POST when it has none, else a PUT of the
     whole ruleset with only its required checks replaced; nothing when in
     step. The body is complete before anything is written."""
     own = next((r for r in mine if r.get("name") == OWN), None)
-    if not required_checks_drift(own, contexts):
-        print(f"  \"{OWN}\" requires {', '.join(contexts)}: in step")
+    names = ", ".join(list(contexts) + ([f"{verdict['context']} (App {verdict['integration_id']})"] if verdict else []))
+    if not required_checks_drift(own, contexts, verdict):
+        print(f"  \"{OWN}\" requires {names}: in step")
         return
     if own is None:
-        body, call = own_checks_body(contexts), ("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-")
+        body, call = own_checks_body(contexts, verdict), ("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-")
     else:
-        body, call = with_required_checks(own, contexts), ("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-")
+        body, call = with_required_checks(own, contexts, verdict), ("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-")
     if dry:
-        print(f"  would {'create' if own is None else 'update'} \"{OWN}\" to require {', '.join(contexts)}")
+        print(f"  would {'create' if own is None else 'update'} \"{OWN}\" to require {names}")
         return
     gh(*call, input_text=json.dumps(body))
-    print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {', '.join(contexts)}")
+    print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {names}")
 
 
 _AUTOPILOT = []
@@ -3197,7 +3232,7 @@ def sync_own_checks(repo, dry):
     if contexts:
         # #842: repos.yml says exactly what it requires; the pack's pick
         # and its deletions are not this repository's.
-        sync_required_checks(full, contexts, rulesets(full), dry)
+        sync_required_checks(full, contexts, rulesets(full), dry, required_verdict(repo["name"]))
         return
     spec = own_checks_spec(full, default, workflow_texts(full))
     mine = rulesets(full)
@@ -3697,7 +3732,215 @@ def org_drift(conf):
     names = sorted(((conf or {}).get("repos") or {}))
     found += test_repo_drift(conf, org.CATALOGS, packs, login, test_identity_permissions(names, login) if login else {})
     found += org_drift_security(conf)
+    found += environments_drift(environments_conf(org.load()))
+    found += tag_bypass_drift(central_rulesets(), release_app_id())
     return found
+
+
+# The environments of the central repository that hold a key (#1529):
+# org.yml `environments`, each limited to its branches and tags by custom
+# deployment policies and never bypassed by an admin. A key lives only
+# where main opens it, so a pull request's code, or a run from any other
+# branch or from a tag, never reaches it: a tag's run takes its workflows
+# from the tag's commit, which whoever may create the tag chose.
+def _raises(fn):
+    try:
+        fn()
+    except (ValueError, TypeError):
+        return True
+    return False
+
+
+def environments_conf(conf):
+    """org.yml `environments` as {name: {branches, tags}}. Raises on one
+    that names no branch (any branch could deploy), opens to a tag (a tag's
+    run takes its workflows from the tag's commit) or asks for an admin
+    bypass: the sync never writes any of them."""
+    out = {}
+    for name, spec in sorted(((conf or {}).get("environments") or {}).items()):
+        spec = spec or {}
+        if spec.get("admin-bypass"):
+            raise ValueError(f"org.yml environments.{name}: an admin may never bypass it (#1529)")
+        branches = [str(b) for b in spec.get("branches") or []]
+        tags = [str(t) for t in spec.get("tags") or []]
+        if tags:
+            raise ValueError(f"org.yml environments.{name}: a tag's run takes its workflows from the tag's commit, so no tag may open a key's environment (#1529)")
+        if not branches:
+            raise ValueError(f"org.yml environments.{name}: no branch, so any branch could deploy to it (#1529)")
+        out[str(name)] = {"branches": branches, "tags": tags}
+    return out
+
+
+def environment_body(spec):
+    """The environment's PUT body: custom policies alone, no admin bypass."""
+    return {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+
+def wanted_policies(spec):
+    return {(b, "branch") for b in spec.get("branches") or []} | {(t, "tag") for t in spec.get("tags") or []}
+
+
+def environment_drift(name, spec, got, policies):
+    """What differs between the environment GitHub holds (`got`, its GET, None
+    when it has none; `policies`, its deployment branch policies) and the
+    data, as lines. Pure."""
+    fix = "(`sync-repos.py environments`)"
+    if got is None:
+        return [f"the environment `{name}` of {org.CENTRAL} does not exist {fix}"]
+    found = []
+    if got.get("can_admins_bypass", True):
+        found.append(f"the environment `{name}` lets an admin bypass it {fix}")
+    policy = got.get("deployment_branch_policy") or {}
+    if not policy.get("custom_branch_policies") or policy.get("protected_branches"):
+        found.append(f"the environment `{name}` is not limited to its branches and tags, {', '.join(sorted(p for p, _ in wanted_policies(spec)))} {fix}")
+        return found
+    have = {(p.get("name"), p.get("type") or "branch") for p in policies or []}
+    want = wanted_policies(spec)
+    for pat, kind in sorted(have - want):
+        found.append(f"the environment `{name}` may be deployed to from the {kind} `{pat}`, which org.yml does not name {fix}")
+    for pat, kind in sorted(want - have):
+        found.append(f"the environment `{name}` lacks its {kind} `{pat}` {fix}")
+    return found
+
+
+def environment_policies(full, name, run=None):
+    run = run or gh
+    out = run("api", f"repos/{full}/environments/{name}/deployment-branch-policies?per_page=100", check=False)
+    if out.returncode != 0:
+        return []
+    return (json.loads(out.stdout or "{}") or {}).get("branch_policies") or []
+
+
+def sync_environments(envs, dry, run=None, repo=None):
+    """Each environment of org.yml `environments` in the central repository,
+    as the data says (#1529): no admin bypass, custom policies alone, its
+    branches and tags added and any other policy deleted."""
+    run = run or gh
+    full = repo or org.CENTRAL
+    for name, spec in sorted(envs.items()):
+        if dry:
+            print(f"  would set the environment `{name}` of {full}: no admin bypass, {', '.join(sorted(p for p, _ in wanted_policies(spec)))} alone")
+            continue
+        run("api", "-X", "PUT", f"repos/{full}/environments/{name}", "--input", "-", input_text=json.dumps(environment_body(spec)))
+        have = environment_policies(full, name, run)
+        want = wanted_policies(spec)
+        for p in have:
+            if (p.get("name"), p.get("type") or "branch") not in want:
+                run("api", "-X", "DELETE", f"repos/{full}/environments/{name}/deployment-branch-policies/{p['id']}")
+        known = {(p.get("name"), p.get("type") or "branch") for p in have}
+        for pat, kind in sorted(want - known):
+            run("api", "-X", "POST", f"repos/{full}/environments/{name}/deployment-branch-policies", "--input", "-",
+                input_text=json.dumps({"name": pat, "type": kind}))
+        print(f"  the environment `{name}`: no admin bypass, {', '.join(sorted(p for p, _ in want))} alone")
+
+
+def environments_drift(envs, run=None):
+    """environment_drift of each, read from GitHub."""
+    run = run or gh
+    found = []
+    for name, spec in sorted(envs.items()):
+        out = run("api", f"repos/{org.CENTRAL}/environments/{name}", check=False)
+        got = json.loads(out.stdout or "{}") if out.returncode == 0 else None
+        found += environment_drift(name, spec, got, environment_policies(org.CENTRAL, name, run) if got else [])
+    return found
+
+
+def identity(role, conf=None):
+    """org.yml `identities.<role>` (#1529): the App of the role and its
+    environment; {} when org.yml names none."""
+    return dict(((conf if conf is not None else org.load()).get("identities") or {}).get(role) or {})
+
+
+# The engine's moving tags (#1529): `vN` and `vN-next`, whichever the major.
+ENGINE_TAG_PROBES = [f"refs/tags/v{n}{s}" for n in range(1, 100) for s in ("", "-next")]
+
+
+def _ref_matches(pattern, ref):
+    return pattern in ("~ALL",) or fnmatch.fnmatchcase(ref, pattern)
+
+
+def covers_engine_tags(ruleset):
+    """Whether a tag ruleset covers the engine's moving tags. Pure."""
+    if ruleset.get("target") != "tag":
+        return False
+    cond = (ruleset.get("conditions") or {}).get("ref_name") or {}
+    inc, exc = cond.get("include") or [], cond.get("exclude") or []
+    return any(any(_ref_matches(p, ref) for p in inc) and not any(_ref_matches(p, ref) for p in exc) for ref in ENGINE_TAG_PROBES)
+
+
+def engine_tag_bypass(ruleset, release_id):
+    """The bypass list a ruleset on the engine's tags should hold (#1529):
+    dilux-release's App in it; in the central repository's own ruleset, no
+    other App (dilux-bot leaves). An organisation's keeps its other Apps,
+    the products' releases (a follow-up). Pure."""
+    own = ruleset.get("source_type") != "Organization"
+    kept = [a for a in ruleset.get("bypass_actors") or []
+            if not (a.get("actor_type") == "Integration" and (own or a.get("actor_id") == release_id))]
+    return kept + [{"actor_id": release_id, "actor_type": "Integration", "bypass_mode": "always"}]
+
+
+def _bypass_key(actors):
+    return sorted((a.get("actor_type"), a.get("actor_id"), a.get("bypass_mode")) for a in actors or [])
+
+
+def tag_bypass_drift(rulesets, release_id):
+    """Of the rulesets that apply to the central repository, those on the
+    engine's moving tags whose bypass differs from engine_tag_bypass, as
+    lines; and none of the repository's own on them. Pure."""
+    app = identity("release").get("app") or "the release App"
+    fix = "(`sync-repos.py tag-bypass`)"
+    found, own = [], False
+    for r in rulesets:
+        if not covers_engine_tags(r):
+            continue
+        own = own or r.get("source_type") != "Organization"
+        actors = r.get("bypass_actors") or []
+        if _bypass_key(actors) == _bypass_key(engine_tag_bypass(r, release_id)):
+            continue
+        others = [str(a.get("actor_id")) for a in actors if a.get("actor_type") == "Integration" and a.get("actor_id") != release_id]
+        if r.get("source_type") != "Organization" and others:
+            found.append(f"the ruleset \"{r.get('name')}\" on the engine's tags lets the App {', '.join(others)} bypass it: only {app} moves them {fix}")
+        if not any(a.get("actor_type") == "Integration" and a.get("actor_id") == release_id for a in actors):
+            found.append(f"the ruleset \"{r.get('name')}\" on the engine's tags does not let {app} bypass it, so the release cannot move them {fix}")
+    if not own:
+        found.append(f"{org.CENTRAL} has no tag ruleset of its own on the engine's tags (`vN`, `vN-next`): the writing App (org.yml `bot`) is not refused there; create one, which `sync-repos.py tag-bypass` then keeps")
+    return found
+
+
+def release_app_id(run=None):
+    """dilux-release's App id, from org.yml `identities.release.id`, else GitHub."""
+    rel = identity("release")
+    if rel.get("id"):
+        return int(rel["id"])
+    if not rel.get("app"):
+        raise ValueError("org.yml names no `identities.release.app` (#1529)")
+    out = (run or gh)("api", f"apps/{rel['app']}", "--jq", ".id")
+    return int(out.stdout.strip())
+
+
+def central_rulesets():
+    """Every ruleset that applies to the central repository: its own and
+    the organisation's."""
+    return rulesets(org.CENTRAL) + [r for r in (org_rulesets() or []) if r.get("target") == "tag"]
+
+
+def sync_tag_bypass(dry, run=None, every=None, release_id=None):
+    """Each ruleset on the engine's moving tags written with
+    engine_tag_bypass (#1529)."""
+    run = run or gh
+    release_id = release_id or release_app_id(run)
+    for r in every if every is not None else central_rulesets():
+        if not covers_engine_tags(r):
+            continue
+        want = engine_tag_bypass(r, release_id)
+        if _bypass_key(want) == _bypass_key(r.get("bypass_actors")):
+            continue
+        where = f"orgs/{ORG}" if r.get("source_type") == "Organization" else f"repos/{org.CENTRAL}"
+        if dry:
+            print(f"  would let only dilux-release's App ({release_id}) bypass \"{r['name']}\" among Apps")
+            continue
+        run("api", "-X", "PUT", f"{where}/rulesets/{r['id']}", "--input", "-", input_text=json.dumps(dict(writable(r), bypass_actors=want)))
+        print(f"  \"{r['name']}\": dilux-release's App ({release_id}) bypasses it")
 
 
 def org_drift_security(conf):
@@ -3902,9 +4145,10 @@ def drift(repo, conf, labels, block, current=0):
         except RuntimeError as exc:
             found.append(f"its rulesets could not be checked: {exc}")
             mine, org = None, []
-        wanted = required_checks_of(repo["name"])
-        if mine is not None and wanted and required_checks_drift(next((r for r in mine if r.get("name") == OWN), None), wanted):
-            found.append(f"its \"{OWN}\" ruleset does not require exactly {', '.join(wanted)} (repos.yml `required-checks`, `sync-repos.py own-checks`)")
+        wanted, verdict = required_checks_of(repo["name"]), required_verdict(repo["name"])
+        if mine is not None and wanted and required_checks_drift(next((r for r in mine if r.get("name") == OWN), None), wanted, verdict):
+            also = f", and {verdict['context']} from the App {verdict['integration_id']} alone (org.yml `identities.gate`, #1529)" if verdict else ""
+            found.append(f"its \"{OWN}\" ruleset does not require exactly {', '.join(wanted)}{also} (repos.yml `required-checks`, `sync-repos.py own-checks`)")
         elif mine is not None and own_checks_spec(full, default, texts) and not any(r.get("name") == OWN for r in mine):
             found.append(f"no \"{OWN}\" ruleset: nothing requires its own jobs' checks (`sync-repos.py own-checks`)")
         for _, rname in superseded(repo["name"], mine or [], org, pipeline_jobs()):
@@ -5086,6 +5330,164 @@ def adopt_test(check, conf, labels, block):
           "no Project" in _said(lambda: sync_project({"name": "x"}, {"repos": {"x": {"kinds": []}}}, False)))
 
 
+def environments_test(check):
+    """#1529 C3: the environments of the central repository that hold a key
+    (`engine-merge`, `release`) are data, org.yml `environments`: each limited
+    to its branches (`main`) and tags, by custom policies, never protected
+    branches, and never bypassed by an admin. What GitHub holds otherwise is
+    drift, and `sync-repos.py environments` writes it back, against a
+    stand-in for gh."""
+    data = environments_conf(org.load())
+    check("#1529 C3: org.yml names engine-merge and release", {"engine-merge", "release"} <= set(data), sorted(data))
+    check("#1529 C3: each is limited to main", all(spec["branches"] == ["main"] for spec in data.values()), data)
+    check("#1529 C3: no environment that holds a key opens to a tag", all(spec["tags"] == [] for spec in data.values()), data)
+    check("#1529 C3: an environment open to a tag is refused, never written",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": ["main"], "tags": ["v*.*.*"]}}})), "")
+    body = environment_body(data["release"])
+    check("#1529 C3: no admin bypasses it, and custom policies alone deploy",
+          body == {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}, body)
+    check("#1529 C3: an admin bypass in org.yml is refused, never written",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": ["main"], "admin-bypass": True}}})), "")
+    check("#1529 C3: an environment open to every branch is refused",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": []}}})), "")
+    good = {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+    pols = [{"id": 1, "name": "main", "type": "branch"}]
+    spec = {"branches": ["main"], "tags": []}
+    check("#1529 C3: an environment as the data says has no drift", environment_drift("engine-merge", spec, good, pols) == [], environment_drift("engine-merge", spec, good, pols))
+    lines = environment_drift("engine-merge", spec, dict(good, can_admins_bypass=True), pols + [{"id": 2, "name": "*", "type": "branch"}])
+    check("#1529 C3: an admin bypass and a branch beyond main are drift",
+          len(lines) == 2 and any("admin" in ln for ln in lines) and any("`*`" in ln for ln in lines), lines)
+    check("#1529 C3: an environment GitHub lacks is drift", environment_drift("release", spec, None, []) != [], "")
+    check("#1529 C3: an environment any branch may deploy to is drift",
+          environment_drift("engine-merge", spec, {"can_admins_bypass": False, "deployment_branch_policy": None}, []) != [], "")
+
+    class Out:
+        def __init__(self, stdout="", returncode=0):
+            self.stdout, self.returncode, self.stderr = stdout, returncode, ""
+    calls = []
+
+    def fake(*args, check=True, input_text=None):
+        joined = " ".join(args)
+        calls.append((joined, json.loads(input_text) if input_text else None))
+        if joined.endswith("/deployment-branch-policies?per_page=100"):
+            return Out(json.dumps({"branch_policies": [{"id": 7, "name": "*", "type": "branch"}, {"id": 8, "name": "main", "type": "branch"}]}))
+        return Out("{}")
+    sync_environments({"engine-merge": spec}, False, run=fake, repo="o/.github")
+    said = [c for c, _ in calls]
+    check("#1529 C3: the sync writes no admin bypass and custom policies",
+          calls[0] == ("api -X PUT repos/o/.github/environments/engine-merge --input -", good), calls[:1])
+    check("#1529 C3: the sync deletes a policy beyond the data and keeps main",
+          "api -X DELETE repos/o/.github/environments/engine-merge/deployment-branch-policies/7" in said
+          and not any(c.startswith("api -X POST") for c in said)
+          and not any(c.endswith("/8") for c in said), said)
+    calls.clear()
+    sync_environments({"engine-merge": spec}, True, run=fake, repo="o/.github")
+    check("#1529 C3: a dry run writes nothing", all(" -X " not in c for c, _ in calls), calls)
+
+
+def verdict_sync_test(check):
+    """#1529 C6: the central repository's "own checks" requires the merge
+    verdict by dilux-gate's integration id (org.yml `identities.gate`), and
+    no other repository's does yet (the maintainer's answer: its own issue
+    first publishes the verdict there). A second run of the sync, once the
+    first wrote, finds no drift: in the required verdict, the tag bypass and
+    the environments' policies."""
+    gate = identity("gate")
+    want = {"context": "Merge verdict", "integration_id": 6345823}
+    check("#1529 C6: org.yml names dilux-gate, its check and its environment",
+          (gate.get("app"), gate.get("id"), gate.get("check"), gate.get("environment")) == ("dilux-gate", 6345823, "Merge verdict", "engine-merge"), gate)
+    check("#1529 C6: the central repository requires the verdict by dilux-gate's id", required_verdict(".github") == want, required_verdict(".github"))
+    check("#1529 C6: another repository does not, yet", required_verdict("other") is None, required_verdict("other"))
+    two = ["Scripts (self-tests)", "test-first / Test first"]
+    body = own_checks_body(two, want)
+    got = body["rules"][0]["parameters"]["required_status_checks"]
+    check("#1529 C6: \"own checks\" requires the contexts, and the verdict from dilux-gate alone",
+          got == [{"context": c} for c in two] + [want], got)
+    ruleset = dict(body, id=5, source_type="Repository")
+    check("#1529 C6: once written, no drift", not required_checks_drift(ruleset, two, want), "")
+    anyapp = dict(ruleset, rules=[required_status_rule(two + ["Merge verdict"])])
+    check("#1529 C1/C6: the verdict from any App is drift", required_checks_drift(anyapp, two, want), "")
+    actions = dict(ruleset, rules=[required_status_rule(two, dict(want, integration_id=15368))])
+    check("#1529 C1/C6: the verdict from GitHub Actions is drift", required_checks_drift(actions, two, want), "")
+    check("#1529 C6: without the verdict is drift", required_checks_drift(dict(ruleset, rules=[required_status_rule(two)]), two, want), "")
+    check("#1529 C6: elsewhere, the contexts alone are in step", not required_checks_drift(dict(ruleset, rules=[required_status_rule(two)]), two), "")
+    put = with_required_checks(dict(ruleset, rules=[{"type": "deletion"}, required_status_rule(two)]), two, want)
+    check("#1529 C6: the update adds the verdict by dilux-gate's id and keeps the other rules",
+          put["rules"] == [{"type": "deletion"}, required_status_rule(two, want)] and not required_checks_drift(put, two, want), put["rules"])
+
+    # The environments: a stand-in for GitHub that keeps what the sync writes.
+    class Out:
+        def __init__(self, stdout="", returncode=0):
+            self.stdout, self.returncode, self.stderr = stdout, returncode, ""
+    state = {"engine-merge": {"env": {"can_admins_bypass": True, "deployment_branch_policy": None},
+                              "pols": [{"id": 1, "name": "*", "type": "branch"}]}}
+    ids = [10]
+
+    def fake(*args, check=True, input_text=None):
+        path = next(a for a in args if a.startswith("repos/")).split("?")[0]
+        name = path.split("/environments/", 1)[1].split("/")[0]
+        method = args[args.index("-X") + 1] if "-X" in args else "GET"
+        env = state.get(name)
+        if method == "PUT":
+            state.setdefault(name, {"pols": []})["env"] = json.loads(input_text)
+            return Out("{}")
+        if method == "DELETE":
+            env["pols"] = [p for p in env["pols"] if str(p["id"]) != path.rsplit("/", 1)[1]]
+            return Out("")
+        if method == "POST":
+            ids[0] += 1
+            env["pols"].append(dict(json.loads(input_text), id=ids[0]))
+            return Out("{}")
+        if env is None:
+            return Out("", 1)
+        if path.endswith("/deployment-branch-policies"):
+            return Out(json.dumps({"branch_policies": env["pols"]}))
+        return Out(json.dumps(env["env"]))
+    envs = environments_conf(org.load())
+    check("#1529 C6: before the sync, the environments drift", environments_drift(envs, run=fake) != [], "")
+    sync_environments(envs, False, run=fake)
+    check("#1529 C6: run again after the sync, the environments do not drift",
+          environments_drift(envs, run=fake) == [], environments_drift(envs, run=fake))
+
+
+def tag_bypass_test(check):
+    """#1529 C4: the engine's moving tags (`v7`, `v7-next`) are moved by
+    dilux-release alone. The central repository's own tag rulesets that
+    cover them let no App but dilux-release bypass them (dilux-bot leaves);
+    an organisation's tag ruleset that covers them lets dilux-release too,
+    and keeps the others (the products' releases are a follow-up)."""
+    rel, bot = 777, 5055857
+    tags = {"include": ["refs/tags/v7", "refs/tags/v7-next"], "exclude": []}
+    own = {"id": 26336770, "name": "version tag creation", "target": "tag", "source_type": "Repository", "enforcement": "active",
+           "conditions": {"ref_name": tags}, "rules": [{"type": "update"}],
+           "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"},
+                             {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]}
+    orgr = {"id": 9, "name": "org: release tags", "target": "tag", "source_type": "Organization", "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}}, "rules": [{"type": "deletion"}],
+            "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"}]}
+    branch = {"id": 3, "name": "org: main", "target": "branch", "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}}, "bypass_actors": []}
+    other = {"id": 4, "name": "plugin tags", "target": "tag", "source_type": "Repository", "conditions": {"ref_name": {"include": ["refs/tags/1.*"]}},
+             "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"}]}
+    check("#1529 C4: a tag ruleset on v7 covers the engine's tags", covers_engine_tags(own) and covers_engine_tags(orgr), "")
+    check("#1529 C4: a branch ruleset or one on other tags does not", not covers_engine_tags(branch) and not covers_engine_tags(other), "")
+    got = engine_tag_bypass(own, rel)
+    check("#1529 C4: dilux-bot leaves the central repository's tag ruleset, dilux-release joins, a role stays",
+          sorted((a["actor_type"], a["actor_id"]) for a in got) == [("Integration", rel), ("RepositoryRole", 5)], got)
+    got = engine_tag_bypass(orgr, rel)
+    check("#1529 C4: an organisation's tag ruleset keeps its Apps and lets dilux-release too",
+          sorted(a["actor_id"] for a in got) == sorted([bot, rel]), got)
+    lines = tag_bypass_drift([own, orgr, branch, other], rel)
+    check("#1529 C4: dilux-bot in the bypass of v7 is drift, and dilux-release missing",
+          any("version tag creation" in ln and "5055857" in ln for ln in lines) and any("org: release tags" in ln and "dilux-release" in ln for ln in lines)
+          and not any("plugin tags" in ln or "org: main" in ln for ln in lines), lines)
+    fixed = [dict(own, bypass_actors=engine_tag_bypass(own, rel)), dict(orgr, bypass_actors=engine_tag_bypass(orgr, rel)), branch, other]
+    check("#1529 C4: once written, no drift", tag_bypass_drift(fixed, rel) == [], tag_bypass_drift(fixed, rel))
+    check("#1529 C4: no ruleset of the central repository on v7 is drift",
+          any("no tag ruleset" in ln for ln in tag_bypass_drift([orgr], rel)), tag_bypass_drift([orgr], rel))
+    check("#1529 C4: org.yml names dilux-release, its environment `release`",
+          identity("release") == {"app": "dilux-release", "environment": "release"}, identity("release"))
+
+
 def required_split_test(check):
     """#748 C2: the required workflow split out of "org: main" into "org:
     required workflow", which leaves the test repository out by the test
@@ -5974,14 +6376,14 @@ def self_test():
     # #748: with gh refused, a call org_drift makes that the test does not
     # stand in for fails here, not only on a runner with no token.
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": "Someone-Else"}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: []), \
-            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
+            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".tag_bypass_drift", lambda rs, rid: []), um.patch(__name__ + ".release_app_id", lambda: 1), um.patch(__name__ + ".central_rulesets", lambda: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
         got = org_drift(tconf)
     check("C4 (#739): the drift check asks GitHub about DX_TEST_LOGIN's login, and names it",
           got == ["the test identity someone-else has `write` on plugin: it may accept only in the test repository; take it back to read"], got)
     stale = {"name": MAIN_RULESET, "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}, **property_condition()},
              "rules": [{"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/x.yml", "ref": "refs/tags/v6"}]}}]}
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": ""}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: [stale]), \
-            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), \
+            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".tag_bypass_drift", lambda rs, rid: []), um.patch(__name__ + ".release_app_id", lambda: 1), um.patch(__name__ + ".central_rulesets", lambda: []), \
             um.patch(__name__ + ".test_identity_permissions", lambda names, login: {}):
         got = org_drift({"repos": {}})
     check("#748: the drift check holds the org's rulesets against the current major",
@@ -6163,6 +6565,9 @@ def self_test():
     check("superseded: nothing when the organisation's are not active", superseded("r", mine, paused, pipe) == [], superseded("r", mine, paused, pipe))
     signed_test(check)
     permissions_test(check)
+    environments_test(check)
+    verdict_sync_test(check)
+    tag_bypass_test(check)
     triggers_test(check)
     # Its fixtures are of a repository "r" repos.yml stands in as listing.
     real_listed = globals()["listed"]
@@ -6504,7 +6909,7 @@ def self_test():
 
 
 MODES = ("labels", "settings", "security", "rulesets", "files", "dependabot", "pre-pr", "own-checks", "merge-queue", "callers", "project", "i18n",
-         "all", "adopt", "pending", "check", "retire-labels")
+         "environments", "tag-bypass", "all", "adopt", "pending", "check", "retire-labels")
 
 
 GUARD_SECONDS = 3600
@@ -6604,6 +7009,16 @@ def main(argv):
             print(f"pending: {exc}", file=sys.stderr)
             return 1
         print("\n".join(names or []))
+        return 0
+    if what in ("environments", "tag-bypass"):
+        try:
+            if what == "environments":
+                sync_environments(environments_conf(org.load()), dry)
+            else:
+                sync_tag_bypass(dry)
+        except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"  failed: {exc}")
+            return 1
         return 0
     if what == "rulesets":
         try:

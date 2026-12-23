@@ -26,6 +26,11 @@ suppressions:
     file: .github/workflows/release-watch.yml
     fingerprint: 35358f83c086
     reason: "The watch's checkout keeps its token because a rollback pushes the vN tag with it; the job uploads no artifact, so the persisted credentials never leave the runner."
+  # #1529: dilux-gate's merge verdict, decided after the pipeline ends.
+  - rule: zizmor.dangerous-triggers
+    file: .github/workflows/merge-verdict.yml
+    fingerprint: 09103dea8ecd
+    reason: "workflow_run runs main's own copy of the workflow and of scripts/merge-verdict.py; it checks out main's scripts only, never the pull request's code, passes the run's data through env:, reads with a read-only GITHUB_TOKEN, and takes dilux-gate's key from the environment engine-merge, which only main deploys to and no admin bypasses."
   # #1043: a fork's pull request reaches the claim and the board through
   # GitHub's two-step pattern. issues-fork.yml runs on workflow_run from the
   # default branch, checks out nothing of the pull request, and reads its

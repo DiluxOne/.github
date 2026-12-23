@@ -158,6 +158,20 @@ files:
       read-by: [scripts/org.py, scripts/autopilot.py]
       issue: "#1540"
       says: "The most issues waiting on the engine's core that may be starting at once in one repository, the ones already started counted. Only those whose Specs share no part of the core start together; one whose parts cannot be read counts as the whole core."
+    - key: identities
+      org: any
+      repo: never
+      limit: "per role (`gate`, `release`): the App (`app`), its id (`id`, optional), the check it publishes (`check`) and its environment (`environment`)"
+      read-by: [scripts/sync-repos.py]
+      issue: "#1529"
+      says: "One identity per role: the bot (`bot`) writes, `gate` decides (the merge verdict, which the central repository's \"own checks\" requires by `gate.id` alone, `sync-repos.py own-checks`), `release` publishes (the engine's tags and releases), each key in an environment of the central repository."
+    - key: environments
+      org: any
+      repo: never
+      limit: "per environment of the central repository: the `branches` it may be deployed from; one that names none, names `tags` (a tag's run takes its workflows from the tag's commit), or `admin-bypass: true`, is refused"
+      read-by: [scripts/sync-repos.py]
+      issue: "#1529"
+      says: "The environments of the central repository that hold a key, each deployable only from the branches it names, never from a tag, never bypassed by an admin (`sync-repos.py environments`)."
     - key: adopted-property
       org: any
       repo: never
