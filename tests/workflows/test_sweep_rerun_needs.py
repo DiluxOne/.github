@@ -134,3 +134,64 @@ def test_c1_read_head_checks_reads_the_needs_from_the_workflow_at_the_head():
     assert by["test"].get("needs") == ["unit", "e2e"]
     # One read of the file however many of its jobs are red.
     assert sum("/contents/" in p for p in reads) == 1, reads
+
+
+def fake_read(checks, workflow=WORKFLOW, reads=None):
+    """gh's stand-in for read_head_checks: CHECKS (name, id, conclusion) of
+    run 77, its workflow file WORKFLOW (a RuntimeError when an exception)."""
+    pages = {
+        "check-runs": {"total_count": len(checks), "check_runs": [
+            {"id": i, "name": n, "status": "completed", "conclusion": c, "app": {"slug": "github-actions"},
+             "details_url": f"https://github.com/o/r/actions/runs/77/job/{i}", "html_url": f"https://github.com/o/r/runs/{i}"}
+            for n, i, c in checks]},
+        "actions/runs": {"total_count": 1, "workflow_runs": [
+            {"id": 77, "status": "completed", "conclusion": "failure", "run_attempt": 1, "html_url": "https://github.com/o/r/actions/runs/77",
+             "path": ".github/workflows/ci.yml"}]},
+    }
+
+    def read(*args):
+        path = args[1]
+        if reads is not None:
+            reads.append(path)
+        if "/contents/" in path:
+            if isinstance(workflow, Exception):
+                raise workflow
+            return workflow
+        if path.endswith("/logs"):
+            return "##[error]Process completed with exit code 1."
+        for key, page in pages.items():
+            if key in path:
+                return json.dumps(page)
+        return "[]" if "rules" in path else "{}"
+
+    return read
+
+
+def test_c2_a_lone_red_job_is_not_read_and_needs_nothing():
+    reads = []
+    _, runs, _ = ap.read_head_checks("o/r", "a" * 40, "main", read=fake_read([("lint", 1, "failure"), ("unit", 2, "success")], reads=reads))
+    by = {r["name"]: r for r in runs}
+    assert by["lint"].get("needs") == [], by["lint"]
+    assert not any("/contents/" in p for p in reads), reads
+    steps = ap.head_check_steps([], runs, [])
+    assert [(s["step"], s["target"], s["id"]) for s in steps] == [("rerun", "job", 1)]
+    posted, failed, _ = apply(steps)
+    assert posted == ["jobs/1/rerun"] and failed == []
+
+
+def test_c2_a_red_job_whose_needs_all_succeeded_is_re_run_alone():
+    # `deploy` was skipped: not a success, so `test`'s needs are read; they
+    # all succeeded, so `test` runs again alone.
+    checks = [("test", 1, "failure"), ("unit", 2, "success"), ("e2e", 3, "success"), ("deploy", 4, "skipped")]
+    _, runs, _ = ap.read_head_checks("o/r", "a" * 40, "main", read=fake_read(checks))
+    assert {r["name"]: r for r in runs}["test"].get("needs") == ["unit", "e2e"]
+    steps = ap.head_check_steps([], runs, [])
+    assert [(s["step"], s["target"], s["id"]) for s in steps] == [("rerun", "job", 1)]
+    posted, failed, _ = apply(steps)
+    assert posted == ["jobs/1/rerun"] and failed == []
+
+
+def test_c2_two_independent_red_jobs_keep_their_own_steps():
+    runs = [check("lint", 1, "failure", needs=[]), check("unit", 2, "failure", needs=[])]
+    steps = ap.head_check_steps([], runs, [])
+    assert [(s["target"], s["id"]) for s in steps] == [("job", 1), ("job", 2)]
