@@ -36,6 +36,10 @@ name: Repositories in step
 # One issue here, "Repositories out of step", lists what differs: opened or
 # updated when something does, closed when nothing does.
 #
+# Then, under the same guard, the family list's own job checks the
+# organisation's families.yml in the private repository `.families`
+# (#1367, scripts/families.py daily), and reports a failure only there.
+#
 # At most once an hour (#1200): the whole engine shares one App budget, so
 # a run dispatched less than an hour after the last one that synced reads and
 # writes nothing and says when the next may run (scripts/sync-repos.py
