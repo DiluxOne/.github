@@ -557,7 +557,9 @@ test-first:
   tests:
     - paths: ["tests/Unit/**/*Test.php"]
       way: unit
-      check: "checks / Unit tests"
+      # #1545: the aggregate job when the repository requires it, else
+      # every per-version job it requires, all of which must pass.
+      check: ["checks / Unit tests", "checks / PHP * unit tests"]
     # Before the line below: the first entry that matches gives the way.
     - paths: ["tests/e2e/network/**/*.spec.ts"]
       way: browser-network

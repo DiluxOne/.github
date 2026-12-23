@@ -1,0 +1,76 @@
+"""#1545: green pull requests whose criteria were proven stopped for a person:
+G7 looked for the pack's one `check:` name ("checks / Unit tests", "tests /
+E2E (Playwright)") while the repository required other names for the same
+tests (one per PHP version, one per E2E suite). A `check:` is now a name or
+a list of alternatives, globs where `*` is any run of characters but `/`,
+resolved against the repository's own required checks (check_names)."""
+import importlib.util
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ap = load("autopilot_1545", "autopilot.py")
+HEAD = "5" * 40
+PHP = ["checks / PHP 8.3 unit tests", "checks / PHP 8.4 unit tests", "checks / PHP 8.5 unit tests"]
+UNIT_TEST = "tests/Unit/ExportTest.php"
+
+
+def spec(test):
+    return f"""### Problem
+
+The export has no test.
+
+### Scope
+
+- The export's test.
+
+### Out of scope
+
+- Nothing.
+
+### Acceptance criteria
+
+- C1: Given the export, when its test runs, then it covers an empty list.
+
+### Criticality
+
+Normal
+
+### Spec: approach
+
+A test.
+
+### Spec: files
+
+- {test}
+
+### Spec: tests
+
+- C1 → {test}
+"""
+
+
+def decl():
+    tf = yaml.safe_load((ROOT / "kinds" / "wordpress-plugin" / "pack.yml").read_text(encoding="utf-8"))["test-first"]
+    return {"tests": tf["tests"], "not-tests": tf["not-tests"]}
+
+
+def unmet(test, checks, required, pr_type="fix"):
+    return ap.criteria_unmet(spec(test), {test}, {test}, checks, required, decl(), pr_type, HEAD)
+
+
+def test_c1_the_per_version_unit_checks_meet_g7_when_all_pass():
+    required = PHP + ["Claude review"]
+    assert unmet(UNIT_TEST, {c: "success" for c in PHP}, required) == []

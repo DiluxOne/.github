@@ -902,22 +902,96 @@ def bug_refusal(repo, lane, issue_type, policy_path):
 TEST_FIRST_CHECK = "test-first / Test first"
 
 
-def check_of(decl, path, pr_type):
-    """The required check that runs the test at PATH (#842), from the
-    `test-first:` declaration DECL (scripts/test-first.py, read at the
-    base): its entry's `check:`, else "test-first / Test first" for a `fix`
-    or `feat` pull request (PR_TYPE); None when no entry holds it, it is
-    one of `not-tests`, or nothing runs it. Pure."""
+def entry_of(decl, path):
+    """The `test-first:` entry of DECL that holds the test at PATH (the
+    first whose paths match), None when none does or it is one of
+    `not-tests`. Pure."""
     if not isinstance(decl, dict):
         return None
     if any(test_first.glob_match(path, g) for g in decl.get("not-tests") or []):
         return None
     for entry in decl.get("tests") or []:
         if isinstance(entry, dict) and any(test_first.glob_match(path, g) for g in entry.get("paths") or []):
-            if isinstance(entry.get("check"), str) and entry["check"].strip():
-                return entry["check"]
-            return TEST_FIRST_CHECK if pr_type in test_first.TESTED else None
+            return entry
     return None
+
+
+def check_alternatives(entry):
+    """The `check:` of a `test-first:` ENTRY as its alternatives (#1545): a
+    name, or a list of names or globs; [] when it names none. Pure."""
+    check = (entry or {}).get("check")
+    if isinstance(check, str):
+        check = [check]
+    return [c.strip() for c in check if isinstance(c, str) and c.strip()] if isinstance(check, list) else []
+
+
+def check_matches(pattern, name):
+    """Whether the check NAME is PATTERN, where `*` is any run of characters
+    but `/` (#1545: `tests / E2E (*)` never takes a shard's `E2E (single)
+    shard 1/3`). Pure."""
+    rx = "[^/]*".join(re.escape(part) for part in str(pattern).split("*"))
+    return re.fullmatch(rx, str(name or "")) is not None
+
+
+def check_of(decl, path, pr_type):
+    """The required check that runs the test at PATH (#842), from the
+    `test-first:` declaration DECL (scripts/test-first.py, read at the
+    base): its entry's `check:` (its first alternative, #1545), else "test-
+    first / Test first" for a `fix` or `feat` pull request (PR_TYPE); None
+    when no entry holds it, it is one of `not-tests`, or nothing runs it.
+    Pure."""
+    entry = entry_of(decl, path)
+    if entry is None:
+        return None
+    alts = check_alternatives(entry)
+    if alts:
+        return alts[0]
+    return TEST_FIRST_CHECK if pr_type in test_first.TESTED else None
+
+
+def check_names(decl, path, pr_type, required):
+    """The required checks that run the test at PATH (#1545), resolved
+    against REQUIRED, the repository's own: the first of its entry's
+    `check:` alternatives that names at least one required check wins, and
+    the check is every required name it matches (a plain name: itself);
+    [] when none is required; None when nothing runs it (check_of). Pure."""
+    entry = entry_of(decl, path)
+    if entry is None:
+        return None
+    alts = check_alternatives(entry) or ([TEST_FIRST_CHECK] if pr_type in test_first.TESTED else [])
+    if not alts:
+        return None
+    required = sorted(set(required or []))
+    for alt in alts:
+        names = [n for n in required if check_matches(alt, n)]
+        if names:
+            return names
+    return []
+
+
+def check_problem(decl, path, pr_type, required, checks, at):
+    """Why no required check proves the test at PATH at the head (#842,
+    #1545), "" when every check it resolves to (check_names) concluded
+    `success` in CHECKS. The reason names the first that did not. Pure."""
+    names = check_names(decl, path, pr_type, required)
+    if names is None:
+        entry = entry_of(decl, path)
+        if entry is not None:
+            where = ", ".join(f"`{g}`" for g in entry.get("paths") or [])
+            return (f"the `test-first:` entry for {where} names no `check:` (data of the kind's pack or of the repository's "
+                    ".github/review-policy.yml, not something the pull request can fix)")
+        return f"no required check runs `{path}`"
+    if not names:
+        return f"`{check_of(decl, path, pr_type)}` is not a required check"
+    for name in names:
+        if checks.get(name) == "success":
+            continue
+        if name not in checks:
+            return f"`{name}` did not run{at}"
+        if checks.get(name) in (None, "pending"):
+            return f"`{name}` is pending{at}"
+        return f"`{name}` concluded {checks[name]}{at}"
+    return ""
 
 
 def head_checks(rows):
@@ -1010,20 +1084,11 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
             continue
         why = []
         for p in present:
-            check = check_of(decl, p, pr_type)
-            if check is None:
-                why.append(f"{i}: no required check runs `{p}`")
-            elif check not in (required or []):
-                why.append(f"{i}: `{check}` is not a required check")
-            elif checks.get(check) == "success":
+            problem = check_problem(decl, p, pr_type, required, checks, at)
+            if not problem:
                 why = []
                 break
-            elif check not in checks:
-                why.append(f"{i}: `{check}` did not run{at}")
-            elif checks.get(check) in (None, "pending"):
-                why.append(f"{i}: `{check}` is pending{at}")
-            else:
-                why.append(f"{i}: `{check}` concluded {checks[check]}{at}")
+            why.append(f"{i}: {problem}")
         if why:
             unmet.append((i, why[0]))
     return unmet
@@ -1056,18 +1121,7 @@ def test_run_problem(path, head_files, changed, checks, required, decl, pr_type,
         return f"`{path}` is not a test the pull request adds or changes"
     if checks is None:
         return ""
-    check = check_of(decl, path, pr_type)
-    if check is None:
-        return f"no required check runs `{path}`"
-    if check not in (required or []):
-        return f"`{check}` is not a required check"
-    if checks.get(check) == "success":
-        return ""
-    if check not in checks:
-        return f"`{check}` did not run{at}"
-    if checks.get(check) in (None, "pending"):
-        return f"`{check}` is pending{at}"
-    return f"`{check}` concluded {checks[check]}{at}"
+    return check_problem(decl, path, pr_type, required, checks, at)
 
 
 def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second):
@@ -2482,7 +2536,7 @@ def rollup_rest(read, repo, number, rollup, head=""):
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
 # changes, so a verdict an older engine gave is decided again.
-DECIDE_VERSION = "1391.1"
+DECIDE_VERSION = "1545.1"
 
 
 def verdict_digest(text=None, version=DECIDE_VERSION):
@@ -7715,9 +7769,8 @@ def untested_of(body, decl, pr_type, required):
         if not m:
             continue
         for p in (p for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", line) if TESTISH.search(p)):
-            check = check_of(decl, p, pr_type)
-            if check is None or check not in (required or []):
-                out.append({"id": m.group(1), "test": p, "check": check or ""})
+            if not check_names(decl, p, pr_type, required):
+                out.append({"id": m.group(1), "test": p, "check": check_of(decl, p, pr_type) or ""})
     return out
 
 
@@ -11012,6 +11065,14 @@ Clamp the value in Sum::add.
     check("#1345 C3 next-step: a fix round at the refused head only",
           [next_step({"issue": {}, "lane": "x", "round": 1, "pr": {"author_is_bot": True, "draft": False, "head": h, "refusal_fix_head": "h"}})["action"]
            for h in ("h", "g")], ["fix", "none"])
+    gd = {"tests": [{"paths": ["u/**"], "way": "unit", "check": ["checks / Unit tests", "checks / PHP * unit tests"]},
+                    {"paths": ["e/**"], "way": "browser", "check": ["tests / E2E (Playwright)", "tests / E2E (*)"]}]}
+    check("#1545 check_names: the first alternative that is required wins, a glob takes every required name it matches but `/`",
+          (check_names(gd, "u/a.php", "fix", ["checks / Unit tests", "checks / PHP 8.3 unit tests"]),
+           check_names(gd, "u/a.php", "fix", ["checks / PHP 8.4 unit tests", "checks / PHP 8.3 unit tests"]),
+           check_names(gd, "e/a.ts", "fix", ["tests / E2E (single)", "tests / E2E (single) shard 1/3"]),
+           check_names(gd, "e/a.ts", "fix", ["x"]), check_names(gd, "z/a.ts", "fix", ["x"])),
+          (["checks / Unit tests"], ["checks / PHP 8.3 unit tests", "checks / PHP 8.4 unit tests"], ["tests / E2E (single)"], [], None))
     check("#1345 C4 untested_of: a test no check maps, or mapped to one the base does not require; the prompt names them",
           (untested_of("### Spec: tests\n\n- C1 → tests/a.py\n- C2 → e2e/b.spec.ts\n", {"tests": [{"paths": ["tests/**"], "check": "u"}]}, "feat", ["u"]),
            "`e2e/b.spec.ts`" in untested_text({"untested": [{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], "required": ["u"]})),
