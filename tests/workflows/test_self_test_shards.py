@@ -5,12 +5,16 @@ did, naming the one that did not. The steps run as the workflow writes them."""
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import autopilot  # noqa: E402
+
 NAME = "Scripts (self-tests)"
 
 
@@ -76,3 +80,38 @@ def test_c2_a_missing_shard_fails_the_check():
     green.popitem()
     assert gather(green).returncode != 0
     assert gather({}).returncode != 0
+
+
+def shard_jobs(shard, gathered="failure"):
+    """A run whose second shard ended `shard`, and the check that gathers them."""
+    return ([{"id": n, "name": f"Scripts (self-tests) / shard {n} of 5", "conclusion": shard if n == 2 else "success"} for n in range(1, 6)]
+            + [{"id": 9, "name": "Scripts (self-tests)", "conclusion": gathered}, {"id": 10, "name": "review / Claude review", "conclusion": "skipped"}])
+
+
+def test_a_cancelled_shard_starts_no_fix_round():
+    # A person cancelled the shard: the check that gathers it is red for
+    # that alone, and there is nothing to fix.
+    jobs = autopilot.with_timeouts(shard_jobs("cancelled"), {2: "The run was canceled by @someone."})
+    assert autopilot.checks_failed(jobs, [], "a" * 40) == []
+    assert "shard 2 of 5" in autopilot.cancelled_why(jobs)
+
+
+def test_a_shard_that_failed_or_ran_out_of_time_starts_one():
+    limit = "The job running on runner X has exceeded the maximum execution time of 20 minutes."
+    for jobs in (autopilot.with_timeouts(shard_jobs("failure"), {}), autopilot.with_timeouts(shard_jobs("cancelled"), {2: limit})):
+        assert "Scripts (self-tests) / shard 2 of 5" in [j["name"] for j in autopilot.checks_failed(jobs, [], "a" * 40)]
+        assert autopilot.cancelled_why(jobs) == ""
+    # The gathering check red on its own is a failure like any other.
+    alone = autopilot.with_timeouts(shard_jobs("success"), {})
+    assert [j["name"] for j in autopilot.checks_failed(alone, [], "a" * 40)] == ["Scripts (self-tests)"]
+
+
+def test_a_shard_that_is_no_number_is_a_usage_error():
+    got = subprocess.run([sys.executable, str(ROOT / "scripts/self-test-shards.py"), "files", "--shard", "x", "--of", "4"], capture_output=True, text=True)
+    assert got.returncode == 2 and "Traceback" not in got.stderr
+
+
+def test_job_limit_reads_the_shard_and_not_its_gathering_check():
+    text = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+    assert autopilot.job_limit(text, "Scripts (self-tests) / shard 2 of 5") == 20
+    assert autopilot.job_limit(text, "Scripts (self-tests)") == 5

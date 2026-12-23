@@ -78,9 +78,11 @@ def main(argv):
             print(f"{len(needs)} shards passed.")
         return 1 if problems else 0
     if len(argv) == 5 and argv[0] == "files" and argv[1] == "--shard" and argv[3] == "--of":
-        shard, of = int(argv[2]), int(argv[4])
-        if 1 <= shard <= of:
-            print("\n".join(files(ROOT, shard, of)))
+        shard, of = (int(n) if n.isdecimal() else 0 for n in (argv[2], argv[4]))
+        listed = files(ROOT, shard, of) if 1 <= shard <= of else []
+        # None: pytest with no file would collect the whole repository.
+        if listed:
+            print("\n".join(listed))
             return 0
     print(__doc__, file=sys.stderr)
     return 2

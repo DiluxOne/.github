@@ -7275,13 +7275,24 @@ def cancelled_gates(jobs):
 def with_timeouts(jobs, said):
     """The run's jobs, each cancelled gate whose annotations or log (`said`,
     {job id: text}) say its time limit cancelled it taken as `timed_out`,
-    with that line as `timeout`, so checks_failed counts it (#1286). Pure."""
+    with that line as `timeout`, so checks_failed counts it (#1286); a
+    check red only for its cancelled shards is cancelled as they are. Pure."""
     gates = {id(j) for j in cancelled_gates(jobs)}
     out = []
     for j in jobs or []:
         line = time_limit_line((said or {}).get(j.get("id"), "")) if id(j) in gates else ""
         out.append(dict(j, conclusion="timed_out", timeout=line) if line else j)
-    return out
+    return [dict(j, conclusion="cancelled") if gathers_cancelled(j, out) else j for j in out]
+
+
+def gathers_cancelled(job, jobs):
+    """Whether JOB is a check that gathers shards ("<its name> / shard K of
+    N", #1509) and is red only because a shard was cancelled: none of them
+    failed or ran out of time. Pure."""
+    if job.get("conclusion") != "failure":
+        return False
+    ended = {j.get("conclusion") for j in jobs if str(j.get("name") or "").startswith(f"{job.get('name')} / shard ")}
+    return "cancelled" in ended and not ended & {"failure", "timed_out"}
 
 
 def cancelled_why(jobs):
