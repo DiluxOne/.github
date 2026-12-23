@@ -77,7 +77,7 @@ def test_c9_every_plugin_pack_entry_names_its_check():
             check = entry.get("check")
             assert (isinstance(check, str) and check.strip()) or (isinstance(check, list) and check), (kind, entry)
     unit = next(e for e in pack("wordpress-plugin")["test-first"]["tests"] if e.get("way") == "unit")
-    assert ap.check_alternatives(unit)[0] == UNIT
+    assert (unit["check"] if isinstance(unit["check"], list) else [unit["check"]])[0] == UNIT
 
 
 def test_c9_a_green_test_pull_request_merges():
