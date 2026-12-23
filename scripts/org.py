@@ -45,6 +45,9 @@
                        line: while an open autopilot pull request touches
                        one, the autopilot starts no other issue whose Spec
                        touches the core
+  core_starts(conf)    how many issues that wait on the core may start at
+                       once in one repository (#1540): org.yml
+                       `core-starts`, 1 when it is absent
   org.py --test        self-test
 """
 import os
@@ -221,6 +224,16 @@ def core(conf):
     return [str(g) for g in (conf.get("core") or [])]
 
 
+def core_starts(conf):
+    """org.yml `core-starts` (#1540): the most issues waiting on the core
+    that may be starting at once in one repository; absent, 1. Anything but
+    a whole number of 1 or more raises ValueError: never a guessed limit."""
+    value = conf.get("core-starts", 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"org.yml `core-starts` must be a whole number of 1 or more, not {value!r}")
+    return value
+
+
 def core_of(conf, repo, pack=None):
     """The core globs of `repo` (OWNER/NAME): the test repository's are its
     pack's `core` (#563: so the scenario of one change to the core at a time
@@ -355,6 +368,7 @@ def self_test():
     check("#563: the test repository calls no model, is cleaned up and publishes nothing", (pack["autopilot"], pack["cleanup"], pack["publishes"]), ("fixed-change", "after-run", "never"))
     check("#563: no core is none", core({}), [])
     check("#563: org.yml names the engine's core", "scripts/autopilot.py" in core(_conf), True)
+    check("#1540: one start on the core at a time unless `core-starts` says more", (core_starts({}), core_starts({"core-starts": 3})), (1, 3))
     check("#563: the test repository's core is its pack's, so its fixed change touches it",
           (core_of({"org": "Acme", "core": ["scripts/autopilot.py"]}, "Acme/acme-test", {"core": ["scenarios/*"]}), test_pack({"org": "Acme"})["core"] != []), (["scenarios/*"], True))
     check("#694: under a glob of one directory each, the core a path touches is its directory; under any other, the whole core",

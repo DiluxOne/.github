@@ -150,6 +150,14 @@ files:
       read-by: [scripts/org.py, scripts/autopilot.py]
       issue: "#563, #568, #1512"
       says: "The engine's core files; while an open autopilot pull request touches one, no other issue whose Spec touches one starts. In a core Python file it is by function (#1512): a Spec names each top-level function it changes as `path::function`, and two pull requests wait for each other only when they change a common function, or one names the whole file (the path alone), changes a line outside any function, or changes a core file that is not Python."
+    - key: core-starts
+      default: 1
+      org: any
+      repo: never
+      limit: a whole number of 1 or more
+      read-by: [scripts/org.py, scripts/autopilot.py]
+      issue: "#1540"
+      says: "The most issues waiting on the engine's core that may be starting at once in one repository, the ones already started counted. Only those whose Specs share no part of the core start together; one whose parts cannot be read counts as the whole core."
     - key: adopted-property
       org: any
       repo: never

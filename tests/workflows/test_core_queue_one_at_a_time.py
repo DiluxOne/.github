@@ -1,5 +1,6 @@
 """#832 C1: two issues waiting on the core (`core_wait` on their boards) when
-the core is freed: only the oldest starts, and the other starts when that one
+the core is freed: with no part of it named by their Specs (#1540), only the
+oldest starts, and the other starts when that one
 ends. autopilot-sweep.yml's step, run with gh stood in and scripts/
 receipts.py's fixture boards, and scripts/autopilot.py's pure core_next."""
 import datetime
