@@ -60,6 +60,9 @@ jobs:
     name: Drift check
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      # The hourly guard's answer, for the family check below (#1367).
+      go: ${{ steps.guard.outputs.go }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,6 +251,113 @@ jobs:
         run: |
           # Only a waiting gh that knows --spent (an older one passes it on
           # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
+  # The family list's daily check (#1367): the organisation's list of
+  # families, families.yml, lives in the private repository `.families`.
+  # Under the drift job's hourly guard, it proves the App can read it and
+  # that its repository is private, parses it with the pinned copy of the
+  # reader (scripts/families/), and checks that every repository it lists
+  # exists (scripts/families.py daily). What failed names repositories, so
+  # it is written in one issue of `.families` itself, never here: this
+  # repository is public, and its log and summary say only that it failed.
+  families:
+    name: The family list
+    needs: drift
+    if: always() && needs.drift.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 10
+        run: bash scripts/gh-wait.sh --install "$TIMEOUT"
+
+      # The list's repository alone: its contents read, and its own issue.
+      - name: App token (the family list)
+        id: list
+        continue-on-error: true # a token that cannot be minted fails the check below
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: .families
+          permission-contents: read
+          permission-metadata: read
+          permission-issues: write
+
+      # Every repository's metadata alone, to tell whether each listed one exists.
+      - name: App token (metadata, every repository)
+        id: repos
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-metadata: read
+
+      - name: The check
+        id: check
+        env:
+          FAMILIES_TOKEN: ${{ steps.list.outputs.token }}
+          REPOS_TOKEN: ${{ steps.repos.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          rc=0
+          python3 scripts/families.py daily --report "$RUNNER_TEMP/families.md" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      # One issue in `.families`: opened or updated on a failure, closed
+      # when the check passes. Only the private repository reads it.
+      - name: The private repository's issue
+        if: steps.list.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.list.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          RC: ${{ steps.check.outputs.rc }}
+          TITLE: The family list fails its daily check
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --repo "$OWNER/.families" --state open --search "in:title \"$TITLE\"" --json number,title --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty") || open=""
+          if [ "$RC" = 0 ]; then
+            [ -z "$open" ] || gh issue close "$open" --repo "$OWNER/.families" --comment "The family list passes its daily check again." >/dev/null || true
+            exit 0
+          fi
+          printf '\n<sub>🤖 Daily family check · %s</sub>\n' "$(date -u +%Y-%m-%d)" >> "$RUNNER_TEMP/families.md"
+          if [ -n "$open" ]; then
+            gh issue edit "$open" --repo "$OWNER/.families" --body-file "$RUNNER_TEMP/families.md" >/dev/null || true
+          else
+            gh issue create --repo "$OWNER/.families" --title "$TITLE" --body-file "$RUNNER_TEMP/families.md" >/dev/null || true
+          fi
+
+      - name: Its result
+        env:
+          RC: ${{ steps.check.outputs.rc }}
+        run: |
+          if [ "$RC" = 0 ]; then
+            echo "The family check passed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "the family check failed, see the private repository" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::the family check failed, see the private repository"
+          exit 1
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.list.outputs.token }}
+        run: |
           w="$RUNNER_TEMP/dx-gh/gh"
           if grep -qs -e --spent "$w"; then
             "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."

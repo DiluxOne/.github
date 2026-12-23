@@ -1,0 +1,109 @@
+"""The family list's daily check (#1367 C5).
+
+One job of org-drift.yml, every day: it proves the App can read the list and
+that the list's repository is private, parses it with the pinned reader, and
+checks that every repository it lists exists. A failure is written in the
+private repository's own issue, never here: the public log and summary say
+only that the check failed."""
+import importlib.util
+import io
+import json
+import re
+import urllib.error
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "families.py"
+
+LIST = b"version: 1\nfamilies:\n  shop:\n    repos: [shop-api, shop-web]\n"
+
+
+def families():
+    assert SCRIPT.exists(), "scripts/families.py is missing"
+    spec = importlib.util.spec_from_file_location("families_c5", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert hasattr(mod, "daily"), "families.daily"
+    return mod
+
+
+def stand_in(private=True, listing=LIST, missing=()):
+    """GitHub, as far as the check reads it: the list's repository, its file,
+    and every other repository (absent when in MISSING)."""
+    def opener(req, timeout=30):
+        url = req.full_url
+        def error(code):
+            return urllib.error.HTTPError(url, code, "x", {}, io.BytesIO(b"{}"))
+        if url.endswith("/repos/DiluxOne/.families"):
+            return io.BytesIO(json.dumps({"full_name": "DiluxOne/.families", "private": private}).encode())
+        if url.endswith("/repos/DiluxOne/.families/contents/families.yml"):
+            if listing is None:
+                raise error(404)
+            return io.BytesIO(listing)
+        m = re.search(r"/repos/DiluxOne/([^/]+)$", url)
+        if m:
+            if m.group(1) in missing:
+                raise error(404)
+            return io.BytesIO(json.dumps({"full_name": "DiluxOne/" + m.group(1), "private": False}).encode())
+        raise error(500)
+    return opener
+
+
+def test_c5_a_private_list_that_reads_passes():
+    ok, lines = families().daily("t", "t", "DiluxOne", opener=stand_in())
+    assert ok is True, lines
+
+
+def test_c5_a_list_in_a_public_repository_fails():
+    ok, lines = families().daily("t", "t", "DiluxOne", opener=stand_in(private=False))
+    assert ok is False
+    assert any("not private" in l for l in lines), lines
+
+
+def test_c5_a_list_that_cannot_be_read_fails():
+    f = families()
+    assert f.daily("t", "t", "DiluxOne", opener=stand_in(listing=None))[0] is False
+    assert f.daily("", "t", "DiluxOne", opener=stand_in())[0] is False
+
+
+def test_c5_a_list_the_reader_refuses_fails():
+    bad = b"version: 1\nfamilies:\n  a:\n    repos: [x]\n  b:\n    repos: [x]\n"
+    ok, lines = families().daily("t", "t", "DiluxOne", opener=stand_in(listing=bad))
+    assert ok is False and any("duplicate-repo" in l for l in lines), lines
+
+
+def test_c5_a_listed_repository_that_does_not_exist_fails():
+    ok, lines = families().daily("t", "t", "DiluxOne", opener=stand_in(missing=("shop-web",)))
+    assert ok is False and any("DiluxOne/shop-web" in l for l in lines), lines
+
+
+def job():
+    wf = (ROOT / ".github" / "workflows" / "org-drift.yml").read_text(encoding="utf-8")
+    m = re.search(r"(?ms)^  families:\n(.*?)(?=^  [a-z-]+:\n|\Z)", wf)
+    assert m, "org-drift.yml has no `families` job"
+    return wf, m.group(1)
+
+
+def test_c5_the_daily_job_is_in_org_drift_with_its_own_narrow_token():
+    wf, text = job()
+    assert "cron: '23 9 * * *'" in wf
+    assert "permissions: {}" in text
+    assert "needs: drift" in text and "needs.drift.outputs.go == 'true'" in text
+    assert "repositories: .families" in text
+    assert "families.py daily" in text
+    # Every token of the job reads, but for the issues of the list's own repository.
+    for write in re.findall(r"permission-[a-z-]+: write", text):
+        assert write == "permission-issues: write", write
+    for uses in re.findall(r"uses: (\S+)", text):
+        assert re.search(r"@[0-9a-f]{40}$", uses), uses
+
+
+def test_c5_a_failure_is_written_in_the_private_repository_only():
+    _, text = job()
+    assert '--repo "$OWNER/.families"' in text
+    assert "GITHUB_STEP_SUMMARY" in text
+    assert "the family check failed, see the private repository" in text
+    # The report is never printed where the public reads it.
+    for line in text.splitlines():
+        if "families.md" in line:
+            assert not re.search(r"\b(cat|echo|tee)\b", line) or "--body-file" in line, line

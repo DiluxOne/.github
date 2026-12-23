@@ -20,6 +20,15 @@ change together. This script holds only what the reader does not.
                      failed; FAMILIES_TOKEN, read-only on the list's
                      repository; OWNER): prints {"verdict", "why"}, the
                      verdict `start`, `wait` or `again`; never the list
+  families.py daily --report FILE
+                     the daily check (FAMILIES_TOKEN, read-only on the
+                     list's repository; REPOS_TOKEN, metadata of every
+                     repository; OWNER): exit 1 when the list's repository
+                     is not private, the list cannot be read or is refused,
+                     or a repository it lists does not exist. What failed,
+                     which names repositories, goes to FILE alone, for the
+                     private repository's issue; stdout says only whether
+                     it passed
   families.py --test
 """
 import hashlib
@@ -107,6 +116,48 @@ def gate(has_section, result, holder=""):
     if not read_list(value, holder or f"o/{LIST_REPO}")["ok"]:
         return "again", AGAIN
     return "start", READ
+
+
+def get_json(token, path, opener=None, api=API):
+    """(status, data) of a GET of PATH: 200 and its JSON, or the error's
+    status (0 when GitHub could not be reached), with None."""
+    if not token:
+        return 0, None
+    req = urllib.request.Request(f"{api}{path}", headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                                         "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        with http_retry.urlopen(req, timeout=30, opener=opener) as resp:
+            return 200, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return 0, None
+
+
+def daily(list_token, repos_token, owner, opener=None, api=API):
+    """(ok, lines): the daily check. LINES name what failed, repositories
+    among them: they go to the private repository's issue alone."""
+    holder = f"{owner}/{LIST_REPO}"
+    status, meta = get_json(list_token, f"/repos/{holder}", opener, api)
+    if status != 200 or not isinstance(meta, dict):
+        return False, [f"{holder} could not be read (status {status}): the App must be installed on it, with read access"]
+    if meta.get("private") is not True:
+        return False, [f"{holder} is not private: the family list must live in a private repository"]
+    kind, text = fetch(list_token, owner, opener=opener, api=api)
+    if kind != "found":
+        return False, [f"{holder}/{LIST_FILE} could not be read ({kind}{': ' + text if text else ''})"]
+    got = read_list(text, holder)
+    if not got["ok"]:
+        return False, [f"{LIST_FILE} is refused by the reader: {line}" for line in got["refused"]]
+    lines = []
+    for fam in got["families"]:
+        for repo in fam["repos"]:
+            status, _ = get_json(repos_token, f"/repos/{repo}", opener, api)
+            if status == 404:
+                lines.append(f"{repo}, of the family `{fam['name']}`, does not exist")
+            elif status != 200:
+                lines.append(f"{repo}, of the family `{fam['name']}`, could not be checked (status {status})")
+    return not lines, lines
 
 
 def reader():
@@ -211,6 +262,20 @@ def _test():
     check("404 is absent", fetch("t", "o", opener=raising(urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO())))[0], "absent")
     check("403 failed", fetch("t", "o", opener=raising(urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO())))[0], "failed")
     check("no token failed", fetch("", "o")[0], "failed")
+
+    def world(private):
+        def op(req, timeout=30):
+            url = req.full_url
+            if url.endswith("/repos/o/.families"):
+                return io.BytesIO(json.dumps({"private": private}).encode())
+            if url.endswith("/contents/families.yml"):
+                return io.BytesIO(b"version: 1\nfamilies:\n  a:\n    repos: [x]\n")
+            if url.endswith("/repos/o/x"):
+                return io.BytesIO(b"{}")
+            raise urllib.error.HTTPError(url, 404, "x", {}, io.BytesIO())
+        return op
+    check("C5 a private list passes", daily("t", "t", "o", opener=world(True)), (True, []))
+    check("C5 a public one fails", daily("t", "t", "o", opener=world(False))[0], False)
     for f in fails:
         print("FAIL", f)
     print(f"families.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
@@ -235,6 +300,15 @@ def main(argv):
             verdict, why = gate(True, fetch(os.environ.get("FAMILIES_TOKEN", ""), owner), f"{owner}/{LIST_REPO}")
         print(json.dumps({"verdict": verdict, "why": why}))
         return 0
+    if argv[:1] == ["daily"]:
+        report = argv[argv.index("--report") + 1] if "--report" in argv[:-1] else ""
+        ok, lines = daily(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), os.environ.get("OWNER", ""))
+        if report:
+            with open(report, "w", encoding="utf-8") as fh:
+                fh.write("The family list passes its daily check.\n" if ok else
+                         "The family list fails its daily check:\n\n" + "".join(f"- {line}\n" for line in lines))
+        print("The family check passed." if ok else "The family check failed, see the private repository.")
+        return 0 if ok else 1
     if argv[:1] == ["verify"]:
         root = HOME
         if argv[1:2] == ["--root"] and len(argv) > 2:
