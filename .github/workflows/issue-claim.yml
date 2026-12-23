@@ -159,6 +159,12 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
+      # A short API limit is waited out, not a red check (#925, #1588).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 10
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       - name: The claim
         id: claim
         env:
@@ -174,6 +180,18 @@ jobs:
             export DX_EVENT_PATH="$RUNNER_TEMP/event.json" DX_EVENT_NAME=pull_request
           fi
           REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/claim.py event
+
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # `/autopilot more [hint]` on an issue (#856): someone `who-decides`
   # allows gives its autopilot pull request, at its cap, `autopilot-runs`
@@ -216,6 +234,12 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
+      # A short API limit is waited out, not a red check (#925, #1588).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 10
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       # Who commented, the comment and its link from the event's file. Who
       # decides is read live (`deciders.py may continue`, as for adding
       # `autopilot:continue`); exit 2, "could not tell", is never a yes.
@@ -233,6 +257,18 @@ jobs:
           rc=0; python3 .dx-central/scripts/deciders.py may continue "$LOGIN" || rc=$?
           LOGIN="$LOGIN" COMMENT_URL="$COMMENT_URL" COMMENT="$RUNNER_TEMP/comment.md" ALLOWED="$rc" \
             REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autopilot.py more
+
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   daily:
     name: Claims · the daily run
@@ -273,6 +309,12 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
+      # A short API limit is waited out, not a red check (#925, #1588).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 30
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       - name: Reminders, releases, stalled pull requests and the daily list
         id: daily
         env:
@@ -284,6 +326,18 @@ jobs:
           POLICY_REF=$(git -C .dx-central rev-parse --short=12 HEAD)
           export POLICY_REF
           REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/claim.py daily
+
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # Every release ends here: the autopilot starts on what nobody holds now,
   # so no accepted issue is left without someone working it. autopilot.yml
