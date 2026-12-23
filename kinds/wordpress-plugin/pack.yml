@@ -550,10 +550,13 @@ test-first:
   # `check:` (#1391 C9): the required check that runs the entry's tests,
   # as GitHub names it (the caller's job, then the reusable workflow's), so
   # a `test` pull request meets G7 too; sync-repos.py own-checks reports
-  # one that is not a required check of the repository. The PHP unit tests
-  # report one check whatever the PHP versions (plugin-checks-wp.yml's
-  # "Unit tests"); the browser ways, the E2E suite plugin-tests-wp.yml
-  # names after them (e2e-suites), "E2E (Playwright)" by default.
+  # one that is not a required check of the repository under any of its
+  # names. A list is its alternatives (#1545), globs where `*` is any run
+  # of characters but `/`, resolved against the repository's required
+  # checks: the PHP unit tests report "Unit tests" (plugin-checks-wp.yml's
+  # aggregate job) or one check per PHP version; the browser ways, the E2E
+  # suite plugin-tests-wp.yml names after them (e2e-suites), "E2E
+  # (Playwright)" by default. Each browser entry takes tests/E2E/ too.
   tests:
     - paths: ["tests/Unit/**/*Test.php"]
       way: unit
