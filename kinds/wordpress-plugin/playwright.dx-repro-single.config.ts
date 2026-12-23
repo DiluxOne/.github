@@ -12,11 +12,12 @@
  * may be its development site. Copied to the repository's root by the way's
  * setup, never committed.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 import base from './playwright.config';
 
-const SINGLE = './tests/e2e/single';
+// #1545: tests/E2E/single/ when the repository has it and no tests/e2e/single/.
+const SINGLE = !existsSync('./tests/e2e/single') && existsSync('./tests/E2E/single') ? './tests/E2E/single' : './tests/e2e/single';
 const testsPortOf = (file) => {
 	try {
 		const port = JSON.parse(readFileSync(file, 'utf8')).testsPort;

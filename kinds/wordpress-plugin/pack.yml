@@ -403,7 +403,7 @@ repro:
       shots: npx playwright test -c playwright.dx-shots.config.ts --project=chromium {tests}
       minutes: 20
       context: [playwright.config.ts, .wp-env.json]
-      list: ["tests/e2e/**"]
+      list: ["tests/e2e/**", "tests/E2E/**"]
       example: "tests/e2e/**/*.spec.ts"
       guide: |
         A Playwright test, in TypeScript, against the site wp-env serves (the repository's
@@ -561,15 +561,15 @@ test-first:
       # every per-version job it requires, all of which must pass.
       check: ["checks / Unit tests", "checks / PHP * unit tests"]
     # Before the line below: the first entry that matches gives the way.
-    - paths: ["tests/e2e/network/**/*.spec.ts"]
+    - paths: ["tests/e2e/network/**/*.spec.ts", "tests/E2E/network/**/*.spec.ts"]
       way: browser-network
       check: "tests / E2E (network)"
-    - paths: ["tests/e2e/single/**/*.spec.ts"]
+    - paths: ["tests/e2e/single/**/*.spec.ts", "tests/E2E/single/**/*.spec.ts"]
       way: browser-single
       check: "tests / E2E (single)"
     # #1545: the default suite, else the suites the repository names in
     # e2e-suites and requires.
-    - paths: ["tests/e2e/**/*.spec.ts"]
+    - paths: ["tests/e2e/**/*.spec.ts", "tests/E2E/**/*.spec.ts"]
       way: browser
       check: ["tests / E2E (Playwright)", "tests / E2E (*)"]
   not-tests: ["tests/**/fixtures/**", "tests/**/*-snapshots/**"]

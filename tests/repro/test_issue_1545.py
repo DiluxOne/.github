@@ -97,3 +97,14 @@ def test_c4_a_refactor_whose_test_a_required_check_ran_is_met():
     bare = {"tests": [{"paths": ["tests/**"], "way": "unit"}]}
     why = ap.criteria_unmet(spec(UNIT_TEST), {UNIT_TEST}, {UNIT_TEST}, {}, required, bare, "refactor", HEAD)
     assert why and "names no `check:`" in why[0][1] and "`tests/**`" in why[0][1], why
+
+
+def test_c5_a_spec_under_tests_E2E_gets_the_browser_way_and_its_check():
+    tf = load("test_first_1545", "test-first.py")
+    d = tf.merged(yaml.safe_load((ROOT / "kinds" / "wordpress-plugin" / "pack.yml").read_text(encoding="utf-8"))["test-first"])
+    specs = ["tests/E2E/specs/login.spec.ts", "tests/E2E/network/sites.spec.ts", "tests/E2E/single/site.spec.ts"]
+    assert tf.tests_of(d, specs) == [(specs[0], "browser"), (specs[1], "browser-network"), (specs[2], "browser-single")]
+    required = ["tests / E2E (Playwright)", "tests / E2E (network)", "tests / E2E (single)"]
+    assert [ap.check_names(d, s, "fix", required) for s in specs] == [[r] for r in required]
+    for name in ("playwright.dx-repro.config.ts", "playwright.dx-repro-network.config.ts", "playwright.dx-repro-single.config.ts"):
+        assert "./tests/E2E" in (ROOT / "kinds" / "wordpress-plugin" / name).read_text(encoding="utf-8"), name
