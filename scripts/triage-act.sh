@@ -36,12 +36,10 @@
 # (#1508): the triage answers it and its verdict starts the reproduction;
 # nothing accepts it with its writing any more (#564's path, retired). Issues
 # already sealed `own-bug` keep that acceptance (receipts.py, issue-gate.sh,
-# autopilot.py read it); nothing writes a new one. `own-bug-check` prints
-# whether the issue is a Bug its author wrote with the maintain or admin
-# role (yes|no). Environment: AUTHOR, NUMBER, GITHUB_REPOSITORY, GH_TOKEN.
+# autopilot.py read it); nothing writes a new one, and the G1 check sends
+# such a Bug, complete, to the fit check like any other.
 #
 #   triage-act.sh                 act
-#   triage-act.sh own-bug-check   whether the issue is one (yes|no)
 #   triage-act.sh unrun <why>     the board says the triage could not run
 #   triage-act.sh --test          self-test, with a stand-in for gh
 set -euo pipefail
@@ -73,19 +71,6 @@ next_steps() {
   local who="It waits on a maintainer's acceptance now; the issue's board says whom it waits on as it moves."
   [ "$1" != needs_info ] || who="It waits on you now: the reply below says what is missing; the issue's board says whom it waits on as it moves."
   printf '**What happens next.** This triage reads every new issue first. %s %s' "$NEXT" "$who"
-}
-
-# Whether issue $NUMBER is a maintainer's own Bug (#564): its Type is Bug and
-# AUTHOR's role on the repository is maintain or admin (the REST answer's
-# role_name; its legacy `permission` says write for maintain). Prints yes or
-# no; a read that fails prints no, so the triage reads it as any other.
-own_bug() {
-  local type role
-  [[ "${AUTHOR:-}" =~ ^[A-Za-z0-9-]{1,39}$ ]] || { echo no; return 0; }
-  type=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.type.name // ""' 2>/dev/null) || { echo no; return 0; }
-  [ "$type" = Bug ] || { echo no; return 0; }
-  role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq '.role_name // .permission' 2>/dev/null) || { echo no; return 0; }
-  case $role in admin | maintain) echo yes;; *) echo no;; esac
 }
 
 # The triage's outcome, on the board's state (#803): $1 the `triage` key's
@@ -388,7 +373,6 @@ if [ "${1:-}" = "--test" ]; then
   if grep -q "issue comment 7 .*What happens next" "$log"; then echo "ok   C1 (#801) and the triage goes on: its reply is posted"; else echo "FAIL C1 (#801) a board edited by hand stops the triage:"; cat "$log"; fail=1; fi
   : > "$log"; if ( VERDICT='{"category":"bug_unconfirmed","layer":"cli"}' REPLY=x SUMMARY=s NUMBER=7 GITHUB_REPOSITORY=o/r MAINTAINER=boss MODEL=m act >/dev/null 2>&1; grep -qE -- "--add-label|needs-triage" "$log" ); then echo "FAIL C1 (#801) #803 a bug report gets no label at all"; cat "$log"; fail=1; else echo "ok   C1 (#801) #803 a bug report gets no label at all"; fi
   if ! grep -q "label create bug:unconfirmed" "$log"; then echo "ok   C1 (#801) bug:unconfirmed is no longer created"; else echo "FAIL C1 (#801) bug:unconfirmed is still created"; fail=1; fi
-  if [ "$(HAS_TYPE=Bug PERM=admin NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR=boss own_bug)" = yes ] && [ "$(HAS_TYPE=Bug PERM=write NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR=alice own_bug)" = no ] && [ "$(HAS_TYPE=Bug PERM=admin NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR='a b' own_bug)" = no ]; then echo "ok   C2 own-bug-check: yes for a maintainer's Bug only"; else echo "FAIL C2 own-bug-check: yes for a maintainer's Bug only"; fail=1; fi
   # C5 (#564): the first reply says what happens next and whom it waits on.
   VERDICT='{"category":"enhancement"}' REPLY="Nice idea." SUMMARY=s t "C5 the first reply opens with what happens next" "issue comment 7 --repo o/r --body \*\*What happens next.\*\* This triage reads every new issue first. Then a maintainer decides whether to accept it .*Nice idea"
   VERDICT='{"category":"enhancement"}' REPLY=x SUMMARY=s t "C5 the triage, then the acceptance, then the autopilot in the organisation's runners" "triage reads.*decides whether to accept it.*the autopilot writes the code in the organisation's runners"
@@ -421,7 +405,6 @@ if [ "${1:-}" = "--test" ]; then
 fi
 
 case "${1:-}" in
-  own-bug-check) own_bug ;;
   unrun) unrun "${2:-failed}" ;;
   *) act ;;
 esac

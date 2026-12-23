@@ -1,9 +1,10 @@
-"""A maintainer's own Bug (C2, #564): the triage never classifies it (so no
-reproduction, and nothing of one on its board's state, #801);
-complete, it is accepted with its writing, sealed in its author's name, and
-the autopilot starts on it; the G1 check leaves it to the triage. Both the
-triage and the autopilot accept it only for an author `who-decides` lets
-add `accepted` (#624)."""
+"""#1508: a Bug written with the maintain or admin role goes the outside
+reporter's way. The triage answers it and its verdict starts the
+reproduction (C1); reproduced, the `bugfix-reproduced` lane accepts it with
+its test's SHA-256 in the PRD (C2); not reproduced, the G1 check sends it to
+the fit check and it waits for who-decides (C3); a Feature's path is
+unchanged (C4). The readers of an `own-bug` seal (#564, #624) stay, for
+issues already accepted that way."""
 import importlib.util
 import subprocess
 from pathlib import Path
@@ -100,14 +101,6 @@ def g1_on_opening(tmp_path, role):
     return run(check, tmp_path, env=env, stubs={"gh": gh_for(role)})
 
 
-def test_the_g1_check_on_opening_leaves_it_to_the_triage(tmp_path):
-    ran = g1_on_opening(tmp_path, "admin")
-    assert ran.code == 0, ran.stderr
-    assert ran.output["ready"] == "true"
-    assert not [c for c in ran.of("gh") if c[:2] in (["issue", "edit"], ["issue", "comment"])], ran.calls
-    assert "the triage accepts it with its writing" in ran.stdout
-
-
 def test_the_g1_check_on_opening_labels_anyone_elses_complete_issue(tmp_path):
     ran = g1_on_opening(tmp_path, "write")
     assert ran.code == 0, ran.stderr
@@ -180,3 +173,31 @@ def test_c2_a_reproduced_admins_bug_is_accepted_by_the_lane_with_its_sha(monkeyp
     # self-test still builds one: the readers stay for the seals there are).
     for f in [ROOT / "scripts/triage-act.sh", *(ROOT / ".github/workflows").glob("*.yml")]:
         assert "ACCEPTED_HOW=own-bug" not in f.read_text(encoding="utf-8"), f
+
+
+def test_c3_the_g1_check_on_opening_sends_an_admins_bug_to_the_fit_check(tmp_path):
+    ran = g1_on_opening(tmp_path, "admin")
+    assert ran.code == 0, ran.stderr
+    assert ran.output["ready"] == "true"
+    # #1508: as anyone else's, it goes to the fit check, which labels it
+    # `awaiting-acceptance` for who-decides; nothing leaves it to the triage.
+    assert ran.output.get("fit") == "true", ran.output
+    assert "accepts it with its writing" not in ran.stdout
+    assert not [c for c in ran.of("gh") if "--add-label" in c and "accepted" in c], ran.calls
+    script = (ROOT / "scripts/triage-act.sh").read_text(encoding="utf-8")
+    assert "own-bug-check" not in script and "own_bug()" not in script
+    assert "own-bug-check" not in (ROOT / ".github/workflows/issue-accepted.yml").read_text(encoding="utf-8")
+
+
+def test_c3_an_unreproduced_admins_bug_gets_no_lane_without_a_person(monkeypatch):
+    autonomy = load("autonomy_1508c3", "autonomy.py")
+    autopilot = load_autopilot()
+    pol = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {})
+    issue = {"number": 7, "body": PRD, "author": {"login": "boss"}, "labels": {"nodes": [{"name": "awaiting-acceptance"}]},
+             "timelineItems": {"nodes": []}}
+    lane, why = autopilot.which_lane(pol, issue, None, "DiluxOne/x", "")
+    assert lane is None, why
+    # Once a person who-decides adds `accepted`, it is theirs to start.
+    issue["labels"]["nodes"].append({"name": "accepted"})
+    issue["timelineItems"]["nodes"].append({"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "carol"}})
+    assert autopilot.which_lane(pol, issue, None, "DiluxOne/x", "")[0] == autopilot.LANE
