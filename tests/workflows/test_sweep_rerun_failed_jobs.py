@@ -34,7 +34,7 @@ def apply(runs, refuse=None, left=(), dead=()):
 
     def call(*args):
         path = args[-1]
-        posted.append(path.split("/actions/")[1])
+        posted.append(path.removeprefix("repos/o/r/actions/"))
         for end, error in (refuse or {}).items():
             if path.endswith(end):
                 raise RuntimeError(error)
