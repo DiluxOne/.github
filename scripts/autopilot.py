@@ -993,8 +993,9 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     neutral, missing or any other conclusion is not met. A test that is a
     file of the fixed change (FIXED, the test repository's pattern, #860)
     is met by being there and changed: it is what the fixed change writes,
-    and no check runs it."""
-    ids = schema.check(body)["criteria"]
+    and no check runs it. A red main's old after-merge criterion holds
+    nothing (#1548, issue-schema.py held)."""
+    ids = schema.held(body)
     sections, _ = schema.parse(body)
     tests = next((t for h, t in sections if h == "Spec: tests"), "")
     at = f" at {head_sha}" if head_sha else " at the head"
@@ -6249,10 +6250,11 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # criteria are met by construction (the tests at the head still count).
     verdict_bypassed = False
     if criteria_verdict is not False and by_construction:
-        ids = schema.check(body)["criteria"]
+        ids = schema.held(body)
         verdict_bypassed = bool(ids) and any(not (criteria_verdict or {}).get(i) for i in ids)
     elif criteria_verdict is not False:
-        ids = schema.check(body)["criteria"]
+        # #1548: not a red main's old after-merge criterion (held).
+        ids = schema.held(body)
         if ids and criteria_verdict is None:
             return False, "the review has not judged the acceptance criteria at this head (G6)"
         unmet = [i for i in ids if not (criteria_verdict or {}).get(i)]
