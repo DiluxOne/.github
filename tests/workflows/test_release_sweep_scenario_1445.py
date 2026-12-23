@@ -57,6 +57,8 @@ def test_the_sweeps_conclusion_is_read_from_its_runs_for_the_test_repository():
     assert scen.sweep_conclusion([sweep_run("", status="in_progress")], REPO, SINCE) == ""
     assert scen.sweep_conclusion([sweep_run("failure", created="2026-12-20T09:00:00Z")], REPO, SINCE) == ""
     assert scen.sweep_conclusion([sweep_run("failure", title="Autopilot in step with main · DiluxOne/other 3")], REPO, SINCE) == ""
+    # A name GitHub trimmed of its number is still the repository's.
+    assert scen.sweep_conclusion([sweep_run("failure", title=f"Autopilot in step with main · {REPO}")], REPO, SINCE) == "failure"
     # The scheduled sweep of every repository names none.
     assert scen.sweep_conclusion([sweep_run("failure", title="Autopilot in step with main")], REPO, SINCE) == ""
 

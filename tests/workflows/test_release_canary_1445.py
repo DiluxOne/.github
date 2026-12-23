@@ -259,6 +259,12 @@ def test_a_canary_run_that_fails_puts_v7_canary_back_and_stops_the_release():
     assert edits and any("stopped at the canaries" in str(a) for a in edits[0])
 
 
+def test_when_v7_goes_back_after_the_canaries_v7_canary_goes_back_too():
+    fake = lane.Fake()
+    assert lane.canary_back(canary_release(), fake) is True
+    assert pushed(fake, "v7-canary") == [("git", "-C", ".", "push", f"--force-with-lease=refs/tags/v7-canary:{CANARY_SHA}", "origin", "refs/tags/v7-canary")]
+
+
 def test_a_canary_run_never_started_when_the_watch_ends_stops_it_too():
     fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n", "gh release view": json.dumps({"body": "notes"})})
     bad = lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=Clock(), minutes=30, every=120, root=".",

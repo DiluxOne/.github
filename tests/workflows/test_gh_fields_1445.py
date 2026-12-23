@@ -121,16 +121,14 @@ def test_this_repositorys_scripts_ask_only_fields_the_installed_gh_knows():
 
 def test_the_pipeline_runs_it_on_both_images_and_its_self_test():
     wf = yaml.safe_load(PIPELINE.read_text())
-    job = wf["jobs"]["gh-fields"]
-    runs = [str(st.get("run") or "") for st in job["steps"]]
-    assert any("scripts/gh-fields.py check" in r for r in runs)
-    images = job["strategy"]["matrix"]["include"]
-    assert {i.get("image") or "" for i in images} >= {"", "ghcr.io/diluxone/runner:stable"}
-    assert "matrix.image" in str(job.get("container"))
-    assert job["runs-on"] == "ubuntu-latest"
-    assert job["strategy"].get("fail-fast") is False
-    assert job.get("permissions") == {"contents": "read"}
-    # No secret reaches it.
-    assert "secrets." not in yaml.safe_dump(job)
+    hosted, image = wf["jobs"]["gh-fields"], wf["jobs"]["gh-fields-runner-image"]
+    for job in (hosted, image):
+        assert any("scripts/gh-fields.py check" in str(st.get("run") or "") for st in job["steps"])
+        assert job["runs-on"] == "ubuntu-latest"
+        assert job.get("permissions") == {"contents": "read"}
+        # No secret reaches it.
+        assert "secrets." not in yaml.safe_dump(job)
+    assert "container" not in hosted
+    assert image["container"]["image"] == "ghcr.io/diluxone/runner:stable"
     every = [str(st.get("run") or "") for j in wf["jobs"].values() for st in j.get("steps") or []]
     assert any(r.strip() == "python3 scripts/gh-fields.py --test" for r in every)

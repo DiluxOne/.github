@@ -739,6 +739,13 @@ SWEEP_TITLE = "Autopilot in step with main · "
 SWEEP_FAILED = ("failure", "startup_failure", "timed_out")
 
 
+def sweep_mine(title, repo):
+    """Whether the run name `title` is a sweep of `repo` (SWEEP_TITLE, the
+    repository and the number, or the repository alone). Pure."""
+    title = str(title or "")
+    return title == f"{SWEEP_TITLE}{repo}" or title.startswith(f"{SWEEP_TITLE}{repo} ")
+
+
 def sweep_conclusion(runs, repo, since):
     """What the sweeps of `repo` since `since` concluded, from `runs` (`gh
     run list --json displayTitle,status,conclusion,createdAt,url` of
@@ -748,7 +755,7 @@ def sweep_conclusion(runs, repo, since):
     sweep of another repository and one before `since` are not its. Pure."""
     start, mine = parse_iso(since), []
     for r in runs or []:
-        if not isinstance(r, dict) or not str(r.get("displayTitle") or "").startswith(f"{SWEEP_TITLE}{repo} "):
+        if not isinstance(r, dict) or not sweep_mine(r.get("displayTitle"), repo):
             continue
         created = parse_iso(r.get("createdAt"))
         if start is not None and (created is None or created < start):
@@ -763,7 +770,7 @@ def sweep_conclusion(runs, repo, since):
 def sweep_run_url(runs, repo, since):
     """The newest run of `sweep_conclusion`'s, for the row's link, or ""."""
     start = parse_iso(since)
-    mine = [r for r in runs or [] if isinstance(r, dict) and str(r.get("displayTitle") or "").startswith(f"{SWEEP_TITLE}{repo} ")
+    mine = [r for r in runs or [] if isinstance(r, dict) and sweep_mine(r.get("displayTitle"), repo)
             and (start is None or (parse_iso(r.get("createdAt")) or start) >= start)]
     return str(max(mine, key=lambda r: str(r.get("createdAt") or "")).get("url") or "") if mine else ""
 

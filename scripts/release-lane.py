@@ -1338,6 +1338,20 @@ def canary_stop(p, failure, repo, run=sh, root="."):
     return back
 
 
+def canary_back(p, run=sh, root="."):
+    """After `vN` went back on a release that went to the canaries first
+    (#1445): `vN-canary` back at `canary_previous` too, with a lease on the
+    release's canary commit; True when it moved. One that something else
+    moved first stays, named in a warning."""
+    tag = f"{p['major']}-canary"
+    try:
+        move(tag, p["canary_previous"], run, root, p["canary_commit"])
+        return True
+    except RuntimeError as err:
+        print(f"::warning::{tag} did not go back with {p['major']}: it was no longer at the release's canary commit ({err})", file=sys.stderr)
+        return False
+
+
 def canary_bug(p, link, note):
     """The canaries' watch's bug, in the issue schema's sections (#694,
     #1445). Pure."""
@@ -2233,6 +2247,9 @@ def main(argv):
                     fh.write(f"\nThe canaries ({', '.join(p['canaries'])}) stayed green: {p['major']} moved to {p['version']} at {p['moved_at']}.\n")
         bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), p["moved_at"],
                     minutes=a.minutes, every=a.every, read=read)
+        if bad and bad.get("rolled_back") and p.get("stage") == "canary":
+            # #1445: `vN` went back, so the canaries go back too.
+            canary_back(p)
         print(json.dumps({"rolled_back": bool(bad and bad.get("rolled_back")), "run": (bad or {}).get("html_url", "")}))
         return 0
     return 64
