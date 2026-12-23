@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1595,
+  "prd_sha256": "3d6d50aacde960eb27a631f3ca51cc2a42e915ee84c1e40e37dc681ab94c5066",
+  "prd": "### Problem\n\nFinished, green pull requests wait with nobody told: the board says the autopilot has them.\n\n### Scope\n\n- The sweep: a pull request whose board says a review was asked for at its head, and which still carries `review:full`, gets the last run of `org-pull-request.yml` at that head run again, once per ask.\n- `claude-review.yml` reads the pull request's description live.\n\n### Out of scope\n\n- Why GitHub starts no run on the edit.\n- What the review and the decision say, the cap on automatic reviews and the ceiling of their cost.\n- This repository, where the edit starts the review.\n\n### Acceptance criteria\n\nC1: Given a product's open pull request, not a draft, with `review:full` on, whose board's `rereview` names its head, when the sweep runs, then the last completed run of `org-pull-request.yml` at that head is run again.\nC2: Given the pull request of C1 with the same ask, when the sweep runs again, then nothing is run again; a new ask at that head or another one is.\nC3: Given no `review:full`, or a `rereview` of another head, or a run at the head still in progress, or this repository, when the sweep runs, then nothing is run again because of this.\nC4: Given that the run could not be found or run again, when the sweep runs, then it says so and the next sweep tries again.\nC5: Given a review that runs again after its description changed, when it reads the description, then it is the one the pull request has now.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T18:32:30Z",
+  "policy": "DiluxOne/.github@fbb548d0c5a1cce517ce853935b07d5502cbef9e",
+  "how": "own-bug"
+}
