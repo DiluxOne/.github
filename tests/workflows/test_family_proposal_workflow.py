@@ -24,6 +24,7 @@ LIST = "version: 1\nfamilies:\n  old:\n    repos: [old-a, old-b]\n"
 
 
 def proposal():
+    assert SCRIPT.exists(), "scripts/family-proposal.py is missing"
     spec = importlib.util.spec_from_file_location("family_proposal_c4", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
