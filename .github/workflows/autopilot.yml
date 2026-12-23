@@ -965,7 +965,9 @@ jobs:
         run: |
           set -euo pipefail
           [ -f .dx-central/scripts/families.py ] || exit 0
-          echo "section=$(python3 .dx-central/scripts/families.py section)" >> "$GITHUB_OUTPUT"
+          # A read that crashes is a failed read: it waits, never starts.
+          section=$(python3 .dx-central/scripts/families.py section) || section=failed
+          echo "section=$section" >> "$GITHUB_OUTPUT"
       - name: App token (the family list, read only)
         id: famtoken
         if: steps.famsec.outputs.section == 'yes'
@@ -986,7 +988,10 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          echo "gate=$(python3 .dx-central/scripts/families.py gate)" >> "$GITHUB_OUTPUT"
+          # One that crashes leaves no JSON: may-start reads it as a wait,
+          # asked again (autopilot.py family_of_env).
+          gate=$(python3 .dx-central/scripts/families.py gate) || gate=unread
+          echo "gate=$gate" >> "$GITHUB_OUTPUT"
       - name: May it start
         id: may
         if: steps.what.outputs.go == 'true' && steps.pending.outputs.go != 'false'

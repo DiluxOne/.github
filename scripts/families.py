@@ -178,7 +178,7 @@ def daily(list_token, repos_token, owner, opener=None, api=API):
         for repo in fam["repos"]:
             status, _ = get_json(repos_token, f"/repos/{repo}", opener, api)
             if status == 404:
-                lines.append(f"{repo}, of the family `{fam['name']}`, does not exist")
+                lines.append(f"{repo}, of the family `{fam['name']}`, does not exist (or the App is not installed on it)")
             elif status != 200:
                 lines.append(f"{repo}, of the family `{fam['name']}`, could not be checked (status {status})")
     return not lines, lines
