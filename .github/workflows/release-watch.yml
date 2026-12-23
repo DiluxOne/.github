@@ -246,10 +246,12 @@ jobs:
         run: python3 scripts/release-lane.py watch --stage repositories --state "$RUNNER_TEMP/watch-stage.json" --repo "$GITHUB_REPOSITORY" --release "$RUNNER_TEMP/lane-release/release.json" --minutes 30 --every 120
 
       # The job's spend of the App's shared budget, in its summary (#1200).
+      # The repositories' read token when it was minted (#1445: the first
+      # one may be past its hour by now), the first one otherwise.
       - name: The API calls it spent
         if: always()
         env:
-          GH_TOKEN: ${{ steps.read.outputs.token }}
+          GH_TOKEN: ${{ steps.read-repos.outputs.token || steps.read.outputs.token }}
         run: |
           # Only a waiting gh that knows --spent (an older one passes it on
           # to gh, #1205), and a report never fails the job.

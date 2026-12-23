@@ -1534,6 +1534,11 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     gh_wait = next(((st.get("env") or {}).get("TIMEOUT") for st in wsteps if "gh-wait.sh" in str(st.get("run"))), None)
     check("#1445 workflow: the watch runs the canaries' stage, then every repository's, each on tokens minted for it",
           ([m.group(1) if m else None for m in stages], fresh), (["canaries", "repositories"], [True, True]))
+    # The always() report after both stages reads with the repositories'
+    # read token first: the first one may be past its hour by then.
+    spent = next(((st.get("env") or {}).get("GH_TOKEN") for st in wsteps if st.get("name") == "The API calls it spent"), None)
+    check("#1445 workflow: the API-spend report reads with the token minted for the repositories' stage",
+          spent, "${{ steps.read-repos.outputs.token || steps.read.outputs.token }}")
     check("#1445 workflow: the watch's limit holds both stages, each within its tokens' hour",
           (wjob.get("timeout-minutes"), gh_wait, watch_stages_fit(org.CANARY_WATCH_MAX)), (WATCH_TIMEOUT, WATCH_TIMEOUT, True))
 

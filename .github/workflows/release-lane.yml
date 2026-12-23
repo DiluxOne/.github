@@ -78,7 +78,12 @@ name: Release lane
 # major, moved_at}) for release-watch.yml, a workflow of its own (#1178),
 # which watches every adopted repository's runs for 30 minutes and moves
 # `v7` back on the first engine failure (docs/versioning.md): the next lane
-# does not wait for it. A fork's `pull_request` run, which runs the fork's
+# does not wait for it. With canaries named in repos.yml (#1445), `act`
+# moves `v7-canary`, never `v7`, to the candidate's canary commit, and
+# `lane-release` also carries `stage: canary`, `canaries`,
+# `canary_previous`, `canary_commit` and `lease`: the watch first watches
+# the canaries for org.yml `release.canary-watch-minutes`, moves `v7` when
+# they stayed green, or puts `v7-canary` back and stops the release. A fork's `pull_request` run, which runs the fork's
 # own files, never counts (#1172).
 #
 # A lane on a candidate already tried replays only what did not pass on it
