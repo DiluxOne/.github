@@ -115,3 +115,10 @@ def test_c8_a_list_at_its_cap_with_no_match_is_not_read(monkeypatch):
     monkeypatch.setattr(ap, "OPEN_PRS_CAP", 1)
     with pytest.raises(RuntimeError):
         ap.unlinked_pr("o/r", 7, read=lambda *a: json.dumps([dict(OWN, body="Closes #8.")]))
+
+
+@pytest.mark.parametrize("numbers,taken", [((9, 12), "9"), ((12, 9), "9"), ((12,), "12")], ids=["oldest first", "newest first", "only one"])
+def test_1590_a_continue_resumes_the_original_not_its_duplicate(tmp_path, numbers, taken):
+    """#1590: a later one for the same issue can only be a duplicate."""
+    out, ran = what(tmp_path, [dict(OWN, number=n, headRefName="feat/7-x" if n == 9 else "feat/7-x-55") for n in numbers])
+    assert out["pr"] == taken, ran.stdout + ran.stderr
