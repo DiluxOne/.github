@@ -226,3 +226,38 @@ def test_c3_absent_needs_with_a_red_job_beside_it_go_through_the_run():
     assert {s["check"]: s.get("target") for s in steps} == {"test": "failed", "e2e": "failed"}, steps
     posted, failed, _ = apply(steps)
     assert posted == ["runs/77/rerun-failed-jobs"] and failed == []
+
+
+def test_c4_the_board_names_the_run_its_red_jobs_and_the_whole_runs_failed_jobs(capsys, monkeypatch):
+    runs = [check("test", 1, "failure", needs=["unit", "e2e"]), check("unit", 2, "success", needs=[]),
+            check("e2e", 3, "cancelled", log=CANCELLED_LOG, needs=[])]
+    posted, failed, boards = apply(ap.head_check_steps([], runs, []))
+    assert posted == ["runs/77/rerun-failed-jobs"] and failed == []
+    said = capsys.readouterr().out
+    assert "https://github.com/o/r/actions/runs/77" in said and "`test`" in said and "the whole run's failed jobs re-run" in said, said
+    url = "https://github.com/o/r/actions/runs/77"
+    assert boards == [(5, ("pr",), {"reran_runs": [{"run": 77, "url": url, "jobs": ["test", "e2e"]}], "reran_runs_head": "a" * 40})], boards
+    w = load("waiting_1448", "waiting.py")
+    board = {"reran_runs": [{"run": 77, "url": url, "jobs": ["te`st", "e2e"]},
+                            {"run": 78, "url": "https://evil.example/x", "jobs": ["x"]}], "reran_runs_head": "abc"}
+    monkeypatch.setattr(w, "board_of", lambda item, read_all=None: (board, True))
+    item = {"number": 5, "url": "https://github.com/o/r/pull/5", "isDraft": False, "author": {"login": "dilux-bot"},
+            "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
+            "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {"state": "PENDING"}}}]}}
+    note = w.waits_of(item, ["boss"])["what"]
+    assert f"the sweep re-ran the failed jobs of the whole run {url} (red: `test`, `e2e`), as a job they need did not succeed" in note, note
+    assert "evil.example" not in note
+    # At a later head, the note goes.
+    item["commits"]["nodes"][0]["commit"]["oid"] = "def"
+    assert "whole run" not in w.waits_of(item, ["boss"])["what"]
+
+
+def test_c4_a_board_that_cannot_be_written_is_a_warning(capsys):
+    runs = [check("test", 1, "failure", needs=["e2e"]), check("e2e", 3, "cancelled", log=CANCELLED_LOG, needs=[])]
+
+    def board(*a, **k):
+        raise RuntimeError("HTTP 502")
+
+    failed = ap.head_checks_apply("o/r", 5, 7, "abc", ap.head_check_steps([], runs, []), call=lambda *a: "", board=board)
+    assert failed == []
+    assert "::warning::" in capsys.readouterr().out

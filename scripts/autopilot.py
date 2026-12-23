@@ -11463,6 +11463,13 @@ Clamp the value in Sum::add.
            [(s["step"], s["target"]) for s in head_check_steps(["unit"], [], [{"id": 5, "status": "completed", "conclusion": "cancelled", "run_attempt": 1}])],
            [s["step"] for s in head_check_steps(None, [], [])], [s["step"] for s in head_check_steps(["unit"], [dict(hc(1), app="x")], [])]),
           (["rerun"], ["fix"], ["rerun"], ["fix"], ["passed-second"], [("rerun", "run")], ["unreadable"], ["unreadable"]))
+    # #1448: a red job whose needed job did not succeed goes through its run.
+    wf = "jobs:\n  unit: {}\n  e2e: {name: e2e}\n  test: {needs: [unit, e2e]}\n  lint: {}\n"
+    check("#1448 job_needs: the needed names, none, unread",
+          (job_needs(wf, "test"), job_needs(wf, "lint"), job_needs(wf, "nope"), job_needs("a: [", "test")), (["unit", "e2e"], [], None, None))
+    agg = [dict(hc(1, "failure", "x", "test"), run_id=7, needs=["unit", "e2e"]), dict(hc(2, "cancelled", "y", "e2e"), run_id=7, needs=[])]
+    check("#1448 head_check_steps: the aggregating job through its run, its needed job's own step kept",
+          [(s["check"], s["target"], s["id"]) for s in head_check_steps([], agg, [])], [("test", "failed", 7), ("e2e", "job", 2)])
     # #1440: every page read, a short read said; the open lists at the cap.
     paged = json.dumps([{"total_count": 3, "check_runs": [{"id": 1}, {"id": 2}]}, {"total_count": 3, "check_runs": [{"id": 3}]}])
     short = json.dumps([{"total_count": 1230, "check_runs": [{"id": i} for i in range(1000)]}])
@@ -14414,10 +14421,14 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     refuses its failed jobs, #1574), the `fix` steps'
     checks on the issue's board (`red_checks`, with the head) with their
     output in `red_checks_log`, and a `passed-second` on the pull request's
-    board. One line per act on stdout. Returns the acts that failed."""
+    board; a step of target `failed` (#1448) asks for its run's
+    `rerun-failed-jobs` once, with every job of that run, and the runs
+    re-run that way go on the pull request's board (`reran_runs`: run, url,
+    jobs; `reran_runs_head`). One line per act on stdout. Returns the acts
+    that failed."""
     call = call or gh
     board = board or set_board
-    failed = []
+    failed, reran = [], []
     reruns = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")]
     whole = {s["id"] for s in reruns if s.get("target") not in ("job", "failed")}
     # #1448: a run whose failed jobs a step asks for, every job of it with them.
@@ -14450,7 +14461,17 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
                     path = _next_rerun(path, of[0], err)
                     if not path:
                         raise
-            print(f"{repo}#{pr}: re-ran {names} ({path}, {of[0].get('url') or 'no link'}): {'; '.join(dict.fromkeys(str(s.get('why')) for s in of))}")
+            via = next((s for s in of if s.get("target") == "failed"), None)
+            if via:
+                # #1448 C4: the run, its red jobs, and that the whole run's failed jobs ran again.
+                url = via.get("run_url") if str(via.get("run_url") or "").startswith("https://github.com/") \
+                    else f"https://github.com/{repo}/actions/runs/{int(via['id'])}"
+                jobs = list(dict.fromkeys(" ".join(str(s.get("check") or "?").replace("`", "").split())[:120] for s in of))
+                reran.append({"run": via["id"], "url": url, "jobs": jobs})
+                what = "the whole run re-run" if path.endswith("/rerun") else "the whole run's failed jobs re-run"
+                print(f"{repo}#{pr}: re-ran {names} ({path}, run {url}), red: {names}: {what}, as a job they need did not succeed or could not be read")
+            else:
+                print(f"{repo}#{pr}: re-ran {names} ({path}, {of[0].get('url') or 'no link'}): {'; '.join(dict.fromkeys(str(s.get('why')) for s in of))}")
         except RuntimeError as err:
             if _refused(err, "already running"):
                 print(f"{repo}#{pr}: {names}: the run is already running ({path}): nothing to ask.")
@@ -14473,6 +14494,11 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
             board(repo, pr, "pr", passed_second=second, passed_second_head=head)
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the check that passed the second time ({str(err)[:200]}).")
+    if reran and pr:
+        try:
+            board(repo, pr, "pr", reran_runs=reran, reran_runs_head=head)
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
 
 

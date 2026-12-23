@@ -555,7 +555,9 @@ def graphql_board(item, bots, read_all=None):
 # so the sweep decides again a person's merge an older engine asked for), and
 # `passed_second` / `passed_second_head` (#1392 C3: the checks that failed,
 # then passed when the sweep ran them again at that head, with both runs'
-# links), and on an issue's, `red_checks` / `red_checks_head` /
+# links), and `reran_runs` / `reran_runs_head` (#1448 C4: the runs whose
+# failed jobs the sweep re-ran whole at that head, as a job their red jobs
+# need did not succeed, {run, url, jobs}), and on an issue's, `red_checks` / `red_checks_head` /
 # `red_checks_log` (#1392 C2, C4, C5: the checks still red at its pull
 # request's head after their re-runs, for the fix round to read first),
 # and `red_checks_elsewhere` (#1462 C1: those another open accepted issue
