@@ -813,8 +813,8 @@ def release_form(sch=None):
     rel = (sch or schema())["release"]
     body = [{
         "type": "markdown",
-        "attributes": {"value": "Publishing a version is a person's decision, and accepting this issue is it. Title it exactly `Release X.Y.Z`, the version the labels of what merged give (the last release run on `main` says which).\n\n"
-                                "Once a person with the admin or maintain role accepts it, the release pull request opens on its own (the `Unreleased.` hold removed, the version markers set); when it merges, the release workflow checks that such a person accepted this issue and that its title still names the version, then publishes. Triage or write is not enough to publish. Change the title after accepting and it must be accepted again.\n"},
+        "attributes": {"value": "Publishing a version is a person's decision, and accepting this issue is it. Title it exactly `Release X.Y.Z`, the version the labels of what merged give (the last release run on `main` says which), or `Release next` to have that version worked out when the release pull request opens (dilux-bot then renames it `Release X.Y.Z`). While an issue it is blocked by, or another issue of its milestone, is open, it waits, and the release pull request opens on its own once they are done.\n\n"
+                                "Once a person with the admin or maintain role accepts it, the release pull request opens on its own (the `Unreleased.` hold removed, the version markers set); when it merges, the release workflow checks that such a person accepted this issue and that its title still names the version, then publishes. Triage or write is not enough to publish. Change the title after accepting (but dilux-bot's rename of `Release next`) and it must be accepted again.\n"},
     }]
     for s in rel["sections"]:
         body.append({"type": "textarea", "id": s["id"], "attributes": {"label": s["heading"], "description": s["description"]},
