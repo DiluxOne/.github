@@ -74,3 +74,11 @@ def unmet(test, checks, required, pr_type="fix"):
 def test_c1_the_per_version_unit_checks_meet_g7_when_all_pass():
     required = PHP + ["Claude review"]
     assert unmet(UNIT_TEST, {c: "success" for c in PHP}, required) == []
+
+
+def test_c2_one_red_per_version_check_is_not_met_and_named():
+    required = PHP + ["Claude review"]
+    checks = {PHP[0]: "success", PHP[1]: "failure", PHP[2]: "success"}
+    assert unmet(UNIT_TEST, checks, required) == [("C1", f"C1: `{PHP[1]}` concluded failure at {HEAD}")]
+    checks = {PHP[0]: "success", PHP[2]: "success"}
+    assert unmet(UNIT_TEST, checks, required) == [("C1", f"C1: `{PHP[1]}` did not run at {HEAD}")]
