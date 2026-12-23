@@ -110,8 +110,9 @@ name: Autopilot in step with main
 # refused run that started nothing) gets its `autopilot:continue`, with
 # `swept_start` (the time) and `swept_tries` (the count) on its board, when
 # next-step would start it, no run is queued or in progress and no autopilot
-# pull request of it was closed unmerged by a person (scripts/autopilot.py
-# sweep start, the step "Start a missed one"); again 60 minutes after the
+# pull request of it that a person closed unmerged still holds it (until a
+# later `accepted` or answer of someone who decides, #1538; scripts/autopilot.py
+# closed-hold and sweep start, the step "Start a missed one"); again 60 minutes after the
 # first, 120 after the second, three times at most (#1438 C3), and then it
 # says once on the issue that the engine lost its start (`swept_said`), with
 # no `needs-human` and nobody assigned. An issue whose `autopilot:continue`
@@ -965,10 +966,13 @@ jobs:
       # question waits, no pull request is on its way (a person's, or the
       # autopilot's own open draft), no run is queued or in
       # progress (a read that fails counts as busy), no wait of the passes
-      # above is on its board, and no autopilot pull request of it was
-      # closed unmerged by a person (the maintainer's answer on #1003: a
+      # above is on its board, and no autopilot pull request of it that a
+      # person closed unmerged holds it (the maintainer's answer on #1003: a
       # missed start is recovered, a decision never undone; read once per
-      # repository). may-start reads what the real start's reads
+      # repository). #1538: a later decision lifts that hold, `accepted`
+      # added or an answer on the issue after the close by someone who may
+      # (closed-hold); while it stands, `closed_hold` on the issue's board
+      # has it wait on a person, who reads there what lifts it. may-start reads what the real start's reads
       # (DX_AUTOPILOT, the repository's autonomy.yml, the issue's type and
       # its review policy), so an issue the real start refuses is not
       # marked and is started once the refusal lifts. `swept_start` (now)
@@ -1029,7 +1033,7 @@ jobs:
             prs="$RUNNER_TEMP/prs/${repo//\//_}.json"
             if [ ! -f "$prs" ]; then
               cap=2000
-              if gh pr list --repo "$repo" --state all --label autopilot --limit "$cap" --json number,body,state,mergedAt > "$prs.tmp" \
+              if gh pr list --repo "$repo" --state all --label autopilot --limit "$cap" --json number,body,state,mergedAt,closedAt > "$prs.tmp" \
                 && jq -e --argjson cap "$cap" 'type == "array" and length < $cap' "$prs.tmp" >/dev/null 2>&1; then
                 mv "$prs.tmp" "$prs"
               else
@@ -1058,6 +1062,28 @@ jobs:
             if ! why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted); then
               echo "$repo#$n: not started: ${why:-its acceptance could not be read}"; continue
             fi
+            # #1538: whether one a person closed unmerged still holds it. The
+            # hold goes on its board, and whom it waits on with it, once; a
+            # lifted one comes off before anything starts. An answer that
+            # could not be read holds and asks nobody; none at all (scripts
+            # older than #1538) leaves it to the pull requests alone.
+            closed=true; hold=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" PRS="$prs" python3 .dx-central/scripts/autopilot.py closed-hold 2>/dev/null) && closed=false
+            [ -n "$hold" ] || closed=""
+            was=$(jq -cS '.closed_hold // empty' <<<"$board")
+            now=$(jq -cRS 'fromjson? | objects' <<<"$hold")
+            if [ "$closed" = false ] && [ -n "$was" ]; then
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set closed_hold= >/dev/null \
+                || { echo "::warning::$repo#$n: the hold of its closed pull request could not come off its board; the next sweep starts it."; continue; }
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/waiting.py update >/dev/null \
+                || echo "::warning::$repo#$n: whom it waits on could not be written; its next event writes it."
+            elif [ -n "$now" ] && [ "$now" != "$was" ]; then
+              if GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "closed_hold=$now" >/dev/null; then
+                GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/waiting.py update >/dev/null \
+                  || echo "::warning::$repo#$n: whom it waits on could not be written; its next event writes it."
+              else
+                echo "::warning::$repo#$n: its closed pull request could not go on its board; the next sweep tries again."
+              fi
+            fi
             # #1438 C4: a continue asked for, with no autopilot run queued or
             # in progress (a read that fails counts as busy) for an hour or
             # more, comes off and goes on again: its new labeled event is
@@ -1070,7 +1096,7 @@ jobs:
             if jq -e 'index("autopilot:continue")' <<<"$labels" >/dev/null; then
               holder=""; rc=0; why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
               [ "$rc" -eq 0 ] || holder=${why:-who holds it could not be read}
-              if ! held=$(LABELS="$labels" HOLDER="$holder" PRS="$prs" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py continue-held); then
+              if ! held=$(LABELS="$labels" HOLDER="$holder" PRS="$prs" CLOSED="$closed" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py continue-held); then
                 echo "$repo#$n: its continue is left: ${held:-what holds it could not be read}"; continue
               fi
               busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
@@ -1144,8 +1170,8 @@ jobs:
               spec|draft) busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)" ;;
             esac
             out=$(jq -n --argjson step "$step" --argjson board "$board" --argjson labels "$labels" --arg busy "$busy" \
-              --slurpfile prs "$prs" --argjson number "$n" \
-              '{step: $step, board: $board, labels: $labels, busy: $busy, prs: $prs[0], number: $number}' \
+              --slurpfile prs "$prs" --argjson number "$n" --argjson closed "${closed:-null}" \
+              '{step: $step, board: $board, labels: $labels, busy: $busy, prs: $prs[0], number: $number, closed: $closed}' \
               | python3 .dx-central/scripts/autopilot.py sweep start) || { echo "::warning::$repo#$n: sweep start could not say."; continue; }
             at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             tries=$(jq -r '[(.swept_tries // 0 | numbers), (if (.swept_start // "") != "" then 1 else 0 end)] | max' <<<"$board")

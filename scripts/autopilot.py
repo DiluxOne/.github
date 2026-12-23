@@ -3547,17 +3547,25 @@ def core_entry(entry):
 
 
 def core_shares(mine, theirs, core):
-    """#1512: whether two lists of entries share the core: both touch the
-    same part of it (org.core_key), and there either one has a whole path
-    (a file named alone, a file that is not Python, a change outside any
-    function) or both name the same `path::function`. Pure."""
+    """#1512, #1553: whether two lists of entries share the core: both touch
+    the same file of it, and there either one has the whole path (the file
+    named alone, a file that is not Python, a change outside any function)
+    or both name the same `path::function`. Under a glob of whole
+    directories, one per owner (org.core_key, #694) or one named (the test
+    repository's, #709), the directory stands for the file. Pure."""
+    import fnmatch
+
+    def directory(path):
+        """The directory of the first `<directory>/**` glob PATH is under."""
+        return next((g[:-3] for g in core or [] if g.endswith("/**") and fnmatch.fnmatchcase(path, g)), "")
+
     def parts(entries):
         out = {}
         for e in entries or []:
             path, func = core_entry(e)
             key = org.core_key(path, core)
             if key is not None:
-                out.setdefault(key, set()).add((path, func))
+                out.setdefault(key or directory(path) or path, set()).add((path, func))
         return out
     a, b = parts(mine), parts(theirs)
     return any(any(f is None for _, f in a[k] | b[k]) or a[k] & b[k] for k in a.keys() & b.keys())
@@ -4495,6 +4503,58 @@ def closed_by_person(prs, number):
         if str(number) in CLOSES_NUMBER.findall(p.get("body") or ""):
             return True
     return False
+
+
+def closed_hold(prs, number, events, accept_ok, answer_ok):
+    """The autopilot pull request a person closed unmerged that still holds
+    issue NUMBER, as {pr, at: its closedAt}, or None (#1538): the last one
+    closed, until a later decision on the issue: `accepted` added after the
+    close by a login in ACCEPT_OK, or a comment after it by one in ANSWER_OK
+    (who-decides, deciders.py list). `events`: [{kind: accepted or answer,
+    login, at, bot}]; a bot's never lifts it. One with no closedAt holds
+    whatever came later (fails closed). Pure."""
+    held = [p for p in prs or [] if isinstance(p, dict) and closed_by_person([p], number)]
+    if not held:
+        return None
+    last = max(held, key=lambda p: (not p.get("closedAt"), str(p.get("closedAt") or "")))
+    at = last.get("closedAt") or None
+    allowed = {"accepted": accept_ok, "answer": answer_ok}
+    for e in events or []:
+        if at and not e.get("bot") and str(e.get("at") or "") > at and e.get("login") in allowed.get(e.get("kind"), ()):
+            return None
+    return {"pr": last.get("number"), "at": at}
+
+
+def closed_hold_read(repo, number, prs, read=None, may=None):
+    """closed_hold with its reads (#1538): the issue's timeline (the
+    `accepted` labels and the comments, never a comment's text) and who may
+    do each (deciders.py list); neither when nothing holds it before them.
+    Raises RuntimeError or ValueError when either cannot be read. read and
+    may are for the self-test."""
+    before = closed_hold(prs, number, [], (), ())
+    if before is None or not before["at"]:
+        return before
+
+    def listed(action, logins):
+        r = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "list", action], env=dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(number)),
+                           input="\n".join(logins) + "\n", capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"who decides could not be read: {(r.stderr or r.stdout).strip()[:200]}")
+        return {l.strip() for l in r.stdout.splitlines() if l.strip()}
+
+    events = []
+    for e in all_pages(read, f"repos/{repo}/issues/{number}/timeline?per_page=100"):
+        kind = {"labeled": "accepted", "commented": "answer"}.get(e.get("event"))
+        if not kind or (kind == "accepted" and (e.get("label") or {}).get("name") != "accepted") or str(e.get("created_at") or "") <= before["at"]:
+            continue
+        who = e.get("actor") or e.get("user") or {}
+        login = str(who.get("login") or "")
+        events.append({"kind": kind, "login": login, "at": e["created_at"], "bot": who.get("type") != "User" or login in BOT_LOGINS or login.endswith("[bot]")})
+    ok = {}
+    for kind, action in (("accepted", "accepted"), ("answer", "answer")):
+        logins = sorted({e["login"] for e in events if e["kind"] == kind and e["login"] and not e["bot"]})
+        ok[kind] = (may or listed)(action, logins) if logins else set()
+    return closed_hold(prs, number, events, ok["accepted"], ok["answer"])
 
 
 def open_by_autopilot(prs, number):
@@ -9584,11 +9644,13 @@ A class on html.
           (asked["action"], asked["for"], asked.get("ask"), "not planned" in asked["why"]), ("wait", "dependency", "o/r#7", True))
     # C11 (#563): one change to the core at a time.
     core = ["scripts/autopilot.py", ".github/workflows/*.yml"]
-    busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": [".github/workflows/issues.yml"]}]}
+    busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": ["scripts/autopilot.py"]}]}
     step = ns(**busy)
     check("C11: a Spec on the core, with an open autopilot pull request on it, waits for `core` naming that pull request",
           (step["action"], step["for"], step["who"], "#7" in step["why"]), ("wait", "core", "#7", True))
     check("C11: once it merged or closed, the draft opens", nsa(**dict(busy, others=[{"number": 12, "files": ["README.md"]}])), ("draft", "start"))
+    check("#1553: an open pull request on another file of the core holds nothing",
+          nsa(**dict(busy, others=[{"number": 7, "files": [".github/workflows/issues.yml"]}])), ("draft", "start"))
     check("C11: a Spec off the core never waits", nsa(**dict(busy, spec_files=["docs/x.md"])), ("draft", "start"))
     check("C11: before its Spec, the Spec is written", nsa(**dict(busy, spec=False)), ("spec", "start"))
     check("C11: its own pull request is not another", core_busy(["scripts/autopilot.py"], core, [{"number": 7, "files": ["scripts/autopilot.py"]}], mine=7), 0)
@@ -9825,6 +9887,14 @@ A class on html.
            closed_by_person([{"body": "Closes #90", "mergedAt": None}], 9), closed_by_person([{"body": "Closes #9", "state": "OPEN"}], 9),
            open_by_autopilot([{"body": "Closes #9", "state": "OPEN"}], 9), open_by_autopilot([{"body": "Closes #9", "state": "CLOSED"}], 9),
            sweep_start(next_step(s1002), {}, drafted=True)[0]), (True, False, False, False, True, False, ""))
+    shut = [{"number": 12, "body": "Closes #9", "state": "CLOSED", "mergedAt": None, "closedAt": "2026-12-20T01:21:00Z"}]
+    later = lambda **more: [dict({"kind": "accepted", "login": "boss", "at": "2026-12-22T05:50:00Z", "bot": False}, **more)]
+    check("#1538: a closed autopilot pull request holds the issue until a later `accepted` or answer of someone who may; a bot's never lifts it",
+          [closed_hold(shut, 9, e, {"boss"}, {"boss"}) is None for e in (
+              [], later(at="2026-12-19T00:00:00Z"), later(login="eve"), later(bot=True), later(), later(kind="answer"))],
+          [False, False, False, False, True, True])
+    check("#1538: with no closing time it holds whatever came later; with none closed nothing is read",
+          (closed_hold([dict(shut[0], closedAt=None)], 9, later(), {"boss"}, {"boss"}), closed_hold_read("o/r", 9, [], read=lambda *a: 1 / 0)), ({"pr": 12, "at": None}, None))
     check("C13: a draft only behind main is updated by the bot, with no model",
           (swp(mergeStateStatus="BEHIND", isDraft=True), swp(mergeStateStatus="BLOCKED", isDraft=True), swp(mergeStateStatus="BEHIND", isDraft=True, labels=[{"name": "autopilot"}, {"name": "needs-human"}])),
           ("update", "", ""))
@@ -15424,16 +15494,40 @@ def main(argv):
             return 64
         got = got if isinstance(got, dict) else {}
         prs = got.get("prs") if isinstance(got.get("prs"), list) else []
+        # #1538: `closed`, closed-hold's answer; not given, any one closed.
+        closed = got["closed"] is not False if got.get("closed") is not None else closed_by_person(prs, got.get("number"))
         what, why = sweep_start(got.get("step") or {}, got.get("board") or {}, got.get("labels") or [], got.get("busy") or "",
-                                closed_by_person(prs, got.get("number")), open_by_autopilot(prs, got.get("number")))
+                                closed, open_by_autopilot(prs, got.get("number")))
         print(f"{what}\t{why}")
         return 0
+    if argv[:1] == ["closed-hold"]:
+        # #1538: whether an autopilot pull request a person closed unmerged
+        # still holds issue NUMBER (closed_hold), PRS a file of `gh pr list
+        # --state all --label autopilot`'s JSON with closedAt. Exit 0 when
+        # none does, 1 when one does or it could not be read; prints why,
+        # then, when one is known to hold it, {pr, at} as one JSON line.
+        try:
+            with open(os.environ["PRS"], encoding="utf-8") as fh:
+                prs = json.load(fh)
+            if not isinstance(prs, list):
+                raise ValueError("its pull requests are not a list")
+            hold = closed_hold_read(repo, number, prs)
+        except (OSError, KeyError, ValueError, TypeError, AttributeError, RuntimeError) as err:
+            print(f"whether a closed pull request still holds it could not be read ({str(err)[:200]})")
+            return 1
+        if hold is None:
+            print("no closed pull request holds it" if not closed_by_person(prs, number) else "a later decision on it lifted the hold of its closed pull request")
+            return 0
+        print(f"a person closed its autopilot pull request #{hold['pr']} unmerged, and nobody who decides accepted or answered it since")
+        print(json.dumps(hold))
+        return 1
     if argv[:1] == ["continue-held"]:
         # #1438 C4, #1497's review: whether issue NUMBER's stale continue is
         # left for a hold (continue_held): LABELS its labels (JSON), HOLDER
         # `holder`'s why when a person holds it, PRS a file of `gh pr list
-        # --state all --label autopilot`'s JSON. Exit 0 when nothing holds
-        # it, 1 when something does (why on stdout).
+        # --state all --label autopilot`'s JSON, CLOSED closed-hold's
+        # answer (#1538: true or false; empty, any one closed holds). Exit 0
+        # when nothing holds it, 1 when something does (why on stdout).
         try:
             labels = json.loads(os.environ.get("LABELS") or "[]")
             with open(os.environ.get("PRS") or os.devnull, encoding="utf-8") as fh:
@@ -15441,8 +15535,9 @@ def main(argv):
         except (OSError, ValueError) as err:
             print(f"its labels or its pull requests could not be read ({str(err)[:200]})")
             return 1
+        closed = os.environ.get("CLOSED", "")
         why = continue_held(labels if isinstance(labels, list) else [], os.environ.get("HOLDER", ""),
-                            closed_by_person(prs if isinstance(prs, list) else [], number))
+                            closed != "false" if closed else closed_by_person(prs if isinstance(prs, list) else [], number))
         print(why or "nothing holds it")
         return 1 if why else 0
     if argv[:1] == ["continue-stale"]:

@@ -1,0 +1,53 @@
+"""#1538 C3: while an autopilot pull request a person closed unmerged holds
+its accepted issue (`closed_hold` on the board, written by the hourly sweep),
+the board waits on the maintainer and says what lifts the hold, never on the
+autopilot. scripts/waiting.py, no GitHub."""
+import importlib.util
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import receipts  # noqa: E402
+
+HOLD = {"pr": 12, "at": "2026-12-20T01:21:00Z"}
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("waiting_closed_hold", ROOT / "scripts/waiting.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def issue(state, labels=("accepted",), opened=0):
+    body = "<!-- dx-board -->\nboard\n" + receipts.state_block(state)
+    return {"__typename": "Issue", "number": 9, "url": "https://github.com/o/r/issues/9", "state": "OPEN",
+            "repository": {"nameWithOwner": "o/r"}, "labels": {"nodes": [{"name": l} for l in labels]},
+            "comments": {"totalCount": 1, "nodes": [{"author": {"login": "dilux-bot"}, "body": body, "createdAt": "2026-12-20T02:00:00Z"}]},
+            "lastComments": {"nodes": []}, "timelineItems": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": opened}}
+
+
+def test_c3_the_board_names_the_person_and_what_lifts_the_hold():
+    waits = load().waits_of(issue({"closed_hold": HOLD}), ["boss"])
+    assert waits.get("who") == ["boss"] and waits["role"] == "the maintainer"
+    assert waits["url"] == "https://github.com/o/r/pull/12"
+    assert "closed its autopilot pull request #12" in waits["what"]
+    assert "`accepted`" in waits["what"] and "answer on this issue" in waits["what"]
+
+
+def test_c3_a_person_is_asked_once_per_closed_pull_request():
+    step = lambda hold: load().waits_of(issue({"closed_hold": hold}), ["boss"])["step"]
+    assert step(HOLD) == step(dict(HOLD)) != step({"pr": 15, "at": "2026-12-23T00:00:00Z"})
+
+
+def test_c3_it_comes_before_a_dependency():
+    assert load().waits_of(issue({"closed_hold": HOLD, "dependency": "#7"}), ["boss"])["role"] == "the maintainer"
+
+
+def test_what_is_not_held_waits_on_the_autopilot_as_before():
+    w = load()
+    for state, opened in (({}, 0), ({"closed_hold": HOLD}, 1), ({"closed_hold": "x"}, 0), ({"closed_hold": {"pr": "12"}}, 0)):
+        assert w.waits_of(issue(state, opened=opened), ["boss"])["role"] == "the autopilot", (state, opened)
+    # Not accepted: its acceptance is what it waits on.
+    assert "accept it" in w.waits_of(issue({"closed_hold": HOLD}, labels=("awaiting-acceptance",)), ["boss"])["what"]
