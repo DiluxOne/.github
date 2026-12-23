@@ -229,6 +229,16 @@
                              the hourly sweep's pass: a job the model's
                              usage limit refused runs again once its reset
                              passed, once (#1330)
+  autopilot.py sweep engine-stops
+                             the hourly sweep's pass: what a rule of the
+                             engine stopped before LATEST_REF is decided
+                             again, once per release and head (#1546)
+  autopilot.py stop-record KIND
+                             why PR stopped (STOP_KINDS), the engine's commit
+                             and the head, on its board (#1546)
+  autopilot.py stop-clear KIND
+                             PR's stop of that kind off, when the sweep asked
+                             its gate again and it passed (#1546)
   autopilot.py superseded    whether a newer run of the pipeline supersedes
                              the run GITHUB_RUN_ID (#820): the pull request's
                              head moved past RUN_HEAD, or its review was
@@ -2361,6 +2371,8 @@ def not_green(rollup):
 # #1477: decision_rerun's why for a person's merge an older engine asked
 # for, which the sweep lets #1391's stale verdict handle first.
 PERSON_RERUN = "its decision asked a person under an engine older than the latest release: it is decided again"
+# #1546: and for a stop on G7 the sweep asks again under the latest release.
+STOP_RERUN = "it stopped on G7 under an engine older than the latest release: it is decided again"
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
@@ -2378,7 +2390,9 @@ def decision_rerun(pr, board, latest_ref, now=None):
     `person_merges_head`) under an engine (`decision_ref`, none: older than
     #1477) that is not the latest release's commit, every check green, its
     decision's own included, once per head and release
-    (`decision_rerun_head` / `decision_rerun_ref`). A decision whose own check run concluded
+    (`decision_rerun_head` / `decision_rerun_ref`), or (#1546) `sweep
+    engine-stops` asks its stop on G7 again for that release at this head
+    (`stop_redecide_ref`), as often. A decision whose own check run concluded
     FAILURE with every other check green counts as failed too, even with
     no `merge_failed` on the board (#1282 C1): naming no engine, it is
     older than the latest release. "" otherwise. `pr`: the sweep's GraphQL
@@ -2411,6 +2425,11 @@ def decision_rerun(pr, board, latest_ref, now=None):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its failed decision was already re-run at this head on the latest release"
         return "rerun", "its merge decision failed under an engine older than the latest release: it is decided again"
+    # #1546: a stop on G7 of an older release (`sweep engine-stops`).
+    if latest and board.get("stop_kind") == "g7" and board.get("stop_redecide_ref") == latest and board.get("stop_swept_head") == head and checks_done_green(rollup):
+        if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
+            return "", "its stop on G7 was already decided again at this head on the latest release"
+        return "rerun", STOP_RERUN
     # #1477: a person's merge an older engine asked for (no `decision_ref`:
     # written before #1477, older than any release), once per head and release.
     asked_here = board.get("person_merges_head") == head and (bool(board.get("person_merges")) or board.get("decision") == "person")
@@ -2910,7 +2929,7 @@ def sweep_decision_rerun(repo, latest_ref):
         # a head with no completed run yet, is tried again by the next sweep.
         # #1477's re-run of a person's merge gives way to it: a record
         # without the `reasons` needs its review before any decision.
-        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what or why == PERSON_RERUN else []
+        stale = stale_verdicts([{"number": n, "head": head, "board": st}], {}, digest) if not what or why in (PERSON_RERUN, STOP_RERUN) else []
         if stale:
             try:
                 comments = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100") or "[]")
@@ -2964,6 +2983,296 @@ def sweep_decision_rerun(repo, latest_ref):
             failed.append(n)
     return list(dict.fromkeys(failed))
 
+
+
+# #1546: a stop (`needs-human`) records on the pull request's board why it
+# was, `stop_kind`, under which engine commit, `stop_ref`, and at which head,
+# `stop_head`. After a newer release the hourly sweep decides those of
+# ENGINE_STOPS again, once per release and head (`stop_swept_ref`,
+# `stop_swept_head`): a finding of the review or its circles (`g6`), G7's
+# refusal (`g7`), the runs cap (`cap`). The others are never run again: the
+# change's own failing check (`test`), the agent's (`agent`), the rounds cap
+# (`rounds`), anything else (`other`). A merge decision that failed or asked a
+# person with no `needs-human` has its own record (`decision_ref`, #1477).
+ENGINE_STOPS = ("g6", "g7", "cap")
+STOP_KINDS = ENGINE_STOPS + ("test", "agent", "rounds", "other")
+STOP_RECORD = ("stop_kind", "stop_ref", "stop_head", "stop_redecide_ref", "stop_confirmed_ref")
+# The causes with a sweep's pass of their own: a key that holds it, and
+# those that hold it only at the head they name.
+STOP_ELSEWHERE = ("rate_limited", "model_limited", "main_red_stop")
+STOP_ELSEWHERE_AT = ("required_unstarted_head", "merge_held_head")
+
+
+def stop_pairs(kind, ref, head):
+    """The board's record of a stop (#1546), its answers cleared. Pure."""
+    return {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None}
+
+
+def stop_over():
+    """The board's changes once a stop is over (#1546): its record off; the
+    sweep's once-per-release guard stays. Pure."""
+    return {k: None for k in STOP_RECORD}
+
+
+def g7_refused(board, head):
+    """Whether G7 refused the pull request at HEAD for what its own rules
+    ask (a test no required check runs, evidence): an agent's stop there is
+    G7's. A finding of the review is not. Pure."""
+    return (refusal_of(board, head) or {}).get("kind") in ("untested", "evidence")
+
+
+def stop_kind_of(comments, board, head):
+    """The kind of a stop its board does not record (#1546 C6), from the
+    last of dilux-bot's comments that ended a run with a person (stop_cause;
+    anyone else's is never read). One no cause names is `other`. Pure."""
+    ends = [(_at(c), i, str(c.get("body") or "")) for i, c in enumerate(comments or []) if isinstance(c, dict) and _login(c) in BOT_LOGINS]
+    body = max((e for e in ends if stop_cause(e[2]) not in ("", "silent, retried")), default=("", 0, ""))[2]
+    cause = stop_cause(body)
+    if cause == "caps spent":
+        return "cap" if "the autopilot already ran" in body else "rounds"
+    if cause == "a finding of the review or G6" or "are going round in circles" in body:
+        return "g6"
+    if cause in ("", "the agent's stop") and g7_refused(board, head):
+        return "g7"
+    return "agent" if cause == "the agent's stop" else "other"
+
+
+def record_stop(repo, pr, kind, head=""):
+    """`stop_pairs` on pull request PR's board (#1546), under this engine's
+    commit; an `agent` stop where G7 refused the head is `g7`. Best effort:
+    the stop stands when it cannot be written."""
+    try:
+        head = head or pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+        if kind == "agent" and g7_refused(board_state(repo, pr, "pr")[0], head):
+            kind = "g7"
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head))
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
+        print(f"::warning::#{pr}'s board could not record its stop ({kind}): {str(err)[:200]}", file=sys.stderr)
+
+
+def stopped_by_bot(repo, n):
+    """Whether dilux-bot was the last to add `needs-human` to N: a person's
+    own is theirs to take off. Raises when it cannot be read."""
+    pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/events", "--paginate", "--slurp") or "[]")
+    by = [(e.get("actor") or {}).get("login") for page in pages for e in page
+          if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == "needs-human"]
+    return bool(by) and by[-1] in BOT_LOGINS
+
+
+def stop_clear(repo, pr, kind):
+    """`needs-human` off pull request PR and its stop off the board (#1546
+    C1), once the gate the sweep asked again passed: only for a stop of KIND
+    the sweep asked about (`stop_redecide_ref`), whose label the bot added.
+    True when it did. Raises when it cannot be read or written."""
+    board, intact = board_state(repo, pr, "pr")
+    if not intact or board.get("stop_kind") != kind or not board.get("stop_redecide_ref") or not stopped_by_bot(repo, pr):
+        return False
+    err = remove_needs_human(repo, pr)
+    if err:
+        raise RuntimeError(f"needs-human could not come off #{pr}: {err}")
+    set_board(repo, pr, "pr", **stop_over())
+    print(f"#{pr}: its stop ({kind}) no longer holds under the latest release: needs-human came off.")
+    return True
+
+
+def engine_stop_left(pr, board, intact, latest_ref):
+    """Why the sweep decides no stop of the pull request again (#1546), ""
+    when it does: PR, its labels and head; BOARD, INTACT, its board. Pure."""
+    head = pr.get("head") or ""
+    if not intact:
+        return "its board was edited by hand"
+    if "needs-human" not in pr.get("labels") or not head or not latest_ref:
+        return "it is not stopped"
+    if any(board.get(k) for k in STOP_ELSEWHERE) or any(board.get(k) == head for k in STOP_ELSEWHERE_AT):
+        return "its stop has a pass of its own"
+    if board.get("stop_kind") and board["stop_kind"] not in ENGINE_STOPS:
+        return f"its stop ({board['stop_kind']}) is no rule of the engine's"
+    if board.get("stop_ref") == latest_ref or (board.get("stop_swept_ref") == latest_ref and board.get("stop_swept_head") == head):
+        return "its stop was decided under the latest release"
+    return ""
+
+
+def engine_stop_step(pr, board, issue, latest_ref, policy_cap, kind):
+    """What the hourly sweep does about a stop of KIND that
+    engine_stop_left leaves to it (#1546): (what, why, the board's changes).
+    - `record`, a stop that is no rule of the engine's (C6), or whose label
+      a person added (`by_bot`): noted under the release, nothing runs;
+    - `resume` (C4), the runs cap no longer stops it as the run itself
+      counts (may_continue under runs_cap): `needs-human` off, a continue
+      asked. So does a stop of any engine's kind in conflict with main: no
+      review and no decision runs on it, and that round merges main first;
+    - `confirm`, the cap still stops it;
+    - `redecide` (C1), the review (`g6`) or the decision (`g7`) runs again
+      and takes the label off itself (stop_clear);
+    - "" with no changes when it is left to the next sweep: its issue is not
+      accepted, claimed or under a run, or its merge state is not known.
+    PR: labels, head, body, merge, green (no check red), by_bot; ISSUE:
+    accepted, labels, busy. Pure."""
+    head = pr.get("head") or ""
+    done = {**stop_pairs(kind, latest_ref, head), "stop_swept_ref": latest_ref, "stop_swept_head": head}
+    if kind not in ENGINE_STOPS:
+        return "record", f"its stop ({kind}) is no rule of the engine's: nothing runs again", done
+    if not pr.get("by_bot"):
+        return "record", "a person added needs-human: it is theirs", {**done, "stop_kind": "other"}
+    merge = str(pr.get("merge") or "UNKNOWN").upper()
+    if merge == "UNKNOWN":
+        return "", "GitHub has not said yet whether it merges: left for the next sweep", {}
+    if kind != "cap" and merge != "DIRTY":
+        return "redecide", f"its stop ({kind}) came from an older release: it is decided again", {**done, "stop_redecide_ref": latest_ref}
+    ok, why = may_continue([l for l in pr.get("labels") if l != "needs-human"], pr.get("body") or "", run_numbers(board)[1],
+                           runs_cap(policy_cap, board), bool(pr.get("green")))
+    if not ok:
+        return "confirm", why, {**done, "stop_confirmed_ref": latest_ref}
+    if not issue.get("accepted") or CLAIMED in (issue.get("labels") or []) or issue.get("busy"):
+        return "", "its issue is not accepted, is claimed or has a run in progress: left for the next sweep", {}
+    return "resume", why, {**done, **stop_over()}
+
+
+def asks_accepted(waits):
+    """Whether a board's `waits` asks somebody for `accepted` (#1546 C3): an
+    acceptance (waiting.py) or a round refused for it (no-round). Pure."""
+    waits = waits if isinstance(waits, dict) else {}
+    step = str(waits.get("step") or "")
+    return step.startswith("an acceptance@") or (step.startswith("no-round@") and "`accepted`" in str(waits.get("what") or ""))
+
+
+def ask_continue(repo, issue, **board):
+    """The engine's own continue on ISSUE, with BOARD's changes and `swept`
+    (#1519) on its board first. The label comes off before it goes on: GitHub
+    sends no event for one the issue still carries (#1530). Raises, the board
+    as it was, when it cannot be asked."""
+    was = board_state(repo, issue)[0]
+    changes = {**board, "swept": True}
+    set_board(repo, issue, **changes)
+    try:
+        gh("label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+           "--description", "On an issue: the autopilot continues its draft pull request, or starts it")
+        gh("issue", "edit", str(issue), "--repo", repo, "--remove-label", "autopilot:continue")
+        gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+    except RuntimeError:
+        set_board(repo, issue, **{k: was.get(k) for k in changes})
+        raise
+
+
+def stop_resume(repo, pr, issue, board, changes):
+    """An engine's stop that no longer holds (#1546): CHANGES on the board,
+    `needs-human` off, then the continue (the run stays out while the label
+    is on). Raises with all of it put back when one fails, so the next sweep
+    tries again."""
+    set_board(repo, pr, "pr", **changes)
+    off = False
+    try:
+        err = remove_needs_human(repo, pr)
+        if err:
+            raise RuntimeError(f"needs-human could not come off #{pr}: {err}")
+        off = True
+        ask_continue(repo, issue)
+    except RuntimeError:
+        set_board(repo, pr, "pr", **{k: board.get(k) for k in changes})
+        if off:
+            # #1062 C5: the stop already posted, its label put back.
+            gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+        raise
+
+
+def accepted_waits_stale(repo, pr, issue):
+    """#1546 C3: pull request PR's board asks for an acceptance its ISSUE
+    has: the ask comes off it, and off the issue's when it is there too, and
+    whom each waits on now is worked out again (ask_waits). A continue
+    refused for it (`held` on the issue's board, #1189) is asked again."""
+    state, intact = board_state(repo, issue)
+    items = [(pr, "pr")] + ([(issue, "issue")] if intact and asks_accepted(state.get("waits")) else [])
+    for n, item in items:
+        env = dict(_board_env(repo, n, item), WAITS_JSON="null")
+        r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"#{n}'s board could not be corrected: {(r.stderr or r.stdout).strip()[:200]}")
+    print(f"#{pr}: its board asked for `accepted`, which #{issue} has: corrected.")
+    if intact and state.get("held"):
+        ask_continue(repo, issue, held=None)
+    ask_waits(repo, [n for n, _ in items])
+    refresh_board(repo, issue)
+
+
+def sweep_engine_stops(repo, latest_ref, pol, var):
+    """`sweep engine-stops` (#1546): each open pull request of the
+    autopilot's own in REPO that a rule of the engine stopped under a release
+    older than LATEST_REF (engine_stop_step), and each whose board asks for
+    an acceptance its issue has (C3). POL and VAR as accepted_now reads them.
+    Returns the pull requests it could not handle: the next sweep tries them
+    again."""
+    if not latest_ref:
+        print("The latest release is not known: no stop is decided again this hour.")
+        return []
+    owner, _, name = repo.partition("/")
+    failed = []
+    for node in open_pr_nodes(owner, name):
+        if isinstance(node, dict) and autopilots_own(node) and node.get("isCrossRepository") is False and CLAIMED not in _labels(node):
+            try:
+                _engine_stop(repo, node, latest_ref, pol, var)
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+                print(f"::warning::#{node.get('number')}: its stop could not be decided again ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(node.get("number"))
+    return failed
+
+
+def _engine_stop(repo, node, latest_ref, pol, var):
+    """sweep_engine_stops for one pull request. Raises when GitHub cannot be
+    read or written."""
+    n, head = node["number"], str(node.get("headRefOid") or "")
+    st, intact = board_state(repo, n, "pr")
+    pr = {"labels": _labels(node), "head": head}
+    asks = intact and asks_accepted(st.get("waits"))
+    left = engine_stop_left(pr, st, intact, latest_ref)
+    if left and not asks:
+        if intact and "needs-human" in pr["labels"] and st.get("stop_kind") == "g6" and st.get("stop_redecide_ref") == latest_ref:
+            rereview_run(repo, node, st, latest_ref)
+        print(f"#{n}: nothing: {left}")
+        return
+    info = pr_json(repo, n, "body,mergeStateStatus,closingIssuesReferences,comments")
+    issue = next((i["number"] for i in info.get("closingIssuesReferences") or [] if i.get("number")), None)
+    accepted, labels = False, []
+    if issue:
+        accepted, _, got = accepted_now(repo, issue, pol, var)
+        labels = _labels(got)
+    if asks and accepted:
+        accepted_waits_stale(repo, n, issue)
+    if left:
+        print(f"#{n}: nothing: {left}")
+        return
+    kind = st.get("stop_kind") or stop_kind_of(info.get("comments"), st, head)
+    policy_cap = int(pol.get("autopilot-runs", 5))
+    pr.update(body=info.get("body"), merge=info.get("mergeStateStatus"), by_bot=kind in ENGINE_STOPS and stopped_by_bot(repo, n),
+              green=kind in ENGINE_STOPS and run_numbers(st)[1] >= runs_cap(policy_cap, st) and head_green(repo, n))
+    what, why, changes = engine_stop_step(pr, st, {"accepted": accepted, "labels": labels, "busy": bool(issue) and kind in ENGINE_STOPS and runs_busy(repo, issue)},
+                                          latest_ref, policy_cap, kind)
+    print(f"#{n}: {what or 'nothing'}: {why}")
+    if what == "resume":
+        stop_resume(repo, n, issue, st, changes)
+    elif changes:
+        if what == "redecide" and kind == "g6":
+            rereview_apply(repo, n, head, info.get("body") or "", st, force=True)
+        set_board(repo, n, "pr", **changes)
+
+
+def accepted_now(repo, number, pol, var):
+    """(accepted, why, the issue) by the one predicate (#1438, acceptance),
+    from the issue and its seal as they are now. Raises when the issue
+    cannot be read; a seal that cannot be is no acceptance."""
+    issue = autonomy.read_issue(repo, number)
+    if not issue:
+        raise RuntimeError("no such issue")
+    own, own_why = own_bug_status(repo, number, issue)
+    name, why = which_lane(pol, issue, autonomy.read_run(issue, repo), repo, var, own, own_why)
+    try:
+        rc = _receipts()
+        seal = rc.verdict(issue.get("body") or "", rc.last_seal(repo, number))
+    except Exception as err:  # noqa: BLE001 — a seal that cannot be read is no acceptance
+        print(f"::warning::#{number}'s seal could not be read ({str(err)[:200]}).", file=sys.stderr)
+        seal = ""
+    ok, why = acceptance(name, why, seal)
+    return ok, why, issue
 
 
 # #1500: a required workflow that GitHub did not start at a head.
@@ -8048,6 +8357,7 @@ def evidence_stop_apply(repo, pr, issue, why):
     gh("issue", "comment", str(issue), "--repo", repo, "--body", evidence_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    record_stop(repo, pr, "g7")
     return True
 
 
@@ -10288,6 +10598,14 @@ A class on html.
     check("C2 (#112): a draft with every box ticked continues, for the checks and the finish", may_continue([], full, 1, 5)[0], True)
     check("C2 (#112): its task is the checks and the finish only", "only the checks and the finish below are left" in prompt_work("o/r", 7, 5, "b", "x", [], True), True)
     check("C2 (#112): still never past the cap", may_continue([], full, 5, 5)[0], False)
+    s1546 = {"labels": ["needs-human"], "head": "h", "body": full, "merge": "CLEAN", "green": False, "by_bot": True}
+    i1546 = {"accepted": True, "labels": [], "busy": False}
+    check("#1546: a stop of the engine's is decided again by its kind, any other only recorded",
+          [engine_stop_step(dict(s1546, merge=m), {"runs": [{"n": 1, "free": False}]}, i1546, "r", c, k)[0]
+           for k, c, m in (("cap", 1, "CLEAN"), ("cap", 2, "CLEAN"), ("g7", 1, "CLEAN"), ("g6", 1, "CLEAN"), ("g7", 2, "DIRTY"), ("g7", 1, "UNKNOWN"), ("test", 2, "CLEAN"))],
+          ["confirm", "resume", "redecide", "redecide", "resume", "", "record"])
+    check("#1546: once per release and head", [bool(engine_stop_left(s1546, b, True, "r")) for b in ({}, {"stop_swept_ref": "r", "stop_swept_head": "h"}, {"stop_swept_ref": "r", "stop_swept_head": "g"}, {"stop_ref": "r"})],
+          [False, True, False, True])
     check("C1 (#112): every prompt says foreground, never background", all("never start one in the background" in p for p in (prompt_spec("o/r", 7, "x"), prompt_work("o/r", 7, 5, "b", "x", [], False), prompt_fix("o/r", 9, 1, 3))), True)
     w = prompt_work("o/r", 7, 5, "feat/7-x", "### Problem\n\nx", [c for c in criteria(two) if c[0] == "C2"], True)
     check("C4: the continue prompt lists only what is left", ("C2:" in w, "- C1:" in w, "continues earlier work" in w), (True, False, True))
@@ -13985,6 +14303,7 @@ def finish_stop(repo, number, pr, why, prepr=None):
     if pr:
         gh("pr", "comment", str(pr), "--repo", repo, "--body", stop_comment(why))
         gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+        record_stop(repo, pr, "agent" if prepr is None else "test")
     else:
         gh("issue", "comment", str(number), "--repo", repo, "--body", stop_comment(why))
         gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
@@ -14140,6 +14459,8 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
            stop_body(why, line, "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", run_url))
         gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
+        if target[0] == "pr":
+            record_stop(repo, target[1], "other")
         if number:
             try:
                 set_board(repo, number, infra_rerun=None)
@@ -15650,7 +15971,7 @@ def main(argv):
         running = round_running_entry(os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("RUN_URL", ""),
                                       datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), os.environ.get("SINCE", ""))
         if os.environ.get("MODE") == "fix":
-            set_board(repo, pr, "pr", rounds=int(os.environ.get("ROUND") or 1), round_running=running)
+            set_board(repo, pr, "pr", rounds=int(os.environ.get("ROUND") or 1), round_running=running, **stop_over())
             return 0
         flags = {}
         if os.environ.get("MODE") == "continue" and number:
@@ -15664,7 +15985,7 @@ def main(argv):
         # #1196: the run a continue started after the agent's stop on a
         # failure of main: that stop is taken up, the sweep asks no more.
         resumed = {"main_red_stop": None} if os.environ.get("MODE") == "continue" and mine.get("main_red_stop") else {}
-        set_board(repo, pr, "pr", runs=with_run(mine, entry), round_running=running, **resumed)
+        set_board(repo, pr, "pr", runs=with_run(mine, entry), round_running=running, **resumed, **stop_over())
         if flags:
             set_board(repo, number, **{k: None for k in flags})
         print(f"Run {entry['n']}" + (" is free: " + " and ".join(k for k in flags if k != "swept") if entry["free"] else " counts"))
@@ -15946,6 +16267,33 @@ def main(argv):
             print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1
         return 1 if failed else 0
+    if argv[:2] == ["sweep", "engine-stops"]:
+        # #1546: the open pull requests of GITHUB_REPOSITORY a rule of the
+        # engine stopped before LATEST_REF, the latest release's commit
+        # (sweep_engine_stops). Exit 1 when one could not be handled.
+        try:
+            failed = sweep_engine_stops(repo, os.environ.get("LATEST_REF", "").strip(), autonomy.policy_in_force(), os.environ.get("DX_AUTOPILOT", ""))
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
+    if argv[:1] == ["stop-record"]:
+        # #1546: PR stopped for a reason of kind argv[1] (STOP_KINDS), at
+        # HEAD when given: on its board, best effort.
+        if len(argv) != 2 or argv[1] not in STOP_KINDS or not pr:
+            print(f"stop-record needs PR and one of {', '.join(STOP_KINDS)}", file=sys.stderr)
+            return 64
+        record_stop(repo, pr, argv[1], os.environ.get("HEAD", ""))
+        return 0
+    if argv[:1] == ["stop-clear"] and len(argv) == 2:
+        # #1546: a gate the sweep asked again passed: PR's stop of kind
+        # argv[1] comes off (stop_clear). Exit 1 when it could not.
+        try:
+            stop_clear(repo, pr, argv[1])
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{pr}: its stop could not come off ({str(err)[:200]}).")
+            return 1
+        return 0
     if argv[:2] == ["sweep", "required-start"]:
         # #1500: the open pull requests of GITHUB_REPOSITORY whose required
         # workflow did not start at their head (sweep_required_start):
@@ -17130,6 +17478,7 @@ def main(argv):
                 # #682: an engine failure, or the same failure twice, stops
                 # the run; a person has it.
                 gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+                record_stop(repo, pr, "other" if engine else "test", info["headRefOid"])
             if not os.environ.get("WHY"):
                 os.environ["WHY"] = "`make pre-pr` did not pass after the agent's step, and its free fix rounds are spent."
         done_keys = end_clears(st, info["headRefOid"], os.environ.get("HEAD_START", ""), lost_entry) if pr and intact else {}
@@ -17208,6 +17557,8 @@ def main(argv):
             gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check, tried))
             said()
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
+            if pr:
+                record_stop(repo, pr, "other", info["headRefOid"])
             # #1345: a person has it now; after their answer the streak
             # starts again.
             if pr and (st.get("silent_streak") or st.get("silent_retry")):
@@ -17234,6 +17585,8 @@ def main(argv):
                 elif text == "needs-human":
                     # Named, so the label check (#805 C2) reads it.
                     gh(kind, "edit", where, "--repo", repo, "--add-label", "needs-human")
+                    if kind == "pr":
+                        record_stop(repo, where, "other", info["headRefOid"])
         elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
             # #1292 C2: the engine's own stop, naming the files and hunks.
             default = os.environ.get("DEFAULT") or "main"
@@ -17241,6 +17594,7 @@ def main(argv):
             gh("pr", "comment", str(pr), "--repo", repo, "--body", conflict_stop_body(left, run_url, default))
             said()
             gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+            record_stop(repo, pr, "other", info["headRefOid"])
         else:
             said()
         if number:
@@ -17356,6 +17710,8 @@ def main(argv):
                 continue
             try:
                 gh(kind, "edit", str(n), "--repo", repo, "--add-label", "needs-human")
+                if kind == "pr":
+                    record_stop(repo, n, "other")
             except (RuntimeError, OSError) as err:
                 print(f"::warning::The last resort commented on {kind} #{n} but could not label it: {str(err)[:200]}")
             print(f"The last resort said so on {kind} #{n}.")
@@ -17383,22 +17739,10 @@ def main(argv):
         # predicate): exit 0 when it is, 1 when not, 2 when it could not be
         # read; prints why. Its body and its seal are read now, never BODY.
         try:
-            issue = autonomy.read_issue(repo, number)
+            ok, why, _ = accepted_now(repo, number, pol, var)
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"#{number} could not be read ({str(err)[:200]})")
             return 2
-        if not issue:
-            print(f"#{number} could not be read")
-            return 2
-        own, own_why = own_bug_status(repo, number, issue)
-        name, why = which_lane(pol, issue, autonomy.read_run(issue, repo), repo, var, own, own_why)
-        try:
-            rc = _receipts()
-            seal = rc.verdict(issue.get("body") or "", rc.last_seal(repo, number))
-        except Exception as err:  # noqa: BLE001 — a seal that cannot be read is no acceptance
-            print(f"::warning::#{number}'s seal could not be read ({str(err)[:200]}).", file=sys.stderr)
-            seal = ""
-        ok, why = acceptance(name, why, seal)
         print(f"#{number}: {why}")
         return 0 if ok else 1
     if argv[:1] == ["accept-queries"]:
