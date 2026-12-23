@@ -106,6 +106,7 @@ def test_c4_a_refusal_leaves_the_rest_of_the_pass_to_the_pull_request(monkeypatc
 
 
 def test_c2_a_board_that_cannot_be_written_runs_nothing(monkeypatch):
+    assert hasattr(ap, "rereview_run"), "nothing runs a review asked for"
     posted = []
     node = {"number": 5, "headRefOid": HEAD, "labels": {"nodes": [{"name": "review:full"}]}}
     monkeypatch.setattr(ap, "gh", lambda *a, **k: posted.append(a) if "POST" in a else json.dumps([{"workflow_runs": RUNS}]))
