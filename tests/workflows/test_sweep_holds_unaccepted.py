@@ -171,3 +171,17 @@ def test_c3_a_lane_issue_is_not_held(tmp_path):
     log = ran.stdout + ran.stderr
     assert "held" not in ran.stdout, log
     assert continues(ran), log
+
+
+def test_c2_the_same_pull_request_goes_on_in_the_first_pass_after_accepted_is_back(tmp_path):
+    # One pass with `accepted` taken off: held. The next, with it back, on
+    # the same runner's cache: the continue is asked, with no other step.
+    held = sweep(tmp_path / "paused", person_issue(7, labels=()), tries=3)
+    assert "o/r#5: held: its issue #7 is not accepted" in held.stdout and not continues(held)
+    back = sweep(tmp_path / "paused", person_issue(7), tries=3)
+    log = back.stdout + back.stderr
+    assert "held" not in back.stdout, log
+    assert continues(back), log
+    # The label was taken off first, as every continue the sweep asks (#1530).
+    edits = [c for c in back.of("gh") if c[:2] == ["issue", "edit"]]
+    assert edits.index(next(c for c in edits if "--remove-label" in c)) < edits.index(continues(back)[0])
