@@ -112,6 +112,14 @@ In a product (every adopted repository but DiluxOne/.github), nobody reviews or 
 
 An autopilot pull request the merge queue drops is the engine's too (#1348): dropped with no failed check of its own (another pull request's failure, the queue cleared), at the head it dropped, it goes back to the queue on its own, whoever had queued it; dropped on a check of its own, its fix round runs and the fixed head goes back once its decision is to merge; in conflict with `main`, the round that merges `main` runs. Do not queue it again by hand. Taking it out of the queue yourself is obeyed: it stays out, its board says so, until a person queues it again.
 
+## A family of repositories
+
+Some repositories form one product: a shop's API and its web front end, say (#1367). Each one says what it offers and what it needs beside its code, in its `AGENTS.md`, under the heading `## Repo family` (the format dilux-agentic-workflow defines in its `docs/AGENTS-MD.md`). Which repositories form each family is one list, `families.yml`, in the organisation's private repository `.families`, in the format of dilux-agentic-workflow's `docs/FAMILY-FORMAT.md`; a repository is in one family or none.
+
+A public repository never names a private one, in its `AGENTS.md` or anywhere else: it says what it offers, and who uses it is read from the private side. The engine keeps to the same: nothing public it writes (a comment, an issue, a board, a log, a job summary) names a repository of the list, and its daily check reports a failure only in `.families` itself.
+
+On the autopilot's start, a repository with a `## Repo family` section expects the list: when none is found, the work waits and its board says why; when the list cannot be read, it waits and the next sweep asks again. A repository with no section works on its own rules, as before. Someone working from a fork is never held for the list: a fork's run gets no token that reads it, its checks go on with the repository's own rules, and say so in its summary.
+
 ## Never
 
 - Push to `main`, create or move a tag, or approve a release. A release is the issue "Release X.Y.Z" a person accepts: open one only when the person you work for says so, and never accept it.

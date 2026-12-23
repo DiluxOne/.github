@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""The organisation's family list, as the engine reads it (#1367).
+
+`families.yml` lives in one private repository of the organisation,
+`.families`. dilux-agentic-workflow owns its one reader, its schema and its
+shared examples; this repository carries a copy under scripts/families/,
+pinned by version and hash in scripts/families/PIN.yml, and never edits it:
+a change goes upstream first, then the copy, the pin and the examples
+change together. This script holds only what the reader does not.
+
+  families.py verify [--root DIR]
+                     every copied file against its pin (DIR: the copy,
+                     scripts/families/ by default): exit 1, naming each
+                     file that differs, is missing or is not pinned
+  families.py section
+                     whether the repository's AGENTS.md (GITHUB_REPOSITORY,
+                     read with GH_TOKEN) has a family section: prints
+                     `yes`, `no` or `failed`
+  families.py gate   whether its work may start (SECTION: yes, no or
+                     failed; FAMILIES_TOKEN, read-only on the list's
+                     repository; OWNER): prints {"verdict", "why"}, the
+                     verdict `start`, `wait` or `again`; never the list
+  families.py daily --report FILE
+                     the daily check (FAMILIES_TOKEN, read-only on the
+                     list's repository; REPOS_TOKEN, metadata of every
+                     repository; OWNER): exit 1 when the list's repository
+                     is not private, the list cannot be read or is refused,
+                     or a repository it lists does not exist. What failed,
+                     which names repositories, goes to FILE alone, for the
+                     private repository's issue; stdout says only whether
+                     it passed
+  families.py --test
+"""
+import hashlib
+import importlib.util
+import os
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import http_retry  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+HOME = HERE / "families"
+PIN = "PIN.yml"
+# Where the list lives: always this repository, private, of the organisation.
+LIST_REPO, LIST_FILE = ".families", "families.yml"
+
+
+# The heading of an AGENTS.md's family section, as dilux-agentic-workflow's
+# docs/AGENTS-MD.md defines it.
+HEADING = "## Repo family"
+API = "https://api.github.com"
+# The gate's reasons: public, so they never name a repository of the list.
+NO_SECTION = "this repository declares no family: it works on its own rules"
+ABSENT = "this repository declares a family and the organisation's family list is not found"
+AGAIN = "this repository declares a family and the organisation's family list could not be read: it is asked again on the next sweep"
+READ = "this repository declares a family and the organisation's family list is read"
+
+
+def section(agents_md):
+    """Whether AGENTS_MD has the family section: its heading on a line of its
+    own, outside a fenced code block. Pure."""
+    fenced = False
+    for line in (agents_md or "").splitlines():
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+            continue
+        if not fenced and line.strip().lower() == HEADING.lower():
+            return True
+    return False
+
+
+def get_file(token, repo, path, opener=None, api=API):
+    """A file of REPO read through the contents API: ("found", text),
+    ("absent", "") on a 404 of the file or the repository, or ("failed",
+    why) on any other error or a timeout. Absent is not a failed read."""
+    if not token:
+        return "failed", "no token to read it"
+    req = urllib.request.Request(f"{api}/repos/{repo}/contents/{path}",
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github.raw",
+                                          "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        with http_retry.urlopen(req, timeout=30, opener=opener) as resp:
+            return "found", resp.read().decode("utf-8")
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return "absent", ""
+        return "failed", f"HTTP {err.code}"
+    except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError) as err:
+        return "failed", type(err).__name__
+
+
+def fetch(token, owner, opener=None, api=API):
+    """The organisation's list, read from OWNER/.families (never a URL taken
+    from an input): get_file's three results."""
+    return get_file(token, f"{owner}/{LIST_REPO}", LIST_FILE, opener=opener, api=api)
+
+
+def gate(has_section, result, holder=""):
+    """(verdict, why): `start`, `wait` (a section and no list) or `again` (a
+    section and a read that failed, or a list the reader refuses: asked again
+    on the next sweep). With no section, start, whatever the list. WHY is
+    public: it names nothing of the list. Pure."""
+    if not has_section:
+        return "start", NO_SECTION
+    kind, value = result if result else ("failed", "")
+    if kind == "absent":
+        return "wait", ABSENT
+    if kind != "found":
+        return "again", AGAIN
+    if not read_list(value, holder or f"o/{LIST_REPO}")["ok"]:
+        return "again", AGAIN
+    return "start", READ
+
+
+def get_json(token, path, opener=None, api=API):
+    """(status, data) of a GET of PATH: 200 and its JSON, or the error's
+    status (0 when GitHub could not be reached), with None."""
+    if not token:
+        return 0, None
+    req = urllib.request.Request(f"{api}{path}", headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                                         "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        with http_retry.urlopen(req, timeout=30, opener=opener) as resp:
+            return 200, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return 0, None
+
+
+def daily(list_token, repos_token, owner, opener=None, api=API):
+    """(ok, lines): the daily check. LINES name what failed, repositories
+    among them: they go to the private repository's issue alone."""
+    holder = f"{owner}/{LIST_REPO}"
+    status, meta = get_json(list_token, f"/repos/{holder}", opener, api)
+    if status != 200 or not isinstance(meta, dict):
+        return False, [f"{holder} could not be read (status {status}): the App must be installed on it, with read access"]
+    if meta.get("private") is not True:
+        return False, [f"{holder} is not private: the family list must live in a private repository"]
+    kind, text = fetch(list_token, owner, opener=opener, api=api)
+    if kind != "found":
+        return False, [f"{holder}/{LIST_FILE} could not be read ({kind}{': ' + text if text else ''})"]
+    got = read_list(text, holder)
+    if not got["ok"]:
+        return False, [f"{LIST_FILE} is refused by the reader: {line}" for line in got["refused"]]
+    lines = []
+    for fam in got["families"]:
+        for repo in fam["repos"]:
+            status, _ = get_json(repos_token, f"/repos/{repo}", opener, api)
+            if status == 404:
+                lines.append(f"{repo}, of the family `{fam['name']}`, does not exist (or the App is not installed on it)")
+            elif status != 200:
+                lines.append(f"{repo}, of the family `{fam['name']}`, could not be checked (status {status})")
+    return not lines, lines
+
+
+def reader():
+    """The pinned copy of the reader, as a module (it imports nothing of ours)."""
+    spec = importlib.util.spec_from_file_location("dx_families_reader", HOME / "reader.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_list(text, holder):
+    """The list read with the copy of the reader: {ok, families, refused,
+    family_of}. `refused` holds one line per error, the reader's message with
+    what it names (a repository in two families: the repository and both
+    families, C3); never printed where the public reads it. `family_of(repo)`
+    is the family's name, or "" (compared without case, as the reader does)."""
+    data, errors = reader().read(text, holder)
+    if errors:
+        refused = [f"line {e.get('line')}: {e.get('code')}: {e.get('message', '')}" for e in errors]
+        return {"ok": False, "families": [], "refused": refused, "family_of": lambda repo: ""}
+    fams = data["families"]
+    index = {r.lower(): f["name"] for f in fams for r in f["repos"]}
+    return {"ok": True, "families": fams, "refused": [], "family_of": lambda repo: index.get((repo or "").lower(), "")}
+
+
+def load_pin(text):
+    """The pin's files, {path: sha256}, and its upstream and version. Pure:
+    the pin is the narrow YAML PIN.yml is written in."""
+    import yaml
+    data = yaml.safe_load(text) or {}
+    files = {str(k): str((v or {}).get("sha256", "")) for k, v in (data.get("files") or {}).items()}
+    return {"upstream": data.get("upstream", ""), "version": str(data.get("version", "")), "files": files}
+
+
+def copied(root):
+    """Every file of the copy but the pin, relative to ROOT, sorted."""
+    root = Path(root)
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and p.name != PIN
+                  and "__pycache__" not in p.parts)
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def verify(root):
+    """What differs from the pin, one line each; none when the copy is the
+    pinned one."""
+    root = Path(root)
+    if not (root / PIN).is_file():
+        return [f"{PIN} is missing in {root}"]
+    pin = load_pin((root / PIN).read_text(encoding="utf-8"))
+    if not pin["upstream"] or not pin["version"] or not pin["files"]:
+        return [f"{PIN} names no upstream, version or file"]
+    out = []
+    present = copied(root)
+    for path, want in sorted(pin["files"].items()):
+        if path not in present:
+            out.append(f"{path}: pinned, and missing from the copy")
+        elif sha256(root / path) != want:
+            out.append(f"{path}: differs from its pinned sha256 ({pin['upstream']} {pin['version']})")
+    out += [f"{path}: in the copy, and not pinned" for path in present if path not in pin["files"]]
+    return out
+
+
+def _test():
+    import tempfile
+    import shutil
+    fails = []
+
+    def check(name, got, want):
+        if got != want:
+            fails.append(f"{name}: got {got!r}, want {want!r}")
+
+    check("the copy here is the pinned one", verify(HOME), [])
+    two = "version: 1\nfamilies:\n  a:\n    repos: [x, y]\n  b:\n    repos: [X]\n"
+    got = read_list(two, "o/.families")
+    check("C3 a repository in two families is refused", got["ok"], False)
+    check("C3 the refusal names it", "o/X" in got["refused"][0] or "o/x" in got["refused"][0], True)
+    got = read_list(two.replace("[X]", "[z]"), "o/.families")
+    check("a list read", (got["ok"], got["family_of"]("O/Y"), got["family_of"]("o/q")), (True, "a", ""))
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "f"
+        shutil.copytree(HOME, dest)
+        (dest / "reader.py").write_bytes((dest / "reader.py").read_bytes() + b"#")
+        check("one byte more is refused", [l.split(":")[0] for l in verify(dest)], ["reader.py"])
+        (dest / "new.txt").write_text("x", encoding="utf-8")
+        check("a file not pinned is refused", any(l.startswith("new.txt:") for l in verify(dest)), True)
+        (dest / PIN).unlink()
+        check("no pin, refused", len(verify(dest)), 1)
+    check("section", (section("# A\n## Repo family\n"), section("```\n## Repo family\n```\n"), section("")), (True, False, False))
+    check("no section starts", gate(False, ("failed", ""))[0], "start")
+    check("absent waits", gate(True, ("absent", "")), ("wait", ABSENT))
+    check("failed is asked again", gate(True, ("failed", "HTTP 500"))[0], "again")
+    check("a list starts", gate(True, ("found", "version: 1\nfamilies:\n  a:\n    repos: [x]\n"))[0], "start")
+
+    def raising(err):
+        def op(req, timeout=30):
+            raise err
+        return op
+    import io
+    check("404 is absent", fetch("t", "o", opener=raising(urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO())))[0], "absent")
+    check("403 failed", fetch("t", "o", opener=raising(urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO())))[0], "failed")
+    check("no token failed", fetch("", "o")[0], "failed")
+
+    def world(private):
+        def op(req, timeout=30):
+            url = req.full_url
+            if url.endswith("/repos/o/.families"):
+                return io.BytesIO(json.dumps({"private": private}).encode())
+            if url.endswith("/contents/families.yml"):
+                return io.BytesIO(b"version: 1\nfamilies:\n  a:\n    repos: [x]\n")
+            if url.endswith("/repos/o/x"):
+                return io.BytesIO(b"{}")
+            raise urllib.error.HTTPError(url, 404, "x", {}, io.BytesIO())
+        return op
+    check("C5 a private list passes", daily("t", "t", "o", opener=world(True)), (True, []))
+    check("C5 a public one fails", daily("t", "t", "o", opener=world(False))[0], False)
+    for f in fails:
+        print("FAIL", f)
+    print(f"families.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
+    return 1 if fails else 0
+
+
+def main(argv):
+    if argv[:1] == ["--test"]:
+        return _test()
+    if argv[:1] == ["section"]:
+        kind, text = get_file(os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", ""), "AGENTS.md")
+        print("failed" if kind == "failed" else "yes" if kind == "found" and section(text) else "no")
+        return 0
+    if argv[:1] == ["gate"]:
+        has = os.environ.get("SECTION", "")
+        owner = os.environ.get("OWNER", "")
+        if has == "failed":
+            verdict, why = "again", AGAIN
+        elif has != "yes":
+            verdict, why = gate(False, None)
+        else:
+            verdict, why = gate(True, fetch(os.environ.get("FAMILIES_TOKEN", ""), owner), f"{owner}/{LIST_REPO}")
+        print(json.dumps({"verdict": verdict, "why": why}))
+        return 0
+    if argv[:1] == ["daily"]:
+        report = argv[argv.index("--report") + 1] if "--report" in argv[:-1] else ""
+        ok, lines = daily(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), os.environ.get("OWNER", ""))
+        if report:
+            with open(report, "w", encoding="utf-8") as fh:
+                fh.write("The family list passes its daily check.\n" if ok else
+                         "The family list fails its daily check:\n\n" + "".join(f"- {line}\n" for line in lines))
+        print("The family check passed." if ok else "The family check failed, see the private repository.")
+        return 0 if ok else 1
+    if argv[:1] == ["verify"]:
+        root = HOME
+        if argv[1:2] == ["--root"] and len(argv) > 2:
+            root = Path(argv[2])
+        bad = verify(root)
+        for line in bad:
+            print(f"::error::The family reader's copy: {line}")
+        if bad:
+            print("The copy changes only with upstream: copy it again with its pin (scripts/families/PIN.yml).")
+            return 1
+        print("The family reader's copy is the pinned one.")
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
