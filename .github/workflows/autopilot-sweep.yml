@@ -501,7 +501,7 @@ jobs:
             # GitHub works out the merge state after main moves: UNKNOWN
             # until then, read again; still unknown, the next sweep has it.
             for _ in 1 2 3 4 5; do
-              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences,body) || { pr=""; break; }
+              pr=$(gh pr view "$n" --repo "$repo" --json number,isDraft,mergeStateStatus,labels,headRefOid,baseRefName,author,closingIssuesReferences,body,headRefName,isCrossRepository) || { pr=""; break; }
               [ "$(jq -r .mergeStateStatus <<<"$pr")" = UNKNOWN ] || break
               sleep 5
             done
@@ -518,6 +518,13 @@ jobs:
                 *) echo "::warning::$repo#$n: whether it is in the merge queue could not be read: it counts as queued, and nothing is re-run on it this hour."; queued=true ;;
               esac
               pr=$(jq -c --argjson queued "$queued" '.isInMergeQueue = $queued' <<<"$pr")
+            fi
+            # #1580: GitHub may not have linked the autopilot's own pull
+            # request to its issue: then the one its body and its branch
+            # both name (closing_refs). Unread, none, as GitHub says.
+            if jq -e '.closingIssuesReferences | length == 0' >/dev/null <<<"$pr" && grep -q '"closing-refs"' .dx-central/scripts/autopilot.py; then
+              refs=$(python3 .dx-central/scripts/autopilot.py closing-refs <<<"$pr") || refs='[]'
+              pr=$(jq -c --argjson refs "$refs" '.closingIssuesReferences = $refs' <<<"$pr")
             fi
             issue=$(jq -r '.closingIssuesReferences[0].number // empty' <<<"$pr")
             issue_labels='[]'
