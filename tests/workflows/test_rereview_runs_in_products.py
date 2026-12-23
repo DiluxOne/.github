@@ -98,11 +98,31 @@ def test_c3_nothing_else_is_run_again(monkeypatch, case):
     assert again == [] and "rereview_ran" not in st
 
 
+def test_c4_a_refusal_leaves_the_rest_of_the_pass_to_the_pull_request(monkeypatch):
+    looked = []
+    monkeypatch.setattr(ap, "kept_rereview", lambda repo, n, *a: bool(looked.append(n)))
+    sweep(monkeypatch, fails=9)
+    assert looked == [5, 5]
+
+
+def test_c2_a_board_that_cannot_be_written_runs_nothing(monkeypatch):
+    posted = []
+    node = {"number": 5, "headRefOid": HEAD, "labels": {"nodes": [{"name": "review:full"}]}}
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: posted.append(a) if "POST" in a else json.dumps([{"workflow_runs": RUNS}]))
+
+    def down(*a, **k):
+        raise RuntimeError("HTTP 502")
+    monkeypatch.setattr(ap, "set_board", down)
+    with pytest.raises(RuntimeError):
+        ap.rereview_run("o/r", node, {"rereview": KEY})
+    assert posted == []
+
+
 def test_c4_a_refusal_is_said_and_tried_again(monkeypatch, capsys):
     again, st, failed = sweep(monkeypatch, fails=1)
     assert failed == [[5], []] and len(again) == 1 and "::warning::#5" in capsys.readouterr().out
     again, st, failed = sweep(monkeypatch, runs=[])
-    assert failed == [[5], [5]] and again == [] and "rereview_ran" not in st
+    assert failed == [[5], [5]] and again == [] and not st.get("rereview_ran")
 
 
 @pytest.mark.parametrize("down,read", [("", "new\nEOF\ntext"), ("1", "the event's")], ids=["read", "unread"])

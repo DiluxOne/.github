@@ -2771,9 +2771,15 @@ def rereview_run(repo, node, board):
     last = max(runs, key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)))
     if last.get("status") != "completed":
         return False
-    gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{last['id']}/rerun")
-    print(f"#{n}: the review asked for at its head never ran: its pipeline's run {last['id']} runs again.")
+    # Marked first, so a board that cannot be written never pays twice; a
+    # refusal takes the mark off, and the next sweep tries again.
     set_board(repo, n, "pr", rereview_ran=key)
+    try:
+        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{last['id']}/rerun")
+    except RuntimeError:
+        set_board(repo, n, "pr", rereview_ran=board.get("rereview_ran"))
+        raise
+    print(f"#{n}: the review asked for at its head never ran: its pipeline's run {last['id']} runs again.")
     return True
 
 
@@ -2838,9 +2844,14 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"#{n}: its board was edited by hand: nothing re-run.")
             continue
         try:
-            # #1595: a review asked for before is run first.
+            # #1595: a review asked for before is run first. One that cannot
+            # be is said, and the rest of this pass still looks at it.
             if rereview_run(repo, node, st):
                 continue
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{n}: the review asked for at its head could not be run ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+        try:
             # Never a fork's: its review has no key to run with.
             if not node.get("isCrossRepository") and kept_rereview(repo, n, head, node.get("baseRefName") or "main", st):
                 continue
@@ -2908,7 +2919,7 @@ def sweep_decision_rerun(repo, latest_ref):
         except RuntimeError as err:
             print(f"::warning::{str(err)[:200]}")
             failed.append(n)
-    return failed
+    return list(dict.fromkeys(failed))
 
 
 
