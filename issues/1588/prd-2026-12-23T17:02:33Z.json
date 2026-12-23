@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1588,
+  "prd_sha256": "cb4ef4f3c611a12b45e6a688937635323b41bf1fcedab8c107c5fe9c56ca7fda",
+  "prd": "### Problem\n\nA limit of a minute leaves a pull request with red checks that say nothing about its change, its claim unrecorded and its board not updated, until a person runs them again.\n\n### Scope\n\n- `issue-claim.yml`: the jobs `claim`, `more` and `daily`.\n- `waiting-update.yml`: the jobs `update` and `main-red`.\n\n### Out of scope\n\n- How many calls the sweep makes, and which of GitHub's short limits is met.\n- How `gh-wait.sh` waits, and the other workflows that do not install it.\n- The job `view`, whose failure is already only a warning.\n- Permissions and time limits of the jobs.\n\n### Acceptance criteria\n\nC1: Given the jobs `claim`, `more` and `daily` of `issue-claim.yml`, when one runs, then the waiting `gh` is installed after the organisation's scripts are fetched and before its first call to GitHub, with the job's own `timeout-minutes`.\nC2: Given the jobs `update` and `main-red` of `waiting-update.yml`, when one runs, then the same holds.\nC3: Given that GitHub answers the first call of the claim's step with \"API rate limit exceeded\" and the next one well, when the step runs with the waiting `gh`, then the step ends well.\nC4: Given a central ref without `gh-wait.sh`, when one of these jobs runs, then it goes on without it, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T17:02:33Z",
+  "policy": "DiluxOne/.github@7866e62c33ba5a8e3b72732e079ea60be62c996a",
+  "how": "own-bug"
+}
