@@ -5361,8 +5361,8 @@ def red_checks_elsewhere_load(repo, issue, pr, red, log, read=None, write=None):
         try:
             issues = json.loads(read("issue", "list", "--repo", repo, "--state", "open", "--label", "accepted",
                                      "--json", "number,title,body", "--limit", str(ELSEWHERE_CAP)) or "[]")
-            prs = json.loads(read("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot",
-                                  "--json", "number,title,body,files,closingIssuesReferences,author", "--limit", str(ELSEWHERE_CAP)) or "[]")
+            with contextlib.redirect_stdout(sys.stderr):
+                prs = open_prs(read, repo, "--label", "autopilot", fields="number,title,body,files,closingIssuesReferences,author")
             issues = [i for i in issues if isinstance(i, dict) and str(i.get("number")) != str(issue)]
             prs = [p for p in prs if isinstance(p, dict) and str(p.get("number")) != str(pr)
                    and ((p.get("author") or {}).get("login") or "") in BOT_LOGINS]

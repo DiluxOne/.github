@@ -119,8 +119,13 @@ def test_c1_the_matches_are_read_and_go_on_the_board():
                     "closingIssuesReferences": [{"number": 90}]}
         return json.dumps(PRS + [stranger, dict(PRS[0], number=8, closingIssuesReferences=[{"number": 7}])])
 
-    got = loader(ap)("o/r", "7", "8", [MUTATION, UNIT], LOG, read=read, write=lambda repo, n, **k: written.append((n, k)))
+    asked = []
+    got = loader(ap)("o/r", "7", "8", [MUTATION, UNIT], LOG, read=lambda *a: asked.append(a) or read(*a),
+                     write=lambda repo, n, **k: written.append((n, k)))
     assert [m["issue"] for m in got] == [182]
+    # The open pull requests are read as every other list of them (#1440), to the engine's cap.
+    pr_list = [a for a in asked if a[:2] == ("pr", "list")]
+    assert pr_list and pr_list[0][pr_list[0].index("--limit") + 1] == str(ap.OPEN_PRS_CAP)
     assert written == [("7", {"red_checks_elsewhere": got})]
 
 
