@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1548,
+  "prd_sha256": "ff253a33ed5f8492db41896914a3e3e258c4fb5eb492043db382ac44bd9fb2d9",
+  "prd": "### Problem\n\nThe fixes for a red main are the ones everything else waits for, and the engine's own text keeps them from merging.\n\n### Scope\n\n- main-red.py writes only criteria that a pull request can prove at its head: one per failing test.\n- What must hold after the merge goes where no gate asks for it before the merge, and the existing red-main path checks it on the next nightly run.\n- The open issues the engine wrote with the old criterion are not blocked by it.\n\n### Out of scope\n\n- What the nightly run tests, and its schedule.\n\n### Acceptance criteria\n\nC1: Given a nightly run that failed on two tests, when the engine writes the issue, then its criteria are those two tests and none speaks of a run after the merge.\nC2: Given a pull request that makes both tests pass at its head, when G6 decides, then every criterion is met.\nC3: Given that fix merged and the next nightly run red on the same test, when the run ends, then the engine opens or reopens the issue.\nC4: Given an open issue written with the old last criterion, when G6 decides on its pull request, then that criterion does not hold it.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T02:37:27Z",
+  "policy": "DiluxOne/.github@d1368fcecceb15e07c9ef60f045a9f509352332a",
+  "how": "own-bug"
+}
