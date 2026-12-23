@@ -130,6 +130,9 @@ name: Autopilot in step with main
 # the merge decision again", with the token's actions: write; it reads
 # the checks, statusCheckRollup, with its checks: read and statuses: read,
 # which a private repository needs, #1339).
+# One that waits on a person only because an empty commit or a merge of
+# main left its last verdict behind gets one full review at its head
+# (#1559, the same step).
 # An open, non-draft pull request whose required workflow did not start at
 # its head (#1500: its run ended in `startup_failure`, or there is none)
 # has that run re-run once, or, on the autopilot's own branch or an
@@ -836,6 +839,10 @@ jobs:
       # when the review's record at its head lacks the `reasons`, a full
       # review is asked for first (rereview); once per digest
       # (`verdict_rerun_policy`), with no person's step.
+      # #1559: one whose decision asked a person only because no verdict is
+      # at its head, when no commit since the last one (not blocking) changes
+      # it (empty commits, merges of main): a full review is asked for, once
+      # per head (`kept_rereview_head`).
       # A board edited by hand re-runs nothing. The re-run job writes its
       # result to the board as the decision does.
       - name: Run the merge decision again
