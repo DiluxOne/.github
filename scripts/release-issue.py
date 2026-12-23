@@ -32,6 +32,11 @@ counts, read from the issue's timeline, never from its text.
                             (#1442), as JSON [{ref, why, name}]: its blockers
                             not done (scripts/depends.py); [] when nothing;
                             exit 2 when a read fails (it waits)
+  release-issue.py accepter the person whose acceptance of NUMBER stands,
+                            from its timeline (a person, no rename since):
+                            the login, exit 0; why not, exit 1; exit 2 when
+                            the issues could not be read (RELEASE_ISSUES_JSON
+                            replaces the call, as for verify)
   release-issue.py wait-words
                             the `dx-release` comment's words for WAITS (that
                             JSON): each blocker by its full URL
@@ -456,6 +461,23 @@ def waits(reader, repo, number, sealed=None):
     return dep.blockers(reader, repo, number, sealed)
 
 
+def accepter(answer, number, label="accepted"):
+    """(ok, login or why) of the person whose acceptance of the release
+    issue NUMBER stands, read from its timeline as `judge` reads it: a
+    person, not a bot, and no title change after it (but the bot's own
+    rename of `Release next`). ok is None when the issues could not be
+    read. Never the event's sender (#1442)."""
+    if not isinstance(answer, dict) or answer.get("errors") or not isinstance(((answer.get("data") or {}).get("repository") or {}).get("issues"), dict):
+        return None, "the release issues could not be read"
+    nodes = [x for x in answer["data"]["repository"]["issues"].get("nodes") or [] if x.get("number") == number]
+    if not nodes:
+        return False, f"#{number} is not among the release issues"
+    ok, why, by, _ = judge(nodes[0], label)
+    if not ok or not by:
+        return False, why
+    return True, by
+
+
 def wait_words(entries, home):
     """The `dx-release` comment's words for a release issue that waits on
     ENTRIES: one line per blocker, each with its full URL (rule 7), a
@@ -547,6 +569,22 @@ def main(argv):
             return 2
         print(json.dumps(got))
         return 0
+    if argv[:1] == ["accepter"]:
+        # #1442: the person whose acceptance stands, from the timeline, for
+        # the bot's continue that starts a release that waited.
+        number = int(os.environ.get("NUMBER", "0") or 0)
+        fixture = os.environ.get("RELEASE_ISSUES_JSON")
+        if fixture:
+            try:
+                with open(fixture, encoding="utf-8") as fh:
+                    answer = json.load(fh)
+            except (OSError, ValueError):
+                answer = None
+        else:
+            answer = fetch(os.environ.get("GITHUB_REPOSITORY", "/"), os.environ.get("LABEL") or "accepted")
+        ok, why = accepter(answer, number, os.environ.get("LABEL") or "accepted")
+        print(why)
+        return 0 if ok else (2 if ok is None else 1)
     if argv[:1] == ["wait-words"]:
         try:
             entries = json.loads(os.environ.get("WAITS") or "[]")
@@ -857,6 +895,10 @@ def self_test():
     check("#1442 waits: each blocker on its line, by its URL; a private one never named",
           ("https://github.com/o/r/issues/3" in said, "o/p" in said, said.count("\n- ")), (True, False, 2))
     check("#1442 waits: nothing to wait for says nothing", wait_words([], "o/r"), "")
+    check("#1442 accepter: the person on the timeline, a bot's acceptance none, unread none",
+          (accepter(answer(node(number=5)), 5), accepter(answer(node(number=5, events=[ev("LabeledEvent", "2026-10-02T10:00:00Z", who="Bot")])), 5)[0],
+           accepter(answer(node(number=5)), 6)[0], accepter({"errors": [{}]}, 5)[0]),
+          ((True, "soydiloreto"), False, False, None))
     print("all tests passed" if not failed else f"{failed} failed")
     return 1 if failed else 0
 

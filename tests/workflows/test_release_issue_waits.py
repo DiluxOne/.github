@@ -90,7 +90,8 @@ def _central(tmp_path):
     rec = ("import json, os, sys\n"
            "def sealed_depends(repo, number):\n    return None\n"
            "if __name__ == '__main__':\n"
-           "    open(os.environ['DX_CALLS'], 'a').write(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]) + '\\n')\n")
+           "    open(os.environ['DX_CALLS'], 'a').write(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]) + '\\n')\n"
+           "    if sys.argv[1:3] == ['state', 'get']:\n        print(os.environ.get('BOARD_FIXTURE') or '{}')\n")
     (scripts / "receipts.py").write_text(rec, encoding="utf-8")
     nxt = rec + "    print(os.environ.get('NEXT_FIXTURE') or '{}')\n"
     (scripts / "next-version.py").write_text(nxt, encoding="utf-8")
@@ -132,3 +133,109 @@ def test_c1_the_release_job_waits_before_its_plan_and_opens_nothing(tmp_path):
     # Nothing past the wait: no version is computed for it.
     assert not [c for c in ran.of("receipts.py") if c[:1] != ["state"]]
     assert "next-version.py" not in json.dumps(ran.calls)
+
+
+# --- C2 ---------------------------------------------------------------------
+
+def test_c2_blockers_closed_as_completed_leave_nothing_to_wait_for(tmp_path):
+    done = [issue(3, state="closed", reason="completed"), issue(4, state="closed", reason="completed")]
+    out = waits(tmp_path, api(blocked_by=done))
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == []
+
+
+SWEEP_GH = """case "$*" in
+  *"issue list"*) echo '[{"number": 5}]' ;;
+  *) echo "" ;;
+esac"""
+
+
+def test_c2_the_sweep_starts_a_waiting_release_as_the_bot(tmp_path):
+    s = step("autopilot-sweep.yml", "Start a waiting release")
+    _central(tmp_path)
+    fx = tmp_path / "api.json"
+    fx.write_text(json.dumps(api(blocked_by=[issue(3, state="closed", reason="completed")])), encoding="utf-8")
+    ran = run(s, tmp_path, central=False, stubs={"gh": SWEEP_GH},
+              env={"REPO": HOME, "DX_API_FIXTURE": str(fx), "BOARD_FIXTURE": json.dumps({"release_wait": [f"{HOME}#3"], "dependency": "#3"})})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    gh = ran.of("gh")
+    listed = [c for c in gh if c[:2] == ["issue", "list"]]
+    assert listed and "lane:release" in listed[0] and "accepted" in listed[0]
+    assert ["issue", "edit", "5", "--repo", HOME, "--add-label", "autopilot:continue"] in gh
+    sets = [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]]
+    assert sets and "release_wait=" in sets[0] and "dependency=" in sets[0]
+
+
+def test_c2_the_sweep_leaves_one_that_still_waits_or_never_waited(tmp_path):
+    s = step("autopilot-sweep.yml", "Start a waiting release")
+    _central(tmp_path / "a")
+    fx = tmp_path / "api.json"
+    fx.write_text(json.dumps(api(blocked_by=[issue(3)])), encoding="utf-8")
+    ran = run(s, tmp_path / "a", central=False, stubs={"gh": SWEEP_GH},
+              env={"REPO": HOME, "DX_API_FIXTURE": str(fx), "BOARD_FIXTURE": json.dumps({"release_wait": [f"{HOME}#3"]})})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not [c for c in ran.of("gh") if "--add-label" in c]
+    _central(tmp_path / "b")
+    ran = run(s, tmp_path / "b", central=False, stubs={"gh": SWEEP_GH},
+              env={"REPO": HOME, "DX_API_FIXTURE": str(fx), "BOARD_FIXTURE": "{}"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert not [c for c in ran.of("gh") if "--add-label" in c]
+    assert "release-issue.py waits" in s["run"]
+
+
+def _event(label, sender, sender_type, labels):
+    return {"github.event_name": "issues", "github.event.action": "labeled", "github.event.label.name": label,
+            "github.event.sender.login": sender, "github.event.sender.type": sender_type,
+            "github.event.issue.labels.*.name": list(labels), "github.event.issue.user.login": "boss",
+            "github.event.issue.milestone": None, "null": None, "inputs.label": "accepted",
+            "vars.DX_BOT_LOGIN": "dilux-bot[bot]"}
+
+
+def test_c2_the_release_job_takes_the_bots_continue_on_an_accepted_release_issue():
+    cond = workflow("issue-accepted.yml")["jobs"]["release"]["if"]
+    both = ("lane:release", "accepted", "autopilot:continue")
+    assert evaluate(cond, _event("autopilot:continue", "dilux-bot[bot]", "Bot", both))
+    assert not evaluate(cond, _event("autopilot:continue", "eve", "User", both))
+    assert not evaluate(cond, _event("autopilot:continue", "dilux-bot[bot]", "Bot", ("lane:release", "autopilot:continue")))
+    assert not evaluate(cond, _event("autopilot:continue", "dilux-bot[bot]", "Bot", ("accepted", "autopilot:continue")))
+    assert evaluate(cond, _event("accepted", "boss", "User", ("lane:release", "accepted")))
+
+
+def _issues(actor_type, login="boss"):
+    ev = [{"__typename": "LabeledEvent", "createdAt": "2026-10-02T10:00:00Z", "label": {"name": "accepted"},
+           "actor": {"__typename": actor_type, "login": login}}]
+    node = {"number": 5, "title": "Release 1.2.0", "state": "OPEN", "stateReason": None,
+            "labels": {"nodes": [{"name": "lane:release"}, {"name": "accepted"}, {"name": "autopilot:continue"}]},
+            "timelineItems": {"nodes": ev}}
+    return {"data": {"repository": {"issues": {"nodes": [node]}}}}
+
+
+def _continued(tmp_path, answer):
+    _central(tmp_path)
+    fx = tmp_path / "api.json"
+    fx.write_text(json.dumps(api(blocked_by=[issue(3)])), encoding="utf-8")
+    issues = tmp_path / "issues.json"
+    issues.write_text(json.dumps(answer), encoding="utf-8")
+    return run(release_step(), tmp_path, central=False, stubs={"gh": GH},
+               env={"NUMBER": "5", "TITLE": "Release 1.2.0", "BASE": "main", "DX_AUTOPILOT": "", "SENDER": "dilux-bot[bot]",
+                    "PLANNED": "false", "CONTINUED": "true", "LABEL": "accepted", "DX_API_FIXTURE": str(fx),
+                    "RELEASE_ISSUES_JSON": str(issues), "DX_BOT_APP": "dilux-bot", "DX_BOT_LOGIN": "dilux-bot[bot]"})
+
+
+def test_c2_on_the_bots_continue_who_is_the_person_who_accepted_it(tmp_path):
+    ran = _continued(tmp_path, _issues("User"))
+    assert ran.code == 0, ran.stdout + ran.stderr
+    gh = ran.of("gh")
+    assert ["issue", "edit", "5", "--repo", "o/r", "--remove-label", "autopilot:continue"] in gh
+    roles = [c for c in gh if any("/permission" in a for a in c)]
+    assert roles and all("collaborators/boss/permission" in " ".join(c) for c in roles)
+    assert not [c for c in gh if "dilux-bot" in " ".join(c) and "/permission" in " ".join(c)]
+
+
+def test_c2_a_bots_acceptance_starts_nothing_on_the_continue(tmp_path):
+    ran = _continued(tmp_path, _issues("Bot", "dilux-bot"))
+    assert ran.code == 0, ran.stdout + ran.stderr
+    gh = ran.of("gh")
+    assert not [c for c in gh if any("/permission" in a for a in c)]
+    assert not [c for c in gh if c[:2] == ["pr", "create"]]
+    assert "release-issue.py waits" not in json.dumps(ran.calls)
