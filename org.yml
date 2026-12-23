@@ -159,7 +159,7 @@ test-property: dx-engine-test
 # call, and the release watch reads every run there that calls the engine
 # at `@v7-canary` for this many minutes before it moves `v7` for every other
 # repository (scripts/org.py canary_watch_minutes, release-lane.py
-# canary_watch). Absent, 30.
+# canary_watch). Absent, 30; at most 40, so the watch holds on its tokens' hour.
 release:
   canary-watch-minutes: 30
 # The jobs of the organisation's pull request pipeline that decide on a pull

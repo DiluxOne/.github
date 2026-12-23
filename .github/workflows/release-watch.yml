@@ -28,7 +28,9 @@ name: Release watch
 # starts in that time puts `v7-canary` back where it was (a lease on the
 # release's canary commit), opens a bug and stops the release: `v7` does
 # not move. Green, `v7` moves to the release with a lease on where it was,
-# and the 30 minutes of every repository follow, in the same job.
+# and the 30 minutes of every repository follow, in the same job, with
+# tokens minted again for them (an App token lasts an hour; the canaries'
+# watch is at most 40 minutes, org.py CANARY_WATCH_MAX).
 #
 # Its `watch` job holds the concurrency group `release-lane-move`, which
 # the lane's `act` holds while it moves `v7`: a release waits for a watch,
@@ -108,8 +110,11 @@ jobs:
        (github.event.workflow_run.event == 'workflow_run' &&
         startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))
     runs-on: ubuntu-latest
-    # #1445: the canaries' watch (30 minutes) and then every repository's.
-    timeout-minutes: 80
+    # #1445: the canaries' watch (org.yml `release.canary-watch-minutes`,
+    # at most 40, org.py CANARY_WATCH_MAX) and then every repository's (30
+    # minutes), each with tokens minted for it: an App token lasts one
+    # hour (release-lane.py WATCH_TIMEOUT, check_workflow).
+    timeout-minutes: 100
     environment: release
     concurrency:
       group: release-lane-move
@@ -177,17 +182,68 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 80
+          TIMEOUT: 100
         run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
 
       # The release, its previous one and the move's time come from the
       # lane's artifact alone (release-lane.py watched_release checks them).
-      - name: Watch the canaries and move v7, then move v7 back on the first engine failure
+      # A release at the canaries (#1445) is watched there first, and `v7`
+      # moves only when they stayed green; any other has nothing to watch
+      # here. What the next step watches from is in watch-stage.json.
+      - name: Watch the canaries, then move v7
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_READ_TOKEN: ${{ steps.read.outputs.token }}
           DX_RELEASE_TOKEN: ${{ steps.release.outputs.token }}
-        run: python3 scripts/release-lane.py watch --repo "$GITHUB_REPOSITORY" --release "$RUNNER_TEMP/lane-release/release.json" --minutes 30 --every 120
+        run: python3 scripts/release-lane.py watch --stage canaries --state "$RUNNER_TEMP/watch-stage.json" --repo "$GITHUB_REPOSITORY" --release "$RUNNER_TEMP/lane-release/release.json" --every 120
+
+      # The canaries' watch may have used most of the first tokens' hour:
+      # the repositories' watch mints its own, the same three (#1445).
+      - name: App token again (every repository's runs, read only)
+        id: read-repos
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: read
+          permission-metadata: read
+          permission-organization-custom-properties: read
+
+      - name: App token again (this repository's issues)
+        id: app-repos
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-issues: write
+
+      - name: dilux-release's token again (contents, this repository)
+        id: release-repos
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # git moves `v7` back with the new token's credentials.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.release-repos.outputs.token }}
+
+      - name: Watch every repository, move v7 back on the first engine failure
+        env:
+          GH_TOKEN: ${{ steps.app-repos.outputs.token }}
+          GH_READ_TOKEN: ${{ steps.read-repos.outputs.token }}
+          DX_RELEASE_TOKEN: ${{ steps.release-repos.outputs.token }}
+        run: python3 scripts/release-lane.py watch --stage repositories --state "$RUNNER_TEMP/watch-stage.json" --repo "$GITHUB_REPOSITORY" --release "$RUNNER_TEMP/lane-release/release.json" --minutes 30 --every 120
 
       # The job's spend of the App's shared budget, in its summary (#1200).
       - name: The API calls it spent

@@ -91,7 +91,7 @@ in the test repository; a breaking change waits on a person.
         `canaries`, `canary_previous`, `canary_commit` and `lease`; with
         none named, `vN` moves as before. The summary says which
         (`canary_note`)
-  release-lane.py watch --repo R --release FILE
+  release-lane.py watch --repo R --release FILE [--stage S --state F]
                         [--minutes 30] [--every 120] [--org O] [--property P]
         release-watch.yml's (#1178): FILE is the lane's `lane-release`
         artifact, {version, previous, major, moved_at} (`watched_release`),
@@ -111,7 +111,11 @@ in the test repository; a breaking change waits on a person.
         `release.canary-watch-minutes` (`canary_watch`): a run that calls
         the engine at `@vN-canary` and fails, is cancelled or never starts
         puts `vN-canary` back and stops the release (`canary_stop`); green,
-        `vN` moves, and the watch above follows
+        `vN` moves, and the watch above follows. `--stage canaries` watches
+        the canaries alone (none: nothing) and writes F; `--stage
+        repositories` reads F and watches every repository from the move
+        (nothing when the canaries stopped it): release-watch.yml's two
+        steps, each on tokens minted for it (an App token lasts an hour)
   release-lane.py --test
 
 Every command goes through `sh`, so the self-test records them with a fake
@@ -603,7 +607,10 @@ def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit=""):
 
 
 def at_tag(tag, run=sh, root="."):
-    """The commit the tag `tag` points at on the remote, or "" (#1445)."""
+    """The commit the tag `tag` points at on the remote, or "" (#1445):
+    the tags are fetched first, so a local tag that `move` just set and
+    failed to push never passes for the remote's."""
+    run("git", "-C", root, "fetch", "-q", "--force", "--tags", "origin")
     try:
         return run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}").strip()
     except RuntimeError:
@@ -1342,12 +1349,17 @@ def canary_back(p, run=sh, root="."):
     """After `vN` went back on a release that went to the canaries first
     (#1445): `vN-canary` back at `canary_previous` too, with a lease on the
     release's canary commit; True when it moved. One that something else
-    moved first stays, named in a warning."""
+    moved first stays, named in a warning; a push that fails while the
+    remote's tag is still the release's raises."""
     tag = f"{p['major']}-canary"
     try:
         move(tag, p["canary_previous"], run, root, p["canary_commit"])
         return True
     except RuntimeError as err:
+        if at_tag(tag, run, root) == p["canary_commit"]:
+            # Still the release's on the remote: the push failed for
+            # another reason, and the canaries would stay on it.
+            raise
         print(f"::warning::{tag} did not go back with {p['major']}: it was no longer at the release's canary commit ({err})", file=sys.stderr)
         return False
 
@@ -1432,6 +1444,21 @@ WATCH_IF = ("github.event.workflow_run.head_repository.full_name == github.repos
             f"startsWith(github.event.workflow_run.head_branch, '{QUEUE_PREFIX}')))")
 
 
+# release-watch.yml's watch job (#1445): its limit, in minutes, holds the
+# canaries' watch (at most org.py CANARY_WATCH_MAX) and every repository's
+# 30 after it; each runs on App tokens minted for it, which last an hour.
+WATCH_TIMEOUT = 100
+TOKEN_MINUTES = 60
+
+
+def watch_stages_fit(canary_max, repos_minutes=30, timeout=WATCH_TIMEOUT, token=TOKEN_MINUTES, margin=15):
+    """Whether the watch's two stages fit (#1445): each with `margin`
+    minutes for its polls, moves and bug within its tokens' hour, and both
+    within the job's limit. Pure."""
+    return (canary_max + margin <= token and repos_minutes + margin <= token
+            and canary_max + repos_minutes + 2 * margin <= timeout)
+
+
 # release-watch.yml's watch runs only when its check found the lane run's
 # lane-release artifact (#1181): its `if` is this, then WATCH_IF.
 WATCH_GO = "needs.check.outputs.watch == 'true'"
@@ -1490,6 +1517,25 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
           ("artifacts?name=lane-release" in crun, "set -euo pipefail" in crun, "exit 1" in crun,
            any(st.get("continue-on-error") for st in (cjob.get("steps") or []) + wsteps), [st.get("if") for st in loads]),
           (True, True, True, False, [None]))
+
+    # #1445: the watch's two stages, each on tokens minted after the one
+    # before it ended (an App token lasts an hour), within the job's limit.
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import org
+    staged = [(i, st) for i, st in enumerate(wsteps) if "release-lane.py watch" in str(st.get("run"))]
+    stages = [re.search(r"--stage (\w+)", str(st.get("run"))) for _, st in staged]
+    minted_at = {st.get("id"): i for i, st in enumerate(wsteps) if "create-github-app-token" in str(st.get("uses"))}
+    fresh = []
+    for n, (i, st) in enumerate(staged):
+        after = staged[n - 1][0] if n else -1
+        refs = [re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.token \}\}", str(v)) for v in (st.get("env") or {}).values()]
+        fresh.append(bool(refs) and all(m and after < minted_at.get(m.group(1), -2) < i for m in refs))
+    gh_wait = next(((st.get("env") or {}).get("TIMEOUT") for st in wsteps if "gh-wait.sh" in str(st.get("run"))), None)
+    check("#1445 workflow: the watch runs the canaries' stage, then every repository's, each on tokens minted for it",
+          ([m.group(1) if m else None for m in stages], fresh), (["canaries", "repositories"], [True, True]))
+    check("#1445 workflow: the watch's limit holds both stages, each within its tokens' hour",
+          (wjob.get("timeout-minutes"), gh_wait, watch_stages_fit(org.CANARY_WATCH_MAX)), (WATCH_TIMEOUT, WATCH_TIMEOUT, True))
 
     def tokens(job):
         return [st.get("with") or {} for st in jobs.get(job, {}).get("steps") or [] if "create-github-app-token" in str(st.get("uses"))]
@@ -2128,6 +2174,11 @@ def main(argv):
     ap.add_argument("--suffix", default="next", choices=("next", "canary"))
     ap.add_argument("--base", default="")
     ap.add_argument("--canary-commit", default="")
+    # #1445: release-watch.yml watches in two steps, each on tokens minted
+    # for it: the canaries (moving `vN` when green), then every repository;
+    # --state carries the first's outcome to the second.
+    ap.add_argument("--stage", default="all", choices=("all", "canaries", "repositories"))
+    ap.add_argument("--state", default="")
     a = ap.parse_args(argv)
     sys.path.insert(0, HERE)
     import org
@@ -2234,17 +2285,38 @@ def main(argv):
 
         def read(*argv, input=None):
             return sh(*argv, input=input, env=read_env)
-        if p.get("stage") == "canary":
+        if a.stage != "all" and not a.state:
+            print("::error::watch --stage canaries or repositories needs --state", file=sys.stderr)
+            return 64
+        if a.stage == "repositories":
+            # #1445: what the canaries' step left: stopped there, nothing
+            # more to watch; else `vN` moved at `moved_at`.
+            state = load(a.state)
+            if not isinstance(state, dict) or state.get("go") not in (True, False):
+                print(f"::error::{a.state} says nothing of the canaries' watch: nothing is watched", file=sys.stderr)
+                return 1
+            if not state["go"]:
+                print("The release stopped at the canaries: nothing more to watch.")
+                return 0
+            p = dict(p, moved_at=str(state.get("moved_at") or p["moved_at"]))
+        elif p.get("stage") == "canary":
             # #1445: the canaries first; `vN` moves only once their runs
             # stayed green for org.yml `release.canary-watch-minutes`.
             stopped = canary_watch(p, a.repo, central, a.org or org.ORG, minutes=org.canary_watch_minutes(conf), every=a.every, read=read)
             if stopped:
+                if a.state:
+                    with open(a.state, "w", encoding="utf-8") as fh:
+                        json.dump({"go": False}, fh)
                 print(json.dumps({"stopped_at_canaries": True, "run": stopped.get("html_url", "")}))
                 return 0
             p = dict(p, moved_at=now())
             if os.environ.get("GITHUB_STEP_SUMMARY"):
                 with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
                     fh.write(f"\nThe canaries ({', '.join(p['canaries'])}) stayed green: {p['major']} moved to {p['version']} at {p['moved_at']}.\n")
+        if a.stage == "canaries":
+            with open(a.state, "w", encoding="utf-8") as fh:
+                json.dump({"go": True, "moved_at": p["moved_at"]}, fh)
+            return 0
         bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), p["moved_at"],
                     minutes=a.minutes, every=a.every, read=read)
         if bad and bad.get("rolled_back") and p.get("stage") == "canary":

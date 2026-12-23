@@ -55,12 +55,25 @@ def test_the_lane_writes_the_release_with_dilux_releases_token():
 
 
 def test_the_watch_moves_v7_back_with_dilux_releases_token():
+    """#1445: the watch's two stages (the canaries', then every
+    repository's) each mint dilux-release's token, an App token lasting an
+    hour; each stage moves the tags with the one minted last before it."""
     job = wf("release-watch.yml")["jobs"]["watch"]
     assert job.get("environment") == "release"
-    sid = release_token_step(job)
-    assert checkout_token(job) == f"${{{{ steps.{sid}.outputs.token }}}}"
-    envs = [s.get("env") or {} for s in job["steps"] if "release-lane.py watch" in str(s.get("run", ""))]
-    assert envs and envs[0].get("DX_RELEASE_TOKEN") == f"${{{{ steps.{sid}.outputs.token }}}}"
+    steps = job["steps"]
+    minted = [i for i, s in enumerate(steps) if KEY in yaml.safe_dump(s)]
+    watches = [i for i, s in enumerate(steps) if "release-lane.py watch" in str(s.get("run", ""))]
+    assert minted and watches
+    for i in minted:
+        assert str(steps[i].get("uses", "")).startswith("actions/create-github-app-token@")
+        assert steps[i]["with"].get("client-id") == "${{ vars.DILUX_RELEASE_CLIENT_ID }}"
+        assert steps[i]["with"].get("permission-contents") == "write"
+    for w in watches:
+        sid = steps[max(i for i in minted if i < w)]["id"]
+        token = f"${{{{ steps.{sid}.outputs.token }}}}"
+        checkout = [s for s in steps[:w] if str(s.get("uses", "")).startswith("actions/checkout@")][-1]
+        assert (checkout.get("with") or {}).get("token") == token
+        assert (steps[w].get("env") or {}).get("DX_RELEASE_TOKEN") == token
 
 
 def test_the_engine_release_never_reaches_dilux_releases_key():

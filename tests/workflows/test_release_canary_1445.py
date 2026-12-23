@@ -88,7 +88,7 @@ def test_the_watch_time_is_policy_data_in_org_yml():
     assert (conf.get("release") or {}).get("canary-watch-minutes") == 30
     assert need(org, "canary_watch_minutes")(conf) == 30
     assert need(org, "canary_watch_minutes")({}) == 30
-    assert need(org, "canary_watch_minutes")({"release": {"canary-watch-minutes": 45}}) == 45
+    assert need(org, "canary_watch_minutes")({"release": {"canary-watch-minutes": 40}}) == 40
 
 
 def test_a_canarys_callers_call_the_engine_at_v7_canary_through_the_sync():
@@ -340,3 +340,122 @@ def test_the_workflows_wire_it():
     assert watch["concurrency"]["group"] == "release-lane-move"
     got = subprocess.run([sys.executable, str(ROOT / "scripts/release-lane.py"), "--test"], capture_output=True, text=True, timeout=600)
     assert got.returncode == 0, got.stdout[-3000:]
+
+
+# The review of #1603 ---------------------------------------------------
+
+
+def failed_push(remote_canary):
+    """A Fake whose tag pushes fail and whose remote `v7-canary`, once
+    fetched, is at `remote_canary`: the local tag `move` set never counts."""
+    state = {"fetched": False}
+
+    def rev_parse(argv):
+        if not state["fetched"]:
+            return OLD_CANARY + "\n"  # the local tag move() just set
+        return remote_canary + "\n"
+
+    def fetch(argv):
+        state["fetched"] = True
+        return ""
+
+    def push(argv):
+        raise RuntimeError("push refused: HTTP 502")
+    return lane.Fake({"fetch": fetch, "push": push, "refs/tags/v7-canary^{commit}": rev_parse,
+                      "gh release view": json.dumps({"body": "notes"})})
+
+
+def test_a_failed_push_while_the_remote_v7_canary_is_still_the_release_raises():
+    fake = failed_push(CANARY_SHA)
+    try:
+        lane.canary_stop(canary_release(), canary_run("failure"), "O/.github", fake, ".")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a failed push left the canaries on the release and was reported as moved by something else")
+    assert not [c for c in fake.calls if c[:3] == ("gh", "release", "edit")]
+    fake = failed_push(CANARY_SHA)
+    try:
+        lane.canary_back(canary_release(), fake, ".")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("canary_back took a failed push for a tag moved by something else")
+
+
+def test_a_v7_canary_another_release_moved_stays_and_is_said():
+    fake = failed_push("f" * 40)
+    assert lane.canary_stop(canary_release(), canary_run("failure"), "O/.github", fake, ".") is False
+    edits = [c for c in fake.calls if c[:3] == ("gh", "release", "edit")]
+    assert edits and any("stays where something else moved it" in str(a) for a in edits[0])
+    assert lane.canary_back(canary_release(), failed_push("f" * 40), ".") is False
+
+
+class Got:
+    def __init__(self, returncode, stderr=""):
+        self.returncode, self.stderr, self.stdout = returncode, stderr, ""
+
+
+def test_only_a_404_means_the_canary_tag_is_not_there_yet():
+    ready = need(sync, "canary_tag_ready")
+    assert ready(7, run=lambda *a, **k: Got(0)) is True
+    assert ready(7, run=lambda *a, **k: Got(1, "gh: Not Found (HTTP 404)")) is False
+    for err in ("gh: Bad Gateway (HTTP 502)", "gh: API rate limit exceeded (HTTP 403)", "gh: Bad credentials (HTTP 401)"):
+        try:
+            ready(7, run=lambda *a, **k: Got(1, err))
+        except RuntimeError:
+            continue
+        raise AssertionError(f"{err} was taken for a tag that is not there")
+
+
+def test_the_watch_stages_each_fit_in_their_tokens_hour_and_the_jobs_limit():
+    ww = yaml.safe_load((ROOT / ".github/workflows/release-watch.yml").read_text())
+    watch = ww["jobs"]["watch"]
+    assert watch["timeout-minutes"] == lane.WATCH_TIMEOUT
+    assert lane.watch_stages_fit(org.CANARY_WATCH_MAX)
+    assert not lane.watch_stages_fit(org.CANARY_WATCH_MAX + 10)
+    assert org.canary_watch_minutes({"release": {"canary-watch-minutes": org.CANARY_WATCH_MAX}}) == org.CANARY_WATCH_MAX
+    try:
+        org.canary_watch_minutes({"release": {"canary-watch-minutes": org.CANARY_WATCH_MAX + 1}})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a canaries' watch longer than its tokens' hour was taken")
+    runs = [str(s.get("run") or "") for s in watch["steps"] if "release-lane.py watch" in str(s.get("run") or "")]
+    assert ["--stage canaries" in runs[0], "--stage repositories" in runs[1]] == [True, True]
+    seen = []
+    lane.check_workflow(lambda name, got, want=True: seen.append((name, got == want)))
+    mine = [ok for name, ok in seen if name.startswith("#1445 workflow: the watch")]
+    assert mine and all(mine)
+
+
+def run_stage(tmp_path, monkeypatch, release, *argv):
+    rel = tmp_path / "release.json"
+    rel.write_text(json.dumps(release))
+    fake = lane.Fake()
+    monkeypatch.setattr(lane, "sh", lambda *a, input=None, env=None: fake(*a, input=input))
+    monkeypatch.setattr(lane, "canaries_named", lambda config: ["diluxone-fm"])
+    monkeypatch.setattr(lane, "watch", lambda *a, **k: fake("WATCHED") and None)
+    code = lane.main(["watch", "--repo", "O/.github", "--release", str(rel), *argv])
+    return code, fake
+
+
+def test_the_repositories_stage_watches_nothing_once_the_canaries_stopped_it(tmp_path, monkeypatch):
+    state = tmp_path / "stage.json"
+    state.write_text(json.dumps({"go": False}))
+    code, fake = run_stage(tmp_path, monkeypatch, canary_release(), "--stage", "repositories", "--state", str(state))
+    assert code == 0 and not fake.has("WATCHED")
+    state.write_text(json.dumps({"go": True, "moved_at": "2026-12-20T10:40:00Z"}))
+    code, fake = run_stage(tmp_path, monkeypatch, canary_release(), "--stage", "repositories", "--state", str(state))
+    assert code == 0 and fake.has("WATCHED")
+    state.write_text("{}")
+    code, _ = run_stage(tmp_path, monkeypatch, canary_release(), "--stage", "repositories", "--state", str(state))
+    assert code == 1
+
+
+def test_a_release_with_no_canary_passes_the_canaries_stage_on(tmp_path, monkeypatch):
+    state = tmp_path / "stage.json"
+    plain = {k: canary_release()[k] for k in ("version", "previous", "major", "moved_at")}
+    code, fake = run_stage(tmp_path, monkeypatch, plain, "--stage", "canaries", "--state", str(state))
+    assert code == 0 and not fake.has("WATCHED")
+    assert json.loads(state.read_text()) == {"go": True, "moved_at": plain["moved_at"]}

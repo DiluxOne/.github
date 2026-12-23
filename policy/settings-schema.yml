@@ -190,7 +190,7 @@ files:
       default: 30
       org: any
       repo: never
-      limit: a whole number of minutes, 1 to 240
+      limit: a whole number of minutes, 1 to 40
       read-by: [scripts/org.py, scripts/release-lane.py]
       issue: "#1445"
       says: "How long the release watch reads every run of the canaries (repos.yml `canary: true`) that calls the engine at `@v7-canary` before it moves `v7` for every other repository; a run there that fails, is cancelled or never starts in that time puts `v7-canary` back and stops the release."

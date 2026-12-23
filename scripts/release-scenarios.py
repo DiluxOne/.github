@@ -1963,7 +1963,7 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=False, sweep=None
         seen["pull"]["behind"] = int(got) > 0 if got.isdigit() else None
     if sweep:
         central, since = sweep
-        runs = json.loads(run("run", "list", "--repo", central, "--workflow", SWEEP_WORKFLOW, "--limit", "50",
+        runs = json.loads(run("run", "list", "--repo", central, "--workflow", SWEEP_WORKFLOW, "--limit", "200", "--created", f">={since}",
                               "--json", "displayTitle,status,conclusion,createdAt,url") or "[]")
         seen["sweep"], seen["sweep_run"] = sweep_conclusion(runs, repo, since), sweep_run_url(runs, repo, since)
     # #802: the autopilot's question waits on the item's board (`asked`).

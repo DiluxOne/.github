@@ -1988,9 +1988,17 @@ def canary_lines(files, canary):
 def canary_tag_ready(major, run=None):
     """Whether the central repository has `v<major>-canary` yet (#1445): a
     canary's callers move to it only once a release made it, never before,
-    when every run there would fail to find it."""
+    when every run there would fail to find it. Only a 404 is "not yet":
+    any other failed read (a 5xx, a rate limit, a token refused) raises a
+    RuntimeError, never taken for an absent tag, which would move a
+    canary's callers back to `@vN`."""
     got = (run or gh)("api", f"repos/{org.CENTRAL}/git/ref/tags/v{major}-canary", check=False)
-    return getattr(got, "returncode", 1) == 0
+    if getattr(got, "returncode", 1) == 0:
+        return True
+    err = str(getattr(got, "stderr", "") or "")
+    if "HTTP 404" in err or "Not Found" in err:
+        return False
+    raise RuntimeError(f"v{major}-canary could not be read, so whether a canary's callers call it is not known: {err.strip()[:200]}")
 
 
 def pinned_calls(texts):
@@ -4196,7 +4204,10 @@ def drift(repo, conf, labels, block, current=0):
                     # #1445: a canary's callers at `@vN-canary` (once a
                     # release made it), any other's at `@vN`.
                     canary = repo["name"] in repos_conf.canaries(conf)
-                    found += canary_lines(files, canary and canary_tag_ready(current))
+                    try:
+                        found += canary_lines(files, canary and canary_tag_ready(current))
+                    except RuntimeError as exc:
+                        found.append(f"its callers' engine ref could not be checked: {exc}")
                 found += placeholder_lines(files, conf, repo["name"], central, kind=kind)
             except ValueError as exc:  # a workflow that does not parse is reported, not skipped
                 found.append(f"its workflow callers could not be compared: {str(exc)[:200]}")
