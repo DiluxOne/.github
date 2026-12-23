@@ -615,6 +615,12 @@ jobs:
             for n in $refs; do
               if gh pr view "$n" --repo "$GITHUB_REPOSITORY" --json state,labels --jq '.state == "OPEN" and ([.labels[].name] | index("autopilot") != null)' | grep -qx true; then PR=$n; fi
             done
+            # #1580: GitHub may not have linked the autopilot's own to its
+            # issue: a second one is never opened. Unread, nothing starts.
+            if [ -z "$PR" ] && grep -q '"unlinked-pr"' .dx-central/scripts/autopilot.py; then
+              PR=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py unlinked-pr) \
+                || no_round "Whether a pull request of the autopilot's is open for #$ISSUE could not be read: nothing starts." "ask for the continue again once GitHub answers" ""
+            fi
             if [ -z "$PR" ]; then
               # No autopilot pull request to resume (#535): the continue
               # starts the issue's next phase, as the first run does,
@@ -639,6 +645,10 @@ jobs:
             author=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json author --jq .author.login)
             is_bot "$author" || no_round "#$PR was opened by $author, not $DX_BOT_LOGIN: the autopilot stays out." "its author goes on with it" ""
             [ "$MODE" = continue ] || ISSUE=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty')
+            # #1580: the one GitHub did not link it to.
+            if [ -z "$ISSUE" ] && grep -q '"closing-issue"' .dx-central/scripts/autopilot.py; then
+              ISSUE=$(python3 .dx-central/scripts/autopilot.py closing-issue) || ISSUE=""
+            fi
             branch=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
             labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')
             { echo "pr=$PR"; echo "branch=$branch"; } >> "$GITHUB_OUTPUT"
@@ -1255,6 +1265,13 @@ jobs:
             open_prs=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json closedByPullRequestsReferences --jq '.closedByPullRequestsReferences | length')
             if [ "$open_prs" != 0 ]; then
               no_round "A pull request already closes #$ISSUE: nothing to start." "a person's pull request holds the issue; the autopilot's goes on by itself, from an answer, a merge into main or the end of its run"
+            fi
+            # #1580: nor when the autopilot's own is open and GitHub did not
+            # link it. Unread, nothing starts.
+            if grep -q '"unlinked-pr"' .dx-central/scripts/autopilot.py; then
+              mine=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py unlinked-pr) \
+                || no_round "Whether a pull request of the autopilot's is open for #$ISSUE could not be read: nothing starts." "the hourly sweep starts it once GitHub answers"
+              [ -z "$mine" ] || no_round "#$mine already closes #$ISSUE (GitHub did not link them): nothing to start." "the autopilot's goes on by itself, from an answer, a merge into main or the end of its run"
             fi
             # #1347, #1363: an issue waits for what blocks it (GitHub's
             # blocked-by alone, read by depends.py, in any repository of the

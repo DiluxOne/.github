@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -53,9 +54,11 @@ def evaluate(expr, ctx):
     return eval("".join(out), {"__builtins__": {}, **FUNCS})
 
 # The stub every recorded command is: it writes its argv as one JSON line,
-# then runs the body the test gave it, with the same arguments.
+# then runs the body the test gave it, with the same arguments. It writes
+# with this Python by its path: a stub of `python3` is first on PATH, and one
+# that looked `python3` up would call itself without end.
 STUB = """#!/usr/bin/env bash
-python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "{name}" "$@" >> "$DX_CALLS"
+"{python}" -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "{name}" "$@" >> "$DX_CALLS"
 {body}
 """
 
@@ -168,7 +171,7 @@ def run(s, tmp_path, env=None, stubs=None, exprs=None, files=None, central=True)
         (work / rel).write_text(text, encoding="utf-8")
     for name, body in (stubs or {}).items():
         path = bin_dir / name
-        path.write_text(STUB.format(name=name, body=body), encoding="utf-8")
+        path.write_text(STUB.format(name=name, body=body, python=sys.executable), encoding="utf-8")
         path.chmod(0o755)
     calls, output = tmp_path / "calls.jsonl", tmp_path / "output"
     calls.write_text("")

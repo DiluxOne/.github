@@ -36,6 +36,10 @@ In this order:
 5. **Docs.** A doc, readme or `AGENTS.md` that now describes something the
    code no longer does. A stale doc is a bug.
 
+A file outside the issue's Spec that some other open autopilot pull request
+also changes is the engine's to check (#1582, `scripts/scope-overlap.py`):
+never raise it yourself, nor that the two may conflict.
+
 Do **not** comment on formatting, naming or style the linters already
 enforce, or on personal preference. A real problem in code the PR did not
 touch (and that the change does not break) is **pre-existing**: list it

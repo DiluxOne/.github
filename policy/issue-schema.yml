@@ -135,7 +135,9 @@ claim:
 
 # The release issue (#82): publishing a version is a person's decision, and
 # accepting this issue is it. It is not a PRD: its title is the version,
-# exactly "Release X.Y.Z", and its label is the release lane's
+# exactly "Release X.Y.Z" (or "Release next", #1442: the version of what
+# merged, which dilux-bot writes in the title when the release pull request
+# opens), and its label is the release lane's
 # (policy/autonomy.yml), which is never accepted by policy. Accepting it
 # opens the release pull request; the release workflow publishes only a
 # version whose issue a person with the admin or maintain role accepted

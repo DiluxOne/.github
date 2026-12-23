@@ -9,6 +9,8 @@
 # autopilot-sweep.yml's `sweep` (#1177), the engine jobs that loop over
 # pull requests or issues (#1437), and auto-merge.yml's `decide` and the
 # `rate-limited` jobs of auto-merge.yml and claude-review.yml (#1533),
+# and the claims' and the boards' jobs that write (issue-claim.yml,
+# waiting-update.yml, #1588),
 # installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
