@@ -420,6 +420,25 @@ jobs:
           export CHANGED_FILES
           python3 .dx-central/scripts/policy.py
 
+      # #1595: the description the pull request has now. A run that runs again
+      # keeps its event's, which a round may have rewritten since: that one is
+      # taken only when it cannot be read. Data, never run: a random delimiter
+      # closes it.
+      - name: The description, as it is now
+        id: description
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/description-now.md"; then
+            echo "::warning::The description could not be read now: the one of this run's event is reviewed."
+            printf '%s\n' "$EVENT_BODY" > "$RUNNER_TEMP/description-now.md"
+          fi
+          end="dx-$(openssl rand -hex 16)"
+          { echo "body<<$end"; cat "$RUNNER_TEMP/description-now.md"; echo "$end"; } >> "$GITHUB_OUTPUT"
+
       - name: Scope (previous verdict, range, model)
         id: scope
         env:
@@ -644,7 +663,7 @@ jobs:
         env:
           PR: ${{ github.event.pull_request.number }}
           TITLE: ${{ github.event.pull_request.title }}
-          BODY: ${{ github.event.pull_request.body }}
+          BODY: ${{ steps.description.outputs.body }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
           MODE: ${{ steps.scope.outputs.mode }}
@@ -1219,7 +1238,7 @@ jobs:
         id: verdict
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          BODY: ${{ github.event.pull_request.body }}
+          BODY: ${{ steps.description.outputs.body }}
           BOT: ${{ steps.bot.outputs.app-slug }}[bot]
           PR: ${{ github.event.pull_request.number }}
           OUT: ${{ steps.whole.outputs.answer || steps.claude.outputs.structured_output || steps.reuse.outputs.answer || steps.fixedrev.outputs.answer }}
