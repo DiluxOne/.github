@@ -27,7 +27,7 @@ def proposal():
     spec = importlib.util.spec_from_file_location("family_proposal_c4", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    for name in ("scan_cmd", "propose_cmd", "accept_cmd"):
+    for name in ("scan_cmd", "propose_cmd", "accept_cmd", "sections_cmd"):
         assert hasattr(mod, name), f"family-proposal.py has no {name}"
     return mod
 
@@ -83,6 +83,9 @@ class World:
                 {"name": n, "default_branch": "main", "description": "", "archived": False, "private": n == ".families"} for n in names]})
         if path == fam and method == "GET":
             return ok({"default_branch": "main", "private": True})
+        m = re.fullmatch(rf"/repos/{OWNER}/([^/]+)", path)
+        if m and m.group(1) in self.repos and method == "GET":
+            return ok({"default_branch": "main", "private": False})
         m = re.fullmatch(rf"/repos/{OWNER}/([^/]+)/branches/main", path)
         if m and m.group(1) in self.repos:
             return ok({"commit": {"sha": self.repos[m.group(1)]["sha"]}})
@@ -207,6 +210,41 @@ def test_c4_only_a_deciders_acceptance_opens_a_pull_request_and_main_stays(tmp_p
             assert body.get("branch") == head, (path, body)
 
 
+def test_once_merged_each_repository_of_a_family_gets_its_own_section(tmp_path):
+    """The Spec's step 4: once a person merged the accepted list, each
+    repository of a family gets one pull request of its own `## Repo family`
+    section, which names no other repository; never before the merge, and
+    never twice."""
+    mod, world = proposal(), World()
+    world.repos["core"]["files"]["core.php"] += "do_action('core_ready');\n"
+    world.repos["addon"]["files"]["addon.php"] += "add_action('core_ready', 'go');\n"
+    world.repos["alone"] = {"sha": "l1", "files": {"AGENTS.md": "# AGENTS.md\n"}}
+    day(mod, world, tmp_path, 1)
+    world.label(world.issues[0]["number"], "boss")
+    day(mod, world, tmp_path, 2)
+    sent = []
+
+    def change(repo, default, wanted, title, body, branch_form, pr_title, pr_body, message_form, mode=None):
+        sent.append((repo["name"], wanted, title, body))
+        return "1", "u"
+    assert mod.sections_cmd(OWNER, "sync", opener=world.opener, change=change) == "waiting"
+    assert sent == [], "nothing before a person merges the list"
+    head = world.pulls[0]["head"]
+    world.files["main"]["families.yml"] = world.files[head]["families.yml"]
+    mod.sections_cmd(OWNER, "sync", opener=world.opener, change=change)
+    assert sorted(r for r, *_ in sent) == ["addon", "core"], sent
+    for repo, wanted, title, body in sent:
+        text = wanted["AGENTS.md"]
+        assert "## Repo family" in text
+        other = "core" if repo == "addon" else "addon"
+        assert other not in text.replace("core_ready", ""), (repo, text)
+        assert "### Acceptance criteria" in body
+    assert "`core_ready`" in dict((r, w["AGENTS.md"]) for r, w, *_ in sent)["core"]
+    mod.sections_cmd(OWNER, "sync", opener=world.opener, change=change)
+    assert len(sent) == 2, "one pull request per repository, never a second"
+    assert world.files["main"]["families.yml"] == world.files[head]["families.yml"]
+
+
 def job():
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     assert "family-proposal" in data["jobs"], "org-drift.yml has no `family-proposal` job"
@@ -259,6 +297,14 @@ def test_c4_nothing_about_the_repositories_prints_in_the_public_log():
             for line in run.splitlines():
                 if "family-proposal.py" in line:
                     assert ">" in line and "2>" in line, line
+
+
+def test_the_sections_go_through_the_sync_token_and_print_nothing():
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    step = next(s for s in data["jobs"]["drift"]["steps"] if "family-proposal.py sections" in s.get("run", ""))
+    assert step["env"]["GH_TOKEN"] == "${{ steps.sync.outputs.token }}"
+    assert "github.ref == 'refs/heads/main'" in step["if"]
+    assert "family-proposal.py sections >/dev/null 2>&1" in step["run"]
 
 
 def test_c4_the_budget_is_in_policy():

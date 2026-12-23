@@ -136,6 +136,21 @@ jobs:
           python3 scripts/milestones.py open || rc=1
           exit "$rc"
 
+      # The families' own sections (#1368): once a person merged the list a
+      # maintainer accepted, each repository of a family gets one pull
+      # request of its `## Repo family` section, through the sync's path
+      # (scripts/family-proposal.py sections). What it does names
+      # repositories, so it goes to the proposal issue in `.families`
+      # alone, never this public log.
+      - name: Sync (the family sections)
+        if: steps.guard.outputs.go == 'true' && github.ref == 'refs/heads/main' && steps.sync.outputs.token != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.sync.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          python3 scripts/family-proposal.py sections >/dev/null 2>&1 || { echo "::warning::the family sections failed, see the private repository"; exit 1; }
+
       # The workflow callers (#672): GitHub refuses an App's write under
       # .github/workflows/ without `workflows`, so only this step's token
       # holds it, as org-adopt.yml's does.

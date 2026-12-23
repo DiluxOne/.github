@@ -29,6 +29,11 @@ names repositories: the job sends it to files, never to its public log.
                                          or updated
   family-proposal.py accept --dir DIR    a decider's `accepted`: one pull
                                          request writing families.yml
+  family-proposal.py sections            once a person merged the accepted
+                                         list, each repository of a family
+                                         gets a pull request of its own
+                                         `## Repo family` section (GH_TOKEN:
+                                         the sync's, every repository)
   family-proposal.py --test
 """
 import base64
@@ -730,7 +735,150 @@ def accept_cmd(out_dir, owner, list_token, opener=None, decides=None):
     call(list_token, "POST", f"{holder}/issues/{n}/comments",
          {"body": f"Accepted: #{pr['number']} writes `{LIST_FILE}` from this table. It changes when a person merges it.\n\n{AI}"},
          opener=opener)
+    # What was accepted, for the sections once a person merged it.
+    state["accepted"] = {"fingerprint": state.get("proposed") or "", "yml": text, "pr": pr["number"]}
+    call(list_token, "PATCH", f"{holder}/issues/{n}", {"body": body_of(state, owner)}, opener=opener)
+    _save(out_dir, "state.json", state)
     return "pull-request"
+
+
+def section_text(repo, members, facts_by_repo):
+    """REPO's `## Repo family` section: what it offers and what it needs,
+    from its own code's evidence, in words that name no other repository
+    (a public repository never names a private one, docs/agents.md). Pure."""
+    mine = facts_by_repo.get(repo) or {}
+    others = [facts_by_repo.get(m) or {} for m in members if m != repo]
+    defined = {k for f in others for k in f.get("hooks_def", {})}
+    served = {k for f in others for k in f.get("rest_def", {})}
+
+    def names(items):
+        items = sorted(items)
+        listed = ", ".join(f"`{i}`" for i in items[:10])
+        return listed + (f" and {len(items) - 10} more" if len(items) > 10 else "")
+    offers = [mine["what"].rstrip(".") + "." if mine.get("what") else "What its code defines for the rest of its family."]
+    if mine.get("hooks_def"):
+        offers.append(f"The hooks {names(mine['hooks_def'])}.")
+    if mine.get("rest_def"):
+        offers.append(f"The REST namespaces {names(mine['rest_def'])}.")
+    needs = []
+    hooks = set(mine.get("hooks_use", {})) & defined
+    rest = set(mine.get("rest_use", {})) & served
+    if hooks:
+        needs.append(f"The hooks {names(hooks)}, which its family defines.")
+    if rest:
+        needs.append(f"The REST namespaces {names(rest)}, which its family serves.")
+    if mine.get("requires"):
+        needs.append("The plugins its header requires (`Requires Plugins:`).")
+    if mine.get("needs") and any(n["package"] in f.get("packages", []) for n in mine["needs"] for f in others):
+        needs.append("The packages of its family that its manifest requires.")
+    return ("## Repo family\n\n"
+            "This repository is one of a family of repositories that form one product; which ones is the "
+            "organisation's private list, never written here.\n\n"
+            f"- **Offers**: {' '.join(offers)}\n"
+            f"- **Needs**: {' '.join(needs) if needs else 'Nothing of its family that its code declares.'}\n")
+
+
+def with_section(agents_md, section):
+    """AGENTS_MD with SECTION at its end. Pure."""
+    text = (agents_md or "").rstrip("\n")
+    return (text + "\n\n" if text else "") + section
+
+
+SECTION_PRD = """### Problem
+
+This repository is one of a family of repositories that form one product. A maintainer accepted the organisation's list of families, and each repository of a family says what it offers and what it needs beside its code, in its `AGENTS.md`, under `## Repo family` (docs/agents.md of DiluxOne/.github, "A family of repositories").
+
+### Scope
+
+- `AGENTS.md`: its `## Repo family` section, from the evidence of this repository's own code.
+
+### Out of scope
+
+- Any other file, and naming any other repository.
+
+### Acceptance criteria
+
+- C1: Given the pull request merged, when the engine reads this repository's `AGENTS.md`, then it finds its `## Repo family` section.
+
+### Criticality
+
+Normal
+
+🤖 AI-generated · family-proposal.py (DiluxOne)"""
+
+
+def _open_change(*args, **kwargs):
+    """scripts/sync-repos.py's open_change, the sync's path: an issue and the
+    pull request that closes it."""
+    spec = importlib.util.spec_from_file_location("dx_sync_repos", HERE / "sync-repos.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.open_change(*args, **kwargs)
+
+
+def sections_cmd(owner, token, opener=None, change=None):
+    """Once a person merged the list a maintainer accepted (`families.yml`
+    on the list's default branch is the accepted one), each repository of a
+    family that has no `## Repo family` section yet gets one pull request of
+    its own, opened with the sync's token and path (scripts/sync-repos.py
+    open_change), once. Nothing before the merge. Returns what it did; the
+    repositories it names go to the private issue alone."""
+    change = change or _open_change
+    issue = proposal_issue(token, owner, opener)
+    state = state_of(issue["body"]) if issue else {}
+    acc = state.get("accepted")
+    if not acc:
+        return "none"
+    holder = f"/repos/{owner}/{LIST_REPO}"
+    default = (call(token, "GET", holder, opener=opener) or {}).get("default_branch") or "main"
+    try:
+        got = call(token, "GET", f"{holder}/contents/{LIST_FILE}?ref={default}", opener=opener)
+        text = base64.b64decode(got.get("content") or "").decode("utf-8", "replace")
+    except (GitHubError, AttributeError, ValueError):
+        return "waiting"
+    if text != acc.get("yml"):
+        return "waiting"
+    fams = _families().read_list(text, f"{owner}/{LIST_REPO}")
+    facts_by = {n: (r or {}).get("facts", {}) for n, r in (state.get("repos") or {}).items()}
+    sent = state.setdefault("sections", {})
+    opened, failed = [], []
+    for fam in fams["families"]:
+        members = [r.rsplit("/", 1)[-1] for r in fam["repos"]]
+        for repo in members:
+            if sent.get(repo) == acc["fingerprint"] or repo not in facts_by:
+                continue
+            try:
+                meta = call(token, "GET", f"/repos/{owner}/{repo}", opener=opener) or {}
+                branch = meta.get("default_branch") or "main"
+                try:
+                    got = call(token, "GET", f"/repos/{owner}/{repo}/contents/AGENTS.md?ref={branch}", opener=opener)
+                    agents = base64.b64decode(got.get("content") or "").decode("utf-8", "replace")
+                except GitHubError as err:
+                    if "HTTP 404" not in str(err):
+                        raise
+                    agents = ""
+                if not _families().section(agents):
+                    change({"name": repo}, branch, {"AGENTS.md": with_section(agents, section_text(repo, members, facts_by))},
+                           "Declare the repository's family", SECTION_PRD, "docs/{}-repo-family",
+                           "docs: declare the repository's family",
+                           "## 📝 What changes\n\nThe `## Repo family` section of `AGENTS.md`: what this repository offers and what it needs, from its own code.\n\n## 💡 Why\n\nA maintainer accepted the organisation's families.",
+                           "docs: declare the repository's family in {}")
+                    opened.append(repo)
+                sent[repo] = acc["fingerprint"]
+            except (GitHubError, RuntimeError, OSError, ValueError) as err:
+                failed.append(f"{repo}: {str(err)[:200]}")
+    if opened or failed:
+        lines = [f"- {r}: a pull request of its `## Repo family` section" for r in opened]
+        lines += [f"- {f} (tried again on the next run)" for f in failed]
+        patch = {"body": body_of(state, owner)}
+        if not failed and issue["state"] == "open":
+            # Every section sent: this proposal is done.
+            patch.update(state="closed", state_reason="completed")
+        call(token, "POST", f"{holder}/issues/{issue['number']}/comments",
+             {"body": "The list is merged; each repository of a family gets its own section:\n\n" + "\n".join(lines) + f"\n\n{AI}"},
+             opener=opener)
+        call(token, "PATCH", f"{holder}/issues/{issue['number']}", patch, opener=opener)
+    return "failed" if failed else f"{len(opened)} opened"
 
 
 def _test():
@@ -801,6 +949,18 @@ def _test():
 def main(argv):
     if argv[:1] == ["--test"]:
         return _test()
+    if argv == ["sections"]:
+        owner, token = os.environ.get("OWNER", ""), os.environ.get("GH_TOKEN", "")
+        if not owner or not token:
+            print("OWNER and GH_TOKEN are required", file=sys.stderr)
+            return 2
+        try:
+            done = sections_cmd(owner, token)
+        except (GitHubError, KeyError, TypeError, ValueError, OSError) as err:
+            print(f"sections: {err}", file=sys.stderr)
+            return 1
+        print(done)
+        return 1 if done == "failed" else 0
     if len(argv) == 3 and argv[0] in ("scan", "propose", "accept") and argv[1] == "--dir":
         out_dir, owner = argv[2], os.environ.get("OWNER", "")
         code, lst = os.environ.get("CODE_TOKEN", ""), os.environ.get("FAMILIES_TOKEN", "")
