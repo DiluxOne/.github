@@ -18,6 +18,7 @@ accept it (docs/families.md).
 
   family-proposal.py --test
 """
+import hashlib
 import json
 import re
 import sys
@@ -260,6 +261,61 @@ def apply_edits(current, new):
     return out
 
 
+def fingerprint(tab, links):
+    """What a proposal says, as one hash: which repositories there are, the
+    family of each and the links of evidence. The same proposal, the same
+    fingerprint, whatever the order or the quoted lines. Pure."""
+    said = {"rows": sorted((r["repo"], r["family"]) for r in tab["rows"]),
+            "links": sorted((e["from"], e["to"], e["kind"]) for e in links)}
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def proposal_of(state, owner=""):
+    """(table, links) of STATE: its repositories' facts, with the
+    maintainer's edits. Pure."""
+    fbr = {n: r.get("facts", {}) for n, r in (state.get("repos") or {}).items()}
+    links = edges(fbr)
+    return table(fbr, links, state.get("edits"), owner), links
+
+
+def scan(state, listing, read, owner=""):
+    """One daily run: (new state, action). LISTING is every repository with
+    its default branch's head sha and description; READ(repo, sha) returns
+    its files and is called only for a repository whose sha changed since
+    STATE (one that did not change is not read again). ACTION is `propose`
+    when the table says something no proposal said yet (a new repository, a
+    new link between families) and was not refused, else `none`: the same
+    proposal is never made twice. No model runs here."""
+    state = json.loads(json.dumps(state or {}))
+    old = state.get("repos") or {}
+    repos = {}
+    for item in listing:
+        name, sha = item["repo"], item.get("sha", "")
+        if name in old and old[name].get("sha") == sha and sha:
+            repos[name] = old[name]
+        else:
+            repos[name] = {"sha": sha, "facts": facts(read(name, sha) or {}, item.get("description", ""))}
+    state["repos"] = repos
+    state["edits"] = {r: f for r, f in (state.get("edits") or {}).items() if r in repos}
+    state.setdefault("refused", [])
+    tab, links = proposal_of(state, owner)
+    fp = fingerprint(tab, links)
+    if fp == state.get("proposed") or fp in state["refused"]:
+        return state, "none"
+    state["proposed"] = fp
+    return state, "propose"
+
+
+def refuse(state):
+    """STATE once its proposal was refused (its issue closed as not
+    planned): that fingerprint is not proposed again. Pure."""
+    state = json.loads(json.dumps(state or {}))
+    refused = state.setdefault("refused", [])
+    if state.get("proposed") and state["proposed"] not in refused:
+        refused.append(state["proposed"])
+    return state
+
+
 def _cell(text):
     return (text or "").replace("|", "\\|").replace("\n", " ")
 
@@ -306,6 +362,24 @@ def _test():
     check("C3 on its own", [r["family"] for r in after["rows"] if r["repo"] == "lone"], [""])
     check("C3 the rest does not change", [r for r in after["rows"] if r["repo"] != "lone"], [r for r in before["rows"] if r["repo"] != "lone"])
     check("C3 words are no edit", parse_edits("put all in one", ["a"])[0], {})
+    org = {"core": ("s1", {"core.php": "<?php\n/*\n * Plugin Name: Core\n */\n"})}
+    read_log = []
+
+    def reader(repo, sha):
+        read_log.append(repo)
+        return org[repo][1]
+
+    def listed():
+        return [{"repo": n, "sha": v[0]} for n, v in sorted(org.items())]
+    st, act = scan({}, listed(), reader)
+    st, again = scan(st, listed(), reader)
+    check("C5 proposed once", (act, again, read_log), ("propose", "none", ["core"]))
+    st, _ = scan(refuse(st), listed(), reader)
+    org["new"] = ("n1", {})
+    st, act = scan(st, listed(), reader)
+    check("C5 a new repository is proposed", act, "propose")
+    st, act = scan(refuse(st), [{"repo": "core", "sha": "s2"}, {"repo": "new", "sha": "n1"}], reader)
+    check("C5 a refused one is not made again with no new evidence", act, "none")
     for f in fails:
         print("FAIL", f)
     print(f"family-proposal.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")

@@ -91,3 +91,42 @@ def test_c3_a_repository_on_its_own_has_no_family_and_the_rest_does_not_change()
     for repo in ("core", "pay", "blog"):
         assert new[repo] == old[repo], repo
     assert mod.parse_edits("drop everything", sorted(repos))[0] == {}
+
+
+def world(repos):
+    """The organisation as the daily check sees it: each repository's head
+    sha and description, and its files, read only through READ (counted)."""
+    reads = []
+
+    def listing():
+        return [{"repo": n, "sha": r["sha"], "description": r.get("description", "")} for n, r in sorted(repos.items())]
+
+    def read(repo, sha):
+        reads.append(repo)
+        return repos[repo]["files"]
+    return listing, read, reads
+
+
+def test_c5_a_new_repository_checked_twice_is_proposed_once():
+    mod = proposal()
+    repos = {"core": {"sha": "a1", "files": {"core.php": plugin("Core")}}}
+    listing, read, reads = world(repos)
+    state, action = mod.scan({}, listing(), read)
+    assert action == "propose"
+    state, action = mod.scan(state, listing(), read)
+    assert action == "none"
+    repos["pay"] = {"sha": "b1", "files": {"pay.php": plugin("Pay", requires="core")}}
+    proposed = []
+    for _ in range(2):
+        state, action = mod.scan(state, listing(), read)
+        proposed.append(action)
+    assert proposed == ["propose", "none"], proposed
+    assert reads.count("pay") == 1 and reads.count("core") == 1, reads
+    # A refused proposal is not made again without new evidence.
+    state = mod.refuse(state)
+    repos["pay"]["sha"] = "b2"
+    state, action = mod.scan(state, listing(), read)
+    assert action == "none"
+    repos["ship"] = {"sha": "c1", "files": {"ship.php": plugin("Ship", requires="core")}}
+    state, action = mod.scan(state, listing(), read)
+    assert action == "propose"
