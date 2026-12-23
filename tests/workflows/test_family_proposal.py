@@ -48,3 +48,21 @@ def test_c1_a_plugin_header_that_requires_another_makes_one_family():
     assert "pay-addon.php" in evidence and "Requires Plugins: shop-core" in evidence, evidence
     assert by_repo["pay-addon"]["what"] == "Payments"
     assert "Requires Plugins: shop-core" in mod.render(rows)
+
+
+def test_c2_alike_names_with_no_other_evidence_are_a_hint_and_no_family():
+    mod = proposal()
+    repos = {
+        "dilux-shop-api": {"files": {"README.md": "The shop's API"}},
+        "dilux-shop-web": {"files": {"README.md": "The shop's site"}},
+    }
+    facts = {name: mod.facts(r["files"]) for name, r in repos.items()}
+    edges = mod.edges(facts)
+    assert edges == []
+    assert mod.families_of(sorted(repos), edges) == []
+    tab = mod.table(facts, edges, {}, owner="DiluxOne")
+    assert all(r["family"] == "" for r in tab["rows"]), tab
+    assert tab["hints"] and sorted(tab["hints"][0]["repos"]) == ["dilux-shop-api", "dilux-shop-web"], tab
+    text = mod.render(tab)
+    assert "hint" in text.lower() and "dilux-shop-api" in text and "dilux-shop-web" in text, text
+    assert "not evidence" in text.lower(), text

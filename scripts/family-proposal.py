@@ -174,10 +174,38 @@ def families_of(names, links):
     return sorted(({"name": family_name(g), "repos": g} for g in fams), key=lambda f: f["name"])
 
 
-def table(facts_by_repo, links, edits=None):
-    """The proposal's table: {rows: [{repo, family, what, evidence}]},
-    one row per repository, sorted. EDITS ({repo: family or None}) are the
-    maintainer's corrections, applied over what the evidence says. Pure."""
+def stem(repo, owner=""):
+    """A repository's stem: its name's first part after the organisation's
+    prefix (`dilux-shop-api` of DiluxOne: `shop`), or "" when too short to
+    say anything. Pure."""
+    parts = [p for p in re.split(r"[-_.]+", (repo or "").lower()) if p]
+    own = (owner or "").lower()
+    if len(parts) > 1 and own and len(parts[0]) >= 3 and own.startswith(parts[0]):
+        parts = parts[1:]
+    return parts[0] if parts and len(parts[0]) >= 3 else ""
+
+
+def hints(names, family, owner=""):
+    """Repositories whose names look alike (the same stem) and that the
+    evidence did not put in one family: [{stem, repos}]. A hint is shown as
+    one and never makes an edge (#1368 C2). Pure."""
+    by_stem = {}
+    for repo in sorted(names):
+        s = stem(repo, owner)
+        if s:
+            by_stem.setdefault(s, []).append(repo)
+    out = []
+    for s, repos in sorted(by_stem.items()):
+        if len(repos) > 1 and len({family.get(r, "") or f"-{r}" for r in repos}) > 1:
+            out.append({"stem": s, "repos": repos})
+    return out
+
+
+def table(facts_by_repo, links, edits=None, owner=""):
+    """The proposal's table: {rows: [{repo, family, what, evidence}],
+    hints: [{stem, repos}]}, one row per repository, sorted. EDITS ({repo:
+    family or None}) are the maintainer's corrections, applied over what the
+    evidence says. Pure."""
     names = sorted(facts_by_repo)
     family = {r: f["name"] for f in families_of(names, links) for r in f["repos"]}
     for repo, fam in (edits or {}).items():
@@ -188,7 +216,7 @@ def table(facts_by_repo, links, edits=None):
         ev = [f"{e['kind']}: {e['evidence']}" for e in links if e["from"] == repo]
         ev += [f"{e['kind']} by {e['from']}: {e['evidence']}" for e in links if e["to"] == repo]
         rows.append({"repo": repo, "family": family.get(repo, ""), "what": facts_by_repo[repo].get("what", ""), "evidence": ev})
-    return {"rows": rows}
+    return {"rows": rows, "hints": hints(names, family, owner)}
 
 
 def _cell(text):
@@ -201,6 +229,9 @@ def render(tab):
     for r in sorted(tab["rows"], key=lambda r: (r["family"] == "", r["family"], r["repo"])):
         ev = "<br>".join(_cell(e) for e in r["evidence"]) or "none"
         lines.append(f"| {_cell(r['family']) or '(on its own)'} | {_cell(r['repo'])} | {_cell(r['what'])} | {ev} |")
+    if tab.get("hints"):
+        lines += ["", "Hints: names that look alike. A hint is not evidence and puts no repository in a family.", ""]
+        lines += [f"- hint `{_cell(h['stem'])}`: {', '.join(_cell(r) for r in h['repos'])}" for h in tab["hints"]]
     return "\n".join(lines) + "\n"
 
 
@@ -221,6 +252,11 @@ def _test():
     use = facts({"composer.json": '{"require": {"o/lib": "^1"}}'})
     check("a package links", [e["kind"] for e in edges({"lib": pkg, "app": use})], ["package"])
     check("a family name is the reader's shape", family_name(["9x", "y"]), "f-9x")
+    check("C2 a stem after the prefix", (stem("dilux-shop-api", "DiluxOne"), stem("shop-web"), stem("ab")), ("shop", "shop", ""))
+    alike = table({"dilux-shop-api": facts({}), "dilux-shop-web": facts({})}, [], owner="DiluxOne")
+    check("C2 alike names: no family", [r["family"] for r in alike["rows"]], ["", ""])
+    check("C2 alike names: a hint", alike["hints"], [{"stem": "shop", "repos": ["dilux-shop-api", "dilux-shop-web"]}])
+    check("C2 no hint inside one family", hints(["shop-a", "shop-b"], {"shop-a": "f", "shop-b": "f"}), [])
     for f in fails:
         print("FAIL", f)
     print(f"family-proposal.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
