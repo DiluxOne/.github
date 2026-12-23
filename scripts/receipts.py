@@ -546,6 +546,8 @@ def graphql_board(item, bots, read_all=None):
 # merge-method.py), and `decision_rerun_head` / `decision_rerun_ref` (#1274:
 # the head and the latest release the hourly sweep last re-ran the merge
 # decision for, autopilot.py sweep decision-rerun, so each runs once), and
+# `kept_rereview_head` (#1559: the head whose review the sweep asked for
+# because no commit since the last verdict changed the pull request), and
 # `person_merges` / `person_merges_head` (#1282: why the merge decision left
 # the merge to a person, at which head, merge-method.py person), and
 # `decision` / `decision_ref` (#1477: how the merge decision ended, person,

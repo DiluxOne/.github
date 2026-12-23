@@ -25,6 +25,10 @@ author's, and it never blocks.
                            reads git: true when every commit since LAST is a
                            clean merge of the default branch (BASE), the tree
                            git's own merge writes; false otherwise (#1457)
+  review-count.py kept LAST HEAD BASE
+                           reads git: `merges` when clean-merges is true,
+                           `empty` when commits that change no file came
+                           too, or alone; nothing otherwise (#1559)
   review-count.py carry HEAD
                            the previous review record (JSON) on stdin: the
                            same record stamped with HEAD, `reused_from` its
@@ -89,6 +93,9 @@ def mode(s):
     branch (`clean_merge`, clean_merges) is `reuse` too when the verdict
     answers every reason (`answered`, #1457): git proved its content is the
     reviewed head's plus main's, so neither the cap nor the ceiling holds.
+    One moved by commits that change no file too, or alone (`kept_empty`,
+    kept), is `reuse` the same way when that verdict is not blocking and
+    found that the description matches (`described`, #1559).
     A range since the last review that changes no file (`empty_range`, an
     empty commit such as a sync pull request's refresh, #1523) is `full`,
     never `incremental`: an empty diff would leave the description nothing
@@ -99,7 +106,9 @@ def mode(s):
         if last and last == s.get("head") and verdict and not s.get("settled"):
             return "reuse"
         if (last and s.get("head") and last != s.get("head") and verdict and not s.get("settled")
-                and s.get("clean_merge") is True and s.get("answered") is True):
+                and s.get("answered") is True
+                and (s.get("clean_merge") is True
+                     or (s.get("kept_empty") is True and s.get("blocking") is not True and s.get("described") is True))):
             return "reuse"
         if last and verdict and int(s.get("count") or 0) >= int(s.get("max") or 5):
             if not (s.get("own") is True and s.get("blocking") is True):
@@ -131,59 +140,74 @@ def _git(*args):
 
 
 def clean_merges(last, head, base):
-    """True only when every commit of LAST..HEAD (#1457) is on HEAD's
-    first-parent chain, has exactly two parents, its second parent is an
-    ancestor of BASE, and its tree is the one `git merge-tree --write-tree`
-    writes for its two parents, with no conflict. A merge whose conflicts
-    were resolved, by a person or a round, an amended merge or a commit of
-    its own is not clean, and what git cannot answer is False: it fails
-    closed. Reads git in the current directory."""
+    """True only when every commit of LAST..HEAD is a clean merge of the
+    default branch (#1457, kept)."""
+    return kept(last, head, base) == "merges"
+
+
+def kept(last, head, base):
+    """How HEAD keeps what was reviewed at LAST: `merges` when every commit
+    of LAST..HEAD (#1457) is on HEAD's first-parent chain, has exactly two
+    parents, its second parent is an ancestor of BASE, and its tree is the
+    one `git merge-tree --write-tree` writes for its two parents, with no
+    conflict; `empty` when some of them, or all, have one parent and its
+    very tree instead (#1559: an empty commit). "" for the rest: a merge
+    whose conflicts were resolved, by a person or a round, an amended merge
+    or a commit that changes a file, undone later or not, and what git
+    cannot answer: it fails closed. Reads git in the current directory."""
     sha = re.compile(r"^[0-9a-f]{7,64}$")
     if not all(isinstance(x, str) and sha.match(x) for x in (last, head, base)):
-        return False
+        return ""
     resolved = []
     for x in (last, head, base):
         r = _git("rev-parse", "--verify", "--quiet", x + "^{commit}")
         if r.returncode != 0:
-            return False
+            return ""
         resolved.append(r.stdout.strip())
     last, head, base = resolved
     if last == head or _git("merge-base", "--is-ancestor", last, head).returncode != 0:
-        return False
+        return ""
     every = _git("rev-list", f"{last}..{head}")
     chain = _git("rev-list", "--first-parent", f"{last}..{head}")
     if every.returncode != 0 or chain.returncode != 0:
-        return False
+        return ""
     commits = every.stdout.split()
     first_parent = chain.stdout.split()
     # A commit off the first-parent chain is main's, brought by a merge;
-    # the chain itself must be merges only and end on LAST.
+    # the chain itself must be clean merges and empty commits, and end on LAST.
     if not first_parent:
-        return False
+        return ""
+    how = "merges"
     for c in first_parent:
         r = _git("rev-list", "--parents", "-n", "1", c)
         if r.returncode != 0:
-            return False
+            return ""
         parts = r.stdout.split()
+        if len(parts) == 2:
+            trees = [_git("rev-parse", "--verify", "--quiet", x + "^{tree}") for x in parts]
+            if any(t.returncode != 0 for t in trees) or trees[0].stdout != trees[1].stdout:
+                return ""
+            how = "empty"
+            continue
         if len(parts) != 3:
-            return False
+            return ""
         _, ours, theirs = parts
         if _git("merge-base", "--is-ancestor", theirs, base).returncode != 0:
-            return False
+            return ""
         tree = _git("rev-parse", "--verify", "--quiet", c + "^{tree}")
         merged = _git("merge-tree", "--write-tree", ours, theirs)
         if tree.returncode != 0 or merged.returncode != 0:
-            return False
+            return ""
         if merged.stdout.split()[:1] != [tree.stdout.strip()]:
-            return False
+            return ""
     # Every commit off the chain is on the base: nothing of its own hides
     # on a merge's second side.
     for c in commits:
         if c not in first_parent and _git("merge-base", "--is-ancestor", c, base).returncode != 0:
-            return False
-    # The chain ends on LAST: its oldest merge's first parent is LAST.
+            return ""
+    # The chain ends on LAST: its oldest commit's first parent is LAST.
     oldest = _git("rev-parse", "--verify", "--quiet", first_parent[-1] + "^1")
-    return oldest.returncode == 0 and oldest.stdout.strip() == last
+    return how if oldest.returncode == 0 and oldest.stdout.strip() == last else ""
 
 
 def carry(record, head):
@@ -318,6 +342,11 @@ def self_test():
           (mode({**cm, "answered": False}), mode({**cm, "clean_merge": False}), mode({**cm, "settled": 1}), mode(st)),
           ("capped", "capped", "capped", "capped"))
     check("#1457 mode: the label still asks for a full review", mode({**cm, "full": True}), "full")
+    ke = {**st, "kept_empty": True, "answered": True, "described": True, "own": True}
+    check("#1559 mode: empty commits since a capped verdict keep it", mode(ke), "reuse")
+    check("#1559 mode: blocking, a description that did not match, or not answered: as today",
+          (mode({**ke, "blocking": True}), mode({**ke, "described": False}), mode({**ke, "answered": False}), mode({**ke, "settled": 1})),
+          ("incremental", "capped", "capped", "capped"))
     yes_no = {k: {"answer": "no"} for k in REASON_KEYS}
     check("#1457 answered: all four yes or no",
           (answered({"reasons": yes_no}), answered({"reasons": {**yes_no, "rules": {"answer": "yes"}}}),
@@ -380,6 +409,12 @@ def main(argv):
             print("true" if clean_merges(*argv[1:]) else "false")
         except (OSError, ValueError):
             print("false")
+        return 0
+    if argv[:1] == ["kept"] and len(argv) == 4:
+        try:
+            print(kept(*argv[1:]))
+        except (OSError, ValueError):
+            print("")
         return 0
     if argv[:1] == ["carry"] and len(argv) == 2:
         try:
