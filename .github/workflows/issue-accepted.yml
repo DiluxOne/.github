@@ -1563,6 +1563,21 @@ jobs:
             admin|maintain) ;;
             *) say "**No release pull request:** $who $([ "$PLANNED" = true ] && echo "planned this version" || echo "accepted this issue") with the role ${role:-unknown (it could not be read)} on the repository, and only a person with the admin or maintain role approves a release. One of them accepts it (add \`accepted\`)."; exit 0 ;;
           esac
+          # #1442: what it waits for, before anything is prepared: its
+          # blockers not done. Anything left (or a read that fails, which
+          # waits) goes on its board (`release_wait`, the refs; `dependency`,
+          # the first) and in the comment, each by its full URL; no branch,
+          # no pull request. The hourly sweep starts it once nothing is left.
+          rc=0; waits=$(python3 .dx-central/scripts/release-issue.py waits) || rc=$?
+          jq -e 'type == "array"' <<<"$waits" >/dev/null 2>&1 || { rc=2; waits='[{"ref": "", "why": "unreadable", "name": "its dependencies"}]'; }
+          if [ "$rc" -ne 0 ] || [ "$(jq -c . <<<"$waits")" != "[]" ]; then
+            refs=$(jq -c '[.[] | .ref | select(. != "")] | if length == 0 then true else . end' <<<"$waits")
+            first=$(jq -c '.[0].name // "its dependencies"' <<<"$waits")
+            python3 .dx-central/scripts/receipts.py state set "release_wait=$refs" "dependency=$first" >/dev/null \
+              || echo "::warning::#$NUMBER's board: its wait could not be written; the comment says it."
+            say "$(WAITS="$waits" python3 .dx-central/scripts/release-issue.py wait-words)"
+            exit 0
+          fi
           python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$BASE" --json > "$RUNNER_TEMP/next.json"
           rc=0
           TITLE="$TITLE" NUMBER="$NUMBER" NEXT_JSON="$RUNNER_TEMP/next.json" ROOT=. CENTRAL=.dx-central \

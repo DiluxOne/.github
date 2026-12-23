@@ -28,6 +28,13 @@ counts, read from the issue's timeline, never from its text.
                             or confirm (confirm while DX_AUTOPILOT is off),
                             which the release job reads before it waits for
                             a plan's decision on the receipts (#804)
+  release-issue.py waits    what an accepted release issue NUMBER waits for
+                            (#1442), as JSON [{ref, why, name}]: its blockers
+                            not done (scripts/depends.py); [] when nothing;
+                            exit 2 when a read fails (it waits)
+  release-issue.py wait-words
+                            the `dx-release` comment's words for WAITS (that
+                            JSON): each blocker by its full URL
   release-issue.py tried-on FILE
                             the release notes' quoted "Tried on" lines, from
                             FILE (verify's answer), for a kind whose pack says
@@ -432,6 +439,38 @@ def role(repo, login):
     return name if out.returncode == 0 and name and name != "null" else None
 
 
+# --- waits: what an accepted release issue waits for (#1442) ----------------
+
+def _depends():
+    spec = importlib.util.spec_from_file_location("depends", os.path.join(HERE, "depends.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def waits(reader, repo, number, sealed=None):
+    """What the release issue REPO#NUMBER waits for, as depends.py's
+    entries ({ref, why, name}): its blockers not done (GitHub's "blocked
+    by"). Raises when a read fails: the caller waits (fails closed)."""
+    dep = _depends()
+    return dep.blockers(reader, repo, number, sealed)
+
+
+def wait_words(entries, home):
+    """The `dx-release` comment's words for a release issue that waits on
+    ENTRIES: one line per blocker, each with its full URL (rule 7), a
+    private one never named (depends.wait_words). Pure."""
+    dep = _depends()
+    if not entries:
+        return ""
+    lines = []
+    for e in entries:
+        _, why = dep.wait_words([e], home)
+        lines.append(f"- {why[:1].upper() + why[1:]}.")
+    return ("**No release pull request yet:** this release waits for what it depends on, and the hourly sweep opens it "
+            "once nothing is left, with no step of anyone's:\n\n" + "\n".join(lines))
+
+
 # --- the command line -------------------------------------------------------
 
 def release_argv(root, version, central, central_path=None):
@@ -490,6 +529,32 @@ def main(argv):
         return 0
     if argv[:1] == ["planned-mode"]:
         print(planned_mode())
+        return 0
+    if argv[:1] == ["waits"]:
+        # #1442: what NUMBER waits for; a read that fails waits (exit 2).
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        number = int(os.environ.get("NUMBER", "0") or 0)
+        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo) or not number:
+            print("release-issue.py waits: GITHUB_REPOSITORY and NUMBER are needed", file=sys.stderr)
+            return 64
+        dep = _depends()
+        try:
+            rec = dep.receipts()
+            got = waits(dep.Reader(repo), repo, number, rec.sealed_depends(repo, number))
+        except (RuntimeError, ValueError, OSError, KeyError) as err:
+            print(f"::warning::{repo}#{number}: what it waits for could not be read ({str(err)[:200]}): it waits, and the sweep reads it again.", file=sys.stderr)
+            print(json.dumps([{"ref": "", "why": "unreadable", "name": dep.UNREAD}]))
+            return 2
+        print(json.dumps(got))
+        return 0
+    if argv[:1] == ["wait-words"]:
+        try:
+            entries = json.loads(os.environ.get("WAITS") or "[]")
+        except ValueError:
+            entries = []
+        if not isinstance(entries, list) or not entries:
+            entries = [{"ref": "", "why": "unreadable", "name": _depends().UNREAD}]
+        print(wait_words(entries, os.environ.get("GITHUB_REPOSITORY", "")))
         return 0
     if argv[:1] == ["verify"]:
         version = os.environ.get("VERSION", "")
@@ -787,6 +852,11 @@ def self_test():
     spec_.loader.exec_module(post)
     ri = engine_issue("7.15.0", "feat!: x", "https://github.com/O/.github/actions/runs/1")
     check("C7: the release issue the lane opens has the Release form's title and label (engine-post.py)", post.release(ri["title"], ri["labels"]), [])
+    # #1442: the words of a release that waits, one line and URL per blocker.
+    said = wait_words([{"ref": "o/r#3", "why": "open", "name": "#3"}, {"ref": "o/p#4", "why": "open", "name": "an issue in a private repository"}], "o/r")
+    check("#1442 waits: each blocker on its line, by its URL; a private one never named",
+          ("https://github.com/o/r/issues/3" in said, "o/p" in said, said.count("\n- ")), (True, False, 2))
+    check("#1442 waits: nothing to wait for says nothing", wait_words([], "o/r"), "")
     print("all tests passed" if not failed else f"{failed} failed")
     return 1 if failed else 0
 
