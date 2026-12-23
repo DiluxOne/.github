@@ -4429,6 +4429,13 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     # on its own).
     if isinstance(head_steps, list) and head_steps:
         what, why = head_steps_step(head_steps, pr, labels, issue_labels, pr_board)
+        if what == "rerun" and not pr.get("isDraft", True) and str(pr.get("mergeStateStatus") or "").upper() == "DIRTY":
+            # #1574: ready and in conflict: the round that merges main goes
+            # first, and its new head runs every check again. With no round
+            # to start, the re-run stays.
+            step = sweep_step(pr, issue_labels, runs, cap, red_closed, checks_failed, main_moved, idle_hours, own_failed, pr_board)
+            if step[0] == "continue":
+                return step
         if what or why:
             return what, why
     if pr.get("isDraft", True) and red_closed and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
@@ -14162,12 +14169,26 @@ def _refused(err, why):
     return "403" in str(err) and why in str(err).lower()
 
 
+def _next_rerun(path, step, err):
+    """The wider re-run to ask for after GitHub refused PATH's with ERR, ""
+    for none: a job of an earlier attempt goes through its run's failed jobs
+    (#1493, never an `alone` one), and a run whose failed jobs cannot be
+    retried, its latest attempt cancelled before it had a job, runs whole
+    (#1574). Pure."""
+    if path.startswith("jobs/") and step.get("run_id") and not step.get("alone") and _refused(err, "current attempt"):
+        return f"runs/{step['run_id']}/rerun-failed-jobs"
+    if path.endswith("/rerun-failed-jobs") and _refused(err, "this workflow run cannot be retried"):
+        return path.removesuffix("-failed-jobs")
+    return ""
+
+
 def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     """What the sweep does with head_check_steps' answer (#1392): every
     `rerun` posted once (a job's, or a whole run's; two failed jobs or more
     of one run, and a job whose run has a later attempt, through that run's
     `rerun-failed-jobs`, unless the step is `alone`, #1493: GitHub refuses the second job of a run
-    already running, which is no failure here), the `fix` steps'
+    already running, which is no failure here; the whole run when GitHub
+    refuses its failed jobs, #1574), the `fix` steps'
     checks on the issue's board (`red_checks`, with the head) with their
     output in `red_checks_log`, and a `passed-second` on the pull request's
     board. One line per act on stdout. Returns the acts that failed."""
@@ -14192,13 +14213,14 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     for path, of in asks.items():
         names = ", ".join(dict.fromkeys(f"`{s.get('check')}`" for s in of))
         try:
-            try:
-                call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
-            except RuntimeError as err:
-                if not (path.startswith("jobs/") and of[0].get("run_id") and not of[0].get("alone") and _refused(err, "current attempt")):
-                    raise
-                path = f"runs/{of[0]['run_id']}/rerun-failed-jobs"
-                call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
+            while True:
+                try:
+                    call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
+                    break
+                except RuntimeError as err:
+                    path = _next_rerun(path, of[0], err)
+                    if not path:
+                        raise
             print(f"{repo}#{pr}: re-ran {names} ({path}, {of[0].get('url') or 'no link'}): {'; '.join(dict.fromkeys(str(s.get('why')) for s in of))}")
         except RuntimeError as err:
             if _refused(err, "already running"):

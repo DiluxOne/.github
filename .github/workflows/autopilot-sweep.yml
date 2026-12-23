@@ -49,7 +49,9 @@ name: Autopilot in step with main
 # run and two more; a failed one runs once more (two or more of one run,
 # and one whose run has a later attempt, through that run's
 # rerun-failed-jobs, unless it holds a red job the sweep leaves alone, as a
-# gate; a run already running is left to it, #1493); then a counted fix round
+# gate; a run already running is left to it, #1493; one whose failed jobs
+# GitHub will not retry is re-run whole, #1574; a ready one in conflict with
+# main gets the round that merges main instead, #1574); then a counted fix round
 # (`red_checks` on the issue's board, with the check's time limit and how
 # long it ran, which the round reads first). One that passed the second
 # time is named on the pull request's board (`passed_second`, both runs'
