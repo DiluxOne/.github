@@ -3090,65 +3090,88 @@ def required_checks_of(name):
     return list(got) if got else None
 
 
-def required_status_rule(contexts):
+def required_verdict(name, conf=None):
+    """The merge verdict repository NAME's "own checks" requires (#1529 C6),
+    as {"context", "integration_id"}: dilux-gate's check, by its App's id
+    (org.yml `identities.gate`), so a check of the same name another App
+    creates (a pull request's own YAML, GitHub Actions) does not count. The
+    central repository alone for now (the maintainer's answer on #1529: the
+    other repositories wait for their own issue, which first publishes the
+    verdict there); None elsewhere, or when org.yml names no gate."""
+    gate = identity("gate", conf)
+    if name != org.CENTRAL.split("/", 1)[1] or not gate.get("check") or not gate.get("id"):
+        return None
+    return {"context": str(gate["check"]), "integration_id": int(gate["id"])}
+
+
+def required_status_rule(contexts, verdict=None):
     """The rule requiring exactly these checks (#842), not strict: the merge
-    queue is off where repos.yml names them."""
+    queue is off where repos.yml names them; and VERDICT (#1529), the merge
+    verdict pinned to its App's integration id, when given."""
     return {"type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": False, "do_not_enforce_on_create": False,
-        "required_status_checks": [{"context": c} for c in contexts]}}
+        "required_status_checks": [{"context": c} for c in contexts] + ([dict(verdict)] if verdict else [])}}
 
 
-def own_checks_body(contexts):
-    """The body of a new "own checks" requiring exactly CONTEXTS (#842), on
-    the default branch, its conditions complete. Pure."""
+def own_checks_body(contexts, verdict=None):
+    """The body of a new "own checks" requiring exactly CONTEXTS (#842), and
+    VERDICT when given (#1529), on the default branch, its conditions
+    complete. Pure."""
     return complete({"name": OWN, "target": "branch", "enforcement": "active", "bypass_actors": [],
                      "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-                     "rules": [required_status_rule(contexts)]}, keys=("ref_name",))
+                     "rules": [required_status_rule(contexts, verdict)]}, keys=("ref_name",))
 
 
-def with_required_checks(ruleset, contexts):
+def with_required_checks(ruleset, contexts, verdict=None):
     """The existing "own checks" as the PUT takes it (#842): every field as
     the GET gave it, its conditions whole, but its `required_status_checks`
-    rule, now requiring exactly CONTEXTS. Raises rather than send a ruleset
-    with no `ref_name`. Pure."""
+    rule, now requiring exactly CONTEXTS (and VERDICT, #1529). Raises rather
+    than send a ruleset with no `ref_name`. Pure."""
     body = writable(ruleset)
     rules = [r for r in ruleset.get("rules") or [] if r.get("type") != "required_status_checks"]
-    body["rules"] = rules + [required_status_rule(contexts)]
+    body["rules"] = rules + [required_status_rule(contexts, verdict)]
     return complete(body, keys=("ref_name",))
 
 
-def required_checks_drift(ruleset, contexts):
+def required_checks_drift(ruleset, contexts, verdict=None):
     """Whether "own checks" (None: there is none) requires other than
-    exactly CONTEXTS, or strictly, or not on the default branch."""
+    exactly CONTEXTS (and VERDICT, from its App alone, #1529), or strictly,
+    or not on the default branch."""
     if ruleset is None:
         return True
     rules = [r for r in ruleset.get("rules") or [] if r.get("type") == "required_status_checks"]
     params = (rules[0].get("parameters") or {}) if len(rules) == 1 else {}
     refs = ((ruleset.get("conditions") or {}).get("ref_name") or {}).get("include") or []
-    # The contexts alone: GitHub may give each its `integration_id`.
-    return (len(rules) != 1 or sorted(required_checks(ruleset)) != sorted(contexts)
+    wanted = list(contexts) + ([verdict["context"]] if verdict else [])
+    # The contexts alone: GitHub may give each its `integration_id`; the
+    # verdict's must be its App's (#1529 C1), never any App's.
+    pinned = not verdict or any(c.get("context") == verdict["context"] and c.get("integration_id") == verdict["integration_id"]
+                                for c in params.get("required_status_checks") or [])
+    return (len(rules) != 1 or sorted(required_checks(ruleset)) != sorted(wanted) or not pinned
             or params.get("strict_required_status_checks_policy") is not False
             or ruleset.get("enforcement") != "active" or not set(refs) & MAIN_REFS)
 
 
-def sync_required_checks(full, contexts, mine, dry):
+def sync_required_checks(full, contexts, mine, dry, verdict=None):
     """Writes "own checks" for a repository whose repos.yml entry names its
-    `required-checks` (#842): a POST when it has none, else a PUT of the
+    `required-checks` (#842), with VERDICT, the merge verdict by its App's
+    id, when given (#1529): a POST when it has none, else a PUT of the
     whole ruleset with only its required checks replaced; nothing when in
     step. The body is complete before anything is written."""
     own = next((r for r in mine if r.get("name") == OWN), None)
-    if not required_checks_drift(own, contexts):
-        print(f"  \"{OWN}\" requires {', '.join(contexts)}: in step")
+    names = ", ".join(list(contexts) + ([f"{verdict['context']} (App {verdict['integration_id']})"] if verdict else []))
+    if not required_checks_drift(own, contexts, verdict):
+        print(f"  \"{OWN}\" requires {names}: in step")
         return
     if own is None:
-        body, call = own_checks_body(contexts), ("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-")
+        body, call = own_checks_body(contexts, verdict), ("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-")
     else:
-        body, call = with_required_checks(own, contexts), ("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-")
+        body, call = with_required_checks(own, contexts, verdict), ("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-")
     if dry:
-        print(f"  would {'create' if own is None else 'update'} \"{OWN}\" to require {', '.join(contexts)}")
+        print(f"  would {'create' if own is None else 'update'} \"{OWN}\" to require {names}")
         return
     gh(*call, input_text=json.dumps(body))
-    print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {', '.join(contexts)}")
+    print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {names}")
 
 
 _AUTOPILOT = []
@@ -3209,7 +3232,7 @@ def sync_own_checks(repo, dry):
     if contexts:
         # #842: repos.yml says exactly what it requires; the pack's pick
         # and its deletions are not this repository's.
-        sync_required_checks(full, contexts, rulesets(full), dry)
+        sync_required_checks(full, contexts, rulesets(full), dry, required_verdict(repo["name"]))
         return
     spec = own_checks_spec(full, default, workflow_texts(full))
     mine = rulesets(full)
@@ -4118,9 +4141,10 @@ def drift(repo, conf, labels, block, current=0):
         except RuntimeError as exc:
             found.append(f"its rulesets could not be checked: {exc}")
             mine, org = None, []
-        wanted = required_checks_of(repo["name"])
-        if mine is not None and wanted and required_checks_drift(next((r for r in mine if r.get("name") == OWN), None), wanted):
-            found.append(f"its \"{OWN}\" ruleset does not require exactly {', '.join(wanted)} (repos.yml `required-checks`, `sync-repos.py own-checks`)")
+        wanted, verdict = required_checks_of(repo["name"]), required_verdict(repo["name"])
+        if mine is not None and wanted and required_checks_drift(next((r for r in mine if r.get("name") == OWN), None), wanted, verdict):
+            also = f", and {verdict['context']} from the App {verdict['integration_id']} alone (org.yml `identities.gate`, #1529)" if verdict else ""
+            found.append(f"its \"{OWN}\" ruleset does not require exactly {', '.join(wanted)}{also} (repos.yml `required-checks`, `sync-repos.py own-checks`)")
         elif mine is not None and own_checks_spec(full, default, texts) and not any(r.get("name") == OWN for r in mine):
             found.append(f"no \"{OWN}\" ruleset: nothing requires its own jobs' checks (`sync-repos.py own-checks`)")
         for _, rname in superseded(repo["name"], mine or [], org, pipeline_jobs()):
@@ -5355,6 +5379,71 @@ def environments_test(check):
     check("#1529 C3: a dry run writes nothing", all(" -X " not in c for c, _ in calls), calls)
 
 
+def verdict_sync_test(check):
+    """#1529 C6: the central repository's "own checks" requires the merge
+    verdict by dilux-gate's integration id (org.yml `identities.gate`), and
+    no other repository's does yet (the maintainer's answer: its own issue
+    first publishes the verdict there). A second run of the sync, once the
+    first wrote, finds no drift: in the required verdict, the tag bypass and
+    the environments' policies."""
+    gate = identity("gate")
+    want = {"context": "Merge verdict", "integration_id": 6345823}
+    check("#1529 C6: org.yml names dilux-gate, its check and its environment",
+          (gate.get("app"), gate.get("id"), gate.get("check"), gate.get("environment")) == ("dilux-gate", 6345823, "Merge verdict", "engine-merge"), gate)
+    check("#1529 C6: the central repository requires the verdict by dilux-gate's id", required_verdict(".github") == want, required_verdict(".github"))
+    check("#1529 C6: another repository does not, yet", required_verdict("other") is None, required_verdict("other"))
+    two = ["Scripts (self-tests)", "test-first / Test first"]
+    body = own_checks_body(two, want)
+    got = body["rules"][0]["parameters"]["required_status_checks"]
+    check("#1529 C6: \"own checks\" requires the contexts, and the verdict from dilux-gate alone",
+          got == [{"context": c} for c in two] + [want], got)
+    ruleset = dict(body, id=5, source_type="Repository")
+    check("#1529 C6: once written, no drift", not required_checks_drift(ruleset, two, want), "")
+    anyapp = dict(ruleset, rules=[required_status_rule(two + ["Merge verdict"])])
+    check("#1529 C1/C6: the verdict from any App is drift", required_checks_drift(anyapp, two, want), "")
+    actions = dict(ruleset, rules=[required_status_rule(two, dict(want, integration_id=15368))])
+    check("#1529 C1/C6: the verdict from GitHub Actions is drift", required_checks_drift(actions, two, want), "")
+    check("#1529 C6: without the verdict is drift", required_checks_drift(dict(ruleset, rules=[required_status_rule(two)]), two, want), "")
+    check("#1529 C6: elsewhere, the contexts alone are in step", not required_checks_drift(dict(ruleset, rules=[required_status_rule(two)]), two), "")
+    put = with_required_checks(dict(ruleset, rules=[{"type": "deletion"}, required_status_rule(two)]), two, want)
+    check("#1529 C6: the update adds the verdict by dilux-gate's id and keeps the other rules",
+          put["rules"] == [{"type": "deletion"}, required_status_rule(two, want)] and not required_checks_drift(put, two, want), put["rules"])
+
+    # The environments: a stand-in for GitHub that keeps what the sync writes.
+    class Out:
+        def __init__(self, stdout="", returncode=0):
+            self.stdout, self.returncode, self.stderr = stdout, returncode, ""
+    state = {"engine-merge": {"env": {"can_admins_bypass": True, "deployment_branch_policy": None},
+                              "pols": [{"id": 1, "name": "*", "type": "branch"}]}}
+    ids = [10]
+
+    def fake(*args, check=True, input_text=None):
+        path = next(a for a in args if a.startswith("repos/")).split("?")[0]
+        name = path.split("/environments/", 1)[1].split("/")[0]
+        method = args[args.index("-X") + 1] if "-X" in args else "GET"
+        env = state.get(name)
+        if method == "PUT":
+            state.setdefault(name, {"pols": []})["env"] = json.loads(input_text)
+            return Out("{}")
+        if method == "DELETE":
+            env["pols"] = [p for p in env["pols"] if str(p["id"]) != path.rsplit("/", 1)[1]]
+            return Out("")
+        if method == "POST":
+            ids[0] += 1
+            env["pols"].append(dict(json.loads(input_text), id=ids[0]))
+            return Out("{}")
+        if env is None:
+            return Out("", 1)
+        if path.endswith("/deployment-branch-policies"):
+            return Out(json.dumps({"branch_policies": env["pols"]}))
+        return Out(json.dumps(env["env"]))
+    envs = environments_conf(org.load())
+    check("#1529 C6: before the sync, the environments drift", environments_drift(envs, run=fake) != [], "")
+    sync_environments(envs, False, run=fake)
+    check("#1529 C6: run again after the sync, the environments do not drift",
+          environments_drift(envs, run=fake) == [], environments_drift(envs, run=fake))
+
+
 def tag_bypass_test(check):
     """#1529 C4: the engine's moving tags (`v7`, `v7-next`) are moved by
     dilux-release alone. The central repository's own tag rulesets that
@@ -6471,6 +6560,7 @@ def self_test():
     signed_test(check)
     permissions_test(check)
     environments_test(check)
+    verdict_sync_test(check)
     tag_bypass_test(check)
     triggers_test(check)
     # Its fixtures are of a repository "r" repos.yml stands in as listing.

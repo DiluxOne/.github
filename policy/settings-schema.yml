@@ -164,7 +164,7 @@ files:
       limit: "per role (`gate`, `release`): the App (`app`), its id (`id`, optional), the check it publishes (`check`) and its environment (`environment`)"
       read-by: [scripts/sync-repos.py]
       issue: "#1529"
-      says: "One identity per role: the bot (`bot`) writes, `gate` decides (the merge verdict), `release` publishes (the engine's tags and releases), each key in an environment of the central repository."
+      says: "One identity per role: the bot (`bot`) writes, `gate` decides (the merge verdict, which the central repository's \"own checks\" requires by `gate.id` alone, `sync-repos.py own-checks`), `release` publishes (the engine's tags and releases), each key in an environment of the central repository."
     - key: environments
       org: any
       repo: never
