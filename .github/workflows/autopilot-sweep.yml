@@ -147,6 +147,9 @@ name: Autopilot in step with main
 # One that waits on a person only because an empty commit or a merge of
 # main left its last verdict behind gets one full review at its head
 # (#1559, the same step).
+# In a product, one whose review was asked for by editing its description
+# has its head's last pipeline run run again, once per ask, as no run
+# follows the edit there (#1595, the same step).
 # An open, non-draft pull request whose required workflow did not start at
 # its head (#1500: its run ended in `startup_failure`, or there is none)
 # has that run re-run once, or, on the autopilot's own branch or an
