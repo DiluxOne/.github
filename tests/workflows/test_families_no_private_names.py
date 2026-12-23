@@ -60,3 +60,19 @@ def test_c6_the_daily_checks_log_and_summary_name_nothing(tmp_path, monkeypatch,
     assert SECRET not in out.out + out.err
     # The private repository's issue says what failed.
     assert SECRET in report.read_text(encoding="utf-8")
+
+
+def _steps(file, job):
+    import yaml
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / file).read_text(encoding="utf-8"))
+    return data["jobs"][job]["steps"]
+
+
+def test_c6_a_crash_that_reads_the_list_never_reaches_the_public_log():
+    # A traceback of the gate or the daily check could quote the list: their
+    # stderr never goes to the job's log (the review of #1572).
+    gate = next(s for s in _steps("autopilot.yml", "prep") if s.get("id") == "famgate")["run"]
+    assert "families.py gate 2>/dev/null)" in gate, gate
+    daily = next(s for s in _steps("org-drift.yml", "families") if s.get("id") == "check")["run"]
+    assert "families.py daily" in daily and '2>"$RUNNER_TEMP/families.err"' in daily, daily
+    assert 'cat "$RUNNER_TEMP/families.err"' in daily and '>> "$RUNNER_TEMP/families.md"' in daily, daily

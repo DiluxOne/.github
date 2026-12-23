@@ -111,7 +111,24 @@ def test_c5_a_failure_is_written_in_the_private_repository_only():
     assert '--repo "$OWNER/.families"' in text
     assert "GITHUB_STEP_SUMMARY" in text
     assert "the family check failed, see the private repository" in text
-    # The report is never printed where the public reads it.
+    # The report is never printed where the public reads it: a line may
+    # write into it (`>> families.md`, the crash's stderr too), never out.
     for line in text.splitlines():
         if "families.md" in line:
-            assert not re.search(r"\b(cat|echo|tee)\b", line) or "--body-file" in line, line
+            into = line.rstrip().endswith('>> "$RUNNER_TEMP/families.md"') and line.count("families.md") == 1
+            assert into or not re.search(r"\b(cat|echo|tee)\b", line) or "--body-file" in line, line
+
+
+def test_c5_the_metadata_token_holds_metadata_alone_and_names_no_repository():
+    # The second token of the daily job covers every repository the App is
+    # installed on, so it holds `metadata: read` and nothing else, and names
+    # no repository: a listed name in `repositories:` would print a private
+    # name in the public log of the action's inputs (the review of #1572).
+    import yaml
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "org-drift.yml").read_text(encoding="utf-8"))
+    job = data["jobs"]["families"]
+    assert "refs/heads/main" in job["if"]
+    step = next(s for s in job["steps"] if s.get("id") == "repos")
+    perms = {k: v for k, v in step["with"].items() if k.startswith("permission-")}
+    assert perms == {"permission-metadata": "read"}, perms
+    assert "repositories" not in step["with"]

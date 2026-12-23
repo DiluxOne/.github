@@ -300,7 +300,11 @@ jobs:
           permission-metadata: read
           permission-issues: write
 
-      # Every repository's metadata alone, to tell whether each listed one exists.
+      # Every repository's metadata alone, to tell whether each listed one
+      # exists. It covers every repository the App is installed on, private
+      # ones too, with `metadata: read` and nothing else, on main alone. It
+      # names no repository on purpose: a listed name in `repositories:`
+      # would print in this public log, with the action's inputs.
       - name: App token (metadata, every repository)
         id: repos
         continue-on-error: true
@@ -319,7 +323,12 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           rc=0
-          python3 scripts/families.py daily --report "$RUNNER_TEMP/families.md" || rc=$?
+          # Its stderr goes to the private issue, never this public log: a
+          # traceback could quote the list.
+          python3 scripts/families.py daily --report "$RUNNER_TEMP/families.md" 2>"$RUNNER_TEMP/families.err" || rc=$?
+          if [ "$rc" != 0 ] && [ -s "$RUNNER_TEMP/families.err" ]; then
+            { echo; echo '```'; cat "$RUNNER_TEMP/families.err"; echo '```'; } >> "$RUNNER_TEMP/families.md"
+          fi
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
       # One issue in `.families`: opened or updated on a failure, closed

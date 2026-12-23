@@ -989,8 +989,9 @@ jobs:
         run: |
           set -euo pipefail
           # One that crashes leaves no JSON: may-start reads it as a wait,
-          # asked again (autopilot.py family_of_env).
-          gate=$(python3 .dx-central/scripts/families.py gate) || gate=unread
+          # asked again (autopilot.py family_of_env). Its stderr is dropped:
+          # a traceback could quote the list in this public log.
+          gate=$(python3 .dx-central/scripts/families.py gate 2>/dev/null) || gate=unread
           echo "gate=$gate" >> "$GITHUB_OUTPUT"
       - name: May it start
         id: may
