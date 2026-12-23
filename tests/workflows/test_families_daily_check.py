@@ -111,12 +111,40 @@ def test_c5_a_failure_is_written_in_the_private_repository_only():
     assert '--repo "$OWNER/.families"' in text
     assert "GITHUB_STEP_SUMMARY" in text
     assert "the family check failed, see the private repository" in text
-    # The report is never printed where the public reads it: a line may
-    # write into it (`>> families.md`, the crash's stderr too), never out.
+    # The report is never printed where the public reads it. The lines that
+    # write into it are named one by one (a line's ending is not enough: a
+    # `tee` before it would print it too); any other line that names it
+    # prints nothing, or hands it to the private issue with --body-file.
+    into = {
+        """printf '\\n<sub>🤖 Daily family check · %s</sub>\\n' "$(date -u +%Y-%m-%d)" >> "$RUNNER_TEMP/families.md\"""",
+        """{ echo; echo 'The check crashed:'; echo; head -c 20000 "$RUNNER_TEMP/families.err" | sed 's/^/    /'; } >> "$RUNNER_TEMP/families.md\"""",
+    }
     for line in text.splitlines():
-        if "families.md" in line:
-            into = line.rstrip().endswith('>> "$RUNNER_TEMP/families.md"') and line.count("families.md") == 1
-            assert into or not re.search(r"\b(cat|echo|tee)\b", line) or "--body-file" in line, line
+        if "families.md" in line and line.strip() not in into:
+            assert not re.search(r"\b(cat|echo|tee|head|tail|sed|printf|less|more)\b", line) or "--body-file" in line, line
+
+
+def test_c5_a_crash_is_quoted_whole_in_the_private_issue(tmp_path):
+    # The crash's stderr goes into the report as an indented block: a line
+    # of backticks in it cannot close a fence and spill into the issue's
+    # markdown (the review of #1572).
+    import subprocess
+    import yaml
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "org-drift.yml").read_text(encoding="utf-8"))
+    run = next(s for s in data["jobs"]["families"]["steps"] if s.get("id") == "check")["run"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "python3"
+    fake.write_text("#!/bin/sh\necho 'report' > \"$RUNNER_TEMP/families.md\"\nprintf 'Traceback\\n```\\n# heading\\n' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    out = tmp_path / "out"
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(out)}
+    got = subprocess.run(["bash", "-c", run], env=env, capture_output=True, text=True)
+    assert got.returncode == 0, got.stderr
+    assert got.stdout == "" and got.stderr == "", (got.stdout, got.stderr)
+    assert out.read_text() == "rc=1\n"
+    report = (tmp_path / "families.md").read_text()
+    assert report == "report\n\nThe check crashed:\n\n    Traceback\n    ```\n    # heading\n", report
 
 
 def test_c5_the_metadata_token_holds_metadata_alone_and_names_no_repository():

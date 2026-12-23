@@ -75,4 +75,4 @@ def test_c6_a_crash_that_reads_the_list_never_reaches_the_public_log():
     assert "families.py gate 2>/dev/null)" in gate, gate
     daily = next(s for s in _steps("org-drift.yml", "families") if s.get("id") == "check")["run"]
     assert "families.py daily" in daily and '2>"$RUNNER_TEMP/families.err"' in daily, daily
-    assert 'cat "$RUNNER_TEMP/families.err"' in daily and '>> "$RUNNER_TEMP/families.md"' in daily, daily
+    assert 'head -c 20000 "$RUNNER_TEMP/families.err"' in daily and '>> "$RUNNER_TEMP/families.md"' in daily, daily

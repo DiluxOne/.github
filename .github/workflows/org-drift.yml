@@ -326,8 +326,10 @@ jobs:
           # Its stderr goes to the private issue, never this public log: a
           # traceback could quote the list.
           python3 scripts/families.py daily --report "$RUNNER_TEMP/families.md" 2>"$RUNNER_TEMP/families.err" || rc=$?
+          # An indented block, not a fence: nothing the crash says can close
+          # it; cut to stay well within an issue body's size.
           if [ "$rc" != 0 ] && [ -s "$RUNNER_TEMP/families.err" ]; then
-            { echo; echo '```'; cat "$RUNNER_TEMP/families.err"; echo '```'; } >> "$RUNNER_TEMP/families.md"
+            { echo; echo 'The check crashed:'; echo; head -c 20000 "$RUNNER_TEMP/families.err" | sed 's/^/    /'; } >> "$RUNNER_TEMP/families.md"
           fi
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
