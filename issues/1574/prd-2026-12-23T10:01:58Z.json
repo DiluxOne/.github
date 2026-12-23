@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1574,
+  "prd_sha256": "706754ccf62cf4ef846cedae66ab79295393fb7f12b4fcb2ff951c6c4372e302",
+  "prd": "### Problem\n\nA pull request in this state waits for ever with no person asked and no step taken, and the sweep warns about it every hour.\n\n### Scope\n\n- The refusal \"This workflow run cannot be retried\" of `rerun-failed-jobs` in `head_checks_apply`.\n- The order of the sweep's answers for a ready pull request in conflict whose red checks only ask for a re-run.\n\n### Out of scope\n\n- A run too old for GitHub to run again (#1549).\n- A pull request that carries `needs-human`.\n- A draft in conflict with main.\n\n### Acceptance criteria\n\nC1: Given a run whose failed jobs' re-run GitHub refuses with \"This workflow run cannot be retried\", when the sweep applies the re-run, then it asks for the whole run once and does not count a failure when GitHub takes it.\nC2: Given that GitHub refuses the whole run too, when the sweep applies the re-run, then it is reported as a failure, as today.\nC3: Given a ready autopilot pull request in conflict with main whose red checks ask for a re-run, when the sweep decides, then the answer is `continue`, so that a round merges main.\nC4: Given a ready autopilot pull request with no conflict whose red checks ask for a re-run, when the sweep decides, then the answer is `rerun`, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T10:01:58Z",
+  "policy": "DiluxOne/.github@fbb7df61fdac99f1326eb532aeaea5a930c27855",
+  "how": "own-bug"
+}
