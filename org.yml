@@ -29,14 +29,15 @@ identities:
 # admin (the sync refuses `admin-bypass: true` and an environment that
 # names neither). `engine-merge` holds dilux-gate's key (DX_GATE_PRIVATE_KEY,
 # DX_GATE_APP_ID); `release` holds dilux-release's (DILUX_RELEASE_PRIVATE_KEY)
-# and the release lane's secrets, and takes the engine's release tags too,
-# whose push publishes the GitHub Release (engine-release.yml).
+# and the release lane's secrets. Neither opens to a tag: a tag's run takes
+# its workflows from the tag's commit, and dilux-bot may still create
+# version tags, so a tag would reach dilux-release's key (engine-release.yml
+# writes the tag's notes with the run's own GITHUB_TOKEN instead).
 environments:
   engine-merge:
     branches: [main]
   release:
     branches: [main]
-    tags: ["v*.*.*"]
 # The private repository where security work happens (#194, #287): the
 # advisories' fixes, the patches, the nightly review, and where a
 # vulnerability posted in a public issue is moved, out of sight.

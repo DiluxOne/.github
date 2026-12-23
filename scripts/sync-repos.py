@@ -3740,8 +3740,9 @@ def org_drift(conf):
 # The environments of the central repository that hold a key (#1529):
 # org.yml `environments`, each limited to its branches and tags by custom
 # deployment policies and never bypassed by an admin. A key lives only
-# where main (or a release tag) opens it, so a pull request's code, or a
-# run from any other branch, never reaches it.
+# where main opens it, so a pull request's code, or a run from any other
+# branch or from a tag, never reaches it: a tag's run takes its workflows
+# from the tag's commit, which whoever may create the tag chose.
 def _raises(fn):
     try:
         fn()
@@ -3752,8 +3753,9 @@ def _raises(fn):
 
 def environments_conf(conf):
     """org.yml `environments` as {name: {branches, tags}}. Raises on one
-    that names no branch or tag (any branch could deploy) or asks for an
-    admin bypass: the sync never writes either."""
+    that names no branch (any branch could deploy), opens to a tag (a tag's
+    run takes its workflows from the tag's commit) or asks for an admin
+    bypass: the sync never writes any of them."""
     out = {}
     for name, spec in sorted(((conf or {}).get("environments") or {}).items()):
         spec = spec or {}
@@ -3761,8 +3763,10 @@ def environments_conf(conf):
             raise ValueError(f"org.yml environments.{name}: an admin may never bypass it (#1529)")
         branches = [str(b) for b in spec.get("branches") or []]
         tags = [str(t) for t in spec.get("tags") or []]
-        if not branches and not tags:
-            raise ValueError(f"org.yml environments.{name}: no branch or tag, so any branch could deploy to it (#1529)")
+        if tags:
+            raise ValueError(f"org.yml environments.{name}: a tag's run takes its workflows from the tag's commit, so no tag may open a key's environment (#1529)")
+        if not branches:
+            raise ValueError(f"org.yml environments.{name}: no branch, so any branch could deploy to it (#1529)")
         out[str(name)] = {"branches": branches, "tags": tags}
     return out
 
@@ -5336,7 +5340,9 @@ def environments_test(check):
     data = environments_conf(org.load())
     check("#1529 C3: org.yml names engine-merge and release", {"engine-merge", "release"} <= set(data), sorted(data))
     check("#1529 C3: each is limited to main", all(spec["branches"] == ["main"] for spec in data.values()), data)
-    check("#1529 C3: engine-merge takes no tag", data["engine-merge"]["tags"] == [], data["engine-merge"])
+    check("#1529 C3: no environment that holds a key opens to a tag", all(spec["tags"] == [] for spec in data.values()), data)
+    check("#1529 C3: an environment open to a tag is refused, never written",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": ["main"], "tags": ["v*.*.*"]}}})), "")
     body = environment_body(data["release"])
     check("#1529 C3: no admin bypasses it, and custom policies alone deploy",
           body == {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}, body)

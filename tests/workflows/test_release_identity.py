@@ -63,13 +63,14 @@ def test_the_watch_moves_v7_back_with_dilux_releases_token():
     assert envs and envs[0].get("DX_RELEASE_TOKEN") == f"${{{{ steps.{sid}.outputs.token }}}}"
 
 
-def test_the_engine_release_is_dilux_releases_in_release():
+def test_the_engine_release_never_reaches_dilux_releases_key():
+    """#1529 C4: a version tag's run takes its workflows from the tag's
+    commit, and dilux-bot may still create version tags, so the tag's
+    Release is written with the run's own GITHUB_TOKEN, outside `release`."""
     job = wf("engine-release.yml")["jobs"]["release"]
-    assert job.get("environment") == "release"
-    sid = release_token_step(job)
-    tokens = [(s.get("env") or {}).get("GH_TOKEN") for s in job["steps"] if "gh release" in str(s.get("run", ""))]
-    assert tokens == [f"${{{{ steps.{sid}.outputs.token }}}}"], tokens
-    assert "contents" not in (job.get("permissions") or {}) or job["permissions"]["contents"] == "read"
+    assert "environment" not in job
+    assert "DILUX_RELEASE" not in str(job)
+    assert (job.get("permissions") or {}).get("contents") == "write"
 
 
 def lane():

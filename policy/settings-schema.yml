@@ -168,10 +168,10 @@ files:
     - key: environments
       org: any
       repo: never
-      limit: "per environment of the central repository: `branches` and `tags` it may be deployed from; one that names neither, or `admin-bypass: true`, is refused"
+      limit: "per environment of the central repository: the `branches` it may be deployed from; one that names none, names `tags` (a tag's run takes its workflows from the tag's commit), or `admin-bypass: true`, is refused"
       read-by: [scripts/sync-repos.py]
       issue: "#1529"
-      says: "The environments of the central repository that hold a key, each deployable only from the branches and tags it names, never bypassed by an admin (`sync-repos.py environments`)."
+      says: "The environments of the central repository that hold a key, each deployable only from the branches it names, never from a tag, never bypassed by an admin (`sync-repos.py environments`)."
     - key: adopted-property
       org: any
       repo: never
