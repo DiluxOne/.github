@@ -117,7 +117,7 @@ class World:
                 self.files[ref]["families.yml"] = base64.b64decode(body["content"]).decode()
                 return ok({"content": {}}, 201)
         if path == f"{fam}/git/refs" and method == "POST":
-            name = body["ref"].split("refs/heads/", 1)[1]
+            name = body["ref"].removeprefix("refs/heads/")
             if name in self.files:
                 error(422)
             self.files[name] = dict(self.files["main"])
@@ -129,7 +129,7 @@ class World:
             if method == "POST":
                 self.pulls.append(body)
                 return ok({"number": 100 + len(self.pulls), "html_url": "u"}, 201)
-            head = query.get("head", "").split(":", 1)[-1]
+            _, _, head = query.get("head", "").rpartition(":")
             return ok([p for p in self.pulls if p["head"] == head])
         if path == f"{fam}/issues":
             if method == "POST":
