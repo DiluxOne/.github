@@ -196,6 +196,8 @@ jobs:
             state=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
             case $state in CLOSED|MERGED) echo "#$NUMBER is ${state,,}: a comment on it is no answer, and the autopilot stays out."; exit 0 ;; esac
             issue=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty')
+            # #1605: the one GitHub did not link the autopilot's own to.
+            [ -n "$issue" ] || issue=$(PR="$NUMBER" python3 .dx-central/scripts/autopilot.py closing-issue)
           fi
           [ -n "$issue" ] || exit 0
           # The question waits on the issue's board (#802); one that cannot
@@ -579,6 +581,8 @@ jobs:
         run: |
           set -euo pipefail
           issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty' || true)
+          # #1605: the one GitHub did not link the autopilot's own to.
+          [ -n "$issue" ] || issue=$(python3 .dx-central/scripts/autopilot.py closing-issue) || issue=""
           if why=$(NUMBER="$issue" python3 .dx-central/scripts/deciders.py may credits "$LOGIN"); then
             echo "ok=true" >> "$GITHUB_OUTPUT"; echo "$why"
           else
@@ -763,7 +767,9 @@ jobs:
           LOGIN: ${{ github.event.comment.user.login }}
         run: |
           set -euo pipefail
-          if ! issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty'); then
+          # #1605: GitHub's link, or the issue it did not link the autopilot's own to.
+          if ! issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty') \
+             || { [ -z "$issue" ] && ! issue=$(python3 .dx-central/scripts/autopilot.py closing-issue); }; then
             echo "::warning::The pull request's closing issue could not be read: $LOGIN is not taken to decide here."
             echo "decides=false" >> "$GITHUB_OUTPUT"
             exit 0

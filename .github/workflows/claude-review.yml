@@ -674,6 +674,7 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           KIND: ${{ steps.policy.outputs.kind }}
           GH_TOKEN: ${{ steps.bot.outputs.token }}
+          DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }} # whose pull request closing-issue reads (#1605)
         # The same script builds the brief for a review before the pull
         # request (scripts/local-review.sh), so both read the same rules.
         run: |
@@ -684,6 +685,8 @@ jobs:
           : > "$RUNNER_TEMP/criteria.md"
           : > "$RUNNER_TEMP/issue-body.md"; : > "$RUNNER_TEMP/issue-number.txt"
           closes=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | select(length == 1) | .[0]' 2>/dev/null || true)
+          # #1605: the one GitHub did not link the autopilot's own to.
+          [ -n "$closes" ] || closes=$(python3 .dx-central/scripts/autopilot.py closing-issue --only 2>/dev/null) || closes=""
           if [ -n "$closes" ]; then
             echo "$closes" > "$RUNNER_TEMP/issue-number.txt"
             gh issue view "$closes" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/issue-body.md" 2>/dev/null || : > "$RUNNER_TEMP/issue-body.md"
@@ -1689,6 +1692,8 @@ jobs:
               jq -r '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith("<!-- dx-review -->"))) | .body' "$t/comments.json" \
                 | grep -oP '<!-- dx-review-record \K.*(?= -->)' | tail -1 | jq -c --arg head "$SHA" 'select(.sha == $head)' > "$t/record.json" 2>/dev/null || : > "$t/record.json"
               issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | select(length == 1) | .[0]' 2>/dev/null || true)
+              # #1605: the one GitHub did not link the autopilot's own to.
+              [ -n "$issue" ] || issue=$(python3 .dx-central/scripts/autopilot.py closing-issue --only 2>/dev/null) || issue=""
               : > "$t/body.md"; : > "$t/issue-labels"
               if [ -n "$issue" ]; then
                 gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$t/body.md" || true
@@ -2015,6 +2020,8 @@ jobs:
           model=$(python3 -c 'import sys, yaml; d = (yaml.safe_load(open(sys.argv[1])) or {}).get("second-review") or {}; print(d.get("model", "")); print(d.get("effort", "high"))' .dx-central/policy/review-policy.default.yml)
           { echo "model=$(sed -n 1p <<<"$model")"; echo "effort=$(sed -n 2p <<<"$model")"; } >> "$GITHUB_OUTPUT"
           issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | select(length == 1) | .[0]' 2>/dev/null || true)
+          # #1605: the one GitHub did not link the autopilot's own to.
+          [ -n "$issue" ] || issue=$(python3 .dx-central/scripts/autopilot.py closing-issue --only 2>/dev/null) || issue=""
           : > "$RUNNER_TEMP/issue.md"
           [ -z "$issue" ] || gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/issue.md" || true
           REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" OUT=.dx-central/second-brief.md bash .dx-central/scripts/second-review-brief.sh
