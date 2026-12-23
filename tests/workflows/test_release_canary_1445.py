@@ -240,6 +240,41 @@ def test_the_watch_reads_the_canary_stage_from_the_lane_artifact_checked():
     assert lane.watched_release(old, canaries=["diluxone-fm"]).get("stage", "") in ("", None)
 
 
+# C4: a canary that fails ----------------------------------------------
+
+
+def test_a_canary_run_that_fails_puts_v7_canary_back_and_stops_the_release():
+    fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n", "gh release view": json.dumps({"body": "notes"})})
+    clock = Clock()
+    bad = lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=clock, minutes=30, every=120, root=".",
+                            read=watching([[canary_run()], [canary_run("failure")]]))
+    assert bad and bad.get("stopped") is True
+    assert clock.slept < 30 * 60
+    assert pushed(fake, "v7-canary") == [("git", "-C", ".", "push", f"--force-with-lease=refs/tags/v7-canary:{CANARY_SHA}", "origin", "refs/tags/v7-canary")]
+    assert fake.has("git", "-C", ".", "tag", "-f", "v7-canary", f"{OLD_CANARY}^{{commit}}")
+    assert pushed(fake, "v7") == []
+    issue = [c for c in fake.calls if c[:3] == ("gh", "api", "repos/O/.github/issues")]
+    assert issue and any("actions/runs/9" in str(a) for a in issue[0]) and "type=Bug" in issue[0]
+    edits = [c for c in fake.calls if c[:3] == ("gh", "release", "edit")]
+    assert edits and any("stopped at the canaries" in str(a) for a in edits[0])
+
+
+def test_a_canary_run_never_started_when_the_watch_ends_stops_it_too():
+    fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n", "gh release view": json.dumps({"body": "notes"})})
+    bad = lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=Clock(), minutes=30, every=120, root=".",
+                            read=watching([[canary_run("", "queued")]]))
+    assert bad and bad.get("stopped") is True
+    assert pushed(fake, "v7") == []
+
+
+def test_a_forks_run_in_a_canary_never_stops_a_release():
+    fork = canary_run("failure", event="pull_request", head_repository={"full_name": "someone/diluxone-fm"})
+    fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n"})
+    assert lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=Clock(), minutes=30, every=120, root=".",
+                             read=watching([[fork]])) is None
+    assert pushed(fake, "v7")
+
+
 # The wiring ------------------------------------------------------------
 
 

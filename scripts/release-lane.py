@@ -1297,9 +1297,41 @@ def canary_watch(p, repo, central, org_name, run=sh, sleep=time.sleep, minutes=3
 
 
 def canary_stop(p, failure, repo, run=sh, root="."):
-    """The release stopped at the canaries (#1445): not yet. Raises, and
-    `vN` does not move."""
-    raise RuntimeError(f"a run of a canary failed ({failure.get('html_url', '')}): {p['major']} does not move")
+    """The release stopped at the canaries (#1445): `vN-canary` back at
+    `canary_previous` with a lease on the release's canary commit (when
+    something else moved it first, it stays there, and the bug says so),
+    `vN` left where it is, a bug with the run's link, and the Release
+    says it stopped at the canaries. True when `vN-canary` went back."""
+    major, version, link = p["major"], p["version"], failure.get("html_url", "")
+    tag = f"{major}-canary"
+    try:
+        move(tag, p["canary_previous"], run, root, p["canary_commit"])
+        back = True
+    except RuntimeError:
+        if at_tag(tag, run, root) == p["canary_commit"]:
+            # Still the release's: the push failed for another reason.
+            raise
+        back = False
+    note = (f"The release stopped at the canaries: a run there failed ({link}); `{tag}` is back where it was and `{major}` did not move."
+            if back else f"The release stopped at the canaries: a run there failed ({link}); `{major}` did not move, and `{tag}` stays where something else moved it.")
+    bug = canary_bug(p, link, note)
+    open_bug(repo, bug["title"], bug["body"], run)
+    rel = as_release(run)
+    body = json.loads(rel("gh", "release", "view", version, "--repo", repo, "--json", "body") or "{}").get("body", "")
+    rel("gh", "release", "edit", version, "--repo", repo, "--notes", f"> {note}\n\n{body}")
+    return back
+
+
+def canary_bug(p, link, note):
+    """The canaries' watch's bug, in the issue schema's sections (#694,
+    #1445). Pure."""
+    major, version, canaries = p["major"], p["version"], ", ".join(p.get("canaries") or [])
+    return {"title": f"fix: {version} failed at the canaries; {major} did not move",
+            "body": bug_body(f"Within the canaries' watch of {version} ({canaries}), a run that calls the engine at `@{major}-canary` failed, was cancelled or never started: {link}\n\n{note}",
+                             f"Read the run {link}: it calls the engine at `@{major}-canary` (scripts/release-lane.py canary_failure).",
+                             f"{version} fails in a canary, so the release stopped there: every other repository stays on the release `{major}` points at.",
+                             [f"The cause of the failure in {link}, in the engine, fixed with a test that would have caught it, so the next release passes the canaries."],
+                             f"Given the fix, when the next release reaches the canaries, then no run there fails within the watch and `{major}` moves.")}
 
 
 def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, minutes=30, every=120, root=".", read=None):
