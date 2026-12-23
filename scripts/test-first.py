@@ -196,7 +196,11 @@ def problems(decl, ways):
         if not isinstance(entry, dict) or set(entry) - {"paths", "way", "check"}:
             out.append(f"{KEY}.tests[{i}]: `paths`, `way` and `check`, nothing else")
             continue
-        if "check" in entry and not (isinstance(entry["check"], str) and entry["check"].strip()):
+        check = entry.get("check")
+        # #1545: a name, or a non-empty list of alternatives (names or globs).
+        named = (isinstance(check, str) and check.strip()) or (
+            isinstance(check, list) and check and all(isinstance(c, str) and c.strip() for c in check))
+        if "check" in entry and not named:
             out.append(f"{KEY}.tests[{i}].check: the name of the required check that runs these tests")
         paths = entry.get("paths")
         if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p and not p.startswith("/") for p in paths):
@@ -694,6 +698,10 @@ def self_test():
     named = merged({"tests": [{"paths": ["t/*.py"], "way": "unit", "check": "tests / Unit"}, {"paths": ["u/*.py"], "way": "unit", "check": 3}]})
     check("#842 an entry may name the required check that runs it, a name", problems(named, {"unit": {}}),
           ["test-first.tests[1].check: the name of the required check that runs these tests"])
+    alts = merged({"tests": [{"paths": ["t/*.py"], "way": "unit", "check": ["a", "b *"]}, {"paths": ["u/*.py"], "way": "unit", "check": []},
+                             {"paths": ["v/*.py"], "way": "unit", "check": ["a", " "]}]})
+    check("#1545 a check may be a list of alternatives; an empty list or an empty name is refused",
+          [p.split(":")[0] for p in problems(alts, {"unit": {}})], ["test-first.tests[1].check", "test-first.tests[2].check"])
     check("C4: a scenario, a fixture or an expected output is never a test",
           tests_of(decl, ["tests/fixtures/test_x.py", "tests/release/test_s.py", "tests/a/test_b.py", "src/x.py"]),
           [("tests/a/test_b.py", "unit")])

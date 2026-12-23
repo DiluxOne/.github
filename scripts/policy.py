@@ -692,7 +692,10 @@ def settings_tests():
         check(f"pack {kind}: it declares its tests (test-first)", isinstance(tf, dict) and bool(tf.get("tests"))
               and all(isinstance(e, dict) and e.get("paths") and e.get("way") in ways
                       # #842: the required check that runs them, when it names one.
-                      and ("check" not in e or (isinstance(e["check"], str) and e["check"].strip())) for e in tf["tests"]), tf)
+                      # #1545: or a non-empty list of its alternatives.
+                      and ("check" not in e or (isinstance(e["check"], str) and e["check"].strip())
+                           or (isinstance(e["check"], list) and e["check"] and all(isinstance(c, str) and c.strip() for c in e["check"])))
+                      for e in tf["tests"]), tf)
     return failed
 
 

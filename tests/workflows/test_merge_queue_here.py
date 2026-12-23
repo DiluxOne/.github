@@ -60,7 +60,8 @@ def runs(job, ctx, results):
     needs = [needs] if isinstance(needs, str) else needs
     if not any(s in cond for s in STATUS) and any(results[n] != "success" for n in needs):
         return False
-    return not cond or bool(evaluate(cond, ctx))
+    ended = {f"needs.{n}.result": results[n] for n in needs}
+    return not cond or bool(evaluate(cond, Event({**ctx, **ended})))
 
 
 def order(jobs):

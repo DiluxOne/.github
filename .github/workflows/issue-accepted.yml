@@ -68,7 +68,13 @@ name: Issue accepted
 # the repository opens one. It never publishes: the release workflow does, once that pull request
 # merges, after checking the issue again (scripts/release-issue.py). It does
 # nothing while DX_AUTOPILOT is off. No receipt is written for it: the tag
-# and the GitHub release are the record.
+# and the GitHub release are the record. #1442: while an issue it is blocked
+# by is not done, or another issue of its milestone is open, it waits
+# (`release-issue.py waits`; its board's `release_wait` and `dependency`,
+# each blocker by its URL in the comment), and autopilot-sweep.yml starts
+# it again with dilux-bot's `autopilot:continue` once nothing is left. A
+# title `Release next` takes the version of what merged, and dilux-bot
+# renames the issue `Release X.Y.Z` when its pull request opens.
 #
 # A reproduced bug's issue, which the `bugfix-reproduced` lane accepted
 # (its lane decision on the receipts, #804, and its PRD sealed by
@@ -1453,13 +1459,18 @@ jobs:
     # `planned-release: auto`, #804); the step waits for that decision and
     # reads it, and stops without a word on a bot's release issue the plan
     # did not accept; publishing checks the planner's role again
-    # (scripts/release-issue.py verify). Everything goes
+    # (scripts/release-issue.py verify). Or the hourly sweep starts one
+    # that waited for what it depends on (#1442): dilux-bot's
+    # `autopilot:continue` on an accepted release issue, and the person is
+    # the one whose acceptance stands on the timeline (`release-issue.py
+    # accepter`), never the sender. Everything goes
     # through dilux-bot's token, so the caller's grants are not touched; no
     # code of the repository runs, only the organisation's scripts on its files.
     if: >-
       github.event_name == 'issues' && github.event.action == 'labeled' && contains(github.event.issue.labels.*.name, 'lane:release') &&
       ((github.event.label.name == inputs.label && github.event.sender.type != 'Bot') ||
-       (github.event.label.name == 'lane:release' && github.event.sender.login == vars.DX_BOT_LOGIN && github.event.issue.user.login == vars.DX_BOT_LOGIN && github.event.issue.milestone != null))
+       (github.event.label.name == 'lane:release' && github.event.sender.login == vars.DX_BOT_LOGIN && github.event.issue.user.login == vars.DX_BOT_LOGIN && github.event.issue.milestone != null) ||
+       (github.event.label.name == 'autopilot:continue' && github.event.sender.login == vars.DX_BOT_LOGIN && contains(github.event.issue.labels.*.name, inputs.label)))
     permissions: {}
     concurrency:
       group: release-pr-${{ github.repository }}
@@ -1514,6 +1525,10 @@ jobs:
           # On the planned path (#247) the decision is the milestone's planner's.
           PLANNED: ${{ github.event.label.name == 'lane:release' }}
           PLANNER: ${{ github.event.issue.milestone.creator.login }}
+          # #1442: the sweep's start of a release that waited (dilux-bot's
+          # `autopilot:continue`); the person is read from the timeline.
+          CONTINUED: ${{ github.event.label.name == 'autopilot:continue' }}
+          LABEL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           echo ".dx-central/" >> .git/info/exclude
@@ -1544,6 +1559,23 @@ jobs:
             done
             [ -n "$found" ] || { echo "#$NUMBER: not accepted by the plan; a person accepts it."; exit 0; }
           fi
+          # #1442: the sweep's continue comes off first, so the next one is
+          # a new event; who decides is the person whose acceptance stands
+          # on the timeline (a person, no rename since), never the sender.
+          if [ "$CONTINUED" = true ]; then
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
+            rc=0; accepter=$(python3 .dx-central/scripts/release-issue.py accepter) || rc=$?
+            if [ "$rc" -eq 2 ]; then
+              # Unread: it waits again, and the next sweep starts it again.
+              python3 .dx-central/scripts/receipts.py state set release_wait=true >/dev/null || true
+              echo "::warning::#$NUMBER: who accepted it could not be read; the next sweep starts it again."; exit 0
+            fi
+            if [ "$rc" -ne 0 ] || ! [[ "$accepter" =~ ^[A-Za-z0-9-]+$ ]]; then
+              say "**No release pull request:** nothing is left to wait for, but no person's acceptance of this issue stands ($accepter). A person with the admin or maintain role accepts it again (remove and add \`$LABEL\`)."
+              exit 0
+            fi
+            SENDER=$accepter
+          fi
           if [ "$(tr '[:upper:]' '[:lower:]' <<<"${DX_AUTOPILOT:-}")" = off ]; then
             say "**No release pull request:** the organisation's \`DX_AUTOPILOT\` is off, which stops every autonomous action. A maintainer prepares it by hand (the kind's command, \`scripts/release-markers.sh prepare\` for a plugin) in a pull request that closes this issue."
             exit 0
@@ -1557,6 +1589,21 @@ jobs:
             admin|maintain) ;;
             *) say "**No release pull request:** $who $([ "$PLANNED" = true ] && echo "planned this version" || echo "accepted this issue") with the role ${role:-unknown (it could not be read)} on the repository, and only a person with the admin or maintain role approves a release. One of them accepts it (add \`accepted\`)."; exit 0 ;;
           esac
+          # #1442: what it waits for, before anything is prepared: its
+          # blockers not done. Anything left (or a read that fails, which
+          # waits) goes on its board (`release_wait`, the refs; `dependency`,
+          # the first) and in the comment, each by its full URL; no branch,
+          # no pull request. The hourly sweep starts it once nothing is left.
+          rc=0; waits=$(python3 .dx-central/scripts/release-issue.py waits) || rc=$?
+          jq -e 'type == "array"' <<<"$waits" >/dev/null 2>&1 || { rc=2; waits='[{"ref": "", "why": "unreadable", "name": "its dependencies"}]'; }
+          if [ "$rc" -ne 0 ] || [ "$(jq -c . <<<"$waits")" != "[]" ]; then
+            refs=$(jq -c '[.[] | .ref | select(. != "")] | if length == 0 then true else . end' <<<"$waits")
+            first=$(jq -c '.[0].name // "its dependencies"' <<<"$waits")
+            python3 .dx-central/scripts/receipts.py state set "release_wait=$refs" "dependency=$first" >/dev/null \
+              || echo "::warning::#$NUMBER's board: its wait could not be written; the comment says it."
+            say "$(WAITS="$waits" python3 .dx-central/scripts/release-issue.py wait-words)"
+            exit 0
+          fi
           python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$BASE" --json > "$RUNNER_TEMP/next.json"
           rc=0
           TITLE="$TITLE" NUMBER="$NUMBER" NEXT_JSON="$RUNNER_TEMP/next.json" ROOT=. CENTRAL=.dx-central \
@@ -1570,6 +1617,16 @@ jobs:
           fi
           version=$(jq -r .version "$RUNNER_TEMP/plan.json"); branch=$(jq -r .branch "$RUNNER_TEMP/plan.json")
           title=$(jq -r .title "$RUNNER_TEMP/plan.json"); where=$(jq -r .publishes_to "$RUNNER_TEMP/plan.json")
+          # #1442: `Release next` is renamed `Release X.Y.Z` by dilux-bot once
+          # its pull request is there, the one rename after the acceptance
+          # judge() lets through, so the publishing run finds it by its version.
+          rename=$(jq -r '.rename // ""' "$RUNNER_TEMP/plan.json"); computed=""
+          [ -z "$rename" ] || computed=" ($version is the version the labels of what merged since the last one give; this issue is titled \`$rename\` now)"
+          retitle() {
+            [ -n "$rename" ] || return 0
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --title "$rename" >/dev/null \
+              || { computed=" ($version is the version the labels of what merged give, but this issue could not be renamed \`$rename\`: a person renames it and accepts it again, or the release finds no issue for $version)"; echo "::warning::#$NUMBER could not be renamed $rename."; }
+          }
           if git rev-parse -q --verify "refs/tags/$version^{commit}" >/dev/null; then
             say "**No release pull request:** $version is already released (its tag exists)."; exit 0
           fi
@@ -1582,7 +1639,8 @@ jobs:
             elif [ "${state:-}" = CLOSED ]; then
               say "**No release pull request:** the one for $version, $pr, was closed without merging and its branch \`$branch\` is still there. Delete that branch, then accept this issue again (remove and add \`accepted\`) for a new one."
             else
-              say "**The release pull request** for $version is already there: ${pr:-the branch \`$branch\`}. Merging it publishes $version to $where."
+              retitle
+              say "**The release pull request** for $version is already there: ${pr:-the branch \`$branch\`}. Merging it publishes $version to $where.$computed"
             fi
             exit 0
           fi
@@ -1607,7 +1665,8 @@ jobs:
           # Through the API, so GitHub signs the commit (#190).
           python3 .dx-central/scripts/api-commit.py push "$branch" --onto HEAD~1
           pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body "$(jq -r .body "$RUNNER_TEMP/plan.json")")
-          say "**The release pull request:** $pr. It goes through the checks and the review like any other; merging it publishes $version to $where, after the release workflow checks that a person accepted this issue and that its title still names $version."
+          retitle
+          say "**The release pull request:** $pr. It goes through the checks and the review like any other; merging it publishes $version to $where, after the release workflow checks that a person accepted this issue and that its title still names $version.$computed"
 
   lane:
     name: Accepted by policy

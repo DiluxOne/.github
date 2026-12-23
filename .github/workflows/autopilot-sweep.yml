@@ -49,7 +49,9 @@ name: Autopilot in step with main
 # run and two more; a failed one runs once more (two or more of one run,
 # and one whose run has a later attempt, through that run's
 # rerun-failed-jobs, unless it holds a red job the sweep leaves alone, as a
-# gate; a run already running is left to it, #1493); then a counted fix round
+# gate; a run already running is left to it, #1493; one whose failed jobs
+# GitHub will not retry is re-run whole, #1574; a ready one in conflict with
+# main gets the round that merges main instead, #1574); then a counted fix round
 # (`red_checks` on the issue's board, with the check's time limit and how
 # long it ran, which the round reads first). One that passed the second
 # time is named on the pull request's board (`passed_second`, both runs'
@@ -194,6 +196,12 @@ name: Autopilot in step with main
 # concurrency group autopilot-sweep-<owner/name>, never cancelled; a
 # dispatch while that repository's sweep runs waits behind it, and GitHub
 # keeps the newest pending one, which recomputes everything from GitHub.
+#
+# An accepted release issue that waited for what it depends on (#1442: an
+# issue it is blocked by, or another open issue of its milestone; its
+# board's `release_wait`, written by issue-accepted.yml's `release` job) is
+# read again each sweep ("Start a waiting release"), and once nothing is
+# left dilux-bot adds `autopilot:continue`, which starts that job again.
 #
 # It runs none of the caller's code: the engine's scripts, cloned at the
 # commit this workflow runs from (job.workflow_sha) into .dx-central.
@@ -1232,6 +1240,51 @@ jobs:
           [ -z "$failed" ] || echo "::error::the missed start could not be asked for, or its loss said, on$failed."
           [ -z "$short" ] || echo "::error::${short#; }."
           [ -z "$failed$short" ] || exit 1
+
+      # #1442: an accepted release issue that waited for what it depends on
+      # (`release_wait` on its board, written by issue-accepted.yml's
+      # `release` job; "Start a missed one" leaves release issues out). Its
+      # relation is guarded against its seal, then `release-issue.py waits`
+      # reads it again: once nothing is left (a read that fails waits), its
+      # wait comes off the board and dilux-bot adds `autopilot:continue`,
+      # which starts the `release` job again; that job takes the person who
+      # accepted it from the timeline, never the sender. Nobody's step.
+      - name: Start a waiting release
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          test -f .dx-central/scripts/release-issue.py || exit 0
+          repo=$REPO
+          if ! gh issue list --repo "$repo" --state open --label "lane:release" --label accepted --limit 100 --json number > "$RUNNER_TEMP/releases.json"; then
+            echo "::error::$repo: its accepted release issues could not be listed; a waiting one starts on the next sweep."; exit 1
+          fi
+          failed=""
+          for n in $(jq -r '.[].number | numbers' "$RUNNER_TEMP/releases.json"); do
+            on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n")
+            board=$("${on[@]}" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; continue; }
+            [ "$(jq -r '.release_wait // false | if . == false or . == [] or . == "" then "no" else "yes" end' <<<"$board")" = yes ] || continue
+            "${on[@]}" python3 .dx-central/scripts/depends.py guard || echo "::warning::$repo#$n: its relation could not be guarded; it still waits."
+            rc=0; waits=$("${on[@]}" python3 .dx-central/scripts/release-issue.py waits) || rc=$?
+            if [ "$rc" -ne 0 ] || [ "$(jq -c . <<<"$waits" 2>/dev/null)" != "[]" ]; then
+              echo "$repo#$n: the release still waits: $(jq -r '[.[] | .name] | join(", ")' <<<"$waits" 2>/dev/null || echo "what it depends on could not be read")"
+              continue
+            fi
+            if ! "${on[@]}" python3 .dx-central/scripts/receipts.py state set release_wait= dependency= >/dev/null; then
+              echo "::warning::$repo#$n: its wait could not come off its board; the next sweep starts it."; continue
+            fi
+            gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+            gh issue edit "$n" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
+            if gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null; then
+              echo "$repo#$n: nothing left to wait for: its release pull request is started."; continue
+            fi
+            echo "::warning::$repo#$n: its release could not be started; its wait goes back on its board."
+            "${on[@]}" python3 .dx-central/scripts/receipts.py state set "release_wait=$(jq -c '.release_wait' <<<"$board")" >/dev/null || true
+            failed="$failed $repo#$n"
+          done
+          [ -z "$failed" ] || { echo "::error::a waiting release could not be started on$failed."; exit 1; }
 
       # #1437: the items its loops could not read. More than half of them
       # unread fails the job, with their names: a broken engine release

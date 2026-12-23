@@ -8,12 +8,16 @@
  * uses. Copied to the repository's root by the `browser-network` way's
  * setup (kinds/wordpress-plugin/pack.yml), never committed.
  */
+import { existsSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 import base from './playwright.network.config';
 
 const E2E = './tests/e2e';
+// #1545: a repository whose specs are under tests/E2E/, and that has no
+// tests/e2e/, runs them from there.
+const DIR = !existsSync(E2E) && existsSync('./tests/E2E') ? './tests/E2E' : E2E;
 const all = base.projects ?? [];
-const SAMPLE = 'tests/e2e/network/x.spec.ts';
+const SAMPLE = `${DIR.slice(2)}/network/x.spec.ts`;
 
 // Whether a project's testMatch takes a spec: a RegExp is tested, a glob is
 // matched against the sample path or any tail of it, a list takes it when
@@ -67,7 +71,7 @@ const chromium = spec ?? all.find((p) => p.name === 'chromium');
 
 export default defineConfig({
 	...base,
-	testDir: E2E,
+	testDir: DIR,
 	retries: 0,
 	// build/ is the one folder the confined user can write.
 	outputDir: 'build/dx-repro-results',
@@ -79,7 +83,7 @@ export default defineConfig({
 			name: 'chromium',
 			// A network spec and a reproduction under tests/e2e/network/repro/
 			// are inside it.
-			testDir: spec?.testDir ?? base.testDir ?? E2E,
+			testDir: spec?.testDir ?? base.testDir ?? DIR,
 			testMatch: /\.spec\.ts$/,
 			testIgnore: [],
 			use: { ...devices['Desktop Chrome'], ...(chromium?.use ?? {}) },

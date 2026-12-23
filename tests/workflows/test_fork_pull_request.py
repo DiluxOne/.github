@@ -287,5 +287,5 @@ def test_every_repository_gets_the_fork_caller():
     assert "issues-fork.yml" in load(ROOT / "kinds/engine-test/pack.yml")["callers"]
     props = json.loads((ROOT / "workflow-templates/issues-fork.properties.json").read_text(encoding="utf-8"))
     assert props["name"] and props["description"]
-    scripts = load(WF / "pull-request.yml")["jobs"]["scripts"]["steps"]
+    scripts = load(WF / "pull-request.yml")["jobs"]["scripts-1"]["steps"]
     assert any(s.get("run") == "python3 scripts/fork-pr.py --test" for s in scripts)

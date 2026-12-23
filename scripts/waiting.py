@@ -276,8 +276,8 @@ def checks_state(rollup):
 # gate's (#956) and "Test first"'s jobs (#972, an organisation check in
 # every repository), and in the central repository (its own
 # pull-request.yml) actionlint and the scripts too. A repository's own workflow is not among them: nothing re-runs it.
-FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)")
-CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)")
+FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
+CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
 FIX_ROUND, ROUNDS_SPENT = "the autopilot's fix round", "its checks fail after its rounds"
 # #1392 C9: a check of the repository's own that failed on an autopilot
 # pull request is the hourly sweep's (autopilot.py head-checks: run again,
@@ -709,6 +709,17 @@ def closed_hold(board):
     return hold if isinstance(hold, dict) and isinstance(hold.get("pr"), int) else None
 
 
+def hold_after_question(board):
+    """Whether the board's `closed_hold` (#1538) came after its `asked`
+    (#1563): both ISO 8601 UTC time strings, compared as strings, as
+    answered_after does. A question asked before a person closed the pull
+    request can no longer be answered usefully, so the hold goes first; a
+    question asked after it, a hold with no `at` or an `asked` with no time
+    (the legacy label) leave the question first. Pure."""
+    at, when = (closed_hold(board) or {}).get("at"), board.get("asked")
+    return isinstance(at, str) and isinstance(when, str) and bool(at) and bool(when) and at > when
+
+
 # #1459: an accepted issue the fit check found incomplete.
 ANSWERS = "its answers"
 
@@ -725,6 +736,12 @@ def issue_blocker(issue, deciders=None):
     board, intact = board_of(issue)
     if not intact:
         return BOARD_EDITED, MAINTAINER
+    # #1487: a lane's acceptance (lane_accepted) is an acceptance.
+    accepted = "accepted" in labels or issue.get("laneAccepted") is True
+    # #1563: a question asked before a person closed its pull request
+    # unmerged gives way to the hold, which says what moves the issue.
+    if accepted and hold_after_question(board) and not started(issue):
+        return CLOSED_HOLD, MAINTAINER
     if asked(issue, board, deciders):
         return "its question", MAINTAINER
     if "claimed" in labels:
@@ -737,8 +754,6 @@ def issue_blocker(issue, deciders=None):
         return "completing it", AUTHOR
     if "needs-info" in labels:
         return "the answer", AUTHOR
-    # #1487: a lane's acceptance (lane_accepted) is an acceptance.
-    accepted = "accepted" in labels or issue.get("laneAccepted") is True
     if not accepted and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
     if accepted and closed_hold(board) and not started(issue):

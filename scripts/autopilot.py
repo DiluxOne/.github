@@ -902,22 +902,96 @@ def bug_refusal(repo, lane, issue_type, policy_path):
 TEST_FIRST_CHECK = "test-first / Test first"
 
 
-def check_of(decl, path, pr_type):
-    """The required check that runs the test at PATH (#842), from the
-    `test-first:` declaration DECL (scripts/test-first.py, read at the
-    base): its entry's `check:`, else "test-first / Test first" for a `fix`
-    or `feat` pull request (PR_TYPE); None when no entry holds it, it is
-    one of `not-tests`, or nothing runs it. Pure."""
+def entry_of(decl, path):
+    """The `test-first:` entry of DECL that holds the test at PATH (the
+    first whose paths match), None when none does or it is one of
+    `not-tests`. Pure."""
     if not isinstance(decl, dict):
         return None
     if any(test_first.glob_match(path, g) for g in decl.get("not-tests") or []):
         return None
     for entry in decl.get("tests") or []:
         if isinstance(entry, dict) and any(test_first.glob_match(path, g) for g in entry.get("paths") or []):
-            if isinstance(entry.get("check"), str) and entry["check"].strip():
-                return entry["check"]
-            return TEST_FIRST_CHECK if pr_type in test_first.TESTED else None
+            return entry
     return None
+
+
+def check_alternatives(entry):
+    """The `check:` of a `test-first:` ENTRY as its alternatives (#1545): a
+    name, or a list of names or globs; [] when it names none. Pure."""
+    check = (entry or {}).get("check")
+    if isinstance(check, str):
+        check = [check]
+    return [c.strip() for c in check if isinstance(c, str) and c.strip()] if isinstance(check, list) else []
+
+
+def check_matches(pattern, name):
+    """Whether the check NAME is PATTERN, where `*` is any run of characters
+    but `/` (#1545: `tests / E2E (*)` never takes a shard's `E2E (single)
+    shard 1/3`). Pure."""
+    rx = "[^/]*".join(re.escape(part) for part in str(pattern).split("*"))
+    return re.fullmatch(rx, str(name or "")) is not None
+
+
+def check_of(decl, path, pr_type):
+    """The required check that runs the test at PATH (#842), from the
+    `test-first:` declaration DECL (scripts/test-first.py, read at the
+    base): its entry's `check:` (its first alternative, #1545), else "test-
+    first / Test first" for a `fix` or `feat` pull request (PR_TYPE); None
+    when no entry holds it, it is one of `not-tests`, or nothing runs it.
+    Pure."""
+    entry = entry_of(decl, path)
+    if entry is None:
+        return None
+    alts = check_alternatives(entry)
+    if alts:
+        return alts[0]
+    return TEST_FIRST_CHECK if pr_type in test_first.TESTED else None
+
+
+def check_names(decl, path, pr_type, required):
+    """The required checks that run the test at PATH (#1545), resolved
+    against REQUIRED, the repository's own: the first of its entry's
+    `check:` alternatives that names at least one required check wins, and
+    the check is every required name it matches (a plain name: itself);
+    [] when none is required; None when nothing runs it (check_of). Pure."""
+    entry = entry_of(decl, path)
+    if entry is None:
+        return None
+    alts = check_alternatives(entry) or ([TEST_FIRST_CHECK] if pr_type in test_first.TESTED else [])
+    if not alts:
+        return None
+    required = sorted(set(required or []))
+    for alt in alts:
+        names = [n for n in required if check_matches(alt, n)]
+        if names:
+            return names
+    return []
+
+
+def check_problem(decl, path, pr_type, required, checks, at):
+    """Why no required check proves the test at PATH at the head (#842,
+    #1545), "" when every check it resolves to (check_names) concluded
+    `success` in CHECKS. The reason names the first that did not. Pure."""
+    names = check_names(decl, path, pr_type, required)
+    if names is None:
+        entry = entry_of(decl, path)
+        if entry is not None:
+            where = ", ".join(f"`{g}`" for g in entry.get("paths") or [])
+            return (f"the `test-first:` entry for {where} names no `check:` (data of the kind's pack or of the repository's "
+                    ".github/review-policy.yml, not something the pull request can fix)")
+        return f"no required check runs `{path}`"
+    if not names:
+        return f"`{check_of(decl, path, pr_type)}` is not a required check"
+    for name in names:
+        if checks.get(name) == "success":
+            continue
+        if name not in checks:
+            return f"`{name}` did not run{at}"
+        if checks.get(name) in (None, "pending"):
+            return f"`{name}` is pending{at}"
+        return f"`{name}` concluded {checks[name]}{at}"
+    return ""
 
 
 def head_checks(rows):
@@ -1011,20 +1085,11 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
             continue
         why = []
         for p in present:
-            check = check_of(decl, p, pr_type)
-            if check is None:
-                why.append(f"{i}: no required check runs `{p}`")
-            elif check not in (required or []):
-                why.append(f"{i}: `{check}` is not a required check")
-            elif checks.get(check) == "success":
+            problem = check_problem(decl, p, pr_type, required, checks, at)
+            if not problem:
                 why = []
                 break
-            elif check not in checks:
-                why.append(f"{i}: `{check}` did not run{at}")
-            elif checks.get(check) in (None, "pending"):
-                why.append(f"{i}: `{check}` is pending{at}")
-            else:
-                why.append(f"{i}: `{check}` concluded {checks[check]}{at}")
+            why.append(f"{i}: {problem}")
         if why:
             unmet.append((i, why[0]))
     return unmet
@@ -1057,18 +1122,7 @@ def test_run_problem(path, head_files, changed, checks, required, decl, pr_type,
         return f"`{path}` is not a test the pull request adds or changes"
     if checks is None:
         return ""
-    check = check_of(decl, path, pr_type)
-    if check is None:
-        return f"no required check runs `{path}`"
-    if check not in (required or []):
-        return f"`{check}` is not a required check"
-    if checks.get(check) == "success":
-        return ""
-    if check not in checks:
-        return f"`{check}` did not run{at}"
-    if checks.get(check) in (None, "pending"):
-        return f"`{check}` is pending{at}"
-    return f"`{check}` concluded {checks[check]}{at}"
+    return check_problem(decl, path, pr_type, required, checks, at)
 
 
 def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second):
@@ -2483,7 +2537,7 @@ def rollup_rest(read, repo, number, rollup, head=""):
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
 # changes, so a verdict an older engine gave is decided again.
-DECIDE_VERSION = "1391.1"
+DECIDE_VERSION = "1545.1"
 
 
 def verdict_digest(text=None, version=DECIDE_VERSION):
@@ -4343,6 +4397,13 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     # on its own).
     if isinstance(head_steps, list) and head_steps:
         what, why = head_steps_step(head_steps, pr, labels, issue_labels, pr_board)
+        if what == "rerun" and not pr.get("isDraft", True) and str(pr.get("mergeStateStatus") or "").upper() == "DIRTY":
+            # #1574: ready and in conflict: the round that merges main goes
+            # first, and its new head runs every check again. With no round
+            # to start, the re-run stays.
+            step = sweep_step(pr, issue_labels, runs, cap, red_closed, checks_failed, main_moved, idle_hours, own_failed, pr_board)
+            if step[0] == "continue":
+                return step
         if what or why:
             return what, why
     if pr.get("isDraft", True) and red_closed and "needs-human" not in labels and "autopilot:continue" not in issue_labels:
@@ -7203,7 +7264,7 @@ def queue_bug_comment(repo, pr, check, runs):
 # actionlint and the scripts. A repository's own workflow is not among
 # them: nothing re-runs it.
 CHECKS_LOG = "checks.md"
-FIX_JOBS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)")
+FIX_JOBS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
 TEST_FIRST_JOB = "test-first /"
 LOG_HEADING = re.compile(r"^## (.+?) \(", re.M)
 REVIEW_JOB = "review /"
@@ -7287,13 +7348,24 @@ def cancelled_gates(jobs):
 def with_timeouts(jobs, said):
     """The run's jobs, each cancelled gate whose annotations or log (`said`,
     {job id: text}) say its time limit cancelled it taken as `timed_out`,
-    with that line as `timeout`, so checks_failed counts it (#1286). Pure."""
+    with that line as `timeout`, so checks_failed counts it (#1286); a
+    check red only for its cancelled shards is cancelled as they are. Pure."""
     gates = {id(j) for j in cancelled_gates(jobs)}
     out = []
     for j in jobs or []:
         line = time_limit_line((said or {}).get(j.get("id"), "")) if id(j) in gates else ""
         out.append(dict(j, conclusion="timed_out", timeout=line) if line else j)
-    return out
+    return [dict(j, conclusion="cancelled") if gathers_cancelled(j, out) else j for j in out]
+
+
+def gathers_cancelled(job, jobs):
+    """Whether JOB is a check that gathers shards ("<its name> / shard K of
+    N", #1509) and is red only because a shard was cancelled: none of them
+    failed or ran out of time. Pure."""
+    if job.get("conclusion") != "failure":
+        return False
+    ended = {j.get("conclusion") for j in jobs if str(j.get("name") or "").startswith(f"{job.get('name')} / shard ")}
+    return "cancelled" in ended and not ended & {"failure", "timed_out"}
 
 
 def cancelled_why(jobs):
@@ -7879,9 +7951,8 @@ def untested_of(body, decl, pr_type, required):
         if not m:
             continue
         for p in (p for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", line) if TESTISH.search(p)):
-            check = check_of(decl, p, pr_type)
-            if check is None or check not in (required or []):
-                out.append({"id": m.group(1), "test": p, "check": check or ""})
+            if not check_names(decl, p, pr_type, required):
+                out.append({"id": m.group(1), "test": p, "check": check_of(decl, p, pr_type) or ""})
     return out
 
 
@@ -11194,6 +11265,14 @@ Clamp the value in Sum::add.
     check("#1345 C3 next-step: a fix round at the refused head only",
           [next_step({"issue": {}, "lane": "x", "round": 1, "pr": {"author_is_bot": True, "draft": False, "head": h, "refusal_fix_head": "h"}})["action"]
            for h in ("h", "g")], ["fix", "none"])
+    gd = {"tests": [{"paths": ["u/**"], "way": "unit", "check": ["checks / Unit tests", "checks / PHP * unit tests"]},
+                    {"paths": ["e/**"], "way": "browser", "check": ["tests / E2E (Playwright)", "tests / E2E (*)"]}]}
+    check("#1545 check_names: the first alternative that is required wins, a glob takes every required name it matches but `/`",
+          (check_names(gd, "u/a.php", "fix", ["checks / Unit tests", "checks / PHP 8.3 unit tests"]),
+           check_names(gd, "u/a.php", "fix", ["checks / PHP 8.4 unit tests", "checks / PHP 8.3 unit tests"]),
+           check_names(gd, "e/a.ts", "fix", ["tests / E2E (single)", "tests / E2E (single) shard 1/3"]),
+           check_names(gd, "e/a.ts", "fix", ["x"]), check_names(gd, "z/a.ts", "fix", ["x"])),
+          (["checks / Unit tests"], ["checks / PHP 8.3 unit tests", "checks / PHP 8.4 unit tests"], ["tests / E2E (single)"], [], None))
     check("#1345 C4 untested_of: a test no check maps, or mapped to one the base does not require; the prompt names them",
           (untested_of("### Spec: tests\n\n- C1 → tests/a.py\n- C2 → e2e/b.spec.ts\n", {"tests": [{"paths": ["tests/**"], "check": "u"}]}, "feat", ["u"]),
            "`e2e/b.spec.ts`" in untested_text({"untested": [{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], "required": ["u"]})),
@@ -13949,7 +14028,10 @@ def job_limit(workflow_text, job_name):
     if not isinstance(jobs, dict):
         return None
     wanted = {str(job_name or "").strip(), str(job_name or "").split(" / ")[-1].strip(), str(job_name or "").split(" / ")[0].strip()}
-    for key, job in jobs.items():
+    # A job of that very name first: "Scripts (self-tests) / shard 1 of 5" is
+    # a job of its own, not the one its first part names (#1509).
+    exact = {k: j for k, j in jobs.items() if isinstance(j, dict) and str(j.get("name") or k) == str(job_name or "").strip()}
+    for key, job in (exact or jobs).items():
         if not isinstance(job, dict):
             continue
         name = str(job.get("name") or key)
@@ -14055,12 +14137,26 @@ def _refused(err, why):
     return "403" in str(err) and why in str(err).lower()
 
 
+def _next_rerun(path, step, err):
+    """The wider re-run to ask for after GitHub refused PATH's with ERR, ""
+    for none: a job of an earlier attempt goes through its run's failed jobs
+    (#1493, never an `alone` one), and a run whose failed jobs cannot be
+    retried, its latest attempt cancelled before it had a job, runs whole
+    (#1574). Pure."""
+    if path.startswith("jobs/") and step.get("run_id") and not step.get("alone") and _refused(err, "current attempt"):
+        return f"runs/{step['run_id']}/rerun-failed-jobs"
+    if path.endswith("/rerun-failed-jobs") and _refused(err, "this workflow run cannot be retried"):
+        return path.removesuffix("-failed-jobs")
+    return ""
+
+
 def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     """What the sweep does with head_check_steps' answer (#1392): every
     `rerun` posted once (a job's, or a whole run's; two failed jobs or more
     of one run, and a job whose run has a later attempt, through that run's
     `rerun-failed-jobs`, unless the step is `alone`, #1493: GitHub refuses the second job of a run
-    already running, which is no failure here), the `fix` steps'
+    already running, which is no failure here; the whole run when GitHub
+    refuses its failed jobs, #1574), the `fix` steps'
     checks on the issue's board (`red_checks`, with the head) with their
     output in `red_checks_log`, and a `passed-second` on the pull request's
     board. One line per act on stdout. Returns the acts that failed."""
@@ -14085,13 +14181,14 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     for path, of in asks.items():
         names = ", ".join(dict.fromkeys(f"`{s.get('check')}`" for s in of))
         try:
-            try:
-                call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
-            except RuntimeError as err:
-                if not (path.startswith("jobs/") and of[0].get("run_id") and not of[0].get("alone") and _refused(err, "current attempt")):
-                    raise
-                path = f"runs/{of[0]['run_id']}/rerun-failed-jobs"
-                call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
+            while True:
+                try:
+                    call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
+                    break
+                except RuntimeError as err:
+                    path = _next_rerun(path, of[0], err)
+                    if not path:
+                        raise
             print(f"{repo}#{pr}: re-ran {names} ({path}, {of[0].get('url') or 'no link'}): {'; '.join(dict.fromkeys(str(s.get('why')) for s in of))}")
         except RuntimeError as err:
             if _refused(err, "already running"):

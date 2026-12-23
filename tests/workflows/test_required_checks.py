@@ -105,7 +105,9 @@ def test_both_required_checks_run_on_every_pull_request():
     assert set(on["types"]) >= {"opened", "synchronize", "reopened", "ready_for_review"}
     jobs = wf["jobs"]
     assert jobs["scripts"]["name"] == "Scripts (self-tests)"
-    assert "if" not in jobs["scripts"]
+    # It gathers its shards (#1509): never skipped, which would count as passed.
+    assert jobs["scripts"]["if"] == "always()"
+    assert all("if" not in jobs[shard] for shard in jobs["scripts"]["needs"])
     assert jobs["test-first"]["if"] == "github.event_name == 'pull_request'"
     assert jobs["test-first"]["uses"] == "./.github/workflows/test-first.yml"
     assert evaluate(jobs["test-first"]["if"], {"github.event_name": "pull_request"}) is True
