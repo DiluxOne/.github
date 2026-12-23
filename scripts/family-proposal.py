@@ -14,7 +14,7 @@ puts a repository in a family.
 
 A maintainer decides: the proposal is one issue in the private repository of
 the list, with its table; nothing is written to `families.yml` before they
-accept it (docs/families.md).
+accept it (docs/agents.md, "A family of repositories"; docs/workflows.md, org-drift.yml).
 
 The daily job (org-drift.yml, `family-proposal`) runs it in three steps,
 sharing DIR; OWNER is the organisation, FAMILIES_TOKEN writes the list's
@@ -331,7 +331,9 @@ def scan(state, listing, read, owner="", unread=None):
     proposal is never made twice. No model runs here. A READ that raises
     (a refused read, GitHubError) records no sha: the repository keeps the
     evidence it had, or none and no sha when it is new, and is read again
-    on the next run; its name goes to UNREAD when a list is given."""
+    on the next run; its name goes to UNREAD when a list is given. So does
+    a LISTING item marked `unread` (its default branch's lookup failed),
+    which is not read at all."""
     state = json.loads(json.dumps(state or {}))
     old = state.get("repos") or {}
     repos = {}
@@ -341,6 +343,8 @@ def scan(state, listing, read, owner="", unread=None):
             repos[name] = old[name]
             continue
         try:
+            if item.get("unread"):
+                raise GitHubError(f"{name}: its default branch could not be read")
             files = read(name, sha) or {}
         except GitHubError:
             if unread is not None:
@@ -508,18 +512,24 @@ def body_of(state, owner=""):
 def listing_of(token, owner, opener=None):
     """Every repository the App is installed on, but the list's own and the
     archived ones: [{repo, sha, description}], the sha its default branch's
-    head ("" when it has none)."""
+    head ("" when it has none). A lookup refused for any reason but absence
+    (a rate limit, a 5xx) or answered with no sha marks the repository
+    `unread`: `scan` keeps the evidence it had, never "nothing found"."""
     out = []
     for r in pages(token, "/installation/repositories", "repositories", opener):
         name = r.get("name") or ""
         if not name or name == LIST_REPO or r.get("archived"):
             continue
+        item = {"repo": name, "sha": "", "description": r.get("description") or ""}
         try:
-            sha = call(token, "GET", f"/repos/{owner}/{name}/branches/{urllib.parse.quote(r.get('default_branch') or 'main')}",
-                       opener=opener)["commit"]["sha"]
-        except (GitHubError, KeyError, TypeError):
-            sha = ""
-        out.append({"repo": name, "sha": sha, "description": r.get("description") or ""})
+            item["sha"] = call(token, "GET", f"/repos/{owner}/{name}/branches/{urllib.parse.quote(r.get('default_branch') or 'main')}",
+                               opener=opener)["commit"]["sha"]
+        except GitHubError as err:
+            if err.status not in ABSENT:
+                item["unread"] = True
+        except (KeyError, TypeError):
+            item["unread"] = True
+        out.append(item)
     return sorted(out, key=lambda r: r["repo"])
 
 
@@ -1034,6 +1044,23 @@ def _test():
     st2, _ = scan(st, [{"repo": "core", "sha": "s9"}, {"repo": "late", "sha": "l1"}], refused, unread=missed)
     check("a refused read keeps the old evidence and records no new sha",
           (st2["repos"]["core"], st2["repos"]["late"]["sha"], missed), (st["repos"]["core"], "", ["core", "late"]))
+    missed, asked = [], []
+    st3, _ = scan(st, [{"repo": "core", "sha": "", "unread": True}],
+                  lambda repo, sha: asked.append(repo) or {}, unread=missed)
+    check("a failed branch lookup keeps the old evidence and reads nothing",
+          (st3["repos"]["core"], asked, missed), (st["repos"]["core"], [], ["core"]))
+    import io
+    def branch(status):
+        def opener(req, timeout=30):
+            if "/branches/" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, status, "x", {}, io.BytesIO(b"{}"))
+            body = io.BytesIO(json.dumps({"repositories": [{"name": "core", "default_branch": "main"}]}).encode())
+            body.status, body.headers = 200, {}
+            return body
+        return opener
+    check("only an absent branch is an empty repository",
+          [listing_of("t", "o", branch(code))[0].get("unread", False) for code in (409, 404, 403, 422)],
+          [False, False, True, True])
     check("the state reads back", state_of(body_of({"repos": {}, "seen": 3})), {"repos": {}, "seen": 3})
     for f in fails:
         print("FAIL", f)

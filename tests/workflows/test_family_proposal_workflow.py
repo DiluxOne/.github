@@ -57,6 +57,7 @@ class World:
         self.log = []
         self.refuse_pulls = 0
         self.refuse_reads = {}
+        self.refuse_branches = {}
         self.refuse_comments = 0
         self.refuse_patches = 0
 
@@ -93,6 +94,9 @@ class World:
             return ok({"default_branch": "main", "private": False})
         m = re.fullmatch(rf"/repos/{OWNER}/([^/]+)/branches/main", path)
         if m and m.group(1) in self.repos:
+            if self.refuse_branches.get(m.group(1)):
+                self.refuse_branches[m.group(1)] -= 1
+                error(403)
             return ok({"commit": {"sha": self.repos[m.group(1)]["sha"]}})
         m = re.fullmatch(rf"{fam}/git/ref/heads/(.+)", path)
         if m:
@@ -444,6 +448,36 @@ def test_the_model_writes_its_answer_file_alone_and_runs_no_script():
 def test_c4_the_budget_is_in_policy():
     pol = yaml.safe_load((ROOT / "policy" / "autonomy.yml").read_text(encoding="utf-8"))
     assert isinstance(pol["budgets-usd"].get("families-proposal"), (int, float))
+
+
+def test_a_failed_branch_lookup_is_not_recorded_as_no_evidence(tmp_path):
+    """The review of #1600: a refused lookup of a repository's default
+    branch (a rate limit) was taken for an empty repository, its evidence
+    dropped, the table redrawn and a pending `accepted` taken off. Here the
+    table, its fingerprint and the label stay, the repository is named as
+    unread, and the next day it is read again as it was."""
+    mod, world = proposal(), World()
+    day(mod, world, tmp_path, 1)
+    number = world.issues[0]["number"]
+    before = world.issues[0]["body"]
+    table = before.split("<!--")[0]
+    proposed = mod.state_of(before)["proposed"]
+    world.label(number, "boss")
+    world.refuse_branches["addon"] = 1
+    day(mod, world, tmp_path, 2)
+    after = world.issues[0]["body"]
+    assert after.split("<!--")[0] == table, after
+    state = mod.state_of(after)
+    assert state["proposed"] == proposed
+    assert state["repos"]["addon"]["sha"] == "a1" and state["repos"]["addon"]["facts"], state["repos"]["addon"]
+    assert {"name": "accepted"} in world.issue(number)["labels"]
+    said = [c["body"] for c in world.comments.get(number, [])]
+    assert any("could not be read" in b and "addon" in b for b in said), said
+    assert not any("redrawn" in b for b in said), said
+    assert len(world.pulls) == 1, "the pending acceptance went on"
+    day(mod, world, tmp_path, 3)
+    assert mod.state_of(world.issues[0]["body"])["proposed"] == proposed
+    assert len(world.pulls) == 1
 
 
 def test_a_new_proposal_after_a_finished_round_waits_for_its_own_acceptance(tmp_path):
