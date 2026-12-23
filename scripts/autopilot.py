@@ -2715,17 +2715,27 @@ def kept_rereview(repo, n, head, base, board):
     (UNJUDGED), and the head was reached since the last verdict, not
     blocking, with no change of its own (kept_since): its reviews were
     spent when an empty commit or a merge of main moved it, before the
-    verdict was carried. `kept_rereview_head` on its board is written after
+    verdict was carried. Also when commits of its own changed it, for the
+    autopilot's own with every criterion met (#1593): nothing else is left
+    but to review its last commit, within the ceiling of what its reviews
+    may cost (claude-review.yml `over-budget`). `kept_rereview_head` on its board is written after
     the ask, so one that failed is tried again. True when it asked. Raises
     when GitHub cannot be read or written."""
     if board.get("person_merges") != UNJUDGED or board.get("person_merges_head") != head or board.get("kept_rereview_head") == head:
         return False
     pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100", "--paginate", "--slurp") or "[]")
     record = last_record([c for page in pages for c in page])
-    if not record or record["sha"] == head or record.get("blocking") is not False or not kept_since(repo, record["sha"], head, base):
+    if not record or record["sha"] == head or record.get("blocking") is not False:
         return False
-    rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board, force=True)
-    print(f"#{n}: no commit since its verdict of {record['sha'][:7]} changes it, and none is at its head: a full review is asked for, and its decision follows.")
+    kept = kept_since(repo, record["sha"], head, base)
+    pr = pr_json(repo, n, "body,author,labels,isCrossRepository")
+    body = pr.get("body") or ""
+    done, total = progress(body)
+    if not kept and not (autopilots_own(pr) and pr.get("isCrossRepository") is False and total and done == total):
+        return False
+    rereview_apply(repo, n, head, body, board, force=True)
+    why = "no commit since its verdict of {} changes it" if kept else "finished, and changed since its verdict of {}"
+    print(f"#{n}: {why.format(record['sha'][:7])}, and none is at its head: a full review is asked for, and its decision follows.")
     set_board(repo, n, "pr", kept_rereview_head=head)
     return True
 
