@@ -48,3 +48,37 @@ def test_c1_the_criteria_are_the_failing_tests_and_none_speaks_of_after_the_merg
         assert not any(w in line.lower() for w in LATER), line
     # What holds after the merge is said, out of the criteria.
     assert "next nightly run" in body
+
+
+def autopilot():
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    return load("autopilot_1548", "autopilot.py")
+
+
+SPEC_TESTS = ["tests/E2E/states.spec.ts", "tests/E2E/menu.spec.ts"]
+DECL = {"tests": [{"paths": ["tests/**"]}], "not-tests": []}
+
+
+def with_spec(prd, ids):
+    lines = "\n".join(f"- {i} → {p}" for i, p in ids)
+    return (prd.rstrip() + "\n\n### Spec: approach\n\nFix what drifted.\n\n### Spec: files\n\nsrc/a.php\n\n"
+            f"### Spec: tests\n\n{lines}\n")
+
+
+def g6(ap, body, files, verdict):
+    """(merges, why) of G7 with every gate but G6 met, in the person's lane."""
+    policy = ap.autonomy.merge(ap.autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {})
+    return ap.decide(policy, body, "low", "low", "false", "true", files, files, "", ap.BOT, ap.LANE, issue_type="Bug",
+                     criteria_verdict=verdict, head_checks={ap.TEST_FIRST_CHECK: "success"},
+                     required_checks=[ap.TEST_FIRST_CHECK], decl=DECL, pr_type="fix", head_sha="abc1234")
+
+
+def test_c2_a_pull_request_that_makes_both_tests_pass_meets_every_criterion():
+    ap = autopilot()
+    body = with_spec(two_failing(), [("C1", SPEC_TESTS[0]), ("C2", SPEC_TESTS[1])])
+    files = ["src/a.php", *SPEC_TESTS]
+    assert ap.criteria_unmet(body, set(files), set(files), {ap.TEST_FIRST_CHECK: "success"}, [ap.TEST_FIRST_CHECK], DECL, "fix") == []
+    ok, why = g6(ap, body, files, {"C1": True, "C2": True})
+    assert "(G6)" not in why, why
+    assert ok, why
