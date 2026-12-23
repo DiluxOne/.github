@@ -606,7 +606,7 @@ jobs:
               rc=0; held=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted) || rc=$?
               case $rc in
                 0) ;;
-                1) echo "$repo#$n: held: its issue #$issue is not accepted (${held%%$'\n'*}): no check re-run, no continue asked"; continue ;;
+                1) held=${held%%$'\n'*}; echo "$repo#$n: held: its issue #$issue is not accepted (${held:-nobody accepted it}): no check re-run, no continue asked"; continue ;;
                 *) echo "$repo#$n: left for the next pass: its acceptance could not be read"; continue ;;
               esac
             fi
