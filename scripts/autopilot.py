@@ -3549,15 +3549,22 @@ def core_shares(mine, theirs, core):
     """#1512, #1553: whether two lists of entries share the core: both touch
     the same file of it, and there either one has the whole path (the file
     named alone, a file that is not Python, a change outside any function)
-    or both name the same `path::function`. Under a glob of one directory
-    per owner (org.core_key, #694) the directory stands for the file. Pure."""
+    or both name the same `path::function`. Under a glob of whole
+    directories, one per owner (org.core_key, #694) or one named (the test
+    repository's, #709), the directory stands for the file. Pure."""
+    import fnmatch
+
+    def directory(path):
+        """The directory of the first `<directory>/**` glob PATH is under."""
+        return next((g[:-3] for g in core or [] if g.endswith("/**") and fnmatch.fnmatchcase(path, g)), "")
+
     def parts(entries):
         out = {}
         for e in entries or []:
             path, func = core_entry(e)
             key = org.core_key(path, core)
             if key is not None:
-                out.setdefault(key or path, set()).add((path, func))
+                out.setdefault(key or directory(path) or path, set()).add((path, func))
         return out
     a, b = parts(mine), parts(theirs)
     return any(any(f is None for _, f in a[k] | b[k]) or a[k] & b[k] for k in a.keys() & b.keys())

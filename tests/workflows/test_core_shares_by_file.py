@@ -53,6 +53,14 @@ def test_c3_a_whole_file_holds_its_functions_both_ways(ap, core):
     assert waits(ap, core, [f"{PILOT}::core_busy", SYNC], [f"{PILOT}::core_busy", SWEEP]) == 30
 
 
+def test_c4_a_glob_of_a_whole_directory_is_one_part(ap):
+    """The test repository's core today: the directory of the one scenario
+    that expects the wait (kinds/engine-test/pack.yml, #709)."""
+    pack = ap.org.test_pack()["core"]
+    one, two = (g.replace("**", f"{n}.md") for g in pack for n in (1, 2))
+    assert waits(ap, pack, [one], [two]) == 30
+
+
 def test_c4_two_files_of_one_scenario_share_it(ap):
     per_scenario = ["scenarios/*/**"]
     assert waits(ap, per_scenario, ["scenarios/a/1.md"], ["scenarios/a/2.md"]) == 30
