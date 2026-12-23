@@ -993,8 +993,9 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     neutral, missing or any other conclusion is not met. A test that is a
     file of the fixed change (FIXED, the test repository's pattern, #860)
     is met by being there and changed: it is what the fixed change writes,
-    and no check runs it."""
-    ids = schema.check(body)["criteria"]
+    and no check runs it. A red main's old after-merge criterion holds
+    nothing (#1548, issue-schema.py held)."""
+    ids = schema.held(body)
     sections, _ = schema.parse(body)
     tests = next((t for h, t in sections if h == "Spec: tests"), "")
     at = f" at {head_sha}" if head_sha else " at the head"
@@ -3546,17 +3547,25 @@ def core_entry(entry):
 
 
 def core_shares(mine, theirs, core):
-    """#1512: whether two lists of entries share the core: both touch the
-    same part of it (org.core_key), and there either one has a whole path
-    (a file named alone, a file that is not Python, a change outside any
-    function) or both name the same `path::function`. Pure."""
+    """#1512, #1553: whether two lists of entries share the core: both touch
+    the same file of it, and there either one has the whole path (the file
+    named alone, a file that is not Python, a change outside any function)
+    or both name the same `path::function`. Under a glob of whole
+    directories, one per owner (org.core_key, #694) or one named (the test
+    repository's, #709), the directory stands for the file. Pure."""
+    import fnmatch
+
+    def directory(path):
+        """The directory of the first `<directory>/**` glob PATH is under."""
+        return next((g[:-3] for g in core or [] if g.endswith("/**") and fnmatch.fnmatchcase(path, g)), "")
+
     def parts(entries):
         out = {}
         for e in entries or []:
             path, func = core_entry(e)
             key = org.core_key(path, core)
             if key is not None:
-                out.setdefault(key, set()).add((path, func))
+                out.setdefault(key or directory(path) or path, set()).add((path, func))
         return out
     a, b = parts(mine), parts(theirs)
     return any(any(f is None for _, f in a[k] | b[k]) or a[k] & b[k] for k in a.keys() & b.keys())
@@ -6261,10 +6270,11 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # criteria are met by construction (the tests at the head still count).
     verdict_bypassed = False
     if criteria_verdict is not False and by_construction:
-        ids = schema.check(body)["criteria"]
+        ids = schema.held(body)
         verdict_bypassed = bool(ids) and any(not (criteria_verdict or {}).get(i) for i in ids)
     elif criteria_verdict is not False:
-        ids = schema.check(body)["criteria"]
+        # #1548: not a red main's old after-merge criterion (held).
+        ids = schema.held(body)
         if ids and criteria_verdict is None:
             return False, "the review has not judged the acceptance criteria at this head (G6)"
         unmet = [i for i in ids if not (criteria_verdict or {}).get(i)]
@@ -9594,11 +9604,13 @@ A class on html.
           (asked["action"], asked["for"], asked.get("ask"), "not planned" in asked["why"]), ("wait", "dependency", "o/r#7", True))
     # C11 (#563): one change to the core at a time.
     core = ["scripts/autopilot.py", ".github/workflows/*.yml"]
-    busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": [".github/workflows/issues.yml"]}]}
+    busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": ["scripts/autopilot.py"]}]}
     step = ns(**busy)
     check("C11: a Spec on the core, with an open autopilot pull request on it, waits for `core` naming that pull request",
           (step["action"], step["for"], step["who"], "#7" in step["why"]), ("wait", "core", "#7", True))
     check("C11: once it merged or closed, the draft opens", nsa(**dict(busy, others=[{"number": 12, "files": ["README.md"]}])), ("draft", "start"))
+    check("#1553: an open pull request on another file of the core holds nothing",
+          nsa(**dict(busy, others=[{"number": 7, "files": [".github/workflows/issues.yml"]}])), ("draft", "start"))
     check("C11: a Spec off the core never waits", nsa(**dict(busy, spec_files=["docs/x.md"])), ("draft", "start"))
     check("C11: before its Spec, the Spec is written", nsa(**dict(busy, spec=False)), ("spec", "start"))
     check("C11: its own pull request is not another", core_busy(["scripts/autopilot.py"], core, [{"number": 7, "files": ["scripts/autopilot.py"]}], mine=7), 0)

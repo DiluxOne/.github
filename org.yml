@@ -89,8 +89,9 @@ test-repo: diluxone-test
 # files are core too (#1177 C7). In a core Python file it goes by top-level
 # function (#1512): a Spec names each one it changes as `path::function`
 # (the path alone, the whole file), and two changes wait for each other only
-# when they share a function, or one takes the whole file (named alone, a
-# line outside any function) or a core file that is not Python.
+# when they share a function, or both touch one file that either takes whole
+# (named alone, a line outside any function, a file that is not Python);
+# never over different files (#1553).
 core:
   - scripts/autopilot.py
   - scripts/sync-repos.py
