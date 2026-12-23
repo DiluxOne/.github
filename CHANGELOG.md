@@ -2,6 +2,24 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.53.0](https://github.com/DiluxOne/.github/releases/tag/v7.53.0) · 2026-12-23
+
+### Features
+
+- the engine reads the families of repositories from one private li… ([#1572](https://github.com/DiluxOne/.github/pull/1572))
+
+### Fixes
+
+- a review asked for in a product runs ([#1596](https://github.com/DiluxOne/.github/pull/1596))
+- a finished pull request gets its last commit reviewed ([#1594](https://github.com/DiluxOne/.github/pull/1594))
+- a continue resumes the original, not its duplicate ([#1591](https://github.com/DiluxOne/.github/pull/1591))
+- the claim and the board wait a short API limit out ([#1589](https://github.com/DiluxOne/.github/pull/1589))
+- the runs cap never stops a finished pull request ([#1587](https://github.com/DiluxOne/.github/pull/1587))
+
+### Maintenance
+
+- release v7.52.2 ([#1592](https://github.com/DiluxOne/.github/pull/1592))
+
 ## [7.52.2](https://github.com/DiluxOne/.github/releases/tag/v7.52.2) · 2026-12-23
 
 ### Fixes
