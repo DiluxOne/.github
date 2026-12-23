@@ -444,3 +444,43 @@ def test_the_model_writes_its_answer_file_alone_and_runs_no_script():
 def test_c4_the_budget_is_in_policy():
     pol = yaml.safe_load((ROOT / "policy" / "autonomy.yml").read_text(encoding="utf-8"))
     assert isinstance(pol["budgets-usd"].get("families-proposal"), (int, float))
+
+
+def test_a_new_proposal_after_a_finished_round_waits_for_its_own_acceptance(tmp_path):
+    """The review of #1600: a new proposal, opened after a round was
+    accepted, merged and closed, carried the old `accepted` in its state, and
+    the next sections run closed it as completed with no decision. Here a
+    new repository after a finished round is proposed, and the proposal
+    stays open, with no acceptance, however many days pass."""
+    mod, world = proposal(), World()
+    day(mod, world, tmp_path, 1)
+    world.label(world.issues[0]["number"], "boss")
+    day(mod, world, tmp_path, 2)
+    assert sections_after_merge(mod, world) == ["addon", "core"]
+    assert world.issues[0]["state"] == "closed", "the first round is done"
+    world.repos["extra"] = {"sha": "e1", "files": {"extra.php": plugin("extra", "core")}}
+    for n in (3, 4):
+        day(mod, world, tmp_path, n)
+        mod.sections_cmd(OWNER, "sync", opener=world.opener, change=lambda *a, **k: ("1", "u"))
+    assert len(world.issues) == 2, "one new proposal for the new repository"
+    new = world.issues[1]
+    assert new["state"] == "open", "nobody accepted the new proposal: it stays open"
+    state = mod.state_of(new["body"])
+    assert "accepted" not in state and "sections" not in state, state
+    assert "| extra |" in new["body"] or "extra" in new["body"]
+    assert len(world.pulls) == 1, "no pull request without a new acceptance"
+
+
+def test_an_unread_repository_is_named_in_the_private_issue(tmp_path):
+    """The review of #1600: a repository whose read was refused was named
+    only in the job's stderr, which reaches the private issue on a failed
+    run alone, and `scan` does not fail for it. Here it is named in a
+    comment of the proposal issue in `.families`."""
+    mod, world = proposal(), World()
+    world.refuse_reads["addon"] = 1
+    day(mod, world, tmp_path, 1)
+    said = [c["body"] for c in world.comments.get(world.issues[0]["number"], [])]
+    assert any("could not be read" in b and "addon" in b for b in said), said
+    day(mod, world, tmp_path, 2)
+    said2 = [c["body"] for c in world.comments.get(world.issues[0]["number"], [])]
+    assert len([b for b in said2 if "could not be read" in b]) == 1, "a read that worked names nothing"

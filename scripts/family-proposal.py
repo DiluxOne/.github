@@ -619,6 +619,8 @@ def scan_cmd(out_dir, owner, code_token, list_token, opener=None, decides=None):
     for name in unread:
         # stderr goes to the private repository's issue alone, never the public log.
         print(f"not read, tried again on the next run: {name}", file=sys.stderr)
+    # propose names them in the proposal issue, in the private repository.
+    _save(out_dir, "unread.json", unread)
     comments = []
     if issue and issue["state"] == "open":
         seen = int(state.get("seen") or 0)
@@ -681,6 +683,11 @@ def propose_cmd(out_dir, owner, list_token, opener=None):
             if fp != state.get("proposed"):
                 state["proposed"], action = fp, "propose"
     base = f"/repos/{owner}/{LIST_REPO}/issues"
+    if action == "propose":
+        # A new or redrawn table is not the one accepted before: its
+        # acceptance, and the sections sent for it, belong to the old one.
+        state.pop("accepted", None)
+        state.pop("sections", None)
     body = body_of(state, owner)
     if action == "propose" and not (issue and issue["state"] == "open"):
         got = call(list_token, "POST", base, {"title": TITLE, "body": body}, opener=opener)
@@ -702,6 +709,12 @@ def propose_cmd(out_dir, owner, list_token, opener=None):
         lines = "\n".join(f"- {r}" for r in refused)
         call(list_token, "POST", f"{base}/{issue['number']}/comments",
              {"body": f"Part of the answer could not be applied, and changed nothing:\n\n{lines}\n\n{AI}"}, opener=opener)
+    unread = _load(out_dir, "unread.json", [])
+    if unread and issue:
+        lines = "\n".join(f"- {r}" for r in unread)
+        call(list_token, "POST", f"{base}/{issue['number']}/comments",
+             {"body": f"Some repositories could not be read (a rate limit or a server error) and keep the evidence they had; they are read again on the next run:\n\n{lines}\n\n{AI}"},
+             opener=opener)
     _save(out_dir, "state.json", state)
     _save(out_dir, "issue.json", issue)
     return done
@@ -946,8 +959,9 @@ def sections_cmd(owner, token, opener=None, change=None):
         # Saved whenever a repository was handled, even one that already had
         # its section (nothing opened): it is not read again every day.
         patch = {"body": body_of(state, owner)}
-        if not failed and issue["state"] == "open":
-            # Every section sent: this proposal is done.
+        if not failed and issue["state"] == "open" and acc.get("fingerprint") == state.get("proposed"):
+            # Every section sent for the table this issue proposes (an
+            # acceptance of an earlier table never closes it): it is done.
             patch.update(state="closed", state_reason="completed")
         call(token, "PATCH", f"{holder}/issues/{issue['number']}", patch, opener=opener)
     return "failed" if failed else f"{len(opened)} opened"
