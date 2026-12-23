@@ -82,3 +82,10 @@ def test_c2_one_red_per_version_check_is_not_met_and_named():
     assert unmet(UNIT_TEST, checks, required) == [("C1", f"C1: `{PHP[1]}` concluded failure at {HEAD}")]
     checks = {PHP[0]: "success", PHP[2]: "success"}
     assert unmet(UNIT_TEST, checks, required) == [("C1", f"C1: `{PHP[1]}` did not run at {HEAD}")]
+
+
+def test_c3_a_required_suite_runs_the_default_browser_specs():
+    test = "tests/e2e/specs/front-layout.spec.ts"
+    required = [PHP[0], "tests / E2E (single)", "tests / E2E (single) shard 1/3", "Claude review"]
+    assert unmet(test, {"tests / E2E (single)": "success", PHP[0]: "success"}, required) == []
+    assert unmet(test, {"tests / E2E (single)": "failure"}, required) == [("C1", f"C1: `tests / E2E (single)` concluded failure at {HEAD}")]
