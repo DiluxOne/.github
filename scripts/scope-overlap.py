@@ -77,8 +77,9 @@ def spec_files(body):
     return {str(p).strip("/") for p in impact.spec_files(body)}
 
 
-# A glob with more wildcards, or a brace with more forms, allows nothing.
-MAX_WILD, MAX_FORMS = 8, 50
+# A glob with more wildcards, or more that go through folders (`**`, each
+# one a `.*` that backtracks), or a brace with more forms, allows nothing.
+MAX_WILD, MAX_DEEP, MAX_FORMS = 6, 2, 50
 
 
 def _forms(token):
@@ -105,7 +106,7 @@ def spec_patterns(body):
             continue
         for form in forms:
             wild = re.findall(r"\*\*/|\*+|\?", form)
-            if not re.search(r"[A-Za-z0-9]", form) or ".." in form.split("/") or len(wild) > MAX_WILD:
+            if not re.search(r"[A-Za-z0-9]", form) or ".." in form.split("/") or len(wild) > MAX_WILD or sum("**" in w for w in wild) > MAX_DEEP:
                 continue
             regex = "".join({"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}.get(p, re.escape(p))
                             for p in re.split(r"(\*\*/|\*\*|\*|\?)", form))
@@ -330,7 +331,7 @@ def self_test():
     allows = lambda path, f: any(p.fullmatch(f) for p in spec_patterns(f"### Spec: files\n\n- `{path}`\n"))
     check("spec_patterns: a star stays in its folder", (allows("a/*.png", "a/x.png"), allows("a/*.png", "a/b/x.png")), (True, False))
     check("spec_patterns: two stars, braces, a folder", (allows("a/**/*.md", "a/b/c/x.md"), allows("{a,b}.md", "b.md"), allows("a/", "a/b/c")), (True, True, True))
-    check("spec_patterns: only wildcards, or too many, allow nothing", (allows("**", "a"), allows("*a" * 9, "a" * 9)), (False, False))
+    check("spec_patterns: only wildcards, or too many, allow nothing", (allows("**", "a"), allows("*a" * 9, "a" * 9), allows("**a" * 3, "aaa")), (False, False, False))
     t = {"id": "T1", "path": "scripts/b.py", "finding": f"**blocker**: {got[0]['title']}\n\ndetail"}
     old = {"id": "T2", "path": "scripts/c.py", "finding": "**blocker**: Commit 1234567 changes scripts/c.py, outside the issue's Spec, which open autopilot pull request #9 changes"}
     model = {"id": "T3", "path": "scripts/d.py", "finding": "**major**: something the model raised"}
