@@ -98,6 +98,14 @@ def test_c5_the_daily_job_is_in_org_drift_with_its_own_narrow_token():
         assert re.search(r"@[0-9a-f]{40}$", uses), uses
 
 
+def test_c5_the_family_token_is_minted_only_from_main():
+    """A dispatch from another branch runs that branch's scripts: like the
+    sync tokens of the same file, the job's tokens are minted from main alone."""
+    _, text = job()
+    cond = re.search(r"(?m)^    if: (.*)$", text)
+    assert cond and "github.ref == 'refs/heads/main'" in cond.group(1), cond and cond.group(1)
+
+
 def test_c5_a_failure_is_written_in_the_private_repository_only():
     _, text = job()
     assert '--repo "$OWNER/.families"' in text

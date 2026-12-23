@@ -268,10 +268,11 @@ jobs:
   # exists (scripts/families.py daily). What failed names repositories, so
   # it is written in one issue of `.families` itself, never here: this
   # repository is public, and its log and summary say only that it failed.
+  # Its tokens are minted from main alone, as the sync tokens above are.
   families:
     name: The family list
     needs: drift
-    if: always() && needs.drift.outputs.go == 'true'
+    if: always() && needs.drift.outputs.go == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
