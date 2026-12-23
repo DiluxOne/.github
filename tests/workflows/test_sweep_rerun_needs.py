@@ -195,3 +195,34 @@ def test_c2_two_independent_red_jobs_keep_their_own_steps():
     runs = [check("lint", 1, "failure", needs=[]), check("unit", 2, "failure", needs=[])]
     steps = ap.head_check_steps([], runs, [])
     assert [(s["target"], s["id"]) for s in steps] == [("job", 1), ("job", 2)]
+
+
+def c3_steps(workflow):
+    checks = [("test", 1, "failure"), ("unit", 2, "success"), ("e2e", 3, "cancelled")]
+    _, runs, _ = ap.read_head_checks("o/r", "a" * 40, "main", read=fake_read(checks, workflow=workflow))
+    test = {r["name"]: r for r in runs}["test"]
+    assert "needs" in test and test["needs"] is None, test
+    return ap.head_check_steps([], runs, [])
+
+
+def test_c3_a_workflow_that_cannot_be_read_reruns_the_runs_failed_jobs():
+    for workflow in (RuntimeError("gh: Not Found (HTTP 404)"), "jobs: [unclosed", "jobs:\n  other: {}\n"):
+        steps = c3_steps(workflow)
+        test = next(s for s in steps if s["check"] == "test")
+        assert (test.get("target"), test["id"]) == ("failed", 77), (workflow, steps)
+        posted, failed, _ = apply(steps)
+        assert posted == ["runs/77/rerun-failed-jobs"] and failed == [], posted
+
+
+def test_c3_a_templated_needed_name_reads_as_unread():
+    text = "jobs:\n  e2e:\n    name: e2e ${{ matrix.browser }}\n    runs-on: x\n  test:\n    needs: e2e\n    runs-on: x\n"
+    assert getattr(ap, "job_needs", lambda *a: [])(text, "test") is None
+    assert getattr(ap, "job_needs", lambda *a: [])("jobs:\n  test:\n    needs: unit\n", "caller / test") is None
+
+
+def test_c3_absent_needs_with_a_red_job_beside_it_go_through_the_run():
+    runs = [check("test", 1, "failure"), check("e2e", 2, "cancelled", log=CANCELLED_LOG)]
+    steps = ap.head_check_steps([], runs, [])
+    assert {s["check"]: s.get("target") for s in steps} == {"test": "failed", "e2e": "failed"}, steps
+    posted, failed, _ = apply(steps)
+    assert posted == ["runs/77/rerun-failed-jobs"] and failed == []
