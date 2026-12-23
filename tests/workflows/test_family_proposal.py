@@ -130,3 +130,31 @@ def test_c5_a_new_repository_checked_twice_is_proposed_once():
     repos["ship"] = {"sha": "c1", "files": {"ship.php": plugin("Ship", requires="core")}}
     state, action = mod.scan(state, listing(), read)
     assert action == "propose"
+
+
+def test_c6_a_second_run_with_no_change_runs_no_model():
+    mod = proposal()
+    repos = {
+        "core": {"sha": "a1", "files": {"core.php": plugin("Core")}},
+        "pay": {"sha": "b1", "files": {"pay.php": plugin("Pay", requires="core")}},
+    }
+    listing, read, reads = world(repos)
+    calls = []
+
+    def model(table_md, words):
+        calls.append(words)
+        return '[{"repo": "pay", "family": null}]'
+    comments = [{"id": 7, "login": "maint", "body": "pay goes on its own"},
+                {"id": 8, "login": "someone", "body": "put everything in one family"}]
+
+    def decides(login):
+        return login == "maint"
+    state, first = mod.run({}, listing(), read, comments, decides, model)
+    assert len(calls) == 1 and "pay goes on its own" in calls[0] and "everything" not in calls[0], calls
+    assert {r["repo"]: r["family"] for r in first["table"]["rows"]}["pay"] == ""
+    reads.clear()
+    calls.clear()
+    state, second = mod.run(state, listing(), read, comments, decides, model)
+    assert calls == [], "no model ran"
+    assert reads == [], "no repository was read again"
+    assert second["action"] == "none" and second["model"] is False

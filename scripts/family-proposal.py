@@ -316,6 +316,43 @@ def refuse(state):
     return state
 
 
+def answer(state, comments, decides, model, owner=""):
+    """The maintainer's corrections in words: (new state, {model, edits,
+    refused}). Only comments newer than the last one read, by someone
+    DECIDES(login) allows (scripts/deciders.py, `who-decides`), go to
+    MODEL(table, words), which returns the JSON edits; anyone else's words
+    are data and edit nothing. With no new deciding comment no model runs
+    (#1368 C6). The edits are checked (parse_edits) and applied with no
+    model."""
+    state = json.loads(json.dumps(state or {}))
+    seen = int(state.get("seen") or 0)
+    fresh = [c for c in comments or [] if int(c.get("id") or 0) > seen]
+    if fresh:
+        state["seen"] = max(int(c["id"]) for c in fresh)
+    words = [c.get("body") or "" for c in fresh if decides(c.get("login") or "")]
+    if not words:
+        return state, {"model": False, "edits": {}, "refused": []}
+    tab, _ = proposal_of(state, owner)
+    edits, refused = parse_edits(model(render(tab), "\n\n".join(words)), sorted(state.get("repos") or {}))
+    state["edits"] = apply_edits(state.get("edits"), edits)
+    return state, {"model": True, "edits": edits, "refused": refused}
+
+
+def run(state, listing, read, comments, decides, model, owner=""):
+    """One daily run, whole: the scan, then the maintainer's new words.
+    (new state, {action, model, refused, table}): ACTION `propose` when the
+    table to show changed. A run with no change in any repository and no new
+    deciding comment reads nothing and runs no model."""
+    state, action = scan(state, listing, read, owner)
+    state, said = answer(state, comments, decides, model, owner)
+    tab, links = proposal_of(state, owner)
+    if said["edits"]:
+        fp = fingerprint(tab, links)
+        if fp != state.get("proposed"):
+            state["proposed"], action = fp, "propose"
+    return state, {"action": action, "model": said["model"], "refused": said["refused"], "table": tab}
+
+
 def _cell(text):
     return (text or "").replace("|", "\\|").replace("\n", " ")
 
@@ -380,6 +417,17 @@ def _test():
     check("C5 a new repository is proposed", act, "propose")
     st, act = scan(refuse(st), [{"repo": "core", "sha": "s2"}, {"repo": "new", "sha": "n1"}], reader)
     check("C5 a refused one is not made again with no new evidence", act, "none")
+    ran = []
+
+    def fake_model(tab_md, words):
+        ran.append(words)
+        return '[{"repo": "new", "family": "core"}]'
+    talk = [{"id": 3, "login": "boss", "body": "new goes with core"}, {"id": 4, "login": "x", "body": "no"}]
+    st, out = run(st, listed(), reader, talk, lambda who: who == "boss", fake_model)
+    check("C6 a decider's words run the model once", (ran, out["action"], st["seen"]), (["new goes with core"], "propose", 4))
+    read_log.clear()
+    st, out = run(st, listed(), reader, talk, lambda who: who == "boss", fake_model)
+    check("C6 no change: no model, no read", (len(ran), read_log, out["model"], out["action"]), (1, [], False, "none"))
     for f in fails:
         print("FAIL", f)
     print(f"family-proposal.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
