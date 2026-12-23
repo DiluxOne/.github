@@ -239,3 +239,30 @@ def test_c2_a_bots_acceptance_starts_nothing_on_the_continue(tmp_path):
     assert not [c for c in gh if any("/permission" in a for a in c)]
     assert not [c for c in gh if c[:2] == ["pr", "create"]]
     assert "release-issue.py waits" not in json.dumps(ran.calls)
+
+
+# --- C4 ---------------------------------------------------------------------
+
+def test_c4_a_release_issue_on_a_milestone_waits_for_its_open_issues(tmp_path):
+    ms = {"number": 2, "title": "1.3.0"}
+    others = [issue(6, milestone=ms), issue(7, state="closed", reason="completed", milestone=ms),
+              issue(8, labels=("lane:release",), milestone=ms)]
+    out = waits(tmp_path, api(milestone=ms, on_milestone=others))
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert [(e["ref"], e["why"]) for e in got] == [(f"{HOME}#6", "milestone")]
+    assert "https://github.com/o/r/issues/6" in words(got)
+
+
+def test_c4_its_blockers_and_its_milestone_together_once_each(tmp_path):
+    ms = {"number": 2, "title": "1.3.0"}
+    out = waits(tmp_path, api(blocked_by=[issue(6, milestone=ms)], milestone=ms, on_milestone=[issue(6, milestone=ms)]))
+    assert out.returncode == 0, out.stderr
+    assert [e["ref"] for e in json.loads(out.stdout)] == [f"{HOME}#6"]
+
+
+def test_c4_a_milestone_that_cannot_be_read_waits(tmp_path):
+    ms = {"number": 2, "title": "1.3.0"}
+    fx = api(milestone=ms, on_milestone=[issue(6, milestone=ms)])
+    del fx[f"repos/{HOME}/issues?milestone=2&state=open&per_page=100"]
+    assert waits(tmp_path, fx).returncode == 2

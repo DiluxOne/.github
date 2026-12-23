@@ -33,7 +33,8 @@ counts, read from the issue's timeline, never from its text.
                             a plan's decision on the receipts (#804)
   release-issue.py waits    what an accepted release issue NUMBER waits for
                             (#1442), as JSON [{ref, why, name}]: its blockers
-                            not done (scripts/depends.py); [] when nothing;
+                            not done (scripts/depends.py) and the other open
+                            issues of its milestone; [] when nothing;
                             exit 2 when a read fails (it waits)
   release-issue.py accepter the person whose acceptance of NUMBER stands,
                             from its timeline (a person, no rename since):
@@ -488,9 +489,13 @@ def _depends():
 def waits(reader, repo, number, sealed=None):
     """What the release issue REPO#NUMBER waits for, as depends.py's
     entries ({ref, why, name}): its blockers not done (GitHub's "blocked
-    by"). Raises when a read fails: the caller waits (fails closed)."""
+    by"), then the other open issues of its milestone (but release issues),
+    each once. Raises when a read fails: the caller waits (fails closed)."""
     dep = _depends()
-    return dep.blockers(reader, repo, number, sealed)
+    out = dep.blockers(reader, repo, number, sealed)
+    seen = {e.get("ref") for e in out}
+    out += [e for e in dep.milestone_blockers(reader, repo, number, LANE_LABEL) if e["ref"] not in seen]
+    return out
 
 
 def accepter(answer, number, label="accepted"):
