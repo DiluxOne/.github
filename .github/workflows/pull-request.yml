@@ -21,7 +21,8 @@ name: Pull request
 # marked ready (screenshots, pr-screenshots.yml, #564).
 # The three required checks (#842, #956): "Scripts (self-tests)", "test-first /
 # Test first" and "security-gate / Security gate" run on every pull request,
-# with no paths filter and no job condition but the event, and the ruleset
+# with no paths filter and no job condition but the event ("Scripts
+# (self-tests)" gathers its five shards whatever they ended in, #1509), and the ruleset
 # "own checks" (repos.yml `required-checks`, written by `sync-repos.py
 # own-checks`) requires them: a pull request whose tests are red cannot
 # merge, and one with nothing for them to check sees them report success.
@@ -116,17 +117,21 @@ jobs:
             echo "::error::merge-conflict markers are committed (above)"; exit 1
           fi
 
-  scripts:
-    name: Scripts (self-tests)
+  # This repository's tests in five shards at once (#1509: in one job they
+  # took 15 to 21 minutes, on the pull request and again in the queue): the
+  # scripts' own `--test`, and tests/ in four
+  # (scripts/self-test-shards.py files). "Scripts (self-tests)", the
+  # required check, gathers them. Each shard's limit is at least 15 and
+  # below the queue's 60 (tests/workflows/test_scripts_job_timeout.py).
+  scripts-1:
+    name: Scripts (self-tests) / shard 1 of 5
     runs-on: ubuntu-latest
-    # At least 30 (#852, #1510: the suite passed 20 in the merge queue) and
-    # below the queue's 60: the required check must not be cancelled by its
-    # own timeout as the suite grows (tests/workflows/test_scripts_job_timeout.py).
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: python3 scripts/self-test-shards.py --test
       - run: python3 scripts/needs-chain.py --test
       - run: python3 scripts/needs-chain.py
       - run: python3 scripts/agent-keys.py --test
@@ -208,13 +213,6 @@ jobs:
       - run: python3 scripts/literal-slices.py --test
       - run: python3 scripts/literal-slices.py tests/workflows tests/repro
       - run: python3 scripts/no-widening.py --test
-      # The tests under tests/ (#376): the reproduction ways' examples, the
-      # reproductions kept as regression tests, and the workflows' wiring,
-      # with the pytest the ways install (.github/review-policy.yml).
-      - name: tests/ (pytest)
-        run: |
-          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
-          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -p no:cacheprovider --rootdir=. -q tests
       - run: bash scripts/e2e-run.sh --test
       - run: python3 scripts/flaky.py --test
       - run: python3 scripts/waiting.py --test
@@ -296,6 +294,83 @@ jobs:
       - run: bash scripts/kind.sh --test
       - run: python3 scripts/runner-route.py --test
 
+  scripts-2:
+    name: Scripts (self-tests) / shard 2 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tests under tests/ (#376): the reproduction ways' examples, the
+      # reproductions kept as regression tests, and the workflows' wiring,
+      # with the pytest the ways install (.github/review-policy.yml).
+      - name: tests/ (pytest), part 1 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 1 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  scripts-3:
+    name: Scripts (self-tests) / shard 3 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/ (pytest), part 2 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 2 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  scripts-4:
+    name: Scripts (self-tests) / shard 4 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/ (pytest), part 3 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 3 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  scripts-5:
+    name: Scripts (self-tests) / shard 5 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/ (pytest), part 4 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 4 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  # The required check: red, naming each shard, when one failed, was
+  # cancelled or did not run. `always()`: a skipped required check counts as
+  # passed, so it never skips.
+  scripts:
+    name: Scripts (self-tests)
+    needs: [scripts-1, scripts-2, scripts-3, scripts-4, scripts-5]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every shard passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/self-test-shards.py gather
+
   # The scripts a contributor runs on their own machine, on a stock macOS:
   # its bash is 3.2 and its tools are BSD's, so what only works with GNU
   # tools (sha256sum, sed -i without a suffix, …) fails here, not on a
@@ -343,7 +418,9 @@ jobs:
     # #820: not when an autopilot pull request is marked ready: the push
     # that follows, with the ready commit, starts the one review.
     # #1080: never in the merge queue's group (merge-queue.yml reports there).
-    if: ${{ github.event_name != 'merge_group' && !(github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN) }}
+    # #1509: `scripts` runs whatever its shards ended in, so each gate's
+    # success is asked for by name.
+    if: ${{ !cancelled() && needs.conventions.result == 'success' && needs.actionlint.result == 'success' && needs.scripts.result == 'success' && needs.security-gate.result == 'success' && github.event_name != 'merge_group' && !(github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN) }}
     permissions:
       contents: read
       pull-requests: write

@@ -7111,7 +7111,7 @@ def queue_bug_comment(repo, pr, check, runs):
 # actionlint and the scripts. A repository's own workflow is not among
 # them: nothing re-runs it.
 CHECKS_LOG = "checks.md"
-FIX_JOBS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)")
+FIX_JOBS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
 TEST_FIRST_JOB = "test-first /"
 LOG_HEADING = re.compile(r"^## (.+?) \(", re.M)
 REVIEW_JOB = "review /"
@@ -13839,7 +13839,10 @@ def job_limit(workflow_text, job_name):
     if not isinstance(jobs, dict):
         return None
     wanted = {str(job_name or "").strip(), str(job_name or "").split(" / ")[-1].strip(), str(job_name or "").split(" / ")[0].strip()}
-    for key, job in jobs.items():
+    # A job of that very name first: "Scripts (self-tests) / shard 1 of 5" is
+    # a job of its own, not the one its first part names (#1509).
+    exact = {k: j for k, j in jobs.items() if isinstance(j, dict) and str(j.get("name") or k) == str(job_name or "").strip()}
+    for key, job in (exact or jobs).items():
         if not isinstance(job, dict):
             continue
         name = str(job.get("name") or key)

@@ -276,8 +276,8 @@ def checks_state(rollup):
 # gate's (#956) and "Test first"'s jobs (#972, an organisation check in
 # every repository), and in the central repository (its own
 # pull-request.yml) actionlint and the scripts too. A repository's own workflow is not among them: nothing re-runs it.
-FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)")
-CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)")
+FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
+CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
 FIX_ROUND, ROUNDS_SPENT = "the autopilot's fix round", "its checks fail after its rounds"
 # #1392 C9: a check of the repository's own that failed on an autopilot
 # pull request is the hourly sweep's (autopilot.py head-checks: run again,
