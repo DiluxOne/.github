@@ -28,7 +28,10 @@
 # --type Bug`, read from the run by scripts/main-red.py: its failed jobs and
 # steps and their `failure` annotations (the failing tests and the
 # assertions' errors), its run as the reproduction, so the
-# `bugfix-reproduced` lane can accept it (issue-repro.yml's `run-bug`). A
+# `bugfix-reproduced` lane can accept it (issue-repro.yml's `run-bug`).
+# Its criteria are one per failing test (#1548); after the merge, the next
+# nightly run checks it: red again, it finds no open issue (the fix closed
+# it) and opens a new one. A
 # run it cannot read (no `actions: read` or `checks: read`, GitHub down)
 # still records the failure, with the run's link alone and a warning.
 #

@@ -89,8 +89,9 @@ test-repo: diluxone-test
 # files are core too (#1177 C7). In a core Python file it goes by top-level
 # function (#1512): a Spec names each one it changes as `path::function`
 # (the path alone, the whole file), and two changes wait for each other only
-# when they share a function, or one takes the whole file (named alone, a
-# line outside any function) or a core file that is not Python.
+# when they share a function, or both touch one file that either takes whole
+# (named alone, a line outside any function, a file that is not Python);
+# never over different files (#1553).
 core:
   - scripts/autopilot.py
   - scripts/sync-repos.py
@@ -106,6 +107,11 @@ core:
   - scripts/release-lane.py
   - scripts/release-scenarios.py
   - policy/settings-schema.yml
+# The most issues waiting on the core that may be starting at once in one
+# repository (#1540, scripts/org.py core_starts): those whose Specs share no
+# part of the core start together, up to this many with the ones already
+# started. Absent, 1.
+core-starts: 3
 # The custom property of the organisation that says a repository is adopted
 # (#562, scripts/sync-repos.py rulesets): `true` on every repository
 # repos.yml lists, written by the sync, and the organisation's rulesets

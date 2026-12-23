@@ -33,6 +33,9 @@ name: Claude review
 #      merge-tree writes each merge's tree, with no conflict), past the cap
 #      too, when the record answers every reason: the record is written again
 #      stamped with the new head (`reused_from`), so G7 reads it at the head.
+#      Commits that change no file, with those merges or alone, keep it too
+#      (#1559, review-count.py kept) when that verdict is not blocking and
+#      found that the description matches.
 #   3. On a new push, Claude gets one brief file with everything: the diff
 #      since the last reviewed commit (or the whole PR the first time, or
 #      after a force-push, a rebase or a merge, or when the range since the
@@ -510,10 +513,15 @@ jobs:
             # of the default branch (git recomputes each one and gets its
             # very tree), with a verdict that answers every reason, reuses
             # that verdict. A central-ref without clean_merges runs as before.
-            local clean=false answered=false
+            # #1559: commits that change no file keep it too (kept_empty).
+            local clean=false answered=false how="" empties=false
             if [ -n "$last" ] && [ "$last" != "$HEAD" ] && grep -q '^def clean_merges' .dx-central/scripts/review-count.py 2>/dev/null; then
               clean=$(python3 .dx-central/scripts/review-count.py clean-merges "$last" "$HEAD" "$BASE" 2>/dev/null) || clean=false
               answered=$(python3 .dx-central/scripts/review-count.py answered < "$RUNNER_TEMP/previous.json" 2>/dev/null) || answered=false
+              if grep -q '^def kept' .dx-central/scripts/review-count.py; then
+                how=$(python3 .dx-central/scripts/review-count.py kept "$last" "$HEAD" "$BASE" 2>/dev/null) || how=""
+                if [ "$how" = empty ]; then empties=true; fi
+              fi
               [ "$clean" = true ] || clean=false
               [ "$answered" = true ] || answered=false
             fi
@@ -521,10 +529,11 @@ jobs:
                   --argjson settled "${settled_since:-0}" --argjson count "${count:-0}" --argjson max "${MAX_AUTO:-5}" \
                   --argjson own "$OWN" --argjson inc "$inc" --slurpfile prev "$RUNNER_TEMP/previous.json" \
                   --argjson spent "$SPENT" --argjson ceiling "$CEILING" --argjson clean "$clean" --argjson answered "$answered" \
-                  --argjson empty "$empty" \
+                  --argjson empty "$empty" --argjson empties "$empties" \
                   '{full:$full, last:$last, head:$head, has_verdict:($verdict == "yes"), settled:$settled, count:$count, max:$max,
                     own:$own, blocking:(($prev[0] // {}).blocking == true), incremental:$inc, spent:$spent, ceiling:$ceiling,
-                    clean_merge:$clean, answered:$answered, empty_range:$empty}' \
+                    clean_merge:$clean, answered:$answered, empty_range:$empty, kept_empty:$empties,
+                    described:(($prev[0] // {}).description_matches == true)}' \
               | python3 .dx-central/scripts/review-count.py mode
           }
 
@@ -1308,7 +1317,8 @@ jobs:
               # shellcheck disable=SC2016 # jq variable, not a shell one.
               body=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate | jq -r -s --arg bot "$BOT" '[.[][] | select(.user.login == $bot and (.body | startswith("<!-- dx-review -->"))) | .body] | first // ""')
               # #1457: a verdict of an earlier head, reused because only clean
-              # merges of the default branch came since: the same record,
+              # merges of the default branch, or commits that change no file
+              # (#1559), came since: the same record,
               # stamped with this head (and `reused_from`), so G7 and the
               # second review read it at the head as any other.
               if [ -n "$LAST" ] && [ "$LAST" != "$SHA" ]; then
@@ -1316,7 +1326,7 @@ jobs:
                   echo "::error::The verdict of ${LAST:0:7} could not be carried to ${SHA:0:7}: nothing merges on it."
                   exit 1
                 fi
-                line="verdict of \`${LAST:0:7}\` carried to \`${SHA:0:7}\`: only clean merges of the default branch since"
+                line="verdict of \`${LAST:0:7}\` carried to \`${SHA:0:7}\`: only clean merges of the default branch or commits that change no file since"
                 echo "The $line."
                 body=$(printf '%s' "$body" | python3 .dx-central/scripts/review-count.py restamp "$carried" "> 🔁 The $line.")
                 post "$body"

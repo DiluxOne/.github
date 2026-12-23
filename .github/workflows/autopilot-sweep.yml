@@ -46,12 +46,20 @@ name: Autopilot in step with main
 # is said, with what it read of how many, and nothing starts for it): a check cancelled or timed out with no test failed, or
 # failed on an error of the runner, or required and absent with nothing
 # queued or running (its cancelled run re-run whole), runs again, the first
-# run and two more; a failed one runs once more; then a counted fix round
+# run and two more; a failed one runs once more (two or more of one run,
+# and one whose run has a later attempt, through that run's
+# rerun-failed-jobs, unless it holds a red job the sweep leaves alone, as a
+# gate; a run already running is left to it, #1493); then a counted fix round
 # (`red_checks` on the issue's board, with the check's time limit and how
 # long it ran, which the round reads first). One that passed the second
 # time is named on the pull request's board (`passed_second`, both runs'
 # links). A read that fails starts nothing for it, and the log says why;
-# nothing re-runs in the merge queue or under the issue's run. One the
+# nothing re-runs in the merge queue or under the issue's run. Nothing
+# re-runs, and no continue is asked, for a pull request whose issue the
+# one predicate (#1547, autopilot.py accepted: a person's `accepted`, a
+# policy lane, a delegated sub-issue's parent) does not say is accepted:
+# it is held as it is, with one line that says why, and goes on in the
+# first pass after `accepted` is back; unread, it waits for the next. One the
 # autopilot stopped on a failure main had too, or on a tool the runner
 # lacked, is tried once more when main moved past the commit the stop was
 # compared with and passes that check (#1392 C12: autopilot.py
@@ -70,13 +78,15 @@ name: Autopilot in step with main
 # `autopilot:continue` once no open one touches the core its Spec touches
 # (and the core files its own draft's diff changes, `core_files` on its
 # board, #1177 C6): within minutes of the close that frees it, merged or
-# not. Of two waiters on a freed core, only one of each repository starts
-# (#832): the one a decider labelled `expedite` (#1177 C9, one per
-# repository, issue-triage.yml's `steer`), else the oldest; it carries
+# not. Of the waiters on a freed core, up to org.yml `core-starts` of each
+# repository start (#832, #1540), none that shares a part of the core with
+# a start held or an earlier one: first the one a decider labelled
+# `expedite` (#1177 C9, one per repository, issue-triage.yml's `steer`),
+# then the oldest; each carries
 # `core_started` on its board until its draft opens, its run waits on the
 # core again or stops, or 90 minutes pass with no autopilot run of its
 # issue queued or in progress (#1177 C5, scripts/autopilot.py runs-busy):
-# the next starts once that one's pull request merges or closes
+# one that shares its part starts once its pull request merges or closes
 # (scripts/autopilot.py core-next). Search gives 1000
 # at most: when it found more accepted issues than it gave, or they cannot
 # be counted, those read are started and the step fails (#811). An accepted
@@ -105,8 +115,9 @@ name: Autopilot in step with main
 # refused run that started nothing) gets its `autopilot:continue`, with
 # `swept_start` (the time) and `swept_tries` (the count) on its board, when
 # next-step would start it, no run is queued or in progress and no autopilot
-# pull request of it was closed unmerged by a person (scripts/autopilot.py
-# sweep start, the step "Start a missed one"); again 60 minutes after the
+# pull request of it that a person closed unmerged still holds it (until a
+# later `accepted` or answer of someone who decides, #1538; scripts/autopilot.py
+# closed-hold and sweep start, the step "Start a missed one"); again 60 minutes after the
 # first, 120 after the second, three times at most (#1438 C3), and then it
 # says once on the issue that the engine lost its start (`swept_said`), with
 # no `needs-human` and nobody assigned. An issue whose `autopilot:continue`
@@ -129,6 +140,9 @@ name: Autopilot in step with main
 # the merge decision again", with the token's actions: write; it reads
 # the checks, statusCheckRollup, with its checks: read and statuses: read,
 # which a private repository needs, #1339).
+# One that waits on a person only because an empty commit or a merge of
+# main left its last verdict behind gets one full review at its head
+# (#1559, the same step).
 # An open, non-draft pull request whose required workflow did not start at
 # its head (#1500: its run ended in `startup_failure`, or there is none)
 # has that run re-run once, or, on the autopilot's own branch or an
@@ -462,6 +476,8 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ matrix.repo }}
+          # #1547: what the hold's predicate reads, as the start pass does.
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
         run: |
           set -euo pipefail
           # The catch-up and the wait for the core are on the issue's board
@@ -575,6 +591,34 @@ jobs:
               GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c '[.[] | select(.step == "passed-second")]' <<<"$head_steps")" || true
             fi
+            # #1547: a re-run or a continue only for an issue the one
+            # predicate (#1438, autopilot.py accepted) says is accepted: a
+            # person's `accepted`, a policy lane, a delegated sub-issue's
+            # parent. Its repository's .github/autonomy.yml is read once,
+            # into the start pass's cache. Not accepted, the pull request is
+            # left as it is, with one line; unread, it waits for the next
+            # pass (fails closed). The next pass after `accepted` is back
+            # goes on as before.
+            if [ -n "$issue" ] && { [ "$what" = rerun ] || [ "$what" = continue ]; }; then
+              conf="$RUNNER_TEMP/conf/${repo//\//_}"
+              if [ ! -d "$conf" ]; then
+                mkdir -p "$conf"
+                for f in autonomy review-policy; do
+                  gh api "repos/$repo/contents/.github/$f.yml" -H "Accept: application/vnd.github.raw" > "$conf/$f.yml" 2> "$conf/$f.err" && continue
+                  : > "$conf/$f.yml"
+                  grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
+                done
+              fi
+              if [ -f "$conf/unreadable" ]; then
+                echo "$repo#$n: left for the next pass: its acceptance could not be read"; continue
+              fi
+              rc=0; held=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted) || rc=$?
+              case $rc in
+                0) ;;
+                1) held=${held%%$'\n'*}; echo "$repo#$n: held: its issue #$issue is not accepted (${held:-nobody accepted it}): no check re-run, no continue asked"; continue ;;
+                *) echo "$repo#$n: left for the next pass: its acceptance could not be read"; continue ;;
+              esac
+            fi
             case $what in
               rerun)
                 # #1392 C1, C11: a cancelled, timed-out, absent or failed
@@ -683,10 +727,13 @@ jobs:
             3) short="the search could not give every candidate of acceptance (above), so an issue waiting on the core may be missed" ;;
             *) short="the candidates of acceptance could not be searched, so an issue waiting on the core may be missed" ;;
           esac
-          # One start per repository at a time (#832 C1): the waiters whose
-          # core is free and those already started (`core_started`, until
-          # their draft opens) are read first, then autopilot.py core-next
-          # says which one starts: an expedited one first (#1177 C9, the
+          # The starts on the core (#832 C1): the waiters whose core is free
+          # and those already started (`core_started`, until their draft
+          # opens) are read first, each with the parts of the core its Spec
+          # names (#1540, core-entries; unread, none: the whole core), then
+          # autopilot.py core-next says which start, up to org.yml
+          # `core-starts` per repository, none that shares a part with
+          # another: an expedited one first (#1177 C9, the
           # open issues labelled `expedite`; a search that fails expedites
           # none), then the oldest. A start whose issue has an autopilot run
           # queued or in progress (runs-busy; a read that fails counts as
@@ -703,7 +750,12 @@ jobs:
             if [ -n "$at" ]; then
               runs=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || runs="(unreadable)"
               busy=false; [ -z "$runs" ] || busy=true
-              echo "$repo $n $at $busy" >> "$RUNNER_TEMP/core-started.txt"
+              entries=""
+              if gh issue view "$n" --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/body.md"; then
+                entries=$(GITHUB_REPOSITORY="$repo" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-entries) || entries=""
+              fi
+              [ -n "$entries" ] || { echo "::warning::$repo#$n: its Spec could not be read: its start holds the whole core."; entries="[]"; }
+              jq -nc --arg repo "$repo" --argjson number "$n" --arg at "$at" --argjson busy "$busy" --argjson entries "$entries" '$ARGS.named' >> "$RUNNER_TEMP/core-started.txt"
             fi
             # A run GitHub's API rate limit left to the next (#925,
             # `rate_limited` on its board, scripts/gh-wait.sh): once the
@@ -740,13 +792,13 @@ jobs:
               echo "$repo#$n: its core is free, but it does not start: ${why:-its acceptance could not be read}"; continue
             fi
             expedite=false; ! grep -qx "$repo $n" "$RUNNER_TEMP/expedite.txt" || expedite=true
-            echo "$repo $n $waits $expedite" >> "$RUNNER_TEMP/core-free.txt"
+            entries=$(GITHUB_REPOSITORY="$repo" FILES="$files" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-entries) || entries=""
+            [ -n "$entries" ] || { echo "::warning::$repo#$n: the parts of the core it takes could not be read: it counts as the whole core."; entries="[]"; }
+            jq -nc --arg repo "$repo" --argjson number "$n" --argjson waits "$waits" --argjson expedite "$expedite" --argjson entries "$entries" '$ARGS.named' >> "$RUNNER_TEMP/core-free.txt"
           done 3< "$RUNNER_TEMP/core.txt"
-          jq -Rn --rawfile free "$RUNNER_TEMP/core-free.txt" --rawfile started "$RUNNER_TEMP/core-started.txt" '
-            def rows(t): [t | split("\n")[] | select(length > 0) | split(" ")];
-            {waiters: [rows($free)[] | {repo: .[0], number: (.[1] | tonumber), expedite: (.[3] == "true")}],
-             started: [rows($started)[] | {repo: .[0], number: (.[1] | tonumber), at: .[2], busy: (.[3] == "true")}]}' \
-            | python3 .dx-central/scripts/autopilot.py core-next > "$RUNNER_TEMP/core-next.txt"
+          jq -n --slurpfile waiters "$RUNNER_TEMP/core-free.txt" --slurpfile started "$RUNNER_TEMP/core-started.txt" '$ARGS.named' > "$RUNNER_TEMP/core-queue.json"
+          python3 .dx-central/scripts/autopilot.py core-next < "$RUNNER_TEMP/core-queue.json" > "$RUNNER_TEMP/core-next.txt" \
+            || { short="${short:+$short; }which issues start on the core could not be decided: none starts"; : > "$RUNNER_TEMP/core-next.txt"; }
           while IFS=$'\t' read -r repo n what <&3; do
             [ -n "$repo" ] || continue
             case $what in
@@ -756,8 +808,10 @@ jobs:
                   || echo "::warning::$repo#$n: its board could not be written; its start is let go all the same." ;;
               first\ *)
                 echo "$repo#$n: still waits, #${what#first } goes first" ;;
+              full\ *)
+                echo "$repo#$n: still waits: ${what#full } starts on the core already run in $repo" ;;
               start)
-                waits=$(awk -v r="$repo" -v n="$n" '$1 == r && $2 == n {print $3; exit}' "$RUNNER_TEMP/core-free.txt")
+                waits=$(jq -c --arg repo "$repo" --argjson number "$n" 'select(.repo == $repo and .number == $number) | .waits' "$RUNNER_TEMP/core-free.txt")
                 gh issue view "$n" --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/body.md" || continue
                 echo "$repo#$n: the core is free: it starts"
                 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -835,6 +889,10 @@ jobs:
       # when the review's record at its head lacks the `reasons`, a full
       # review is asked for first (rereview); once per digest
       # (`verdict_rerun_policy`), with no person's step.
+      # #1559: one whose decision asked a person only because no verdict is
+      # at its head, when no commit since the last one (not blocking) changes
+      # it (empty commits, merges of main): a full review is asked for, once
+      # per head (`kept_rereview_head`).
       # A board edited by hand re-runs nothing. The re-run job writes its
       # result to the board as the decision does.
       - name: Run the merge decision again
@@ -930,10 +988,13 @@ jobs:
       # question waits, no pull request is on its way (a person's, or the
       # autopilot's own open draft), no run is queued or in
       # progress (a read that fails counts as busy), no wait of the passes
-      # above is on its board, and no autopilot pull request of it was
-      # closed unmerged by a person (the maintainer's answer on #1003: a
+      # above is on its board, and no autopilot pull request of it that a
+      # person closed unmerged holds it (the maintainer's answer on #1003: a
       # missed start is recovered, a decision never undone; read once per
-      # repository). may-start reads what the real start's reads
+      # repository). #1538: a later decision lifts that hold, `accepted`
+      # added or an answer on the issue after the close by someone who may
+      # (closed-hold); while it stands, `closed_hold` on the issue's board
+      # has it wait on a person, who reads there what lifts it. may-start reads what the real start's reads
       # (DX_AUTOPILOT, the repository's autonomy.yml, the issue's type and
       # its review policy), so an issue the real start refuses is not
       # marked and is started once the refusal lifts. `swept_start` (now)
@@ -994,7 +1055,7 @@ jobs:
             prs="$RUNNER_TEMP/prs/${repo//\//_}.json"
             if [ ! -f "$prs" ]; then
               cap=2000
-              if gh pr list --repo "$repo" --state all --label autopilot --limit "$cap" --json number,body,state,mergedAt > "$prs.tmp" \
+              if gh pr list --repo "$repo" --state all --label autopilot --limit "$cap" --json number,body,state,mergedAt,closedAt > "$prs.tmp" \
                 && jq -e --argjson cap "$cap" 'type == "array" and length < $cap' "$prs.tmp" >/dev/null 2>&1; then
                 mv "$prs.tmp" "$prs"
               else
@@ -1023,6 +1084,28 @@ jobs:
             if ! why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted); then
               echo "$repo#$n: not started: ${why:-its acceptance could not be read}"; continue
             fi
+            # #1538: whether one a person closed unmerged still holds it. The
+            # hold goes on its board, and whom it waits on with it, once; a
+            # lifted one comes off before anything starts. An answer that
+            # could not be read holds and asks nobody; none at all (scripts
+            # older than #1538) leaves it to the pull requests alone.
+            closed=true; hold=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" PRS="$prs" python3 .dx-central/scripts/autopilot.py closed-hold 2>/dev/null) && closed=false
+            [ -n "$hold" ] || closed=""
+            was=$(jq -cS '.closed_hold // empty' <<<"$board")
+            now=$(jq -cRS 'fromjson? | objects' <<<"$hold")
+            if [ "$closed" = false ] && [ -n "$was" ]; then
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set closed_hold= >/dev/null \
+                || { echo "::warning::$repo#$n: the hold of its closed pull request could not come off its board; the next sweep starts it."; continue; }
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/waiting.py update >/dev/null \
+                || echo "::warning::$repo#$n: whom it waits on could not be written; its next event writes it."
+            elif [ -n "$now" ] && [ "$now" != "$was" ]; then
+              if GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "closed_hold=$now" >/dev/null; then
+                GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/waiting.py update >/dev/null \
+                  || echo "::warning::$repo#$n: whom it waits on could not be written; its next event writes it."
+              else
+                echo "::warning::$repo#$n: its closed pull request could not go on its board; the next sweep tries again."
+              fi
+            fi
             # #1438 C4: a continue asked for, with no autopilot run queued or
             # in progress (a read that fails counts as busy) for an hour or
             # more, comes off and goes on again: its new labeled event is
@@ -1035,7 +1118,7 @@ jobs:
             if jq -e 'index("autopilot:continue")' <<<"$labels" >/dev/null; then
               holder=""; rc=0; why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
               [ "$rc" -eq 0 ] || holder=${why:-who holds it could not be read}
-              if ! held=$(LABELS="$labels" HOLDER="$holder" PRS="$prs" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py continue-held); then
+              if ! held=$(LABELS="$labels" HOLDER="$holder" PRS="$prs" CLOSED="$closed" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py continue-held); then
                 echo "$repo#$n: its continue is left: ${held:-what holds it could not be read}"; continue
               fi
               busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
@@ -1109,8 +1192,8 @@ jobs:
               spec|draft) busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)" ;;
             esac
             out=$(jq -n --argjson step "$step" --argjson board "$board" --argjson labels "$labels" --arg busy "$busy" \
-              --slurpfile prs "$prs" --argjson number "$n" \
-              '{step: $step, board: $board, labels: $labels, busy: $busy, prs: $prs[0], number: $number}' \
+              --slurpfile prs "$prs" --argjson number "$n" --argjson closed "${closed:-null}" \
+              '{step: $step, board: $board, labels: $labels, busy: $busy, prs: $prs[0], number: $number, closed: $closed}' \
               | python3 .dx-central/scripts/autopilot.py sweep start) || { echo "::warning::$repo#$n: sweep start could not say."; continue; }
             at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             tries=$(jq -r '[(.swept_tries // 0 | numbers), (if (.swept_start // "") != "" then 1 else 0 end)] | max' <<<"$board")
