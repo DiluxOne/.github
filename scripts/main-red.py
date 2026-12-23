@@ -13,6 +13,11 @@ scripts/repro-lane.py nightly_evidence), so the `bugfix-reproduced` lane
 accepts it by policy once the App opened and labelled it
 (issue-repro.yml's `run-bug` job).
 
+Its criteria are one per failing test, each one a pull request proves at
+its head (#1548). What must hold after the merge is no criterion: its Scope
+says that the next nightly run checks it, and that run opens the issue
+again when it is red.
+
 Everything taken from the run (test paths, messages, job and step names) is
 text of the repository's own code: it is put in code spans and fenced
 blocks, truncated, and stripped of HTML-comment openers and of fences, so
@@ -48,6 +53,14 @@ MAX_ERROR = 300
 RUN_RE = re.compile(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/runs/\d+")
 FAILED = ("failure", "timed_out")
 # A criterion this module writes: the test it names, in a code span.
+# The last criterion this module wrote before #1548: what holds only after
+# the merge, which no pull request can prove at its head. It is no longer
+# written; scripts/issue-schema.py after_merge leaves it out of G6 in the
+# issues still open with it.
+OLD_AFTER_MERGE = "Given the fix merged, when the next nightly run on `main` runs, then it is green."
+# What must hold after the merge, in the Scope as plain text, never a criterion.
+AFTER_MERGE = ("- After the merge, the next nightly run on `main` checks it: when it is red again, the engine opens this issue "
+               "again (scripts/weekly-failure.sh).")
 CRITERION = re.compile(r"^- C\d+: Given main at `[0-9a-f]{7,40}`, when `([^`]+)` runs, then it passes\.$", re.M)
 
 
@@ -159,17 +172,19 @@ def prd(run_url, sha, date, failed, tests):
         lines += ["The run named no failing job: read it.", ""]
     lines += [f"Reproduced by: {run_url} nightly run on main.", "",
               "### Scope", "",
-              "- Make the failing tests pass on `main`, in the code or the setup they exercise.", "",
+              "- Make the failing tests pass on `main`, in the code or the setup they exercise.",
+              AFTER_MERGE, "",
               "### Out of scope", "",
               "- The nightly run's schedule and what it tests.",
               "- Skipping, deleting or weakening a failing test to make the run green.", "",
               "### Acceptance criteria", ""]
-    n = 0
-    for t in shown:
-        n += 1
+    # One criterion per failing test, each one a pull request proves at its
+    # head (#1548); a run that named none, its jobs (the schema asks one).
+    for n, t in enumerate(shown, 1):
         lines.append(f"- C{n}: Given main at `{short}`, when `{t['test']}` runs, then it passes.")
-    lines += [f"- C{n + 1}: Given the fix merged, when the next nightly run on `main` runs, then it is green.", "",
-              "### Criticality", "", "Normal", ""]
+    if not shown:
+        lines.append(f"- C1: Given main at `{short}`, when the nightly run's jobs run, then they pass.")
+    lines += ["", "### Criticality", "", "Normal", ""]
     return {"title": TITLE, "body": "\n".join(lines)}
 
 
@@ -227,7 +242,7 @@ def self_test():
           [t["test"] for t in tests], ["tests/E2E/states.spec.ts:189", "Unit › PHPUnit"])
     p = prd(run, sha, "2026-12-15", failed, tests)
     r = schema.check(p["body"], issue_type="Bug")
-    check("the PRD passes the schema with the Type Bug", (r["ok"], r["errors"], r["criteria"]), (True, [], ["C1", "C2", "C3"]))
+    check("the PRD passes the schema with the Type Bug", (r["ok"], r["errors"], r["criteria"]), (True, [], ["C1", "C2"]))
     check("it names the test and its error", ("`tests/E2E/states.spec.ts:189`" in p["body"], "Expected 200, received 404" in p["body"]), (True, True))
     check("its first lines are its mark and the lane's run", p["body"].splitlines()[:2], [MARK, f"<!-- dx-lane: {LANE} run: {run} -->"])
     check("the mark is one issue-schema.py knows", bool(schema.MARKER.match(MARK)), True)
