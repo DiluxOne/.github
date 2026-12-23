@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -52,7 +53,7 @@ def test_c1_two_waiters_that_share_no_part_both_start():
 
 def test_c2_of_two_that_share_a_part_the_older_starts_and_the_newer_waits_for_it():
     assert core_next([waiter(9, "a", "b"), waiter(7, "a")]) == {7: "start", 9: "first 7"}
-    # A whole file shares with every function of it, and with another core file.
+    # A whole file shares with every function of it.
     whole = {"repo": "o/r", "number": 9, "entries": [FILE]}
     assert core_next([whole, waiter(7, "a")]) == {7: "start", 9: "first 7"}
 
@@ -160,11 +161,24 @@ class World:
                               capture_output=True, text=True, timeout=60, cwd=self.tmp)
         assert done.returncode == 0, done.stdout + done.stderr
 
-    def sweep(self):
+    def settings(self, old, new):
+        """The engine's checkout with org.yml's line OLD as NEW."""
+        engine = self.tmp / ".dx-central"
+        engine.unlink()
+        engine.mkdir()
+        for path in ROOT.iterdir():
+            if path.name not in ("org.yml", "scripts", ".git"):
+                (engine / path.name).symlink_to(path)
+        shutil.copytree(ROOT / "scripts", engine / "scripts", ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
+        text = (ROOT / "org.yml").read_text(encoding="utf-8")
+        assert text.count(old) == 1, old
+        (engine / "org.yml").write_text(text.replace(old, new), encoding="utf-8")
+
+    def sweep(self, code=0):
         steps = yaml.safe_load((ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8"))["jobs"]["sweep"]["steps"]
         run = next(s for s in steps if s.get("name") == "Bring each one in step")["run"]
         done = subprocess.run(["bash", "-c", run], env=self.env, capture_output=True, text=True, timeout=120, cwd=self.tmp)
-        assert done.returncode == 0, done.stdout + done.stderr
+        assert done.returncode == code, done.stdout + done.stderr
         return done.stdout
 
     def started(self):
@@ -198,3 +212,22 @@ def test_c4_the_sweep_starts_a_waiter_beside_a_held_start_it_shares_nothing_with
     assert w.started() == ["7"], out
     assert "o/r#7: still waits" not in out
     assert "o/r#9: still waits, #5 goes first" in out
+
+
+def test_a_spec_that_names_no_part_of_the_core_starts_alone_in_the_sweep(tmp_path):
+    w = World(tmp_path, {7: "body", 9: body(f"{FILE}::core_next")})
+    for n in (7, 9):
+        w.state(n, "core_wait=4")
+    out = w.sweep()
+    assert w.started() == ["7"], out
+    assert "o/r#9: still waits, #7 goes first" in out
+
+
+def test_a_setting_that_cannot_be_read_starts_nothing_and_fails_the_step_at_its_end(tmp_path):
+    w = World(tmp_path, {7: body(f"{FILE}::core_next")})
+    w.state(7, "core_wait=4")
+    w.settings("core-starts: 3\n", "core-starts: 0\n")
+    out = w.sweep(code=1)
+    assert w.started() == [], out
+    # Said with the step's closing lines, after whatever else it could do.
+    assert out.splitlines()[-1] == "::error::which issues start on the core could not be decided: none starts."

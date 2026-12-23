@@ -756,7 +756,7 @@ jobs:
           done 3< "$RUNNER_TEMP/core.txt"
           jq -n --slurpfile waiters "$RUNNER_TEMP/core-free.txt" --slurpfile started "$RUNNER_TEMP/core-started.txt" '$ARGS.named' > "$RUNNER_TEMP/core-queue.json"
           python3 .dx-central/scripts/autopilot.py core-next < "$RUNNER_TEMP/core-queue.json" > "$RUNNER_TEMP/core-next.txt" \
-            || { echo "::error::which issues start on the core could not be decided: none starts."; exit 1; }
+            || { short="${short:+$short; }which issues start on the core could not be decided: none starts"; : > "$RUNNER_TEMP/core-next.txt"; }
           while IFS=$'\t' read -r repo n what <&3; do
             [ -n "$repo" ] || continue
             case $what in
