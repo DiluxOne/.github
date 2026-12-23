@@ -7693,12 +7693,16 @@ def head_check_steps(required, runs, busy, notes=None):
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
     every attempt, oldest first or not (dicts: id, name, status, conclusion,
-    app, run_id, url, started_at, completed_at, log, limit; None unread);
+    app, run_id, url, started_at, completed_at, log, limit, needs; None
+    unread);
     `busy`, the head's workflow runs (dicts: id, status, conclusion,
     run_attempt, url, jobs; None unread). Returns one dict per check that
     needs something: `step` is
     - `rerun` (`target` `job` with `id` and its `run_id`, and `alone` when
-      that run holds a red job nothing here re-runs, or `run` with `id`): a
+      that run holds a red job nothing here re-runs; `failed` with `id` the
+      `run_id`, `job_id` and `run_url`, when a job it needs did not succeed
+      or its `needs` are unread, #1448: the run's failed jobs; or `run`
+      with `id`): a
       check
       cancelled or timed out with no test failed, or a required one absent
       with nothing queued or running, below CANCELLED_TRIES attempts; a
@@ -7794,10 +7798,22 @@ def head_check_steps(required, runs, busy, notes=None):
         else:
             steps.append({"step": "absent", "check": name, "url": "", "conclusion": "absent",
                           "why": f"`{name}` is required and no run at the head could bring it: nothing to run again"})
+    last = [max(tries, key=lambda t: int(t.get("id") or 0)) for tries in by.values()]
+    # #1448: a job re-run alone re-runs what needs it, never what it needs:
+    # one whose needed job did not succeed (or whose needs are unread) goes
+    # through its run's failed jobs, unless that run holds a red gate (#1493).
+    gated = {t.get("run_id") for t in last if fix_job(t.get("name")) and str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS}
+    latest = {str(t["name"]): t for t in last}
+    for s in steps:
+        run = s.get("run_id")
+        if s["step"] == "rerun" and s.get("target") == "job" and run and run not in gated and _needs_red(latest.get(s["check"]) or {}, last):
+            m = re.match(r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/\d+", str(s.get("url") or ""))
+            s.update(target="failed", id=run, job_id=s.get("id"), run_url=m.group(0) if m else "",
+                     why=f"{s['why'].removesuffix(': it runs again').removesuffix(': it runs once more at the same head')}: "
+                         "a job it needs did not succeed, so the whole run's failed jobs run again")
     # #1493: a run that holds a red job left alone here (a gate, a check
     # past its tries) is never re-run by its failed jobs, that one included.
-    again = {s["check"] for s in steps if s["step"] == "rerun" and s.get("target") == "job"}
-    last = [max(tries, key=lambda t: int(t.get("id") or 0)) for tries in by.values()]
+    again = {s["check"] for s in steps if s["step"] == "rerun" and s.get("target") in ("job", "failed")}
     left = {t.get("run_id") for t in last if t["name"] not in again and str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS}
     for s in steps:
         if s["step"] == "rerun" and s.get("target") == "job" and s.get("run_id") in left:
@@ -11510,6 +11526,13 @@ Clamp the value in Sum::add.
            [(s["step"], s["target"]) for s in head_check_steps(["unit"], [], [{"id": 5, "status": "completed", "conclusion": "cancelled", "run_attempt": 1}])],
            [s["step"] for s in head_check_steps(None, [], [])], [s["step"] for s in head_check_steps(["unit"], [dict(hc(1), app="x")], [])]),
           (["rerun"], ["fix"], ["rerun"], ["fix"], ["passed-second"], [("rerun", "run")], ["unreadable"], ["unreadable"]))
+    # #1448: a red job whose needed job did not succeed goes through its run.
+    wf = "jobs:\n  unit: {}\n  e2e: {name: e2e}\n  test: {needs: [unit, e2e]}\n  lint: {}\n"
+    check("#1448 job_needs: the needed names, none, unread",
+          (job_needs(wf, "test"), job_needs(wf, "lint"), job_needs(wf, "nope"), job_needs("a: [", "test")), (["unit", "e2e"], [], None, None))
+    agg = [dict(hc(1, "failure", "x", "test"), run_id=7, needs=["unit", "e2e"]), dict(hc(2, "cancelled", "y", "e2e"), run_id=7, needs=[])]
+    check("#1448 head_check_steps: the aggregating job through its run, its needed job's own step kept",
+          [(s["check"], s["target"], s["id"]) for s in head_check_steps([], agg, [])], [("test", "failed", 7), ("e2e", "job", 2)])
     # #1440: every page read, a short read said; the open lists at the cap.
     paged = json.dumps([{"total_count": 3, "check_runs": [{"id": 1}, {"id": 2}]}, {"total_count": 3, "check_runs": [{"id": 3}]}])
     short = json.dumps([{"total_count": 1230, "check_runs": [{"id": i} for i in range(1000)]}])
@@ -14272,6 +14295,73 @@ def job_limit(workflow_text, job_name):
     return None
 
 
+def job_needs(workflow_text, job_name):
+    """The names of the jobs the job named `job_name` (its `name:` or its
+    key, a matrix leg's "name (…)" by its name) `needs:` in a workflow
+    file's text (#1448): each needed job's `name:`, else its key; [] when it
+    needs none; None when the file is not YAML, the job is not found (a
+    reusable caller's "caller / job": its needs are in another file), or a
+    needed job's name is a `${{ }}` template. Pure."""
+    try:
+        import yaml
+        doc = yaml.safe_load(workflow_text or "") or {}
+    except Exception:  # noqa: BLE001  a file that is not YAML reads as unread
+        return None
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict):
+        return None
+    want = str(job_name or "").strip()
+    leg = re.sub(r"\s*\(.*\)$", "", want)
+    found = None
+    for wanted in dict.fromkeys((want, leg)):
+        found = next((j for k, j in jobs.items() if isinstance(j, dict) and wanted in (str(k), str(j.get("name") or k))), None)
+        if found is not None:
+            break
+    if found is None:
+        return None
+    needs = found.get("needs")
+    if needs is None:
+        return []
+    if isinstance(needs, str):
+        needs = [needs]
+    if not isinstance(needs, list):
+        return None
+    out = []
+    for key in needs:
+        job = jobs.get(key)
+        name = str((job.get("name") if isinstance(job, dict) else None) or key)
+        if "${{" in name:
+            return None
+        out.append(name)
+    return out
+
+
+def _red_siblings(check, latest):
+    """The latest check runs of CHECK's run, CHECK left out, that did not
+    succeed (#1448). LATEST: the latest check run per name. Pure."""
+    run = check.get("run_id")
+    if not run:
+        return []
+    return [r for r in latest if r is not check and r.get("name") != check.get("name") and r.get("run_id") == run
+            and str(r.get("app") or "") == ACTIONS_APP and r.get("status") == "completed" and r.get("conclusion") != "success"]
+
+
+def _needs_red(check, latest):
+    """Whether CHECK, a red job, needs a job of its run that did not succeed
+    (#1448 C1), or has one such job beside it and its `needs` unread (None
+    or absent, C3): then re-running it alone would read that job's old
+    result again. A needed name matches a sibling of that name, a matrix leg
+    of it ("name (…)") or a reusable call's job ("name / …"). Pure."""
+    siblings = _red_siblings(check, latest)
+    if not siblings:
+        return False
+    needs = check.get("needs")
+    if not isinstance(needs, list):
+        return True
+    names = [str(s.get("name") or "") for s in siblings]
+    return any(n == need or n.startswith(f"{need} (") or n.startswith(f"{need} / ") for need in map(str, needs) for n in names)
+
+
 LOG_TAIL = 8000
 
 
@@ -14338,6 +14428,21 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
             if r.get("app") == ACTIONS_APP and (r["name"] not in latest or int(r.get("id") or 0) > int(latest[r["name"]].get("id") or 0)):
                 latest[r["name"]] = r
         paths = {r.get("id"): r.get("path") for r in busy or []}
+        files = {}
+        for r in latest.values():
+            if r.get("status") != "completed" or r.get("conclusion") in GREEN_CONCLUSIONS:
+                continue
+            # #1448: what the red job needs, read only when a job of its run
+            # did not succeed; unread (None) widens its re-run to the run's.
+            r["needs"] = []
+            path = paths.get(r.get("run_id"))
+            if _red_siblings(r, list(latest.values())):
+                if path and path not in files:
+                    try:
+                        files[path] = read("api", f"repos/{repo}/contents/{path}?ref={sha}", "-H", "Accept: application/vnd.github.raw")
+                    except RuntimeError:
+                        files[path] = None
+                r["needs"] = job_needs(files[path], r["name"]) if path and files.get(path) is not None else None
         for r in latest.values():
             if r.get("status") != "completed" or r.get("conclusion") in GREEN_CONCLUSIONS:
                 continue
@@ -14390,20 +14495,30 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     refuses its failed jobs, #1574), the `fix` steps'
     checks on the issue's board (`red_checks`, with the head) with their
     output in `red_checks_log`, and a `passed-second` on the pull request's
-    board. One line per act on stdout. Returns the acts that failed."""
+    board; a step of target `failed` (#1448) asks for its run's
+    `rerun-failed-jobs` once, with every job of that run, and the runs
+    re-run that way go on the pull request's board (`reran_runs`: run, url,
+    jobs; `reran_runs_head`). One line per act on stdout. Returns the acts
+    that failed."""
     call = call or gh
     board = board or set_board
-    failed = []
+    failed, reran = [], []
     reruns = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")]
-    whole = {s["id"] for s in reruns if s.get("target") != "job"}
+    whole = {s["id"] for s in reruns if s.get("target") not in ("job", "failed")}
+    # #1448: a run whose failed jobs a step asks for, every job of it with them.
+    through = {s["id"] for s in reruns if s.get("target") == "failed"}
     by_run = collections.Counter(run for run, _ in {(s.get("run_id"), s["id"]) for s in reruns if s.get("target") == "job" and s.get("run_id")})
     asks = collections.OrderedDict()
     for s in reruns:
         run = s.get("run_id")
-        if s.get("target") != "job":
+        if s.get("target") == "failed":
+            path = f"runs/{s['id']}/rerun" if s["id"] in whole else f"runs/{s['id']}/rerun-failed-jobs"
+        elif s.get("target") != "job":
             path = f"runs/{s['id']}/rerun"
         elif run in whole:
             path = f"runs/{run}/rerun"
+        elif run in through:
+            path = f"runs/{run}/rerun-failed-jobs"
         elif by_run[run] > 1 and not s.get("alone"):
             path = f"runs/{run}/rerun-failed-jobs"
         else:
@@ -14420,7 +14535,17 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
                     path = _next_rerun(path, of[0], err)
                     if not path:
                         raise
-            print(f"{repo}#{pr}: re-ran {names} ({path}, {of[0].get('url') or 'no link'}): {'; '.join(dict.fromkeys(str(s.get('why')) for s in of))}")
+            via = next((s for s in of if s.get("target") == "failed"), None)
+            if via:
+                # #1448 C4: the run, its red jobs, and that the whole run's failed jobs ran again.
+                url = via.get("run_url") if str(via.get("run_url") or "").startswith("https://github.com/") \
+                    else f"https://github.com/{repo}/actions/runs/{int(via['id'])}"
+                jobs = list(dict.fromkeys(" ".join(str(s.get("check") or "?").replace("`", "").split())[:120] for s in of))
+                reran.append({"run": via["id"], "url": url, "jobs": jobs})
+                what = "the whole run re-run" if path.endswith("/rerun") else "the whole run's failed jobs re-run"
+                print(f"{repo}#{pr}: re-ran {names} ({path}, run {url}), red: {names}: {what}, as a job they need did not succeed or could not be read")
+            else:
+                print(f"{repo}#{pr}: re-ran {names} ({path}, {of[0].get('url') or 'no link'}): {'; '.join(dict.fromkeys(str(s.get('why')) for s in of))}")
         except RuntimeError as err:
             if _refused(err, "already running"):
                 print(f"{repo}#{pr}: {names}: the run is already running ({path}): nothing to ask.")
@@ -14443,6 +14568,11 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
             board(repo, pr, "pr", passed_second=second, passed_second_head=head)
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the check that passed the second time ({str(err)[:200]}).")
+    if reran and pr:
+        try:
+            board(repo, pr, "pr", reran_runs=reran, reran_runs_head=head)
+        except RuntimeError as err:
+            print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
 
 

@@ -882,9 +882,9 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        note = passed_second_note(item)
-        if note:
-            out["what"] += f"; {note}"
+        for note in (passed_second_note(item), reran_runs_note(item)):
+            if note:
+                out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
@@ -905,6 +905,27 @@ def passed_second_note(item):
              f"(failed: {p.get('failed_url') or 'unread'}, passed: {p.get('url') or 'unread'})"
              for p in got if isinstance(p, dict) and str(p.get("failed_url") or "").startswith("https://github.com/")
              and str(p.get("url") or "").startswith("https://github.com/")]
+    return "; ".join(parts)
+
+
+def reran_runs_note(item):
+    """#1448 C4: the runs whose failed jobs the sweep re-ran whole, as a job
+    their red jobs need did not succeed (`reran_runs` on the pull request's
+    board, at `reran_runs_head`), each with its link and its red jobs; ""
+    when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    got = board.get("reran_runs")
+    if not head or board.get("reran_runs_head") != head or not isinstance(got, list):
+        return ""
+    parts = []
+    for r in got:
+        if not isinstance(r, dict) or not str(r.get("url") or "").startswith("https://github.com/"):
+            continue
+        url = str(r["url"]).split()[0]
+        jobs = ", ".join(f"`{' '.join(str(j).replace('`', '').split())[:120]}`" for j in r.get("jobs") or [] if str(j).strip())
+        parts.append(f"the sweep re-ran the failed jobs of the whole run {url} (red: {jobs or 'unread'}), as a job they need did not succeed")
     return "; ".join(parts)
 
 
