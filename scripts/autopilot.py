@@ -13238,15 +13238,19 @@ def failed_checks_of(repo, pr):
     return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), head)
 
 
-def default_head_jobs(repo):
+def default_head_jobs(repo, workflows=None):
     """(the default branch, its head's SHA, every job of every run at that
-    head, each with its workflow's name), as main-red reads them (#1068 C5).
-    Raises when one could not be read."""
+    head, each with its workflow's name), as main-red reads them (#1068 C5);
+    with WORKFLOWS, names, only the jobs of those workflows' runs (#1578:
+    GitHub files the runs of comments and labels under that head too, one
+    call each). Raises when one could not be read."""
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
     runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
     jobs = []
     for r in runs:
+        if workflows is not None and r.get("name") not in workflows:
+            continue
         pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
         jobs += [dict(j, workflow_name=j.get("workflow_name") or r.get("name")) for page in pages for j in page.get("jobs") or []]
     return default, sha, jobs
@@ -13254,15 +13258,17 @@ def default_head_jobs(repo):
 
 def own_fix_of(repo, pr, head, jobs=None):
     """own_fixable() with its inputs read from the API (#1318): the failed
-    jobs at `head` (`jobs` when already read), the jobs at the head of the
-    default branch, each own failed job's failed steps (job_log) and the
+    jobs at `head` (`jobs` when already read), the jobs of their workflows'
+    runs at the head of the default branch, each own failed job's failed steps (job_log) and the
     pull request's board; a board edited by hand is never fixable. Raises
     when one could not be read."""
     jobs = head_failed_jobs(repo, head) if jobs is None else jobs
     own = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out") and not fix_job(j.get("name"))]
     if not own:
         return own_fixable([], [], {}, {}, head)
-    main_jobs = default_head_jobs(repo)[2]
+    # own_fixable compares by workflow and job: no other run can answer.
+    workflows = {j.get("workflow_name") for j in own}
+    main_jobs = default_head_jobs(repo, workflows if all(workflows) else None)[2]
     logs = {}
     for j in own:
         text, error = job_log(repo, j["id"])
