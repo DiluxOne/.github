@@ -147,17 +147,18 @@ def plan(nxt, subjects):
 
 # The candidate.
 
-def rewrite_inner(text, central, major):
+def rewrite_inner(text, central, major, suffix="next"):
     """A reusable workflow's calls of the engine at `@vN` moved to
-    `@vN-next`. Pure."""
-    return re.sub(rf"(uses:\s*{re.escape(central)}/\.github/workflows/[^@\s]+)@{re.escape(major)}(?=\s|$)", rf"\1@{major}-next", text, flags=re.M)
+    `@vN-<suffix>`: `next` for the scenarios' candidate, `canary` for the
+    canaries' (#1445). Pure."""
+    return re.sub(rf"(uses:\s*{re.escape(central)}/\.github/workflows/[^@\s]+)@{re.escape(major)}(?=\s|$)", rf"\1@{major}-{suffix}", text, flags=re.M)
 
 
-def only_refs_differ(main_files, candidate_files, major):
+def only_refs_differ(main_files, candidate_files, major, suffix="next"):
     """The files where the candidate differs from main in more than its
     inner refs: [] when it is main but those. Pure."""
     out = [p for p in sorted(set(main_files) | set(candidate_files))
-           if (candidate_files.get(p) or "").replace(f"@{major}-next", f"@{major}") != (main_files.get(p) or "")]
+           if (candidate_files.get(p) or "").replace(f"@{major}-{suffix}", f"@{major}") != (main_files.get(p) or "")]
     return out
 
 
@@ -244,17 +245,31 @@ def plan_target(event, head_sha, repo, run=sh, sleep=time.sleep, root=".", run_i
         waited += every
 
 
-def candidate(central, major, root=".", run=sh):
+# #1445: the canaries' commit, the planned commit with the inner calls at
+# `@vN-canary`, on its own branch, never tagged by the candidate job: the
+# release moves `vN-canary` to it.
+CANARY_BRANCH = "release-canary"
+
+
+def candidate(central, major, root=".", run=sh, suffix="next", base=None):
+    """The candidate commit (`suffix` next: `vN-next` at it) or, with
+    `suffix` canary and the planned commit `base` (#1445), the canaries'
+    commit on CANARY_BRANCH, untagged. Returns its sha."""
+    canary = suffix == "canary"
+    if canary:
+        # From the planned commit, whatever the `next` candidate left.
+        run("git", "-C", root, "checkout", "-f", "-B", CANARY_BRANCH, base or "HEAD")
     files = {}
     for path in sorted(glob.glob(os.path.join(root, ".github", "workflows", "*.yml"))):
         text = open(path, encoding="utf-8").read()
         if re.search(r"^  workflow_call:", text, re.M):
             files[os.path.relpath(path, root)] = text
-    moved = {p: rewrite_inner(t, central, major) for p, t in files.items()}
-    wrong = only_refs_differ(files, moved, major)
+    moved = {p: rewrite_inner(t, central, major, suffix) for p, t in files.items()}
+    wrong = only_refs_differ(files, moved, major, suffix)
     if wrong:
         raise RuntimeError(f"the candidate differs from main beyond its inner refs: {', '.join(wrong)}")
-    run("git", "-C", root, "checkout", "-B", CANDIDATE)
+    if not canary:
+        run("git", "-C", root, "checkout", "-B", CANDIDATE)
     for p, t in moved.items():
         if t != files[p]:
             with open(os.path.join(root, p), "w", encoding="utf-8") as fh:
@@ -267,6 +282,11 @@ def candidate(central, major, root=".", run=sh):
     # runs from the checkout, which in release-lane.yml is `root`.
     run("git", "-C", root, "add", "-u")
     tree = run("git", "-C", root, "write-tree").strip()
+    if canary:
+        sha = run("git", "-C", root, "commit-tree", tree, "-p", "HEAD", "-m", f"chore: release canary, inner calls at @{major}-canary").strip()
+        run("git", "-C", root, "reset", "-q", "--soft", sha)
+        run(sys.executable, os.path.join(HERE, "api-commit.py"), "push", CANARY_BRANCH, "--onto", "HEAD~1", "--force")
+        return run("git", "-C", root, "rev-parse", "HEAD").strip()
     # #929: a `vN-next` already built on this commit, with this tree, is
     # the same candidate: kept, no tag moved, so the scenarios it passed
     # (keyed on main's sha and `vN-next`'s) still count for it.
@@ -410,7 +430,7 @@ def decide(p, results, lane_run=""):
     return {"do": "release", "version": p["version"]}
 
 
-def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
+def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root=".", canaries=(), canary_commit=""):
     """The release pull request, merged, the tag, the move and the Release,
     of the commit the scenarios tried (the plan's `sha`) and nothing else.
     Main past it still releases it (#1185): the release pull request is
@@ -424,8 +444,12 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     and only when the merge changed CHANGELOG.md alone. Returns {moved_at,
     version, previous}, with `error` when the Release could not be
     published after `vN` moved (the watch still runs); or {do: none, why}
-    when main no longer holds the commit the scenarios tried."""
+    when main no longer holds the commit the scenarios tried. With
+    `canaries` (#1445), `vN-canary` moves to `canary_commit` instead of
+    `vN` (`ship`)."""
     version, major, planned = p["version"], p["major"], p.get("sha") or ""
+    if canaries and not canary_commit:
+        raise RuntimeError(f"repos.yml names canaries ({', '.join(canaries)}) but the candidate job built no canary commit: nothing tagged, {major} did not move")
     if not planned:
         raise RuntimeError("the plan names no commit: nothing is released that the scenarios did not try")
     run("git", "-C", root, "fetch", "-q", "origin", "main")
@@ -493,19 +517,66 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
             raise RuntimeError(f"the release pull request #{number} merged onto {parent[:12]}, not {planned[:12]}, the commit the scenarios tried, "
                                f"and {'it changed ' + ', '.join(changed) if changed != ['CHANGELOG.md'] else 'that commit is not below it'}: nothing tagged, {major} did not move")
         target = planned
+    return ship(p, repo, target, run, root, canaries, canary_commit)
+
+
+# #1445: what a release's summary says of its canaries.
+NO_CANARY = "no canary is named in repos.yml: every repository gets it at once"
+REQUIRED_WORKFLOW = "org-pull-request.yml"
+
+
+def canary_note(major, canaries):
+    """The summary's line on who gets the release first (#1445). Pure."""
+    if not canaries:
+        return NO_CANARY
+    return (f"the canaries ({', '.join(canaries)}) get it first at `{major}-canary`; `{major}` moves for every other repository once their runs "
+            f"stay green for the watch's time. The required workflow, {REQUIRED_WORKFLOW}, runs at `{major}` in every repository, "
+            f"so it reaches the canaries with everyone else.")
+
+
+def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit=""):
+    """`vX.Y.Z` tagged at `target`, then `vN` moved there with a lease on
+    where it was (#1178), and the Release published. With `canaries`
+    (#1445): `vN-canary` moved to `canary_commit` instead, with a lease on
+    where it was, `vN` left where it is for the watch to move
+    (`canary_watch`), and the Release marked as at the canaries; returns
+    {stage: canary, canaries, canary_previous (where `vN-canary` was, else
+    `vN`'s commit, where it goes back to), canary_commit, lease (`vN`'s
+    commit, the lease of its move)}. Every return carries `canary_note`."""
+    version, major = p["version"], p["major"]
     # #1178: `previous` is the release `vN` points at now (after a
     # rollback, not the last vX.Y.Z), and its commit the lease of the move.
     previous, lease = at_major(major, p["previous"], run, root)
+    canaries = list(canaries or [])
+    if canaries and not canary_commit:
+        raise RuntimeError(f"repos.yml names canaries ({', '.join(canaries)}) but no canary commit was built: nothing tagged, {major} did not move")
+    note = canary_note(major, canaries)
     run("git", "-C", root, "tag", version, target)
     run("git", "-C", root, "push", "origin", f"refs/tags/{version}")
+    if canaries:
+        tag = f"{major}-canary"
+        was = at_tag(tag, run, root)
+        try:
+            move(tag, canary_commit, run, root, was)
+        except RuntimeError as err:
+            return {"version": version, "previous": previous, "canary_note": note,
+                    "error": f"{version} is tagged, but {tag} did not move: it was no longer at {was[:12] or 'nothing'} when pushed ({err})"}
+        out = {"moved_at": now(), "version": version, "previous": previous, "major": major, "stage": "canary", "canaries": canaries,
+               "canary_previous": was or lease, "canary_commit": canary_commit, "lease": lease, "canary_note": note}
+        try:
+            notes = run("python3", os.path.join(HERE, "changelog.py"), "notes", version)
+            publish(version, f"> At the canaries ({', '.join(canaries)}) first, through `{tag}`: `{major}` moves once their runs stay green.\n\n{notes}", repo, run)
+        except RuntimeError as err:
+            out["error"] = f"{tag} moved to {version}, but its Release could not be published: {err}"
+        return out
     try:
         move(major, target, run, root, lease)
     except RuntimeError as err:
         # #1178: `vN` moved since it was read (a rollback, another lane):
         # the tag is out, `vN` stays, and nothing is watched.
-        return {"version": version, "previous": previous,
+        return {"version": version, "previous": previous, "canary_note": note,
                 "error": f"{version} is tagged, but {major} did not move: it was no longer at {lease[:12] or 'nothing'} when pushed ({err})"}
-    out = {"moved_at": now(), "version": version, "previous": previous, "major": major}
+    out = {"moved_at": now(), "version": version, "previous": previous, "major": major, "canary_note": note}
     # From here `vN` moved: whatever fails, the watch must still run.
     try:
         notes = run("python3", os.path.join(HERE, "changelog.py"), "notes", version)
@@ -513,6 +584,14 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root="."):
     except RuntimeError as err:
         out["error"] = f"{major} moved to {version}, but its Release could not be published: {err}"
     return out
+
+
+def at_tag(tag, run=sh, root="."):
+    """The commit the tag `tag` points at on the remote, or "" (#1445)."""
+    try:
+        return run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}").strip()
+    except RuntimeError:
+        return ""
 
 
 WATCH = "release-watch.yml"
@@ -913,7 +992,7 @@ def callers_held(p, d, callers, behind, owner):
     return out
 
 
-def act(p, results, repo, run=sh, sleep=time.sleep, root=".", lane_run="", callers=None, behind=()):
+def act(p, results, repo, run=sh, sleep=time.sleep, root=".", lane_run="", callers=None, behind=(), canaries=(), canary_commit=""):
     d = decide(p, results, lane_run)
     if flaky_line(results):
         # #843: a flaky scenario fails nothing, and the summary names it.
@@ -935,7 +1014,7 @@ def act(p, results, repo, run=sh, sleep=time.sleep, root=".", lane_run="", calle
         engine_post().refuse("release", ri["title"], ri["labels"])
         run("gh", "issue", "create", "--repo", repo, "--title", ri["title"], "--body", ri["body"], *sum((["--label", l] for l in ri["labels"]), []))
     elif d["do"] == "release":
-        d.update(release(p, repo, run, sleep, root=root))
+        d.update(release(p, repo, run, sleep, root=root, canaries=canaries, canary_commit=canary_commit))
         # #832: its tag moved, so the earlier candidates' reports no longer hold.
         if d.get("moved_at"):
             d["closed"], warnings = close_reports(repo, d["version"], run, lane_run)
@@ -1119,14 +1198,19 @@ def rollback_bug(p, link, stays=""):
 
 
 VERSION_TAG = re.compile(r"^(v\d+)\.\d+\.\d+$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
-def watched_release(d):
+def watched_release(d, canaries=None):
     """The release release-watch.yml watches (#1178), as the lane's `act`
     wrote it to its `lane-release` artifact: {version, previous, major,
     moved_at}, checked: `version` and `previous` are `vN.x.y` tags of the
     same `major`, `moved_at` a time; a ValueError otherwise, and nothing
-    is watched or moved. Pure."""
+    is watched or moved. One at the canaries (#1445, `stage: canary`) also
+    names its `canaries`, each one of `canaries` (repos.yml `canary:
+    true`), and the commits `canary_previous` and `canary_commit` (where
+    `vN-canary` goes back to, and where the release moved it) and `lease`
+    (where `vN` was, or none). Pure."""
     d = d if isinstance(d, dict) else {}
     version, previous, major, moved_at = (str(d.get(k) or "") for k in ("version", "previous", "major", "moved_at"))
     v, prev = VERSION_TAG.match(version), VERSION_TAG.match(previous)
@@ -1136,7 +1220,86 @@ def watched_release(d):
         parse_time(moved_at)
     except ValueError:
         raise ValueError(f"lane-release names no time of the move: {moved_at!r}") from None
-    return {"version": version, "previous": previous, "major": major, "moved_at": moved_at}
+    out = {"version": version, "previous": previous, "major": major, "moved_at": moved_at}
+    if d.get("stage") in (None, ""):
+        return out
+    if d.get("stage") != "canary":
+        raise ValueError(f"lane-release names a stage it does not know: {d.get('stage')!r}")
+    named, known = d.get("canaries"), set(canaries or [])
+    if not isinstance(named, list) or not named or not all(isinstance(n, str) and n in known for n in named):
+        raise ValueError(f"lane-release names canaries repos.yml does not ({named!r}; repos.yml: {sorted(known)})")
+    prev, commit, lease = (str(d.get(k) or "") for k in ("canary_previous", "canary_commit", "lease"))
+    if not SHA.match(prev) or not SHA.match(commit) or (lease and not SHA.match(lease)):
+        raise ValueError(f"lane-release names no commits for the canaries: {prev!r}, {commit!r}, {lease!r}")
+    return dict(out, stage="canary", canaries=list(named), canary_previous=prev, canary_commit=commit, lease=lease)
+
+
+# #1445: a run in a canary that calls the engine at `vN-canary` fails the
+# canaries' watch when it ends so, or never starts in the watch's time.
+CANARY_FAILED = ("failure", "cancelled", "startup_failure", "timed_out")
+
+
+def calls_canary(run_, central, major):
+    """Whether a run calls the engine at `<major>-canary` (one of its
+    `referenced_workflows`, at the ref `refs/tags/<major>-canary`). Pure."""
+    tag = f"{major}-canary"
+    return any(isinstance(w, dict) and str(w.get("path", "")).startswith(f"{central}/.github/workflows/")
+               and (w.get("ref") == f"refs/tags/{tag}" or str(w.get("path", "")).endswith(f"@{tag}"))
+               for w in run_.get("referenced_workflows") or [])
+
+
+def canary_failure(run_, central, major, ended=False):
+    """Whether a run of a canary fails the canaries' watch (#1445): it calls
+    the engine at `<major>-canary` and concluded failure, cancelled,
+    startup_failure or timed_out, or had a job fail in READ_STEPS (#1437),
+    or, once the watch's time `ended`, has still not started (queued or
+    waiting). Pure."""
+    if not calls_canary(run_, central, major):
+        return False
+    if str(run_.get("conclusion") or "") in CANARY_FAILED:
+        return True
+    if any(isinstance(j, dict) and any(st in READ_STEPS for st in j.get("steps") or []) for j in run_.get("failed_jobs") or []):
+        return True
+    return bool(ended) and str(run_.get("status") or "") in ("queued", "waiting", "requested", "pending")
+
+
+def canary_watch(p, repo, central, org_name, run=sh, sleep=time.sleep, minutes=30, every=120, root=".", read=None):
+    """The canaries' watch (#1445), before `vN` moves: for `minutes` after
+    `vN-canary` moved, every `every` seconds, every run since in each of
+    `p`'s canaries (a fork's aside, `runs_since`) read with `read`; the
+    first that fails (`canary_failure`) stops the release (`canary_stop`)
+    and is returned, with `stopped`. When the time passed green, `vN`
+    moves to the release with the lease `p["lease"]` and None is returned:
+    the usual watch of every repository follows. A read that fails at the
+    last poll raises, and nothing moves."""
+    read = read or run
+    major, since, waited = p["major"], p["moved_at"], 0
+    fulls = [f"{org_name}/{n}" for n in p["canaries"]]
+    while True:
+        ended = waited >= minutes * 60
+        try:
+            runs = [r for full in fulls for r in runs_since(full, since, read)]
+            failed = ""
+        except (RuntimeError, ValueError) as err:
+            runs, failed = [], str(err)
+            print(f"::warning::the canaries' watch could not read the runs: {failed}", file=sys.stderr)
+        bad = sorted((r for r in runs if canary_failure(r, central, major, ended)), key=lambda r: str(r.get("created_at") or ""))
+        if bad:
+            return dict(bad[0], stopped=canary_stop(p, bad[0], repo, run, root))
+        if ended:
+            if failed:
+                raise RuntimeError(f"the canaries' watch could not read the runs at its last poll: {major} does not move ({failed})")
+            target = run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{p['version']}^{{commit}}").strip()
+            move(major, target, run, root, p.get("lease") or "")
+            return None
+        sleep(every)
+        waited += every
+
+
+def canary_stop(p, failure, repo, run=sh, root="."):
+    """The release stopped at the canaries (#1445): not yet. Raises, and
+    `vN` does not move."""
+    raise RuntimeError(f"a run of a canary failed ({failure.get('html_url', '')}): {p['major']} does not move")
 
 
 def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, minutes=30, every=120, root=".", read=None):
@@ -1277,7 +1440,14 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
           [{k: v for k, v in t.items() if k.startswith("permission-")} for t in cand if "DILUX_RELEASE_PRIVATE_KEY" in str(t.get("private-key"))],
           [{"permission-contents": "write"}])
     envs = [st.get("env") or {} for st in jobs.get("candidate", {}).get("steps") or [] if "release-lane.py candidate" in str(st.get("run"))]
-    check("workflow: the candidate's commit is made with the App's token (#610)", [e.get("GH_TOKEN") for e in envs], ["${{ steps.app.outputs.token }}"])
+    check("workflow: the candidate's commit, and the canaries' (#1445), are made with the App's token (#610)", [e.get("GH_TOKEN") for e in envs],
+          ["${{ steps.app.outputs.token }}"] * 2)
+    canary_steps = [st for st in jobs.get("candidate", {}).get("steps") or [] if "--suffix canary" in str(st.get("run"))]
+    act_env = next((st.get("env") or {} for st in jobs.get("act", {}).get("steps") or [] if st.get("id") == "act"), {})
+    check("#1445 workflow: the candidate job builds the canaries' commit and act moves v7-canary to it",
+          (len(canary_steps), (jobs.get("candidate", {}).get("outputs") or {}).get("canary"), act_env.get("CANARY"),
+           "--canary-commit" in str(next((st.get("run") for st in jobs.get("act", {}).get("steps") or [] if st.get("id") == "act"), ""))),
+          (1, "${{ steps.canary.outputs.canary }}", "${{ needs.candidate.outputs.canary }}", True))
     # C8 (#694): the triage and the reproduction take the lane's bug (its
     # mark first, the bot's) as they take the nightly review's.
     triage = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "issue-triage.yml"), encoding="utf-8"))["jobs"]
@@ -1482,6 +1652,15 @@ def self_test():
     check("candidate: the inner calls move to @v7-next", moved, text.replace("autopilot.yml@v7", "autopilot.yml@v7-next"))
     check("candidate: differs from main only in those refs", only_refs_differ({"a.yml": text}, {"a.yml": moved}, "v7"), [])
     check("candidate: anything else is named", only_refs_differ({"a.yml": text}, {"a.yml": moved + "# more\n"}, "v7"), ["a.yml"])
+    check("#1445 candidate: the canaries' inner calls move to @v7-canary, and nothing else",
+          (rewrite_inner(text, central, "v7", "canary") == text.replace("autopilot.yml@v7", "autopilot.yml@v7-canary"),
+           only_refs_differ({"a.yml": text}, {"a.yml": rewrite_inner(text, central, "v7", "canary")}, "v7", "canary")), (True, []))
+    at_canary = {"conclusion": "failure", "status": "completed", "referenced_workflows": [{"path": f"{central}/.github/workflows/x.yml@v7-canary", "ref": "refs/tags/v7-canary"}]}
+    check("#1445 canary_failure: a failed run at @v7-canary, one not started when the watch ends; not one at @v7",
+          (canary_failure(at_canary, central, "v7"), canary_failure(dict(at_canary, conclusion="", status="queued"), central, "v7"),
+           canary_failure(dict(at_canary, conclusion="", status="queued"), central, "v7", ended=True),
+           canary_failure(dict(at_canary, referenced_workflows=[{"path": f"{central}/.github/workflows/x.yml@v7", "ref": "refs/tags/v7"}]), central, "v7")),
+          (True, False, True, False))
     import tempfile
     with tempfile.TemporaryDirectory() as root:
         os.makedirs(os.path.join(root, ".github", "workflows"))
@@ -1848,6 +2027,15 @@ def self_test():
     return 1 if failed else 0
 
 
+def canaries_named(config=ROOT):
+    """repos.yml's canaries (#1445, repos_conf.canaries), from `config`."""
+    import yaml
+    sys.path.insert(0, HERE)
+    import repos_conf
+    with open(os.path.join(config, "repos.yml"), encoding="utf-8") as fh:
+        return repos_conf.canaries(yaml.safe_load(fh) or {})
+
+
 def main(argv):
     if argv == ["--test"]:
         return self_test()
@@ -1870,6 +2058,11 @@ def main(argv):
     ap.add_argument("--config", default=ROOT)
     ap.add_argument("--callers", default=None)
     ap.add_argument("--callers-behind", default="")
+    # #1445: the canaries' candidate, and the commit the release moves
+    # `vN-canary` to.
+    ap.add_argument("--suffix", default="next", choices=("next", "canary"))
+    ap.add_argument("--base", default="")
+    ap.add_argument("--canary-commit", default="")
     a = ap.parse_args(argv)
     sys.path.insert(0, HERE)
     import org
@@ -1900,7 +2093,11 @@ def main(argv):
         print(json.dumps(dict(plan(nxt, subjects), sha=sh("git", "rev-parse", "HEAD").strip())))
         return 0
     if a.mode == "candidate":
-        print(candidate(central, load(a.plan)["major"] if a.plan else "v7"))
+        if a.suffix == "canary" and not canaries_named(a.config):
+            # #1445: no canary named, no canary commit: `vN` moves as today.
+            print("")
+            return 0
+        print(candidate(central, load(a.plan)["major"] if a.plan else "v7", suffix=a.suffix, base=a.base or None))
         return 0
     if a.mode == "decide":
         print(json.dumps(decide(load(a.plan), results_of(a.results), a.run)))
@@ -1932,7 +2129,13 @@ def main(argv):
         except ValueError:
             behind = []
         behind = [str(n) for n in behind] if isinstance(behind, list) else []
-        d = act(load(a.plan), results_of(a.results), a.repo, lane_run=a.run, callers=a.callers, behind=behind)
+        d = act(load(a.plan), results_of(a.results), a.repo, lane_run=a.run, callers=a.callers, behind=behind,
+                canaries=canaries_named(a.config), canary_commit=a.canary_commit)
+        if d.get("canary_note") and os.environ.get("GITHUB_STEP_SUMMARY"):
+            # #1445: who gets the release first, or that every repository
+            # gets it at once.
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                fh.write(f"\n{d['canary_note'][0].upper()}{d['canary_note'][1:]}.\n")
         missing = untriggered(open(a.results, encoding="utf-8").read() if a.results and os.path.exists(a.results) else "")
         if missing:
             # #843: a pair no scenario's runs triggered is named, and fails nothing.
@@ -1958,7 +2161,7 @@ def main(argv):
         conf = org.load()
         # #1178: the release, its previous one and the move's time from the
         # lane's lane-release artifact alone; its version must be a tag.
-        p = watched_release(load(a.release))
+        p = watched_release(load(a.release), canaries_named(a.config))
         sh("git", "rev-parse", "--verify", "-q", f"refs/tags/{p['version']}^{{commit}}")
         # GH_READ_TOKEN reads every repository's runs; GH_TOKEN writes here.
         token = os.environ.get("GH_READ_TOKEN") or os.environ.get("GH_TOKEN", "")
@@ -1966,6 +2169,17 @@ def main(argv):
 
         def read(*argv, input=None):
             return sh(*argv, input=input, env=read_env)
+        if p.get("stage") == "canary":
+            # #1445: the canaries first; `vN` moves only once their runs
+            # stayed green for org.yml `release.canary-watch-minutes`.
+            stopped = canary_watch(p, a.repo, central, a.org or org.ORG, minutes=org.canary_watch_minutes(conf), every=a.every, read=read)
+            if stopped:
+                print(json.dumps({"stopped_at_canaries": True, "run": stopped.get("html_url", "")}))
+                return 0
+            p = dict(p, moved_at=now())
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                    fh.write(f"\nThe canaries ({', '.join(p['canaries'])}) stayed green: {p['major']} moved to {p['version']} at {p['moved_at']}.\n")
         bad = watch(p, a.repo, central, a.org or org.ORG, a.property or str(conf.get("adopted-property") or "dx-adopted"), p["moved_at"],
                     minutes=a.minutes, every=a.every, read=read)
         print(json.dumps({"rolled_back": bool(bad and bad.get("rolled_back")), "run": (bad or {}).get("html_url", "")}))

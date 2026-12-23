@@ -192,6 +192,8 @@ jobs:
     outputs:
       # The sha `v7-next` points at: with main's, the candidate's key (#929).
       next: ${{ steps.candidate.outputs.next }}
+      # #1445: the canaries' commit (empty when repos.yml names none).
+      canary: ${{ steps.canary.outputs.canary }}
     steps:
       - name: App token (contents and workflows, this repository)
         id: app
@@ -253,6 +255,23 @@ jobs:
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
           next=$(python3 scripts/release-lane.py candidate --plan "$RUNNER_TEMP/plan.json")
           echo "next=$next" >> "$GITHUB_OUTPUT"
+
+      # #1445: when repos.yml names canaries (`canary: true`), their commit:
+      # the planned commit with the inner calls at @v7-canary, on the
+      # release-canary branch, signed through the API with this job's
+      # workflows token, and untagged; the release moves v7-canary to it
+      # before v7. None named: none, and v7 moves as before.
+      - name: The canaries' commit, when repos.yml names canaries
+        id: canary
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          canary=$(python3 scripts/release-lane.py candidate --suffix canary --base "$SHA" --plan "$RUNNER_TEMP/plan.json")
+          echo "canary=$canary" >> "$GITHUB_OUTPUT"
 
       # The job's spend of the App's shared budget, in its summary (#1200).
       - name: The API calls it spent
@@ -796,6 +815,8 @@ jobs:
           PASSED: ${{ needs.move.outputs.passed }}
           SHA: ${{ needs.plan.outputs.sha }}
           NEXT: ${{ needs.candidate.outputs.next }}
+          # #1445: the canaries' commit, which v7-canary moves to first.
+          CANARY: ${{ needs.candidate.outputs.canary }}
           MOVE: ${{ needs.move.result }}
           PLAY: ${{ needs.play.result }}
           BACK: ${{ needs.back.result }}
@@ -828,14 +849,15 @@ jobs:
           # watch still runs.
           status=0
           out=$(python3 scripts/release-lane.py act --plan "$RUNNER_TEMP/plan.json" --results "$results" --repo "$GITHUB_REPOSITORY" --run "$RUN_URL" \
-            --callers "$CALLERS" --callers-behind "$CALLERS_BEHIND") || status=$?
+            --callers "$CALLERS" --callers-behind "$CALLERS_BEHIND" --canary-commit "$CANARY") || status=$?
           echo "$out"
           if [ -n "$out" ]; then
             for key in "do" version previous moved_at; do echo "$key=$(jq -r --arg k "$key" '.[$k] // ""' <<<"$out")" >> "$GITHUB_OUTPUT"; done
-            # What release-watch.yml watches (#1178), only once vN moved.
+            # What release-watch.yml watches (#1178), only once vN moved, or
+            # (#1445) vN-canary: then with the canaries' stage.
             if [ -n "$(jq -r '.moved_at // ""' <<<"$out")" ]; then
               mkdir -p "$RUNNER_TEMP/lane-release"
-              jq '{version, previous, major, moved_at}' <<<"$out" > "$RUNNER_TEMP/lane-release/release.json"
+              jq '{version, previous, major, moved_at, stage, canaries, canary_previous, canary_commit, lease} | with_entries(select(.value != null))' <<<"$out" > "$RUNNER_TEMP/lane-release/release.json"
             fi
           fi
           exit "$status"

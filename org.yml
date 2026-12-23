@@ -154,6 +154,14 @@ adopted-property: dx-adopted
 # from its own caller (workflow-templates/test-pull-request.yml), which the
 # release lane moves to `v7-next`. Absent, `dx-engine-test`.
 test-property: dx-engine-test
+# The release's canaries (#1445): a release moves `v7-canary` first, which
+# the callers of the one or two repositories repos.yml names `canary: true`
+# call, and the release watch reads every run there that calls the engine
+# at `@v7-canary` for this many minutes before it moves `v7` for every other
+# repository (scripts/org.py canary_watch_minutes, release-lane.py
+# canary_watch). Absent, 30.
+release:
+  canary-watch-minutes: 30
 # The jobs of the organisation's pull request pipeline that decide on a pull
 # request (#754, scripts/org.py pipeline-gates): the accepted issue and the
 # conventions, the review's verdict and the merge decision, each a job of

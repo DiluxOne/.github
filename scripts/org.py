@@ -141,6 +141,21 @@ def test_repo(conf):
 
 TEST_KIND = "engine-test"
 
+# The minutes the release watch reads the canaries' runs before `vN` moves
+# (#1445), when org.yml sets none.
+CANARY_WATCH_MINUTES = 30
+
+
+def canary_watch_minutes(conf):
+    """org.yml `release.canary-watch-minutes` (#1445): how long the release
+    watch reads every run of the canaries (repos.yml `canary: true`) that
+    calls the engine at `@vN-canary` before it moves `vN`; absent,
+    CANARY_WATCH_MINUTES. A whole number of 1 to 240, else an error."""
+    value = ((conf or {}).get("release") or {}).get("canary-watch-minutes", CANARY_WATCH_MINUTES)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 240:
+        raise ValueError(f"org.yml `release.canary-watch-minutes` is `{value}`: a whole number of minutes, 1 to 240")
+    return value
+
 
 def test_property(conf):
     """org.yml `test-property` (#748): the custom property of the
@@ -286,6 +301,15 @@ def hardwired_bot(root=os.path.join(HERE, "..", ".github", "workflows")):
     return found
 
 
+def _refused(fn):
+    """Whether `fn()` raises a ValueError."""
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
 def self_test():
     failed = 0
 
@@ -297,6 +321,9 @@ def self_test():
     check("the central repository is the organisation's", CENTRAL.split("/", 1)[0], ORG)
     check("the bot's login is the App's", BOT, f"{APP}[bot]")
     check("a numeric bot id", BOT_ID > 0, True)
+    check("#1445: the canaries' watch time, 30 by default, a whole number of minutes",
+          (canary_watch_minutes({}), canary_watch_minutes({"release": {"canary-watch-minutes": 45}}),
+           _refused(lambda: canary_watch_minutes({"release": {"canary-watch-minutes": "soon"}}))), (30, 45, True))
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
         fh.write("org: X\ncentral: X/.github\nbot: {app: x-bot, id: 7}\n")

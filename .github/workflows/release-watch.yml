@@ -20,6 +20,16 @@ name: Release watch
 # there that step is the only failure that counts (release-lane.py
 # READ_STEPS), with the same read-only token.
 #
+# A release at the canaries (#1445: repos.yml names one or two `canary:
+# true`; the artifact's `stage: canary`) moved `v7-canary`, not `v7`: the
+# watch first reads, for org.yml `release.canary-watch-minutes` (30), every
+# run in the canaries that calls the engine at `@v7-canary`
+# (release-lane.py canary_watch). One that fails, is cancelled or never
+# starts in that time puts `v7-canary` back where it was (a lease on the
+# release's canary commit), opens a bug and stops the release: `v7` does
+# not move. Green, `v7` moves to the release with a lease on where it was,
+# and the 30 minutes of every repository follow, in the same job.
+#
 # Its `watch` job holds the concurrency group `release-lane-move`, which
 # the lane's `act` holds while it moves `v7`: a release waits for a watch,
 # and a watch for a release, never both at once. `act` also moves nothing
@@ -87,7 +97,7 @@ jobs:
           fi
 
   watch:
-    name: Watch the repositories for 30 minutes
+    name: Watch the canaries, then the repositories for 30 minutes
     needs: check
     # Only a lane run that moved v7 reaches here, so only a real watch
     # joins release-lane-move (WATCH_IF again, as the check's).
@@ -98,7 +108,8 @@ jobs:
        (github.event.workflow_run.event == 'workflow_run' &&
         startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # #1445: the canaries' watch (30 minutes) and then every repository's.
+    timeout-minutes: 80
     environment: release
     concurrency:
       group: release-lane-move
@@ -166,12 +177,12 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 45
+          TIMEOUT: 80
         run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
 
       # The release, its previous one and the move's time come from the
       # lane's artifact alone (release-lane.py watched_release checks them).
-      - name: Watch, and move v7 back on the first engine failure
+      - name: Watch the canaries and move v7, then move v7 back on the first engine failure
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_READ_TOKEN: ${{ steps.read.outputs.token }}
