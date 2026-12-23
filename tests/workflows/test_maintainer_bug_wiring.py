@@ -136,3 +136,47 @@ def test_the_autopilot_asks_who_decides_for_the_seals_author(monkeypatch):
     assert autopilot._may_accept("o/r", 7, "boss") == (True, "ok")
     assert autopilot._may_accept("o/r", 7, "alice") == (False, "no")
     assert asked[0] == ([str(ROOT / "scripts" / "deciders.py"), "may", "accepted", "boss"], "7", "o/r")
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def lane_issue_for(report, run_url, sha):
+    """The `bugfix-reproduced` lane's issue issue-repro.yml opens for REPORT
+    once its test failed: dilux-bot's, its PRD from repro-lane.py, the lane
+    label added by dilux-bot."""
+    lane = load("repro_lane_1508", "repro-lane.py").prd(report, run_url, sha, "b" * 40)
+    return {
+        "number": 9, "title": lane["title"], "body": lane["body"], "author": {"login": "dilux-bot"},
+        "labels": {"nodes": [{"name": "lane:bugfix-reproduced"}]},
+        "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "lane:bugfix-reproduced"},
+                                     "actor": {"__typename": "Bot", "login": "dilux-bot"}}]},
+    }
+
+
+def test_c2_a_reproduced_admins_bug_is_accepted_by_the_lane_with_its_sha(monkeypatch):
+    autonomy = load("autonomy_1508", "autonomy.py")
+    autopilot = load_autopilot()
+    monkeypatch.setattr(autonomy.org, "APP", "dilux-bot", raising=False)
+    monkeypatch.setattr(autopilot.autonomy.org, "APP", "dilux-bot", raising=False)
+    pol = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {})
+    url, sha = "https://github.com/DiluxOne/x/actions/runs/42", "a" * 64
+    issue = lane_issue_for(7, url, sha)
+    run_ = {"id": 42, "path": ".github/workflows/issues.yml",
+            "referenced_workflows": [{"path": "DiluxOne/.github/.github/workflows/issue-repro.yml@refs/tags/v7"}]}
+    ok, why = autonomy.lane_accepts(pol, issue, run_, "DiluxOne/x", "")
+    assert ok, why
+    lane, why = autopilot.which_lane(pol, issue, run_, "DiluxOne/x", "")
+    assert lane == "bugfix-reproduced", why
+    # The failing test's SHA-256 is in its PRD, as the lane's evidence.
+    ev = load("repro_lane_1508e", "repro-lane.py").evidence(issue["body"])
+    assert ev and ev["sha256"] == sha and str(ev["report"]) == "7", ev
+    # No own-bug seal is needed for it (which_lane gave the lane with none),
+    # and no workflow nor the triage writes one any more (the gate's
+    # self-test still builds one: the readers stay for the seals there are).
+    for f in [ROOT / "scripts/triage-act.sh", *(ROOT / ".github/workflows").glob("*.yml")]:
+        assert "ACCEPTED_HOW=own-bug" not in f.read_text(encoding="utf-8"), f
