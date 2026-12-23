@@ -246,6 +246,8 @@ def self_test():
     check("it names the test and its error", ("`tests/E2E/states.spec.ts:189`" in p["body"], "Expected 200, received 404" in p["body"]), (True, True))
     check("its first lines are its mark and the lane's run", p["body"].splitlines()[:2], [MARK, f"<!-- dx-lane: {LANE} run: {run} -->"])
     check("the mark is one issue-schema.py knows", bool(schema.MARKER.match(MARK)), True)
+    check("#1548 issue-schema.py reads the same mark and old criterion", (schema.MAIN_RED_MARK, schema.OLD_AFTER_MERGE), (MARK, OLD_AFTER_MERGE))
+    check("#1548 no criterion speaks of after the merge", [l for l in p["body"].splitlines() if l.startswith("- C") and "merge" in l], [])
     check("the tests it names read back", named(p["body"]), ["tests/E2E/states.spec.ts:189", "Unit › PHPUnit"])
     more = tests + [{"test": "tests/x.spec.ts:1", "error": "", "job": "E2E"}]
     check("a failing test it does not name is new", [t["test"] for t in new(p["body"], more)], ["tests/x.spec.ts:1"])

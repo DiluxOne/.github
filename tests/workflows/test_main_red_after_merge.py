@@ -11,7 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "https://github.com/DiluxOne/example/actions/runs/42"
 SHA = "0123456789abcdef0123456789abcdef01234567"
-TESTS = ["tests/E2E/states.spec.ts:189", "tests/E2E/menu.spec.ts:12"]
+FILES = [("tests/E2E/states.spec.ts", 189), ("tests/E2E/menu.spec.ts", 12)]
+TESTS = [f"{path}:{line}" for path, line in FILES]
 LATER = ("merge", "merged", "next nightly", "later run", "after the")
 
 
@@ -28,7 +29,7 @@ schema = load("issue_schema_1548", "issue-schema.py")
 
 def two_failing():
     failed = [{"id": 502, "name": "E2E", "steps": ["Run Playwright"]}]
-    ann = {"502": [{"path": p.split(":")[0], "start_line": int(p.split(":")[1]), "annotation_level": "failure", "message": "boom"} for p in TESTS]}
+    ann = {"502": [{"path": path, "start_line": line, "annotation_level": "failure", "message": "boom"} for path, line in FILES]}
     return main_red.prd(RUN, SHA, "2026-12-20", failed, main_red.failing_tests(failed, ann))["body"]
 
 
@@ -98,3 +99,47 @@ def test_c3_the_next_red_nightly_run_after_the_merge_opens_the_issue_again(tmp_p
     assert main_red.named(body) == [TEST]
     for line in criteria_lines(body):
         assert not any(w in line.lower() for w in LATER), line
+
+
+OLD_LAST = "- C2: Given the fix merged, when the next nightly run on `main` runs, then it is green."
+
+
+def old_issue(mark=True):
+    """An issue main-red.py wrote before #1548: one test, then the old last criterion."""
+    body = two_failing()
+    lines = body.splitlines()
+    c2 = next(i for i, line in enumerate(lines) if line.startswith("- C2: "))
+    lines[c2] = OLD_LAST
+    body = "\n".join(lines)
+    return body if mark else body.replace(main_red.MARK + "\n", "", 1)
+
+
+def test_c4_the_old_last_criterion_does_not_hold_g6():
+    import subprocess
+    import sys
+    ap = autopilot()
+    body = old_issue()
+    assert schema.check(body, issue_type="Bug")["criteria"] == ["C1", "C2"]
+    assert getattr(schema, "held", lambda b: None)(body) == ["C1"]
+    spec = with_spec(body, [("C1", SPEC_TESTS[0])])
+    assert schema.check(spec, "spec", issue_type="Bug")["ok"], schema.check(spec, "spec", issue_type="Bug")["errors"]
+    files = ["src/a.php", SPEC_TESTS[0]]
+    assert ap.criteria_unmet(spec, set(files), set(files), {ap.TEST_FIRST_CHECK: "success"}, [ap.TEST_FIRST_CHECK], DECL, "fix") == []
+    ok, why = g6(ap, spec, files, {"C1": True})
+    assert "(G6)" not in why, why
+    assert ok, why
+    # The review is not asked to judge it.
+    listed = subprocess.run([sys.executable, str(ROOT / "scripts" / "issue-schema.py"), "criteria"], input=spec,
+                            capture_output=True, text=True, check=True).stdout
+    assert "- C1: " in listed and "fix merged" not in listed, listed
+
+
+def test_c4_without_the_mark_the_same_sentence_still_holds():
+    ap = autopilot()
+    body = old_issue(mark=False)
+    assert getattr(schema, "held", lambda b: None)(body) == ["C1", "C2"]
+    spec = with_spec(body, [("C1", SPEC_TESTS[0]), ("C2", SPEC_TESTS[1])])
+    files = ["src/a.php", SPEC_TESTS[0]]
+    assert [i for i, _ in ap.criteria_unmet(spec, set(files), set(files), {ap.TEST_FIRST_CHECK: "success"}, [ap.TEST_FIRST_CHECK], DECL, "fix")] == ["C2"]
+    ok, why = g6(ap, spec, files, {"C1": True})
+    assert not ok and "C2" in why and "(G6)" in why, why
