@@ -75,3 +75,42 @@ def test_c1_the_copy_runs_alone_with_the_standard_library():
     text = READER.read_text(encoding="utf-8")
     for name in ("http_retry", "autopilot", "families_wrapper", "import yaml"):
         assert name not in text, name
+
+
+def wrapper():
+    script = ROOT / "scripts" / "families.py"
+    need(script)
+    spec = importlib.util.spec_from_file_location("families_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TWO_FAMILIES = """version: 1
+families:
+  shop:
+    repos: [shop-api, shop-web]
+  blog:
+    repos:
+      - blog-api
+      - Shop-API
+"""
+
+
+def test_c3_a_repository_in_two_families_is_refused_naming_it():
+    got = wrapper().read_list(TWO_FAMILIES, "DiluxOne/.families")
+    assert got["ok"] is False
+    assert got["families"] == []
+    said = " ".join(got["refused"])
+    assert "DiluxOne/shop-api" in said or "DiluxOne/Shop-API" in said, said
+    assert "shop" in said and "blog" in said, said
+
+
+def test_c3_a_list_with_each_repository_once_is_read():
+    got = wrapper().read_list(TWO_FAMILIES.replace("Shop-API", "blog-web"), "DiluxOne/.families")
+    assert got["ok"] is True, got
+    assert {f["name"]: f["repos"] for f in got["families"]} == {
+        "blog": ["DiluxOne/blog-api", "DiluxOne/blog-web"], "shop": ["DiluxOne/shop-api", "DiluxOne/shop-web"]}
+    assert got["family_of"]("DiluxOne/shop-web") == "shop"
+    assert got["family_of"]("diluxone/SHOP-WEB") == "shop"
+    assert got["family_of"]("DiluxOne/other") == ""

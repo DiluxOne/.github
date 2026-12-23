@@ -15,6 +15,7 @@ change together. This script holds only what the reader does not.
   families.py --test
 """
 import hashlib
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -22,6 +23,31 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOME = HERE / "families"
 PIN = "PIN.yml"
+# Where the list lives: always this repository, private, of the organisation.
+LIST_REPO, LIST_FILE = ".families", "families.yml"
+
+
+def reader():
+    """The pinned copy of the reader, as a module (it imports nothing of ours)."""
+    spec = importlib.util.spec_from_file_location("dx_families_reader", HOME / "reader.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_list(text, holder):
+    """The list read with the copy of the reader: {ok, families, refused,
+    family_of}. `refused` holds one line per error, the reader's message with
+    what it names (a repository in two families: the repository and both
+    families, C3); never printed where the public reads it. `family_of(repo)`
+    is the family's name, or "" (compared without case, as the reader does)."""
+    data, errors = reader().read(text, holder)
+    if errors:
+        refused = [f"line {e.get('line')}: {e.get('code')}: {e.get('message', '')}" for e in errors]
+        return {"ok": False, "families": [], "refused": refused, "family_of": lambda repo: ""}
+    fams = data["families"]
+    index = {r.lower(): f["name"] for f in fams for r in f["repos"]}
+    return {"ok": True, "families": fams, "refused": [], "family_of": lambda repo: index.get((repo or "").lower(), "")}
 
 
 def load_pin(text):
@@ -74,6 +100,12 @@ def _test():
             fails.append(f"{name}: got {got!r}, want {want!r}")
 
     check("the copy here is the pinned one", verify(HOME), [])
+    two = "version: 1\nfamilies:\n  a:\n    repos: [x, y]\n  b:\n    repos: [X]\n"
+    got = read_list(two, "o/.families")
+    check("C3 a repository in two families is refused", got["ok"], False)
+    check("C3 the refusal names it", "o/X" in got["refused"][0] or "o/x" in got["refused"][0], True)
+    got = read_list(two.replace("[X]", "[z]"), "o/.families")
+    check("a list read", (got["ok"], got["family_of"]("O/Y"), got["family_of"]("o/q")), (True, "a", ""))
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp) / "f"
         shutil.copytree(HOME, dest)
