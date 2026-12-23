@@ -3139,24 +3139,44 @@ def sync_required_checks(full, contexts, mine, dry):
     print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {', '.join(contexts)}")
 
 
+_AUTOPILOT = []
+
+
+def autopilot_mod():
+    """scripts/autopilot.py, loaded once: its `test-first:` declaration and
+    its resolution of a `check:` against the required checks (#1545)."""
+    if not _AUTOPILOT:
+        here = os.path.dirname(os.path.abspath(__file__))
+        sys.path.insert(0, here)
+        ap = importlib.util.module_from_spec(importlib.util.spec_from_file_location("autopilot_checks", os.path.join(here, "autopilot.py")))
+        ap.__spec__.loader.exec_module(ap)
+        _AUTOPILOT.append(ap)
+    return _AUTOPILOT[0]
+
+
 def pack_checks_unrequired(decl, required):
     """The `check:` names of a `test-first:` declaration DECL (its pack's,
     repos.yml's and the repository's) that are not one of REQUIRED, the
     repository's required checks (#1391 C9): a test such a check runs
-    cannot meet G7. Sorted, each once. Pure."""
-    want = {str(e["check"]).strip() for e in (decl or {}).get("tests") or []
-            if isinstance(e, dict) and isinstance(e.get("check"), str) and e["check"].strip()}
-    return sorted(want - set(required or []))
+    cannot meet G7. An entry whose `check:` lists alternatives (#1545) is
+    reported, by its first name, only when none of them is required, as
+    autopilot.py's check_names resolves it. Sorted, each once. Pure."""
+    ap = autopilot_mod()
+    required = sorted(set(required or []))
+    want = set()
+    for e in (decl or {}).get("tests") or []:
+        alts = ap.check_alternatives(e) if isinstance(e, dict) else []
+        if alts and not any(ap.check_matches(a, n) for a in alts for n in required):
+            want.add(alts[0])
+    return sorted(want)
 
 
 def report_pack_checks(full, name, mine):
     """Prints the pack's `check:` names that are not a required check of
-    the repository (#1391 C9): it fails nothing and changes no ruleset."""
+    the repository under any of their names (#1391 C9, #1545): it fails
+    nothing and changes no ruleset."""
     try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        ap = importlib.util.module_from_spec(importlib.util.spec_from_file_location("autopilot_checks", os.path.join(os.path.dirname(os.path.abspath(__file__)), "autopilot.py")))
-        ap.__spec__.loader.exec_module(ap)
-        decl = ap.test_declaration(full, {})
+        decl = autopilot_mod().test_declaration(full, {})
     except Exception as err:  # noqa: BLE001  a report, never a failure
         print(f"  the pack's test checks could not be read ({str(err)[:200]})")
         return
