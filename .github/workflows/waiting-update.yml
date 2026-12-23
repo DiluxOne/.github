@@ -129,6 +129,18 @@ jobs:
           NUMBER: ${{ inputs.pull-request || github.event.issue.number || github.event.pull_request.number }}
         run: python3 .dx-central/scripts/waiting.py update
 
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   view:
     name: The "What waits" view
     # order: the view after the board's update, which it lists.
@@ -235,3 +247,15 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           ISSUE: ${{ github.event.issue.number }}
         run: python3 .dx-central/scripts/autopilot.py main-red-closed
+
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi

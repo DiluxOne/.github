@@ -181,6 +181,18 @@ jobs:
           fi
           REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/claim.py event
 
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   # `/autopilot more [hint]` on an issue (#856): someone `who-decides`
   # allows gives its autopilot pull request, at its cap, `autopilot-runs`
   # more runs, at most twice (scripts/autopilot.py more); one ready for
@@ -246,6 +258,18 @@ jobs:
           LOGIN="$LOGIN" COMMENT_URL="$COMMENT_URL" COMMENT="$RUNNER_TEMP/comment.md" ALLOWED="$rc" \
             REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autopilot.py more
 
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   daily:
     name: Claims · the daily run
     if: github.event_name == 'schedule'
@@ -302,6 +326,18 @@ jobs:
           POLICY_REF=$(git -C .dx-central rev-parse --short=12 HEAD)
           export POLICY_REF
           REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/claim.py daily
+
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # Every release ends here: the autopilot starts on what nobody holds now,
   # so no accepted issue is left without someone working it. autopilot.yml
