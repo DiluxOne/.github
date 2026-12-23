@@ -8356,8 +8356,8 @@ def evidence_stop_apply(repo, pr, issue, why):
         return False
     gh("issue", "comment", str(issue), "--repo", repo, "--body", evidence_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
-    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     record_stop(repo, pr, "g7")
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     return True
 
 
@@ -14302,8 +14302,8 @@ def finish_stop(repo, number, pr, why, prepr=None):
             print(f"::warning::#{pr}'s board could not say it could not compare ({str(err)[:200]})")
     if pr:
         gh("pr", "comment", str(pr), "--repo", repo, "--body", stop_comment(why))
-        gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
         record_stop(repo, pr, "agent" if prepr is None else "test")
+        gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     else:
         gh("issue", "comment", str(number), "--repo", repo, "--body", stop_comment(why))
         gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
@@ -14458,9 +14458,9 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         print(f"::error::{why}")
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
            stop_body(why, line, "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", run_url))
-        gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
         if target[0] == "pr":
             record_stop(repo, target[1], "other")
+        gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
         if number:
             try:
                 set_board(repo, number, infra_rerun=None)
@@ -17477,8 +17477,8 @@ def main(argv):
             if engine or repeated:
                 # #682: an engine failure, or the same failure twice, stops
                 # the run; a person has it.
-                gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
                 record_stop(repo, pr, "other" if engine else "test", info["headRefOid"])
+                gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
             if not os.environ.get("WHY"):
                 os.environ["WHY"] = "`make pre-pr` did not pass after the agent's step, and its free fix rounds are spent."
         done_keys = end_clears(st, info["headRefOid"], os.environ.get("HEAD_START", ""), lost_entry) if pr and intact else {}
@@ -17556,9 +17556,9 @@ def main(argv):
             tried = retries_tried(comments, streak) if pr and 0 < streak <= SILENT_RETRIES else []
             gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check, tried))
             said()
-            gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             if pr:
                 record_stop(repo, pr, "other", info["headRefOid"])
+            gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #1345: a person has it now; after their answer the streak
             # starts again.
             if pr and (st.get("silent_streak") or st.get("silent_retry")):
@@ -17584,17 +17584,17 @@ def main(argv):
                     said()
                 elif text == "needs-human":
                     # Named, so the label check (#805 C2) reads it.
-                    gh(kind, "edit", where, "--repo", repo, "--add-label", "needs-human")
                     if kind == "pr":
                         record_stop(repo, where, "other", info["headRefOid"])
+                    gh(kind, "edit", where, "--repo", repo, "--add-label", "needs-human")
         elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
             # #1292 C2: the engine's own stop, naming the files and hunks.
             default = os.environ.get("DEFAULT") or "main"
             left = conflicts_left(os.environ.get("CONFLICTS_FILE", ""), info["headRefOid"], default)
             gh("pr", "comment", str(pr), "--repo", repo, "--body", conflict_stop_body(left, run_url, default))
             said()
-            gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
             record_stop(repo, pr, "other", info["headRefOid"])
+            gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
         else:
             said()
         if number:
@@ -17709,9 +17709,9 @@ def main(argv):
                 print(f"::warning::The last resort could not comment on {kind} #{n}: {str(err)[:200]}")
                 continue
             try:
-                gh(kind, "edit", str(n), "--repo", repo, "--add-label", "needs-human")
                 if kind == "pr":
                     record_stop(repo, n, "other")
+                gh(kind, "edit", str(n), "--repo", repo, "--add-label", "needs-human")
             except (RuntimeError, OSError) as err:
                 print(f"::warning::The last resort commented on {kind} #{n} but could not label it: {str(err)[:200]}")
             print(f"The last resort said so on {kind} #{n}.")

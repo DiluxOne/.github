@@ -1327,9 +1327,9 @@ jobs:
           🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
                 gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$cap" >/dev/null
               fi
-              [[ "$why" != *"cap is"* ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null
               # #1546: why it stopped, under which engine, on its board (below too).
               [[ "$why" != *"cap is"* ]] || PR="$PR" python3 .dx-central/scripts/autopilot.py stop-record cap || true
+              [[ "$why" != *"cap is"* ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null
               # The issue's comment says the same way past it (#856: `/autopilot
               # more` while extensions are left, only a claim or closing past
               # the last); scripts older than it, OPEN_TO_CLAIM.
@@ -1429,8 +1429,8 @@ jobs:
             fi
             max=$(python3 .dx-central/scripts/autonomy.py policy | jq -r '."autopilot-rounds" // 3')
             if [ "$ROUND" -gt "$max" ]; then
-              gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
               PR="$PR" python3 .dx-central/scripts/autopilot.py stop-record rounds || true
+              gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
               # #741: on a check round (a gate that failed at the head, a
               # review with no verdict, the merge queue's checks) the
               # comment says its checks still fail, not that the review blocks.
@@ -1459,8 +1459,8 @@ jobs:
               rc=0; python3 .dx-central/scripts/autopilot.py checks-stop > "$RUNNER_TEMP/checks-stop.md" || rc=$?
               # Its stop comment, marked, or no stop.
               if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$RUNNER_TEMP/checks-stop.md")" = "<!-- dx-autopilot-stop -->" ]; then
-                gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
                 PR="$PR" python3 .dx-central/scripts/autopilot.py stop-record other || true
+                gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
                 gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/checks-stop.md" >/dev/null
                 no_round "#$PR: its failed checks leave nothing in the change to fix." "a person takes it (needs-human)"
               fi

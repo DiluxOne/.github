@@ -473,17 +473,20 @@ def test_c6_the_kind_of_a_legacy_stop_from_the_bot_s_last_end():
 
 def test_every_stop_of_a_pull_request_records_its_kind():
     """Where the engine adds `needs-human` to a pull request, its kind is
-    recorded right there, so an older one never stands for a new stop."""
+    recorded right before: an older one never stands for a new stop, and a
+    sweep between the two never takes it for one nobody recorded."""
     code = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8").split("\n")
     sites = [i for i, l in enumerate(code) if re.search(r'^\s*gh\(.*"--add-label", "needs-human"\)', l)]
     assert len(sites) >= 10, sites
     for i in sites:
-        near = "\n".join(code[i - 4:i + 7])
+        near = "\n".join(code[i - 4:i + 1])
         assert "record_stop(" in near or 'gh("issue"' in code[i] or "its label put back" in near, f"line {i + 1}: {code[i].strip()}"
     for name, kinds in (("autopilot.yml", ["cap", "rounds", "other"]), ("claude-review.yml", ["other", "g6"])):
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert re.findall(r"autopilot\.py stop-record (\w+)", text) == kinds, name
-        assert len(re.findall(r'gh pr edit "\$PR".*--add-label needs-human', text)) == len(kinds), name
+        label = r'gh pr edit "\$PR".*--add-label needs-human'
+        assert len(re.findall(label, text)) == len(kinds), name
+        assert len(re.findall(r"stop-record \w+ \|\| true\n.*" + label, text)) == len(kinds), f"{name}: recorded before the label"
 
 
 def test_stop_record_writes_the_board_and_never_fails(tmp_path, monkeypatch):
