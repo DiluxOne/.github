@@ -1738,7 +1738,10 @@ def sync_callers(repo, conf, dry, diffs=True):
     # adopted gets its callers with its adoption ("Adopt <repository>", #562).
     if listed(repo["name"]) is None:
         return callers_verdict(repo, "skipped", "repos.yml does not list it: its callers come with its adoption (docs/adopting.md); skipped")
-    files = workflow_files(full)
+    # #1445: compared and rewritten at `@vN`, as the templates are; a
+    # canary's go out at `@vN-canary` (`raw`: as they are there).
+    raw = workflow_files(full)
+    files = {p: from_canary(t) for p, t in raw.items()}
     branch = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     # The callers it lacks, written whole from their templates (#552): those
     # every repository has, and those of its kind's battery.
@@ -1837,6 +1840,19 @@ def sync_callers(repo, conf, dry, diffs=True):
     # Nothing still holding a template's placeholder is written (#671): that
     # file stays out, the others go in.
     refused = refuse_placeholders(full, wanted, added, parsed_moved, owned, values, major, kind, conf)
+    # #1445: a canary's callers call the engine at `@vN-canary`, once a
+    # release made that tag; any other repository's at `@vN`. A file only
+    # that differs goes in too.
+    ref = (lambda t: t)
+    if repo["name"] in repos_conf.canaries(conf):
+        if canary_tag_ready(current):
+            ref = to_canary
+        else:
+            print(f"  a canary (repos.yml): its callers move to @v{current}-canary once a release made that tag")
+    wanted = {p: ref(t) for p, t in wanted.items()}
+    for path, text in files.items():
+        if path not in wanted and path not in refused and ref(text) != raw[path] and CALLS_RE.search(text):
+            wanted[path] = ref(text)
     if old and refused:
         return callers_verdict(repo, "behind", f"the move to @v{current} waits: {', '.join(refused)} must be brought in step first")
     if not wanted:
@@ -1855,7 +1871,7 @@ def sync_callers(repo, conf, dry, diffs=True):
         import difflib
         verdict = callers_verdict(repo, "behind", f"would open an issue and a pull request for: {changed}")
         for path, new in (wanted.items() if diffs else ()):
-            sys.stdout.writelines("    " + l for l in difflib.unified_diff(files.get(path, "").splitlines(True), new.splitlines(True), path, path))
+            sys.stdout.writelines("    " + l for l in difflib.unified_diff(raw.get(path, "").splitlines(True), new.splitlines(True), path, path))
         return verdict
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     templates_named = ", ".join(sorted({f"workflow-templates/{n}" for n, p, _ in callers_drift(moved, conf, major=major, default=branch, kind=kind) if p in wanted})) or "the templates"
@@ -1932,8 +1948,57 @@ def old_versions(texts, current):
 # branch, a tag of another shape. Nothing is pinned in any repository (#136).
 # `v5-foo` is not a version tag; a comment (`# …@<sha>` in an example) is
 # not a call.
-PINNED_RE = re.compile(r"DiluxOne/\.github/\.github/workflows/([\w.-]+)@(?!v\d+(?:[\s\"'#]|$))([^\s\"']+)")
+PINNED_RE = re.compile(r"DiluxOne/\.github/\.github/workflows/([\w.-]+)@(?!v\d+(?:-canary)?(?:[\s\"'#]|$))([^\s\"']+)")
 COMMENT_RE = re.compile(r"(^|\s)#.*$", re.M)
+
+
+# #1445: the canaries' callers (repos.yml `canary: true`) call the engine
+# at `@vN-canary`, the tag a release moves before `vN`; every other
+# repository's at `@vN`. `vN-canary` is no pin (PINNED_RE).
+CANARY_CALL_RE = re.compile(r"(DiluxOne/\.github/\.github/workflows/[\w.-]+@v\d+)-canary(?=[\s\"'#]|$)", re.M)
+PLAIN_CALL_RE = re.compile(r"(DiluxOne/\.github/\.github/workflows/[\w.-]+@v\d+)(?=[\s\"'#]|$)", re.M)
+
+
+def from_canary(text):
+    """`text` with every call of the engine at `@vN-canary` back at `@vN`,
+    as the templates have it (#1445). Pure."""
+    return CANARY_CALL_RE.sub(r"\1", text)
+
+
+def to_canary(text):
+    """`text` with every call of the engine at `@vN` at `@vN-canary`, as a
+    canary's callers have it (#1445). Pure."""
+    return PLAIN_CALL_RE.sub(r"\1-canary", from_canary(text))
+
+
+def canary_lines(files, canary):
+    """The drift check's lines for the engine's ref in a repository's
+    workflow files `files` ({path: text}, #1445): a canary's file that
+    calls it at `@vN`, or another's at `@vN-canary`. Pure."""
+    out = []
+    for path, text in sorted(files.items()):
+        code = COMMENT_RE.sub("", text)
+        if canary and PLAIN_CALL_RE.search(code):
+            out.append(f"`{path}` calls the engine at `@vN`, not `@vN-canary`: repos.yml names this repository a canary (#1445; `sync-repos.py callers`)")
+        elif not canary and CANARY_CALL_RE.search(code):
+            out.append(f"`{path}` calls the engine at `@vN-canary`, but repos.yml names it no canary (#1445; `sync-repos.py callers`)")
+    return out
+
+
+def canary_tag_ready(major, run=None):
+    """Whether the central repository has `v<major>-canary` yet (#1445): a
+    canary's callers move to it only once a release made it, never before,
+    when every run there would fail to find it. Only a 404 is "not yet":
+    any other failed read (a 5xx, a rate limit, a token refused) raises a
+    RuntimeError, never taken for an absent tag, which would move a
+    canary's callers back to `@vN`."""
+    got = (run or gh)("api", f"repos/{org.CENTRAL}/git/ref/tags/v{major}-canary", check=False)
+    if getattr(got, "returncode", 1) == 0:
+        return True
+    err = str(getattr(got, "stderr", "") or "")
+    if "HTTP 404" in err or "Not Found" in err:
+        return False
+    raise RuntimeError(f"v{major}-canary could not be read, so whether a canary's callers call it is not known: {err.strip()[:200]}")
 
 
 def pinned_calls(texts):
@@ -2168,6 +2233,9 @@ def callers_drift(files, conf, central=False, major=None, default="main", kind=N
     kinds_only())."""
     spec = conf.get("callers") or {}
     every, owned = set(spec.get("every-repository") or []), spec.get("repository-owned") or {}
+    # #1445: a canary's calls at `@vN-canary` compare as the templates' `@vN`
+    # (canary_lines says which ref each repository's should be at).
+    files = {p: from_canary(t) for p, t in files.items()}
     parsed = {p: (t, parse_yaml(t)) for p, t in files.items()}
     out = []
     found_for = [(name, data, caller_for(dict(data, _name=name), parsed, central)) for name, (_, data) in templates_for(kind, conf, major).items()]
@@ -4132,6 +4200,14 @@ def drift(repo, conf, labels, block, current=0):
                               for p in new_callers(files, conf, kind, default or "main", name=repo["name"],
                                                    root=root_of(full, default or "main") if kind_battery(kind) else None)]
                 found += caller_lines(drifted, central)
+                if not central:
+                    # #1445: a canary's callers at `@vN-canary` (once a
+                    # release made it), any other's at `@vN`.
+                    canary = repo["name"] in repos_conf.canaries(conf)
+                    try:
+                        found += canary_lines(files, canary and canary_tag_ready(current))
+                    except RuntimeError as exc:
+                        found.append(f"its callers' engine ref could not be checked: {exc}")
                 found += placeholder_lines(files, conf, repo["name"], central, kind=kind)
             except ValueError as exc:  # a workflow that does not parse is reported, not skipped
                 found.append(f"its workflow callers could not be compared: {str(exc)[:200]}")
@@ -4362,6 +4438,15 @@ def callers_test(check, conf):
     spec = conf.get("callers") or {}
     owned = spec.get("repository-owned") or {}
     tpl = {name: text for name, (text, _) in templates().items()}
+    # #1445: a canary's callers at @vN-canary, compared as the templates' @vN.
+    issues = tpl["issues.yml"]
+    canary = to_canary(issues)
+    check("#1445: a canary's callers call the engine at @vN-canary, and compare as the template's",
+          ("@v7-canary" in canary, from_canary(canary) == issues, callers_drift({".github/workflows/issues.yml": canary}, conf)
+           == callers_drift({".github/workflows/issues.yml": issues}, conf), pinned_calls([canary])), (True, True, True, []))
+    check("#1445: the drift check names a canary at @vN and another at @vN-canary",
+          (len(canary_lines({"a.yml": issues}, True)), canary_lines({"a.yml": canary}, True), len(canary_lines({"a.yml": canary}, False)),
+           canary_lines({"a.yml": issues}, False)), (1, [], 1, []))
     for name in spec.get("every-repository") or []:
         check(f"callers: every-repository names a template ({name})", name in tpl, sorted(tpl))
     for name, keys in owned.items():

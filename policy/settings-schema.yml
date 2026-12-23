@@ -186,6 +186,14 @@ files:
       read-by: [scripts/org.py, scripts/sync-repos.py]
       issue: "#748"
       says: The custom property, true on the test repository alone, that the required workflow's ruleset excludes, so the test repository runs the candidate's pipeline from its own caller.
+    - key: release.canary-watch-minutes
+      default: 30
+      org: any
+      repo: never
+      limit: a whole number of minutes, 1 to 40
+      read-by: [scripts/org.py, scripts/release-lane.py]
+      issue: "#1445"
+      says: "How long the release watch reads every run of the canaries (repos.yml `canary: true`) that calls the engine at `@v7-canary` before it moves `v7` for every other repository; a run there that fails, is cancelled or never starts in that time puts `v7-canary` back and stops the release."
     - key: pipeline-gates
       default: conventions, review and auto-merge
       org: any
@@ -254,6 +262,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/agent-instructions.py]
       issue: "#1303"
       says: Whether agents work in a repository, so the coherence check asks it for an AGENTS.md carrying the organisation's block and a CLAUDE.md that points to it.
+    - key: repos.*.canary
+      default: false
+      org: any
+      repo: never
+      limit: "`true` on one or two repositories at most, never the test repository, the central one or one `no-workflows` names"
+      read-by: [scripts/repos_conf.py, scripts/sync-repos.py, scripts/release-lane.py]
+      issue: "#1445"
+      says: "A repository that gets a release first: its callers call the engine at `@v7-canary`, which a release moves before `v7`, and `v7` moves for every other repository only once the canaries' runs stayed green for org.yml `release.canary-watch-minutes`."
 
   # The autonomy policy (#78): a repository's .github/autonomy.yml only makes
   # it stricter, but a lane's `merge` up to its `ceiling` (scripts/autonomy.py

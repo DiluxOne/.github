@@ -51,7 +51,12 @@ a `before`'s file says its `says` alone),
 `expect` (`labels`, `absent`, `comments` (markers), `count` ({marker:
 n}, how many comments carry it, #696), `pull` (`closes`,
 `branch`, `title`, `draft`, `waits` (whom its board says it waits on,
-#699), patterns; `false` for none that closes it, #713), `check` (name: conclusion, the name a
+#699), patterns; `false` for none that closes it, #713; `behind`, true or
+false, behind main or not, #1445), `sweep` (#1445: `success`, what the
+central repository's sweeps of the test repository since the scenario
+began concluded, `sweep_conclusion`; at least one gating scenario expects
+it, `sweep_problems`: the scheduled sweep is still no pair to play, its
+work is played through the path a merge calls it by), `check` (name: conclusion, the name a
 check run's caller's job or its own: `check_named`, #709), `merged`,
 `waiting`, `state` (OPEN or CLOSED, #696: a bug's issue its merged fix
 closed), and (#699) `hands` (the labels a person may add or remove: any
@@ -723,6 +728,74 @@ def check_named(name, checks):
     return None
 
 
+# #1445: the sweep the test repository asks of the central repository when a
+# pull request merges into its main (issues.yml `autopilot-sweep`, at
+# `v7-next` while the lane plays): autopilot-sweep.yml, whose run is named
+# SWEEP_TITLE, the repository and the number that asked. A sweep that reads
+# no pull request fails its step READ_STEPS (release-lane.py, #1437) or
+# leaves the draft behind main.
+SWEEP_WORKFLOW = "autopilot-sweep.yml"
+SWEEP_TITLE = "Autopilot in step with main · "
+SWEEP_FAILED = ("failure", "startup_failure", "timed_out")
+
+
+def sweep_mine(title, repo):
+    """Whether the run name `title` is a sweep of `repo` (SWEEP_TITLE, the
+    repository and the number, or the repository alone). Pure."""
+    title = str(title or "")
+    return title == f"{SWEEP_TITLE}{repo}" or title.startswith(f"{SWEEP_TITLE}{repo} ")
+
+
+def sweep_conclusion(runs, repo, since):
+    """What the sweeps of `repo` since `since` concluded, from `runs` (`gh
+    run list --json displayTitle,status,conclusion,createdAt,url` of
+    autopilot-sweep.yml in the central repository): "failure" when one
+    failed (SWEEP_FAILED), else "success" when one ended so, else "" (none
+    yet, or still running). The scheduled sweep of every repository, a
+    sweep of another repository and one before `since` are not its. Pure."""
+    start, mine = parse_iso(since), []
+    for r in runs or []:
+        if not isinstance(r, dict) or not sweep_mine(r.get("displayTitle"), repo):
+            continue
+        created = parse_iso(r.get("createdAt"))
+        if start is not None and (created is None or created < start):
+            continue
+        mine.append(r)
+    ended = [str(r.get("conclusion") or "").lower() for r in mine if str(r.get("status") or "").lower() == "completed"]
+    if any(c in SWEEP_FAILED for c in ended):
+        return "failure"
+    return "success" if "success" in ended else ""
+
+
+def sweep_run_url(runs, repo, since):
+    """The newest run of `sweep_conclusion`'s, for the row's link, or ""."""
+    start = parse_iso(since)
+    mine = [r for r in runs or [] if isinstance(r, dict) and sweep_mine(r.get("displayTitle"), repo)
+            and (start is None or (parse_iso(r.get("createdAt")) or start) >= start)]
+    return str(max(mine, key=lambda r: str(r.get("createdAt") or "")).get("url") or "") if mine else ""
+
+
+def parse_iso(value):
+    """The time an ISO text names (`2026-12-20T10:00:00Z`), or None. Pure."""
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def sweep_problems(scenarios):
+    """The coverage of the sweep (#1445): no scenario with `gate: true`
+    expects it (`expect.sweep: success`), so a sweep that reads no pull
+    request would release; and an `expect.sweep` other than success.
+    Pure."""
+    out = [f"scenario {s.get('id') or '?'}: its expect's sweep is {s['expect']['sweep']!r}, not success"
+           for s in scenarios if isinstance(s.get("expect"), dict) and "sweep" in s["expect"] and s["expect"]["sweep"] != "success"]
+    if not any(s.get("gate") is True and (s.get("expect") or {}).get("sweep") == "success" for s in scenarios):
+        out.append(f"no scenario with `gate: true` in {SCENARIOS} expects the sweep (`expect.sweep: success`): a sweep that reads no pull request would release (#1445)")
+    return out
+
+
 def saw(seen):
     """What a row that fails saw (#707), so the lane's bug names the cause
     (a seal refused, a label taken off) and not only what was missing: its
@@ -764,6 +837,12 @@ def holds(expect, seen):
             want = seen.get("closes") or seen.get("number")
             if not re.search(rf"Closes #{re.escape(str(want))}\b", pull.get("body") or ""):
                 out.append(f"the pull request does not say Closes #{want}")
+        elif key == "behind":
+            # #1445: behind main or not, from the compare of main and its head.
+            if pull.get("behind") is None:
+                out.append("the pull request's place against main is not read yet")
+            elif bool(pull.get("behind")) != bool(pattern):
+                out.append(f"the pull request is {'still' if pull.get('behind') else 'not'} behind main")
         elif not re.search(str(pattern), "" if pull.get(key) is None else str(pull.get(key))):
             out.append(f"the pull request's {key} is not {pattern}")
     for name, conclusion in (expect.get("check") or {}).items():
@@ -790,6 +869,10 @@ def holds(expect, seen):
         out += [f"the bot never added {label}" for label in expect.get("bot_labeled") or [] if label not in added]
     if expect.get("rerun") and not seen.get("rerun"):
         out.append("no run on its head ran again")
+    # #1445: the sweep of the test repository, in the central repository.
+    if "sweep" in expect and seen.get("sweep") != expect["sweep"]:
+        out.append(f"the sweep of the test repository {('concluded ' + seen['sweep']) if seen.get('sweep') else 'has not ended yet'}, not {expect['sweep']}"
+                   + (f" ({seen['sweep_run']})" if seen.get("sweep_run") else ""))
     return out + [saw(seen)] if out else out
 
 
@@ -851,6 +934,9 @@ def hopeless(expect, seen, settled=False):
             out.append(f"{got} comments with {marker} already, past {n}")
     # #699: a label a person moved stays moved.
     out += by_hand(expect, seen)
+    # #1445: a sweep that failed (its read of the pull requests, #1437).
+    if expect.get("sweep") and seen.get("sweep") and seen["sweep"] != expect["sweep"]:
+        out.append(f"the sweep of the test repository concluded {seen['sweep']}")
     if expect.get("check") and seen.get("held"):
         out.append(f"the fork's run waits for approval to run workflows from forks ({', '.join(seen['held'])})")
     if settled:
@@ -892,7 +978,17 @@ def poll_calls(s):
     Pure."""
     wants = [s.get("expect") or {}] + [st.get("until") or {} for st in s.get("steps") or [] if isinstance(st, dict)]
     n = 3 if "pull" in (s.get("opens") or {}) and any(heads(w) for w in wants) else 2
+    # #1445: the compare of main and its head, and the sweep's runs.
+    n += 1 if any(behind_read(w) for w in wants) else 0
+    n += 1 if any("sweep" in w for w in wants) else 0
     return n + (1 if "bot_labeled" in (s.get("expect") or {}) else 0)
+
+
+def behind_read(want):
+    """Whether the expectation `want` reads its pull request's place
+    against main (#1445: `pull.behind`). Pure."""
+    pull = (want or {}).get("pull")
+    return isinstance(pull, dict) and "behind" in pull
 
 
 # The attempts a scenario can take in a play step (#843: one retry; #1178:
@@ -1597,6 +1693,8 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
     left = [min(minutes, limit(s)) * 60]
     # #843: set once `look` ran out of time with `gh` still failing.
     gone = [False]
+    # #1445: the sweeps it reads are those since it began.
+    began = now_iso()
 
     def failed(why, url, cls="engine", seen=None):
         """A failing row of its class: GitHub's (`infrastructure`) whatever
@@ -1618,7 +1716,8 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
         rest = {k: v for k, v in (want or {}).items() if k not in EVENT_KEYS}
         while True:
             try:
-                seen = observe(repo, on[0], on[1], run, heads(want))
+                seen = observe(repo, on[0], on[1], run, heads(want), behind_read(want),
+                               (central_of(), began) if "sweep" in (want or {}) else None)
                 pull = seen.get("pull") or {}
                 if observed is not None:
                     # #843: the pull requests it observed, whose runs are its.
@@ -1813,15 +1912,23 @@ def bot_login(login):
     return bool(name) and name in {str(org.APP), str(org.BOT).removesuffix("[bot]")}
 
 
-def observe(repo, what, number, run=gh, head_runs=True):
+def observe(repo, what, number, run=gh, head_runs=True, behind=False, sweep=None):
     """What a poll sees of the issue or pull request `number`: its labels,
     comments, state and, for a pull request (its own, or the one that closes
     the issue), its body, branch, title, whether it is a draft and whom its
     board says it waits on (#699); with `head_runs`, the runs on its head:
-    those GitHub holds (#709) and whether one ran again (#699: `rerun`)."""
-    fields = "labels,comments,body,state" + (",mergedAt,statusCheckRollup,headRefName,headRefOid,title,isDraft" if what == "pr" else ",closedByPullRequestsReferences")
+    those GitHub holds (#709) and whether one ran again (#699: `rerun`);
+    with `behind` (#1445), whether its pull request is behind main, from the
+    compare of main and its head; with `sweep` ((central, since)), what the
+    sweeps of `repo` in the central repository since then concluded
+    (`sweep_conclusion`)."""
     # A `gh` that fails raises GhError; `play` retries a transient one.
-    view = json.loads(run(what, "view", number, "--repo", repo, "--json", fields) or "{}")
+    # Each command with its own fields (#1445: scripts/gh-fields.py).
+    if what == "pr":
+        view = json.loads(run("pr", "view", number, "--repo", repo, "--json",
+                              "labels,comments,body,state,mergedAt,statusCheckRollup,headRefName,headRefOid,title,isDraft") or "{}")
+    else:
+        view = json.loads(run("issue", "view", number, "--repo", repo, "--json", "labels,comments,body,state,closedByPullRequestsReferences") or "{}")
     seen = {"number": number, "labels": [l.get("name") for l in view.get("labels") or []],
             "comments": [c.get("body", "") for c in view.get("comments") or []], "state": view.get("state"),
             # The bot's own comments, oldest first (#707: `saw`).
@@ -1845,10 +1952,20 @@ def observe(repo, what, number, run=gh, head_runs=True):
         # allows 30 a minute, which every scenario at once shares.
         refs = closing_pulls(repo, view)
         if refs:
-            pull = json.loads(run("pr", "view", str(max(refs)), "--repo", repo, "--json", "number,body,headRefName,title,isDraft,comments") or "{}")
+            pull = json.loads(run("pr", "view", str(max(refs)), "--repo", repo, "--json", "number,body,headRefName,title,isDraft,comments" + (",headRefOid" if behind else "")) or "{}")
             said = [c.get("body", "") for c in pull.get("comments") or [] if bot_login((c.get("author") or {}).get("login"))]
             seen["pull"] = {"body": pull.get("body"), "branch": pull.get("headRefName"), "title": pull.get("title"), "number": pull.get("number"),
                             "draft": bool(pull.get("isDraft")), "waits": waits_role(said)}
+            view["headRefOid"] = pull.get("headRefOid")
+    if behind and seen.get("pull") and view.get("headRefOid"):
+        # #1445: commits of main its head lacks.
+        got = str(run("api", f"repos/{repo}/compare/main...{view['headRefOid']}", "--jq", ".behind_by") or "").strip()
+        seen["pull"]["behind"] = int(got) > 0 if got.isdigit() else None
+    if sweep:
+        central, since = sweep
+        runs = json.loads(run("run", "list", "--repo", central, "--workflow", SWEEP_WORKFLOW, "--limit", "200", "--created", f">={since}",
+                              "--json", "displayTitle,status,conclusion,createdAt,url") or "[]")
+        seen["sweep"], seen["sweep_run"] = sweep_conclusion(runs, repo, since), sweep_run_url(runs, repo, since)
     # #802: the autopilot's question waits on the item's board (`asked`).
     seen["waiting"] = any(l in seen["labels"] for l in ("needs-human", "awaiting-acceptance")) or bool(board_state(seen["said"]).get("asked"))
     runs = json.loads(run("run", "list", "--repo", repo, "--limit", "20", "--json", "url,status") or "[]")
@@ -3444,11 +3561,13 @@ def problems(conf, root=ROOT):
     (`lane_problems`, #707), and with the test repository's pipeline
     (`pipeline_problems`, #748), and every risk label the paths cannot
     give (`risk_problems`, #764), and every path or setting of the table of
-    paths that names no scenario that exists (`paths`, #696)."""
+    paths that names no scenario that exists (`paths`, #696), and (#1445)
+    no gating scenario that expects the sweep (`sweep_problems`)."""
     pack = test_pack(root)
     scenarios = conf.get("scenarios") or []
     return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {}, conf.get("quarantine") or [])
             + hands_problems(scenarios)
+            + sweep_problems(scenarios)
             + preconditions(scenarios, conf.get("bodies") or {}, pack, dispatchable(root, pack), schema_passes(root), conf.get("types") or {},
                             test_repro(root))
             + lane_problems(load_yaml(os.path.join(root, LANE)))
@@ -4723,7 +4842,7 @@ def self_test():
     check("#713 C2: the real file: every scenario that reads the autopilot's result waits for it, each within 15 minutes",
           (autopilot_problems(real["scenarios"]), sorted(reads), {limit(by713[i]) for i in reads}),
           ([], sorted(["accepted-spec", "spec-to-draft", "core-one-at-a-time", "decision-sub-issues", "prd-edited-after-acceptance", "question-answered", "stop-hint-continue", "draft-in-conflict", "ready-behind-main", "bug-by-person-merges", "stop-answered", "stop-edited-reaccepted-answered",
-                     "marker-g1-start", "conventions-fix"]), {15}))
+                     "marker-g1-start", "conventions-fix", "sweep-in-step"]), {15}))
     # #764 C2: high-risk-waits's floor is high from the path it changes.
     hrw = by713["high-risk-waits"]
     rhigh, rlow = risk_patterns()

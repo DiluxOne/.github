@@ -5,7 +5,7 @@
 says of it (#562, scripts/repos_conf.py): its kinds of project, each a pack
 in kinds/, over the paths it covers, with the roles of those paths, and its
 `project`, `design-system`, `repro`, `merge-queue`, `pre-pr`, `who-decides`,
-`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents` and `instruction-coherence`. This checks it, and the rest of repos.yml against it:
+`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents`, `instruction-coherence` and `canary`. This checks it, and the rest of repos.yml against it:
 
   - every kind has a pack in kinds/, every role is one of ROLES;
   - one repository's kinds never cover the same paths (a monorepo splits
@@ -20,7 +20,10 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
     callers' inputs to their values, `required-checks` (#842) a list of
     check names, none twice, `callers-hold-release` (#1175) true or
     false, `agents` (#1303) false (a repository agents do not work in),
-    `instruction-coherence` (#1303) warn or required;
+    `instruction-coherence` (#1303) warn or required, `canary` (#1445)
+    true or false, on one or two repositories at most, never the test
+    repository, the central one or one `no-workflows` names
+    (repos_conf.canary_problems);
   - the top-level maps keyed by repository that came before it (projects,
     design-system, repro, merge-queue, pre-pr, dependabot) are refused;
   - every repository `no-workflows` names is listed in `repos:`;
@@ -45,7 +48,7 @@ LEGACY = {"projects": "project", "design-system": "design-system", "dependabot":
 # Who decides (#588, scripts/deciders.py): a repository's exception.
 WHO_DECIDES = ("codeowners", "acceptor", "writers")
 ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks",
-              "callers-hold-release", "agents", "instruction-coherence"}
+              "callers-hold-release", "agents", "instruction-coherence", "canary"}
 
 
 def load(path):
@@ -237,12 +240,26 @@ def self_test():
     return 1 if failed else 0
 
 
+def test_repo_named():
+    """org.yml `test-repo` beside this repos.yml, or "" with no org.yml."""
+    path = os.path.join(ROOT, "org.yml")
+    if not os.path.exists(path):
+        return ""
+    import yaml
+    with open(path, encoding="utf-8") as fh:
+        conf = yaml.safe_load(fh) or {}
+    return str(conf.get("test-repo") or f"{str(conf.get('org') or '').lower()}-test")
+
+
 def main(argv):
     if argv == ["--test"]:
         return self_test()
     conf = load(os.path.join(ROOT, "repos.yml"))
     if argv == ["check"]:
         found = problems(conf, dirs(os.path.join(ROOT, "kinds")), dirs(os.path.join(ROOT, "design-systems")))
+        # #1445: the canaries, with the test repository org.yml names (a
+        # checkout with no org.yml names none).
+        found += repos_conf.canary_problems(conf, test_repo_named())
         for line in found:
             print(line)
         return 1 if found else 0
