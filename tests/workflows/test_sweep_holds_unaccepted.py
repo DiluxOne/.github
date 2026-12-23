@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steps  # noqa: E402
-from accepted_fx import lane_issue, lane_run, person_issue, seal  # noqa: E402
+from accepted_fx import lane_issue, lane_run, person_issue, seal, sub_issue  # noqa: E402
 
 PR = {"number": 5, "isDraft": True, "mergeStateStatus": "BLOCKED", "labels": [{"name": "autopilot"}], "headRefOid": "abc",
       "baseRefName": "main", "author": {"login": "dilux-bot[bot]"}, "closingIssuesReferences": [{"number": 7}], "body": ""}
@@ -185,3 +185,20 @@ def test_c2_the_same_pull_request_goes_on_in_the_first_pass_after_accepted_is_ba
     # The label was taken off first, as every continue the sweep asks (#1530).
     edits = [c for c in back.of("gh") if c[:2] == ["issue", "edit"]]
     assert edits.index(next(c for c in edits if "--remove-label" in c)) < edits.index(continues(back)[0])
+
+
+def test_c3_a_lane_issue_s_check_runs_again(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    issue = lane_issue(7, "bugfix-reproduced")
+    ran = sweep(tmp_path, issue, tries=1, env={"LANE_RUN": str(lane_run(tmp_path, "issue-repro.yml"))})
+    log = ran.stdout + ran.stderr
+    assert "held" not in ran.stdout, log
+    assert [c[-1] for c in reruns(ran)] == ["repos/o/r/actions/jobs/1/rerun"], log
+
+
+def test_c3_a_delegated_sub_issue_is_not_held(tmp_path):
+    # No `accepted` and no lane label: accepted through its parent.
+    ran = sweep(tmp_path, sub_issue(7), tries=3)
+    log = ran.stdout + ran.stderr
+    assert "held" not in ran.stdout, log
+    assert continues(ran), log
