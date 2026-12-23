@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1593,
+  "prd_sha256": "fc54d92fe77856657db70cfefb636104091b76201f619790df39cfc6f3e755f6",
+  "prd": "### Problem\n\nFinished work waits for a person only because its last commit was not reviewed.\n\n### Scope\n\n- `kept_rereview` in `scripts/autopilot.py`, and the documentation of the cap.\n\n### Out of scope\n\n- The value of `max-auto-reviews`, and the ceiling of what a pull request's reviews may cost, which still holds for this one.\n- Pull requests that are not the autopilot's own, drafts, and those whose last review blocks.\n- What the review decides, and what G7 asks for any other reason.\n\n### Acceptance criteria\n\nC1: Given the autopilot's own pull request, not a draft, with every criterion ticked and every check green, whose decision asks a person only because no verdict is at its head, and whose last review does not block, when commits that change files came after that review and the sweep runs, then a full review is asked for at that head.\nC2: Given the pull request of C1 at the same head, when the sweep runs again, then no other review is asked for.\nC3: Given a pull request that is not dilux-bot's, or does not carry `autopilot`, or has a criterion left, when the sweep runs, then no review is asked for because of commits that change files, as today.\nC4: Given that its last review blocks, or its decision asks a person for another reason, when the sweep runs, then no review is asked for, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T18:14:25Z",
+  "policy": "DiluxOne/.github@fbb548d0c5a1cce517ce853935b07d5502cbef9e",
+  "how": "own-bug"
+}
