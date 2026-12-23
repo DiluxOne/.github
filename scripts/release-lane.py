@@ -25,6 +25,11 @@ in the test repository; a breaking change waits on a person.
         the runner, #610), and the lightweight `vN-next` tag moved to it;
         a `vN-next` already on such a commit of main's HEAD with the same
         tree is kept, nothing moved (#929). Prints `vN-next`'s sha
+  release-lane.py candidate --suffix canary --base SHA [--config DIR]
+        (#1445) when repos.yml names canaries (`canary: true`): the
+        canaries' commit, SHA (the planned commit) with the inner calls at
+        `@vN-canary`, on the `release-canary` branch, made through the API,
+        never tagged; prints its sha, or nothing when none is named
   release-lane.py decide --plan F --results F [--run URL]
         from the plan and the scenarios' results (scripts/release-scenarios.py
         run): `release`, `bug` (one failed: nothing tagged, nothing moved,
@@ -79,7 +84,13 @@ in the test repository; a breaking change waits on a person.
         With `--callers` (the `callers` job's result, #1175), a release only
         when it is `success`: anything else is {do: none, why, callers,
         behind}, nothing tagged nor pushed; `bug` and `issue` are as they
-        were. Without it (a run by hand), as before
+        were. Without it (a run by hand), as before. With
+        `--canary-commit C` and canaries named in repos.yml (#1445): the
+        version is tagged, `vN-canary` moves to C (a lease on where it
+        was), `vN` does not, and the JSON carries `stage: canary`,
+        `canaries`, `canary_previous`, `canary_commit` and `lease`; with
+        none named, `vN` moves as before. The summary says which
+        (`canary_note`)
   release-lane.py watch --repo R --release FILE
                         [--minutes 30] [--every 120] [--org O] [--property P]
         release-watch.yml's (#1178): FILE is the lane's `lane-release`
@@ -95,7 +106,12 @@ in the test repository; a breaking change waits on a person.
         first, `vN` back at `previous` with a lease on the watched
         release's commit (#1178: when a later release moved `vN` first, it
         stays there, and the release says why), a bug with the run's link,
-        and the release says so
+        and the release says so. A release at the canaries (#1445, `stage:
+        canary`) is watched there first, for org.yml
+        `release.canary-watch-minutes` (`canary_watch`): a run that calls
+        the engine at `@vN-canary` and fails, is cancelled or never starts
+        puts `vN-canary` back and stops the release (`canary_stop`); green,
+        `vN` moves, and the watch above follows
   release-lane.py --test
 
 Every command goes through `sh`, so the self-test records them with a fake
@@ -1687,6 +1703,9 @@ def self_test():
     check("#1445 candidate: the canaries' inner calls move to @v7-canary, and nothing else",
           (rewrite_inner(text, central, "v7", "canary") == text.replace("autopilot.yml@v7", "autopilot.yml@v7-canary"),
            only_refs_differ({"a.yml": text}, {"a.yml": rewrite_inner(text, central, "v7", "canary")}, "v7", "canary")), (True, []))
+    check("#1445 C5: with no canary named, the summary says every repository gets it at once; with some, who first and the required workflow",
+          (canary_note("v7", []), "org-pull-request.yml" in canary_note("v7", ["a"]) and "`v7-canary`" in canary_note("v7", ["a"])),
+          ("no canary is named in repos.yml: every repository gets it at once", True))
     at_canary = {"conclusion": "failure", "status": "completed", "referenced_workflows": [{"path": f"{central}/.github/workflows/x.yml@v7-canary", "ref": "refs/tags/v7-canary"}]}
     check("#1445 canary_failure: a failed run at @v7-canary, one not started when the watch ends; not one at @v7",
           (canary_failure(at_canary, central, "v7"), canary_failure(dict(at_canary, conclusion="", status="queued"), central, "v7"),

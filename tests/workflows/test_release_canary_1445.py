@@ -275,6 +275,28 @@ def test_a_forks_run_in_a_canary_never_stops_a_release():
     assert pushed(fake, "v7")
 
 
+# C5: no canary ---------------------------------------------------------
+
+
+def test_with_no_canary_a_release_moves_v7_as_today_and_says_so():
+    out, fake = shipped([])
+    assert out.get("stage", "") in ("", None)
+    assert pushed(fake, "v7") == [("git", "-C", ".", "push", f"--force-with-lease=refs/tags/v7:{LEASE}", "origin", "refs/tags/v7")]
+    assert pushed(fake, "v7-canary") == []
+    assert out["canary_note"] == "no canary is named in repos.yml: every repository gets it at once"
+
+
+
+
+def test_with_no_canary_named_the_lane_builds_no_canary_commit_and_its_summary_says_so(tmp_path):
+    # The candidate job's step prints no commit when repos.yml names none.
+    (tmp_path / "repos.yml").write_text("repos:\n  a: {kinds: []}\n")
+    got = subprocess.run([sys.executable, str(ROOT / "scripts/release-lane.py"), "candidate", "--suffix", "canary", "--config", str(tmp_path)],
+                         capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0 and got.stdout.strip() == ""
+    assert lane.canary_note("v7", []) == "no canary is named in repos.yml: every repository gets it at once"
+
+
 # The wiring ------------------------------------------------------------
 
 
