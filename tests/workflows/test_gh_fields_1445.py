@@ -121,6 +121,7 @@ def test_this_repositorys_scripts_ask_only_fields_the_installed_gh_knows():
 
 def test_the_pipeline_runs_it_on_both_images_and_its_self_test():
     wf = yaml.safe_load(PIPELINE.read_text())
+    assert {"gh-fields", "gh-fields-runner-image"} <= set(wf["jobs"]), "no gh fields jobs"
     hosted, image = wf["jobs"]["gh-fields"], wf["jobs"]["gh-fields-runner-image"]
     for job in (hosted, image):
         assert any("scripts/gh-fields.py check" in str(st.get("run") or "") for st in job["steps"])

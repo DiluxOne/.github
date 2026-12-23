@@ -29,7 +29,16 @@ SINCE = "2026-12-20T10:00:00Z"
 
 
 def by_id(sid):
-    return next(s for s in CONF["scenarios"] if s.get("id") == sid)
+    found = [s for s in CONF["scenarios"] if s.get("id") == sid]
+    assert found, f"no scenario {sid} in tests/release/scenarios.yml"
+    return found[0]
+
+def need(mod, name):
+    """`mod.name`, asserted there: before the change it is not."""
+    fn = getattr(mod, name, None)
+    assert fn is not None, f"{name} is missing"
+    return fn
+
 
 
 def sweep_run(conclusion, title=f"Autopilot in step with main · {REPO} 12", created="2026-12-20T10:05:00Z", status="completed"):
@@ -48,19 +57,19 @@ def test_the_scenario_is_a_gate_that_expects_the_sweep():
 
 
 def test_the_sweeps_conclusion_is_read_from_its_runs_for_the_test_repository():
-    assert scen.sweep_conclusion([sweep_run("success")], REPO, SINCE) == "success"
+    assert need(scen, "sweep_conclusion")([sweep_run("success")], REPO, SINCE) == "success"
     # #1437: the sweep that reads no pull request fails its read step.
-    assert scen.sweep_conclusion([sweep_run("success"), sweep_run("failure", created="2026-12-20T10:07:00Z")], REPO, SINCE) == "failure"
-    assert scen.sweep_conclusion([sweep_run("startup_failure")], REPO, SINCE) == "failure"
+    assert need(scen, "sweep_conclusion")([sweep_run("success"), sweep_run("failure", created="2026-12-20T10:07:00Z")], REPO, SINCE) == "failure"
+    assert need(scen, "sweep_conclusion")([sweep_run("startup_failure")], REPO, SINCE) == "failure"
     # Not yet: none, one still running, one before the scenario, another repository's.
-    assert scen.sweep_conclusion([], REPO, SINCE) == ""
-    assert scen.sweep_conclusion([sweep_run("", status="in_progress")], REPO, SINCE) == ""
-    assert scen.sweep_conclusion([sweep_run("failure", created="2026-12-20T09:00:00Z")], REPO, SINCE) == ""
-    assert scen.sweep_conclusion([sweep_run("failure", title="Autopilot in step with main · DiluxOne/other 3")], REPO, SINCE) == ""
+    assert need(scen, "sweep_conclusion")([], REPO, SINCE) == ""
+    assert need(scen, "sweep_conclusion")([sweep_run("", status="in_progress")], REPO, SINCE) == ""
+    assert need(scen, "sweep_conclusion")([sweep_run("failure", created="2026-12-20T09:00:00Z")], REPO, SINCE) == ""
+    assert need(scen, "sweep_conclusion")([sweep_run("failure", title="Autopilot in step with main · DiluxOne/other 3")], REPO, SINCE) == ""
     # A name GitHub trimmed of its number is still the repository's.
-    assert scen.sweep_conclusion([sweep_run("failure", title=f"Autopilot in step with main · {REPO}")], REPO, SINCE) == "failure"
+    assert need(scen, "sweep_conclusion")([sweep_run("failure", title=f"Autopilot in step with main · {REPO}")], REPO, SINCE) == "failure"
     # The scheduled sweep of every repository names none.
-    assert scen.sweep_conclusion([sweep_run("failure", title="Autopilot in step with main")], REPO, SINCE) == ""
+    assert need(scen, "sweep_conclusion")([sweep_run("failure", title="Autopilot in step with main")], REPO, SINCE) == ""
 
 
 def test_a_sweep_that_reads_no_pull_request_fails_the_expectation():
@@ -77,11 +86,11 @@ def test_a_sweep_that_reads_no_pull_request_fails_the_expectation():
 
 def test_the_coverage_fails_with_no_gating_scenario_that_expects_the_sweep():
     scenarios = [dict(s) for s in CONF["scenarios"]]
-    assert not [p for p in scen.sweep_problems(scenarios)]
+    assert not [p for p in need(scen, "sweep_problems")(scenarios)]
     dropped = [s for s in scenarios if s.get("id") != "sweep-in-step"]
-    assert scen.sweep_problems(dropped)
+    assert need(scen, "sweep_problems")(dropped)
     ungated = [{**s, "gate": False} if s.get("id") == "sweep-in-step" else s for s in scenarios]
-    assert scen.sweep_problems(ungated)
+    assert need(scen, "sweep_problems")(ungated)
     # The real coverage (`release-scenarios.py coverage`) names it.
     assert not [p for p in scen.problems(CONF) if "sweep" in p]
     assert any("expects the sweep" in p for p in scen.problems({**CONF, "scenarios": ungated}))

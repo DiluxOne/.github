@@ -49,44 +49,58 @@ CANARY_SHA, LEASE, OLD_CANARY, VERSION_SHA = "c" * 40, "a" * 40, "d" * 40, "e" *
 NXT = {"last": "7.10.0", "next": "7.10.1", "bump": "patch", "pending": True}
 PLAN = dict(lane.plan(NXT, ["fix(autopilot): a stuck draft goes on (#600)"]), sha="p1")
 
+def need(mod, name):
+    """`mod.name`, asserted there: before the change it is not."""
+    fn = getattr(mod, name, None)
+    assert fn is not None, f"{name} is missing"
+    return fn
+
+
+def takes(fn, *names):
+    """Asserts `fn` takes each of `names`: before the change it does not."""
+    import inspect
+    params = inspect.signature(fn).parameters
+    assert all(n in params for n in names), f"{fn.__name__} takes no {names}"
+
+
 
 # The canaries: repos.yml and org.yml -----------------------------------
 
 
 def test_the_canaries_are_named_in_repos_yml_one_or_two_and_never_the_test_or_central_repository():
     conf = {"repos": {"a": {"kinds": [], "canary": True}, "b": {"kinds": []}, "c": {"kinds": [], "canary": False}}}
-    assert repos_conf.canaries(conf) == ["a"]
-    assert repos_conf.canaries({"repos": {}}) == []
+    assert need(repos_conf, "canaries")(conf) == ["a"]
+    assert need(repos_conf, "canaries")({"repos": {}}) == []
     three = {"repos": {n: {"kinds": [], "canary": True} for n in "xyz"}}
-    assert any("two" in p for p in repos_conf.canary_problems(three, "t"))
-    assert any("t" in p for p in repos_conf.canary_problems({"repos": {"t": {"kinds": [], "canary": True}}}, "t"))
-    assert repos_conf.canary_problems({"repos": {".github": {"kinds": [], "canary": True}}}, "t")
-    assert repos_conf.canary_problems({"repos": {"n": {"kinds": [], "canary": True}}, "no-workflows": ["n"]}, "t")
-    assert repos_conf.canary_problems({"repos": {"a": {"kinds": [], "canary": "yes"}}}, "t")
-    assert repos_conf.canary_problems(conf, "t") == []
+    assert any("two" in p for p in need(repos_conf, "canary_problems")(three, "t"))
+    assert any("t" in p for p in need(repos_conf, "canary_problems")({"repos": {"t": {"kinds": [], "canary": True}}}, "t"))
+    assert need(repos_conf, "canary_problems")({"repos": {".github": {"kinds": [], "canary": True}}}, "t")
+    assert need(repos_conf, "canary_problems")({"repos": {"n": {"kinds": [], "canary": True}}, "no-workflows": ["n"]}, "t")
+    assert need(repos_conf, "canary_problems")({"repos": {"a": {"kinds": [], "canary": "yes"}}}, "t")
+    assert need(repos_conf, "canary_problems")(conf, "t") == []
     real = yaml.safe_load((ROOT / "repos.yml").read_text())
-    assert repos_conf.canary_problems(real, org.test_repo(org.load(str(ROOT / "org.yml")))) == []
-    assert len(repos_conf.canaries(real)) <= 2
+    assert need(repos_conf, "canary_problems")(real, org.test_repo(org.load(str(ROOT / "org.yml")))) == []
+    assert len(need(repos_conf, "canaries")(real)) <= 2
 
 
 def test_the_watch_time_is_policy_data_in_org_yml():
     conf = org.load(str(ROOT / "org.yml"))
     assert (conf.get("release") or {}).get("canary-watch-minutes") == 30
-    assert org.canary_watch_minutes(conf) == 30
-    assert org.canary_watch_minutes({}) == 30
-    assert org.canary_watch_minutes({"release": {"canary-watch-minutes": 45}}) == 45
+    assert need(org, "canary_watch_minutes")(conf) == 30
+    assert need(org, "canary_watch_minutes")({}) == 30
+    assert need(org, "canary_watch_minutes")({"release": {"canary-watch-minutes": 45}}) == 45
 
 
 def test_a_canarys_callers_call_the_engine_at_v7_canary_through_the_sync():
     text = "jobs:\n  t:\n    uses: DiluxOne/.github/.github/workflows/issue-triage.yml@v7\n  o:\n    uses: actions/checkout@v7\n"
-    canary = sync.to_canary(text)
+    canary = need(sync, "to_canary")(text)
     assert "issue-triage.yml@v7-canary" in canary and "actions/checkout@v7\n" in canary
-    assert sync.from_canary(canary) == text
+    assert need(sync, "from_canary")(canary) == text
     files = {".github/workflows/issues.yml": text}
-    assert sync.canary_lines(files, True)
-    assert sync.canary_lines({".github/workflows/issues.yml": canary}, True) == []
-    assert sync.canary_lines({".github/workflows/issues.yml": canary}, False)
-    assert sync.canary_lines(files, False) == []
+    assert need(sync, "canary_lines")(files, True)
+    assert need(sync, "canary_lines")({".github/workflows/issues.yml": canary}, True) == []
+    assert need(sync, "canary_lines")({".github/workflows/issues.yml": canary}, False)
+    assert need(sync, "canary_lines")(files, False) == []
     # A canary's call at @v7-canary is no pin.
     assert sync.pinned_calls([canary]) == []
 
@@ -96,6 +110,9 @@ def test_a_canarys_callers_call_the_engine_at_v7_canary_through_the_sync():
 
 def test_the_canary_candidate_has_its_inner_calls_at_v7_canary_and_no_tag():
     text = "jobs:\n  a:\n    uses: O/.github/.github/workflows/autopilot.yml@v7\n"
+    takes(lane.rewrite_inner, "suffix")
+    takes(lane.only_refs_differ, "suffix")
+    takes(lane.candidate, "suffix", "base")
     moved = lane.rewrite_inner(text, CENTRAL, "v7", "canary")
     assert moved == text.replace("@v7", "@v7-canary")
     assert lane.only_refs_differ({"a.yml": text}, {"a.yml": moved}, "v7", "canary") == []
@@ -106,8 +123,8 @@ def test_the_canary_candidate_has_its_inner_calls_at_v7_canary_and_no_tag():
         got = lane.candidate(CENTRAL, "v7", root=root, run=fake, suffix="canary", base="p1")
         assert got == CANARY_SHA
         assert "@v7-canary" in Path(root, ".github", "workflows", "a.yml").read_text()
-        assert fake.has("git", "-C", root, "checkout", "-f", "-B", lane.CANARY_BRANCH, "p1")
-        assert [list(c[2:]) for c in fake.calls if c[1:2] and str(c[1]).endswith("api-commit.py")] == [["push", lane.CANARY_BRANCH, "--onto", "HEAD~1", "--force"]]
+        assert fake.has("git", "-C", root, "checkout", "-f", "-B", need(lane, "CANARY_BRANCH"), "p1")
+        assert [list(c[2:]) for c in fake.calls if c[1:2] and str(c[1]).endswith("api-commit.py")] == [["push", need(lane, "CANARY_BRANCH"), "--onto", "HEAD~1", "--force"]]
         # Not tagged: the release moves v7-canary, never the candidate job.
         assert not [c for c in fake.calls if "tag" in c or any("refs/tags/" in str(a) for a in c)]
 
@@ -116,7 +133,7 @@ def shipped(canaries, canary_commit=CANARY_SHA, v7_canary_at=OLD_CANARY):
     fake = lane.Fake({"refs/tags/v7^{commit}": LEASE + "\n", "--points-at": "v7.10.0\n",
                       "refs/tags/v7-canary^{commit}": (v7_canary_at + "\n") if v7_canary_at else "",
                       "changelog.py notes": "notes\n", "gh release view": lambda a: (_ for _ in ()).throw(RuntimeError("release not found"))})
-    out = lane.ship(PLAN, "O/.github", VERSION_SHA, fake, ".", canaries, canary_commit)
+    out = need(lane, "ship")(PLAN, "O/.github", VERSION_SHA, fake, ".", canaries, canary_commit)
     return out, fake
 
 
@@ -161,7 +178,7 @@ def canary_run(conclusion="success", status="completed", ref="refs/tags/v7-canar
 
 
 def test_what_counts_as_a_canary_failure():
-    f = lane.canary_failure
+    f = need(lane, "canary_failure")
     assert not f(canary_run(), CENTRAL, "v7")
     assert f(canary_run("failure"), CENTRAL, "v7")
     assert f(canary_run("cancelled"), CENTRAL, "v7")
@@ -208,7 +225,7 @@ def canary_release():
 def test_the_rest_get_it_only_after_the_watch_time_passes_green():
     fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n"})
     clock = Clock()
-    bad = lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=clock, minutes=30, every=120, root=".",
+    bad = need(lane, "canary_watch")(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=clock, minutes=30, every=120, root=".",
                             read=watching([[canary_run()], [canary_run()]]))
     assert bad is None
     assert clock.slept >= 30 * 60
@@ -221,12 +238,13 @@ def test_v7_does_not_move_before_the_watch_time():
     moved_at = []
     fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n", "push": lambda a: moved_at.append(clock.slept) or ""})
     clock = Clock()
-    lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=clock, minutes=30, every=120, root=".", read=watching([[]]))
+    need(lane, "canary_watch")(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=clock, minutes=30, every=120, root=".", read=watching([[]]))
     assert moved_at and min(moved_at) >= 30 * 60
 
 
 def test_the_watch_reads_the_canary_stage_from_the_lane_artifact_checked():
     d = canary_release()
+    takes(lane.watched_release, "canaries")
     got = lane.watched_release(d, canaries=["diluxone-fm"])
     assert got["stage"] == "canary" and got["canaries"] == ["diluxone-fm"] and got["canary_previous"] == OLD_CANARY
     for bad in ({"canaries": ["not-a-canary"]}, {"canary_previous": "main"}, {"canary_commit": ""}, {"canaries": []}):
@@ -246,7 +264,7 @@ def test_the_watch_reads_the_canary_stage_from_the_lane_artifact_checked():
 def test_a_canary_run_that_fails_puts_v7_canary_back_and_stops_the_release():
     fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n", "gh release view": json.dumps({"body": "notes"})})
     clock = Clock()
-    bad = lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=clock, minutes=30, every=120, root=".",
+    bad = need(lane, "canary_watch")(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=clock, minutes=30, every=120, root=".",
                             read=watching([[canary_run()], [canary_run("failure")]]))
     assert bad and bad.get("stopped") is True
     assert clock.slept < 30 * 60
@@ -261,13 +279,13 @@ def test_a_canary_run_that_fails_puts_v7_canary_back_and_stops_the_release():
 
 def test_when_v7_goes_back_after_the_canaries_v7_canary_goes_back_too():
     fake = lane.Fake()
-    assert lane.canary_back(canary_release(), fake) is True
+    assert need(lane, "canary_back")(canary_release(), fake) is True
     assert pushed(fake, "v7-canary") == [("git", "-C", ".", "push", f"--force-with-lease=refs/tags/v7-canary:{CANARY_SHA}", "origin", "refs/tags/v7-canary")]
 
 
 def test_a_canary_run_never_started_when_the_watch_ends_stops_it_too():
     fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n", "gh release view": json.dumps({"body": "notes"})})
-    bad = lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=Clock(), minutes=30, every=120, root=".",
+    bad = need(lane, "canary_watch")(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=Clock(), minutes=30, every=120, root=".",
                             read=watching([[canary_run("", "queued")]]))
     assert bad and bad.get("stopped") is True
     assert pushed(fake, "v7") == []
@@ -276,7 +294,7 @@ def test_a_canary_run_never_started_when_the_watch_ends_stops_it_too():
 def test_a_forks_run_in_a_canary_never_stops_a_release():
     fork = canary_run("failure", event="pull_request", head_repository={"full_name": "someone/diluxone-fm"})
     fake = lane.Fake({"refs/tags/v7.10.1^{commit}": VERSION_SHA + "\n"})
-    assert lane.canary_watch(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=Clock(), minutes=30, every=120, root=".",
+    assert need(lane, "canary_watch")(canary_release(), "O/.github", CENTRAL, "O", run=fake, sleep=Clock(), minutes=30, every=120, root=".",
                              read=watching([[fork]])) is None
     assert pushed(fake, "v7")
 
@@ -300,7 +318,7 @@ def test_with_no_canary_named_the_lane_builds_no_canary_commit_and_its_summary_s
     got = subprocess.run([sys.executable, str(ROOT / "scripts/release-lane.py"), "candidate", "--suffix", "canary", "--config", str(tmp_path)],
                          capture_output=True, text=True, timeout=60)
     assert got.returncode == 0 and got.stdout.strip() == ""
-    assert lane.canary_note("v7", []) == "no canary is named in repos.yml: every repository gets it at once"
+    assert need(lane, "canary_note")("v7", []) == "no canary is named in repos.yml: every repository gets it at once"
 
 
 # The wiring ------------------------------------------------------------
