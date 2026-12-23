@@ -98,6 +98,23 @@ budgets-usd:
   security-fix: 10
   review-per-pr: 20
 
+# A large Feature split into parts (#1357, scripts/split.py): after its
+# Spec and before any code, an accepted Feature with more than
+# `max-criteria` criteria, or whose Spec touches more than `max-modules`
+# modules (a path's top directory, a root file its own), is split into
+# sub-issues, each a slice that ships alone. A refused proposal is asked
+# again `retries` times, then the issue is coded whole; once every part
+# merged, at most `extra-parts` more open for what is not met on main; the
+# parent and its parts together cost at most `budget-usd` before no new
+# part starts (`/split more` adds it once more). A repository only lowers
+# them; raising one widens (scripts/no-widening.py).
+split:
+  max-criteria: 7
+  max-modules: 3
+  retries: 2
+  extra-parts: 2
+  budget-usd: 150
+
 constitution:
   - "policy/**"
   - ".github/**"

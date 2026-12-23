@@ -257,4 +257,9 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
     assert jobs["apply"]["apps"] == [{**bot, "permission-workflows": ENGINE_ONLY}, bot]
     for name in ("where", "prep", "draft", "apply", "workflows", "rate-limited"):
         assert jobs[name]["permissions"] == {} and jobs[name]["secrets"] == ["DILUX_BOT_PRIVATE_KEY"], name
-    assert set(jobs) == {"where", "prep", "spec", "draft", "work", "verify", "apply", "workflows", "rate-limited"}
+    # #1357: the split's model reads the code and the issue, with no key;
+    # its parts are opened by a job with the key and no model.
+    assert jobs["split"] == {"permissions": {"contents": "read", "issues": "read"}, "secrets": ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "apps": []}
+    assert jobs["parts"] == {"permissions": {}, "secrets": ["DILUX_BOT_PRIVATE_KEY"], "apps": [
+        {"permission-contents": "read", "permission-issues": "write"}, {"permission-actions": "write", "permission-metadata": "read"}]}
+    assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "work", "verify", "apply", "workflows", "rate-limited"}

@@ -4245,6 +4245,21 @@ def idle_hours(dates, now=None):
     return int((now - max(seen)).total_seconds() // 3600)
 
 
+def split_end(split, pr):
+    """#1357: whether a start's end is the split's: the draft job decided
+    the issue is split (`propose`) or already is (`parts`), and no draft
+    opened. Pure."""
+    return not pr and split in ("propose", "parts")
+
+
+def split_candidate(issue, state):
+    """#1357: whether next-step asks split.py to decide on the issue: a
+    Feature, not a sub-issue (a part, or a decision's, the delegated lane),
+    not a decision with Repositories. Pure."""
+    return (issue.get("type") == "Feature" and not issue.get("parent") and not issue.get("repositories")
+            and (state.get("lane") or "") != "delegated")
+
+
 def next_step(state):
     """The one thing to do for an issue and its autopilot pull request (#561).
     Pure. `state` (JSON, gathered from the API by the workflow, never from
@@ -4264,7 +4279,10 @@ def next_step(state):
     runs, cap, round, rounds; model_limited, on pr or issue, the board's
     key of a job the model refused for its usage limit, #1330, a wait for
     `model`; issue.blocked_by, the open issues it depends on (#1347,
-    `blockers`), and repo, for their URL. Returns {action, why} and, by action, `as`
+    `blockers`), and repo, for their URL; issue.type, and split (#1357,
+    the board's `split` key, null when not decided: present only where the
+    caller reads it), for a split's decision and a split parent's wait on
+    its parts. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
     labels = issue.get("labels") or []
@@ -4315,6 +4333,15 @@ def next_step(state):
             if asks:
                 return {**wait("dependency", "whoever decides here", why), "ask": asks[0]["ask"], "name": who}
             return wait("dependency", who, why)
+        # #1357: a parent split into parts opens no pull request of its
+        # own: its parts carry the work (split.py), and it waits on them.
+        split = state.get("split")
+        if isinstance(split, dict) and split.get("parts"):
+            left = [str(r.get("key")) for r in split["parts"] if isinstance(r, dict) and r.get("state") not in ("merged", "dropped")]
+            return wait("parts", ", ".join(left) or "its end", "split into parts, each its own sub-issue and pull request: the parent opens none, "
+                        + (f"and waits on {', '.join(left)}" if left else "and closes once each criterion holds on main"))
+        if state.get("spec") and "split" in state and split is None and split_candidate(issue, state):
+            return {"action": "split", "as": "start", "why": "a Feature with its Spec and no split decided: the engine decides whether it is split before any code"}
         if state.get("spec"):
             busy = core_busy(state.get("spec_files"), state.get("core"), state.get("others"))
             if busy:
@@ -4977,7 +5004,7 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
     `board`: its board; `labels`: its labels; `busy`: runs-busy's ids (or
     any text when they could not be read); `closed`: a person closed its
     autopilot pull request unmerged; `drafted`: its autopilot pull request
-    is open. Only next-step's start (`spec` or `draft`, as `start`), with
+    is open. Only next-step's start (`spec`, `split` or `draft`, as `start`), with
     no wait of the sweep's other passes on its board, no `needs-human` (C4:
     a claim, an assignee, a question asked already make next-step wait), no
     continue already asked for and no run queued or in progress. #1438 C3:
@@ -5010,7 +5037,7 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
         return "", "its autopilot pull request is open: its own flow has it"
     if closed:
         return "", "a person closed its autopilot pull request unmerged: the sweep does not start it again"
-    if not (step.get("action") in ("spec", "draft") and step.get("as") == "start"):
+    if not (step.get("action") in ("spec", "split", "draft") and step.get("as") == "start"):
         return "", str(step.get("why") or "next-step starts nothing")
     if str(busy or "").strip():
         return "", "an autopilot run of it is queued or in progress, or its runs could not be read"
@@ -5042,7 +5069,7 @@ def edit_starts(step, board):
     (`draft`, #1002: the draft opens from it, issue-triage.yml starting it as
     a continue). Any other edit starts nothing."""
     step = step or {}
-    return bool((board or {}).get("shape_refused")) and step.get("action") in ("spec", "draft") and step.get("as") == "start"
+    return bool((board or {}).get("shape_refused")) and step.get("action") in ("spec", "split", "draft") and step.get("as") == "start"
 
 
 # A review finding someone who decides settled in a comment (#699 C5):
@@ -10793,8 +10820,17 @@ Clamp the value in Sum::add.
     if wf is not None:
         jobs = wf["jobs"]
         text = lambda job: json.dumps(jobs[job])
-        agents = [j for j in jobs if "claude-code-action" in text(j)]
+        # #1357: `split`'s model only reads (Read, Glob, Grep), a Feature's
+        # code and its issue, with no key: checked on its own below.
+        agents = [j for j in jobs if "claude-code-action" in text(j) and j != "split"]
         keyed = [j for j in jobs if "DILUX_BOT_PRIVATE_KEY" in text(j)]
+        if "split" in jobs:
+            models = [st for st in jobs["split"]["steps"] if "claude-code-action" in str(st.get("uses", ""))]
+            check("#1357: the split's model reads alone, with no key and no tool that writes",
+                  ("split" in keyed, jobs["split"].get("permissions"), len(models),
+                   all('--allowedTools "Read,Glob,Grep"' in st["with"]["claude_args"] and "Bash,Write,Edit" in st["with"]["claude_args"]
+                       and "github.token" in st["with"]["github_token"] for st in models)),
+                  (False, {"contents": "read", "issues": "read"}, 3, True))
         check("#287: the agent's jobs hold no key and read with the job's own token", 
               (sorted(agents), [j for j in agents if j in keyed], [jobs[j].get("permissions") for j in agents],
                all("github.token" in st.get("with", {}).get("github_token", "") for j in agents for st in jobs[j]["steps"] if "claude-code-action" in str(st.get("uses", "")))),
@@ -10806,7 +10842,7 @@ Clamp the value in Sum::add.
                agent_env.get("DX_PULLS")],
               [True, True, "${{ github.workspace }}/.dx-io/pulls.json"])
         check("#287: the jobs with the key run no agent, on GitHub's fresh runners",
-              (sorted(keyed), {jobs[j]["runs-on"] for j in keyed if j != "where"}), (["apply", "draft", "prep", "rate-limited", "where", "workflows"], {"ubuntu-latest"}))
+              (sorted(keyed), {jobs[j]["runs-on"] for j in keyed if j != "where"}), (["apply", "draft", "parts", "prep", "rate-limited", "where", "workflows"], {"ubuntu-latest"}))
         steps = lambda job: jobs[job]["steps"]
         sid = lambda job, key: next(i for i, st in enumerate(steps(job)) if st.get("id") == key)
         tree = lambda job: next(st for st in steps(job) if st.get("name") == "The working tree")["run"]
@@ -17050,6 +17086,15 @@ def main(argv):
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                     fh.write("verdict=core\n")
             print(f"waits for #{n}")
+            return 0
+        if split_end(os.environ.get("SPLIT", ""), pr):
+            # #1357: a large Feature split (or being split) into parts opens
+            # no draft of its own: the `split` job and the parts carry it;
+            # never a stop, never `needs-human`.
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                    fh.write("verdict=split\n")
+            print(f"split: {os.environ.get('SPLIT')}")
             return 0
         if os.environ.get("HELD"):
             # A person took the issue mid-run (#488): the run stepped aside
