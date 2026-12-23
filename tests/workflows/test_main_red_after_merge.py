@@ -82,3 +82,19 @@ def test_c2_a_pull_request_that_makes_both_tests_pass_meets_every_criterion():
     ok, why = g6(ap, body, files, {"C1": True, "C2": True})
     assert "(G6)" not in why, why
     assert ok, why
+
+
+def test_c3_the_next_red_nightly_run_after_the_merge_opens_the_issue_again(tmp_path):
+    from test_main_red_prd import TEST, opened, record
+    # The fix merged: its `Closes #n` closed the `ci:weekly` issue, so the
+    # next nightly run, red on the same test, finds none open.
+    code, out, calls = record(tmp_path, open_="")
+    assert code == 0, out
+    bodies = opened(calls)
+    assert len(bodies) == 1, calls
+    body = bodies[0]
+    result = schema.check(body, issue_type="Bug")
+    assert result["ok"], result["errors"]
+    assert main_red.named(body) == [TEST]
+    for line in criteria_lines(body):
+        assert not any(w in line.lower() for w in LATER), line
