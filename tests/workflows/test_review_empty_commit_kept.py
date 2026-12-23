@@ -91,10 +91,10 @@ def sweep(monkeypatch, commits, board=None, own=None, fail=False, total=None, re
             return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [node]}}}})
         path = args[1]
         if "/comments" in path:
-            return json.dumps(comments)
+            return json.dumps([[], comments] if "--slurp" in args else comments)
         if f"/compare/{LAST}...{HEAD}" in path:
             if fail:
-                raise RuntimeError("HTTP 502")
+                raise RuntimeError(fail)
             return json.dumps({"status": "ahead", "total_commits": total or len(commits), "commits": commits})
         if f"/compare/main...{HEAD}" in path:
             mine = [c for c in commits if own is None or c["sha"] in own]
@@ -141,8 +141,11 @@ def test_c4_any_other_stop_is_left_as_it_is(monkeypatch, case):
 
 
 def test_c4_what_cannot_be_read_waits_for_the_next_sweep(monkeypatch):
-    asked, st, failed = sweep(monkeypatch, [commit("c1")], fail=True)
+    asked, st, failed = sweep(monkeypatch, [commit("c1")], fail="HTTP 502")
     assert failed == [[5], [5]] and asked == [] and "kept_rereview_head" not in st
+    # A verdict on a commit a rebase dropped: not kept, and no failure.
+    asked, st, failed = sweep(monkeypatch, [commit("c1")], fail="Not Found (HTTP 404)")
+    assert failed == [[], []] and asked == [] and "kept_rereview_head" not in st
     # More commits than one page holds: not known to be empty.
     asked, st, _ = sweep(monkeypatch, [commit("c1")], total=300)
     assert asked == [] and "kept_rereview_head" not in st

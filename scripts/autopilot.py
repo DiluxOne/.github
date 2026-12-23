@@ -2568,8 +2568,14 @@ def kept_since(repo, last, head, base):
     file or is a merge (#1559): the pull request moved without a change of
     its own. More commits than GitHub gives in one answer is no. Read
     without git, a merge's conflicts are not checked: this only asks for a
-    full review, which reads them. Raises when GitHub cannot be read."""
-    since = json.loads(gh("api", f"repos/{repo}/compare/{last}...{head}") or "{}")
+    full review, which reads them. A LAST GitHub no longer has (a rebase)
+    is no. Raises when GitHub cannot be read."""
+    try:
+        since = json.loads(gh("api", f"repos/{repo}/compare/{last}...{head}") or "{}")
+    except RuntimeError as err:
+        if "HTTP 404" in str(err):
+            return False
+        raise
     ours = json.loads(gh("api", f"repos/{repo}/compare/{base}...{head}") or "{}")
     for got in (since, ours):
         if int(got.get("total_commits") or 0) > len(got.get("commits") or []):
@@ -2596,7 +2602,8 @@ def kept_rereview(repo, n, head, base, board):
     when GitHub cannot be read or written."""
     if board.get("person_merges") != UNJUDGED or board.get("person_merges_head") != head or board.get("kept_rereview_head") == head:
         return False
-    record = last_record(json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100") or "[]"))
+    pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100", "--paginate", "--slurp") or "[]")
+    record = last_record([c for page in pages for c in page])
     if not record or record["sha"] == head or record.get("blocking") is not False or not kept_since(repo, record["sha"], head, base):
         return False
     rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board, force=True)
