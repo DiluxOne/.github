@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1563,
+  "prd_sha256": "61a16498fda58aa18045689b6d5600894103bdab82ed8ec35583edee7a3aaf70",
+  "prd": "### Problem\n\nA person is called to answer something that cannot be answered any more, and is not told the one thing that would move the issue.\n\n### Scope\n\n- The order of the two in the issue's \"Waits on\".\n\n### Out of scope\n\n- What lifts the hold (#1538).\n\n### Acceptance criteria\n\nC1: Given an accepted issue whose board holds `asked` and a `closed_hold` later than it, when its board is written, then it says that the pull request was closed and what lifts the hold, linked to that pull request.\nC2: Given a question asked after the pull request was closed, when the board is written, then it waits on the answer, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T05:47:51Z",
+  "policy": "DiluxOne/.github@1ab8305ebf1614b4197ed47f317eefde72139180",
+  "how": "own-bug"
+}
