@@ -81,24 +81,24 @@ PRD = ("### Problem\n\nIt breaks.\n\n### Scope\n\n- Fix it.\n\n### Out of scope\
        "### Acceptance criteria\n\n- C1: Given a page, when it loads, then it does not break.\n\n### Criticality\n\nNormal\n")
 
 
-def gh_for(role, comments="echo '[]'"):
-    """A stand-in for gh: issue #7 is a Bug its author holds ROLE on, and
-    COMMENTS answers for its comments."""
+def gh_for(role, comments="echo '[]'", typ="Bug"):
+    """A stand-in for gh: issue #7 is of Type TYP (a Bug), its author holds
+    ROLE on the repository, and COMMENTS answers for its comments."""
     return f"""case "$*" in
   "api graphql"*) echo 2026-11-08T10:00:00Z ;;
   "api repos/o/r/issues/7/comments"*) {comments} ;;
-  "api repos/o/r/issues/7 --jq"*) echo Bug ;;
+  "api repos/o/r/issues/7 --jq"*) echo {typ} ;;
   "api repos/o/r/collaborators/"*) echo {role} ;;
 esac"""
 
 
-def g1_on_opening(tmp_path, role):
+def g1_on_opening(tmp_path, role, typ="Bug"):
     check = step("issue-accepted.yml", "check", job="ready")
     env = {"ACTION": "opened", "AUTHOR": "boss", "BODY": PRD, "GH_TOKEN": "t", "LABEL": "accepted", "NUMBER": "7",
            "SENDER": "boss", "DX_BOT_APP": "dilux-bot", "DECIDERS_FIXTURE": str(tmp_path / "deciders.json")}
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "deciders.json").write_text('{"roles": {}, "codeowners": "", "files": []}')
-    return run(check, tmp_path, env=env, stubs={"gh": gh_for(role)})
+    return run(check, tmp_path, env=env, stubs={"gh": gh_for(role, typ=typ)})
 
 
 def test_the_g1_check_on_opening_labels_anyone_elses_complete_issue(tmp_path):
@@ -201,3 +201,17 @@ def test_c3_an_unreproduced_admins_bug_gets_no_lane_without_a_person(monkeypatch
     issue["labels"]["nodes"].append({"name": "accepted"})
     issue["timelineItems"]["nodes"].append({"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "carol"}})
     assert autopilot.which_lane(pol, issue, None, "DiluxOne/x", "")[0] == autopilot.LANE
+
+
+def test_c4_an_admins_feature_follows_todays_path(tmp_path):
+    # G1 on opening: complete, it goes to the fit check, as before.
+    ran = g1_on_opening(tmp_path, "admin", typ="Feature")
+    assert ran.code == 0, ran.stderr
+    assert ran.output["ready"] == "true" and ran.output.get("fit") == "true", ran.output
+    assert not [c for c in ran.of("gh") if "--add-label" in c and "accepted" in c], ran.calls
+    # And the triage job runs for it, with nothing before it to skip it.
+    triage = jobs("issue-triage.yml")["triage"]
+    assert "needs" not in triage, triage.get("needs")
+    assert steps.evaluate(triage["if"], OPENED_BY_ADMIN) is True
+    # A release issue still skips it, as before (#82).
+    assert steps.evaluate(triage["if"], {**OPENED_BY_ADMIN, "github.event.issue.labels.*.name": ["lane:release"]}) is False
