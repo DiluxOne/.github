@@ -68,3 +68,25 @@ def test_1563_c1_a_question_asked_before_the_close_gives_way_to_the_hold():
         assert waits.get("who") == ["boss"] and waits["role"] == "the maintainer"
         assert waits["step"] == f"{w.CLOSED_HOLD}@{HOLD['at']}"
     assert w.hold_after_question({"asked": ASKED_BEFORE, "closed_hold": HOLD}) is True
+
+
+def test_1563_c2_a_question_asked_after_the_close_still_waits_on_its_answer():
+    w = load()
+    after = getattr(w, "hold_after_question", None)
+    assert after is not None, "the order lives in one helper"
+    no_time = dict(HOLD)
+    del no_time["at"]
+    for state, labels in (({"asked": ASKED_AFTER, "closed_hold": HOLD}, ("accepted",)),
+                          ({"asked": ASKED_BEFORE, "closed_hold": no_time}, ("accepted",)),
+                          ({"asked": True, "closed_hold": HOLD}, ("accepted",)),
+                          ({"closed_hold": HOLD}, ("accepted", "autopilot:waiting"))):
+        assert after(state) is False, state
+        waits = w.waits_of(issue(state, labels=labels), ["boss"])
+        assert waits["what"] == "answer the autopilot's question", (state, labels)
+        assert waits["role"] == "the maintainer" and waits["url"] == "https://github.com/o/r/issues/9"
+    # Answered, the question no longer waits: the hold does.
+    answered = w.waits_of(issue({"asked": ASKED_AFTER, "answered": True, "closed_hold": HOLD}), ["boss"])
+    assert "closed its autopilot pull request #12" in answered["what"]
+    # Not accepted, or a pull request already open: the question, as today.
+    assert w.waits_of(issue({"asked": ASKED_BEFORE, "closed_hold": HOLD}, labels=("awaiting-acceptance",)), ["boss"])["what"] == "answer the autopilot's question"
+    assert w.waits_of(issue({"asked": ASKED_BEFORE, "closed_hold": HOLD}, opened=1), ["boss"])["what"] == "answer the autopilot's question"
