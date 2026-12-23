@@ -11559,14 +11559,15 @@ CLOSING_FIELDS = ("closingIssuesReferences", "author", "labels", "body", "headRe
 
 def unlinked_pr(repo, number, read=None):
     """The autopilot's own open pull request that GitHub did not link to
-    issue NUMBER and closing_refs says closes it (#1580), the newest, or
-    None. For autopilot.yml, when GitHub lists none for the issue. Raises
-    when the list could not be read, or reached its cap."""
+    issue NUMBER and closing_refs says closes it (#1580), or None: of
+    several the oldest, as a later one is its duplicate (#1590). For
+    autopilot.yml, when GitHub lists none for the issue. Raises when the
+    list could not be read, or reached its cap."""
     prs = open_prs(read, repo, "--label", "autopilot", fields=",".join(("number", *CLOSING_FIELDS)))
     mine = [int(p["number"]) for p in prs if not p.get("closingIssuesReferences") and [i["number"] for i in closing_refs(p)] == [int(number)]]
     if not mine and len(prs) >= OPEN_PRS_CAP:
         raise RuntimeError(f"the open autopilot pull requests reached the cap of {OPEN_PRS_CAP}")
-    return max(mine, default=None)
+    return min(mine, default=None)
 
 
 def pr_json(repo, pr, fields):
