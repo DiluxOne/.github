@@ -61,6 +61,16 @@ def test_c1_triage_act_has_no_own_bug_subcommand():
     assert "skips the outside reporter's triage and reproduction" not in script
 
 
+def test_c1_nothing_still_describes_or_feeds_the_retired_writer():
+    # The review of #1568: the readers of an own-bug seal stay, but no text
+    # says the triage still writes one, and no test feeds the removed job.
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        if path.name != Path(__file__).name:
+            assert "needs.own.outputs" not in path.read_text(encoding="utf-8"), path
+    assert "triage-act.sh own-bug" not in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
+    assert "the triage sealed `how: own-bug`" not in (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+
+
 def test_c1_the_autopilot_does_not_start_on_an_opened_issue_from_an_own_acceptance():
     auto = jobs("issue-triage.yml")["autopilot"]
     assert "own" not in auto["needs"] and "steer" in auto["needs"]

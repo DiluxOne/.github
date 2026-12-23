@@ -19,7 +19,7 @@ BOT = "dilux-bot[bot]"
 def starts_on_opened(sender, labels, title="A decision's part"):
     ctx = {"needs.steer.result": "skipped", "needs.steer.outputs.ok": "", "github.event_name": "issues",
            "github.event.issue.labels.*.name": [l["name"] for l in labels], "github.event.issue.labels": labels,
-           "github.event.action": "opened", "needs.own.outputs.accepted": "false", "github.event.label.name": "",
+           "github.event.action": "opened", "github.event.label.name": "",
            "github.event.sender.type": "Bot" if sender == BOT else "User", "github.event.sender.login": sender,
            "vars.DX_BOT_LOGIN": BOT, "needs.edit-start.outputs.start": "", "github.event.issue.title": title}
     return evaluate(workflow("issue-triage.yml")["jobs"]["autopilot"]["if"], ctx)
