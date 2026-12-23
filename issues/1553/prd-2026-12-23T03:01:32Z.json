@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1553,
+  "prd_sha256": "49b165a8bea9908eee6a0f8d7d803ce9cd3c9d6281fea74ec133a7ffc0620aa5",
+  "prd": "### Problem\n\nThe engine's fixes wait in single file behind changes to files they never touch, which is what #1512 and #1540 set out to end.\n\n### Scope\n\n- `core_shares` compares by file, and by function in a core Python file.\n- The comments and docs that describe when two changes share the core.\n\n### Out of scope\n\n- The limit of concurrent starts (#1540).\n- What makes an entry whole: a file named alone, a line outside any function, a file that is not Python.\n\n### Acceptance criteria\n\nC1: Given an open pull request whose Spec names `scripts/autopilot.py` whole, when an issue's Spec touches only `scripts/sync-repos.py`, then the issue does not wait for it.\nC2: Given an open pull request that changes `.github/workflows/autopilot-sweep.yml`, when an issue's Spec touches the same workflow, then the issue waits, as today.\nC3: Given an open pull request whose Spec names `scripts/autopilot.py` whole, when an issue's Spec names one function of it, then the issue waits, as today.\nC4: Given the test repository's core of one directory per scenario, when two changes touch different files of one scenario, then they share it, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T03:01:32Z",
+  "policy": "DiluxOne/.github@d1368fcecceb15e07c9ef60f045a9f509352332a",
+  "how": "own-bug"
+}
