@@ -162,6 +162,9 @@ jobs:
       - run: bash scripts/gh-wait.sh --test
       - run: python3 scripts/read-share.py --test
       - run: python3 scripts/http_retry.py --test
+      - run: python3 scripts/families.py --test
+      # #1367: the family reader's copy is the one pinned.
+      - run: python3 scripts/families.py verify
       - run: bash scripts/accept-guard.sh --test
       - run: bash scripts/steer-guard.sh --test
       - run: bash scripts/runner-room.sh --test
