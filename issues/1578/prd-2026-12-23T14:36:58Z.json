@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1578,
+  "prd_sha256": "4f672924b0c928823342262dda985611fde8607d091756a3b721725f86a563e6",
+  "prd": "### Problem\n\nThe last steps of the sweep are cut short in a repository with this many pull requests, so an accepted issue whose start was lost may not be started, and the App's API budget is spent on the same reads every hour.\n\n### Scope\n\n- What `own_fix_of` in `scripts/autopilot.py` reads at the head of the default branch.\n\n### Out of scope\n\n- The job's 15-minute limit, which stays as it is.\n- `main-red`, which goes on reading every job at the head of the default branch.\n- The sweep of DiluxOne/diluxone-test, cut by its number of pull requests.\n\n### Acceptance criteria\n\nC1: Given a failed check of the repository's own at a pull request's head and a default branch head with runs of several workflows, when whether it is fixable is read, then only the jobs of the runs of that check's workflow are read there.\nC2: Given failed checks of two workflows, when whether they are fixable is read, then the jobs of the runs of both workflows are read.\nC3: Given a check that fails, or does not run, at the head of the default branch, when whether it is fixable is read, then the answer is that it is not, as today.\nC4: Given `main-red`, when it reads the head of the default branch, then it reads the jobs of every run, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T14:36:58Z",
+  "policy": "DiluxOne/.github@e3ad0cf09600d69ba6178afa10d13a611ebf0a1a",
+  "how": "own-bug"
+}
