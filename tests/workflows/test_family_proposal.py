@@ -66,3 +66,28 @@ def test_c2_alike_names_with_no_other_evidence_are_a_hint_and_no_family():
     text = mod.render(tab)
     assert "hint" in text.lower() and "dilux-shop-api" in text and "dilux-shop-web" in text, text
     assert "not evidence" in text.lower(), text
+
+
+def test_c3_a_repository_on_its_own_has_no_family_and_the_rest_does_not_change():
+    mod = proposal()
+    repos = {
+        "core": {"files": {"core.php": plugin("Core", description="The core")}},
+        "pay": {"files": {"pay.php": plugin("Pay", requires="core")}},
+        "ship": {"files": {"ship.php": plugin("Ship", requires="core")}},
+        "blog": {"files": {"blog.php": plugin("Blog")}},
+    }
+    facts = {name: mod.facts(r["files"]) for name, r in repos.items()}
+    edges = mod.edges(facts)
+    before = mod.table(facts, edges, {})
+    # The model only turns the maintainer's words into JSON edits; they are
+    # checked against the table's repositories and applied with no model.
+    edits, refused = mod.parse_edits('[{"repo": "ship", "family": null}, {"repo": "elsewhere", "family": "x"}]', sorted(repos))
+    assert edits == {"ship": None}, edits
+    assert refused, "a repository not in the table is refused"
+    after = mod.table(facts, edges, mod.apply_edits({}, edits))
+    old = {r["repo"]: r for r in before["rows"]}
+    new = {r["repo"]: r for r in after["rows"]}
+    assert old["ship"]["family"] != "" and new["ship"]["family"] == ""
+    for repo in ("core", "pay", "blog"):
+        assert new[repo] == old[repo], repo
+    assert mod.parse_edits("drop everything", sorted(repos))[0] == {}

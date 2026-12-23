@@ -219,6 +219,47 @@ def table(facts_by_repo, links, edits=None, owner=""):
     return {"rows": rows, "hints": hints(names, family, owner)}
 
 
+def parse_edits(text, names):
+    """The model's answer, read with no trust: ({repo: family or None},
+    refused). Only a JSON list of {"repo", "family"} (or {"edits": [...]})
+    is read; a repository not in NAMES, a family not in the reader's shape
+    or anything else is refused, one line each. Pure."""
+    canon = {n.lower(): n for n in names}
+    body = (text or "").strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", body, re.S)
+    if fenced:
+        body = fenced.group(1).strip()
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return {}, ["the answer is not the JSON list of edits"]
+    if isinstance(data, dict):
+        data = data.get("edits")
+    if not isinstance(data, list):
+        return {}, ["the answer is not the JSON list of edits"]
+    edits, refused = {}, []
+    for item in data:
+        if not isinstance(item, dict) or set(item) - {"repo", "family"} or "repo" not in item:
+            refused.append(f"not an edit: {json.dumps(item)[:QUOTE]}")
+            continue
+        repo, fam = canon.get(str(item["repo"]).lower()), item.get("family")
+        if repo is None:
+            refused.append(f"{str(item['repo'])[:QUOTE]} is not in the table")
+        elif fam is not None and not (isinstance(fam, str) and FAMILY.match(fam)):
+            refused.append(f"{repo}: the family {json.dumps(fam)[:QUOTE]} is not a family's name")
+        else:
+            edits[repo] = fam
+    return edits, refused
+
+
+def apply_edits(current, new):
+    """The maintainer's corrections so far, with NEW over them: {repo:
+    family or None}. Pure."""
+    out = dict(current or {})
+    out.update(new or {})
+    return out
+
+
 def _cell(text):
     return (text or "").replace("|", "\\|").replace("\n", " ")
 
@@ -257,6 +298,14 @@ def _test():
     check("C2 alike names: no family", [r["family"] for r in alike["rows"]], ["", ""])
     check("C2 alike names: a hint", alike["hints"], [{"stem": "shop", "repos": ["dilux-shop-api", "dilux-shop-web"]}])
     check("C2 no hint inside one family", hints(["shop-a", "shop-b"], {"shop-a": "f", "shop-b": "f"}), [])
+    three = {"core": core, "addon": addon, "lone": facts({"lone.php": "<?php\n/*\n * Plugin Name: Lone\n * Requires Plugins: core\n */\n"})}
+    links3 = edges(three)
+    edits, refused = parse_edits('```json\n[{"repo": "Lone", "family": null}, {"repo": "x", "family": "y"}, {"repo": "core", "family": "1bad"}]\n```', sorted(three))
+    check("C3 the edits are checked", (edits, len(refused)), ({"lone": None}, 2))
+    before, after = table(three, links3), table(three, links3, apply_edits({}, edits))
+    check("C3 on its own", [r["family"] for r in after["rows"] if r["repo"] == "lone"], [""])
+    check("C3 the rest does not change", [r for r in after["rows"] if r["repo"] != "lone"], [r for r in before["rows"] if r["repo"] != "lone"])
+    check("C3 words are no edit", parse_edits("put all in one", ["a"])[0], {})
     for f in fails:
         print("FAIL", f)
     print(f"family-proposal.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
