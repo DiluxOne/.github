@@ -7357,8 +7357,9 @@ def head_check_steps(required, runs, busy, notes=None):
     `busy`, the head's workflow runs (dicts: id, status, conclusion,
     run_attempt, url, jobs; None unread). Returns one dict per check that
     needs something: `step` is
-    - `rerun` (`target` `job` with `id` and its `run_id`, or `run` with
-      `id`): a check
+    - `rerun` (`target` `job` with `id` and its `run_id`, and `alone` when
+      that run holds a red job nothing here re-runs, or `run` with `id`): a
+      check
       cancelled or timed out with no test failed, or a required one absent
       with nothing queued or running, below CANCELLED_TRIES attempts; a
       failed one below FAILED_TRIES;
@@ -7453,6 +7454,14 @@ def head_check_steps(required, runs, busy, notes=None):
         else:
             steps.append({"step": "absent", "check": name, "url": "", "conclusion": "absent",
                           "why": f"`{name}` is required and no run at the head could bring it: nothing to run again"})
+    # #1493: a run that holds a red job left alone here (a gate, a check
+    # past its tries) is never re-run by its failed jobs, that one included.
+    again = {s["check"] for s in steps if s["step"] == "rerun" and s.get("target") == "job"}
+    last = [max(tries, key=lambda t: int(t.get("id") or 0)) for tries in by.values()]
+    left = {t.get("run_id") for t in last if t["name"] not in again and str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS}
+    for s in steps:
+        if s["step"] == "rerun" and s.get("target") == "job" and s.get("run_id") in left:
+            s["alone"] = True
     return steps
 
 
@@ -13950,7 +13959,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     """What the sweep does with head_check_steps' answer (#1392): every
     `rerun` posted once (a job's, or a whole run's; two failed jobs or more
     of one run, and a job whose run has a later attempt, through that run's
-    `rerun-failed-jobs`, #1493: GitHub refuses the second job of a run
+    `rerun-failed-jobs`, unless the step is `alone`, #1493: GitHub refuses the second job of a run
     already running, which is no failure here), the `fix` steps'
     checks on the issue's board (`red_checks`, with the head) with their
     output in `red_checks_log`, and a `passed-second` on the pull request's
@@ -13968,7 +13977,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
             path = f"runs/{s['id']}/rerun"
         elif run in whole:
             path = f"runs/{run}/rerun"
-        elif by_run[run] > 1:
+        elif by_run[run] > 1 and not s.get("alone"):
             path = f"runs/{run}/rerun-failed-jobs"
         else:
             path = f"jobs/{s['id']}/rerun"
@@ -13979,7 +13988,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
             try:
                 call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
             except RuntimeError as err:
-                if not (path.startswith("jobs/") and of[0].get("run_id") and _refused(err, "current attempt")):
+                if not (path.startswith("jobs/") and of[0].get("run_id") and not of[0].get("alone") and _refused(err, "current attempt")):
                     raise
                 path = f"runs/{of[0]['run_id']}/rerun-failed-jobs"
                 call("api", "-X", "POST", f"repos/{repo}/actions/{path}")

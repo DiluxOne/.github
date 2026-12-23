@@ -26,9 +26,10 @@ def red(name, id, run):
             "log": "FAIL one test", "limit": None}
 
 
-def apply(runs, refuse=None):
+def apply(runs, refuse=None, left=(), dead=()):
     """head_check_steps' answer to RUNS through head_checks_apply: the paths
-    posted, and the checks it says failed. REFUSE: {path end: error}."""
+    posted, and the checks it says failed. REFUSE: {path end: error};
+    LEFT, red checks no step re-runs; DEAD, cancelled runs of the head."""
     posted = []
 
     def call(*args):
@@ -39,8 +40,8 @@ def apply(runs, refuse=None):
                 raise RuntimeError(error)
         return ""
 
-    steps = ap.head_check_steps([], runs, [])
-    assert [s["step"] for s in steps] == ["rerun"] * len(runs), steps
+    steps = ap.head_check_steps(["absent"] if dead else [], [*runs, *left], list(dead))
+    assert [s["step"] for s in steps] == ["rerun"] * (len(runs) + len(dead)), steps
     return posted, ap.head_checks_apply("o/r", 5, 7, "a" * 40, steps, call=call, board=lambda *a, **k: None)
 
 
@@ -78,3 +79,26 @@ def test_a_job_of_an_earlier_attempt_goes_through_its_run():
     # Refused there too: said, and tried again by the next sweep.
     posted, failed = apply([red("unit", 2, 77)], {"jobs/2/rerun": OLD_ATTEMPT, "rerun-failed-jobs": "HTTP 502"})
     assert posted == ["jobs/2/rerun", "runs/77/rerun-failed-jobs"] and failed == ["unit"]
+
+
+def test_a_run_with_a_red_gate_is_never_re_run_by_its_failed_jobs():
+    review = red("review / Claude review", 9, 77)
+    # The gate stays the pipeline's: one job runs, the rest at the next pass.
+    posted, failed = apply([red("unit", 2, 77), red("e2e", 3, 77)], {"jobs/3/rerun": RUNNING}, left=[review])
+    assert posted == ["jobs/2/rerun", "jobs/3/rerun"] and failed == []
+    posted, failed = apply([red("unit", 2, 77)], {"jobs/2/rerun": OLD_ATTEMPT}, left=[review])
+    assert posted == ["jobs/2/rerun"] and failed == ["unit"]
+    # A gate red in another run holds nothing here.
+    posted, failed = apply([red("unit", 2, 77), red("e2e", 3, 77)], left=[red("review / Claude review", 9, 78)])
+    assert posted == ["runs/77/rerun-failed-jobs"] and failed == []
+
+
+def test_a_run_re_run_whole_is_not_asked_again_for_its_jobs():
+    dead = {"id": 77, "status": "completed", "conclusion": "cancelled", "run_attempt": 1, "url": ""}
+    posted, failed = apply([red("unit", 2, 77), red("e2e", 3, 77)], dead=[dead])
+    assert posted == ["runs/77/rerun"] and failed == []
+
+
+def test_an_earlier_attempts_run_already_running_is_no_failure():
+    posted, failed = apply([red("unit", 2, 77)], {"jobs/2/rerun": OLD_ATTEMPT, "rerun-failed-jobs": RUNNING})
+    assert posted == ["jobs/2/rerun", "runs/77/rerun-failed-jobs"] and failed == []

@@ -46,7 +46,10 @@ name: Autopilot in step with main
 # is said, with what it read of how many, and nothing starts for it): a check cancelled or timed out with no test failed, or
 # failed on an error of the runner, or required and absent with nothing
 # queued or running (its cancelled run re-run whole), runs again, the first
-# run and two more; a failed one runs once more; then a counted fix round
+# run and two more; a failed one runs once more (two or more of one run,
+# and one whose run has a later attempt, through that run's
+# rerun-failed-jobs, unless it holds a red job the sweep leaves alone, as a
+# gate; a run already running is left to it, #1493); then a counted fix round
 # (`red_checks` on the issue's board, with the check's time limit and how
 # long it ran, which the round reads first). One that passed the second
 # time is named on the pull request's board (`passed_second`, both runs'
