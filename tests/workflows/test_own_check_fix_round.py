@@ -288,7 +288,7 @@ def test_a_surviving_mutation_waits_on_the_fix_round(ap, wt, monkeypatch, name):
     head, raw = fx["head"], {int(k): v for k, v in fx["logs"].items()}
     board = {}
     monkeypatch.setattr(ap, "head_failed_jobs", lambda repo, h, run=None: fx["head_jobs"] if h == head else [])
-    monkeypatch.setattr(ap, "default_head_jobs", lambda repo: ("main", MAIN, fx["main_jobs"]))
+    monkeypatch.setattr(ap, "default_head_jobs", lambda repo, workflows=None: ("main", MAIN, fx["main_jobs"]))
     monkeypatch.setattr(ap, "job_log", lambda repo, j: (ap.failed_steps(raw[j]), ""))
     monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), True))
     monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: board.update(k))
