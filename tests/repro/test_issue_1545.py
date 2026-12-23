@@ -108,3 +108,22 @@ def test_c5_a_spec_under_tests_E2E_gets_the_browser_way_and_its_check():
     assert [ap.check_names(d, s, "fix", required) for s in specs] == [[r] for r in required]
     for name in ("playwright.dx-repro.config.ts", "playwright.dx-repro-network.config.ts", "playwright.dx-repro-single.config.ts"):
         assert "./tests/E2E" in (ROOT / "kinds" / "wordpress-plugin" / name).read_text(encoding="utf-8"), name
+
+
+def test_c6_the_sync_reports_a_check_required_under_none_of_its_names(capsys, monkeypatch):
+    sync = load("sync_repos_1545", "sync-repos.py")
+    d = decl()
+    assert sync.pack_checks_unrequired(d, PHP + ["tests / E2E (single)", "tests / E2E (network)"]) == []
+    assert sync.pack_checks_unrequired(d, PHP + ["tests / E2E (network)"]) == ["tests / E2E (single)"]
+    assert sync.pack_checks_unrequired(d, PHP + ["tests / E2E (network) shard 1/3"]) == ["tests / E2E (Playwright)", "tests / E2E (network)", "tests / E2E (single)"]
+    assert sync.pack_checks_unrequired(d, ["checks / Unit tests", "tests / E2E (Playwright)"]) == ["tests / E2E (network)", "tests / E2E (single)"]
+    monkeypatch.setattr(sync, "required_checks", lambda r: r["checks"])
+    sync.report_pack_checks("DiluxOne/diluxone-users-wordpress", "diluxone-users-wordpress",
+                            [{"enforcement": "active", "checks": PHP + ["tests / E2E (network)", "tests / E2E (single)"]}])
+    out = capsys.readouterr().out
+    assert "\"tests / E2E (Playwright)\" is not a required check of diluxone-users-wordpress" not in out, out
+    assert "PHP" not in out and "Unit tests" not in out, out
+    sync.report_pack_checks("DiluxOne/diluxone-users-wordpress", "diluxone-users-wordpress",
+                            [{"enforcement": "active", "checks": ["tests / E2E (single)", "tests / E2E (network)"]}])
+    out = capsys.readouterr().out
+    assert "\"checks / Unit tests\" is not a required check of diluxone-users-wordpress" in out, out
