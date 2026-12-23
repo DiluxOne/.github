@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1559,
+  "prd_sha256": "fee449bb11e721569c5664b3bdf7bcb0baa9b0bbef1a88ebf3a859170de62987",
+  "prd": "### Problem\n\nThe engine's own empty commit undoes the approval of a pull request that is done, and only a person can move it.\n\n### Scope\n\n- The review's mode for a range with no change since the last verdict.\n- The line on the review's comment that says why the verdict was carried.\n- The sweep, for the pull requests already stopped this way.\n\n### Out of scope\n\n- The number of automatic reviews and their cost ceiling.\n- The runs cap (#1519) and the sync pull requests of #1539.\n\n### Acceptance criteria\n\nC1: Given a verdict that is not blocking, with the description matching and every reason answered, and 5 automatic reviews spent, when a commit that changes no file moves the head, then the verdict is reused at the new head and no model runs.\nC2: Given the last verdict found that the description does not match, when an empty commit moves the head, then the verdict is not reused.\nC3: Given a commit that changes a file, when the 5 automatic reviews are spent, then the review is capped, as today.\nC4: Given an open pull request stopped on \"the review has not judged the acceptance criteria at this head (G6)\" whose head was reached since its last verdict only by commits that change no file or by clean merges of main (DiluxOne/diluxone-fm#519), when the sweep runs twice, then its review is asked for once and no person's step is needed.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T05:24:47Z",
+  "policy": "DiluxOne/.github@1ab8305ebf1614b4197ed47f317eefde72139180",
+  "how": "own-bug"
+}
