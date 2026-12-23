@@ -56,7 +56,9 @@ it as completed, or opens one more part with what is missing, at most
   split.py end        `next`, then, once every part is merged, each
                       criterion validated on main: the parent closed, one
                       more part opened, or a person asked (autopilot-sweep.yml)
-  split.py command    a decider's `/split more|move|new|drop` (TEXT) applied
+  split.py command    a decider's `/split more|move|new|drop` (COMMENT, a
+                      file; ALLOWED, deciders.py may continue's exit)
+                      applied, and answered on the issue
   split.py --test     self-test, with stand-ins for GitHub
 
 Environment: GH_TOKEN (dilux-bot), GITHUB_REPOSITORY (the parent's), NUMBER,
@@ -698,7 +700,9 @@ def end(split, all_ids, validate, lim=None):
         return "wait", unknown + (["the whole flow"] if flow is None else [])
     if not unmet and flow:
         return "close", []
-    unmet = unmet or [c for c in all_ids if c not in reasons][-1:]
+    # The whole flow failed with every criterion met alone: the parts work
+    # alone and fail together; the carrier's criteria go to one more part.
+    unmet = unmet or [c for c in (carrier or {}).get("criteria") or [] if c not in reasons] or [c for c in all_ids if c not in reasons][-1:]
     if int((split or {}).get("extra_parts") or 0) >= int(lim["extra-parts"]):
         return "ask", unmet
     return "extra", unmet
@@ -1044,12 +1048,16 @@ def main(argv):
             print(line)
         return 0
     if cmd == "command":
+        # #1357: only someone `who-decides` allows (deciders.py may continue,
+        # ALLOWED its exit: 0 yes, 2 could not tell); anyone else's is data.
+        text = open(os.environ["COMMENT"], encoding="utf-8").read() if os.environ.get("COMMENT") else os.environ.get("TEXT") or ""
+        if os.environ.get("ALLOWED", "1") != "0":
+            gh("issue", "comment", str(number), "--repo", repo, "--body",
+               f"Only someone who decides here may change how this issue's parts go on; nothing changed.\n\n{AI}")
+            return 0
         board = board_get(repo, number)
-        split, what, why = command(board.get("split") or {}, os.environ.get("TEXT") or "")
-        print(why)
-        if not what:
-            return 1
-        board_set(repo, number, split=split, waits=None)
+        split, what, why = command(board.get("split") or {}, text)
+        reply = why
         if what == "new":
             parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
             left = unowned(split, list(criteria(parent["body"])))
@@ -1058,8 +1066,11 @@ def main(argv):
             io["link"](n)
             split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
                                    "criteria": left, "depends_on": [], "state": "open", "cost": 0})
-            board_set(repo, number, split=split)
-        return 0
+            reply = f"{why}: {ref_of(repo, n)}"
+        if what:
+            board_set(repo, number, split=split, waits=None)
+        gh("issue", "comment", str(number), "--repo", repo, "--body", f"`/split`: {plain(reply, 300)}.\n\n{AI}")
+        return 0 if what else 1
     print(__doc__, file=sys.stderr)
     return 64
 

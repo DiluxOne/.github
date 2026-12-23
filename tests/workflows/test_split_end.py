@@ -1,0 +1,127 @@
+"""#1357 C6: given every part merged, when the last one merges, each
+criterion of the parent is validated on `main` and the test of the whole
+flow runs, and the parent closes as completed only if all pass; otherwise
+one more part opens with the ones that are not. Given a part closed
+without merging, the parent does not close until its criteria have
+another part or a written reason.
+
+scripts/split.py's end with stand-ins for GitHub, its decider's commands,
+and the workflows' wiring."""
+import importlib.util
+import json
+
+import yaml
+from steps import ROOT, step
+
+spec = importlib.util.spec_from_file_location("split_c6", ROOT / "scripts" / "split.py")
+split = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(split)
+
+BODY = split.sample_prd(11)
+IDS = list(split.criteria(BODY))
+REC = split.record(split.sample_proposal(11), {"P1": 21, "P2": 22}, "o/r")
+A, B = "o/r#21", "o/r#22"
+
+
+def io(states, fails=(), flow=True):
+    done = {"closed": 0, "created": [], "validated": []}
+
+    def validate(row, c):
+        done["validated"].append((row["key"], c))
+        if c == "flow":
+            return flow
+        return c not in fails
+
+    def create(title, body):
+        done["created"].append(body)
+        return 30 + len(done["created"])
+    fake = {"read": lambda repo, n: states[f"{repo}#{n}"], "busy": lambda repo, n: False, "cost": lambda repo, n: 0,
+            "start": lambda key: True, "validate": validate, "close": lambda: done.__setitem__("closed", done["closed"] + 1),
+            "create": create, "link": lambda n: None}
+    return fake, done
+
+
+def test_every_criterion_and_the_flow_pass_and_the_parent_closes():
+    fake, done = io({A: "merged", B: "merged"})
+    rec, waits, _ = split.sweep_pass(REC, BODY, fake)
+    assert done["closed"] == 1 and not done["created"] and waits is None
+    # Each criterion validated on the part that carries it, and the whole
+    # flow on the carrier, the last to merge.
+    got = dict((c, k) for k, c in done["validated"] if c != "flow")
+    assert sorted(got, key=lambda c: int(c[1:])) == IDS
+    assert got["C1"] == A and got["C11"] == B
+    assert (B, "flow") in done["validated"]
+
+
+def test_nothing_is_validated_before_every_part_merged():
+    fake, done = io({A: "merged", B: "open"})
+    split.sweep_pass(REC, BODY, fake)
+    assert done["closed"] == 0 and done["validated"] == []
+
+
+def test_a_criterion_not_met_opens_one_more_part_and_the_parent_stays_open():
+    fake, done = io({A: "merged", B: "merged"}, fails=("C3",))
+    rec, _, _ = split.sweep_pass(REC, BODY, fake)
+    assert done["closed"] == 0 and len(done["created"]) == 1
+    assert "- C3: Given step 3" in done["created"][0] and "C4:" not in done["created"][0]
+    assert split.schema.check(done["created"][0])["ok"]
+    assert rec["extra_parts"] == 1 and rec["parts"][-1]["criteria"] == ["C3"] and rec["carrier"] == rec["parts"][-1]["key"]
+
+
+def test_the_whole_flow_failing_opens_one_more_part_too():
+    fake, done = io({A: "merged", B: "merged"}, flow=False)
+    rec, _, _ = split.sweep_pass(REC, BODY, fake)
+    assert done["closed"] == 0 and len(done["created"]) == 1
+
+
+def test_after_two_extra_parts_a_person_is_asked():
+    spent = json.loads(json.dumps(REC))
+    spent["extra_parts"] = 2
+    fake, done = io({A: "merged", B: "merged"}, fails=("C3",))
+    rec, waits, _ = split.sweep_pass(spent, BODY, fake)
+    assert done["closed"] == 0 and not done["created"]
+    assert waits and "C3" in waits["what"] and rec["end_asked"] == ["C3"]
+    # Asked once: the next pass asks nothing more.
+    assert split.sweep_pass(rec, BODY, fake)[1] is None
+
+
+def test_a_dropped_part_holds_the_parent_until_its_criteria_have_an_owner():
+    fake, done = io({A: "dropped", B: "merged"})
+    rec, waits, _ = split.sweep_pass(REC, BODY, fake)
+    assert done["closed"] == 0
+    assert waits and "/split move" in waits["what"] and "C1" in waits["what"]
+    assert split.unowned(rec, IDS) == REC["parts"][0]["criteria"]
+    # A decider drops all but one with a written reason: still held.
+    for c in REC["parts"][0]["criteria"][1:]:
+        rec, what, _ = split.command(rec, f"/split drop {c}: the export of one row is no longer wanted")
+        assert what == "drop"
+    split.sweep_pass(rec, BODY, fake)
+    assert done["closed"] == 0
+    # The last one goes to one more part (`/split new`): the parent waits
+    # for it, then closes once it merged and every criterion holds.
+    rec, what, _ = split.command(rec, "/split new")
+    assert what == "new"
+    rec["parts"].append({"part": "P3", "key": "o/r#40", "repo": "o/r", "number": 40, "criteria": ["C1"], "depends_on": [], "state": "open", "cost": 0})
+    fake, done = io({A: "dropped", B: "merged", "o/r#40": "merged"})
+    split.sweep_pass(rec, BODY, fake)
+    assert done["closed"] == 1
+    assert all(c != "C2" for _, c in done["validated"])  # dropped with a reason: not asked of main
+
+
+def test_a_move_names_an_open_part():
+    rec = json.loads(json.dumps(REC))
+    rec["parts"][0]["state"] = "dropped"
+    left = split.unowned(rec, IDS)
+    got, what, why = split.command(rec, f"/split move {' '.join(left)} to #22")
+    assert what == "move" and split.unowned(got, IDS) == []
+    rec["parts"][1]["state"] = "merged"
+    assert split.command(rec, f"/split move {left[0]} to #22")[1] == ""  # merged: no longer open
+
+
+def test_the_commands_and_the_end_are_wired():
+    claim = yaml.safe_load((ROOT / ".github/workflows/issue-claim.yml").read_text(encoding="utf-8"))["jobs"]
+    assert "startsWith(github.event.comment.body, '/split ')" in claim["split"]["if"]
+    run = step("issue-claim.yml", "The split's command", job="split")["run"]
+    assert "deciders.py may continue" in run and "split.py command" in run
+    assert "!startsWith(github.event.comment.body, '/split ')" in claim["claim"]["if"]
+    assert "split.py end" in step("autopilot-sweep.yml", "Start a missed one")["run"]
