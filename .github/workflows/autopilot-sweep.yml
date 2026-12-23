@@ -9,7 +9,9 @@ name: Autopilot in step with main
 # dilux-bot adds `autopilot:continue` to its issue, whose run merges main
 # and leaves the conflict to the agent to resolve (a fix round, free: it
 # only catches up with another merge, so `catchup` on the issue's board,
-# set before the continue, makes it a free run, #563, #802). A draft only behind main,
+# set before the continue, makes it a free run, #563, #802; any other run it
+# asks for is marked `swept` there and counts only when it changes the pull
+# request, #1519). A draft only behind main,
 # with no conflicting hunk, is updated the same way (#563): a step with no
 # model, so no run is spent on it; a draft in conflict is left alone: its
 # own run merges main first. A draft with no round, no commit and no board
@@ -714,6 +716,12 @@ jobs:
                 if [ "$free" = true ] && ! GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup=true; then
                   echo "::warning::$repo#$issue: its board could not be written; no continue."; continue
                 fi
+                # #1519: any other run is the engine's own reason too: `swept`,
+                # so it counts only when it changes the pull request. Not
+                # written, the run counts, as before.
+                if [ "$free" = false ] && ! GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set swept=true; then
+                  echo "::warning::$repo#$issue: its board could not say the sweep starts this run: it counts."
+                fi
                 # The continue not asked for, the catch-up comes off again
                 # (a later continue may be a counted run) and the step fails.
                 gh issue edit "$issue" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
@@ -721,6 +729,7 @@ jobs:
                 echo "::warning::$repo#$issue: the continue could not be asked for; its catch-up comes off."
                 failed="$failed $repo#$issue"
                 [ "$free" != true ] || GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set catchup= || true
+                [ "$free" != false ] || GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set swept= || true
                 # #1323 C1: and the entry's mark, so the next sweep tries again.
                 [ "$legacy" != true ] || GITHUB_REPOSITORY="$repo" NUMBER="$n" ITEM=pr python3 .dx-central/scripts/receipts.py state set workflows_swept= || true ;;
             esac

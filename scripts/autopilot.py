@@ -1214,6 +1214,10 @@ WAITING = "autopilot:waiting"
 # On an issue (#563): the run the sweep's continue starts only catches up
 # with what another merge did (main conflicts with a ready pull request),
 # so it is free, as an answered one is (`catchup` on the issue's board).
+# A run the sweep started for another reason of the engine's (#1519: an idle
+# draft, a check red after its re-runs; `swept` on the issue's board, then
+# on its entry) counts, until it ends having changed nothing of the pull
+# request's: nothing pushed, or main merged and nothing else.
 
 
 def _runs(state):
@@ -1234,11 +1238,70 @@ def free_runs(state):
     return sum(1 for r in _runs(state) if r.get("free"))
 
 
-def run_entry(n, answered, catchup=False):
+def run_entry(n, answered, catchup=False, swept=False):
     """Run N's entry on the board: free when an answer to the autopilot's
     question started it, or when it only catches up with another merge
-    (#563: the sweep's continue on a conflict main's move caused)."""
-    return {"n": int(n), "free": bool(answered or catchup)}
+    (#563: the sweep's continue on a conflict main's move caused). `swept`,
+    the sweep started it for the engine's own reason (#1519): it counts
+    until its end says it changed nothing."""
+    return {"n": int(n), "free": bool(answered or catchup), **({"swept": True} if swept else {})}
+
+
+def merged_main_only(repo, before, head):
+    """only_merges of what a run pushed (BEFORE to HEAD); False, with a
+    warning, when GitHub's comparison could not be read: the run counts."""
+    try:
+        return only_merges(json.loads(gh("api", f"repos/{repo}/compare/{before}...{head}") or "{}"), before, head)
+    except (RuntimeError, ValueError, AttributeError) as err:
+        print(f"::warning::what the run pushed could not be read ({str(err)[:200]}): it counts.", file=sys.stderr)
+        return False
+
+
+def swept_run(state, n):
+    """Whether run N's entry on the board says the sweep started it (#1519).
+    Pure."""
+    return any(r["n"] == n and r.get("swept") is True for r in _runs(state))
+
+
+def only_merges(compared, before, head):
+    """Whether the branch's own line from HEAD back to BEFORE (the head the
+    run started at) is merges alone (#1519): the run brought main in and
+    changed nothing else. `compared`, GitHub's comparison of the two, which
+    lists main's commits too, so only first parents are followed. False when
+    the line cannot be followed to BEFORE. Pure."""
+    by_sha = {c.get("sha"): [p.get("sha") for p in c.get("parents") or []] for c in (compared or {}).get("commits") or []}
+    at, seen = head, set()
+    while at != before:
+        parents = by_sha.get(at) or []
+        if at in seen or len(parents) < 2:
+            return False
+        seen.add(at)
+        at = parents[0]
+    return bool(seen)
+
+
+RED_CHECK = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE")
+
+
+def no_red_check(runs):
+    """Whether no check run ended red (#1519), RUNS the head's (REST), the
+    latest of each: one still running is not red; what is not a list of
+    them, unread, is. Pure."""
+    if not isinstance(runs, list) or not all(isinstance(c, dict) for c in runs):
+        return False
+    return not any(str(c.get("conclusion") or "").upper() in RED_CHECK for c in runs)
+
+
+def head_green(repo, pr):
+    """no_red_check of the pull request's head; False, with a warning, when
+    it could not be read. Its check runs alone, which the run's token may
+    read: a commit status is left to the merge decision."""
+    try:
+        sha = pr_json(repo, pr, "headRefOid")["headRefOid"]
+        return no_red_check(all_pages(gh, f"repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100", "check_runs"))
+    except (RuntimeError, ValueError, AttributeError, KeyError, TypeError) as err:
+        print(f"::warning::#{pr}'s checks could not be read ({str(err)[:200]}): the runs cap holds.", file=sys.stderr)
+        return False
 
 
 def with_run(state, entry):
@@ -1248,7 +1311,7 @@ def with_run(state, entry):
     return sorted(runs, key=lambda r: r["n"])
 
 
-def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False):
+def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False, swept_idle=False):
     """Whether the run that ends is free on the pull request's board: its
     runner was lost (#479), its `make pre-pr` held `ready` back (#673), or
     apply-and-end refused its commits because they do not build on the
@@ -1257,10 +1320,11 @@ def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False
     the agent ended itself with a stop or a question. A run the model
     refused for its usage limit (#1330, `model_limited`) is free whatever
     its mode: the agent never ran (a continue's fix round counts a run).
-    Pure."""
+    One the sweep started that changed nothing of the pull request's
+    (#1519, `swept_idle`) is free as well. Pure."""
     if model_limited:
         return True
-    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused)
+    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused or swept_idle)
 
 
 # #1377: a lost round. apply-and-end refused the round's commits because the
@@ -1461,7 +1525,7 @@ def freed_runs(state, n, free):
     mine = [r for r in _runs(state) if r["n"] == n]
     if not free or not mine or mine[0].get("free"):
         return None
-    return with_run(state, run_entry(n, True))
+    return with_run(state, dict(mine[0], free=True))
 
 
 # `/autopilot more` (#856): someone `who-decides` allows gives one pull
@@ -3368,10 +3432,12 @@ def describe_body(pr_body, text):
     return new, ""
 
 
-def may_continue(labels, pr_body, runs, cap):
+def may_continue(labels, pr_body, runs, cap, green=False):
     """Whether a run may continue the draft: `labels`, the pull request's
     (needs-human); `runs`, those that count (run_numbers: None when its
-    board's state was edited by hand, read as the cap reached, #802)."""
+    board's state was edited by hand, read as the cap reached, #802);
+    `green`, no check of its head is red: with every criterion met the cap
+    does not stop it (#1519)."""
     if "needs-human" in labels:
         return False, "a person has it (needs-human)"
     if runs is None:
@@ -3379,6 +3445,8 @@ def may_continue(labels, pr_body, runs, cap):
     done, total = progress(pr_body)
     if total == 0:
         return False, "the pull request has no checklist"
+    if runs >= cap and green and done == total:
+        return True, "every criterion is met and no check is red: the cap does not stop it; the checks and the finish are left"
     if runs >= cap:
         return False, f"the autopilot already ran {runs} times on it (the cap is {cap})"
     if done == total:
@@ -3431,7 +3499,7 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
                 prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False,
-                silent_streak=None, rounds_left=True, lost_round=0):
+                silent_streak=None, rounds_left=True, lost_round=0, green=False):
     """model_limited | ready | stopped | asked | continue | retry | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
@@ -3459,11 +3527,13 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     its free rounds (`prepr_failed`, `lost`): those stay silent. A lost
     round (#1377, `lost_round`, the count of the board's `lost_round` this
     end wrote) continues, uncounted, the first time, after the agent's own
-    question or stop; the second in a row stops, and a person is told."""
+    question or stop; the second in a row stops, and a person is told. The
+    one continue of a draft with every box ticked is not held by the cap
+    when no check of its head is red (#1519, `green`)."""
     if lost_round and pr and not model_limited and not stopped and not asked:
         return "continue" if lost_round == 1 else "stopped"
     v = _end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed, asked, nudged, lost, frees, prepr_failed, engine,
-                     repeated, prepr_passed, conflict_left, model_limited)
+                     repeated, prepr_passed, conflict_left, model_limited, green)
     if v == "silent" and pr and not lost and not prepr_failed and silent_streak is not None and silent_streak < SILENT_RETRIES and runs < cap \
             and (mode != "fix" or rounds_left):
         return "retry"
@@ -3471,7 +3541,7 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
 
 
 def _end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed, asked, nudged, lost, frees, prepr_failed, engine,
-                 repeated, prepr_passed, conflict_left, model_limited):
+                 repeated, prepr_passed, conflict_left, model_limited, green=False):
     """end_verdict's rules before the retry (#1345). Pure."""
     if model_limited:
         return "model_limited"
@@ -3491,7 +3561,7 @@ def _end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, p
         return "ready" if pushed else "silent"
     if pr and not draft_:
         return "ready"
-    if pr and total and done == total and not nudged and runs < cap:
+    if pr and total and done == total and not nudged and (runs < cap or green):
         return "continue"
     if pr and limit_hit and done < total and runs < cap:
         return "continue"
@@ -4159,7 +4229,9 @@ def next_step(state):
     merge = (pr.get("merge") or "unknown").lower()
     body = pr.get("body") or ""
     if pr.get("draft", True):
-        ok, why = may_continue(pr_labels, body, runs, cap)
+        # #1519: only a state that says its checks are not failed counts as
+        # green; the run's may-continue reads them again.
+        ok, why = may_continue(pr_labels, body, runs, cap, green=pr.get("checks_failed") is False)
         if not ok:
             if runs >= cap:
                 return wait("claim", "anyone", f"{why}: anyone may `/claim` the issue, or a maintainer takes the pull request over")
@@ -15453,7 +15525,8 @@ def main(argv):
         # the pull request's board; any other counts run RUNS, free when
         # the issue's board says a maintainer answered the question
         # (`answered`) or the sweep's continue only catches up with another
-        # merge (`catchup`, #563), which it then clears: read once.
+        # merge (`catchup`, #563), which it then clears: read once. `swept`
+        # (#1519), read with them, marks the entry, which still counts.
         # #1377: and `round_running` (round_running_entry), which the end
         # clears: the merge waits while it stands, and a lost round keeps
         # its anchor (SINCE) for the round that makes it up.
@@ -15465,19 +15538,19 @@ def main(argv):
         flags = {}
         if os.environ.get("MODE") == "continue" and number:
             st, intact = board_state(repo, number)
-            flags = {k: True for k in ("answered", "catchup") if intact and st.get(k)}
+            flags = {k: True for k in ("answered", "catchup", "swept") if intact and st.get(k)}
         mine, intact = board_state(repo, pr, "pr")
         if not intact:
             print(f"#{pr}'s board's state was edited by hand: the run is not counted on it.", file=sys.stderr)
             return 3
-        entry = run_entry(int(os.environ.get("RUNS") or 1), flags.get("answered"), flags.get("catchup"))
+        entry = run_entry(int(os.environ.get("RUNS") or 1), flags.get("answered"), flags.get("catchup"), flags.get("swept"))
         # #1196: the run a continue started after the agent's stop on a
         # failure of main: that stop is taken up, the sweep asks no more.
         resumed = {"main_red_stop": None} if os.environ.get("MODE") == "continue" and mine.get("main_red_stop") else {}
         set_board(repo, pr, "pr", runs=with_run(mine, entry), round_running=running, **resumed)
         if flags:
             set_board(repo, number, **{k: None for k in flags})
-        print(f"Run {entry['n']}" + (" is free: " + " and ".join(flags) if flags else " counts"))
+        print(f"Run {entry['n']}" + (" is free: " + " and ".join(k for k in flags if k != "swept") if entry["free"] else " counts"))
         return 0
     if argv[:1] == ["next-step"]:
         # The state on stdin (JSON, read from the API by the workflow), the
@@ -16678,7 +16751,10 @@ def main(argv):
         # ones; a board edited by hand reads as the cap reached.
         # #856: the cap with this pull request's extensions.
         st, intact = board_state(repo, pr, "pr")
-        ok, why = may_continue(names, info["body"], run_numbers(st, intact)[1], runs_cap(cap, st) if intact else cap)
+        runs, limit = run_numbers(st, intact)[1], runs_cap(cap, st) if intact else cap
+        # #1519: at the cap, a finished one goes on when no check is red.
+        green = runs is not None and runs >= limit and head_green(repo, pr)
+        ok, why = may_continue(names, info["body"], runs, limit, green)
         print(why)
         return 0 if ok else 1
     if argv[:1] == ["end"]:
@@ -16842,6 +16918,12 @@ def main(argv):
                 streak = silent_streak_of(st)
                 # #856: the cap with this pull request's extensions.
                 cap = runs_cap(cap, st)
+                # #1519: the sweep started it and it changed nothing: free.
+                # HEAD_START, the head it started at whatever its mode
+                # (HEAD_BEFORE is a fix round's); without it, it counts.
+                began = os.environ.get("HEAD_START", "")
+                swept_idle = swept_run(st, runs) and bool(began) and (info["headRefOid"] == began or merged_main_only(repo, began, info["headRefOid"]))
+                free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle)
                 freed = freed_runs(st, runs, free)
                 if freed is not None:
                     st = dict(st, runs=freed)
@@ -16864,6 +16946,9 @@ def main(argv):
             if conflict_left:
                 print(f"The round started in conflict with main and #{pr}'s head still lacks it (#1292).")
         nudged = bool(pr) and nudged_before(comments)
+        # #1519: read only where it decides: finished, at the cap, on a
+        # board nobody edited by hand.
+        green = bool(pr) and intact and bool(total) and done == total and runs >= cap and not nudged and head_green(repo, pr)
         # #1062 C4: a job with no verdict whose log shows the infrastructure
         # failed is run again by the hourly sweep, twice at most, before
         # anything is asked of a person.
@@ -16885,7 +16970,7 @@ def main(argv):
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
                         prepr_passed, conflict_left, silent_streak=streak, rounds_left=rounds_ok,
-                        lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0)
+                        lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0, green=green)
         merged_lost = bool(lost_entry) and os.environ.get("REFUSED") == "merged" and not stopped and not asked
         if merged_lost:
             # #1377: the pull request merged while the round worked: no
@@ -16906,13 +16991,15 @@ def main(argv):
                 print(refused_ready)
                 gh("pr", "comment", str(pr), "--repo", repo, "--body", not_ready_comment(refused_ready, run_url))
                 v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine,
-                                repeated, conflict_left=conflict_left, silent_streak=streak, rounds_left=rounds_ok)
+                                repeated, conflict_left=conflict_left, silent_streak=streak, rounds_left=rounds_ok, green=green)
         v = workflows_verdict(v, waiting)
         if v == "workflows":
             print(f"Its workflow patch on #{pr} is checked and pushed, or refused, by the `workflows` job next (#1304).")
         if lost:
             print("Its runner was lost: the run does not count towards the cap (#479).")
-        if pr and free and not lost and not held_back:
+        if pr and free and not lost and not held_back and not refused:
+            print("The sweep started it and it changed nothing of the pull request's: the run does not count towards the cap (#1519).")
+        if pr and free and not lost and not held_back and refused:
             print("Its commits do not build on the branch as GitHub has it: the run does not count towards the cap (#856).")
         if held_back:
             print(f"`make pre-pr` after the agent's step: {prepr_verdict}. The run does not count towards the cap (#673).")
