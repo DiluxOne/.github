@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1549,
+  "prd_sha256": "22d83861c51c293046b8db8cbb8d36a45bc740a5456a680fbd94422bc9bcf57c",
+  "prd": "### Problem\n\nThe pull request never moves, and a sweep that is always red hides a failure that is new.\n\n### Scope\n\n- A 403 for a run that is too old is recognised as final: that run is not asked for again.\n- The check gets a new run by the engine's usual way of starting one at the pull request, such as bringing it in step with the default branch.\n- The sweep's step does not fail because of it, and the board says what was done.\n\n### Out of scope\n\n- The re-run of several failed jobs of one run (#1493).\n\n### Acceptance criteria\n\nC1: Given a red check whose run GitHub refuses to run again for its age, when the sweep runs, then the checks start in a new run at the pull request and the board says so.\nC2: Given the same pull request, when the sweep runs again, then the old run is not asked for a second time.\nC3: Given only that refusal in a pass, when the sweep ends, then its step does not fail.\nC4: Given a 403 for any other reason, when the sweep ends, then it is reported as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T02:37:28Z",
+  "policy": "DiluxOne/.github@d1368fcecceb15e07c9ef60f045a9f509352332a",
+  "how": "own-bug"
+}
