@@ -8,6 +8,7 @@ scripts/org.py's core_starts, and autopilot-sweep.yml's step with gh stood
 in."""
 import datetime
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -42,8 +43,14 @@ def held(number, *functions):
     return waiter(number, *functions, at=HELD_AT)
 
 
+def queue(waiters, started, limit):
+    ap = load("autopilot_core_parts", "autopilot.py")
+    assert {"core_of", "limit"} <= set(inspect.signature(ap.core_next).parameters), "core_next weighs no parts of the core"
+    return ap.core_next(waiters, list(started), NOW, core_of=lambda repo: CORE, limit=limit)
+
+
 def core_next(waiters, started=(), limit=3):
-    got = load("autopilot_core_parts", "autopilot.py").core_next(waiters, list(started), NOW, core_of=lambda repo: CORE, limit=limit)
+    got = queue(waiters, started, limit)
     return {n: what for _, n, what in got}
 
 
@@ -84,8 +91,7 @@ def test_c3_the_expedited_ones_go_first():
 
 
 def test_c3_the_limit_is_each_repository_s():
-    got = load("autopilot_core_parts", "autopilot.py").core_next(
-        [waiter(7, "a"), dict(waiter(3, "b"), repo="o/s")], [], NOW, core_of=lambda repo: CORE, limit=1)
+    got = queue([waiter(7, "a"), dict(waiter(3, "b"), repo="o/s")], [], 1)
     assert got == [("o/r", 7, "start"), ("o/s", 3, "start")]
 
 
@@ -98,6 +104,7 @@ def test_c4_a_held_start_is_named_only_to_a_waiter_that_shares_its_part():
 
 def test_the_setting_is_a_whole_number_of_1_or_more():
     org = load("org_core_starts", "org.py")
+    assert hasattr(org, "core_starts"), "org.yml has no limit of starts on the core"
     assert (org.core_starts({}), org.core_starts({"core-starts": 3})) == (1, 3)
     for bad in (0, -1, "3", 2.5, True, None, [3]):
         with pytest.raises(ValueError):
