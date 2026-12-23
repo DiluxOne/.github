@@ -33,9 +33,11 @@ def test_c7_only_the_engines_trusted_jobs_mint_a_token_for_the_list():
             for step in job.get("steps") or []:
                 if ".families" in str((step.get("with") or {}).get("repositories", "")):
                     minting.append((path.name, name))
-    assert sorted(minting) == [("autopilot.yml", "prep"), ("org-drift.yml", "families")], minting
-    # Neither runs on a pull request's event: the autopilot's start is an
-    # issue's, the daily check a schedule's.
+    # The family proposal's job (#1368) writes the proposal issue there,
+    # under the maintainer's option A.
+    assert sorted(minting) == [("autopilot.yml", "prep"), ("org-drift.yml", "families"), ("org-drift.yml", "family-proposal")], minting
+    # None runs on a pull request's event: the autopilot's start is an
+    # issue's, the daily check and the proposal a schedule's.
     drift = workflow("org-drift.yml")
     assert set(drift[True]) == {"schedule", "workflow_dispatch"}
     prep = workflow("autopilot.yml")["jobs"]["prep"]
