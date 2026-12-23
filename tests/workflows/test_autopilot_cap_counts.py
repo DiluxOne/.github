@@ -14,9 +14,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_autopilot_silent_retry as silent  # noqa: E402
 import test_sweep_holds_unaccepted as held  # noqa: E402
 from accepted_fx import person_issue  # noqa: E402
 
+HEAD = silent.HEAD
 DONE = "<!-- dx-checklist -->\n- [x] **C1** a\n- [x] **C2** b\n<!-- /dx-checklist -->\n"
 LEFT = DONE.replace("[x] **C2**", "[ ] **C2**")
 
@@ -43,6 +45,19 @@ def count(ap, monkeypatch, issue, runs=5, mode="continue"):
         monkeypatch.setenv(k, v)
     assert ap.main(["count"]) == 0
     return wrote["pr"]["runs"], wrote["issue"]
+
+
+def end_of(tmp_path, monkeypatch, entry):
+    """`autopilot.py end` of the run whose board entry is ENTRY."""
+    plain = silent.autopilot
+
+    def marked():
+        ap = plain()
+        write = ap.set_board
+        monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", **k: write(repo, n, item, **dict(k, **({"runs": [entry]} if k.get("runs") == counted(1) else {}))))
+        return ap
+    monkeypatch.setattr(silent, "autopilot", marked)
+    return silent.End(tmp_path, monkeypatch)
 
 
 def test_c1_the_sweeps_run_is_marked_and_counts_until_it_ends(monkeypatch):
@@ -145,26 +160,37 @@ def test_c2_the_end_continues_it_once_past_the_cap():
     assert ap.end_verdict("continue", "8", True, False, 1, 2, False, 5, 5, green=True) == "silent"
 
 
-@pytest.mark.parametrize("rollup,green", [
-    ([{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"context": "x", "state": "SUCCESS"}], True),
-    ([{"status": "IN_PROGRESS", "conclusion": ""}], True),
-    ([], True), (None, False), ("x", False), ([None], False)]
-    + [([{"status": "COMPLETED", "conclusion": c}], False) for c in ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE")]
-    + [([{"context": "x", "state": s}], False) for s in ("ERROR", "FAILURE")])
-def test_c2_no_red_check_is_githubs_word_and_unread_is_red(rollup, green):
+@pytest.mark.parametrize("runs,green", [
+    ([{"status": "completed", "conclusion": "success"}, {"status": "completed", "conclusion": "skipped"}], True),
+    ([{"status": "in_progress", "conclusion": None}], True), ([], True), (None, False), ("x", False), ([None], False)]
+    + [([{"status": "completed", "conclusion": c}], False) for c in ("failure", "timed_out", "cancelled", "action_required", "startup_failure")])
+def test_c2_a_red_check_or_an_unread_one_is_not_green(runs, green):
     ap = load()
-    assert ap.no_red_check(rollup) is green
+    assert ap.no_red_check(runs) is green
 
 
-@pytest.mark.parametrize("conclusion,code", [("SUCCESS", 0), ("FAILURE", 1)])
+@pytest.mark.parametrize("conclusion,code", [("success", 0), ("failure", 1)])
 def test_c2_may_continue_reads_the_heads_checks(monkeypatch, conclusion, code):
     ap = load()
-    pr = {"body": DONE, "labels": [], "isDraft": True, "state": "OPEN", "statusCheckRollup": [{"status": "COMPLETED", "conclusion": conclusion}]}
+    pr = {"body": DONE, "labels": [], "isDraft": True, "state": "OPEN", "headRefOid": "h"}
     monkeypatch.setattr(ap, "pr_json", lambda repo, n, fields: {f: pr[f] for f in fields.split(",")})
+    monkeypatch.setattr(ap, "all_pages", lambda read, path, key: [{"conclusion": conclusion}] if "/commits/h/check-runs" in path and key == "check_runs" else None)
     monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": ({"runs": counted(5)}, True))
     for k, v in {"GITHUB_REPOSITORY": "o/r", "PR": "8", "AS": "continue"}.items():
         monkeypatch.setenv(k, v)
     assert ap.main(["may-continue"]) == code
+
+
+@pytest.mark.parametrize("began,swept,free", [
+    (HEAD, True, True), ("b" * 40, True, False), ("", True, False), (HEAD, False, False)],
+    ids=["pushed nothing", "pushed a change", "where it began unknown", "not the sweep's"])
+def test_c1_c3_the_end_of_a_continue_frees_only_a_run_that_changed_nothing(tmp_path, monkeypatch, began, swept, free):
+    """`end` as the workflow runs a continue: HEAD_BEFORE is empty there."""
+    load()
+    monkeypatch.setenv("HEAD_START", began)
+    entry = {"n": 1, "free": False, **({"swept": True} if swept else {})}
+    ended = end_of(tmp_path, monkeypatch, entry)
+    assert ended.rc == 0 and ended.board["runs"][-1]["free"] is free
 
 
 def test_c1_the_sweep_marks_the_run_it_asks_for(tmp_path):

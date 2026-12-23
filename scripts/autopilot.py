@@ -1280,24 +1280,26 @@ def only_merges(compared, before, head):
     return bool(seen)
 
 
-RED_CHECK = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR")
+RED_CHECK = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE")
 
 
-def no_red_check(rollup):
-    """Whether no check of the head ended red (#1519), from `gh pr view`'s
-    `statusCheckRollup`: one still running is not red; a rollup that could
-    not be read is. Pure."""
-    if not isinstance(rollup, list) or not all(isinstance(c, dict) for c in rollup):
+def no_red_check(runs):
+    """Whether no check run ended red (#1519), RUNS the head's (REST), the
+    latest of each: one still running is not red; what is not a list of
+    them, unread, is. Pure."""
+    if not isinstance(runs, list) or not all(isinstance(c, dict) for c in runs):
         return False
-    return not any(str(c.get(k) or "").upper() in RED_CHECK for c in rollup for k in ("conclusion", "state"))
+    return not any(str(c.get("conclusion") or "").upper() in RED_CHECK for c in runs)
 
 
 def head_green(repo, pr):
     """no_red_check of the pull request's head; False, with a warning, when
-    it could not be read."""
+    it could not be read. Its check runs alone, which the run's token may
+    read: a commit status is left to the merge decision."""
     try:
-        return no_red_check(pr_json(repo, pr, "statusCheckRollup").get("statusCheckRollup"))
-    except (RuntimeError, ValueError, AttributeError) as err:
+        sha = pr_json(repo, pr, "headRefOid")["headRefOid"]
+        return no_red_check(all_pages(gh, f"repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100", "check_runs"))
+    except (RuntimeError, ValueError, AttributeError, KeyError, TypeError) as err:
         print(f"::warning::#{pr}'s checks could not be read ({str(err)[:200]}): the runs cap holds.", file=sys.stderr)
         return False
 
@@ -16856,7 +16858,10 @@ def main(argv):
                 # #856: the cap with this pull request's extensions.
                 cap = runs_cap(cap, st)
                 # #1519: the sweep started it and it changed nothing: free.
-                swept_idle = swept_run(st, runs) and (not pushed or merged_main_only(repo, os.environ.get("HEAD_BEFORE", ""), info["headRefOid"]))
+                # HEAD_START, the head it started at whatever its mode
+                # (HEAD_BEFORE is a fix round's); without it, it counts.
+                began = os.environ.get("HEAD_START", "")
+                swept_idle = swept_run(st, runs) and bool(began) and (info["headRefOid"] == began or merged_main_only(repo, began, info["headRefOid"]))
                 free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle)
                 freed = freed_runs(st, runs, free)
                 if freed is not None:
