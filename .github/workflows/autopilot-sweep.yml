@@ -1039,6 +1039,8 @@ jobs:
             if [ "$closed" = false ] && [ -n "$was" ]; then
               GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set closed_hold= >/dev/null \
                 || { echo "::warning::$repo#$n: the hold of its closed pull request could not come off its board; the next sweep starts it."; continue; }
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/waiting.py update >/dev/null \
+                || echo "::warning::$repo#$n: whom it waits on could not be written; its next event writes it."
             elif [ -n "$now" ] && [ "$now" != "$was" ]; then
               if GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "closed_hold=$now" >/dev/null; then
                 GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/waiting.py update >/dev/null \

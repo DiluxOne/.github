@@ -104,6 +104,8 @@ def test_a_later_decision_starts_it_again(tmp_path, decision):
 def test_the_hold_comes_off_the_board_before_it_starts(tmp_path):
     ran = sweep(tmp_path, [labeled(AFTER)], board=json.dumps({"closed_hold": {"pr": 12, "at": CLOSED_AT}}))
     assert boards(ran) == ["closed_hold="], ran.calls
+    # Whom it waits on is written again with it.
+    assert ["waiting.py", "o/r", "9"] in ran.calls
     first = next(i for i, c in enumerate(ran.calls) if "closed_hold=" in c)
     assert first < ran.calls.index(["gh"] + continued(ran)[0])
 

@@ -855,9 +855,9 @@ def waits_of(item, maintainers):
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
     if what == CLOSED_HOLD:
         # #1538: which one was closed, and what lifts the hold.
-        shut = (closed_hold(board_of(item)[0]) or {}).get("pr")
+        shut, repo = (closed_hold(board_of(item)[0]) or {}).get("pr"), (item.get("repository") or {}).get("nameWithOwner")
         out["what"] = f"a person closed its autopilot pull request #{shut} unmerged: {out['what']}"
-        out["url"] = f"https://github.com/{(item.get('repository') or {}).get('nameWithOwner') or ''}/pull/{shut}"
+        out["url"] = f"https://github.com/{repo}/pull/{shut}" if repo else url
     if what == "needs-human" and is_pr(item):
         # #1196 C4: the agent's stop that could not be compared with main.
         board = board_of(item)[0]
