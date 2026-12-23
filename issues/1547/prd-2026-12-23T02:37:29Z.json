@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1547,
+  "prd_sha256": "fc92cc96a01a78c646de5292d11640adad1caff2e8b879aa990af436b74d3842",
+  "prd": "### Problem\n\nA paused issue keeps spending runs and API calls and fills its timeline, and the log says a fix round was asked for when none can start.\n\n### Scope\n\n- The sweep reads whether the pull request's issue is accepted, with the predicate it already uses for starts, before it re-runs a check or asks for a continue.\n- A held pull request is left as it is, with one log line that says why.\n- It goes on by itself in the first pass after `accepted` comes back.\n\n### Out of scope\n\n- Whether a held pull request occupies the engine's core.\n\n### Acceptance criteria\n\nC1: Given a draft autopilot pull request with a red check whose issue has no `accepted`, when the sweep runs, then no label is added, no check runs again, and the log says that it is held.\nC2: Given the same pull request, when `accepted` is back and the sweep runs, then the continue is asked for as today.\nC3: Given an issue accepted by a policy lane and not by the label, when the sweep runs, then its pull request is not treated as held.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T02:37:29Z",
+  "policy": "DiluxOne/.github@d1368fcecceb15e07c9ef60f045a9f509352332a",
+  "how": "own-bug"
+}
