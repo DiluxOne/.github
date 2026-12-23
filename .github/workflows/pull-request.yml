@@ -177,6 +177,7 @@ jobs:
       - run: bash scripts/issue-assignee.sh --test
       - run: bash scripts/weekly-failure.sh --test
       - run: python3 scripts/main-red.py --test
+      - run: python3 scripts/merge-verdict.py --test
       - run: bash scripts/tool.sh --test
       - run: python3 scripts/tool-bumps.py --test
       - run: python3 scripts/wordpress-release.py --test
