@@ -56,6 +56,9 @@ class World:
         self.pulls = []
         self.log = []
         self.refuse_pulls = 0
+        self.refuse_reads = {}
+        self.refuse_comments = 0
+        self.refuse_patches = 0
 
     def issue(self, number):
         return next(i for i in self.issues if i["number"] == number)
@@ -98,6 +101,9 @@ class World:
             return ok({"object": {"sha": "m1"}})
         m = re.fullmatch(rf"/repos/{OWNER}/([^/]+)/contents(?:/(.*))?", path)
         if m and m.group(1) in self.repos and method == "GET":
+            if self.refuse_reads.get(m.group(1)):
+                self.refuse_reads[m.group(1)] -= 1
+                error(403)
             files = self.repos[m.group(1)]["files"]
             if not m.group(2):
                 return ok([{"type": "file", "name": p, "path": p, "size": len(t)} for p, t in sorted(files.items())])
@@ -142,6 +148,9 @@ class World:
         if m:
             number, tail = int(m.group(1)), m.group(2)
             if tail == "/comments":
+                if method == "POST" and self.refuse_comments:
+                    self.refuse_comments -= 1
+                    error(502)
                 if method == "POST":
                     self.comments.setdefault(number, []).append({"id": 9000 + len(self.log), "user": {"login": "dilux-bot[bot]"}, "body": body["body"]})
                     return ok({}, 201)
@@ -151,6 +160,9 @@ class World:
             if tail == "/labels/accepted" and method == "DELETE":
                 self.issue(number)["labels"] = [l for l in self.issue(number)["labels"] if l["name"] != "accepted"]
                 return ok([])
+            if method == "PATCH" and self.refuse_patches:
+                self.refuse_patches -= 1
+                error(502)
             if method == "PATCH":
                 self.issue(number).update(body)
                 return ok(self.issue(number))
@@ -231,6 +243,78 @@ def test_an_acceptance_cut_half_way_is_finished_on_the_next_run(tmp_path):
     day(mod, world, tmp_path, 3)
     assert len(world.pulls) == 1
     assert world.files["main"]["families.yml"] == LIST
+
+
+def sections_after_merge(mod, world):
+    """The sections step once a person merged the pull request: the
+    repositories it sent a section to."""
+    sent = []
+
+    def change(repo, default, wanted, *rest, **kw):
+        sent.append(repo["name"])
+        return "1", "u"
+    head = world.pulls[0]["head"]
+    world.files["main"]["families.yml"] = world.files[head]["families.yml"]
+    mod.sections_cmd(OWNER, "sync", opener=world.opener, change=change)
+    return sorted(sent)
+
+
+def test_an_acceptance_cut_after_the_pull_request_still_sends_the_sections(tmp_path):
+    """The review of #1600: the acceptance's state was written last, so a
+    run cut after the pull request never recorded it and the sections were
+    never sent. The comment after the pull request fails here; the next run
+    finishes it, and the merged list sends the sections."""
+    mod, world = proposal(), World()
+    day(mod, world, tmp_path, 1)
+    world.label(world.issues[0]["number"], "boss")
+    world.refuse_comments = 1
+    try:
+        day(mod, world, tmp_path, 2)
+    except Exception:
+        pass
+    assert len(world.pulls) == 1, "the pull request was opened before the cut"
+    day(mod, world, tmp_path, 3)
+    assert len(world.pulls) == 1
+    assert sections_after_merge(mod, world) == ["addon", "core"]
+
+
+def test_an_acceptance_whose_state_write_fails_is_finished_on_the_next_run(tmp_path):
+    mod, world = proposal(), World()
+    day(mod, world, tmp_path, 1)
+    world.label(world.issues[0]["number"], "boss")
+    world.refuse_patches = 1
+    try:
+        day(mod, world, tmp_path, 2)
+    except Exception:
+        pass
+    day(mod, world, tmp_path, 3)
+    assert len(world.pulls) == 1
+    assert sections_after_merge(mod, world) == ["addon", "core"]
+
+
+def test_a_failed_read_is_not_recorded_as_no_evidence(tmp_path):
+    """The review of #1600: a refused read (a rate limit) was stored as an
+    empty repository at its sha, and never read again until its next
+    commit. Here it is read again the next day, and the family is found."""
+    mod, world = proposal(), World()
+    world.refuse_reads["addon"] = 1
+    day(mod, world, tmp_path, 1)
+    day(mod, world, tmp_path, 2)
+    body = world.issues[0]["body"]
+    assert "| addon | core |" in body and "requires" in body, body
+
+
+def test_a_repository_already_declaring_its_family_closes_the_proposal(tmp_path):
+    """Every member already has its section: nothing to open, and the
+    proposal is done (closed), not read again every day."""
+    mod, world = proposal(), World()
+    for r in ("core", "addon"):
+        world.repos[r]["files"]["AGENTS.md"] = "# AGENTS.md\n\n## Repo family\n\nIt is one.\n"
+    day(mod, world, tmp_path, 1)
+    world.label(world.issues[0]["number"], "boss")
+    day(mod, world, tmp_path, 2)
+    assert sections_after_merge(mod, world) == []
+    assert world.issues[0]["state"] == "closed"
 
 
 def test_once_merged_each_repository_of_a_family_gets_its_own_section(tmp_path):
@@ -330,6 +414,31 @@ def test_the_sections_go_through_the_sync_token_and_print_nothing():
     assert step["env"]["GH_TOKEN"] == "${{ steps.sync.outputs.token }}"
     assert "github.ref == 'refs/heads/main'" in step["if"]
     assert "family-proposal.py sections >/dev/null 2>&1" in step["run"]
+
+
+def test_the_model_writes_its_answer_file_alone_and_runs_no_script():
+    """The review of #1600: the model step's `Write` reached the whole
+    checkout, and the steps after it ran the checkout's scripts with the
+    `.families` write token. Its tools are limited to its two files, and
+    every step runs the script from a read-only copy made before it. The
+    DIR is absolute, so `/${{ env.DIR }}` is Claude Code's `//abs/path`."""
+    steps = job()["steps"]
+    model = next(s for s in steps if "claude-code-action" in s.get("uses", ""))
+    args = model["with"]["claude_args"]
+    tools = re.search(r'--allowedTools "([^"]*)"', args).group(1).split(",")
+    for tool in tools:
+        assert re.fullmatch(r"(Read|Write|Edit)\(/\$\{\{ env\.DIR \}\}/(ask\.md|edits\.json)\)", tool), tool
+    assert any(t.startswith("Read(") and "ask.md" in t for t in tools)
+    assert all("edits.json" in t for t in tools if not t.startswith("Read("))
+    names = [s.get("name") for s in steps]
+    copy = next(i for i, s in enumerate(steps) if "git archive" in s.get("run", ""))
+    assert "chmod -R a-w" in steps[copy]["run"]
+    assert copy < names.index(model["name"])
+    for step in steps:
+        for line in step.get("run", "").splitlines():
+            if "family-proposal.py" in line:
+                assert '"$RUNNER_TEMP"/dx-family-proposal-code/scripts/family-proposal.py' in line, line
+            assert "policy/autonomy.yml" not in line or "dx-family-proposal-code" in line, line
 
 
 def test_c4_the_budget_is_in_policy():

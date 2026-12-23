@@ -41,7 +41,11 @@ name: Repositories in step
 # (#1367, scripts/families.py daily), and reports a failure only there.
 # Beside it, the families the engine proposes (#1368,
 # scripts/family-proposal.py): one proposal issue in `.families`, and a
-# pull request writing families.yml only on a decider's `accepted`.
+# pull request writing families.yml only on a decider's `accepted`. That
+# job holds a model's secret (in one step, run only on a decider's new
+# words) and an App token that writes on `.families` alone (contents,
+# issues, pull requests), besides a read-only token for every
+# repository's code.
 #
 # At most once an hour (#1200): the whole engine shares one App budget, so
 # a run dispatched less than an hour after the last one that synced reads and
@@ -419,12 +423,23 @@ jobs:
     permissions:
       contents: read
     env:
-      # Inside the workspace: the model may read and write there alone.
+      # Inside the workspace. The model reads ask.md and writes edits.json
+      # there, and its tools reach those two files alone.
       DIR: ${{ github.workspace }}/.dx-family-proposal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The code every step runs, set aside read-only before any model:
+      # the steps holding the `.families` write token never run a file of
+      # the workspace, which a steered model could have written.
+      - name: The code, read-only
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP"/dx-family-proposal-code
+          git archive HEAD | tar -x -C "$RUNNER_TEMP"/dx-family-proposal-code
+          chmod -R a-w "$RUNNER_TEMP"/dx-family-proposal-code
 
       - name: The waiting gh (#925)
         env:
@@ -467,16 +482,18 @@ jobs:
         run: |
           rc=0
           mkdir -p "$DIR"
-          python3 scripts/family-proposal.py scan --dir "$DIR" >"$DIR/run.out" 2>"$DIR/run.err" || rc=$?
+          python3 "$RUNNER_TEMP"/dx-family-proposal-code/scripts/family-proposal.py scan --dir "$DIR" >"$DIR/run.out" 2>"$DIR/run.err" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           if [ "$rc" = 0 ] && [ "$(cat "$DIR/ask" 2>/dev/null)" = true ]; then echo "ask=true" >> "$GITHUB_OUTPUT"; fi
-          budget=$(awk '/^budgets-usd:/{b=1;next} b&&/^[^ #]/{b=0} b&&$1=="families-proposal:"{print $2}' policy/autonomy.yml)
+          budget=$(awk '/^budgets-usd:/{b=1;next} b&&/^[^ #]/{b=0} b&&$1=="families-proposal:"{print $2}' "$RUNNER_TEMP"/dx-family-proposal-code/policy/autonomy.yml)
           echo "budget=${budget:-1}" >> "$GITHUB_OUTPUT"
 
       # Only on a decider's new words (#1368 C6). The model reads the table
-      # and the words from a file and writes its JSON edits into another;
-      # the step after it checks them against the table. Nothing of it is
-      # shown in this public log or summary.
+      # and the words from a file and writes its JSON edits into another,
+      # and its tools reach those two files alone (`/` before the absolute
+      # DIR makes Claude Code's `//path`); the step after it checks them
+      # against the table. Nothing of it is shown in this public log or
+      # summary.
       - name: The maintainer's words
         if: steps.scan.outputs.ask == 'true'
         continue-on-error: true
@@ -494,7 +511,7 @@ jobs:
             --model claude-sonnet-5-5
             --max-turns 6
             --max-budget-usd ${{ steps.scan.outputs.budget }}
-            --allowedTools "Read,Write"
+            --allowedTools "Read(/${{ env.DIR }}/ask.md),Write(/${{ env.DIR }}/edits.json),Edit(/${{ env.DIR }}/edits.json)"
             --permission-mode dontAsk
 
       - name: Propose
@@ -505,7 +522,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           rc=0
-          python3 scripts/family-proposal.py propose --dir "$DIR" >>"$DIR/run.out" 2>>"$DIR/run.err" || rc=$?
+          python3 "$RUNNER_TEMP"/dx-family-proposal-code/scripts/family-proposal.py propose --dir "$DIR" >>"$DIR/run.out" 2>>"$DIR/run.err" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
       # The only path to families.yml: a pull request, on a decider's
@@ -518,7 +535,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           rc=0
-          python3 scripts/family-proposal.py accept --dir "$DIR" >>"$DIR/run.out" 2>>"$DIR/run.err" || rc=$?
+          python3 "$RUNNER_TEMP"/dx-family-proposal-code/scripts/family-proposal.py accept --dir "$DIR" >>"$DIR/run.out" 2>>"$DIR/run.err" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
       # A failure names repositories: it is written in one issue of
@@ -557,6 +574,12 @@ jobs:
           echo "the family proposal failed, see the private repository" >> "$GITHUB_STEP_SUMMARY"
           echo "::error::the family proposal failed, see the private repository"
           exit 1
+
+      # The read-only copy is made writable again, so the runner can
+      # clean its temporary directory.
+      - name: The code, writable again
+        if: always()
+        run: chmod -R u+w "$RUNNER_TEMP"/dx-family-proposal-code 2>/dev/null || true
 
       # The job's spend of the App's shared budget, in its summary (#1200).
       - name: The API calls it spent

@@ -321,14 +321,17 @@ def compact(f, most=100):
     return out
 
 
-def scan(state, listing, read, owner=""):
+def scan(state, listing, read, owner="", unread=None):
     """One daily run: (new state, action). LISTING is every repository with
     its default branch's head sha and description; READ(repo, sha) returns
     its files and is called only for a repository whose sha changed since
     STATE (one that did not change is not read again). ACTION is `propose`
     when the table says something no proposal said yet (a new repository, a
     new link between families) and was not refused, else `none`: the same
-    proposal is never made twice. No model runs here."""
+    proposal is never made twice. No model runs here. A READ that raises
+    (a refused read, GitHubError) records no sha: the repository keeps the
+    evidence it had, or none and no sha when it is new, and is read again
+    on the next run; its name goes to UNREAD when a list is given."""
     state = json.loads(json.dumps(state or {}))
     old = state.get("repos") or {}
     repos = {}
@@ -336,8 +339,15 @@ def scan(state, listing, read, owner=""):
         name, sha = item["repo"], item.get("sha", "")
         if name in old and old[name].get("sha") == sha and sha:
             repos[name] = old[name]
-        else:
-            repos[name] = {"sha": sha, "facts": compact(facts(read(name, sha) or {}, item.get("description", "")))}
+            continue
+        try:
+            files = read(name, sha) or {}
+        except GitHubError:
+            if unread is not None:
+                unread.append(name)
+            repos[name] = old.get(name) or {"sha": "", "facts": compact(facts({}, item.get("description", "")))}
+            continue
+        repos[name] = {"sha": sha, "facts": compact(facts(files, item.get("description", "")))}
     state["repos"] = repos
     state["edits"] = {r: f for r, f in (state.get("edits") or {}).items() if r in repos}
     state.setdefault("refused", [])
@@ -431,7 +441,11 @@ MAX_STATE = 40_000
 
 
 class GitHubError(RuntimeError):
-    pass
+    """A refusal of GitHub's API; STATUS its HTTP status (0 when none)."""
+
+    def __init__(self, message, status=0):
+        super().__init__(message)
+        self.status = status
 
 
 def call(token, method, path, body=None, opener=None, api=API):
@@ -444,7 +458,7 @@ def call(token, method, path, body=None, opener=None, api=API):
         with http_retry.urlopen(req, timeout=30, opener=opener) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as err:
-        raise GitHubError(f"{method} {path}: HTTP {err.code}") from None
+        raise GitHubError(f"{method} {path}: HTTP {err.code}", err.code) from None
     except (urllib.error.URLError, TimeoutError, OSError) as err:
         raise GitHubError(f"{method} {path}: {err}") from None
     return json.loads(raw.decode("utf-8")) if raw.strip() else None
@@ -509,15 +523,24 @@ def listing_of(token, owner, opener=None):
     return sorted(out, key=lambda r: r["repo"])
 
 
+# What says a repository or a file is not there: an empty repository (409),
+# a file gone (404). Any other refusal is a read that failed, never "nothing".
+ABSENT = (404, 409)
+
+
 def files_of(token, owner, repo, sha, opener=None):
     """The files at REPO's root, at SHA, that carry evidence: its manifests
-    and its code, within MAX_FILES, MAX_FILE and MAX_BYTES."""
+    and its code, within MAX_FILES, MAX_FILE and MAX_BYTES. A read refused
+    for any reason but absence (a rate limit, a 5xx) raises GitHubError:
+    the caller does not take it for a repository with no evidence."""
     if not sha:
         return {}
     try:
         root = call(token, "GET", f"/repos/{owner}/{repo}/contents?ref={sha}", opener=opener)
-    except GitHubError:
-        return {}
+    except GitHubError as err:
+        if err.status in ABSENT:
+            return {}
+        raise
     wanted = [f for f in root or [] if isinstance(f, dict) and f.get("type") == "file"
               and (f.get("name") in MANIFESTS or str(f.get("name", "")).endswith(CODE)) and int(f.get("size") or 0) <= MAX_FILE]
     wanted.sort(key=lambda f: (f["name"] not in MANIFESTS, not f["name"].endswith(".php"), f["name"]))
@@ -528,7 +551,11 @@ def files_of(token, owner, repo, sha, opener=None):
         try:
             got = call(token, "GET", f"/repos/{owner}/{repo}/contents/{urllib.parse.quote(f['path'])}?ref={sha}", opener=opener)
             text = base64.b64decode(got.get("content") or "").decode("utf-8", "replace")
-        except (GitHubError, ValueError, AttributeError):
+        except GitHubError as err:
+            if err.status in ABSENT:
+                continue
+            raise
+        except (ValueError, AttributeError):
             continue
         spent += len(text)
         out[f["path"]] = text
@@ -586,8 +613,12 @@ def scan_cmd(out_dir, owner, code_token, list_token, opener=None, decides=None):
     old = state_of(issue["body"]) if issue else {}
     if issue and issue["state"] == "closed" and issue.get("state_reason") == "not_planned":
         old = refuse(old)
+    unread = []
     state, action = scan(old, listing_of(code_token, owner, opener),
-                         lambda repo, sha: files_of(code_token, owner, repo, sha, opener), owner)
+                         lambda repo, sha: files_of(code_token, owner, repo, sha, opener), owner, unread)
+    for name in unread:
+        # stderr goes to the private repository's issue alone, never the public log.
+        print(f"not read, tried again on the next run: {name}", file=sys.stderr)
     comments = []
     if issue and issue["state"] == "open":
         seen = int(state.get("seen") or 0)
@@ -727,7 +758,21 @@ def accept_cmd(out_dir, owner, list_token, opener=None, decides=None):
              {"body": f"The table cannot be written as `families.yml`: the reader refuses it.\n\n{lines}\n\n{AI}"}, opener=opener)
         return "invalid"
     branch = f"families/proposal-{state.get('proposed') or fingerprint(tab, [])}"
-    if pages(list_token, f"{holder}/pulls?state=all&head={owner}:{branch}", opener=opener):
+    # What is accepted is recorded first, before any side effect, so a run
+    # cut half way never leaves a pull request whose acceptance the sections
+    # (sections_cmd) cannot find; the pull request's number comes after.
+    accepted = {"fingerprint": state.get("proposed") or "", "yml": text}
+    have = state.get("accepted") or {}
+    if {k: have.get(k) for k in accepted} != accepted:
+        state["accepted"] = accepted
+        call(list_token, "PATCH", f"{holder}/issues/{n}", {"body": body_of(state, owner)}, opener=opener)
+        _save(out_dir, "state.json", state)
+    existing = pages(list_token, f"{holder}/pulls?state=all&head={owner}:{branch}", opener=opener)
+    if existing:
+        if not state["accepted"].get("pr"):
+            state["accepted"]["pr"] = existing[0].get("number")
+            call(list_token, "PATCH", f"{holder}/issues/{n}", {"body": body_of(state, owner)}, opener=opener)
+            _save(out_dir, "state.json", state)
         return "open"
     meta = call(list_token, "GET", holder, opener=opener)
     default = meta.get("default_branch") or "main"
@@ -759,8 +804,7 @@ def accept_cmd(out_dir, owner, list_token, opener=None, decides=None):
     call(list_token, "POST", f"{holder}/issues/{n}/comments",
          {"body": f"Accepted: #{pr['number']} writes `{LIST_FILE}` from this table. It changes when a person merges it.\n\n{AI}"},
          opener=opener)
-    # What was accepted, for the sections once a person merged it.
-    state["accepted"] = {"fingerprint": state.get("proposed") or "", "yml": text, "pr": pr["number"]}
+    state["accepted"]["pr"] = pr["number"]
     call(list_token, "PATCH", f"{holder}/issues/{n}", {"body": body_of(state, owner)}, opener=opener)
     _save(out_dir, "state.json", state)
     return "pull-request"
@@ -865,6 +909,7 @@ def sections_cmd(owner, token, opener=None, change=None):
     fams = _families().read_list(text, f"{owner}/{LIST_REPO}")
     facts_by = {n: (r or {}).get("facts", {}) for n, r in (state.get("repos") or {}).items()}
     sent = state.setdefault("sections", {})
+    before = dict(sent)
     opened, failed = [], []
     for fam in fams["families"]:
         members = [r.rsplit("/", 1)[-1] for r in fam["repos"]]
@@ -894,13 +939,16 @@ def sections_cmd(owner, token, opener=None, change=None):
     if opened or failed:
         lines = [f"- {r}: a pull request of its `## Repo family` section" for r in opened]
         lines += [f"- {f} (tried again on the next run)" for f in failed]
+        call(token, "POST", f"{holder}/issues/{issue['number']}/comments",
+             {"body": "The list is merged; each repository of a family gets its own section:\n\n" + "\n".join(lines) + f"\n\n{AI}"},
+             opener=opener)
+    if sent != before or failed or issue["state"] == "open":
+        # Saved whenever a repository was handled, even one that already had
+        # its section (nothing opened): it is not read again every day.
         patch = {"body": body_of(state, owner)}
         if not failed and issue["state"] == "open":
             # Every section sent: this proposal is done.
             patch.update(state="closed", state_reason="completed")
-        call(token, "POST", f"{holder}/issues/{issue['number']}/comments",
-             {"body": "The list is merged; each repository of a family gets its own section:\n\n" + "\n".join(lines) + f"\n\n{AI}"},
-             opener=opener)
         call(token, "PATCH", f"{holder}/issues/{issue['number']}", patch, opener=opener)
     return "failed" if failed else f"{len(opened)} opened"
 
@@ -966,6 +1014,12 @@ def _test():
     check("C6 no change: no model, no read", (len(ran), read_log, out["model"], out["action"]), (1, [], False, "none"))
     big = compact({"hooks_def": {f"h{i}": {"text": "x"} for i in range(150)}, "hooks_use": {"u": {"text": "y"}}})
     check("the state keeps a definition by name, at most 100", (len(big["hooks_def"]), big["hooks_def"]["h0"], big["hooks_use"]), (100, 1, {"u": {"text": "y"}}))
+    def refused(repo, sha):
+        raise GitHubError("GET x: HTTP 403", 403)
+    missed = []
+    st2, _ = scan(st, [{"repo": "core", "sha": "s9"}, {"repo": "late", "sha": "l1"}], refused, unread=missed)
+    check("a refused read keeps the old evidence and records no new sha",
+          (st2["repos"]["core"], st2["repos"]["late"]["sha"], missed), (st["repos"]["core"], "", ["core", "late"]))
     check("the state reads back", state_of(body_of({"repos": {}, "seen": 3})), {"repos": {}, "seen": 3})
     for f in fails:
         print("FAIL", f)
