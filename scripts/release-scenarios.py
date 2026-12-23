@@ -1915,9 +1915,13 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=False, sweep=None
     compare of main and its head; with `sweep` ((central, since)), what the
     sweeps of `repo` in the central repository since then concluded
     (`sweep_conclusion`)."""
-    fields = "labels,comments,body,state" + (",mergedAt,statusCheckRollup,headRefName,headRefOid,title,isDraft" if what == "pr" else ",closedByPullRequestsReferences")
     # A `gh` that fails raises GhError; `play` retries a transient one.
-    view = json.loads(run(what, "view", number, "--repo", repo, "--json", fields) or "{}")
+    # Each command with its own fields (#1445: scripts/gh-fields.py).
+    if what == "pr":
+        view = json.loads(run("pr", "view", number, "--repo", repo, "--json",
+                              "labels,comments,body,state,mergedAt,statusCheckRollup,headRefName,headRefOid,title,isDraft") or "{}")
+    else:
+        view = json.loads(run("issue", "view", number, "--repo", repo, "--json", "labels,comments,body,state,closedByPullRequestsReferences") or "{}")
     seen = {"number": number, "labels": [l.get("name") for l in view.get("labels") or []],
             "comments": [c.get("body", "") for c in view.get("comments") or []], "state": view.get("state"),
             # The bot's own comments, oldest first (#707: `saw`).

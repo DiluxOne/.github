@@ -117,6 +117,34 @@ jobs:
             echo "::error::merge-conflict markers are committed (above)"; exit 1
           fi
 
+  # #1445 C2: every `--json` field the scripts ask `gh` for is one the `gh`
+  # of each image the jobs run on knows: GitHub's ubuntu-latest, and the
+  # organisation's runner image (runner/Dockerfile, ghcr.io/diluxone/runner
+  # at :stable, what the VM runs), as a container. scripts/gh-fields.py reads
+  # the fields live from `gh <cmd> --json`, so nothing is committed; either
+  # image's `gh` not knowing a field fails its job. No secret, reads only.
+  gh-fields:
+    name: gh fields (${{ matrix.where }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - where: ubuntu-latest
+            image: ''
+          - where: runner image
+            image: ghcr.io/diluxone/runner:stable
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every --json field is one this gh knows
+        run: python3 scripts/gh-fields.py check
+
   # This repository's tests in five shards at once (#1509: in one job they
   # took 15 to 21 minutes, on the pull request and again in the queue): the
   # scripts' own `--test`, and tests/ in four
@@ -133,6 +161,7 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/self-test-shards.py --test
       - run: python3 scripts/needs-chain.py --test
+      - run: python3 scripts/gh-fields.py --test
       - run: python3 scripts/needs-chain.py
       - run: python3 scripts/agent-keys.py --test
       - run: python3 scripts/agent-keys.py
