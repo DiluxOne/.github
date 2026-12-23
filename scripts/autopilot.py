@@ -2718,9 +2718,9 @@ def kept_rereview(repo, n, head, base, board):
     verdict was carried. Also when commits of its own changed it, for the
     autopilot's own with every criterion met (#1593): nothing else is left
     but to review its last commit, within the ceiling of what its reviews
-    may cost (claude-review.yml `over-budget`). `kept_rereview_head` on its board is written after
-    the ask, so one that failed is tried again. True when it asked. Raises
-    when GitHub cannot be read or written."""
+    may cost (claude-review.yml `over-budget`). `kept_rereview_head` on its
+    board is written after the ask, so one that failed is tried again. True
+    when it asked. Raises when GitHub cannot be read or written."""
     if board.get("person_merges") != UNJUDGED or board.get("person_merges_head") != head or board.get("kept_rereview_head") == head:
         return False
     pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100", "--paginate", "--slurp") or "[]")
