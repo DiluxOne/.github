@@ -36,7 +36,7 @@ name: Autopilot
 #                   agent hands the Spec over (#1007): one refused for its
 #                   threats section alone is asked for it once in the same
 #                   run; a second refusal, or an agent that ends after the
-#                   first, stops with the trigger's entry and match. Then it opens the draft pull request,
+#                   first, stops with the trigger's entry and match. A large Feature (#1357, policy/autonomy.yml `split:`) is split there into parts, each a sub-issue with its own pull request, by the `split` and `parts` jobs, and opens no draft of its own. Then it opens the draft pull request,
 #                   labelled `autopilot`: the Spec as a checklist, one box per
 #                   criterion. Then the agent works the criteria in order,
 #                   one commit each, each box ticked only once a commit names

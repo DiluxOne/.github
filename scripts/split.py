@@ -56,6 +56,8 @@ it as completed, or opens one more part with what is missing, at most
   split.py end        `next`, then, once every part is merged, each
                       criterion validated on main: the parent closed, one
                       more part opened, or a person asked (autopilot-sweep.yml)
+  split.py object     a part's objection to a contract (CONTRACT, WHY;
+                      NUMBER the part), on its parent's board
   split.py command    a decider's `/split more|move|new|drop` (COMMENT, a
                       file; ALLOWED, deciders.py may continue's exit)
                       applied, and answered on the issue
@@ -572,6 +574,8 @@ def board_section(split):
     ct = contracts_text(split)
     if ct:
         out += ["", "**Contracts the parts share** (a part builds on them and does not change them)", "", ct]
+    for o in (split.get("objections") or [])[-5:]:
+        out.append(f"- {plain(o.get('part'), 160)} finds `{plain(o.get('contract'), 120)}` wrong: {plain(o.get('why'), 300)}")
     spent = cost(split)
     out += ["", f"Cost so far, the parent and its parts: ${spent:.2f}."]
     left = unowned(split)
@@ -808,6 +812,18 @@ def _pass_io(repo, number, start_with, workflow_ref, flow_test):
             "close": lambda: gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment",
                                 f"Every criterion of this issue holds on `main`, and the whole flow's test passed across its parts.\n\n{AI}"),
             "create": gio["create"], "link": gio["link"]}
+
+
+def objection(split, part, name, why):
+    """A part's objection to a contract, on the record: (split, the board's
+    one question or None); (None, None) when NAME is no contract or PART no
+    part of it. A part never changes a contract: whoever decides answers,
+    and a contract corrected is given its next version. Pure."""
+    split = json.loads(json.dumps(split or {}))
+    if not any(c.get("name") == name for c in split.get("contracts") or []) or not any(r.get("key") == part for r in split.get("parts") or []):
+        return None, None
+    split.setdefault("objections", []).append({"contract": name, "part": part, "why": plain(why, 300)})
+    return split, {"role": "whoever decides here", "what": f"{part} finds the contract `{plain(name, 120)}` wrong: {plain(why, 300)}"}
 
 
 # --- a decider's commands -------------------------------------------------------------
@@ -1047,6 +1063,24 @@ def main(argv):
         for line in said:
             print(line)
         return 0
+    if cmd == "object":
+        # A part's objection to a contract (autopilot.py contract): on its
+        # parent's board, for whoever decides there; the part goes on
+        # with the contract as it is.
+        got = json.loads(gh("api", f"repos/{repo}/issues/{number}", "--jq", "{parent: .parent_issue_url}") or "{}").get("parent") or ""
+        m = re.search(r"/repos/([^/]+/[^/]+)/issues/(\d+)$", got)
+        if not m:
+            print(f"{repo}#{number} is no part of a split: the objection has nowhere to go.", file=sys.stderr)
+            return 1
+        prepo, pn = m.group(1), int(m.group(2))
+        board = board_get(prepo, pn)
+        split, waits = objection(board.get("split") or {}, ref_of(repo, number), os.environ.get("CONTRACT", ""), os.environ.get("WHY", ""))
+        if split is None:
+            print(f"{os.environ.get('CONTRACT')!r} is no contract of {prepo}#{pn}.", file=sys.stderr)
+            return 1
+        board_set(prepo, pn, split=split, **({"waits": waits} if waits else {}))
+        print(f"On {prepo}#{pn}'s board.")
+        return 0
     if cmd == "command":
         # #1357: only someone `who-decides` allows (deciders.py may continue,
         # ALLOWED its exit: 0 yes, 2 could not tell); anyone else's is data.
@@ -1122,6 +1156,20 @@ def self_test():
     rec = record(sample_proposal(), {"P1": 12, "P2": 13}, "o/r")
     ok("table: read back as rendered", [(r["key"], r["repo"]) for r in parse_table(table(rec))], [("o/r#12", "o/r"), ("o/r#13", "o/r")])
     ok("part body: passes G1", schema.check(part_body(body, sample_proposal(), "P2", "o/r#1"))["ok"], True)
+    got, waits = objection(rec, "o/r#13", "export_row", "it needs a header")
+    ok("objection: on the record, asked once", (got["objections"][0]["part"], bool(waits)), ("o/r#13", True))
+    ok("objection: none for an unknown contract", objection(rec, "o/r#13", "nope", "x"), (None, None))
+    dropped = json.loads(json.dumps(rec))
+    dropped["parts"][0]["state"] = "dropped"
+    ok("command: drop needs a reason", command(dropped, "/split drop C1")[1], "")
+    ok("command: drop with one", command(dropped, "/split drop C1: not wanted")[1], "drop")
+    ok("command: more raises the cap", command(rec, "/split more")[0]["more"], 1)
+    fake = {"read": lambda r, n: "open", "busy": lambda r, n: False, "cost": lambda r, n: 0, "start": lambda k: True,
+            "validate": lambda row, c: True, "close": lambda: None, "create": lambda t, b: 9, "link": lambda n: None}
+    ok("sweep pass: the part with no dependency starts", sweep_pass(rec, body, fake, with_end=False)[0]["parts"][0]["state"], "started")
+    capped = dict(rec, parent_cost=200)
+    ok("sweep pass: nothing starts at the cost cap, the board asks", (sweep_pass(capped, body, fake, with_end=False)[0]["parts"][0]["state"],
+                                                                      bool(sweep_pass(capped, body, fake, with_end=False)[1])), ("open", True))
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 

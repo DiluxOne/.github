@@ -208,6 +208,14 @@ name: Autopilot in step with main
 # read again each sweep ("Start a waiting release"), and once nothing is
 # left dilux-bot adds `autopilot:continue`, which starts that job again.
 #
+# A parent split into parts (#1357, scripts/split.py end) opens no pull
+# request: each sweep reads its parts' states and costs from each row's own
+# repository (a state that cannot be read is unknown, and asked again),
+# leaves the parts whose blockers merged to the start pass below, asks once
+# on its board at the cost cap or for a part closed without merging, and,
+# once every part merged, validates each criterion on main: the parent
+# closes as completed, or one more part opens with what is missing.
+#
 # It runs none of the caller's code: the engine's scripts, cloned at the
 # commit this workflow runs from (job.workflow_sha) into .dx-central.
 

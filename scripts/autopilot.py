@@ -261,6 +261,12 @@
                              a pointer to a new dated line carrying TEXT,
                              when a later round made it false (#1324; the
                              agent runs it)
+  autopilot.py contract NAME WHY
+                             a part of a split (#1357) finds a contract
+                             its parent's board holds wrong: NAME and why,
+                             written on the parent's board (split.py
+                             object), never a change of the contract by the
+                             part (the agent runs it)
   autopilot.py apply FILE [KINDS]
                              the agent's outbox, applied with the key: each
                              intent through the command a person's run uses
@@ -274,7 +280,7 @@
   autopilot.py --test        self-test
 
 With DX_IO set (the agent's job, which holds no key, #287), push, check,
-decision, tick, reply, spec, credits, finish, title, describe and supersede (AGENT_COMMANDS) check what they can locally, as feedback to the
+decision, tick, reply, spec, credits, finish, title, describe, supersede and contract (AGENT_COMMANDS) check what they can locally, as feedback to the
 agent, and leave an intent in DX_IO/outbox.jsonl instead of writing to
 GitHub; `apply` does it later, in a job with the key and no agent.
 
@@ -4243,6 +4249,35 @@ def idle_hours(dates, now=None):
         return None
     now = now or datetime.datetime.now(datetime.timezone.utc)
     return int((now - max(seen)).total_seconds() // 3600)
+
+
+def run_cost(paths):
+    """#1357: what the agents' logs at PATHS cost, from each log's last
+    `result` message (`total_cost_usd`, as model-cache.py reads it). Pure
+    but for reading the logs; a log that cannot be read costs nothing."""
+    total = 0.0
+    for p in paths or ():
+        events = read_events(p) if p else []
+        result = ([e for e in events if isinstance(e, dict) and e.get("type") == "result"] or [{}])[-1]
+        try:
+            total += float(result.get("total_cost_usd") or 0)
+        except (TypeError, ValueError):
+            pass
+    return round(total, 4)
+
+
+def add_run_cost(repo, number, paths):
+    """#1357: the run's cost added to the issue's board `cost_usd`; a
+    board that cannot be written is a warning, never the run's end."""
+    cost = run_cost(paths)
+    if not cost or not number:
+        return
+    try:
+        st, ok = board_state(repo, number, "issue")
+        if ok:
+            set_board(repo, number, "issue", cost_usd=round(float(st.get("cost_usd") or 0) + cost, 4))
+    except (RuntimeError, ValueError) as err:
+        print(f"::warning::#{number}'s board: this run's cost could not be added ({str(err)[:200]}).")
 
 
 def split_end(split, pr):
@@ -12075,7 +12110,7 @@ IO_ENV = "DX_IO"
 OUTBOX = "outbox.jsonl"
 PR_TITLE = "pr-title.txt"  # the pull request's title, as `inputs` read it (#1311)
 # The most text an intent may carry, by kind.
-INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000, "supersede": 2000}
+INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000, "supersede": 2000, "contract": 2000}
 # An intent after which nothing else is applied: the run ends there.
 FINAL = ("ask", "stop")
 
@@ -12964,6 +12999,16 @@ def agent_helper(argv, io):
         return 0
     if cmd == ["check"]:
         return run_pre_pr(io)
+    if cmd == ["contract"]:
+        # #1357: a part finds a contract of its parent wrong: said on the
+        # parent's board by the workflow when the agent ends.
+        name, why = (argv[1].strip() if len(argv) > 1 else ""), " ".join(argv[2:]).strip()
+        if not name or not why or len(name) + len(why) > INTENTS["contract"] - 1:
+            print('No: run contract "<name>" "<why it is wrong>", the name of a contract on the parent\'s board.')
+            return 1
+        queue(io, {"kind": "contract", "text": f"{name}\t{why}"})
+        print("Noted: it goes on the parent's board when you end; build on the contract as it is meanwhile.")
+        return 0
     if cmd == ["decision"]:
         text = " ".join(argv[1:]).strip()
         if not text:
@@ -13137,7 +13182,7 @@ def agent_helper(argv, io):
     return 64
 
 
-AGENT_COMMANDS = ("push", "base", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede")
+AGENT_COMMANDS = ("push", "base", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede", "contract")
 
 
 def reply_target(comment, pr, author):
@@ -13367,7 +13412,8 @@ def _apply_intents(intents, repo, number, pr):
                 rc = 1
             failed += 1 if rc else 0
             continue
-        argv = {"decision": ["decision", text], "tick": ["tick", it.get("id", "")], "ask": ["finish", "ask", text]}.get(kind)
+        argv = {"decision": ["decision", text], "tick": ["tick", it.get("id", "")], "ask": ["finish", "ask", text],
+                "contract": ["contract", *text.split("\t", 1)]}.get(kind)
         if kind == "credits":
             tmp = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "credits.md")
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -15336,6 +15382,13 @@ def main(argv):
         # verdict): the workflow then leaves the push to `finish ready`,
         # one push with the ready commit; 1 when not.
         return 0 if ready_in_outbox(argv[1] if len(argv) > 1 else "", verdict_of(os.environ.get("PREPR"))) else 1
+    if argv[:1] == ["contract"]:
+        # #1357: a part's objection to a contract, on its parent's board.
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "split.py"), "object"],
+                             capture_output=True, text=True, env={**os.environ, "GITHUB_REPOSITORY": repo, "NUMBER": str(number),
+                                                                  "CONTRACT": argv[1] if len(argv) > 1 else "", "WHY": " ".join(argv[2:])})
+        print(out.stdout.strip() or out.stderr.strip()[:300])
+        return out.returncode
     if argv[:1] == ["decision"]:
         # A decision the PRD left open, logged on the pull request (#193).
         new = add_decision(pr_json(repo, pr, "body")["body"], " ".join(argv[1:]), datetime.date.today().isoformat())
@@ -17116,6 +17169,9 @@ def main(argv):
             ended = model_limited_end(repo, number, pr, mode, reset)
             if ended is not None:
                 return ended
+        # #1357: what this run's agents cost goes on the issue's board
+        # (`cost_usd`), which split.py sums for a split parent and its parts.
+        add_run_cost(repo, number, [os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
         started = os.environ.get("STARTED", "")
         run_url = os.environ.get("RUN_URL", "")
         events_ = read_events(os.environ.get("WORK_LOG", ""))

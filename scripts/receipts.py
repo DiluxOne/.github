@@ -595,6 +595,13 @@ BOARD_ATTEMPTS = 5
 BOARD_BACKOFF_MAX = 5
 
 
+ADDED_KEYS = ("cost_usd",)
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def _count(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
@@ -620,6 +627,12 @@ def merge_changes(fresh, first, changes):
             if was is not None and now_ is not None and v > was:
                 out[k] = now_ + (v - was)
                 continue
+        # #1357: a run's cost adds too, as a counter of dollars.
+        if k in ADDED_KEYS and _num(v) is not None:
+            was, now_ = _num(first.get(k, 0)), _num(fresh.get(k, 0))
+            if was is not None and now_ is not None and v > was:
+                out[k] = round(now_ + (v - was), 4)
+                continue
         if k == "runs" and _runs(v) is not None and _runs(fresh.get(k)) is not None:
             before = {r["n"]: r for r in _runs(first.get(k)) or []}
             mine = {r["n"]: r for r in _runs(v) if before.get(r["n"]) != r}
@@ -635,7 +648,10 @@ def _holds(back, want, changes):
     """Whether the board read back holds what the job wrote of its keys: a
     counter at least as high (another job may have added since)."""
     for k in changes:
-        if k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
+        if k in ADDED_KEYS and _num(want.get(k)) is not None and _num(back.get(k)) is not None:
+            if back[k] < want[k]:
+                return False
+        elif k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
             if back[k] < want[k]:
                 return False
         elif k == "runs" and _runs(want.get(k)) is not None:
