@@ -1156,6 +1156,44 @@ jobs:
           REVIEW="$RUNNER_TEMP/review.json" VERDICTS="$RUNNER_TEMP/verdicts.json" python3 .dx-central/scripts/review-verify.py apply > "$RUNNER_TEMP/review-verified.json"
           jq -c '.verification' "$RUNNER_TEMP/review-verified.json"
 
+      # #1462 C2: a commit outside the issue's Spec on a file another open
+      # autopilot pull request of the repository changes is a blocker, found
+      # from git with no model (scripts/scope-overlap.py), on a fresh review
+      # only; the Verdict adds it to the findings before they decide. No
+      # single closing issue (issue-body.md empty) or no Spec: none; a list
+      # that cannot be read: a warning and none. One an open thread already
+      # raises is `earlier`, and a gone one's thread is resolved.
+      - name: Scope overlap (another pull request's files)
+        id: overlap
+        if: steps.scope.outputs.mode != 'reuse' && steps.scope.outputs.mode != 'capped' && steps.scope.outputs.mode != 'over-budget'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          BOT: ${{ steps.bot.outputs.app-slug }}[bot]
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/scope-overlap.json"; : > "$RUNNER_TEMP/scope-overlap-resolve.txt"
+          # A finding an open thread of the bot already raises is `earlier`
+          # (not posted again), and the open overlap threads no finding
+          # raises any more are resolved by the Verdict: only when the
+          # comparison was made, never on a list that cannot be read.
+          more=(--stale-out "$RUNNER_TEMP/scope-overlap-resolve.txt")
+          if [ -s "$RUNNER_TEMP/open-threads.json" ]; then more+=(--open "$RUNNER_TEMP/open-threads.json"); fi
+          if [ ! -s "$RUNNER_TEMP/issue-body.md" ]; then
+            python3 .dx-central/scripts/scope-overlap.py findings "${more[@]}" > "$RUNNER_TEMP/scope-overlap.json"
+            exit 0
+          fi
+          if ! gh pr list --repo "$GITHUB_REPOSITORY" --state open --label autopilot --json number,files,author --limit 200 > "$RUNNER_TEMP/overlap-others.json"; then
+            echo "::warning::The open autopilot pull requests could not be read: no finding of a commit outside the Spec on another pull request's file."
+            exit 0
+          fi
+          python3 .dx-central/scripts/scope-overlap.py findings --spec "$RUNNER_TEMP/issue-body.md" --base "$BASE" --head "$HEAD" \
+            --others "$RUNNER_TEMP/overlap-others.json" --pr "$PR" --bot "$BOT" "${more[@]}" > "$RUNNER_TEMP/scope-overlap.json"
+          jq -r '.[] | "::warning::\(.title)"' "$RUNNER_TEMP/scope-overlap.json"
+
       - name: Verdict (labels, summary, result)
         id: verdict
         env:
@@ -1395,6 +1433,24 @@ jobs:
             fi
           fi
           model_risk=$(jq -r .risk <<<"$OUT"); complexity=$(jq -r .complexity <<<"$OUT"); blocking=$(jq -r .blocking <<<"$OUT")
+          # #1462 C2: the scope overlap's blockers (the step above), added to
+          # the findings of a fresh review before they decide blocking; the
+          # open overlap threads none of them raises any more, added to the
+          # threads to resolve (no model raises them).
+          if [ "$fresh" = true ] && [ -s "$RUNNER_TEMP/scope-overlap.json" ]; then
+            if added=$(jq -c --slurpfile add "$RUNNER_TEMP/scope-overlap.json" '.findings = ((.findings // []) + ($add[0] // []))' <<<"$OUT"); then
+              OUT=$added
+            else
+              echo "::warning::The scope overlap's findings could not be added to the review's."
+            fi
+          fi
+          if [ "$fresh" = true ] && [ -s "$RUNNER_TEMP/scope-overlap-resolve.txt" ]; then
+            if added=$(jq -c --rawfile ids "$RUNNER_TEMP/scope-overlap-resolve.txt" '.resolved_threads = ((.resolved_threads // []) + ($ids | split("\n") | map(select(. != ""))))' <<<"$OUT"); then
+              OUT=$added
+            else
+              echo "::warning::The overlap threads no finding raises any more could not be added to those to resolve."
+            fi
+          fi
           # The findings decide, not the model's boolean (#506): a blocker or
           # major this pull request introduced blocks, a pre-existing finding
           # or a minor never does (#234); a findings list that cannot be

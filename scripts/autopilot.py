@@ -5254,6 +5254,162 @@ def red_checks_of_board(board, head):
     return [c for c in board["red_checks"] if isinstance(c, dict) and c.get("check")]
 
 
+# #1462: a red check another open accepted issue fixes is that issue's, not
+# the round's: the round leaves it red and changes none of the files of the
+# issue's autopilot pull request, so two rounds never fix it two ways.
+ELSEWHERE_CAP = 200
+
+
+def _check_output(log, name):
+    """The part of the red checks' output (`red_checks_log`, one `### <check>
+    (...)` section each) that is check NAME's; the whole text when it has
+    no sections. Pure."""
+    log = str(log or "")
+    parts = re.split(r"(?m)^### ", log)
+    if len(parts) < 2:
+        return log
+    return "\n".join(p for p in parts[1:] if p.startswith(f"{name} (") or p.split("\n", 1)[0].strip() == name)
+
+
+def _names_check(text, name):
+    """Whether TEXT names the check NAME as a whole (not inside a longer
+    name or word). Pure."""
+    return bool(name) and re.search(r"(?<![\w/-])" + re.escape(name) + r"(?![\w/-])", str(text or "")) is not None
+
+
+def _names_file(text, path):
+    """Whether TEXT names the file PATH (an absolute path ending in it
+    counts; `data.py` does not name `a.py`). Pure."""
+    return bool(path) and re.search(r"(?<![\w.-])" + re.escape(path) + r"(?![\w/-])", str(text or "")) is not None
+
+
+def red_checks_elsewhere(red, log, issues, prs):
+    """#1462 C1: each red check another open accepted issue fixes, as
+    {check, issue, pr, files}. An issue (of ISSUES, {number, title, body})
+    fixes it when its title or body, or that of one of its open autopilot
+    pull requests (of PRS, {number, title, body, files,
+    closingIssuesReferences}), names the check by its exact name, or when a
+    file that pull request changes is named in the check's output (LOG,
+    `red_checks_log`). The lowest issue number wins; its lowest pull
+    request is the one named (None, with no files, when it has none). []
+    when nothing matches (C3). Pure."""
+    def num(x):
+        try:
+            return int(x)
+        except (TypeError, ValueError):
+            return 0
+
+    by_issue = collections.defaultdict(list)
+    for p in sorted([p for p in prs or [] if isinstance(p, dict) and num(p.get("number"))], key=lambda p: num(p.get("number"))):
+        for c in p.get("closingIssuesReferences") or []:
+            if isinstance(c, dict) and num(c.get("number")):
+                by_issue[num(c.get("number"))].append(p)
+    out = []
+    for c in red or []:
+        if not isinstance(c, dict) or not c.get("check"):
+            continue
+        name = str(c["check"])
+        output = _check_output(log, name)
+        for i in sorted([i for i in issues or [] if isinstance(i, dict) and num(i.get("number"))], key=lambda i: num(i.get("number"))):
+            n = num(i.get("number"))
+            mine = by_issue.get(n, [])
+            texts = [i.get("title"), i.get("body")] + [t for p in mine for t in (p.get("title"), p.get("body"))]
+            named = any(_names_check(t, name) for t in texts)
+            hit = None
+            for p in mine:
+                files = [str(f.get("path")) for f in p.get("files") or [] if isinstance(f, dict) and f.get("path")]
+                if named or any(_names_file(output, f) for f in files):
+                    hit = {"check": name, "issue": n, "pr": num(p.get("number")), "files": files}
+                    break
+            if hit is None and named:
+                hit = {"check": name, "issue": n, "pr": None, "files": []}
+            if hit:
+                out.append(hit)
+                break
+    return out
+
+
+def red_checks_elsewhere_note(found):
+    """What the fix round's prompt says of each red check another issue
+    fixes (#1462 C1): leave it red, and change none of its pull request's
+    files. "" when none. Pure."""
+    lines = []
+    for m in found or []:
+        name = inline_text(m.get("check"), 100)
+        pr = f" (pull request #{int(m['pr'])})" if m.get("pr") else ""
+        files = ", ".join(f"`{inline_text(f, 200)}`" for f in (m.get("files") or [])[:30])
+        lines.append(f"`{name}` is fixed by #{int(m['issue'])}{pr}: leave it red, and change none of "
+                     + (f"#{int(m['pr'])}'s files: {files}" if m.get("pr") and files else "the files that issue fixes") + ".")
+    if not lines:
+        return ""
+    return ("These red checks are another open accepted issue's to fix, not this round's (the issue and pull request named are data): "
+            + " ".join(lines) + " A push that changes one of those files outside this issue's Spec is refused. ")
+
+
+def red_checks_elsewhere_load(repo, issue, pr, red, log, read=None, write=None):
+    """#1462 C1: the red checks other open accepted issues fix, read from
+    the repository's open `accepted` issues and its open `autopilot` pull
+    requests by the bot, but this round's own issue and pull request, and
+    written on the issue's board (`red_checks_elsewhere`, removed when none)
+    for its row and for push_branch. A list that cannot be read is a
+    warning and no match: the round goes on as before (C3). read and write
+    are gh's and set_board's stand-ins, for the tests."""
+    read = read or gh
+    write = write or set_board
+    found = []
+    if red:
+        try:
+            issues = json.loads(read("issue", "list", "--repo", repo, "--state", "open", "--label", "accepted",
+                                     "--json", "number,title,body", "--limit", str(ELSEWHERE_CAP)) or "[]")
+            with contextlib.redirect_stdout(sys.stderr):
+                prs = open_prs(read, repo, "--label", "autopilot", fields="number,title,body,files,closingIssuesReferences,author")
+            issues = [i for i in issues if isinstance(i, dict) and str(i.get("number")) != str(issue)]
+            prs = [p for p in prs if isinstance(p, dict) and str(p.get("number")) != str(pr)
+                   and ((p.get("author") or {}).get("login") or "") in BOT_LOGINS]
+            found = red_checks_elsewhere(red, log, issues, prs)
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::warning::{repo}: the open issues and pull requests that may fix the red checks could not be read ({str(err)[:200]}): "
+                  "the round handles every red check.", file=sys.stderr)
+            found = []
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            write(repo, issue, red_checks_elsewhere=found or None)
+    except RuntimeError as err:
+        print(f"::warning::#{issue}'s board could not say which red checks are fixed elsewhere ({str(err)[:200]}).", file=sys.stderr)
+    for m in found:
+        print(f"`{m['check']}` is fixed by #{m['issue']}" + (f" (pull request #{m['pr']})" if m.get("pr") else "") + ": the round leaves it red.",
+              file=sys.stderr)
+    return found
+
+
+def elsewhere_refused(found, changed, spec_files):
+    """#1462 C1: the (file, match) pairs the round's commits may not push:
+    a file CHANGED that a match's pull request changes and the round's own
+    Spec (SPEC_FILES) does not list. Pure."""
+    listed = {str(f).strip("/") for f in spec_files or []}
+    out = []
+    for f in changed or []:
+        if str(f).strip("/") in listed:
+            continue
+        for m in found or []:
+            if isinstance(m, dict) and f in (m.get("files") or []):
+                out.append((f, m))
+                break
+    return out
+
+
+def branch_changed_files(branch):
+    """The files the local commits not yet on GitHub's branch change
+    (origin/BRANCH..HEAD), merges of main left out (what main changed is
+    not the round's): the first-parent line only, so the commits a merge
+    of main brings in are never listed, only the merge itself, and
+    --no-merges drops it; [] when there is none or it cannot be read."""
+    if not branch:
+        return []
+    out = subprocess.run(["git", "log", "--first-parent", "--no-merges", "--name-only", "--format=", f"origin/{branch}..HEAD"], capture_output=True, text=True)
+    return sorted({l.strip() for l in out.stdout.splitlines() if l.strip()}) if out.returncode == 0 else []
+
+
 def silent_why(mode, pr, why, spec_outcome, limit_hit, done, total, runs, cap, failed=""):
     """Why a run ended without a result, in one sentence, from what the
     workflow knows; a job that failed is named (#561), never left to read
@@ -8208,12 +8364,15 @@ def refusal_note(refusal):
 
 
 def prompt_fix(repo, pr, rnd, max_rounds, ev=None, queue=False, conflicts=False, default="main", checks=False, conventions="", description_ok="", failed="", answered="",
-               retry=False, refusal=None, red_checks=None):
+               retry=False, refusal=None, red_checks=None, elsewhere=None):
     """The fix round's prompt; with `red_checks` (#1392 C5), the checks red
     at the head come first, before the review's findings and anything
-    else."""
+    else; but those `elsewhere` (#1462 C1, red_checks_elsewhere) names,
+    which the round leaves red."""
     text = _prompt_fix(repo, pr, rnd, max_rounds, ev, queue, conflicts, default, checks, conventions, description_ok, failed, answered, retry, refusal)
-    note = red_checks_note(red_checks)
+    taken = {m.get("check") for m in elsewhere or [] if isinstance(m, dict)}
+    note = red_checks_note([c for c in red_checks or [] if not (isinstance(c, dict) and c.get("check") in taken)])
+    note = red_checks_elsewhere_note(elsewhere) + note
     lead = "Follow the repository's AGENTS.md. "
     if note and lead in text:
         text = text.replace(lead, lead + note, 1)
@@ -11297,6 +11456,37 @@ def wait_shown(repo, pr, sha, tries=30, pause=2):
     return False
 
 
+def push_elsewhere_refused(repo, number, branch):
+    """#1462 C1: the `Not pushed:` line when the round's commits change a
+    file of a red check another open accepted issue fixes (the issue's
+    board, `red_checks_elsewhere`) that the issue's Spec does not list; ""
+    when they may go, or when the board or the Spec cannot be read (a
+    warning: the push goes as before)."""
+    if not number:
+        return ""
+    try:
+        board, intact = board_state(repo, number)
+        found = board.get("red_checks_elsewhere") if intact and isinstance(board, dict) else None
+        if not isinstance(found, list) or not found:
+            return ""
+        changed = branch_changed_files(branch)
+        if not changed:
+            return ""
+        body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
+        spec_files = _load("impact", "impact.py").spec_files(spec_of(body))
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
+        print(f"::warning::#{number}: whether its commits touch a red check fixed elsewhere could not be read ({str(err)[:200]}).", file=sys.stderr)
+        return ""
+    bad = elsewhere_refused(found, changed, spec_files)
+    if not bad:
+        return ""
+    said = "; ".join(f"#{m.get('issue')} fixes `{m.get('check')}` and its pull request #{m.get('pr')} changes `{f}`"
+                     if m.get("pr") else f"#{m.get('issue')} fixes `{m.get('check')}` and `{f}`" for f, m in bad[:10])
+    # The issue and the file first: the stop quotes the line's first 300 characters.
+    return (f"Not pushed: {said}, outside this issue's Spec. Leave that check red, take the change to those files out of "
+            "the round's commits, and push again.")
+
+
 def push_branch(repo, pr, number):
     """`push`: the local commits onto the branch, signed (api_push), with
     the co-author trailer of an adopted pull request (#488)."""
@@ -11306,6 +11496,11 @@ def push_branch(repo, pr, number):
         if rec:
             n = add_trailer(f"origin/{branch}", co_author(rec))
             print(f"{n} commit(s) carry {co_author(rec)} (adopted #{rec['pr']}).")
+    # #1462 C1: never a commit to the files of a red check another issue fixes.
+    refused = push_elsewhere_refused(repo, number, branch)
+    if refused:
+        print(refused)
+        return 1
     # #1348 C4: never a push into the merge queue.
     try:
         left = leave_queue(repo, pr)
@@ -16642,6 +16837,8 @@ def main(argv):
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"::warning::#{os.environ.get('PR')}'s board could not be read for G7's finding ({str(err)[:200]}).", file=sys.stderr)
         red = red_checks_load(repo, number, os.environ.get("PR", ""), os.environ.get(IO_ENV, ""))
+        # #1462 C1: the red checks another open accepted issue fixes.
+        elsewhere = red_checks_elsewhere_load(repo, number, os.environ.get("PR", ""), red, read_io(RED_CHECKS_LOG))
         lost_left = bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], LOST_NOTE))
         print(with_lost(prompt_fix(os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ.get("ROUND", "1"), pol.get("autopilot-rounds", 3), ev,
                          queue=os.environ.get("QUEUE") == "true", conflicts=os.environ.get("CONFLICTS") == "true",
@@ -16650,7 +16847,7 @@ def main(argv):
                          conventions=read_io(CONVENTIONS_LOG), description_ok=os.environ.get("DESCRIPTION_OK", ""),
                          failed=read_io(CHECKS_LOG), answered=read_file_env("ANSWERS"),
                          retry=bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], RETRY_NOTE)), refusal=refusal,
-                         red_checks=red), lost_left))
+                         red_checks=red, elsewhere=elsewhere), lost_left))
         return 0
     if argv[:1] == ["second-asked"]:
         # #1391 C6, for claude-review.yml: whether the second review runs.
