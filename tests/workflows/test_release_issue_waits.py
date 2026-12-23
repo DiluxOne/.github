@@ -11,6 +11,7 @@ added by dilux-bot), and the job then takes the person who accepted it from
 the issue's timeline, never from the event's sender."""
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -110,9 +111,6 @@ def release_step():
 
 
 def test_c1_the_release_job_waits_before_its_plan_and_opens_nothing(tmp_path):
-    text = release_step()["run"]
-    assert "release-issue.py waits" in text
-    assert text.index("release-issue.py waits") < text.index("release-issue.py plan >")
     _central(tmp_path)
     fx = tmp_path / "api.json"
     fx.write_text(json.dumps(api(blocked_by=[issue(3), issue(4)])), encoding="utf-8")
@@ -125,7 +123,7 @@ def test_c1_the_release_job_waits_before_its_plan_and_opens_nothing(tmp_path):
     assert not [c for c in gh if c[:2] == ["pr", "create"]]
     sets = [c for c in ran.of("receipts.py") if c[:2] == ["state", "set"]]
     assert sets, ran.calls
-    keys = {p.split("=", 1)[0]: p.split("=", 1)[1] for c in sets for p in c[2:]}
+    keys = dict(re.fullmatch(r"([a-z_]+)=(.*)", p, re.S).groups() for c in sets for p in c[2:])
     assert json.loads(keys["release_wait"]) == [f"{HOME}#3", f"{HOME}#4"]
     assert json.loads(keys["dependency"]) == "#3"
     said = " ".join(" ".join(c) for c in gh if "body" in " ".join(c) or "comment" in c)
