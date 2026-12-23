@@ -324,7 +324,9 @@ def test_c4_nothing_about_the_repositories_prints_in_the_public_log():
 
 def test_the_sections_go_through_the_sync_token_and_print_nothing():
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    step = next(s for s in data["jobs"]["drift"]["steps"] if "family-proposal.py sections" in s.get("run", ""))
+    steps = [s for s in data["jobs"]["drift"]["steps"] if "family-proposal.py sections" in s.get("run", "")]
+    assert len(steps) == 1, "the drift job has no step for the family sections"
+    step = steps[0]
     assert step["env"]["GH_TOKEN"] == "${{ steps.sync.outputs.token }}"
     assert "github.ref == 'refs/heads/main'" in step["if"]
     assert "family-proposal.py sections >/dev/null 2>&1" in step["run"]
