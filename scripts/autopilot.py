@@ -3820,17 +3820,26 @@ def runs_busy(repo, number, run=None):
 CORE_HOLD_MINUTES = 90
 
 
-def core_next(waiters, started, now=None):
-    """Which issues waiting on the core start (#832 C1), at most one per
-    repository: expedited first (#1177 C9, `expedite` on the waiter, a
-    decider's label), then oldest first. `waiters`: [{repo, number,
-    expedite}] whose core is free; `started`: [{repo, number, at, busy}]
-    carrying `core_started`, `busy` when its issue has an autopilot run
-    queued or in progress. A start held goes first, expedited or not.
+def core_next(waiters, started, now=None, core_of=None, limit=1):
+    """Which issues waiting on the core start (#832 C1), up to LIMIT per
+    repository with the starts held (#1540, org.yml `core-starts`), none
+    that shares a part of the core with a start held or an earlier one:
+    expedited first (#1177 C9, `expedite` on the waiter, a decider's
+    label), then oldest first. `waiters`: [{repo, number, expedite,
+    entries}] whose core is free; `started`: [{repo, number, at, busy,
+    entries}] carrying `core_started`, `busy` when its issue has an
+    autopilot run queued or in progress. `entries`: the parts of the core
+    its Spec names (`core-entries`), weighed with core_shares under
+    CORE_OF(repo), the repository's globs; missing or empty, or with no
+    CORE_OF, the whole core. A start held goes first, expedited or not.
     Returns [(repo, number, what)]: `start`, `first <n>` (it still waits,
-    #n goes first) or `expired` (its `core_started` comes off): a start
-    whose time cannot be read, or CORE_HOLD_MINUTES old or more and not
-    busy. Pure."""
+    #n, which shares its part, goes first), `full <limit>` (it shares
+    nothing, but LIMIT starts already run) or `expired` (its
+    `core_started` comes off): a start whose time cannot be read, or
+    CORE_HOLD_MINUTES old or more and not busy. Pure."""
+    def shares(a, b, repo):
+        return not a or not b or core_of is None or core_shares(a, b, core_of(repo))
+
     now = now or datetime.datetime.now(datetime.timezone.utc)
     out, held = [], {}
     for s in sorted(started or [], key=lambda s: int(s.get("number") or 0)):
@@ -3841,13 +3850,16 @@ def core_next(waiters, started, now=None):
         if at is None or (now - at >= datetime.timedelta(minutes=CORE_HOLD_MINUTES) and not s.get("busy")):
             out.append((s["repo"], int(s["number"]), "expired"))
         else:
-            held.setdefault(s["repo"], int(s["number"]))
+            held.setdefault(s["repo"], []).append((int(s["number"]), s.get("entries")))
     for w in sorted(waiters or [], key=lambda w: (w["repo"], not w.get("expedite"), int(w.get("number") or 0))):
-        n = int(w["number"])
-        if w["repo"] in held:
-            out.append((w["repo"], n, f"first {held[w['repo']]}"))
+        n, taken = int(w["number"]), held.setdefault(w["repo"], [])
+        first = next((m for m, entries in taken if shares(w.get("entries"), entries, w["repo"])), None)
+        if first is not None:
+            out.append((w["repo"], n, f"first {first}"))
+        elif len(taken) >= limit:
+            out.append((w["repo"], n, f"full {limit}"))
         else:
-            held[w["repo"]] = n
+            taken.append((n, w.get("entries")))
             out.append((w["repo"], n, "start"))
     return out
 
@@ -9735,7 +9747,7 @@ A class on html.
     check("C11: before its Spec, the Spec is written", nsa(**dict(busy, spec=False)), ("spec", "start"))
     check("C11: its own pull request is not another", core_busy(["scripts/autopilot.py"], core, [{"number": 7, "files": ["scripts/autopilot.py"]}], mine=7), 0)
     check("C11: the comment names the pull request it waits for, once (its marker)", (core_comment(7).startswith(CORE_MARK), "#7 merges or closes" in core_comment(7)), (True, True))
-    # #832 C1: the core's queue, oldest first, one per repository.
+    # #832 C1: the core's queue, oldest first, one per repository when none names its parts (#1540).
     t832 = datetime.datetime(2026, 11, 18, 12, 0, tzinfo=datetime.timezone.utc)
     check("#832 C1: of two waiters on a freed core only the oldest starts; another repository's starts too",
           core_next([{"repo": "o/r", "number": 9}, {"repo": "o/r", "number": 7}, {"repo": "o/s", "number": 3}], [], t832),
@@ -9757,6 +9769,14 @@ A class on html.
           (core_next([{"repo": "o/r", "number": 7}, {"repo": "o/r", "number": 9, "expedite": True}], [], t832),
            core_next([{"repo": "o/r", "number": 9, "expedite": True}], [{"repo": "o/r", "number": 5, "at": "2026-11-18T11:30:00Z"}], t832)),
           ([("o/r", 9, "start"), ("o/r", 7, "first 9")], [("o/r", 9, "first 5")]))
+    # #1540: by the parts their Specs name, up to the limit.
+    p1540 = lambda n, *f, **more: {"repo": "o/r", "number": n, "entries": [f"scripts/autopilot.py::{x}" for x in f], **more}
+    check("#1540: the waiters that share no part of the core start together, up to the limit; one that shares waits for the one it shares with",
+          core_next([p1540(5, "a"), p1540(6, "a", "b"), p1540(7, "b"), p1540(8, "c")], [], t832, core_of=lambda r: ["scripts/autopilot.py"], limit=2),
+          [("o/r", 5, "start"), ("o/r", 6, "first 5"), ("o/r", 7, "start"), ("o/r", 8, "full 2")])
+    check("#1540: a start held is waited for only by one that shares its part; no entries are the whole core",
+          core_next([p1540(5, "a"), p1540(6, "b"), p1540(7)], [p1540(9, "a", at="2026-11-18T11:30:00Z")], t832, core_of=lambda r: ["scripts/autopilot.py"], limit=3),
+          [("o/r", 5, "first 9"), ("o/r", 6, "start"), ("o/r", 7, "first 9")])
     # #1177 C6: an open draft waits only on an older pull request, never two on each other.
     check("#1177 C6: with its own pull request, only an older one on the core is waited for",
           (core_busy(["scripts/autopilot.py"], core, [{"number": 5, "files": ["scripts/autopilot.py"]}], mine=9),
@@ -15465,16 +15485,37 @@ def main(argv):
             print(rid)
         return 0
     if argv[:1] == ["core-next"]:
-        # #832 C1, for autopilot-sweep.yml: {waiters: [{repo, number}],
-        # started: [{repo, number, at}]} on stdin; prints `repo<TAB>number
-        # <TAB>what` per issue (core_next).
+        # #832 C1, for autopilot-sweep.yml: {waiters: [{repo, number,
+        # expedite, entries}], started: [{repo, number, at, busy, entries}]}
+        # on stdin; prints `repo<TAB>number<TAB>what` per issue (core_next).
+        # #1540: up to org.yml `core-starts` per repository; one that cannot
+        # be read exits non-zero and starts nothing, never a guessed limit.
         try:
             got = json.load(sys.stdin)
         except ValueError as err:
             print(f"core-next needs a JSON object on stdin ({err})", file=sys.stderr)
             return 64
-        for r, n, what in core_next(got.get("waiters") or [], got.get("started") or []):
+        conf = org.load()
+        try:
+            limit = org.core_starts(conf)
+        except ValueError as err:
+            print(f"core-next: {err}", file=sys.stderr)
+            return 1
+        for r, n, what in core_next(got.get("waiters") or [], got.get("started") or [], core_of=lambda r: org.core_of(conf, r), limit=limit):
             print(f"{r}\t{n}\t{what}")
+        return 0
+    if argv[:1] == ["core-entries"]:
+        # #1540, for autopilot-sweep.yml: the parts of the core an issue
+        # takes, for core-next, as one JSON list on one line: the entries of
+        # its Spec (BODY, a file with the issue's body) and of its board's
+        # `core_files` (FILES, newline-separated) that touch the core of
+        # GITHUB_REPOSITORY. [] when there are none: the whole core.
+        import deciders  # the Spec's entries, read as who-decides reads them
+        core = org.core_of(org.load(), repo)
+        with open(os.environ["BODY"], encoding="utf-8") as fh:
+            entries = deciders.spec_entries(fh.read())
+        entries += [f.strip() for f in os.environ.get("FILES", "").splitlines() if f.strip()]
+        print(json.dumps([e for e in dict.fromkeys(entries) if org.core_key(core_entry(e)[0], core) is not None]))
         return 0
     if argv[:2] == ["sweep", "infra-rerun"]:
         # #1062 C4: issue NUMBER's run that the infrastructure failed

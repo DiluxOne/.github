@@ -75,13 +75,15 @@ name: Autopilot in step with main
 # `autopilot:continue` once no open one touches the core its Spec touches
 # (and the core files its own draft's diff changes, `core_files` on its
 # board, #1177 C6): within minutes of the close that frees it, merged or
-# not. Of two waiters on a freed core, only one of each repository starts
-# (#832): the one a decider labelled `expedite` (#1177 C9, one per
-# repository, issue-triage.yml's `steer`), else the oldest; it carries
+# not. Of the waiters on a freed core, up to org.yml `core-starts` of each
+# repository start (#832, #1540), none that shares a part of the core with
+# a start held or an earlier one: first the one a decider labelled
+# `expedite` (#1177 C9, one per repository, issue-triage.yml's `steer`),
+# then the oldest; each carries
 # `core_started` on its board until its draft opens, its run waits on the
 # core again or stops, or 90 minutes pass with no autopilot run of its
 # issue queued or in progress (#1177 C5, scripts/autopilot.py runs-busy):
-# the next starts once that one's pull request merges or closes
+# one that shares its part starts once its pull request merges or closes
 # (scripts/autopilot.py core-next). Search gives 1000
 # at most: when it found more accepted issues than it gave, or they cannot
 # be counted, those read are started and the step fails (#811). An accepted
@@ -722,10 +724,13 @@ jobs:
             3) short="the search could not give every candidate of acceptance (above), so an issue waiting on the core may be missed" ;;
             *) short="the candidates of acceptance could not be searched, so an issue waiting on the core may be missed" ;;
           esac
-          # One start per repository at a time (#832 C1): the waiters whose
-          # core is free and those already started (`core_started`, until
-          # their draft opens) are read first, then autopilot.py core-next
-          # says which one starts: an expedited one first (#1177 C9, the
+          # The starts on the core (#832 C1): the waiters whose core is free
+          # and those already started (`core_started`, until their draft
+          # opens) are read first, each with the parts of the core its Spec
+          # names (#1540, core-entries; unread, none: the whole core), then
+          # autopilot.py core-next says which start, up to org.yml
+          # `core-starts` per repository, none that shares a part with
+          # another: an expedited one first (#1177 C9, the
           # open issues labelled `expedite`; a search that fails expedites
           # none), then the oldest. A start whose issue has an autopilot run
           # queued or in progress (runs-busy; a read that fails counts as
@@ -742,7 +747,12 @@ jobs:
             if [ -n "$at" ]; then
               runs=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || runs="(unreadable)"
               busy=false; [ -z "$runs" ] || busy=true
-              echo "$repo $n $at $busy" >> "$RUNNER_TEMP/core-started.txt"
+              entries=""
+              if gh issue view "$n" --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/body.md"; then
+                entries=$(GITHUB_REPOSITORY="$repo" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-entries) || entries=""
+              fi
+              [ -n "$entries" ] || { echo "::warning::$repo#$n: its Spec could not be read: its start holds the whole core."; entries="[]"; }
+              jq -nc --arg repo "$repo" --argjson number "$n" --arg at "$at" --argjson busy "$busy" --argjson entries "$entries" '$ARGS.named' >> "$RUNNER_TEMP/core-started.txt"
             fi
             # A run GitHub's API rate limit left to the next (#925,
             # `rate_limited` on its board, scripts/gh-wait.sh): once the
@@ -779,13 +789,13 @@ jobs:
               echo "$repo#$n: its core is free, but it does not start: ${why:-its acceptance could not be read}"; continue
             fi
             expedite=false; ! grep -qx "$repo $n" "$RUNNER_TEMP/expedite.txt" || expedite=true
-            echo "$repo $n $waits $expedite" >> "$RUNNER_TEMP/core-free.txt"
+            entries=$(GITHUB_REPOSITORY="$repo" FILES="$files" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-entries) || entries=""
+            [ -n "$entries" ] || { echo "::warning::$repo#$n: the parts of the core it takes could not be read: it counts as the whole core."; entries="[]"; }
+            jq -nc --arg repo "$repo" --argjson number "$n" --argjson waits "$waits" --argjson expedite "$expedite" --argjson entries "$entries" '$ARGS.named' >> "$RUNNER_TEMP/core-free.txt"
           done 3< "$RUNNER_TEMP/core.txt"
-          jq -Rn --rawfile free "$RUNNER_TEMP/core-free.txt" --rawfile started "$RUNNER_TEMP/core-started.txt" '
-            def rows(t): [t | split("\n")[] | select(length > 0) | split(" ")];
-            {waiters: [rows($free)[] | {repo: .[0], number: (.[1] | tonumber), expedite: (.[3] == "true")}],
-             started: [rows($started)[] | {repo: .[0], number: (.[1] | tonumber), at: .[2], busy: (.[3] == "true")}]}' \
-            | python3 .dx-central/scripts/autopilot.py core-next > "$RUNNER_TEMP/core-next.txt"
+          jq -n --slurpfile waiters "$RUNNER_TEMP/core-free.txt" --slurpfile started "$RUNNER_TEMP/core-started.txt" '$ARGS.named' > "$RUNNER_TEMP/core-queue.json"
+          python3 .dx-central/scripts/autopilot.py core-next < "$RUNNER_TEMP/core-queue.json" > "$RUNNER_TEMP/core-next.txt" \
+            || { short="${short:+$short; }which issues start on the core could not be decided: none starts"; : > "$RUNNER_TEMP/core-next.txt"; }
           while IFS=$'\t' read -r repo n what <&3; do
             [ -n "$repo" ] || continue
             case $what in
@@ -795,8 +805,10 @@ jobs:
                   || echo "::warning::$repo#$n: its board could not be written; its start is let go all the same." ;;
               first\ *)
                 echo "$repo#$n: still waits, #${what#first } goes first" ;;
+              full\ *)
+                echo "$repo#$n: still waits: ${what#full } starts on the core already run in $repo" ;;
               start)
-                waits=$(awk -v r="$repo" -v n="$n" '$1 == r && $2 == n {print $3; exit}' "$RUNNER_TEMP/core-free.txt")
+                waits=$(jq -c --arg repo "$repo" --argjson number "$n" 'select(.repo == $repo and .number == $number) | .waits' "$RUNNER_TEMP/core-free.txt")
                 gh issue view "$n" --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/body.md" || continue
                 echo "$repo#$n: the core is free: it starts"
                 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
