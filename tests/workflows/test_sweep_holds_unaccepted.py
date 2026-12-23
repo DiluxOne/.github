@@ -48,13 +48,16 @@ elif args[:2] == ["api", "graphql"]:
     q = next((a for a in args if a.startswith("query=")), "")
     if "isInMergeQueue" in q:
         print(json.dumps({"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "abc", "isInMergeQueue": False}}}}))
+    elif "i=7" in args and data.get("issue_down"):
+        print("gh: Bad Gateway (HTTP 502)", file=sys.stderr)
+        sys.exit(1)
     elif "i=7" in args:
         print(json.dumps({"data": {"repository": {"issue": data["issue"]}}}))
     else:
         print("graphql: no", file=sys.stderr)
         sys.exit(1)
 elif "/contents/.github/" in line:
-    print("gh: Not Found (HTTP 404)", file=sys.stderr)
+    print(data.get("contents_err") or "gh: Not Found (HTTP 404)", file=sys.stderr)
     sys.exit(1)
 elif "/check-runs" in line:
     pages("check_runs", data["checks"])
@@ -92,7 +95,7 @@ def wf_run(i):
             "html_url": f"https://github.com/o/r/actions/runs/{900 + i}", "created_at": "2026-12-20T10:00:00Z"}
 
 
-def sweep(tmp_path, issue, tries=1, env=None):
+def sweep(tmp_path, issue, tries=1, env=None, answers=None):
     """The step on draft #5 (closing #7) whose check `unit` was cancelled
     TRIES times at its head (1: a re-run; 3: a fix round), #7 read as
     ISSUE (accepted_fx), sealed."""
@@ -104,7 +107,7 @@ def sweep(tmp_path, issue, tries=1, env=None):
     fake.write_text(FAKE, encoding="utf-8")
     labels = [n["name"] for n in issue["labels"]["nodes"]]
     data.write_text(json.dumps({"pr": PR, "issue": issue, "issue_labels": labels, "checks": [check(i) for i in range(1, tries + 1)],
-                                "runs": [wf_run(i) for i in range(1, tries + 1)], "log": "##[error]The operation was canceled."}), encoding="utf-8")
+                                "runs": [wf_run(i) for i in range(1, tries + 1)], "log": "##[error]The operation was canceled.", **(answers or {})}), encoding="utf-8")
     s = steps.step("autopilot-sweep.yml", "Bring each one in step", job="sweep")
     ran = steps.run(s, tmp_path, stubs={"gh": f'exec python3 -I "{fake}" "$@"', "claude": "exit 1", "sleep": ""},
                     env=dict({"REPO": "o/r", "OWNER": "o", "FAKE_DATA": str(data), "RECEIPTS_FIXTURE": str(fx), "DX_AUTOPILOT": "",
@@ -202,3 +205,34 @@ def test_c3_a_delegated_sub_issue_is_not_held(tmp_path):
     log = ran.stdout + ran.stderr
     assert "held" not in ran.stdout, log
     assert continues(ran), log
+
+
+# --- Fails closed: what cannot be read is neither accepted nor held.
+
+def unread(ran):
+    log = ran.stdout + ran.stderr
+    assert not reruns(ran) and not continues(ran) and not labelled(ran), log
+    assert "held" not in ran.stdout, log
+    assert "o/r#5: left for the next pass: its acceptance could not be read" in ran.stdout, log
+
+
+def test_a_repository_policy_read_that_fails_but_404_waits_for_the_next_pass(tmp_path):
+    # An accepted issue, but .github/autonomy.yml answers 502: no re-run.
+    unread(sweep(tmp_path, person_issue(7), tries=1, answers={"contents_err": "gh: Bad Gateway (HTTP 502)"}))
+
+
+def test_a_repository_policy_read_that_fails_but_404_asks_no_continue(tmp_path):
+    unread(sweep(tmp_path, person_issue(7), tries=3, answers={"contents_err": "gh: Bad Gateway (HTTP 502)"}))
+
+
+def test_an_issue_that_cannot_be_read_waits_for_the_next_pass(tmp_path):
+    # `autopilot.py accepted` exits 2: neither a re-run nor a held line.
+    unread(sweep(tmp_path, person_issue(7), tries=1, answers={"issue_down": True}))
+    unread(sweep(tmp_path / "round", person_issue(7), tries=3, answers={"issue_down": True}))
+
+
+def test_the_workflow_gives_the_step_dx_autopilot():
+    # The predicate reads DX_AUTOPILOT (the lanes' switch); the tests set it
+    # by hand, so the workflow's own env is checked here.
+    env = steps.step("autopilot-sweep.yml", "Bring each one in step", job="sweep").get("env") or {}
+    assert env.get("DX_AUTOPILOT") == "${{ vars.DX_AUTOPILOT }}", env
