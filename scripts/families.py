@@ -12,19 +12,101 @@ change together. This script holds only what the reader does not.
                      every copied file against its pin (DIR: the copy,
                      scripts/families/ by default): exit 1, naming each
                      file that differs, is missing or is not pinned
+  families.py section
+                     whether the repository's AGENTS.md (GITHUB_REPOSITORY,
+                     read with GH_TOKEN) has a family section: prints
+                     `yes`, `no` or `failed`
+  families.py gate   whether its work may start (SECTION: yes, no or
+                     failed; FAMILIES_TOKEN, read-only on the list's
+                     repository; OWNER): prints {"verdict", "why"}, the
+                     verdict `start`, `wait` or `again`; never the list
   families.py --test
 """
 import hashlib
 import importlib.util
 import os
+import json
+import re
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import http_retry  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 HOME = HERE / "families"
 PIN = "PIN.yml"
 # Where the list lives: always this repository, private, of the organisation.
 LIST_REPO, LIST_FILE = ".families", "families.yml"
+
+
+# The heading of an AGENTS.md's family section, as dilux-agentic-workflow's
+# docs/AGENTS-MD.md defines it.
+HEADING = "## Repo family"
+API = "https://api.github.com"
+# The gate's reasons: public, so they never name a repository of the list.
+NO_SECTION = "this repository declares no family: it works on its own rules"
+ABSENT = "this repository declares a family and the organisation's family list is not found"
+AGAIN = "this repository declares a family and the organisation's family list could not be read: it is asked again on the next sweep"
+READ = "this repository declares a family and the organisation's family list is read"
+
+
+def section(agents_md):
+    """Whether AGENTS_MD has the family section: its heading on a line of its
+    own, outside a fenced code block. Pure."""
+    fenced = False
+    for line in (agents_md or "").splitlines():
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+            continue
+        if not fenced and line.strip().lower() == HEADING.lower():
+            return True
+    return False
+
+
+def get_file(token, repo, path, opener=None, api=API):
+    """A file of REPO read through the contents API: ("found", text),
+    ("absent", "") on a 404 of the file or the repository, or ("failed",
+    why) on any other error or a timeout. Absent is not a failed read."""
+    if not token:
+        return "failed", "no token to read it"
+    req = urllib.request.Request(f"{api}/repos/{repo}/contents/{path}",
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github.raw",
+                                          "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        with http_retry.urlopen(req, timeout=30, opener=opener) as resp:
+            return "found", resp.read().decode("utf-8")
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return "absent", ""
+        return "failed", f"HTTP {err.code}"
+    except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError) as err:
+        return "failed", type(err).__name__
+
+
+def fetch(token, owner, opener=None, api=API):
+    """The organisation's list, read from OWNER/.families (never a URL taken
+    from an input): get_file's three results."""
+    return get_file(token, f"{owner}/{LIST_REPO}", LIST_FILE, opener=opener, api=api)
+
+
+def gate(has_section, result, holder=""):
+    """(verdict, why): `start`, `wait` (a section and no list) or `again` (a
+    section and a read that failed, or a list the reader refuses: asked again
+    on the next sweep). With no section, start, whatever the list. WHY is
+    public: it names nothing of the list. Pure."""
+    if not has_section:
+        return "start", NO_SECTION
+    kind, value = result if result else ("failed", "")
+    if kind == "absent":
+        return "wait", ABSENT
+    if kind != "found":
+        return "again", AGAIN
+    if not read_list(value, holder or f"o/{LIST_REPO}")["ok"]:
+        return "again", AGAIN
+    return "start", READ
 
 
 def reader():
@@ -115,6 +197,20 @@ def _test():
         check("a file not pinned is refused", any(l.startswith("new.txt:") for l in verify(dest)), True)
         (dest / PIN).unlink()
         check("no pin, refused", len(verify(dest)), 1)
+    check("section", (section("# A\n## Repo family\n"), section("```\n## Repo family\n```\n"), section("")), (True, False, False))
+    check("no section starts", gate(False, ("failed", ""))[0], "start")
+    check("absent waits", gate(True, ("absent", "")), ("wait", ABSENT))
+    check("failed is asked again", gate(True, ("failed", "HTTP 500"))[0], "again")
+    check("a list starts", gate(True, ("found", "version: 1\nfamilies:\n  a:\n    repos: [x]\n"))[0], "start")
+
+    def raising(err):
+        def op(req, timeout=30):
+            raise err
+        return op
+    import io
+    check("404 is absent", fetch("t", "o", opener=raising(urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO())))[0], "absent")
+    check("403 failed", fetch("t", "o", opener=raising(urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO())))[0], "failed")
+    check("no token failed", fetch("", "o")[0], "failed")
     for f in fails:
         print("FAIL", f)
     print(f"families.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
@@ -124,6 +220,21 @@ def _test():
 def main(argv):
     if argv[:1] == ["--test"]:
         return _test()
+    if argv[:1] == ["section"]:
+        kind, text = get_file(os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", ""), "AGENTS.md")
+        print("failed" if kind == "failed" else "yes" if kind == "found" and section(text) else "no")
+        return 0
+    if argv[:1] == ["gate"]:
+        has = os.environ.get("SECTION", "")
+        owner = os.environ.get("OWNER", "")
+        if has == "failed":
+            verdict, why = "again", AGAIN
+        elif has != "yes":
+            verdict, why = gate(False, None)
+        else:
+            verdict, why = gate(True, fetch(os.environ.get("FAMILIES_TOKEN", ""), owner), f"{owner}/{LIST_REPO}")
+        print(json.dumps({"verdict": verdict, "why": why}))
+        return 0
     if argv[:1] == ["verify"]:
         root = HOME
         if argv[1:2] == ["--root"] and len(argv) > 2:
