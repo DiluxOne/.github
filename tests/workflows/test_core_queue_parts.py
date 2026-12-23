@@ -238,3 +238,13 @@ def test_a_setting_that_cannot_be_read_starts_nothing_and_fails_the_step_at_its_
     assert w.started() == [], out
     # Said with the step's closing lines, after whatever else it could do.
     assert out.splitlines()[-1] == "::error::which issues start on the core could not be decided: none starts."
+
+
+def test_c3_the_sweep_says_when_the_repository_is_at_its_limit(tmp_path):
+    w = World(tmp_path, {7: body(f"{FILE}::core_next"), 9: body(f"{FILE}::core_comment")})
+    for n in (7, 9):
+        w.state(n, "core_wait=4")
+    w.settings("core-starts: 3\n", "core-starts: 1\n")
+    out = w.sweep()
+    assert w.started() == ["7"], out
+    assert "o/r#9: still waits: 1 starts on the core already run in o/r" in out
