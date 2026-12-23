@@ -54,6 +54,7 @@ class World:
         self.events = {}
         self.pulls = []
         self.log = []
+        self.refuse_pulls = 0
 
     def issue(self, number):
         return next(i for i in self.issues if i["number"] == number)
@@ -89,7 +90,10 @@ class World:
         m = re.fullmatch(rf"/repos/{OWNER}/([^/]+)/branches/main", path)
         if m and m.group(1) in self.repos:
             return ok({"commit": {"sha": self.repos[m.group(1)]["sha"]}})
-        if path == f"{fam}/git/ref/heads/main":
+        m = re.fullmatch(rf"{fam}/git/ref/heads/(.+)", path)
+        if m:
+            if m.group(1) not in self.files:
+                error(404)
             return ok({"object": {"sha": "m1"}})
         m = re.fullmatch(rf"/repos/{OWNER}/([^/]+)/contents(?:/(.*))?", path)
         if m and m.group(1) in self.repos and method == "GET":
@@ -118,6 +122,9 @@ class World:
             self.files[name] = dict(self.files["main"])
             return ok({}, 201)
         if path == f"{fam}/pulls":
+            if method == "POST" and self.refuse_pulls:
+                self.refuse_pulls -= 1
+                error(502)
             if method == "POST":
                 self.pulls.append(body)
                 return ok({"number": 100 + len(self.pulls), "html_url": "u"}, 201)
@@ -208,6 +215,21 @@ def test_c4_only_a_deciders_acceptance_opens_a_pull_request_and_main_stays(tmp_p
     for method, path, body in world.log:
         if method == "PUT":
             assert body.get("branch") == head, (path, body)
+
+
+def test_an_acceptance_cut_half_way_is_finished_on_the_next_run(tmp_path):
+    mod, world = proposal(), World()
+    day(mod, world, tmp_path, 1)
+    world.label(world.issues[0]["number"], "boss")
+    world.refuse_pulls = 1
+    try:
+        day(mod, world, tmp_path, 2)
+    except Exception:
+        pass
+    assert world.pulls == [] and len(world.files) == 2, "the branch is left, with no pull request"
+    day(mod, world, tmp_path, 3)
+    assert len(world.pulls) == 1
+    assert world.files["main"]["families.yml"] == LIST
 
 
 def test_once_merged_each_repository_of_a_family_gets_its_own_section(tmp_path):

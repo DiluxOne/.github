@@ -309,6 +309,18 @@ def proposal_of(state, owner=""):
     return table(fbr, links, state.get("edits"), owner), links
 
 
+def compact(f, most=100):
+    """F as the proposal's state keeps it: what a repository defines, by
+    name alone (only a use's evidence is quoted), at most MOST of each kind,
+    so the state stays within an issue's body. Pure."""
+    out = dict(f)
+    for key in ("hooks_def", "rest_def"):
+        out[key] = {k: 1 for k in sorted(f.get(key) or {})[:most]}
+    for key in ("hooks_use", "rest_use"):
+        out[key] = {k: (f.get(key) or {})[k] for k in sorted(f.get(key) or {})[:most]}
+    return out
+
+
 def scan(state, listing, read, owner=""):
     """One daily run: (new state, action). LISTING is every repository with
     its default branch's head sha and description; READ(repo, sha) returns
@@ -325,7 +337,7 @@ def scan(state, listing, read, owner=""):
         if name in old and old[name].get("sha") == sha and sha:
             repos[name] = old[name]
         else:
-            repos[name] = {"sha": sha, "facts": facts(read(name, sha) or {}, item.get("description", ""))}
+            repos[name] = {"sha": sha, "facts": compact(facts(read(name, sha) or {}, item.get("description", "")))}
     state["repos"] = repos
     state["edits"] = {r: f for r, f in (state.get("edits") or {}).items() if r in repos}
     state.setdefault("refused", [])
@@ -414,6 +426,8 @@ MAX_FILES, MAX_FILE, MAX_BYTES = 20, 100_000, 300_000
 CODE = (".php", ".js", ".ts", ".jsx", ".tsx")
 MANIFESTS = ("composer.json", "package.json")
 PAGES = 20
+# An issue's body holds 65536 characters; the table takes its share.
+MAX_STATE = 40_000
 
 
 class GitHubError(RuntimeError):
@@ -466,6 +480,8 @@ def body_of(state, owner=""):
     state. Pure."""
     tab, _ = proposal_of(state, owner)
     packed = base64.b64encode(zlib.compress(json.dumps(state, sort_keys=True).encode("utf-8"), 9)).decode()
+    if len(packed) > MAX_STATE:
+        raise ValueError(f"the proposal's state is {len(packed)} characters, more than an issue's body holds ({MAX_STATE})")
     return ("The engine read every repository for evidence that one needs another (a plugin header, a manifest, "
             "hooks or a REST namespace one defines and another uses). Each family below is what that evidence links; "
             "nothing is written to `families.yml` before a maintainer who decides adds `accepted` here (#1368).\n\n"
@@ -660,7 +676,7 @@ def propose_cmd(out_dir, owner, list_token, opener=None):
     return done
 
 
-AI = "🤖 AI-generated · the engine's family proposal (#1368)"
+AI = "🤖 AI-generated · family-proposal.py (DiluxOne)"
 
 
 def families_yml(tab):
@@ -722,11 +738,19 @@ def accept_cmd(out_dir, owner, list_token, opener=None, decides=None):
     if current and base64.b64decode(current.get("content") or "").decode("utf-8", "replace") == text:
         return "same"
     head = call(list_token, "GET", f"{holder}/git/ref/heads/{default}", opener=opener)["object"]["sha"]
-    call(list_token, "POST", f"{holder}/git/refs", {"ref": f"refs/heads/{branch}", "sha": head}, opener=opener)
+    try:
+        call(list_token, "POST", f"{holder}/git/refs", {"ref": f"refs/heads/{branch}", "sha": head}, opener=opener)
+    except GitHubError:
+        # A run that stopped half way left the branch: it is reused.
+        call(list_token, "GET", f"{holder}/git/ref/heads/{branch}", opener=opener)
+    try:
+        on_branch = call(list_token, "GET", f"{holder}/contents/{LIST_FILE}?ref={branch}", opener=opener)
+    except GitHubError:
+        on_branch = None
     put = {"message": "feat: the families a maintainer accepted", "branch": branch,
            "content": base64.b64encode(text.encode("utf-8")).decode()}
-    if current and current.get("sha"):
-        put["sha"] = current["sha"]
+    if on_branch and on_branch.get("sha"):
+        put["sha"] = on_branch["sha"]
     call(list_token, "PUT", f"{holder}/contents/{LIST_FILE}", put, opener=opener)
     pr = call(list_token, "POST", f"{holder}/pulls", {
         "title": "feat: the families a maintainer accepted", "head": branch, "base": default,
@@ -940,6 +964,9 @@ def _test():
     read_log.clear()
     st, out = run(st, listed(), reader, talk, lambda who: who == "boss", fake_model)
     check("C6 no change: no model, no read", (len(ran), read_log, out["model"], out["action"]), (1, [], False, "none"))
+    big = compact({"hooks_def": {f"h{i}": {"text": "x"} for i in range(150)}, "hooks_use": {"u": {"text": "y"}}})
+    check("the state keeps a definition by name, at most 100", (len(big["hooks_def"]), big["hooks_def"]["h0"], big["hooks_use"]), (100, 1, {"u": {"text": "y"}}))
+    check("the state reads back", state_of(body_of({"repos": {}, "seen": 3})), {"repos": {}, "seen": 3})
     for f in fails:
         print("FAIL", f)
     print(f"family-proposal.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
