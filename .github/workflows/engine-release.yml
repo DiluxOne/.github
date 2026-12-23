@@ -5,9 +5,11 @@ name: Engine release
 # (scripts/changelog.py notes; docs/versioning.md). Dependabot shows them in
 # the pull request it opens for an organisation that pins this engine by
 # SHA. Only the tag's own notes; the moving vN tags are not versions. The
-# release lane (release-lane.yml, #563) pushes the tag with dilux-bot's
+# release lane (release-lane.yml, #563) pushes the tag with dilux-release's
 # token, so this runs on it too, and publishes the Release itself first:
-# here its notes are written again, never a second Release.
+# here its notes are written again, never a second Release. The Release is
+# dilux-release's (#1529): its key is minted in the `release` environment,
+# which the engine's release tags (and main) open; GITHUB_TOKEN only reads.
 
 on:
   push:
@@ -20,17 +22,28 @@ jobs:
     name: Release ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: release
     permissions:
-      contents: write # the release
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: dilux-release's token (contents, this repository)
+        id: release
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write # the release
+
       - name: The release, with its notes
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.release.outputs.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail

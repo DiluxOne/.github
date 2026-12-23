@@ -175,6 +175,11 @@ archived and not excluded in repos.yml:
             and tags by custom deployment policies, any other policy
             deleted, and never bypassed by an admin. Once, not per
             repository; not in `all`. `check` lists what differs.
+  tag-bypass  the rulesets on the engine's moving tags (`vN`, `vN-next`,
+            #1529) that apply to this repository: its own let no App but
+            dilux-release (org.yml `identities.release`) bypass them, so
+            dilux-bot's token cannot move `v7`; an organisation's lets
+            dilux-release too and keeps its other Apps. Once; not in `all`.
   all       labels, settings, files, own-checks and merge-queue, in that order.
   adopt     one repository repos.yml lists, brought in the flow with no step
             by hand (#562): labels, settings, security, rulesets (its
@@ -250,7 +255,7 @@ archived and not excluded in repos.yml:
             run's end. It calls no API.
 
   sync-repos.py <labels|settings|security|rulesets|files|dependabot|pre-pr|own-checks|merge-queue|callers|project|i18n|all> [--repo NAME ...] [--dry-run]
-  sync-repos.py environments [--dry-run]
+  sync-repos.py environments|tag-bypass [--dry-run]
   sync-repos.py retire-labels [--repo NAME ...] [--dry-run]
   sync-repos.py adopt --repo NAME [--dry-run]
   sync-repos.py pending
@@ -3705,6 +3710,7 @@ def org_drift(conf):
     found += test_repo_drift(conf, org.CATALOGS, packs, login, test_identity_permissions(names, login) if login else {})
     found += org_drift_security(conf)
     found += environments_drift(environments_conf(org.load()))
+    found += tag_bypass_drift(central_rulesets(), release_app_id())
     return found
 
 
@@ -3810,6 +3816,104 @@ def environments_drift(envs, run=None):
         got = json.loads(out.stdout or "{}") if out.returncode == 0 else None
         found += environment_drift(name, spec, got, environment_policies(org.CENTRAL, name, run) if got else [])
     return found
+
+
+def identity(role, conf=None):
+    """org.yml `identities.<role>` (#1529): the App of the role and its
+    environment; {} when org.yml names none."""
+    return dict(((conf if conf is not None else org.load()).get("identities") or {}).get(role) or {})
+
+
+# The engine's moving tags (#1529): `vN` and `vN-next`, whichever the major.
+ENGINE_TAG_PROBES = [f"refs/tags/v{n}{s}" for n in range(1, 100) for s in ("", "-next")]
+
+
+def _ref_matches(pattern, ref):
+    return pattern in ("~ALL",) or fnmatch.fnmatchcase(ref, pattern)
+
+
+def covers_engine_tags(ruleset):
+    """Whether a tag ruleset covers the engine's moving tags. Pure."""
+    if ruleset.get("target") != "tag":
+        return False
+    cond = (ruleset.get("conditions") or {}).get("ref_name") or {}
+    inc, exc = cond.get("include") or [], cond.get("exclude") or []
+    return any(any(_ref_matches(p, ref) for p in inc) and not any(_ref_matches(p, ref) for p in exc) for ref in ENGINE_TAG_PROBES)
+
+
+def engine_tag_bypass(ruleset, release_id):
+    """The bypass list a ruleset on the engine's tags should hold (#1529):
+    dilux-release's App in it; in the central repository's own ruleset, no
+    other App (dilux-bot leaves). An organisation's keeps its other Apps,
+    the products' releases (a follow-up). Pure."""
+    own = ruleset.get("source_type") != "Organization"
+    kept = [a for a in ruleset.get("bypass_actors") or []
+            if not (a.get("actor_type") == "Integration" and (own or a.get("actor_id") == release_id))]
+    return kept + [{"actor_id": release_id, "actor_type": "Integration", "bypass_mode": "always"}]
+
+
+def _bypass_key(actors):
+    return sorted((a.get("actor_type"), a.get("actor_id"), a.get("bypass_mode")) for a in actors or [])
+
+
+def tag_bypass_drift(rulesets, release_id):
+    """Of the rulesets that apply to the central repository, those on the
+    engine's moving tags whose bypass differs from engine_tag_bypass, as
+    lines; and none of the repository's own on them. Pure."""
+    app = identity("release").get("app") or "the release App"
+    fix = "(`sync-repos.py tag-bypass`)"
+    found, own = [], False
+    for r in rulesets:
+        if not covers_engine_tags(r):
+            continue
+        own = own or r.get("source_type") != "Organization"
+        actors = r.get("bypass_actors") or []
+        if _bypass_key(actors) == _bypass_key(engine_tag_bypass(r, release_id)):
+            continue
+        others = [str(a.get("actor_id")) for a in actors if a.get("actor_type") == "Integration" and a.get("actor_id") != release_id]
+        if r.get("source_type") != "Organization" and others:
+            found.append(f"the ruleset \"{r.get('name')}\" on the engine's tags lets the App {', '.join(others)} bypass it: only {app} moves them {fix}")
+        if not any(a.get("actor_type") == "Integration" and a.get("actor_id") == release_id for a in actors):
+            found.append(f"the ruleset \"{r.get('name')}\" on the engine's tags does not let {app} bypass it, so the release cannot move them {fix}")
+    if not own:
+        found.append(f"{org.CENTRAL} has no tag ruleset of its own on the engine's tags (`vN`, `vN-next`): the writing App (org.yml `bot`) is not refused there; create one, which `sync-repos.py tag-bypass` then keeps")
+    return found
+
+
+def release_app_id(run=None):
+    """dilux-release's App id, from org.yml `identities.release.id`, else GitHub."""
+    rel = identity("release")
+    if rel.get("id"):
+        return int(rel["id"])
+    if not rel.get("app"):
+        raise ValueError("org.yml names no `identities.release.app` (#1529)")
+    out = (run or gh)("api", f"apps/{rel['app']}", "--jq", ".id")
+    return int(out.stdout.strip())
+
+
+def central_rulesets():
+    """Every ruleset that applies to the central repository: its own and
+    the organisation's."""
+    return rulesets(org.CENTRAL) + [r for r in (org_rulesets() or []) if r.get("target") == "tag"]
+
+
+def sync_tag_bypass(dry, run=None, every=None, release_id=None):
+    """Each ruleset on the engine's moving tags written with
+    engine_tag_bypass (#1529)."""
+    run = run or gh
+    release_id = release_id or release_app_id(run)
+    for r in every if every is not None else central_rulesets():
+        if not covers_engine_tags(r):
+            continue
+        want = engine_tag_bypass(r, release_id)
+        if _bypass_key(want) == _bypass_key(r.get("bypass_actors")):
+            continue
+        where = f"orgs/{ORG}" if r.get("source_type") == "Organization" else f"repos/{org.CENTRAL}"
+        if dry:
+            print(f"  would let only dilux-release's App ({release_id}) bypass \"{r['name']}\" among Apps")
+            continue
+        run("api", "-X", "PUT", f"{where}/rulesets/{r['id']}", "--input", "-", input_text=json.dumps(dict(writable(r), bypass_actors=want)))
+        print(f"  \"{r['name']}\": dilux-release's App ({release_id}) bypasses it")
 
 
 def org_drift_security(conf):
@@ -5251,6 +5355,44 @@ def environments_test(check):
     check("#1529 C3: a dry run writes nothing", all(" -X " not in c for c, _ in calls), calls)
 
 
+def tag_bypass_test(check):
+    """#1529 C4: the engine's moving tags (`v7`, `v7-next`) are moved by
+    dilux-release alone. The central repository's own tag rulesets that
+    cover them let no App but dilux-release bypass them (dilux-bot leaves);
+    an organisation's tag ruleset that covers them lets dilux-release too,
+    and keeps the others (the products' releases are a follow-up)."""
+    rel, bot = 777, 5055857
+    tags = {"include": ["refs/tags/v7", "refs/tags/v7-next"], "exclude": []}
+    own = {"id": 26336770, "name": "version tag creation", "target": "tag", "source_type": "Repository", "enforcement": "active",
+           "conditions": {"ref_name": tags}, "rules": [{"type": "update"}],
+           "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"},
+                             {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]}
+    orgr = {"id": 9, "name": "org: release tags", "target": "tag", "source_type": "Organization", "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}}, "rules": [{"type": "deletion"}],
+            "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"}]}
+    branch = {"id": 3, "name": "org: main", "target": "branch", "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}}, "bypass_actors": []}
+    other = {"id": 4, "name": "plugin tags", "target": "tag", "source_type": "Repository", "conditions": {"ref_name": {"include": ["refs/tags/1.*"]}},
+             "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"}]}
+    check("#1529 C4: a tag ruleset on v7 covers the engine's tags", covers_engine_tags(own) and covers_engine_tags(orgr), "")
+    check("#1529 C4: a branch ruleset or one on other tags does not", not covers_engine_tags(branch) and not covers_engine_tags(other), "")
+    got = engine_tag_bypass(own, rel)
+    check("#1529 C4: dilux-bot leaves the central repository's tag ruleset, dilux-release joins, a role stays",
+          sorted((a["actor_type"], a["actor_id"]) for a in got) == [("Integration", rel), ("RepositoryRole", 5)], got)
+    got = engine_tag_bypass(orgr, rel)
+    check("#1529 C4: an organisation's tag ruleset keeps its Apps and lets dilux-release too",
+          sorted(a["actor_id"] for a in got) == sorted([bot, rel]), got)
+    lines = tag_bypass_drift([own, orgr, branch, other], rel)
+    check("#1529 C4: dilux-bot in the bypass of v7 is drift, and dilux-release missing",
+          any("version tag creation" in ln and "5055857" in ln for ln in lines) and any("org: release tags" in ln and "dilux-release" in ln for ln in lines)
+          and not any("plugin tags" in ln or "org: main" in ln for ln in lines), lines)
+    fixed = [dict(own, bypass_actors=engine_tag_bypass(own, rel)), dict(orgr, bypass_actors=engine_tag_bypass(orgr, rel)), branch, other]
+    check("#1529 C4: once written, no drift", tag_bypass_drift(fixed, rel) == [], tag_bypass_drift(fixed, rel))
+    check("#1529 C4: no ruleset of the central repository on v7 is drift",
+          any("no tag ruleset" in ln for ln in tag_bypass_drift([orgr], rel)), tag_bypass_drift([orgr], rel))
+    check("#1529 C4: org.yml names dilux-release, its environment `release`",
+          identity("release") == {"app": "dilux-release", "environment": "release"}, identity("release"))
+
+
 def required_split_test(check):
     """#748 C2: the required workflow split out of "org: main" into "org:
     required workflow", which leaves the test repository out by the test
@@ -6139,14 +6281,14 @@ def self_test():
     # #748: with gh refused, a call org_drift makes that the test does not
     # stand in for fails here, not only on a runner with no token.
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": "Someone-Else"}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: []), \
-            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
+            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".tag_bypass_drift", lambda rs, rid: []), um.patch(__name__ + ".release_app_id", lambda: 1), um.patch(__name__ + ".central_rulesets", lambda: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
         got = org_drift(tconf)
     check("C4 (#739): the drift check asks GitHub about DX_TEST_LOGIN's login, and names it",
           got == ["the test identity someone-else has `write` on plugin: it may accept only in the test repository; take it back to read"], got)
     stale = {"name": MAIN_RULESET, "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}, **property_condition()},
              "rules": [{"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/x.yml", "ref": "refs/tags/v6"}]}}]}
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": ""}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: [stale]), \
-            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), \
+            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".tag_bypass_drift", lambda rs, rid: []), um.patch(__name__ + ".release_app_id", lambda: 1), um.patch(__name__ + ".central_rulesets", lambda: []), \
             um.patch(__name__ + ".test_identity_permissions", lambda names, login: {}):
         got = org_drift({"repos": {}})
     check("#748: the drift check holds the org's rulesets against the current major",
@@ -6329,6 +6471,7 @@ def self_test():
     signed_test(check)
     permissions_test(check)
     environments_test(check)
+    tag_bypass_test(check)
     triggers_test(check)
     # Its fixtures are of a repository "r" repos.yml stands in as listing.
     real_listed = globals()["listed"]
@@ -6670,7 +6813,7 @@ def self_test():
 
 
 MODES = ("labels", "settings", "security", "rulesets", "files", "dependabot", "pre-pr", "own-checks", "merge-queue", "callers", "project", "i18n",
-         "environments", "all", "adopt", "pending", "check", "retire-labels")
+         "environments", "tag-bypass", "all", "adopt", "pending", "check", "retire-labels")
 
 
 GUARD_SECONDS = 3600
@@ -6771,9 +6914,12 @@ def main(argv):
             return 1
         print("\n".join(names or []))
         return 0
-    if what == "environments":
+    if what in ("environments", "tag-bypass"):
         try:
-            sync_environments(environments_conf(org.load()), dry)
+            if what == "environments":
+                sync_environments(environments_conf(org.load()), dry)
+            else:
+                sync_tag_bypass(dry)
         except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
             print(f"  failed: {exc}")
             return 1
