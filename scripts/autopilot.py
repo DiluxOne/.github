@@ -7357,7 +7357,8 @@ def head_check_steps(required, runs, busy, notes=None):
     `busy`, the head's workflow runs (dicts: id, status, conclusion,
     run_attempt, url, jobs; None unread). Returns one dict per check that
     needs something: `step` is
-    - `rerun` (`target` `job` with `id`, or `run` with `id`): a check
+    - `rerun` (`target` `job` with `id` and its `run_id`, or `run` with
+      `id`): a check
       cancelled or timed out with no test failed, or a required one absent
       with nothing queued or running, below CANCELLED_TRIES attempts; a
       failed one below FAILED_TRIES;
@@ -7412,7 +7413,7 @@ def head_check_steps(required, runs, busy, notes=None):
         runner = concl in FAILED_CONCLUSIONS and rerunnable(last.get("log")) and test_failed(last.get("log")) is False
         if (concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False) or runner:
             if len(tries) < CANCELLED_TRIES:
-                steps.append(dict(base, step="rerun", target="job", id=last.get("id"),
+                steps.append(dict(base, step="rerun", target="job", id=last.get("id"), run_id=last.get("run_id"),
                                   why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'failed on an error of the runner' if runner else 'was cancelled'} with no test failed "
                                       f"(attempt {len(tries)} of {CANCELLED_TRIES}): it runs again"))
             else:
@@ -7424,7 +7425,7 @@ def head_check_steps(required, runs, busy, notes=None):
         if concl in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS:
             failed = [t for t in tries if str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS]
             if len(failed) < FAILED_TRIES and len(tries) < CANCELLED_TRIES:
-                steps.append(dict(base, step="rerun", target="job", id=last.get("id"),
+                steps.append(dict(base, step="rerun", target="job", id=last.get("id"), run_id=last.get("run_id"),
                                   why=f"`{name}` failed (attempt {len(tries)}): it runs once more at the same head"))
             else:
                 steps.append(dict(base, step="fix", limit=last.get("limit"),
@@ -13939,29 +13940,56 @@ def red_checks_of(steps):
             if isinstance(s, dict) and s.get("step") == "fix"]
 
 
+def _refused(err, why):
+    """Whether GitHub refused a re-run (HTTP 403) for WHY, a part of its
+    message (#1493)."""
+    return "403" in str(err) and why in str(err).lower()
+
+
 def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     """What the sweep does with head_check_steps' answer (#1392): every
-    `rerun` posted once (a job's, or a whole run's), the `fix` steps'
+    `rerun` posted once (a job's, or a whole run's; two failed jobs or more
+    of one run, and a job whose run has a later attempt, through that run's
+    `rerun-failed-jobs`, #1493: GitHub refuses the second job of a run
+    already running, which is no failure here), the `fix` steps'
     checks on the issue's board (`red_checks`, with the head) with their
     output in `red_checks_log`, and a `passed-second` on the pull request's
     board. One line per act on stdout. Returns the acts that failed."""
     call = call or gh
     board = board or set_board
     failed = []
-    done = set()
-    for s in steps or []:
-        if not isinstance(s, dict) or s.get("step") != "rerun" or not s.get("id"):
-            continue
-        what = "jobs" if s.get("target") == "job" else "runs"
-        if (what, s["id"]) in done:
-            continue
-        done.add((what, s["id"]))
+    reruns = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")]
+    whole = {s["id"] for s in reruns if s.get("target") != "job"}
+    by_run = collections.Counter(run for run, _ in {(s.get("run_id"), s["id"]) for s in reruns if s.get("target") == "job" and s.get("run_id")})
+    asks = collections.OrderedDict()
+    for s in reruns:
+        run = s.get("run_id")
+        if s.get("target") != "job":
+            path = f"runs/{s['id']}/rerun"
+        elif run in whole:
+            path = f"runs/{run}/rerun"
+        elif by_run[run] > 1:
+            path = f"runs/{run}/rerun-failed-jobs"
+        else:
+            path = f"jobs/{s['id']}/rerun"
+        asks.setdefault(path, []).append(s)
+    for path, of in asks.items():
+        names = ", ".join(dict.fromkeys(f"`{s.get('check')}`" for s in of))
         try:
-            call("api", "-X", "POST", f"repos/{repo}/actions/{what}/{s['id']}/rerun")
-            print(f"{repo}#{pr}: re-ran `{s.get('check')}` ({what[:-1]} {s['id']}, {s.get('url') or 'no link'}): {s.get('why')}")
+            try:
+                call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
+            except RuntimeError as err:
+                if not (path.startswith("jobs/") and of[0].get("run_id") and _refused(err, "current attempt")):
+                    raise
+                path = f"runs/{of[0]['run_id']}/rerun-failed-jobs"
+                call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
+            print(f"{repo}#{pr}: re-ran {names} ({path}, {of[0].get('url') or 'no link'}): {'; '.join(dict.fromkeys(str(s.get('why')) for s in of))}")
         except RuntimeError as err:
-            print(f"::warning::{repo}#{pr}: `{s.get('check')}` could not be re-run ({str(err)[:200]}); the next sweep tries again.")
-            failed.append(s.get("check"))
+            if _refused(err, "already running"):
+                print(f"{repo}#{pr}: {names}: the run is already running ({path}): nothing to ask.")
+                continue
+            print(f"::warning::{repo}#{pr}: {names} could not be re-run ({str(err)[:200]}); the next sweep tries again.")
+            failed.extend(dict.fromkeys(s.get("check") for s in of))
     red = red_checks_of(steps)
     if red and issue:
         log = "\n\n".join(f"### {s.get('check')} ({s.get('conclusion')}, {s.get('url')})\n\n{scrub(str(s.get('output') or ''))[-LOG_TAIL:]}"
