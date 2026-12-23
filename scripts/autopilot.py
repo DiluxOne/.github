@@ -11467,8 +11467,44 @@ def issue_comments(repo, number):
     return [c for page in pages for c in page]
 
 
+def closing_refs(pr):
+    """The issues a pull request closes: GitHub's `closingIssuesReferences`,
+    or, when it gives none for the autopilot's own (autopilots_own, its
+    branch in the repository), the one issue that every `Closes #n` line of
+    its body and its branch's number both name (#1580: GitHub had not linked
+    DiluxOne/diluxone-fm#600). None when they do not agree. Pure."""
+    refs = pr.get("closingIssuesReferences") or []
+    if refs or not autopilots_own(pr) or pr.get("isCrossRepository") is not False:
+        return refs
+    named = set(re.findall(r"(?im)^closes #(\d+)\b", pr.get("body") or ""))
+    branch = re.match(r"[a-z]+/(\d+)-", pr.get("headRefName") or "")
+    return [{"number": int(branch.group(1))}] if branch and named == {branch.group(1)} else []
+
+
+# What closing_refs reads.
+CLOSING_FIELDS = ("closingIssuesReferences", "author", "labels", "body", "headRefName", "isCrossRepository")
+
+
+def unlinked_pr(repo, number, read=None):
+    """The autopilot's own open pull request that GitHub did not link to
+    issue NUMBER and closing_refs says closes it (#1580), the newest, or
+    None. For autopilot.yml, when GitHub lists none for the issue. Raises
+    when the list could not be read, or reached its cap."""
+    prs = open_prs(read, repo, "--label", "autopilot", fields=",".join(("number", *CLOSING_FIELDS)))
+    mine = [int(p["number"]) for p in prs if not p.get("closingIssuesReferences") and [i["number"] for i in closing_refs(p)] == [int(number)]]
+    if not mine and len(prs) >= OPEN_PRS_CAP:
+        raise RuntimeError(f"the open autopilot pull requests reached the cap of {OPEN_PRS_CAP}")
+    return max(mine, default=None)
+
+
 def pr_json(repo, pr, fields):
-    return json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", fields))
+    """`gh pr view`'s FIELDS of a pull request, the issues it closes as
+    closing_refs gives them."""
+    names = fields.split(",")
+    if "closingIssuesReferences" not in names:
+        return json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", fields))
+    got = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", ",".join(dict.fromkeys([*names, *CLOSING_FIELDS]))))
+    return dict(got, closingIssuesReferences=closing_refs(got))
 
 
 def set_body(repo, pr, body):
@@ -15917,6 +15953,31 @@ def main(argv):
             return 2
         print(f"{repo}#{pr}: {'tried again' if what == 'retry' else 'not tried again'}: {why}")
         return 0 if what == "retry" else 1
+    if argv[:1] == ["closing-refs"]:
+        # #1580: the pull request on stdin (`gh pr view --json`), for
+        # autopilot-sweep.yml: the issues it closes (closing_refs), as JSON.
+        print(json.dumps(closing_refs(json.load(sys.stdin))))
+        return 0
+    if argv[:1] == ["closing-issue"]:
+        # #1580: the first issue pull request PR closes (closing_refs), or
+        # nothing; exit 2, with a warning, when it could not be read.
+        try:
+            refs = pr_json(repo, pr, "closingIssuesReferences")["closingIssuesReferences"]
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::#{pr}: the issue it closes could not be read ({str(err)[:200]})", file=sys.stderr)
+            return 2
+        print(refs[0]["number"] if refs else "")
+        return 0
+    if argv[:1] == ["unlinked-pr"]:
+        # #1580: the autopilot's open pull request for issue NUMBER that
+        # GitHub did not link to it (unlinked_pr), or nothing; exit 2, with
+        # a warning, when it could not be read.
+        try:
+            print(unlinked_pr(repo, os.environ["NUMBER"]) or "")
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::whether an unlinked pull request closes the issue could not be read ({str(err)[:200]})", file=sys.stderr)
+            return 2
+        return 0
     if argv[:1] == ["in-merge-queue"]:
         # #1426: `in-merge-queue` prints `true` or `false` for pull request
         # PR of GITHUB_REPOSITORY (in_merge_queue); exit 2, with a warning,
