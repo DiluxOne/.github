@@ -265,9 +265,9 @@ jobs:
     # Before the decision (#353): when a person opens an issue, or edits one
     # that is not accepted yet, the same check labels it
     # `awaiting-acceptance` or `incomplete` and says what is missing; it
-    # never touches `accepted` then; a maintainer's own complete Bug it
-    # leaves to the triage, which accepts it with its writing (#564). A
-    # bot's issue (a lane's) is left alone,
+    # never touches `accepted` then, whoever wrote it: a Bug written with
+    # the maintain or admin role waits for who-decides like any other
+    # (#1508). A bot's issue (a lane's) is left alone,
     # and so is a report the reproduction confirmed and handed to its lane
     # (#427): `bug:confirmed` with both labels taken off. With the lane
     # closed, the labels stay and the report still waits for a maintainer.
@@ -461,12 +461,6 @@ jobs:
           echo "ready=$ready" >> "$GITHUB_OUTPUT"
           echo "$text"
           [ -n "$GH_TOKEN" ] || { echo "No bot key: the result stays in this log."; exit 0; }
-          # A maintainer's own Bug, complete (C2, #564): the triage accepts
-          # it with its writing (issue-triage.yml, the `own` job), so it is
-          # never left `awaiting-acceptance` here.
-          if [ "$ACTION" = opened ] && [ "$ready" = true ] && [ "$(bash .dx-central/scripts/triage-act.sh own-bug-check)" = yes ]; then
-            echo "A maintainer's own Bug: the triage accepts it with its writing."; exit 0
-          fi
           # The fit check (#1347): a PRD that follows the schema, before any
           # acceptance, is `awaiting-acceptance` only once the `fit` job read
           # the repository and found it can be built as written; that job
@@ -550,7 +544,7 @@ jobs:
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label needs-triage >/dev/null 2>&1 || true
           # A Spec already on the issue passes G3 before the seal (#1202,
           # receipts.py seal-prd exits 3 with its errors): one that fails is
-          # neither sealed nor accepted, as a maintainer's own Bug (C4):
+          # neither sealed nor accepted (#1202 C4):
           # `accepted` comes off, `awaiting-acceptance` goes on, and one
           # comment says what G3 needs. Its kind is none here (no checkout
           # of the repository): the threat trigger's organisation entries apply.
@@ -875,8 +869,8 @@ jobs:
           # sealed first (how `answer`, the comment's URL), as the `answer`
           # job does, so the `unseal` run of this edit reads it as sealed and
           # the acceptance stays; the seal it replaces is kept, to put back
-          # if the body is not edited. A maintainer's own Bug keeps `own-bug`
-          # (receipts.py answer_seal_who).
+          # if the body is not edited. A maintainer's own Bug sealed before
+          # #1508 keeps `own-bug` (receipts.py answer_seal_who).
           if [ "$ACCEPTED" = true ]; then
             rc=0; BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py last-seal > "$RUNNER_TEMP/prev-seal.json" || rc=$?
             [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's last seal could not be read (exit $rc): the answers are not written into it."; exit 0; }
@@ -1163,7 +1157,7 @@ jobs:
   # edit try, so a Spec the continue appended meanwhile is kept (#1384);
   # if the PRD changed meanwhile, or the edit still fails after 3 tries, the
   # seal it replaced is written again, receipts.py reseal-prd, and the issue
-  # says so; on a maintainer's own Bug (#564) the seal
+  # says so; on a maintainer's own Bug sealed before #1508 (#564) the seal
   # stays `own-bug` in its author's name, the answer's URL and who answered
   # beside it, since that seal is its only acceptance (receipts.py
   # answer_seal_who). So the acceptance stays: the `unseal` job

@@ -11,10 +11,9 @@ it.
 C3 (#1304): a workflow patch on the board waits on no person, so an answer
 in words on its pull request is a hint like any other: review-reply.yml's
 answer job leaves the patch to the engine.
-C4: a maintainer's own Bug accepted with its writing is checked as G3
-checks it (`issue-schema.py check --stage spec`) before its PRD is sealed:
-a Spec that fails is not sealed nor accepted, and the issue says what G3
-needs."""
+C4: a maintainer's own Bug accepted with its writing was checked as G3
+checks it before its PRD was sealed; #1508 retired that path (the triage
+reads such a Bug as any other), and its test with it."""
 import importlib.util
 import json
 import re
@@ -296,55 +295,6 @@ src/loader.py
 - C1 → tests/test_loader.py::test_c1
 - C2 → tests/test_loader.py::test_c2
 """
-SPEC_BAD = SPEC_OK.replace("- C2 → tests/test_loader.py::test_c2\n", "")
-
-
-def accept_own(tmp_path, body, kind=""):
-    """triage-act.sh own-bug, as issue-triage.yml's `own` job runs it, for a
-    Bug its admin author wrote with BODY; gh and who-decides stood in, the
-    seal in RECEIPTS_FIXTURE."""
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    seals = tmp_path / "seals"
-    seals.mkdir()
-    (tmp_path / "body.md").write_text(body, encoding="utf-8")
-    decider = tmp_path / "deciders.py"
-    decider.write_text("import sys\nprint('ok')\nsys.exit(0)\n", encoding="utf-8")
-    gh = ('case "$*" in\n'
-          "  'api repos/o/r/issues/7 --jq'*) echo Bug ;;\n"
-          "  'api repos/o/r/collaborators/boss/permission'*) echo admin ;;\n"
-          "  *) : ;;\n"
-          "esac\n")
-    own = {"run": 'BODY="$BODY_FILE" bash .dx-central/scripts/triage-act.sh own-bug'}
-    ran = run(own, tmp_path, stubs={"gh": gh},
-              env={"BODY_FILE": str(tmp_path / "body.md"), "AUTHOR": "boss", "NUMBER": "7", "GH_TOKEN": "t",
-                   "DECIDERS_PY": str(decider), "RECEIPTS_FIXTURE": str(seals), "KIND": kind, "AUTOPILOT_JSON": "null", "LABELS_JSON": "[]", "HELD": ""})
-    assert ran.code == 0, ran.stdout + ran.stderr
-    sealed = sorted(p.name for p in seals.rglob("prd-*.json"))
-    return ran, sealed
-
-
-def test_c4_accept_with_writing_checks_spec_before_seal(tmp_path):
-    ran, sealed = accept_own(tmp_path / "bad", BUG + SPEC_BAD)
-    assert ran.output.get("own") == "true"
-    assert ran.output.get("accepted") == "false", "a Spec that fails G3 was accepted with its writing"
-    assert sealed == [], "a Spec that fails G3 was sealed"
-    assert not [c for c in ran.of("gh") if c[:2] == ["issue", "edit"] and "accepted" in c], ran.calls
-    said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
-    assert "G3" in said and "no test named for C2" in said, said
-    # G3's threat trigger too: a Spec that touches a workflow needs its threats.
-    ran, sealed = accept_own(tmp_path / "threats", BUG + SPEC_OK.replace("src/loader.py", ".github/workflows/ci.yml"))
-    assert ran.output.get("accepted") == "false" and sealed == [], ran.calls
-    assert any("Spec: threats" in " ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"]), ran.calls
-    # A check that cannot run (a kind with no pack) is no G3 verdict: no
-    # seal, and the reply says the seal failed, not what G3 needs.
-    ran, sealed = accept_own(tmp_path / "crash", BUG + SPEC_OK, kind="no-such-kind")
-    said = " ".join(" ".join(c) for c in ran.of("gh") if c[:2] == ["issue", "comment"])
-    assert ran.output.get("accepted") == "false" and sealed == [] and "could not be sealed" in said and "G3 needs" not in said, said
-    # A Spec that passes G3, or none yet (the autopilot writes it), is
-    # accepted with its writing and sealed, as before.
-    for name, body in (("good", BUG + SPEC_OK), ("none", BUG)):
-        ran, sealed = accept_own(tmp_path / name, body)
-        assert ran.output.get("accepted") == "true" and sealed, (name, ran.stdout, ran.stderr, ran.calls)
 
 
 # --- the review's findings on #1209: the seal's time, dated answers, every seal path

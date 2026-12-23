@@ -1,9 +1,10 @@
-"""A maintainer's own Bug (C2, #564): the triage never classifies it (so no
-reproduction, and nothing of one on its board's state, #801);
-complete, it is accepted with its writing, sealed in its author's name, and
-the autopilot starts on it; the G1 check leaves it to the triage. Both the
-triage and the autopilot accept it only for an author `who-decides` lets
-add `accepted` (#624)."""
+"""#1508: a Bug written with the maintain or admin role goes the outside
+reporter's way. The triage answers it and its verdict starts the
+reproduction (C1); reproduced, the `bugfix-reproduced` lane accepts it with
+its test's SHA-256 in the PRD (C2); not reproduced, the G1 check sends it to
+the fit check and it waits for who-decides (C3); a Feature's path is
+unchanged (C4). The readers of an `own-bug` seal (#564, #624) stay, for
+issues already accepted that way."""
 import importlib.util
 import subprocess
 from pathlib import Path
@@ -31,67 +32,84 @@ def jobs(name):
     return yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))["jobs"]
 
 
-def test_the_own_job_runs_first_and_accepts_with_a_token_that_seals():
+# #1508 C1: a Bug written with the maintain or admin role goes the outside
+# reporter's way: the triage answers it and its verdict starts the
+# reproduction; nothing accepts it with its writing.
+OPENED_BY_ADMIN = {"github.event_name": "issues", "github.event.action": "opened", "github.event.issue.user.type": "User",
+                   "github.event.issue.labels.*.name": [], "github.event.issue.user.login": "boss"}
+
+
+def test_c1_no_own_job_and_the_triage_answers_an_admins_bug():
     triage = jobs("issue-triage.yml")
-    own = triage["own"]
-    assert "github.event.action == 'opened'" in own["if"] and "github.event.issue.user.type != 'Bot'" in own["if"]
-    token = next(s for s in own["steps"] if s.get("id") == "bot")["with"]
-    assert token["permission-contents"] == "write", "the seal goes on the receipts branch"
-    step = next(s for s in own["steps"] if s.get("id") == "own")
-    assert "triage-act.sh own-bug" in step["run"]
-    # The issue's text reaches the script through env:, never ${{ }} in run.
-    assert step["env"]["BODY_TEXT"] == "${{ github.event.issue.body }}" and "${{" not in step["run"]
-    assert step["env"]["AUTHOR"] == "${{ github.event.issue.user.login }}"
-    assert own["outputs"] == {"own": "${{ steps.own.outputs.own }}", "accepted": "${{ steps.own.outputs.accepted }}"}
+    assert "own" not in triage, "a Bug's author's role no longer changes its path (#1508)"
+    job = triage["triage"]
+    assert "own" not in str(job.get("needs", "")), job.get("needs")
+    assert "needs.own" not in job["if"], job["if"]
+    assert steps.evaluate(job["if"], OPENED_BY_ADMIN) is True
+    # Its verdict starts the reproduction: the workflow's `bug` output, which
+    # the caller's repro-triaged job reads.
+    assert job["outputs"]["bug"] == "${{ steps.verdict.outputs.bug }}"
+    caller = jobs("issues.yml")["repro-triaged"]
+    assert caller["needs"] == "triage" and "needs.triage.outputs.bug == 'true'" in caller["if"]
+    assert not any("needs.own" in str(j) for j in triage.values())
 
 
-def test_the_triage_skips_a_maintainers_own_bug_and_runs_when_the_check_failed():
-    triage = jobs("issue-triage.yml")["triage"]
-    assert triage["needs"] == "own"
-    assert triage["if"].startswith("always() && needs.own.outputs.own != 'true' && ")
+def test_c1_triage_act_has_no_own_bug_subcommand():
+    script = (ROOT / "scripts/triage-act.sh").read_text(encoding="utf-8")
+    assert "own-bug)" not in script and "own_accept" not in script
+    assert "ACCEPTED_HOW=own-bug" not in script, "nothing writes a new own-bug seal"
+    assert "skips the outside reporter's triage and reproduction" not in script
 
 
-def test_the_autopilot_starts_on_the_acceptance_it_sealed():
+def test_c1_nothing_still_describes_or_feeds_the_retired_writer():
+    # The review of #1568: the readers of an own-bug seal stay, but no text
+    # of this change's files says the path still exists, and no test feeds
+    # the removed job. autopilot.yml and autopilot.py are left to the open
+    # pull requests that change them (#1462).
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        if path.name != Path(__file__).name:
+            assert "needs.own.outputs" not in path.read_text(encoding="utf-8"), path
+    assert "as a maintainer's own Bug" not in (ROOT / ".github/workflows/issue-accepted.yml").read_text(encoding="utf-8")
+
+
+def test_c1_the_autopilot_does_not_start_on_an_opened_issue_from_an_own_acceptance():
     auto = jobs("issue-triage.yml")["autopilot"]
-    assert "own" in auto["needs"] and "steer" in auto["needs"]
-    assert "(github.event.action == 'opened' && needs.own.outputs.accepted == 'true')" in auto["if"]
+    assert "own" not in auto["needs"] and "steer" in auto["needs"]
+    assert "needs.own" not in auto["if"]
     # An opened or accepted issue starts; only `autopilot:continue` continues (an edit's mode is edit-start's, #1002).
     expr = steps.EXPR.fullmatch(auto["with"]["mode"]).group(1)
     for action, label, want in (("opened", "", "start"), ("labeled", "accepted", "start"), ("labeled", "autopilot:continue", "continue")):
         ctx = {"github.event.action": action, "github.event.label.name": label, "needs.edit-start.outputs.mode": ""}
         assert steps.evaluate(expr, ctx) == want, (action, label)
+    ctx = {"needs.steer.result": "skipped", "needs.steer.outputs.ok": "", "needs.edit-start.outputs.start": "",
+           "github.event.sender.type": "User", "github.event.sender.login": "boss", "vars.DX_BOT_LOGIN": "dilux-bot",
+           "github.event.issue.title": "It breaks", "github.event.issue.labels": [{"name": "accepted"}],
+           "github.event.label.name": "", **OPENED_BY_ADMIN}
+    assert steps.evaluate(auto["if"], ctx) is False, "an admin's opened Bug does not start the autopilot"
 
 
 PRD = ("### Problem\n\nIt breaks.\n\n### Scope\n\n- Fix it.\n\n### Out of scope\n\n- Nothing.\n\n"
        "### Acceptance criteria\n\n- C1: Given a page, when it loads, then it does not break.\n\n### Criticality\n\nNormal\n")
 
 
-def gh_for(role, comments="echo '[]'"):
-    """A stand-in for gh: issue #7 is a Bug its author holds ROLE on, and
-    COMMENTS answers for its comments."""
+def gh_for(role, comments="echo '[]'", typ="Bug"):
+    """A stand-in for gh: issue #7 is of Type TYP (a Bug), its author holds
+    ROLE on the repository, and COMMENTS answers for its comments."""
     return f"""case "$*" in
   "api graphql"*) echo 2026-11-08T10:00:00Z ;;
   "api repos/o/r/issues/7/comments"*) {comments} ;;
-  "api repos/o/r/issues/7 --jq"*) echo Bug ;;
+  "api repos/o/r/issues/7 --jq"*) echo {typ} ;;
   "api repos/o/r/collaborators/"*) echo {role} ;;
 esac"""
 
 
-def g1_on_opening(tmp_path, role):
+def g1_on_opening(tmp_path, role, typ="Bug"):
     check = step("issue-accepted.yml", "check", job="ready")
     env = {"ACTION": "opened", "AUTHOR": "boss", "BODY": PRD, "GH_TOKEN": "t", "LABEL": "accepted", "NUMBER": "7",
            "SENDER": "boss", "DX_BOT_APP": "dilux-bot", "DECIDERS_FIXTURE": str(tmp_path / "deciders.json")}
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "deciders.json").write_text('{"roles": {}, "codeowners": "", "files": []}')
-    return run(check, tmp_path, env=env, stubs={"gh": gh_for(role)})
-
-
-def test_the_g1_check_on_opening_leaves_it_to_the_triage(tmp_path):
-    ran = g1_on_opening(tmp_path, "admin")
-    assert ran.code == 0, ran.stderr
-    assert ran.output["ready"] == "true"
-    assert not [c for c in ran.of("gh") if c[:2] in (["issue", "edit"], ["issue", "comment"])], ran.calls
-    assert "the triage accepts it with its writing" in ran.stdout
+    return run(check, tmp_path, env=env, stubs={"gh": gh_for(role, typ=typ)})
 
 
 def test_the_g1_check_on_opening_labels_anyone_elses_complete_issue(tmp_path):
@@ -124,57 +142,87 @@ def test_the_autopilot_asks_who_decides_for_the_seals_author(monkeypatch):
     assert asked[0] == ([str(ROOT / "scripts" / "deciders.py"), "may", "accepted", "boss"], "7", "o/r")
 
 
-DECIDER = """#!/usr/bin/env python3
-import os, sys
-open(os.environ["DECIDER_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
-if sys.argv[1] == "who":
-    print("@carol")
-sys.exit(int(os.environ.get("MAY_RC", "0")) if sys.argv[1] == "may" else 0)
-"""
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def own_bug(tmp_path, may_rc):
-    """triage-act.sh own-bug for an admin's complete Bug, with who-decides
-    answering MAY_RC; (gh calls, outputs, the receipts' files, deciders' log)."""
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    decider, log, seals = tmp_path / "deciders.py", tmp_path / "deciders.log", tmp_path / "seals"
-    decider.write_text(DECIDER)
-    log.write_text("")
-    seals.mkdir()
-    (tmp_path / "prd.md").write_text(PRD)
-    script = {"run": f'bash "{ROOT}/scripts/triage-act.sh" own-bug'}
-    env = {"DECIDERS_PY": str(decider), "DECIDER_LOG": str(log), "MAY_RC": str(may_rc), "RECEIPTS_FIXTURE": str(seals),
-           "AUTOPILOT_JSON": "null", "LABELS_JSON": "[]", "HELD": "", "NUMBER": "7", "AUTHOR": "boss",
-           "BODY": str(tmp_path / "prd.md"), "GH_TOKEN": "t"}
-    ran = run(script, tmp_path, env=env, stubs={"gh": gh_for("admin", comments=":")}, central=False)
-    files = sorted(str(p.relative_to(seals)) for p in seals.rglob("*") if p.is_file())
-    return ran, files, log.read_text().splitlines()
+def lane_issue_for(report, run_url, sha):
+    """The `bugfix-reproduced` lane's issue issue-repro.yml opens for REPORT
+    once its test failed: dilux-bot's, its PRD from repro-lane.py, the lane
+    label added by dilux-bot."""
+    lane = load("repro_lane_1508", "repro-lane.py").prd(report, run_url, sha, "b" * 40)
+    return {
+        "number": 9, "title": lane["title"], "body": lane["body"], "author": {"login": "dilux-bot"},
+        "labels": {"nodes": [{"name": "lane:bugfix-reproduced"}]},
+        "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "lane:bugfix-reproduced"},
+                                     "actor": {"__typename": "Bot", "login": "dilux-bot"}}]},
+    }
 
 
-def test_own_accept_asks_who_decides_before_it_seals(tmp_path):
-    ran, files, asked = own_bug(tmp_path, 0)
+def test_c2_a_reproduced_admins_bug_is_accepted_by_the_lane_with_its_sha(monkeypatch):
+    autonomy = load("autonomy_1508", "autonomy.py")
+    autopilot = load_autopilot()
+    monkeypatch.setattr(autonomy.org, "APP", "dilux-bot", raising=False)
+    monkeypatch.setattr(autopilot.autonomy.org, "APP", "dilux-bot", raising=False)
+    pol = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {})
+    url, sha = "https://github.com/DiluxOne/x/actions/runs/42", "a" * 64
+    issue = lane_issue_for(7, url, sha)
+    run_ = {"id": 42, "path": ".github/workflows/issues.yml",
+            "referenced_workflows": [{"path": "DiluxOne/.github/.github/workflows/issue-repro.yml@refs/tags/v7"}]}
+    ok, why = autonomy.lane_accepts(pol, issue, run_, "DiluxOne/x", "")
+    assert ok, why
+    lane, why = autopilot.which_lane(pol, issue, run_, "DiluxOne/x", "")
+    assert lane == "bugfix-reproduced", why
+    # The failing test's SHA-256 is in its PRD, as the lane's evidence.
+    ev = load("repro_lane_1508e", "repro-lane.py").evidence(issue["body"])
+    assert ev and ev["sha256"] == sha and str(ev["report"]) == "7", ev
+    # No own-bug seal is needed for it (which_lane gave the lane with none),
+    # and no workflow nor the triage writes one any more (the gate's
+    # self-test still builds one: the readers stay for the seals there are).
+    for f in [ROOT / "scripts/triage-act.sh", *(ROOT / ".github/workflows").glob("*.yml")]:
+        assert "ACCEPTED_HOW=own-bug" not in f.read_text(encoding="utf-8"), f
+
+
+def test_c3_the_g1_check_on_opening_sends_an_admins_bug_to_the_fit_check(tmp_path):
+    ran = g1_on_opening(tmp_path, "admin")
     assert ran.code == 0, ran.stderr
-    assert asked == ["may accepted boss"]
-    assert ran.output == {"own": "true", "accepted": "true"}
-    assert any(f.startswith("issues/7/prd-") for f in files), files
-    assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "accepted"] in ran.of("gh")
+    assert ran.output["ready"] == "true"
+    # #1508: as anyone else's, it goes to the fit check, which labels it
+    # `awaiting-acceptance` for who-decides; nothing leaves it to the triage.
+    assert ran.output.get("fit") == "true", ran.output
+    assert "accepts it with its writing" not in ran.stdout
+    assert not [c for c in ran.of("gh") if "--add-label" in c and "accepted" in c], ran.calls
+    script = (ROOT / "scripts/triage-act.sh").read_text(encoding="utf-8")
+    assert "own-bug-check" not in script and "own_bug()" not in script
+    assert "own-bug-check" not in (ROOT / ".github/workflows/issue-accepted.yml").read_text(encoding="utf-8")
 
 
-def test_own_accept_refused_by_who_decides_neither_seals_nor_accepts(tmp_path):
-    for rc in (1, 2):
-        ran, files, asked = own_bug(tmp_path / str(rc), rc)
-        assert ran.code == 0, ran.stderr
-        assert ran.output == {"own": "true", "accepted": "false"}
-        assert not any(f.startswith("issues/7/prd-") for f in files), files
-        assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "accepted"] not in ran.of("gh")
-        assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "awaiting-acceptance"] in ran.of("gh")
+def test_c3_an_unreproduced_admins_bug_gets_no_lane_without_a_person(monkeypatch):
+    autonomy = load("autonomy_1508c3", "autonomy.py")
+    autopilot = load_autopilot()
+    pol = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {})
+    issue = {"number": 7, "body": PRD, "author": {"login": "boss"}, "labels": {"nodes": [{"name": "awaiting-acceptance"}]},
+             "timelineItems": {"nodes": []}}
+    lane, why = autopilot.which_lane(pol, issue, None, "DiluxOne/x", "")
+    assert lane is None, why
+    # Once a person who-decides adds `accepted`, it is theirs to start.
+    issue["labels"]["nodes"].append({"name": "accepted"})
+    issue["timelineItems"]["nodes"].append({"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "carol"}})
+    assert autopilot.which_lane(pol, issue, None, "DiluxOne/x", "")[0] == autopilot.LANE
 
 
-def test_its_board_carries_no_reproduction(tmp_path):
-    ran, _, _ = own_bug(tmp_path, 0)
+def test_c4_an_admins_feature_follows_todays_path(tmp_path):
+    # G1 on opening: complete, it goes to the fit check, as before.
+    ran = g1_on_opening(tmp_path, "admin", typ="Feature")
     assert ran.code == 0, ran.stderr
-    boards = [c[-1] for c in ran.of("gh") if c[:2] == ["issue", "comment"] and c[-1].startswith("<!-- dx-board -->")]
-    assert len(boards) == 1, ran.calls
-    assert "| G2 Accepted | ✓ by boss" in boards[0]
-    assert "repro" not in boards[0].lower()
-    assert not [c for c in ran.of("gh") if "--add-label" in c and any(l.startswith(("bug:", "repro:", "layer:")) for l in c)]
+    assert ran.output["ready"] == "true" and ran.output.get("fit") == "true", ran.output
+    assert not [c for c in ran.of("gh") if "--add-label" in c and "accepted" in c], ran.calls
+    # And the triage job runs for it, with nothing before it to skip it.
+    triage = jobs("issue-triage.yml")["triage"]
+    assert "needs" not in triage, triage.get("needs")
+    assert steps.evaluate(triage["if"], OPENED_BY_ADMIN) is True
+    # A release issue still skips it, as before (#82).
+    assert steps.evaluate(triage["if"], {**OPENED_BY_ADMIN, "github.event.issue.labels.*.name": ["lane:release"]}) is False
