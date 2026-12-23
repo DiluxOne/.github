@@ -396,6 +396,10 @@ def test_c5_the_causes_with_their_own_pass_keep_it(tmp_path, monkeypatch, key, v
 
 def test_c5_the_agent_s_failed_check_is_recorded_as_its_test(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, {"refusal_fix_head": HEAD, "refusal_fix_kind": "untested"})
+    # The commit is read with git, and "Test first" runs this in a copy with none.
+    mm = w.ap._merge_method()
+    monkeypatch.setattr(mm, "engine_ref", lambda: A)
+    monkeypatch.setattr(w.ap, "_merge_method", lambda: mm)
     w.ap.record_stop("o/r", 8, "test")
     assert w.board().get("stop_kind") == "test"
     # A stop in the round G7's refusal asked for is G7's (diluxone-users-wordpress#328).
@@ -405,7 +409,7 @@ def test_c5_the_agent_s_failed_check_is_recorded_as_its_test(tmp_path, monkeypat
     w.ap.record_stop("o/r", 8, "agent")
     st = w.board()
     assert (st.get("stop_kind"), st.get("stop_head")) == ("agent", HEAD)
-    assert re.fullmatch(r"[0-9a-f]{40}", st.get("stop_ref") or ""), "the engine's commit"
+    assert st.get("stop_ref") == A, "the engine's commit"
 
 
 def test_c5_a_fork_a_person_s_or_an_edited_board_decides_nothing(tmp_path, monkeypatch):
