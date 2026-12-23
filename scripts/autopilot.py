@@ -3547,17 +3547,25 @@ def core_entry(entry):
 
 
 def core_shares(mine, theirs, core):
-    """#1512: whether two lists of entries share the core: both touch the
-    same part of it (org.core_key), and there either one has a whole path
-    (a file named alone, a file that is not Python, a change outside any
-    function) or both name the same `path::function`. Pure."""
+    """#1512, #1553: whether two lists of entries share the core: both touch
+    the same file of it, and there either one has the whole path (the file
+    named alone, a file that is not Python, a change outside any function)
+    or both name the same `path::function`. Under a glob of whole
+    directories, one per owner (org.core_key, #694) or one named (the test
+    repository's, #709), the directory stands for the file. Pure."""
+    import fnmatch
+
+    def directory(path):
+        """The directory of the first `<directory>/**` glob PATH is under."""
+        return next((g[:-3] for g in core or [] if g.endswith("/**") and fnmatch.fnmatchcase(path, g)), "")
+
     def parts(entries):
         out = {}
         for e in entries or []:
             path, func = core_entry(e)
             key = org.core_key(path, core)
             if key is not None:
-                out.setdefault(key, set()).add((path, func))
+                out.setdefault(key or directory(path) or path, set()).add((path, func))
         return out
     a, b = parts(mine), parts(theirs)
     return any(any(f is None for _, f in a[k] | b[k]) or a[k] & b[k] for k in a.keys() & b.keys())
@@ -9584,11 +9592,13 @@ A class on html.
           (asked["action"], asked["for"], asked.get("ask"), "not planned" in asked["why"]), ("wait", "dependency", "o/r#7", True))
     # C11 (#563): one change to the core at a time.
     core = ["scripts/autopilot.py", ".github/workflows/*.yml"]
-    busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": [".github/workflows/issues.yml"]}]}
+    busy = {"spec": True, "core": core, "spec_files": ["scripts/autopilot.py", "docs/x.md"], "others": [{"number": 12, "files": ["README.md"]}, {"number": 7, "files": ["scripts/autopilot.py"]}]}
     step = ns(**busy)
     check("C11: a Spec on the core, with an open autopilot pull request on it, waits for `core` naming that pull request",
           (step["action"], step["for"], step["who"], "#7" in step["why"]), ("wait", "core", "#7", True))
     check("C11: once it merged or closed, the draft opens", nsa(**dict(busy, others=[{"number": 12, "files": ["README.md"]}])), ("draft", "start"))
+    check("#1553: an open pull request on another file of the core holds nothing",
+          nsa(**dict(busy, others=[{"number": 7, "files": [".github/workflows/issues.yml"]}])), ("draft", "start"))
     check("C11: a Spec off the core never waits", nsa(**dict(busy, spec_files=["docs/x.md"])), ("draft", "start"))
     check("C11: before its Spec, the Spec is written", nsa(**dict(busy, spec=False)), ("spec", "start"))
     check("C11: its own pull request is not another", core_busy(["scripts/autopilot.py"], core, [{"number": 7, "files": ["scripts/autopilot.py"]}], mine=7), 0)

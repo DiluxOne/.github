@@ -149,7 +149,7 @@ files:
       limit: globs of the engine's files
       read-by: [scripts/org.py, scripts/autopilot.py]
       issue: "#563, #568, #1512"
-      says: "The engine's core files; while an open autopilot pull request touches one, no other issue whose Spec touches one starts. In a core Python file it is by function (#1512): a Spec names each top-level function it changes as `path::function`, and two pull requests wait for each other only when they change a common function, or one names the whole file (the path alone), changes a line outside any function, or changes a core file that is not Python."
+      says: "The engine's core files; while an open autopilot pull request touches one, no other issue whose Spec touches one starts. In a core Python file it is by function (#1512): a Spec names each top-level function it changes as `path::function`, and two pull requests wait for each other only when they change a common function, or both touch one file that either takes whole: the path alone, a line outside any function, or a file that is not Python. Changes to different core files never wait for each other (#1553)."
     - key: adopted-property
       org: any
       repo: never

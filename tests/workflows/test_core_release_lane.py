@@ -1,6 +1,7 @@
 """#1177 C7: the release lane's files are part of the engine's core
 (org.yml `core:`): an autopilot pull request that changes one holds the
-core, and another issue whose Spec touches the core waits for it."""
+core, and another issue whose Spec touches the same file waits for it
+(#1553)."""
 import importlib.util
 from pathlib import Path
 
@@ -23,4 +24,6 @@ def test_c7_a_pull_request_on_the_release_lane_holds_the_core():
     spec.loader.exec_module(ap)
     core = ap.org.core(ap.org.load())
     for path in LANE:
-        assert ap.core_busy([path], core, [{"number": 12, "files": ["scripts/autopilot.py"]}]) == 12, path
+        assert ap.core_busy([path], core, [{"number": 12, "files": [path]}]) == 12, path
+        # #1553: another file of the core holds it no more.
+        assert ap.core_busy([path], core, [{"number": 12, "files": ["scripts/autopilot.py"]}]) == 0, path
