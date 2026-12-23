@@ -3,7 +3,8 @@ workflows, workflow templates, scripts, review profiles and policies name
 neither DiluxOne's App, nor its maintainers, catalog, security repository
 or repositories; those live in org.yml and repos.yml, which another
 organisation replaces with its own. `settings.py org-free` searches for
-them, leaving out comments, self-tests, tests/ and scripts/fixtures/."""
+them, leaving out comments, self-tests, tests/, scripts/fixtures/ and the
+pinned upstream copy in scripts/families/."""
 import shutil
 import subprocess
 from pathlib import Path
@@ -95,3 +96,17 @@ def test_the_organisations_own_files_and_tests_are_not_searched(tree):
     (tree / "scripts" / "fixtures" / "x.json").write_text('{"author": "dilux-bot"}\n', encoding="utf-8")
     out = org_free(tree)
     assert out.returncode == 0, out.stdout
+
+
+def test_the_pinned_upstream_copy_is_not_searched_and_its_reader_is(tree):
+    """scripts/families/ is an upstream's copy, pinned file by file by its
+    sha256 (#1367): it is never edited here, so the upstream it names is not
+    the engine naming the organisation, and `scripts/families.py verify`
+    fails on any change to it. The engine's own reader beside it is still
+    searched."""
+    copy = tree / "scripts" / "families"
+    (copy / "schema.json").write_text('{"$id": "https://example.org/dilux-bot"}\n', encoding="utf-8")
+    (tree / "scripts" / "families.py").write_text('BOT = "dilux-bot"\n', encoding="utf-8")
+    out = org_free(tree)
+    assert "scripts/families/" not in out.stdout
+    assert "scripts/families.py:1: dilux-bot" in out.stdout
