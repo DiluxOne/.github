@@ -49,11 +49,10 @@ name: Issue triage
 # and it starts, as for any bug report.
 #
 # It never adds `accepted`: only a person accepts an issue, and the
-# accepted-issue gate (scripts/issue-gate.sh) ignores a label a bot added,
-# but for a maintainer's own Bug (#564, the `own` job), which its author's
-# writing accepts when `who-decides` lets its author add `accepted` (#624):
-# the bot adds the label after sealing the PRD in the author's name, and
-# that seal is what the gate and the autopilot read.
+# accepted-issue gate (scripts/issue-gate.sh) ignores a label a bot added.
+# A Bug written with the maintain or admin role is no exception (#1508,
+# which retired #564's acceptance with its writing): the triage answers it
+# and the reproduction runs, as for an outside reporter's.
 # An issue with no Type gets the category's; a bug report it reads as a
 # request (enhancement, planned, pro-feature) is retyped Feature and the
 # reply says so (#84): no reproduction starts, no `fix` can close it, and it
@@ -170,69 +169,15 @@ env:
   DX_BOT_ID: ${{ vars.DX_BOT_ID }}
 
 jobs:
-  # A maintainer's own Bug (C2, #564): a Bug whose author's role on the
-  # repository is maintain or admin is not an outside reporter's report. It
-  # is never classified: no reproduction, so nothing of one on its board. Complete (G1), and its author one
-  # `who-decides` lets add `accepted` (#624, scripts/deciders.py), it is
-  # accepted with its writing: its PRD sealed in its author's name on the
-  # receipts branch, `accepted`, the board, and the autopilot starts below
-  # with no person's step (the gate and the autopilot read that seal as the
-  # author's acceptance, the autopilot asking who-decides again). An author
-  # who-decides does not let accept gets no seal and no `accepted`: it waits
-  # on those who decide, `awaiting-acceptance`, the reply naming them. The
-  # token writes contents for the seal, and reads CODEOWNERS. Incomplete, the G1
-  # check labels it `incomplete` and it waits on its author. Anyone else's
-  # issue, or one whose author's role cannot be read, goes to the triage.
-  own:
-    name: A maintainer's own Bug
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 5
-    if: github.event_name == 'issues' && github.event.action == 'opened' && github.event.issue.user.type != 'Bot' && !contains(github.event.issue.labels.*.name, 'lane:release')
-    outputs:
-      own: ${{ steps.own.outputs.own }}
-      accepted: ${{ steps.own.outputs.accepted }}
-    steps:
-      - name: App token
-        id: bot
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write # the receipts branch, for the seal
-          permission-issues: write
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: DiluxOne/.github
-          ref: ${{ inputs.central-ref || job.workflow_sha }}
-          path: .dx-central
-          persist-credentials: false
-      - name: The organisation's configuration (#197)
-        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
-      - name: Accept it with its writing, when it is one
-        id: own
-        env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
-          SEAL_TOKEN: ${{ steps.bot.outputs.token }}
-          BODY_TEXT: ${{ github.event.issue.body }}
-          AUTHOR: ${{ github.event.issue.user.login }}
-          NUMBER: ${{ github.event.issue.number }}
-          POLICY_REF: ${{ inputs.central-ref || job.workflow_sha }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$BODY_TEXT" > "$RUNNER_TEMP/body.md"
-          BODY="$RUNNER_TEMP/body.md" bash .dx-central/scripts/triage-act.sh own-bug
-
   triage:
     name: Triage
-    needs: own
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 10
     # Not a release issue (#82, `lane:release`): it asks for no answer, only
     # a person's acceptance (issue-accepted.yml).
-    # Not a maintainer's own Bug (#564, the `own` job); one whose check
-    # failed is triaged as any other.
-    if: always() && needs.own.outputs.own != 'true' && github.event_name == 'issues' && github.event.action == 'opened' && github.event.issue.user.type != 'Bot' && !contains(github.event.issue.labels.*.name, 'lane:release')
+    # A Bug written with the maintain or admin role is triaged as any
+    # other (#1508): its author's role does not change its path.
+    if: github.event_name == 'issues' && github.event.action == 'opened' && github.event.issue.user.type != 'Bot' && !contains(github.event.issue.labels.*.name, 'lane:release')
     outputs:
       # Labels and numbers only: what a run that read the paid roadmap
       # produced, handed to the job that writes the public reply.
@@ -849,8 +794,6 @@ jobs:
   reply:
     name: Reply without the paid roadmap
     needs: triage
-    # `triage` runs after `own` (#564) even when that one fails: the reply
-    # follows the triage alone.
     if: "!cancelled() && needs.triage.result == 'success' && needs.triage.outputs.paid == 'true'"
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -1398,11 +1341,10 @@ jobs:
           fi
 
   autopilot:
-    needs: [steer, own, edit-start]
+    needs: [steer, edit-start]
     if: >-
       !cancelled() && (needs.steer.result == 'skipped' || needs.steer.outputs.ok == 'true') &&
       github.event_name == 'issues' && !contains(github.event.issue.labels.*.name, 'lane:release') && (
-        (github.event.action == 'opened' && needs.own.outputs.accepted == 'true') ||
         (github.event.action == 'labeled' && github.event.label.name == 'accepted' && github.event.sender.type != 'Bot') ||
         (github.event.action == 'labeled' && github.event.label.name == 'autopilot:continue' && (github.event.sender.type != 'Bot' || github.event.sender.login == vars.DX_BOT_LOGIN)) ||
         (github.event.action == 'edited' && needs.edit-start.outputs.start == 'true') ||
