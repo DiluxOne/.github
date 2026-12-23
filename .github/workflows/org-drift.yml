@@ -39,6 +39,9 @@ name: Repositories in step
 # Then, under the same guard, the family list's own job checks the
 # organisation's families.yml in the private repository `.families`
 # (#1367, scripts/families.py daily), and reports a failure only there.
+# Beside it, the families the engine proposes (#1368,
+# scripts/family-proposal.py): one proposal issue in `.families`, and a
+# pull request writing families.yml only on a decider's `accepted`.
 #
 # At most once an hour (#1200): the whole engine shares one App budget, so
 # a run dispatched less than an hour after the last one that synced reads and
@@ -366,6 +369,178 @@ jobs:
           fi
           echo "the family check failed, see the private repository" >> "$GITHUB_STEP_SUMMARY"
           echo "::error::the family check failed, see the private repository"
+          exit 1
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.list.outputs.token }}
+        run: |
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
+  # The families the engine proposes (#1368), beside the list's check and
+  # under the same guard, on main alone. It reads every repository for
+  # evidence that one needs another (scripts/family-proposal.py scan, no
+  # model; a repository whose head did not move is not read again), keeps
+  # one proposal issue in `.families` with its table (propose), and opens
+  # one pull request writing families.yml only when someone who decides
+  # added `accepted` to it (accept): nothing writes the list before, and a
+  # person merges that pull request. A model runs only on a decider's new
+  # words, capped by policy/autonomy.yml budgets-usd.families-proposal.
+  # Its tokens are the maintainer's option A: code read-only on every
+  # repository, naming none (a name in `repositories:` would print in this
+  # public log), and writes on `.families` alone. What the script prints
+  # names repositories: it goes to files and the private issue, never here.
+  family-proposal:
+    name: The families the engine proposes
+    needs: drift
+    if: always() && needs.drift.outputs.go == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Inside the workspace: the model may read and write there alone.
+      DIR: ${{ github.workspace }}/.dx-family-proposal
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 30
+        run: bash scripts/gh-wait.sh --install "$TIMEOUT"
+
+      # Every repository's code, read-only, for the evidence.
+      - name: App token (code, every repository)
+        id: code
+        continue-on-error: true # a token that cannot be minted fails the run below
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-metadata: read
+
+      # The list's repository alone: the proposal issue, and the pull
+      # request that writes families.yml once it is accepted.
+      - name: App token (the proposal, the list's repository)
+        id: list
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: .families
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Scan
+        id: scan
+        env:
+          CODE_TOKEN: ${{ steps.code.outputs.token }}
+          FAMILIES_TOKEN: ${{ steps.list.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          rc=0
+          mkdir -p "$DIR"
+          python3 scripts/family-proposal.py scan --dir "$DIR" >"$DIR/run.out" 2>"$DIR/run.err" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" = 0 ] && [ "$(cat "$DIR/ask" 2>/dev/null)" = true ]; then echo "ask=true" >> "$GITHUB_OUTPUT"; fi
+          budget=$(awk '/^budgets-usd:/{b=1;next} b&&/^[^ #]/{b=0} b&&$1=="families-proposal:"{print $2}' policy/autonomy.yml)
+          echo "budget=${budget:-1}" >> "$GITHUB_OUTPUT"
+
+      # Only on a decider's new words (#1368 C6). The model reads the table
+      # and the words from a file and writes its JSON edits into another;
+      # the step after it checks them against the table. Nothing of it is
+      # shown in this public log or summary.
+      - name: The maintainer's words
+        if: steps.scan.outputs.ask == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          github_token: ${{ github.token }}
+          display_report: "false"
+          show_full_output: "false"
+          prompt: |
+            Read the file ${{ env.DIR }}/ask.md, whole, and do what it asks: write the JSON edits into ${{ env.DIR }}/edits.json.
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 6
+            --max-budget-usd ${{ steps.scan.outputs.budget }}
+            --allowedTools "Read,Write"
+            --permission-mode dontAsk
+
+      - name: Propose
+        id: propose
+        if: steps.scan.outputs.rc == '0'
+        env:
+          FAMILIES_TOKEN: ${{ steps.list.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          rc=0
+          python3 scripts/family-proposal.py propose --dir "$DIR" >>"$DIR/run.out" 2>>"$DIR/run.err" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      # The only path to families.yml: a pull request, on a decider's
+      # `accepted`, which a person merges.
+      - name: Accept
+        id: accept
+        if: steps.propose.outputs.rc == '0'
+        env:
+          FAMILIES_TOKEN: ${{ steps.list.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          rc=0
+          python3 scripts/family-proposal.py accept --dir "$DIR" >>"$DIR/run.out" 2>>"$DIR/run.err" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      # A failure names repositories: it is written in one issue of
+      # `.families`, opened or updated on a failure and closed once a run
+      # passes, as the list's check does.
+      - name: The private repository's issue
+        if: always() && steps.list.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.list.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          RC: ${{ steps.scan.outputs.rc == '0' && steps.propose.outputs.rc == '0' && steps.accept.outputs.rc == '0' && '0' || '1' }}
+          TITLE: The family proposal fails its daily run
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --repo "$OWNER/.families" --state open --search "in:title \"$TITLE\"" --json number,title --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty") || open=""
+          if [ "$RC" = 0 ]; then
+            [ -z "$open" ] || gh issue close "$open" --repo "$OWNER/.families" --comment "The family proposal runs again." >/dev/null || true
+            exit 0
+          fi
+          { echo 'The family proposal failed:'; echo; head -c 20000 "$DIR/run.err" 2>/dev/null | sed 's/^/    /' || true; printf '\n<sub>🤖 Daily family proposal · %s</sub>\n' "$(date -u +%Y-%m-%d)"; } > "$DIR/report.md"
+          if [ -n "$open" ]; then
+            gh issue edit "$open" --repo "$OWNER/.families" --body-file "$DIR/report.md" >/dev/null || true
+          else
+            gh issue create --repo "$OWNER/.families" --title "$TITLE" --body-file "$DIR/report.md" >/dev/null || true
+          fi
+
+      - name: Its result
+        if: always()
+        env:
+          RC: ${{ steps.scan.outputs.rc == '0' && steps.propose.outputs.rc == '0' && steps.accept.outputs.rc == '0' && '0' || '1' }}
+        run: |
+          if [ "$RC" = 0 ]; then
+            echo "The family proposal ran." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "the family proposal failed, see the private repository" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::the family proposal failed, see the private repository"
           exit 1
 
       # The job's spend of the App's shared budget, in its summary (#1200).
