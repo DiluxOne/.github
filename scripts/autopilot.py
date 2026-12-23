@@ -2540,6 +2540,78 @@ def stale_verdicts(boards, records, digest):
     return out
 
 
+# G7's answer when the review holds no verdict at the head.
+UNJUDGED = "the review has not judged the acceptance criteria at this head (G6)"
+
+
+def last_record(comments, bot=None):
+    """The last review record dilux-bot's summaries carry, at any head
+    (#1559); None without one. Pure."""
+    bots = (bot,) if bot else (org.APP, org.BOT)
+    found = None
+    for c in comments or []:
+        body = str((c or {}).get("body") or "")
+        if (c.get("user") or {}).get("login") not in bots or not body.startswith(REVIEW_MARK):
+            continue
+        for raw in REVIEW_RECORD.findall(body):
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("sha"):
+                found = record
+    return found
+
+
+def kept_since(repo, last, head, base):
+    """Whether every commit of LAST...HEAD that is not on BASE changes no
+    file or is a merge (#1559): the pull request moved without a change of
+    its own. More commits than GitHub gives in one answer is no. Read
+    without git, a merge's conflicts are not checked: this only asks for a
+    full review, which reads them. A LAST GitHub no longer has (a rebase)
+    is no. Raises when GitHub cannot be read."""
+    try:
+        since = json.loads(gh("api", f"repos/{repo}/compare/{last}...{head}") or "{}")
+    except RuntimeError as err:
+        if "HTTP 404" in str(err):
+            return False
+        raise
+    ours = json.loads(gh("api", f"repos/{repo}/compare/{base}...{head}") or "{}")
+    for got in (since, ours):
+        if int(got.get("total_commits") or 0) > len(got.get("commits") or []):
+            return False
+    if since.get("status") != "ahead":
+        return False
+    mine = {c.get("sha") for c in ours.get("commits") or []}
+    for c in since.get("commits") or []:
+        if c.get("sha") not in mine or len(c.get("parents") or []) > 1:
+            continue
+        if json.loads(gh("api", f"repos/{repo}/commits/{c['sha']}") or "{}").get("files") != []:
+            return False
+    return True
+
+
+def kept_rereview(repo, n, head, base, board):
+    """#1559: the review of pull request N asked for once at HEAD when its
+    decision asked a person only because no verdict is at the head
+    (UNJUDGED), and the head was reached since the last verdict, not
+    blocking, with no change of its own (kept_since): its reviews were
+    spent when an empty commit or a merge of main moved it, before the
+    verdict was carried. `kept_rereview_head` on its board is written after
+    the ask, so one that failed is tried again. True when it asked. Raises
+    when GitHub cannot be read or written."""
+    if board.get("person_merges") != UNJUDGED or board.get("person_merges_head") != head or board.get("kept_rereview_head") == head:
+        return False
+    pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100", "--paginate", "--slurp") or "[]")
+    record = last_record([c for page in pages for c in page])
+    if not record or record["sha"] == head or record.get("blocking") is not False or not kept_since(repo, record["sha"], head, base):
+        return False
+    rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board, force=True)
+    print(f"#{n}: no commit since its verdict of {record['sha'][:7]} changes it, and none is at its head: a full review is asked for, and its decision follows.")
+    set_board(repo, n, "pr", kept_rereview_head=head)
+    return True
+
+
 def stale_rereview(repo, n, head, board, digest):
     """#1391 C7: a full review asked for pull request N at HEAD, whose
     verdict came from another policy, then `verdict_rerun_policy` = DIGEST
@@ -2599,6 +2671,14 @@ def sweep_decision_rerun(repo, latest_ref):
             continue
         if not intact:
             print(f"#{n}: its board was edited by hand: nothing re-run.")
+            continue
+        try:
+            # Never a fork's: its review has no key to run with.
+            if not node.get("isCrossRepository") and kept_rereview(repo, n, head, node.get("baseRefName") or "main", st):
+                continue
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{n}: whether its verdict still holds could not be read, or its review asked for ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
             continue
         what, why = decision_rerun(node, st, latest_ref)
         # #1391 C7: a verdict an older policy gave is decided again, once
@@ -6316,7 +6396,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         # #1548: not a red main's old after-merge criterion (held).
         ids = schema.held(body)
         if ids and criteria_verdict is None:
-            return False, "the review has not judged the acceptance criteria at this head (G6)"
+            return False, UNJUDGED
         unmet = [i for i in ids if not (criteria_verdict or {}).get(i)]
         if unmet:
             return False, f"the review does not find {', '.join(unmet)} met (G6)"
