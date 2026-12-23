@@ -2775,17 +2775,24 @@ def kept_rereview(repo, n, head, base, board):
 PIPELINE_PATH = ".github/workflows/org-pull-request.yml"
 
 
-def rereview_run(repo, node, board):
+# What claude-review.yml has since it reads the description live (#1595).
+LIVE_DESCRIPTION = "steps.description.outputs.body"
+
+
+def rereview_run(repo, node, board, latest_ref):
     """#1595: a review rereview_apply asked for in a product, run. There the
     pipeline is a workflow the organisation's ruleset requires, and no run
     of it follows the edit of a description: its last run at the head runs
     again, whole, so each reusable workflow is the release's (a job alone
     keeps its first run's), once per ask (`rereview_ran`, which an ask
-    clears). For NODE, an open pull request of OPEN_PRS with `review:full`
+    clears). For NODE, an open pull request, with `review:full`
     still on (a review takes it off) whose BOARD's `rereview` names its
     head. This repository's own pull-request-edited.yml runs on the edit.
     A round from before it wrote the ask on the board is known by the
-    refusal it answered (`refusal_fix_kind`: description). True when it
+    refusal it answered (`refusal_fix_kind`: description). The sweep runs
+    main's scripts and the pipeline the latest release's: until the review
+    at LATEST_REF, that release, reads the description live, it would read
+    the event's old one and spend the ask, so the ask waits. True when it
     asked; False when there is nothing to run, or its last run has not
     ended yet. Raises when GitHub cannot be read or refuses."""
     n, head, key = node.get("number"), str(node.get("headRefOid") or ""), str(board.get("rereview") or "")
@@ -2795,6 +2802,10 @@ def rereview_run(repo, node, board):
     if engine_repo(repo) or node.get("isCrossRepository") or "review:full" not in labels or not head:
         return False
     if not key.startswith(f"{head}:") or board.get("rereview_ran") == key:
+        return False
+    if not latest_ref or LIVE_DESCRIPTION not in gh("api", "-H", "Accept: application/vnd.github.raw",
+                                                    f"repos/{org.CENTRAL}/contents/.github/workflows/claude-review.yml?ref={latest_ref}"):
+        print(f"#{n}: the review asked for at its head waits for a release whose review reads the description live (#1595).")
         return False
     runs = [r for r in all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&event=pull_request&per_page=100", "workflow_runs")
             if str(r.get("path") or "").split("@")[0].endswith(PIPELINE_PATH)]
@@ -2878,7 +2889,7 @@ def sweep_decision_rerun(repo, latest_ref):
         try:
             # #1595: a review asked for before is run first. One that cannot
             # be is said, and the rest of this pass still looks at it.
-            if rereview_run(repo, node, st):
+            if rereview_run(repo, node, st, latest_ref):
                 continue
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
             print(f"::warning::#{n}: the review asked for at its head could not be run ({str(err)[:200]}); the next sweep tries again.")

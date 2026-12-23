@@ -24,7 +24,7 @@ def pipeline(n, status="completed", path=PIPE, at="2026-12-23T18:00:00Z"):
 RUNS = [pipeline(9, path=".github/workflows/ci.yml", at="2026-12-23T19:00:00Z"), pipeline(5, at="2026-12-23T17:00:00Z"), pipeline(7)]
 
 
-def sweep(monkeypatch, board=None, labels=("autopilot", "review:full"), runs=RUNS, repo="o/r", fails=0, passes=2, draft=False):
+def sweep(monkeypatch, board=None, labels=("autopilot", "review:full"), runs=RUNS, repo="o/r", fails=0, passes=2, draft=False, released=True, latest="f" * 40):
     """sweep_decision_rerun on pull request #5: the runs it ran again, its
     board, and what each pass could not handle."""
     st = {"rereview": KEY} if board is None else dict(board)
@@ -41,6 +41,9 @@ def sweep(monkeypatch, board=None, labels=("autopilot", "review:full"), runs=RUN
                 raise RuntimeError("HTTP 502")
             again.append(args[3])
             return ""
+        if "/contents/" in args[-1]:
+            assert args[-1] == "repos/DiluxOne/.github/contents/.github/workflows/claude-review.yml?ref=" + "f" * 40
+            return "BODY: ${{ steps.description.outputs.body }}" if released else "BODY: ${{ github.event.pull_request.body }}"
         if f"/actions/runs?head_sha={HEAD}" in args[1]:
             return json.dumps([{"total_count": len(runs), "workflow_runs": runs}])
         raise AssertionError(args)
@@ -50,7 +53,7 @@ def sweep(monkeypatch, board=None, labels=("autopilot", "review:full"), runs=RUN
     monkeypatch.setattr(ap, "set_board", lambda repo, n, item, **keys: st.update(keys))
     monkeypatch.setattr(ap, "checks_done_green", lambda rollup, but_decision=False: True)
     monkeypatch.setattr(ap, "decision_rerun", lambda *a, **k: ("", "nothing waits on a decision"))
-    failed = [ap.sweep_decision_rerun(repo, "f" * 40) for _ in range(passes)]
+    failed = [ap.sweep_decision_rerun(repo, latest) for _ in range(passes)]
     return again, st, failed
 
 
@@ -109,14 +112,21 @@ def test_c2_a_board_that_cannot_be_written_runs_nothing(monkeypatch):
     assert hasattr(ap, "rereview_run"), "nothing runs a review asked for"
     posted = []
     node = {"number": 5, "headRefOid": HEAD, "labels": {"nodes": [{"name": "review:full"}]}}
-    monkeypatch.setattr(ap, "gh", lambda *a, **k: posted.append(a) if "POST" in a else json.dumps([{"workflow_runs": RUNS}]))
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: posted.append(a) if "POST" in a else ap.LIVE_DESCRIPTION if "/contents/" in a[-1] else json.dumps([{"workflow_runs": RUNS}]))
 
     def down(*a, **k):
         raise RuntimeError("HTTP 502")
     monkeypatch.setattr(ap, "set_board", down)
     with pytest.raises(RuntimeError):
-        ap.rereview_run("o/r", node, {"rereview": KEY})
+        ap.rereview_run("o/r", node, {"rereview": KEY}, "f" * 40)
     assert posted == []
+
+
+@pytest.mark.parametrize("case", [{"released": False}, {"latest": ""}], ids=["an older review", "no release read"])
+def test_c5_an_ask_waits_for_the_release_whose_review_reads_the_description(monkeypatch, case):
+    assert sweep(monkeypatch)[0] == ["repos/o/r/actions/runs/7/rerun"]
+    again, st, failed = sweep(monkeypatch, **case)
+    assert again == [] and not st.get("rereview_ran") and failed == [[], []]
 
 
 def test_c4_a_refusal_is_said_and_tried_again(monkeypatch, capsys):
@@ -124,6 +134,12 @@ def test_c4_a_refusal_is_said_and_tried_again(monkeypatch, capsys):
     assert failed == [[5], []] and len(again) == 1 and "::warning::#5" in capsys.readouterr().out
     again, st, failed = sweep(monkeypatch, runs=[])
     assert failed == [[5], [5]] and again == [] and not st.get("rereview_ran")
+
+
+def test_c5_the_mark_the_sweep_looks_for_is_in_the_review():
+    assert hasattr(ap, "LIVE_DESCRIPTION"), "the sweep does not look at the release's review"
+    text = (Path(ap.__file__).resolve().parent.parent / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
+    assert ap.LIVE_DESCRIPTION in text
 
 
 @pytest.mark.parametrize("down,read", [("", "new\nEOF\ntext"), ("1", "the event's")], ids=["read", "unread"])
