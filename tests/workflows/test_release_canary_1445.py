@@ -171,10 +171,10 @@ def test_a_release_with_canaries_and_no_canary_commit_tags_nothing():
         raise AssertionError("no canary commit, yet it released")
 
 
-def canary_run(conclusion="success", status="completed", ref="refs/tags/v7-canary", created="2026-12-20T10:05:00Z", **more):
+def canary_run(conclusion="success", status="completed", tag="v7-canary", created="2026-12-20T10:05:00Z", **more):
     return {"id": 9, "html_url": "https://github.com/O/diluxone-fm/actions/runs/9", "status": status, "conclusion": conclusion,
             "created_at": created, "event": "push", "head_repository": {"full_name": "O/diluxone-fm"},
-            "referenced_workflows": [{"path": f"{CENTRAL}/.github/workflows/issue-triage.yml@{ref.rsplit('/', 1)[-1]}", "ref": ref, "sha": CANARY_SHA}], **more}
+            "referenced_workflows": [{"path": f"{CENTRAL}/.github/workflows/issue-triage.yml@{tag}", "ref": f"refs/tags/{tag}", "sha": CANARY_SHA}], **more}
 
 
 def test_what_counts_as_a_canary_failure():
@@ -190,7 +190,7 @@ def test_what_counts_as_a_canary_failure():
     # #1437: a job failed in the step that counts the items it could not read.
     assert f(canary_run("success", failed_jobs=[{"name": "x / y", "steps": list(lane.READ_STEPS)}]), CENTRAL, "v7")
     # A run that does not call the engine at @v7-canary is not watched.
-    assert not f(canary_run("failure", ref="refs/tags/v7"), CENTRAL, "v7")
+    assert not f(canary_run("failure", tag="v7"), CENTRAL, "v7")
 
 
 class Clock:
