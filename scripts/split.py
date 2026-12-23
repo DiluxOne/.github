@@ -47,13 +47,15 @@ it as completed, or opens one more part with what is missing, at most
                       half way (the next start proposes again, and finds
                       the parts already open by their title)
   split.py whole      `split: {decided: whole, why: WHY}` on NUMBER's board
-  split.py next       the order of NUMBER's parts: each row's state read
-                      from its own repository, the parts whose blockers are
-                      merged started (autopilot-sweep.yml), the table
-                      refreshed; at the cost cap, nothing starts
-  split.py end        once every part is merged: each criterion validated
-                      on main, then the parent closed, one more part opened,
-                      or a person asked
+  split.py next       the order of NUMBER's parts: each row's state and
+                      cost read from its own repository, the parts whose
+                      blockers are merged started (START_WITH=dispatch:
+                      through the sweep's dispatch; else the sweep's own
+                      start pass starts them), the table refreshed; at the
+                      cost cap nothing starts and the board asks once
+  split.py end        `next`, then, once every part is merged, each
+                      criterion validated on main: the parent closed, one
+                      more part opened, or a person asked (autopilot-sweep.yml)
   split.py command    a decider's `/split more|move|new|drop` (TEXT) applied
   split.py --test     self-test, with stand-ins for GitHub
 
@@ -714,6 +716,96 @@ def extra_body(parent_body, missing, parent_ref, n, flow_test=""):
             f"### Criticality\n\n{crit}\n\n{AI}\n")
 
 
+def sweep_pass(split, parent_body, io, lim=None, with_end=True, parent_ref="the parent"):
+    """One pass of the sweep over a split parent: each row's cost and state
+    read from the row's own repository, the parts whose blockers merged
+    started (IO's `start`, when it starts them; the sweep's own start pass
+    does otherwise), the board's one question at the cost cap or for a
+    dropped part's criteria, and with WITH_END, the end once every part is
+    merged. IO: read(repo, n), busy(repo, n), cost(repo, n), start(key),
+    validate(row, criterion), close(), create(title, body) -> n, link(n).
+    Returns (split, waits for the board or None, what it did). Pure but
+    for IO."""
+    lim = lim or limits()
+    said, waits = [], None
+    split = json.loads(json.dumps(split))
+    for r in split.get("parts") or []:
+        try:
+            r["cost"] = float(io["cost"](r["repo"], int(r["number"])) or 0)
+        except Exception:  # noqa: BLE001 - a cost unread keeps the last one read
+            pass
+    split, start, why = next_parts(split, io["read"], io.get("busy"), lim)
+    if why:
+        said.append(why)
+        ask = budget_wait(split, lim)
+        if ask and not split.get("budget_asked"):
+            split["budget_asked"] = True
+            waits = ask
+    for key in start:
+        if io.get("start") and io["start"](key):
+            next(r for r in split["parts"] if r["key"] == key)["state"] = "started"
+            said.append(f"{key}: started")
+        else:
+            said.append(f"{key}: ready, the sweep's start pass starts it")
+    ids = list(criteria(parent_body))
+    left = unowned(split, ids)
+    if left and any(r.get("state") == "dropped" for r in split.get("parts") or []) and split.get("dropped_asked") != left:
+        # A part closed without merging: the board asks once where its
+        # criteria go; the parent never closes with one unowned.
+        split["dropped_asked"] = left
+        waits = {"role": "whoever decides here", "what": (
+            f"{', '.join(left)} have no part since one closed without merging: `/split move {' '.join(left)} to #N` (an open part), "
+            f"`/split new` (one more part with them) or `/split drop {left[0]}: <reason>`.")}
+    if not with_end:
+        return split, waits, said
+    action, detail = end(split, ids, io["validate"], lim)
+    said.append(f"end: {action} {', '.join(detail)}".strip())
+    if action == "close":
+        io["close"]()
+        split["closed"] = True
+    elif action == "extra":
+        n = io["create"]("What is missing on main", extra_body(parent_body, detail, parent_ref, int(split.get("extra_parts") or 0) + 1, split.get("flow_test")))
+        io["link"](n)
+        repo = split["parts"][0]["repo"] if split.get("parts") else ""
+        split["extra_parts"] = int(split.get("extra_parts") or 0) + 1
+        split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
+                               "criteria": detail, "depends_on": [], "state": "open", "cost": 0})
+        split["carrier"] = ref_of(repo, n)
+    elif action == "ask" and split.get("end_asked") != detail and not waits:
+        split["end_asked"] = detail
+        waits = {"role": "whoever decides here", "what": (
+            f"{', '.join(detail)} are not met on main after {int(split.get('extra_parts') or 0)} extra part(s), or have no part: "
+            f"`/split move {' '.join(detail)} to #N`, `/split new` or `/split drop {detail[0]}: <reason>`.")}
+    return split, waits, said
+
+
+def _pass_io(repo, number, start_with, workflow_ref, flow_test):
+    """sweep_pass's IO on GitHub: every read of a part in the row's own
+    repository, through depends.py's reader."""
+    rd = reader(repo)
+    busy_ids = {}
+
+    def busy(prepo, n):
+        key = ref_of(prepo, n)
+        if key not in busy_ids:
+            ap = _load("autopilot_split", "autopilot.py")
+            busy_ids[key] = bool(ap.runs_busy(prepo, n)) or bool(json.loads(gh("pr", "list", "--repo", prepo, "--search", f"closes #{n}", "--json", "number") or "[]"))
+        return busy_ids[key]
+
+    def start(key):
+        if start_with != "dispatch":
+            return False
+        prepo, n = REF.match(key).groups()
+        gh(*_load("autopilot_split", "autopilot.py").sweep_dispatch(prepo, n, workflow_ref))
+        return True
+    gio = _gh_io(repo, number)
+    return {"read": read_part(rd), "busy": busy, "cost": lambda prepo, n: board_get(prepo, n).get("cost_usd") or 0, "start": start,
+            "validate": _validate(rd, flow_test),
+            "close": lambda: gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment",
+                                f"Every criterion of this issue holds on `main`, and the whole flow's test passed across its parts.\n\n{AI}"),
+            "create": gio["create"], "link": gio["link"]}
+
+
 # --- a decider's commands -------------------------------------------------------------
 
 COMMAND = re.compile(r"^/split\s+(more|new|move|drop)\b(.*)$", re.I | re.M)
@@ -731,7 +823,7 @@ def command(split, text):
     left = unowned(split)
     if verb == "more":
         split["more"] = int(split.get("more") or 0) + 1
-        split["asked"] = None
+        split["budget_asked"] = False
         return split, "more", "the cap is raised once more"
     if verb == "new":
         if not left:
@@ -935,66 +1027,21 @@ def main(argv):
         print(json.dumps(rec))
         return 0
     if cmd in ("next", "end"):
-        lim = load_limits()
         board = board_get(repo, number)
         split = board.get("split") or {}
         if not split.get("parts"):
             print(f"{repo}#{number} has no parts.")
             return 0
         split["parent_cost"] = float(board.get("cost_usd") or 0)
-        rd = reader(repo)
-        # Each row read from its own repository, never this one assumed.
-        for r in split["parts"]:
-            try:
-                r["cost"] = float(board_get(r["repo"], r["number"]).get("cost_usd") or 0)
-            except RuntimeError:
-                pass
-        busy_ids = {}
-
-        def busy(prepo, n):
-            key = ref_of(prepo, n)
-            if key not in busy_ids:
-                ap = _load("autopilot_split", "autopilot.py")
-                busy_ids[key] = bool(ap.runs_busy(prepo, n)) or bool(json.loads(gh("pr", "list", "--repo", prepo, "--search", f"closes #{n}", "--json", "number")))
-            return busy_ids[key]
-        split, start, why = next_parts(split, read_part(rd), busy, lim)
-        ask = budget_wait(split, lim)
+        parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
+        io = _pass_io(repo, number, os.environ.get("START_WITH", "none"), os.environ.get("WORKFLOW_REF", ""), split.get("flow_test") or "")
+        split, waits, said = sweep_pass(split, parent["body"], io, load_limits(), with_end=cmd == "end", parent_ref=ref_of(repo, number))
         changes = {"split": split}
-        if ask and not split.get("asked"):
-            split["asked"] = True
-            changes["waits"] = ask
+        if waits:
+            changes["waits"] = waits
         board_set(repo, number, **changes)
-        if why:
-            print(why)
-        for key in start:
-            prepo, n = REF.match(key).groups()
-            gh(*_load("autopilot_split", "autopilot.py").sweep_dispatch(prepo, n, os.environ.get("WORKFLOW_REF", "")))
-            r = next(x for x in split["parts"] if x["key"] == key)
-            r["state"] = "started"
-            print(f"{key}: started")
-        if start:
-            board_set(repo, number, split=split)
-        if cmd == "end":
-            parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-            action, detail = end(split, list(criteria(parent["body"])), _validate(rd, split.get("flow_test") or ""), lim)
-            print(f"{repo}#{number}: {action} {', '.join(detail)}")
-            if action == "close":
-                gh("issue", "close", str(number), "--repo", repo, "--reason", "completed",
-                   "--comment", f"Every criterion of the parent holds on `main`, and the whole flow's test passed.\n\n{AI}")
-            elif action == "extra":
-                io = _gh_io(repo, number)
-                n = io["create"](f"What is missing of #{number} on main", extra_body(parent["body"], detail, ref_of(repo, number), split.get("extra_parts", 0) + 1, split.get("flow_test")))
-                io["link"](n)
-                split["extra_parts"] = int(split.get("extra_parts") or 0) + 1
-                split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
-                                       "criteria": detail, "depends_on": [], "state": "open", "cost": 0})
-                split["carrier"] = ref_of(repo, n)
-                board_set(repo, number, split=split)
-            elif action == "ask" and split.get("asked") != detail:
-                split["asked"] = detail
-                board_set(repo, number, split=split, waits={"role": "whoever decides here", "what": (
-                    f"{', '.join(detail)} have no part, or are not met on main after {split.get('extra_parts', 0)} extra part(s): "
-                    "`/split move C3 to #N`, `/split new` or `/split drop C3: <reason>`.")})
+        for line in said:
+            print(line)
         return 0
     if cmd == "command":
         board = board_get(repo, number)

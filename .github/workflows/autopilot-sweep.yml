@@ -1068,6 +1068,15 @@ jobs:
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
             board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; continue; }
+            # #1357: a parent split into parts opens no pull request: its
+            # parts' order and its end (scripts/split.py end), each part read
+            # from its row's own repository; the parts themselves start in
+            # this pass, as any accepted issue whose blockers are merged.
+            if [ -f .dx-central/scripts/split.py ] && [ "$(jq '.split.parts? // [] | length' <<<"$board")" != 0 ]; then
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="" python3 .dx-central/scripts/split.py end \
+                || { echo "::warning::$repo#$n: its parts could not be ordered; the next sweep asks again."; failed="$failed $repo#$n"; }
+              continue
+            fi
             # The cheap ones first: the passes above have it, or its lost
             # start was said already (#1438 C3).
             [ "$(jq -r '[.swept_said, .core_wait, .core_started, .rate_limited] | map(select(. != null and . != false and . != "" and . != [])) | length' <<<"$board")" = 0 ] || continue
