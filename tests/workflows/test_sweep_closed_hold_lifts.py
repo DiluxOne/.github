@@ -88,8 +88,10 @@ def sweep(tmp_path, events, labels=("accepted",), prs=PRS, board="{}", timeline=
 
 
 def boards(ran):
-    """What the sweep wrote of the hold on the issue's board."""
-    return [a for c in ran.calls if c[:3] == ["receipts.py", "state", "set"] for a in c[3:] if a.startswith("closed_hold=")]
+    """What the sweep wrote of the hold on the issue's board, None when it
+    took it off."""
+    wrote = [a.removeprefix("closed_hold=") for c in ran.calls if c[:3] == ["receipts.py", "state", "set"] for a in c[3:] if a.startswith("closed_hold=")]
+    return [json.loads(value) if value else None for value in wrote]
 
 
 @pytest.mark.parametrize("decision", [labeled(AFTER), commented(AFTER)], ids=["C1 accepted", "C2 an answer"])
@@ -103,7 +105,7 @@ def test_a_later_decision_starts_it_again(tmp_path, decision):
 
 def test_the_hold_comes_off_the_board_before_it_starts(tmp_path):
     ran = sweep(tmp_path, [labeled(AFTER)], board=json.dumps({"closed_hold": {"pr": 12, "at": CLOSED_AT}}))
-    assert boards(ran) == ["closed_hold="], ran.calls
+    assert boards(ran) == [None], ran.calls
     # Whom it waits on is written again with it.
     assert ["waiting.py", "o/r", "9"] in ran.calls
     first = next(i for i, c in enumerate(ran.calls) if "closed_hold=" in c)
@@ -117,7 +119,7 @@ def test_the_hold_comes_off_the_board_before_it_starts(tmp_path):
 def test_the_hold_stands_and_is_written_on_the_board_once(tmp_path, events):
     ran = sweep(tmp_path, events)
     assert not continued(ran), ran.stdout
-    assert [json.loads(b.split("=", 1)[1]) for b in boards(ran)] == [{"pr": 12, "at": CLOSED_AT}]
+    assert boards(ran) == [{"pr": 12, "at": CLOSED_AT}]
     assert ["waiting.py", "o/r", "9"] in ran.calls
     # Said already: neither the board nor whom it waits on is written again.
     ran = sweep(tmp_path / "again", events, board=json.dumps({"closed_hold": {"at": CLOSED_AT, "pr": 12}}))
