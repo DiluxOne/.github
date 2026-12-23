@@ -60,6 +60,8 @@ NO_SECTION = "this repository declares no family: it works on its own rules"
 ABSENT = "this repository declares a family and the organisation's family list is not found"
 AGAIN = "this repository declares a family and the organisation's family list could not be read: it is asked again on the next sweep"
 READ = "this repository declares a family and the organisation's family list is read"
+# What a private repository's name becomes in anything public.
+PRIVATE = "a private repository of the family"
 
 
 def section(agents_md):
@@ -73,6 +75,28 @@ def section(agents_md):
         if not fenced and line.strip().lower() == HEADING.lower():
             return True
     return False
+
+
+def redact(text, names):
+    """TEXT with every one of NAMES (`owner/repo` or `repo`, the private
+    repositories of the family) replaced by PRIVATE: the full name or the
+    bare one, whole names only, without case; `repo-docs` is another name
+    and stays. Pure."""
+    out = text or ""
+    for name in sorted({n.strip() for n in names or [] if n and n.strip()}, key=len, reverse=True):
+        owner, _, bare = name.rpartition("/")
+        prefix = f"(?:{re.escape(owner)}/)?" if owner else r"(?:[A-Za-z0-9_.-]+/)?"
+        out = re.sub(rf"(?<![A-Za-z0-9_./-]){prefix}{re.escape(bare)}(?![A-Za-z0-9_-])", PRIVATE, out, flags=re.I)
+    return out
+
+
+def private_names(path):
+    """The private repositories' names in the file PATH, one a line (none
+    when PATH is empty or cannot be read): the names a trusted step knows."""
+    try:
+        return [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.startswith("#")] if path else []
+    except OSError:
+        return []
 
 
 def get_file(token, repo, path, opener=None, api=API):
@@ -276,6 +300,9 @@ def _test():
         return op
     check("C5 a private list passes", daily("t", "t", "o", opener=world(True)), (True, []))
     check("C5 a public one fails", daily("t", "t", "o", opener=world(False))[0], False)
+    check("C6 redact, full and bare, whole names only",
+          redact("o/sec and sec, not sec-docs nor o/sec-x", ["o/sec"]), f"{PRIVATE} and {PRIVATE}, not sec-docs nor o/sec-x")
+    check("C6 no names, the text as it is", redact("o/sec", []), "o/sec")
     for f in fails:
         print("FAIL", f)
     print(f"families.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")

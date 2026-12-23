@@ -17,6 +17,10 @@ title, branch or `Closes #`.
   engine-post.py check release --title T [--label L ...] < BODY
   engine-post.py check pull --title T --branch B [--closes N] < BODY
         prints what is wrong, one line each; exit 1 when anything is
+  engine-post.py redact < TEXT
+        TEXT with every private repository of the family hidden (#1367,
+        scripts/families.py redact): the names in the file DX_FAMILY_PRIVATE,
+        one a line, which only a trusted step writes; none, the text as is
   engine-post.py --test     one case per writer: the release lane's bug,
         its watch's bug and its release pull request (release-lane.py), the
         release issue (release-issue.py), the nightly review's bug
@@ -80,11 +84,35 @@ def pull(title, branch, body, closes=None):
     return out
 
 
+def private_names():
+    """#1367: the private repositories of the family a trusted step knows
+    (DX_FAMILY_PRIVATE, a file, one name a line); none by default."""
+    return module("families", "families.py").private_names(os.environ.get("DX_FAMILY_PRIVATE", ""))
+
+
+def redact(text):
+    """#1367: TEXT as anything public may say it: no private repository of
+    the family named (scripts/families.py redact)."""
+    names = private_names()
+    return module("families", "families.py").redact(text, names) if names else text
+
+
+def names_private(*texts):
+    """#1367: what is wrong when one of TEXTS names a private repository of
+    the family, without naming it."""
+    names = private_names()
+    if names and any(redact(str(t or "")) != str(t or "") for t in texts):
+        return ["it names a private repository of the family, which nothing public may name"]
+    return []
+
+
 def refuse(what, *args, **kwargs):
     """Raises RuntimeError, naming what is wrong, when the `what` ("issue",
-    "release" or "pull") the engine is about to post would not pass; else
-    returns. What a writer calls before it posts."""
+    "release" or "pull") the engine is about to post would not pass, or
+    names a private repository of the family (#1367); else returns. What a
+    writer calls before it posts."""
     wrong = {"issue": issue, "release": release, "pull": pull}[what](*args, **kwargs)
+    wrong = wrong + names_private(*args, *kwargs.values())
     if wrong:
         raise RuntimeError(f"the engine's {what} would not pass its own checks, so it is not posted: " + "; ".join(wrong))
 
@@ -151,6 +179,24 @@ def self_test():
     bad_conf = {"bodies": {"pull": "No reference."}, "scenarios": [{"id": "x", "opens": {"pull": {"title": "a change", "body": "pull"}}}]}
     check("C7: a scenario's pull request with no type and no Closes # is named before it is posted",
           [w.split(": ", 2)[1] for w in scen.fixture_problems(bad_conf, issue, pull, release)][:1], ["its pull request"])
+    # #1367 C6: a private repository of the family is never posted.
+    with tempfile.TemporaryDirectory() as d:
+        names = os.path.join(d, "private.txt")
+        with open(names, "w") as fh:
+            fh.write("O/secret-api\n")
+        before = os.environ.get("DX_FAMILY_PRIVATE")
+        os.environ["DX_FAMILY_PRIVATE"] = names
+        try:
+            check("#1367 C6 redact hides it", "secret-api" in redact("It waits on secret-api."), False)
+            check("#1367 C6 a body naming it is named wrong, without the name",
+                  names_private("x", "see O/secret-api"), ["it names a private repository of the family, which nothing public may name"])
+            check("#1367 C6 a body naming none passes", names_private("see O/secret-api-docs"), [])
+        finally:
+            if before is None:
+                os.environ.pop("DX_FAMILY_PRIVATE", None)
+            else:
+                os.environ["DX_FAMILY_PRIVATE"] = before
+    check("#1367 C6 no names known: nothing is redacted", redact("secret-api") if not os.environ.get("DX_FAMILY_PRIVATE") else "secret-api", "secret-api")
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 
@@ -158,6 +204,9 @@ def self_test():
 def main(argv):
     if argv == ["--test"]:
         return self_test()
+    if argv == ["redact"]:
+        sys.stdout.write(redact(sys.stdin.read()))
+        return 0
     p = argparse.ArgumentParser(prog="engine-post.py")
     p.add_argument("check", choices=("check",))
     p.add_argument("what", choices=("issue", "release", "pull"))
