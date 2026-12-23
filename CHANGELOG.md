@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.51.6](https://github.com/DiluxOne/.github/releases/tag/v7.51.6) · 2026-12-23
+
+### Fixes
+
+- a red main's issue asks for a criterion only the merge can prove ([#1550](https://github.com/DiluxOne/.github/pull/1550))
+
 ## [7.51.5](https://github.com/DiluxOne/.github/releases/tag/v7.51.5) · 2026-12-23
 
 ### Fixes
 
 - rounds fix out of scope a red check that an accepted issue already… ([#1541](https://github.com/DiluxOne/.github/pull/1541))
+
+### Maintenance
+
+- release v7.51.5 ([#1554](https://github.com/DiluxOne/.github/pull/1554))
 
 ## [7.51.4](https://github.com/DiluxOne/.github/releases/tag/v7.51.4) · 2026-12-23
 
