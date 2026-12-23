@@ -7,6 +7,7 @@ named in the check's output; `prompt_fix` says to leave it red and names
 the round's own Spec. With no match, all of it is as before (C3)."""
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -90,7 +91,8 @@ def push(ap, monkeypatch, board, changed, spec=SPEC):
     monkeypatch.setattr(ap, "issue_comments", lambda repo, n: [])
     monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (board, True))
     monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"body": "### Problem\n\nx\n\n" + spec}))
-    monkeypatch.setattr(ap, "branch_changed_files", lambda branch: list(changed), raising=False)
+    if changed is not None:  # None: the real git history of the working directory
+        monkeypatch.setattr(ap, "branch_changed_files", lambda branch: list(changed), raising=False)
     monkeypatch.setattr(ap, "leave_queue", lambda repo, pr: "")
     monkeypatch.setattr(ap, "api_push", lambda branch: pushed.append(branch) or 0)
     return ap.push_branch("o/r", "8", "7"), pushed
@@ -106,6 +108,46 @@ def test_c1_the_round_commits_nothing_to_the_fixing_pull_requests_files(monkeypa
     # A file the round's own Spec lists is its own to change.
     rc, pushed = push(ap, monkeypatch, board, ["scripts/mutate.py"], spec=SPEC + "- scripts/mutate.py\n")
     assert rc == 0 and pushed == ["fix/7-header"]
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_c1_a_merge_of_main_is_not_the_rounds_work(tmp_path, monkeypatch, capsys):
+    # On a real history: main changes the fixing pull request's file (#182's
+    # fix merged), the round merges main into its branch and commits its
+    # own file. Only the round's own file is its work, and the push goes.
+    repo = tmp_path / "work"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    for f in ("src/header.php", "scripts/mutate.py"):
+        (repo / f).parent.mkdir(parents=True, exist_ok=True)
+        (repo / f).write_text("a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "fix/7-header")
+    git(repo, "update-ref", "refs/remotes/origin/fix/7-header", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    (repo / "scripts/mutate.py").write_text("fixed\n")
+    git(repo, "commit", "-qam", "fix(mutate): price a kill map once (#190)")
+    git(repo, "checkout", "-q", "fix/7-header")
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge origin/main", "main")
+    (repo / "src/header.php").write_text("b\n")
+    git(repo, "commit", "-qam", "fix(header): the title (C1)")
+    monkeypatch.chdir(repo)
+    ap = autopilot()
+    assert ap.branch_changed_files("fix/7-header") == ["src/header.php"]
+    board = {"red_checks_elsewhere": [{"check": "tests / mutation", "issue": 182, "pr": 190, "files": ["scripts/mutate.py"]}]}
+    rc, pushed = push(ap, monkeypatch, board, None)
+    assert rc == 0 and pushed == ["fix/7-header"], capsys.readouterr().out
+    # The round's own commit to the fixing pull request's file is still refused.
+    (repo / "scripts/mutate.py").write_text("mine\n")
+    git(repo, "commit", "-qam", "fix(mutate): the round's own way")
+    rc, pushed = push(ap, monkeypatch, board, None)
+    assert rc != 0 and pushed == [] and "Not pushed:" in capsys.readouterr().out
 
 
 def test_c1_the_matches_are_read_and_go_on_the_board():

@@ -5401,10 +5401,12 @@ def elsewhere_refused(found, changed, spec_files):
 def branch_changed_files(branch):
     """The files the local commits not yet on GitHub's branch change
     (origin/BRANCH..HEAD), merges of main left out (what main changed is
-    not the round's); [] when there is none or it cannot be read."""
+    not the round's): the first-parent line only, so the commits a merge
+    of main brings in are never listed, only the merge itself, and
+    --no-merges drops it; [] when there is none or it cannot be read."""
     if not branch:
         return []
-    out = subprocess.run(["git", "log", "--no-merges", "--name-only", "--format=", f"origin/{branch}..HEAD"], capture_output=True, text=True)
+    out = subprocess.run(["git", "log", "--first-parent", "--no-merges", "--name-only", "--format=", f"origin/{branch}..HEAD"], capture_output=True, text=True)
     return sorted({l.strip() for l in out.stdout.splitlines() if l.strip()}) if out.returncode == 0 else []
 
 
