@@ -663,9 +663,10 @@ jobs:
           # for the reviewer to check one by one. None when it closes no
           # issue, or several, or the issue cannot be read.
           : > "$RUNNER_TEMP/criteria.md"
-          : > "$RUNNER_TEMP/issue-body.md"
+          : > "$RUNNER_TEMP/issue-body.md"; : > "$RUNNER_TEMP/issue-number.txt"
           closes=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | select(length == 1) | .[0]' 2>/dev/null || true)
           if [ -n "$closes" ]; then
+            echo "$closes" > "$RUNNER_TEMP/issue-number.txt"
             gh issue view "$closes" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/issue-body.md" 2>/dev/null || : > "$RUNNER_TEMP/issue-body.md"
             python3 .dx-central/scripts/issue-schema.py criteria < "$RUNNER_TEMP/issue-body.md" > "$RUNNER_TEMP/criteria.md" || : > "$RUNNER_TEMP/criteria.md"
           fi
@@ -1165,9 +1166,12 @@ jobs:
           REVIEW="$RUNNER_TEMP/review.json" VERDICTS="$RUNNER_TEMP/verdicts.json" python3 .dx-central/scripts/review-verify.py apply > "$RUNNER_TEMP/review-verified.json"
           jq -c '.verification' "$RUNNER_TEMP/review-verified.json"
 
-      # #1462 C2: a commit outside the issue's Spec on a file another open
-      # autopilot pull request of the repository changes is a blocker, found
-      # from git with no model (scripts/scope-overlap.py), on a fresh review
+      # #1462 C2, #1582: a change outside the issue's Spec on a file another
+      # open autopilot pull request of the repository changes is a blocker
+      # when the issue's board says that one fixes a red check
+      # (`red_checks_elsewhere`; a board unread or edited by hand: every one
+      # blocks), a minor otherwise, found from git with no model
+      # (scripts/scope-overlap.py), on a fresh review
       # only; the Verdict adds it to the findings before they decide. No
       # single closing issue (issue-body.md empty) or no Spec: none; a list
       # that cannot be read: a warning and none. One an open thread already
@@ -1199,6 +1203,14 @@ jobs:
             echo "::warning::The open autopilot pull requests could not be read: no finding of a commit outside the Spec on another pull request's file."
             exit 0
           fi
+          : > "$RUNNER_TEMP/overlap-elsewhere.json"
+          number=$(cat "$RUNNER_TEMP/issue-number.txt" 2>/dev/null) || number=""
+          if [ -n "$number" ] && state=$(NUMBER="$number" ITEM=issue python3 .dx-central/scripts/receipts.py state get); then
+            jq -c '.red_checks_elsewhere // []' <<<"$state" > "$RUNNER_TEMP/overlap-elsewhere.json" || : > "$RUNNER_TEMP/overlap-elsewhere.json"
+          else
+            echo "::warning::The issue's board could not be read: every file outside the Spec that another pull request changes blocks."
+          fi
+          more+=(--elsewhere "$RUNNER_TEMP/overlap-elsewhere.json")
           python3 .dx-central/scripts/scope-overlap.py findings --spec "$RUNNER_TEMP/issue-body.md" --base "$BASE" --head "$HEAD" \
             --others "$RUNNER_TEMP/overlap-others.json" --pr "$PR" --bot "$BOT" "${more[@]}" > "$RUNNER_TEMP/scope-overlap.json"
           jq -r '.[] | "::warning::\(.title)"' "$RUNNER_TEMP/scope-overlap.json"

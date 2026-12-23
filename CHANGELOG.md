@@ -2,6 +2,22 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.52.0](https://github.com/DiluxOne/.github/releases/tag/v7.52.0) · 2026-12-23
+
+### Features
+
+- a release issue publishes without waiting for the issues that bloc… ([#1567](https://github.com/DiluxOne/.github/pull/1567))
+
+## [7.51.10](https://github.com/DiluxOne/.github/releases/tag/v7.51.10) · 2026-12-23
+
+### Fixes
+
+- the sweep runs whole a run GitHub will not retry ([#1575](https://github.com/DiluxOne/.github/pull/1575))
+
+### Maintenance
+
+- release v7.51.10 ([#1576](https://github.com/DiluxOne/.github/pull/1576))
+
 ## [7.51.9](https://github.com/DiluxOne/.github/releases/tag/v7.51.9) · 2026-12-23
 
 ### Fixes
@@ -15,6 +31,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.51.9 ([#1573](https://github.com/DiluxOne/.github/pull/1573))
 - release v7.51.8 ([#1569](https://github.com/DiluxOne/.github/pull/1569))
 
 ## [7.51.8](https://github.com/DiluxOne/.github/releases/tag/v7.51.8) · 2026-12-23
