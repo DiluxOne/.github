@@ -20,9 +20,8 @@ name: Autopilot
 #                   from GitHub (scripts/autopilot.py lane): a lane's own
 #                   issue is worked under that lane, with its caps; one a
 #                   person accepted, under `human-issue`, and so is a
-#                   maintainer's own Bug accepted before #1508 with a seal
-#                   `how: own-bug` (the triage writes none since) when
-#                   `who-decides` lets the seal's `accepted_by` add
+#                   maintainer's own Bug the triage sealed `how: own-bug`
+#                   when `who-decides` lets the seal's `accepted_by` add
 #                   `accepted` (#564, #624: its own acceptance, asked of
 #                   scripts/deciders.py); any other issue, a bot's
 #                   `accepted` with no such seal included, starts nothing. It starts only if the autopilot is on

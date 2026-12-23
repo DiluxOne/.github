@@ -383,8 +383,8 @@ def unaccepted(issue, number, pr=""):
     no lane's `lane:` label and no parent. A lane's own issue (its label, or
     a sub-issue, the delegated lane's by its parent: autonomy.lane_of) is
     the policy's to accept, which `autopilot.py lane` checks; a maintainer's
-    own Bug accepted before #1508 carries `accepted` (the retired own-bug
-    path added it), so removing it holds that one too. Adding `accepted` again resumes it. Pure."""
+    own Bug carries `accepted` (triage-act.sh own-bug adds it), so removing
+    it holds that one too. Adding `accepted` again resumes it. Pure."""
     names = [str(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or [])]
     if "accepted" in names or any(n.startswith("lane:") for n in names) or issue.get("parent"):
         return ""

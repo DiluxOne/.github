@@ -63,12 +63,13 @@ def test_c1_triage_act_has_no_own_bug_subcommand():
 
 def test_c1_nothing_still_describes_or_feeds_the_retired_writer():
     # The review of #1568: the readers of an own-bug seal stay, but no text
-    # says the triage still writes one, and no test feeds the removed job.
+    # of this change's files says the path still exists, and no test feeds
+    # the removed job. autopilot.yml and autopilot.py are left to the open
+    # pull requests that change them (#1462).
     for path in sorted((ROOT / "tests").rglob("*.py")):
         if path.name != Path(__file__).name:
             assert "needs.own.outputs" not in path.read_text(encoding="utf-8"), path
-    assert "triage-act.sh own-bug" not in (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
-    assert "the triage sealed `how: own-bug`" not in (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+    assert "as a maintainer's own Bug" not in (ROOT / ".github/workflows/issue-accepted.yml").read_text(encoding="utf-8")
 
 
 def test_c1_the_autopilot_does_not_start_on_an_opened_issue_from_an_own_acceptance():

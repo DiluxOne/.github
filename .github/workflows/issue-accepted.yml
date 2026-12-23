@@ -544,7 +544,7 @@ jobs:
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label needs-triage >/dev/null 2>&1 || true
           # A Spec already on the issue passes G3 before the seal (#1202,
           # receipts.py seal-prd exits 3 with its errors): one that fails is
-          # neither sealed nor accepted, as a maintainer's own Bug (C4):
+          # neither sealed nor accepted (#1202 C4):
           # `accepted` comes off, `awaiting-acceptance` goes on, and one
           # comment says what G3 needs. Its kind is none here (no checkout
           # of the repository): the threat trigger's organisation entries apply.
