@@ -158,7 +158,8 @@ def body(*lines):
 
 
 OWN = {"author": {"login": "app/dilux-bot"}, "labels": [{"name": "autopilot"}], "isCrossRepository": False, "body": body("- [x] **C1** a", "- [x] **C2** b")}
-CHANGED = [commit("c1", files=2)]
+# #1597: written by the autopilot (its GitHub account), never a person.
+CHANGED = [{**commit("c1", files=2), "author": {"login": ap.BOT}}]
 
 
 def test_1593_c1_c2_a_finished_one_gets_the_review_of_its_last_commit_once(monkeypatch):

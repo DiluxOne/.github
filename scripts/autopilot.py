@@ -2741,6 +2741,35 @@ def kept_since(repo, last, head, base):
     return True
 
 
+def autopilot_since(repo, last, head, base):
+    """Whether every commit of LAST...HEAD that is the pull request's own
+    (not on BASE) and not a merge was written by the autopilot (#1597): its
+    GitHub account (`author.login`, never the git author's text, which
+    anyone who pushes may set) is in BOT_LOGINS. A person's push to the
+    autopilot's branch leaves it waiting for a person. More commits than
+    GitHub gives in one answer is no; a LAST GitHub no longer has (a
+    rebase) is no. Raises when GitHub cannot be read."""
+    try:
+        since = json.loads(gh("api", f"repos/{repo}/compare/{last}...{head}") or "{}")
+    except RuntimeError as err:
+        if "HTTP 404" in str(err):
+            return False
+        raise
+    ours = json.loads(gh("api", f"repos/{repo}/compare/{base}...{head}") or "{}")
+    for got in (since, ours):
+        if int(got.get("total_commits") or 0) > len(got.get("commits") or []):
+            return False
+    if since.get("status") != "ahead":
+        return False
+    mine = {c.get("sha") for c in ours.get("commits") or []}
+    for c in since.get("commits") or []:
+        if c.get("sha") not in mine or len(c.get("parents") or []) > 1:
+            continue
+        if ((c.get("author") or {}).get("login") or "") not in BOT_LOGINS:
+            return False
+    return True
+
+
 def kept_rereview(repo, n, head, base, board):
     """#1559: the review of pull request N asked for once at HEAD when its
     decision asked a person only because no verdict is at the head
@@ -2748,9 +2777,11 @@ def kept_rereview(repo, n, head, base, board):
     blocking, with no change of its own (kept_since): its reviews were
     spent when an empty commit or a merge of main moved it, before the
     verdict was carried. Also when commits of its own changed it, for the
-    autopilot's own with every criterion met (#1593): nothing else is left
-    but to review its last commit, within the ceiling of what its reviews
-    may cost (claude-review.yml `over-budget`). `kept_rereview_head` on its
+    autopilot's own with every criterion met (#1593), when the autopilot
+    wrote every one of them (autopilot_since, #1597: a person's push leaves
+    it to a person): nothing else is left but to review its last commit,
+    within the ceiling of what its reviews may cost (claude-review.yml
+    `over-budget`). `kept_rereview_head` on its
     board is written after the ask, so one that failed is tried again. True
     when it asked. Raises when GitHub cannot be read or written."""
     if board.get("person_merges") != UNJUDGED or board.get("person_merges_head") != head or board.get("kept_rereview_head") == head:
@@ -2763,7 +2794,8 @@ def kept_rereview(repo, n, head, base, board):
     pr = pr_json(repo, n, "body,author,labels,isCrossRepository")
     body = pr.get("body") or ""
     done, total = progress(body)
-    if not kept and not (autopilots_own(pr) and pr.get("isCrossRepository") is False and total and done == total):
+    if not kept and not (autopilots_own(pr) and pr.get("isCrossRepository") is False and total and done == total
+                         and autopilot_since(repo, record["sha"], head, base)):
         return False
     rereview_apply(repo, n, head, body, board, force=True)
     why = "no commit since its verdict of {} changes it" if kept else "finished, and changed since its verdict of {}"

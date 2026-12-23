@@ -123,8 +123,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    hourly sweep asks once per head (`kept_rereview_head` on the board) for
    the full review of a pull request that waits on a person only because
    its verdict stayed behind such commits; of the autopilot's own with every
-   criterion met, behind commits that change files too (#1593), within what
-   a pull request's reviews may cost (`budgets-usd.review-per-pr`).
+   criterion met, behind commits that change files too (#1593) when the
+   autopilot's account wrote every one of them (a person's push leaves it
+   to a person, #1597), within what a pull request's reviews may cost
+   (`budgets-usd.review-per-pr`).
    The autopilot's own pull request whose last review blocked is reviewed
    past that cap, so its fix round's push is read (#1062); a review there
    that finds again exactly what the previous one found stops it with
