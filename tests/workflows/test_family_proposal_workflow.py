@@ -460,13 +460,13 @@ def test_a_failed_branch_lookup_is_not_recorded_as_no_evidence(tmp_path):
     day(mod, world, tmp_path, 1)
     number = world.issues[0]["number"]
     before = world.issues[0]["body"]
-    table = before.split("<!--")[0]
+    table = mod.STATE_RE.sub("", before)
     proposed = mod.state_of(before)["proposed"]
     world.label(number, "boss")
     world.refuse_branches["addon"] = 1
     day(mod, world, tmp_path, 2)
     after = world.issues[0]["body"]
-    assert after.split("<!--")[0] == table, after
+    assert mod.STATE_RE.sub("", after) == table, after
     state = mod.state_of(after)
     assert state["proposed"] == proposed
     assert state["repos"]["addon"]["sha"] == "a1" and state["repos"]["addon"]["facts"], state["repos"]["addon"]
