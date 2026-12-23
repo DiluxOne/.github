@@ -119,7 +119,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    keeps the last verdict, stamped with the new head, when it answers every
    reason, so the merge main brought in does not hand it to a person (#1457).
    Commits that change no file keep it too, when it is not blocking and
-   found that the description matches (#1559).
+   found that the description matches (#1559, `review-count.py kept`). The
+   hourly sweep asks once per head (`kept_rereview_head` on the board) for
+   the full review of a pull request that waits on a person only because
+   its verdict stayed behind such commits.
    The autopilot's own pull request whose last review blocked is reviewed
    past that cap, so its fix round's push is read (#1062); a review there
    that finds again exactly what the previous one found stops it with
