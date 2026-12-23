@@ -110,6 +110,13 @@ And an issue (#564), the first that applies:
   an acceptance        complete, not `accepted` yet, and no    the maintainer
                        lane accepts it (a sub-issue, a `lane:`
                        issue, autonomy.lane_accepts, #1487)
+  its closed pull      accepted, and a person closed its        the maintainer
+  request              autopilot pull request unmerged with no
+                       later `accepted` or answer of someone
+                       who decides (#1538, `closed_hold` on its
+                       board, written and cleared by the hourly
+                       sweep; never once a pull request closes
+                       it)
   its dependency       accepted, and the start found another
                        open issue its PRD depends on (#1347,
                        `dependency` on its board, cleared by
@@ -170,6 +177,9 @@ DEPENDENCY, DEPENDS = "its dependency", "the issue it depends on"
 # no name, number or link (depends.py PRIVATE); unread ones are the other.
 PRIVATE_DEP = "an issue in a private repository"
 DEPENDENCY_KEY = re.compile(r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?#\d+|an issue in a private repository|its dependencies|whoever decides here")
+# #1538: an accepted issue a person closed the autopilot's pull request of,
+# unmerged (its board's `closed_hold`, {pr, at}, written by the hourly sweep).
+CLOSED_HOLD = "its closed pull request"
 LABEL = "run:waiting"
 
 FIELDS = """__typename
@@ -692,6 +702,13 @@ def started(issue):
     return bool(refs.get("totalCount") or refs.get("nodes"))
 
 
+def closed_hold(board):
+    """The closed pull request that holds the issue, from its board's
+    `closed_hold` (#1538), or None when it names none. Pure."""
+    hold = board.get("closed_hold")
+    return hold if isinstance(hold, dict) and isinstance(hold.get("pr"), int) else None
+
+
 # #1459: an accepted issue the fit check found incomplete.
 ANSWERS = "its answers"
 
@@ -724,6 +741,8 @@ def issue_blocker(issue, deciders=None):
     accepted = "accepted" in labels or issue.get("laneAccepted") is True
     if not accepted and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
+    if accepted and closed_hold(board) and not started(issue):
+        return CLOSED_HOLD, MAINTAINER
     dep = str(board.get("dependency") or "")
     # #1363: `#7` (#1347's), `owner/repo#7` (another repository), or a
     # name that names nothing (a private blocker, unread ones).
@@ -757,6 +776,7 @@ ACTIONS = {
     ANSWERS: "answer the G1 comment's questions in one comment: the bot writes them into the PRD, seals it again, and the autopilot starts",
     "the answer": "answer what the triage asked",
     DEPENDENCY: "the issue it depends on is done and closed: then it starts on its own",
+    CLOSED_HOLD: "to start it again, add `accepted` again or answer on this issue (a person who may decide); the hourly sweep then starts it",
 }
 
 
@@ -800,6 +820,9 @@ def step_of(item, what):
     if isinstance(when, str) and when:
         # #802: when the question was asked, on the board.
         return f"{what}@{when}"
+    if what == CLOSED_HOLD:
+        hold = closed_hold(board_of(item)[0]) or {}
+        return f"{what}@{hold.get('at') or hold.get('pr') or ''}"
     label = {"needs-human": "needs-human", "its question": "autopilot:waiting", "the claimed work": "claimed", "completing it": "incomplete", ANSWERS: "incomplete",
              "the answer": "needs-info", "an acceptance": "awaiting-acceptance", "the autopilot's work": "accepted"}.get(what, "")
     times = [e.get("createdAt") for e in ((item.get("timelineItems") or {}).get("nodes") or []) if (e.get("label") or {}).get("name") == label]
@@ -830,6 +853,11 @@ def waits_of(item, maintainers):
         if m and (m.group(1) or repo):
             url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if what == CLOSED_HOLD:
+        # #1538: which one was closed, and what lifts the hold.
+        shut, repo = (closed_hold(board_of(item)[0]) or {}).get("pr"), (item.get("repository") or {}).get("nameWithOwner")
+        out["what"] = f"a person closed its autopilot pull request #{shut} unmerged: {out['what']}"
+        out["url"] = f"https://github.com/{repo}/pull/{shut}" if repo else url
     if what == "needs-human" and is_pr(item):
         # #1196 C4: the agent's stop that could not be compared with main.
         board = board_of(item)[0]
