@@ -36,7 +36,9 @@ name: Release watch
 # main or on a merge group of main (the lane the merge queue's run started
 # carries its head branch, gh-readonly-queue/main/...), in this repository; no workflow_dispatch, so no `previous` comes
 # from anyone's input. Its tokens are minted in the `release` environment,
-# which only main may use.
+# which only main (and the engine's release tags) may use: `v7` moves back,
+# and the release's notes change, with dilux-release's token (#1529);
+# dilux-bot's opens the bug.
 
 on:
   workflow_run:
@@ -128,7 +130,7 @@ jobs:
           permission-metadata: read
           permission-organization-custom-properties: read
 
-      - name: App token (this repository's tags, issues and release)
+      - name: App token (this repository's issues)
         id: app
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
@@ -136,14 +138,29 @@ jobs:
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-contents: write # moving v7 back, and the release's notes
+          permission-contents: read
           permission-issues: write
 
+      # dilux-release's token (#1529): the engine's tags (moving `v7` back) and the release's notes are its
+      # alone, from the `release` environment, which only main and the
+      # engine's release tags open; the central repository's tag rulesets
+      # refuse dilux-bot's (scripts/sync-repos.py tag-bypass).
+      - name: dilux-release's token (contents, this repository)
+        id: release
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # git moves `v7` back with the checkout's credentials: dilux-release's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
+          token: ${{ steps.release.outputs.token }}
 
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
@@ -158,6 +175,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_READ_TOKEN: ${{ steps.read.outputs.token }}
+          DX_RELEASE_TOKEN: ${{ steps.release.outputs.token }}
         run: python3 scripts/release-lane.py watch --repo "$GITHUB_REPOSITORY" --release "$RUNNER_TEMP/lane-release/release.json" --minutes 30 --every 120
 
       # The job's spend of the App's shared budget, in its summary (#1200).

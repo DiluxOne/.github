@@ -650,10 +650,26 @@ def engine_post():
     return mod
 
 
+def as_release(run, environ=None):
+    """`run`, its commands under dilux-release's token (#1529): GH_TOKEN is
+    DX_RELEASE_TOKEN, which the workflow mints in the `release`
+    environment, for the GitHub Release; `run` itself when there is none."""
+    environ = os.environ if environ is None else environ
+    token = environ.get("DX_RELEASE_TOKEN") or ""
+    if not token:
+        return run
+
+    def released(*argv, input=None):
+        return run(*argv, input=input, env={**environ, "GH_TOKEN": token})
+    return released
+
+
 def publish(version, notes, repo, run=sh):
     """The GitHub Release of `version`: engine-release.yml also makes it on
     the tag's push, so the one that exists is edited, and a create that
-    lost the race edits the one the workflow made."""
+    lost the race edits the one the workflow made. With dilux-release's
+    token (as_release, #1529)."""
+    run = as_release(run)
     edit = ("gh", "release", "edit", version, "--repo", repo, "--title", version, "--notes", notes, "--latest")
     try:
         run("gh", "release", "view", version, "--repo", repo, "--json", "tagName")
@@ -1077,8 +1093,9 @@ def rollback(p, failure, repo, run=sh, root="."):
             else f"{major} moved back to {p['previous']}: this release failed in a repository ({link}).")
     bug = rollback_bug(p, link, stays and note)
     open_bug(repo, bug["title"], bug["body"], run)
-    body = json.loads(run("gh", "release", "view", version, "--repo", repo, "--json", "body") or "{}").get("body", "")
-    run("gh", "release", "edit", version, "--repo", repo, "--notes", f"> {note}\n\n{body}")
+    rel = as_release(run)
+    body = json.loads(rel("gh", "release", "view", version, "--repo", repo, "--json", "body") or "{}").get("body", "")
+    rel("gh", "release", "edit", version, "--repo", repo, "--notes", f"> {note}\n\n{body}")
     return not stays
 
 
@@ -1252,7 +1269,13 @@ def check_workflow(check, path=os.path.join(ROOT, ".github", "workflows", "relea
     def tokens(job):
         return [st.get("with") or {} for st in jobs.get(job, {}).get("steps") or [] if "create-github-app-token" in str(st.get("uses"))]
     cand = tokens("candidate")
-    check("workflow: the candidate's token may push the workflow files it rewrites", [t.get("permission-workflows") for t in cand], ["write"])
+    # dilux-bot's commits the candidate through the API; dilux-release's
+    # (#1529) pushes `v7-next` and writes nothing else.
+    check("workflow: the candidate's token may push the workflow files it rewrites",
+          [t.get("permission-workflows") for t in cand if "DILUX_BOT_PRIVATE_KEY" in str(t.get("private-key"))], ["write"])
+    check("#1529 workflow: the candidate pushes v7-next with dilux-release's token, contents alone",
+          [{k: v for k, v in t.items() if k.startswith("permission-")} for t in cand if "DILUX_RELEASE_PRIVATE_KEY" in str(t.get("private-key"))],
+          [{"permission-contents": "write"}])
     envs = [st.get("env") or {} for st in jobs.get("candidate", {}).get("steps") or [] if "release-lane.py candidate" in str(st.get("run"))]
     check("workflow: the candidate's commit is made with the App's token (#610)", [e.get("GH_TOKEN") for e in envs], ["${{ steps.app.outputs.token }}"])
     # C8 (#694): the triage and the reproduction take the lane's bug (its
