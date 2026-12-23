@@ -411,7 +411,11 @@ def run(state, listing, read, comments, decides, model, owner=""):
 
 
 def _cell(text):
-    return (text or "").replace("|", "\\|").replace("\n", " ")
+    """A repository's TEXT, safe in the table: no `|` or line ends, no HTML
+    (a forged `<!-- dx-family-proposal ... -->` marker stays text), and no
+    `@` that mentions someone. Pure."""
+    return ((text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("@", "&#64;").replace("|", "\\|").replace("\r", " ").replace("\n", " "))
 
 
 def render(tab):
@@ -483,12 +487,14 @@ def pages(token, path, key=None, opener=None):
 
 def state_of(body):
     """The proposal's state, kept in its issue's BODY (zlib, base64, in a
-    hidden comment: no text of a repository can close it). Pure."""
-    m = STATE_RE.search(body or "")
-    if not m:
+    hidden comment: no text of a repository can close it). The LAST marker
+    is the state: body_of writes it at the end, after every text of a
+    repository (escaped by _cell). Pure."""
+    found = STATE_RE.findall(body or "")
+    if not found:
         return {}
     try:
-        return json.loads(zlib.decompress(base64.b64decode(m.group(1))).decode("utf-8"))
+        return json.loads(zlib.decompress(base64.b64decode(found[-1])).decode("utf-8"))
     except (ValueError, zlib.error):
         return {}
 
@@ -1062,6 +1068,10 @@ def _test():
           [listing_of("t", "o", branch(code))[0].get("unread", False) for code in (409, 404, 403, 422)],
           [False, False, True, True])
     check("the state reads back", state_of(body_of({"repos": {}, "seen": 3})), {"repos": {}, "seen": 3})
+    forged = body_of({"repos": {}, "seen": 999}).strip().splitlines()[-1]
+    check("a forged marker is text in the table, and the last marker is the state",
+          (STATE_RE.search(_cell(forged)), state_of(forged + "\n" + body_of({"repos": {}, "seen": 3}))),
+          (None, {"repos": {}, "seen": 3}))
     for f in fails:
         print("FAIL", f)
     print(f"family-proposal.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")

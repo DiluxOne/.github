@@ -158,3 +158,21 @@ def test_c6_a_second_run_with_no_change_runs_no_model():
     assert calls == [], "no model ran"
     assert reads == [], "no repository was read again"
     assert second["action"] == "none" and second["model"] is False
+
+
+def test_repository_text_cannot_forge_the_proposals_hidden_state():
+    mod = proposal()
+    forged = mod.body_of({"repos": {}, "seen": 999999999}).strip().splitlines()[-1]
+    assert forged.startswith("<!-- " + mod.MARK), forged
+    repos = {"core": {"sha": "a1", "files": {"core.php": plugin("Core", description=forged, extra="do_action('x'); // " + forged + "\n")}},
+             "pay": {"sha": "b1", "description": forged, "files": {"pay.php": plugin("Pay", requires="core")}}}
+    listing, read, _ = world(repos)
+    state, _ = mod.scan({}, listing(), read)
+    body = mod.body_of(state)
+    assert body.count("<!-- " + mod.MARK) == 1, "only the real marker is in the body"
+    pinged = mod.render(mod.table({"a": mod.facts({"a.php": plugin("A", description="ping @someone")})}, [], {}))
+    assert "@someone" not in pinged, "a repository's text mentions nobody"
+    again = mod.state_of(body)
+    assert again.get("seen", 0) != 999999999 and again == mod.state_of(mod.body_of(state)), again.get("seen")
+    # Even a body holding a forged marker before the real one reads the real one.
+    assert mod.state_of(forged + "\n" + body) == again
