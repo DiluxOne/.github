@@ -7257,7 +7257,7 @@ def queue_bug_comment(repo, pr, check, runs):
 # actionlint and the scripts. A repository's own workflow is not among
 # them: nothing re-runs it.
 CHECKS_LOG = "checks.md"
-FIX_JOBS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)")
+FIX_JOBS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
 TEST_FIRST_JOB = "test-first /"
 LOG_HEADING = re.compile(r"^## (.+?) \(", re.M)
 REVIEW_JOB = "review /"
@@ -7341,13 +7341,24 @@ def cancelled_gates(jobs):
 def with_timeouts(jobs, said):
     """The run's jobs, each cancelled gate whose annotations or log (`said`,
     {job id: text}) say its time limit cancelled it taken as `timed_out`,
-    with that line as `timeout`, so checks_failed counts it (#1286). Pure."""
+    with that line as `timeout`, so checks_failed counts it (#1286); a
+    check red only for its cancelled shards is cancelled as they are. Pure."""
     gates = {id(j) for j in cancelled_gates(jobs)}
     out = []
     for j in jobs or []:
         line = time_limit_line((said or {}).get(j.get("id"), "")) if id(j) in gates else ""
         out.append(dict(j, conclusion="timed_out", timeout=line) if line else j)
-    return out
+    return [dict(j, conclusion="cancelled") if gathers_cancelled(j, out) else j for j in out]
+
+
+def gathers_cancelled(job, jobs):
+    """Whether JOB is a check that gathers shards ("<its name> / shard K of
+    N", #1509) and is red only because a shard was cancelled: none of them
+    failed or ran out of time. Pure."""
+    if job.get("conclusion") != "failure":
+        return False
+    ended = {j.get("conclusion") for j in jobs if str(j.get("name") or "").startswith(f"{job.get('name')} / shard ")}
+    return "cancelled" in ended and not ended & {"failure", "timed_out"}
 
 
 def cancelled_why(jobs):
@@ -14010,7 +14021,10 @@ def job_limit(workflow_text, job_name):
     if not isinstance(jobs, dict):
         return None
     wanted = {str(job_name or "").strip(), str(job_name or "").split(" / ")[-1].strip(), str(job_name or "").split(" / ")[0].strip()}
-    for key, job in jobs.items():
+    # A job of that very name first: "Scripts (self-tests) / shard 1 of 5" is
+    # a job of its own, not the one its first part names (#1509).
+    exact = {k: j for k, j in jobs.items() if isinstance(j, dict) and str(j.get("name") or k) == str(job_name or "").strip()}
+    for key, job in (exact or jobs).items():
         if not isinstance(job, dict):
             continue
         name = str(job.get("name") or key)

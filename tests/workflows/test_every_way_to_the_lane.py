@@ -119,7 +119,7 @@ def test_every_caller_grants_what_the_repro_job_asks():
 
 
 def test_ci_runs_the_no_widening_self_test():
-    runs = [s.get("run", "") for s in load("pull-request.yml")["jobs"]["scripts"]["steps"]]
+    runs = [s.get("run", "") for s in load("pull-request.yml")["jobs"]["scripts-1"]["steps"]]
     assert "python3 scripts/no-widening.py --test" in runs
 
 
