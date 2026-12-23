@@ -108,3 +108,39 @@ def test_a_required_check_counts_only_from_the_app_the_ruleset_names(tmp_path):
     assert got["status"] == "in_progress", got
     got = decide(rules, [run("Scripts (self-tests)")], tmp_path)
     assert got == {**got, "status": "completed", "conclusion": "success"}, got
+
+
+# C5 (#1529): the merge queue waits for the verdict on its group's commit.
+# Both workflows that run on a merge group (the pipeline, and the queue's
+# own, which passes the checks decided on each pull request) start it, and
+# its job decides on a group as on a pull request, on the run's head: the
+# group's commit.
+def queue_workflows():
+    names = []
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        # org-pull-request.yml is the other repositories' pipeline: every
+        # job of it skips in this one.
+        if "merge_group" in triggers(data) and path.name not in (WORKFLOW.name, "org-pull-request.yml"):
+            names.append(data.get("name"))
+    return sorted(names)
+
+
+def test_every_workflow_of_the_merge_group_starts_the_verdict():
+    started = triggers(workflow())["workflow_run"]["workflows"]
+    assert queue_workflows() and set(queue_workflows()) <= set(started), (queue_workflows(), started)
+    assert "branches" not in triggers(workflow())["workflow_run"], "a filter would drop the group's gh-readonly-queue/ branch"
+
+
+def test_it_decides_on_a_merge_group_as_on_a_pull_request():
+    cond = " ".join(str(publish_job().get("if", "")).split())
+    for event in ("pull_request", "merge_group"):
+        assert f"github.event.workflow_run.event == '{event}'" in cond, cond
+    assert "push" not in cond.replace("pull_request", ""), cond
+
+
+def test_the_verdict_goes_on_the_runs_head_the_groups_commit():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert text.count("SHA: ${{ github.event.workflow_run.head_sha }}") == 2, "it reads and publishes on the run's head"
+    group = "${{ github.event.workflow_run.head_sha }}"
+    assert workflow()["concurrency"]["group"].endswith(group)

@@ -16,10 +16,15 @@ name: Merge verdict
 # on that commit (merge-verdict.py decide). It checks out nothing of the
 # pull request: main's scripts only. Each completed run of the pipeline
 # decides again, so the last one to end publishes the verdict that counts.
+# In the merge queue (#1529 C5) it decides the same way on the group's
+# commit, the run's head, once the pipeline and "Merge queue" end there, and
+# the queue waits for that verdict before it merges the group.
 
 on:
   workflow_run:
-    workflows: ["Pull request"]
+    # The merge group runs both (#1529 C5): the pipeline, and the queue's
+    # own, which passes the checks decided on each pull request.
+    workflows: ["Pull request", "Merge queue"]
     types: [completed]
 
 permissions: {}
@@ -31,7 +36,9 @@ concurrency:
 jobs:
   verdict:
     name: Merge verdict · publish
-    if: github.event.workflow_run.event == 'pull_request'
+    # A pull request's head, or a merge group's commit, which the queue
+    # waits on (main's ruleset requires the verdict there too); never a push.
+    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group'
     runs-on: ubuntu-latest # fresh: it holds dilux-gate's key
     environment: engine-merge
     timeout-minutes: 10
