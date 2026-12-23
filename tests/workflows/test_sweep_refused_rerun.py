@@ -99,3 +99,11 @@ def test_a_conflict_with_no_round_to_start_is_as_before():
     assert sweep("DIRTY", issue_labels=["autopilot:continue"])[0] == "rerun"
     # A person has it: nothing.
     assert sweep("DIRTY", labels=["needs-human"])[0] == ""
+
+
+def test_a_run_with_a_red_gate_is_never_run_whole():
+    gate = dict(red("review / Claude review", 9))
+    steps = [s for s in ap.head_check_steps([], [red("unit", 2), gate], []) if s["step"] == "rerun"]
+    for error in (OLD_ATTEMPT, NOT_RETRIED):
+        posted, failed = apply(steps, {"jobs/2/rerun": error})
+        assert posted == ["jobs/2/rerun"] and failed == ["unit"], error
