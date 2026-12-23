@@ -89,3 +89,11 @@ def test_c3_a_required_suite_runs_the_default_browser_specs():
     required = [PHP[0], "tests / E2E (single)", "tests / E2E (single) shard 1/3", "Claude review"]
     assert unmet(test, {"tests / E2E (single)": "success", PHP[0]: "success"}, required) == []
     assert unmet(test, {"tests / E2E (single)": "failure"}, required) == [("C1", f"C1: `tests / E2E (single)` concluded failure at {HEAD}")]
+
+
+def test_c4_a_refactor_whose_test_a_required_check_ran_is_met():
+    required = PHP + ["Claude review"]
+    assert unmet(UNIT_TEST, {c: "success" for c in PHP}, required, "refactor") == []
+    bare = {"tests": [{"paths": ["tests/**"], "way": "unit"}]}
+    why = ap.criteria_unmet(spec(UNIT_TEST), {UNIT_TEST}, {UNIT_TEST}, {}, required, bare, "refactor", HEAD)
+    assert why and "names no `check:`" in why[0][1] and "`tests/**`" in why[0][1], why
