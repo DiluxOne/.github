@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.54.0](https://github.com/DiluxOne/.github/releases/tag/v7.54.0) · 2026-12-23
+
+### Features
+
+- separate identities: dilux-gate gives the merge verdict, dilux-re… ([#1571](https://github.com/DiluxOne/.github/pull/1571))
+
 ## [7.53.0](https://github.com/DiluxOne/.github/releases/tag/v7.53.0) · 2026-12-23
 
 ### Features
@@ -18,6 +24,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.53.0 ([#1602](https://github.com/DiluxOne/.github/pull/1602))
 - release v7.52.2 ([#1592](https://github.com/DiluxOne/.github/pull/1592))
 
 ## [7.52.2](https://github.com/DiluxOne/.github/releases/tag/v7.52.2) · 2026-12-23
