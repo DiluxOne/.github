@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1590,
+  "prd_sha256": "61b4ee0955289595de0e0f5681030f1c8dbc4492f4433b4b4350ad3137827029",
+  "prd": "### Problem\n\nThe work that is done waits for ever, and the autopilot writes it a second time.\n\n### Scope\n\n- Which pull request `unlinked_pr` in `scripts/autopilot.py` gives when several name the issue.\n\n### Out of scope\n\n- Closing the duplicate that is open today.\n- The sweep's scripts being newer than the run's until a release.\n- Pull requests that GitHub linked.\n\n### Acceptance criteria\n\nC1: Given two open autopilot pull requests, 600 and 608, that name issue 594 and that GitHub did not link, when the issue's pull request is looked for, then it is 600, in whatever order GitHub lists them.\nC2: Given only one of them open, when it is looked for, then it is that one, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-23T17:31:14Z",
+  "policy": "DiluxOne/.github@38f9155d8ed7186fe439938b9c4dd2d1db1b4947",
+  "how": "own-bug"
+}
