@@ -195,6 +195,12 @@ name: Autopilot in step with main
 # dispatch while that repository's sweep runs waits behind it, and GitHub
 # keeps the newest pending one, which recomputes everything from GitHub.
 #
+# An accepted release issue that waited for what it depends on (#1442: an
+# issue it is blocked by, or another open issue of its milestone; its
+# board's `release_wait`, written by issue-accepted.yml's `release` job) is
+# read again each sweep ("Start a waiting release"), and once nothing is
+# left dilux-bot adds `autopilot:continue`, which starts that job again.
+#
 # It runs none of the caller's code: the engine's scripts, cloned at the
 # commit this workflow runs from (job.workflow_sha) into .dx-central.
 

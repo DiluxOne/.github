@@ -68,7 +68,13 @@ name: Issue accepted
 # the repository opens one. It never publishes: the release workflow does, once that pull request
 # merges, after checking the issue again (scripts/release-issue.py). It does
 # nothing while DX_AUTOPILOT is off. No receipt is written for it: the tag
-# and the GitHub release are the record.
+# and the GitHub release are the record. #1442: while an issue it is blocked
+# by is not done, or another issue of its milestone is open, it waits
+# (`release-issue.py waits`; its board's `release_wait` and `dependency`,
+# each blocker by its URL in the comment), and autopilot-sweep.yml starts
+# it again with dilux-bot's `autopilot:continue` once nothing is left. A
+# title `Release next` takes the version of what merged, and dilux-bot
+# renames the issue `Release X.Y.Z` when its pull request opens.
 #
 # A reproduced bug's issue, which the `bugfix-reproduced` lane accepted
 # (its lane decision on the receipts, #804, and its PRD sealed by
