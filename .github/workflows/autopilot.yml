@@ -960,12 +960,57 @@ jobs:
           repositories: ${{ steps.deprepos.outputs.names }}
           permission-issues: read
           permission-pull-requests: read # the pull requests that closed them
+      # #1367: a repository whose AGENTS.md has a family section
+      # (`## Repo family`) expects the organisation's family list, in the
+      # private repository `.families`: a token that only reads it is minted
+      # for the start alone, only then; one with no section mints none and
+      # starts on its own rules. The gate's step alone holds that token, and
+      # hands may-start its verdict (start, wait, again) and a reason that
+      # names nothing of the list (scripts/families.py gate).
+      - name: The family section (#1367)
+        id: famsec
+        if: steps.what.outputs.go == 'true' && steps.what.outputs.mode == 'start'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/families.py ] || exit 0
+          # A read that crashes is a failed read: it waits, never starts.
+          section=$(python3 .dx-central/scripts/families.py section) || section=failed
+          echo "section=$section" >> "$GITHUB_OUTPUT"
+      - name: App token (the family list, read only)
+        id: famtoken
+        if: steps.famsec.outputs.section == 'yes'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: .families
+          permission-contents: read
+      - name: The family gate (#1367)
+        id: famgate
+        if: steps.famsec.outputs.section != ''
+        env:
+          SECTION: ${{ steps.famsec.outputs.section }}
+          FAMILIES_TOKEN: ${{ steps.famtoken.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # One that crashes leaves no JSON: may-start reads it as a wait,
+          # asked again (autopilot.py family_of_env). Its stderr is dropped:
+          # a traceback could quote the list in this public log.
+          gate=$(python3 .dx-central/scripts/families.py gate 2>/dev/null) || gate=unread
+          echo "gate=$gate" >> "$GITHUB_OUTPUT"
       - name: May it start
         id: may
         if: steps.what.outputs.go == 'true' && steps.pending.outputs.go != 'false'
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           DEPS_TOKEN: ${{ steps.deptoken.outputs.token }}
+          # #1367: the family gate's verdict (none on a continue).
+          FAMILY_GATE: ${{ steps.famgate.outputs.gate }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           MODE: ${{ inputs.mode }}
           AS: ${{ steps.what.outputs.mode }}
@@ -1104,6 +1149,11 @@ jobs:
           why=$(ISSUE_TYPE="$ISSUE_TYPE" REPO_POLICY="$RUNNER_TEMP/repo-policy.yml" python3 .dx-central/scripts/autopilot.py may-start) || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "The autopilot does not start: $why"
+            # #1367: the family gate holds it back (exit 3): a wait, said on
+            # the board, never a refusal; the hourly sweep asks again.
+            if [ "$rc" -eq 3 ]; then
+              no_round "The autopilot waits: $why" "the organisation's family list is read, then the autopilot starts on the next sweep"
+            fi
             if [ "$rc" -eq 2 ]; then
               gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$why
 

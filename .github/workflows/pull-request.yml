@@ -162,6 +162,9 @@ jobs:
       - run: bash scripts/gh-wait.sh --test
       - run: python3 scripts/read-share.py --test
       - run: python3 scripts/http_retry.py --test
+      - run: python3 scripts/families.py --test
+      # #1367: the family reader's copy is the one pinned.
+      - run: python3 scripts/families.py verify
       - run: bash scripts/accept-guard.sh --test
       - run: bash scripts/steer-guard.sh --test
       - run: bash scripts/runner-room.sh --test
@@ -529,6 +532,18 @@ jobs:
       description-ok: ${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}
       central-ref: main
     secrets: inherit
+
+  # A fork's pull request and the family list (#1367): a fork's code never
+  # gets a token that reads `.families`, and its checks never wait or fail
+  # for it; they go on with the repository's own rules, and say so here.
+  families-fork:
+    name: The family rules (a fork's pull request)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "family rules are checked by the engine's own run, not this one" >> "$GITHUB_STEP_SUMMARY"
 
   # What waits on whom (#564, waiting-update.yml), after the review: whom
   # the pull request waits on now (a failed check, a thread, a person's

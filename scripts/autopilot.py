@@ -590,10 +590,40 @@ def set_board(repo, number, item="issue", body=None, **keys):
     print(r.stdout.strip())
 
 
-def may_start(policy, body, autopilot_var, lane=LANE, no_way=""):
+# #1367: the family gate's result when FAMILY_GATE cannot be read: a wait,
+# asked again, never a start.
+FAMILY_UNREAD = "the family gate's result could not be read: it is asked again on the next sweep"
+
+
+def family_of_env(env):
+    """#1367: the family gate (scripts/families.py gate) the start computed,
+    from ENV's FAMILY_GATE ({"verdict", "why"}): (verdict, why), or None
+    when no gate ran (a continue, or an engine before it). Pure."""
+    raw = (env.get("FAMILY_GATE") or "").strip()
+    if not raw:
+        return None
+    try:
+        got = json.loads(raw)
+        verdict, why = got["verdict"], got["why"]
+    except (ValueError, KeyError, TypeError):
+        return "again", FAMILY_UNREAD
+    if verdict not in ("start", "wait", "again") or not isinstance(why, str):
+        return "again", FAMILY_UNREAD
+    return verdict, why
+
+
+def family_waits(family):
+    """#1367: whether the family gate holds the start back (a wait, never a
+    refusal). Pure."""
+    return bool(family) and family[0] != "start"
+
+
+def may_start(policy, body, autopilot_var, lane=LANE, no_way="", family=None):
     """(whether the autopilot may start, why). `no_way`: bug_gate's comment
     for a bug in a repository with no way to reproduce one (#377), which
-    refuses it once the rest passes."""
+    refuses it once the rest passes. `family` (#1367): families.gate's
+    (verdict, why); a verdict other than `start` holds the start back with
+    its why, which names no repository, once the rest passes."""
     if (autopilot_var or "").strip().lower() == "off":
         return False, "the organisation's DX_AUTOPILOT is off"
     if not policy.get("autopilot", False):
@@ -613,6 +643,8 @@ def may_start(policy, body, autopilot_var, lane=LANE, no_way=""):
         return False, f"the {REPRO} lane's issue names no reproduction test in its PRD"
     if no_way:
         return False, no_way
+    if family_waits(family):
+        return False, family[1]
     return True, f"ready: G1 passes and the autopilot is on (lane {lane})"
 
 
@@ -2715,17 +2747,27 @@ def kept_rereview(repo, n, head, base, board):
     (UNJUDGED), and the head was reached since the last verdict, not
     blocking, with no change of its own (kept_since): its reviews were
     spent when an empty commit or a merge of main moved it, before the
-    verdict was carried. `kept_rereview_head` on its board is written after
-    the ask, so one that failed is tried again. True when it asked. Raises
-    when GitHub cannot be read or written."""
+    verdict was carried. Also when commits of its own changed it, for the
+    autopilot's own with every criterion met (#1593): nothing else is left
+    but to review its last commit, within the ceiling of what its reviews
+    may cost (claude-review.yml `over-budget`). `kept_rereview_head` on its
+    board is written after the ask, so one that failed is tried again. True
+    when it asked. Raises when GitHub cannot be read or written."""
     if board.get("person_merges") != UNJUDGED or board.get("person_merges_head") != head or board.get("kept_rereview_head") == head:
         return False
     pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100", "--paginate", "--slurp") or "[]")
     record = last_record([c for page in pages for c in page])
-    if not record or record["sha"] == head or record.get("blocking") is not False or not kept_since(repo, record["sha"], head, base):
+    if not record or record["sha"] == head or record.get("blocking") is not False:
         return False
-    rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board, force=True)
-    print(f"#{n}: no commit since its verdict of {record['sha'][:7]} changes it, and none is at its head: a full review is asked for, and its decision follows.")
+    kept = kept_since(repo, record["sha"], head, base)
+    pr = pr_json(repo, n, "body,author,labels,isCrossRepository")
+    body = pr.get("body") or ""
+    done, total = progress(body)
+    if not kept and not (autopilots_own(pr) and pr.get("isCrossRepository") is False and total and done == total):
+        return False
+    rereview_apply(repo, n, head, body, board, force=True)
+    why = "no commit since its verdict of {} changes it" if kept else "finished, and changed since its verdict of {}"
+    print(f"#{n}: {why.format(record['sha'][:7])}, and none is at its head: a full review is asked for, and its decision follows.")
     set_board(repo, n, "pr", kept_rereview_head=head)
     return True
 
@@ -17304,9 +17346,11 @@ def main(argv):
         return 4 if failed else 3 if short else 0
     if argv[:1] == ["may-start"]:
         no_way = bug_refusal(repo, lane_name, os.environ.get("ISSUE_TYPE"), os.environ.get("REPO_POLICY", ""))
-        ok, why = may_start(pol, body, var, lane_name, no_way)
+        family = family_of_env(os.environ)
+        ok, why = may_start(pol, body, var, lane_name, no_way, family)
         print(why)
-        return 0 if ok else 2 if no_way and why == no_way else 1
+        # #1367: 3, the family gate holds it back: a wait on the board.
+        return 0 if ok else 2 if no_way and why == no_way else 3 if family_waits(family) and why == family[1] else 1
     if argv[:2] == ["prompt", "spec"]:
         prd, kind = schema.part_text(body, "prd"), kind_notes()[0]
         print(prompt_spec(repo, number, prd, ev, os.environ.get("ISSUE_TYPE", ""), mode_of(pol), read_file_env("SETTLED"),
