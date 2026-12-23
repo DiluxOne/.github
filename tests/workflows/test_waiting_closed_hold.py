@@ -51,3 +51,20 @@ def test_what_is_not_held_waits_on_the_autopilot_as_before():
         assert w.waits_of(issue(state, opened=opened), ["boss"])["role"] == "the autopilot", (state, opened)
     # Not accepted: its acceptance is what it waits on.
     assert "accept it" in w.waits_of(issue({"closed_hold": HOLD}, labels=("awaiting-acceptance",)), ["boss"])["what"]
+
+
+# #1563: the order of the question and the closed pull request's hold.
+ASKED_BEFORE = "2026-12-19T02:16:30Z"
+ASKED_AFTER = "2026-12-21T09:00:00Z"
+
+
+def test_1563_c1_a_question_asked_before_the_close_gives_way_to_the_hold():
+    w = load()
+    for labels in (("accepted",), ("accepted", "autopilot:waiting")):
+        waits = w.waits_of(issue({"asked": ASKED_BEFORE, "closed_hold": HOLD}, labels=labels), ["boss"])
+        assert "closed its autopilot pull request #12" in waits["what"], labels
+        assert "`accepted`" in waits["what"] and "answer on this issue" in waits["what"]
+        assert waits["url"] == "https://github.com/o/r/pull/12"
+        assert waits.get("who") == ["boss"] and waits["role"] == "the maintainer"
+        assert waits["step"] == f"{w.CLOSED_HOLD}@{HOLD['at']}"
+    assert w.hold_after_question({"asked": ASKED_BEFORE, "closed_hold": HOLD}) is True
