@@ -13,7 +13,44 @@ import subprocess
 import sys
 
 from steps import ROOT, run, step
-from test_release_issue_waits import GH, _central, api
+
+# The same stand-ins as test_release_issue_waits.py's, kept here so this
+# test reads nothing of another test file.
+GH = """case "$*" in
+  *collaborators/*/permission*) echo admin ;;
+  *"/comments"*) echo "" ;;
+  *"pr create"*) echo "https://github.com/o/r/pull/77" ;;
+  *) echo "" ;;
+esac"""
+
+
+def api():
+    """DX_API_FIXTURE for release issue #5 of o/r: nothing it waits for."""
+    me = {"number": 5, "id": 1005, "state": "open", "labels": [{"name": "lane:release"}, {"name": "accepted"}], "milestone": None}
+    return {"repos/o/r": {"private": False}, "repos/o/r/issues/5": me,
+            "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": []}
+
+
+def _central(tmp_path):
+    """A `.dx-central` of this repository's scripts, but receipts.py and
+    next-version.py, which record their calls (NEXT_FIXTURE is the latter's
+    answer), in a work directory that is a git repository."""
+    work = tmp_path / "work"
+    scripts = work / ".dx-central" / "scripts"
+    scripts.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    for f in (ROOT / "scripts").iterdir():
+        if f.name not in ("receipts.py", "next-version.py"):
+            (scripts / f.name).symlink_to(f)
+    for p in ("policy", "kinds", "org.yml"):
+        if (ROOT / p).exists():
+            (work / ".dx-central" / p).symlink_to(ROOT / p)
+    rec = ("import json, os, sys\n"
+           "def sealed_depends(repo, number):\n    return None\n"
+           "if __name__ == '__main__':\n"
+           "    open(os.environ['DX_CALLS'], 'a').write(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]) + '\\n')\n")
+    (scripts / "receipts.py").write_text(rec, encoding="utf-8")
+    (scripts / "next-version.py").write_text(rec + "    print(os.environ.get('NEXT_FIXTURE') or '{}')\n", encoding="utf-8")
 
 SCRIPT = ROOT / "scripts" / "release-issue.py"
 sys.path.insert(0, str(ROOT / "scripts"))
