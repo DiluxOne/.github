@@ -1,0 +1,91 @@
+"""#1631: scripts/gh-wait.sh made every call with dilux-bot's token, and on
+2026-12-24 that budget ran out twice in two hours: every repository stopped
+at once. A job's reads of its own repository now use the job's own token
+(github.token, from the file `--install` wrote), and everything else stays
+with dilux-bot's. Each test is one criterion."""
+import os
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WRAPPER = ROOT / "scripts" / "gh-wait.sh"
+
+OWN = "DiluxOne/Own"
+JOB = "ghs_JOBTOKEN_1631_job_value"
+BOT = "ghs_BOTTOKEN_1631_bot_value"
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+# A fake gh: each call's GH_TOKEN and arguments, one line in $T/calls. The
+# job's token answers JOB_ERR (on stderr, exit 1) for its first JOB_FAILS
+# calls when JOB_ERR is set; dilux-bot's answers BOT_ERR for its first
+# BOT_FAILS calls the same way. `api rate_limit` (free) is not recorded.
+FAKE = r"""#!/usr/bin/env bash
+if [ "$1 $2" = "api rate_limit" ]; then
+  echo "{\"resources\": {\"core\": {\"remaining\": 7, \"limit\": 9, \"reset\": ${RESET:-1}}}}"; exit 0
+fi
+printf '%s|%s\n' "$GH_TOKEN" "$*" >> "$T/calls"
+if [ "$GH_TOKEN" = "$JOB" ] && [ -n "${JOB_ERR:-}" ]; then
+  n=$(cat "$T/jn" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/jn"
+  if [ "$n" -lt "${JOB_FAILS:-99}" ]; then printf '%b\n' "$JOB_ERR" >&2; exit 1; fi
+fi
+if [ "$GH_TOKEN" = "$BOT" ] && [ -n "${BOT_ERR:-}" ]; then
+  n=$(cat "$T/bn" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/bn"
+  if [ "$n" -lt "${BOT_FAILS:-99}" ]; then printf '%b\n' "$BOT_ERR" >&2; exit 1; fi
+fi
+echo ok
+"""
+
+
+def setup(tmp_path, job=True):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "gh").write_text(FAKE)
+    (bin_dir / "gh").chmod(0o755)
+    (tmp_path / "state").mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("DX_", "GITHUB_", "GH_", "JOB", "BOT"))}
+    env.update({"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "T": str(tmp_path),
+                "JOB": JOB, "BOT": BOT, "GH_TOKEN": BOT, "GITHUB_REPOSITORY": OWN,
+                "DX_RATE_STATE": str(tmp_path / "state"), "DX_RATE_SLACK": "0",
+                "DX_SERVER_BACKOFF": "0", "DX_RATE_BACKOFF": "1"})
+    if job:
+        token = tmp_path / "job-token"
+        token.write_text(JOB)
+        token.chmod(0o600)
+        env["DX_JOB_TOKEN_FILE"] = str(token)
+    return env
+
+
+def gh(tmp_path, *args, env, stdin=None, **extra):
+    (tmp_path / "calls").unlink(missing_ok=True)
+    ran = subprocess.run(["bash", str(WRAPPER), *args], input=stdin, capture_output=True, text=True,
+                         env={**env, **extra}, timeout=60)
+    calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
+    return ran, [c.split("|", 1)[0] for c in calls]
+
+
+def token_of(tmp_path, *args, env, **extra):
+    ran, tokens = gh(tmp_path, *args, env=env, **extra)
+    assert ran.returncode == 0, ran.stderr
+    assert len(tokens) == 1, tokens
+    return tokens[0]
+
+
+def test_c1_a_read_of_its_own_repository_uses_the_jobs_token(tmp_path):
+    env = setup(tmp_path)
+    for args in (["api", f"repos/{OWN}/issues/1/comments"],
+                 ["api", f"/repos/{OWN.lower()}/pulls/3/files?per_page=100", "--paginate"],
+                 ["pr", "view", "2", "--repo", OWN, "--json", "title"],
+                 ["issue", "view", "4", "-R", OWN],
+                 ["issue", "list", "--repo", OWN, "--label", "accepted"],
+                 ["pr", "diff", "2", "--repo", OWN],
+                 ["api", f"repos/{OWN}/commits/{SHA}/check-runs"],
+                 ["api", f"repos/{OWN}/commits/{SHA}/status"],
+                 ["api", "-X", "GET", f"repos/{OWN}/check-suites/9"],
+                 ["api", f"repos/{OWN}/actions/runs/9/jobs"],
+                 ["run", "list", "-R", OWN, "--workflow", "ci.yml"]):
+        assert token_of(tmp_path, *args, env=env) == JOB, args
+    # GH_REPO names the repository as --repo does.
+    assert token_of(tmp_path, "pr", "view", "2", env=env, GH_REPO=OWN) == JOB

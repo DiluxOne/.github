@@ -162,6 +162,105 @@ only_reads() {
   esac
 }
 
+lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# The job's own token (#1631), from the file --install wrote (never from a
+# variable a later step carries); nothing when there is none, when it is
+# the step's GH_TOKEN already, or when no DX_RATE_STATE keeps the job's
+# writes (C4 could not be kept).
+job_token() {
+  local f=${DX_JOB_TOKEN_FILE:-} t
+  [ -n "$f" ] && [ -r "$f" ] && [ -n "${DX_RATE_STATE:-}" ] || return 0
+  t=$(cat "$f" 2>/dev/null) || return 0
+  [ -n "$t" ] && [ "$t" != "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ] || return 0
+  printf %s "$t"
+}
+
+# What a gh call targets (#1631): `<owner/repo>|<kind>|<number>`, each
+# empty when the arguments do not name it. The kind: issues, pulls, checks,
+# actions, graphql, or nothing (any other resource). The repository comes
+# from --repo/-R, a URL, `repos/<o>/<r>/` or GH_REPO; never gh's guess from
+# the git remote.
+target_of() {
+  local cmd=${1:-} verb=${2:-} a repo="" kind="" n="" ep="" rest
+  case $cmd in
+    issue|pr|run)
+      case $cmd in issue) kind=issues ;; pr) kind=pulls ;; run) kind=actions ;; esac
+      shift 2 2>/dev/null || shift $#
+      while [ $# -gt 0 ]; do
+        a=$1; shift
+        case $a in
+          -R|--repo) repo=${1:-}; shift ;;
+          --repo=*) repo=${a#--repo=} ;;
+          -R?*) repo=${a#-R} ;;
+          -q|--jq|-t|--template|--json|-b|--body|-F|--body-file|-T|--title|-l|--label|--add-label|--remove-label \
+            |-s|--state|-L|--limit|-S|--search|-A|--author|-a|--assignee|--add-assignee|--remove-assignee \
+            |-B|--base|-H|--head|-m|--milestone|-p|--project|--add-project|--remove-project|-r|--reviewer \
+            |--add-reviewer|--remove-reviewer|--reason|--comment|--subject|--workflow|--branch|--user|--event \
+            |--commit|--status|--job|--app|--mention|--created|--match-head-commit) shift ;;
+          -*) ;;
+          *)
+            [ -z "$n" ] || continue
+            case $a in
+              https://github.com/*/*/issues/*|https://github.com/*/*/pull/*)
+                rest=${a#https://github.com/}; repo=$(printf %s "$rest" | cut -d/ -f1-2)
+                n=$(printf %s "$rest" | cut -d/ -f4) ;;
+              *) n=$a ;;
+            esac ;;
+        esac
+      done
+      case $n in *[!0-9]*) n="" ;; esac
+      [ "$cmd" != run ] || n=""
+      [ -n "$repo" ] || repo=${GH_REPO:-} ;;
+    api)
+      shift
+      while [ $# -gt 0 ]; do
+        a=$1; shift
+        case $a in
+          -X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|-p|--preview|--hostname|--cache) shift ;;
+          -*) ;;
+          *) [ -n "$ep" ] || ep=$a ;;
+        esac
+      done
+      ep=${ep#/}; ep=${ep%%\?*}
+      case $ep in
+        graphql) kind=graphql ;;
+        repos/*/*/*)
+          rest=${ep#repos/}
+          repo=${rest%%/*}/$(printf %s "$rest" | cut -d/ -f2)
+          rest=$(printf %s "$rest" | cut -d/ -f3-)
+          [ "$repo" != "{owner}/{repo}" ] || repo=${GH_REPO:-}
+          case $rest in
+            issues|issues/*) kind=issues; n=${rest#issues}; n=${n#/}; n=${n%%/*} ;;
+            pulls|pulls/*) kind=pulls; n=${rest#pulls}; n=${n#/}; n=${n%%/*} ;;
+            commits/*/check-runs|commits/*/check-runs/*|commits/*/check-suites|commits/*/check-suites/*\
+              |commits/*/status|commits/*/statuses|check-runs|check-runs/*|check-suites|check-suites/*) kind=checks ;;
+            actions/runs|actions/runs/*|actions/jobs|actions/jobs/*) kind=actions ;;
+          esac
+          case $n in *[!0-9]*) n="" ;; esac ;;
+      esac ;;
+  esac
+  printf '%s|%s|%s\n' "$repo" "$kind" "$n"
+}
+
+# Whether a call is a read of the job's own repository that the job's
+# token makes (#1631): a read (`only_reads`, never widened by
+# DX_SERVER_RETRY_WRITES) of $GITHUB_REPOSITORY's issues, pull requests,
+# checks or runs.
+own_read() {
+  local feed=$1 tgt=$2; shift 2
+  local repo=${tgt%%|*} kind
+  kind=${tgt#*|}; kind=${kind%%|*}
+  case "${1:-} ${2:-}" in
+    "issue view"|"issue list"|"pr view"|"pr list"|"pr diff"|"pr checks"|"run view"|"run list") ;;
+    api\ *) ;;
+    *) return 1 ;;
+  esac
+  case $kind in issues|pulls|checks|actions) ;; *) return 1 ;; esac
+  [ -n "$repo" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ "$(lower "$repo")" = "$(lower "$GITHUB_REPOSITORY")" ] || return 1
+  DX_SERVER_RETRY_WRITES='' only_reads "$feed" "$@"
+}
+
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 # "primary", "secondary", "server" (GitHub's 502, 503 or 504, #1437) or
@@ -289,6 +388,13 @@ print(" ".join(out))
   return 0
 }
 
+# Runs gh once, its stdin from $feed, its output into $tmp (run's).
+invoke() {
+  if [ "$feed" = /dev/stdin ]; then "$@" > "$tmp/out" 2> "$tmp/err"
+  else "$@" < "$feed" > "$tmp/out" 2> "$tmp/err"
+  fi
+}
+
 run() {
   local gh rc kind reset wait now deadline tries=0 stries=0 sfirst=0 status
   gh=$(real_gh) || { echo "gh-wait.sh: no gh on PATH but this wrapper." >&2; exit 127; }
@@ -299,12 +405,24 @@ run() {
   if reads_stdin "$@"; then cat > "$tmp/in"; feed="$tmp/in"; fi
   local reads=0
   if only_reads "$feed" "$@"; then reads=1; fi
+  # #1631: a read of the job's own repository runs with the job's token,
+  # for this call only; every other call with the step's GH_TOKEN.
+  local jt use=0 tgt=""
+  jt=$(job_token)
+  if [ -n "$jt" ]; then
+    tgt=$(target_of "$@")
+    if own_read "$feed" "$tgt" "$@"; then use=1; fi
+  fi
   note_start "$gh"
+  [ "$use" -eq 0 ] || GH_TOKEN=$jt note_start "$gh"
   while :; do
     rc=0
     [ -z "${DX_RATE_STATE:-}" ] || printf . >> "$DX_RATE_STATE/calls" 2>/dev/null || true
-    if [ "$feed" = /dev/stdin ]; then "$gh" "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?
-    else "$gh" "$@" < "$feed" > "$tmp/out" 2> "$tmp/err" || rc=$?
+    if [ "$use" -eq 1 ]; then
+      printf . >> "$DX_RATE_STATE/calls-job" 2>/dev/null || true
+      GH_TOKEN=$jt invoke "$gh" "$@" || rc=$?
+    else
+      invoke "$gh" "$@" || rc=$?
     fi
     kind=""
     [ "$rc" -eq 0 ] || kind=$(limit_of "$tmp/err" "$tmp/out")
