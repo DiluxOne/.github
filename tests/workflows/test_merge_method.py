@@ -104,7 +104,7 @@ def test_every_auto_merge_of_the_workflow_goes_through_the_script():
     lines = [l for l in text.splitlines() if "gh pr merge" in l and "--disable-auto" not in l and not l.strip().startswith("#")]
     assert lines == []
     calls_ = [l for l in text.splitlines() if "merge-method.py\" merge" in l]
-    assert len(calls_) == 5
+    assert len(calls_) == 6
     assert all(re.search(r'\bHEAD="\$HEAD(_SHA)?"', l) for l in calls_)
     assert "METHOD:" not in text
 

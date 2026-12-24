@@ -133,6 +133,19 @@ name: Auto-merge
 # Auto-merge is switched off before that decision, so a failure leaves
 # nothing set to merge.
 #
+# Dependabot's pull request of a product (#1467: any repository but
+# DiluxOne/.github, from its own `dependabot/` branch) is decided on
+# evidence too, whatever the policy floor and the risk (scripts/autopilot.py
+# dependabot-decide): the review not blocking and its description true, a
+# second review and the reason's test when a reason holds, and the required
+# checks, which GitHub waits for. Its update type is read from Dependabot's
+# own commits, each one signed by GitHub, on a branch only Dependabot
+# pushed to, never from the pull request's text. A person merges a major, a
+# type that cannot be read, a commit or a push that is not Dependabot's, and a change to a workflow or to the engine's controls;
+# nothing is ever pushed to its branch, so what is missing is a person's
+# too, named on the board. With DX_AUTOPILOT off, and in DiluxOne/.github,
+# the usual decision applies.
+#
 # A revert dilux-bot opened when a merge turned the default branch red
 # (gate G8, revert-on-red.yml: label `revert`, a `revert/` branch) is decided
 # by scripts/revert.py decide: only within the `platform` lane of
@@ -1073,8 +1086,119 @@ jobs:
             echo "::error::The lane's decision failed (exit $rc); a human merges this one."; exit 1
           fi
 
+      # Dependabot's pull request of a product (#1467), decided on evidence
+      # as the autopilot's is (scripts/autopilot.py dependabot-decide, the
+      # header): its type from its own signed commits, read from GitHub's
+      # API with the token this job already has. Nothing of the pull request
+      # runs here: git objects are only read. Exit 2, not decided here (the
+      # autopilot is off): the usual decision below. A read that fails
+      # leaves the merge to a person or stops the step, auto-merge off.
+      - name: A Dependabot pull request
+        id: dependabot
+        if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.lane.outputs.handled != 'true' && steps.held.outputs.label == '' && github.repository != 'DiluxOne/.github' && github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.event.pull_request.head.ref, 'dependabot/') && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+          SWITCH: ${{ inputs.enabled }}
+          TRUSTED: ${{ inputs.trusted }}
+          BLOCKING: ${{ inputs.blocking }}
+          DESCRIPTION_OK: ${{ inputs.description-ok }}
+          DESCRIPTION_MISMATCH: ${{ inputs.description-mismatch }}
+          CHECKS_TOKEN: ${{ github.token }} # the head's check runs, `checks: read`
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          # Off first: if anything below fails, nothing stays set to merge.
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
+          { git init -q "$RUNNER_TEMP/central" && dx_retry git -C "$RUNNER_TEMP/central" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central"/scripts/config-overlay.sh "$RUNNER_TEMP/central"; }; }
+          # #804: a decision in force is withdrawn before this is decided again.
+          export POLICY_REF; POLICY_REF=$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)
+          DECIDED=withdrawn python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null \
+            || { echo "::error::#$PR's merge decision could not be withdrawn on the receipts; a human merges this one."; exit 1; }
+          # No round of the autopilot corrects Dependabot's description, so
+          # the board never waits on one (DESCRIPTION_MISMATCH=false).
+          person() {
+            echo "handled=true" >> "$GITHUB_OUTPUT"
+            DESCRIPTION_MISMATCH=false WHY="$1" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $1."
+            exit 0
+          }
+          d="$RUNNER_TEMP/dependabot"; mkdir -p "$d"
+          # The repository's own autonomy policy: none only when it is not there.
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$d/autonomy.yml" 2>"$d/err"; then
+            grep -qE '404|Not Found' "$d/err" || person "the repository's .github/autonomy.yml could not be read"
+            : > "$d/autonomy.yml"
+          fi
+          # Its commits, whose authors, signatures and update types decide:
+          # unread is no commit, a person's.
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits?per_page=100" --paginate --jq '.[] | {sha, author: {login: .author.login}, committer: {login: .committer.login}, commit: {message: .commit.message, verification: {verified: .commit.verification.verified}}} | tojson' > "$d/commits" || : > "$d/commits"
+          # Who pushed its branch: a commit's author is written by whoever
+          # commits, a push's actor by GitHub. Unread is a person's too.
+          gh api "repos/$GITHUB_REPOSITORY/activity?per_page=100&ref=$(jq -rn --arg r "refs/heads/$HEAD_REF" '$r | @uri')" --jq '.[] | {after, actor: {login: .actor.login}} | tojson' > "$d/pushes" || : > "$d/pushes"
+          # Every file, a renamed one's old path too.
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > "$d/files"
+          if [ "$(wc -l < "$d/files")" -ge 3000 ]; then person "the file list may be cut at the API's 3000"; fi
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$d/labels"
+          # What it widens (scripts/no-widening.py) and the sensitive code of
+          # its kind it touches (scripts/surface.py --sensitive), read from
+          # git objects as the autopilot's step reads them: not knowing holds.
+          echo unknown > "$d/widening"; echo unknown > "$d/sensitive"
+          if dx_retry git clone -q --filter=blob:none --no-checkout "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$d/repo" \
+             && git -C "$d/repo" fetch -q origin "$BASE" "$HEAD"; then
+            # Exit 0 is nothing, 1 the lines it says, anything else unknown.
+            read_git() { local out=$1 rc=0; shift; (cd "$d/repo" && REPO_AUTONOMY="$d/autonomy.yml" python3 "$@") > "$out" || rc=$?; case $rc in 0) : > "$out" ;; 1) [ -s "$out" ] || echo unknown > "$out" ;; *) echo unknown > "$out" ;; esac; }
+            read_git "$d/widening" "$RUNNER_TEMP/central/scripts/no-widening.py" check "$BASE" "$HEAD" human-issue
+            kinds=$(yq -r ".repos[\"${GITHUB_REPOSITORY#*/}\"] | select(. != null) | (.kinds // []) | map(.kind) | join(\" \")" "$RUNNER_TEMP/central/repos.yml" 2>/dev/null || echo "?")
+            listed=$(yq -r ".repos | has(\"${GITHUB_REPOSITORY#*/}\")" "$RUNNER_TEMP/central/repos.yml" 2>/dev/null || echo false)
+            if [ "$listed" = true ] && [ "$(wc -w <<<"$kinds")" -le 1 ] && [ "$kinds" != "?" ]; then
+              if [ -z "$kinds" ] || [ ! -f "$RUNNER_TEMP/central/kinds/$kinds/surface.yml" ]; then : > "$d/sensitive"
+              else read_git "$d/sensitive" "$RUNNER_TEMP/central/scripts/surface.py" --sensitive "$kinds" "$BASE" "$HEAD"; fi
+            fi
+          fi
+          # The first review's record and the second's (#1391), at this head.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --paginate > "$d/comments.json"
+          record() {
+            jq -r --arg mark "<!-- $1 -->" '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith($mark))) | .body' "$d/comments.json" \
+              | grep -oP "<!-- $1-record \K.*(?= -->)" | tail -1 | jq -c --arg head "$HEAD" 'select(.sha == $head)' 2>/dev/null || true
+          }
+          record dx-review > "$d/review.json"; record dx-second-review > "$d/second.json"
+          # The head's checks and the base's required ones (#842): unread is none.
+          GH_TOKEN="$CHECKS_TOKEN" gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs?per_page=100" --paginate 2>/dev/null \
+            | jq -c '.check_runs[] | {name, status, conclusion, id, started_at, check_suite: {id: .check_suite.id}}' > "$d/checks" || : > "$d/checks"
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/$(jq -rn --arg b "$BASE_REF" '$b | @uri')?per_page=100" --paginate 2>/dev/null | jq -c '.[]' > "$d/required" || : > "$d/required"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&per_page=100" --paginate 2>/dev/null | jq -c '.workflow_runs[] | {path, check_suite_id}' > "$d/runs" || : > "$d/runs"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/review-policy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$d/review-policy.yml" 2>/dev/null || : > "$d/review-policy.yml"
+          rc=0
+          why=$(REPO_AUTONOMY="$d/autonomy.yml" COMMITS="$d/commits" PUSHES="$d/pushes" FILES="$d/files" PR_LABELS="$d/labels" WIDENING="$d/widening" SENSITIVE="$d/sensitive" \
+                CRITERIA_VERDICT="$d/review.json" SECOND_REVIEW="$d/second.json" HEAD_CHECKS="$d/checks" REQUIRED_CHECKS="$d/required" HEAD_RUNS="$d/runs" \
+                TEST_FIRST_POLICY="$d/review-policy.yml" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" dependabot-decide) || rc=$?
+          case $rc in
+            0) ;;
+            1)
+              # A description edited after the review is not a wrong one (#1318).
+              [ "$why" != "the description does not match the code" ] || [ "$DESCRIPTION_MISMATCH" = true ] || why="the description changed after the review"
+              person "${why:-the decision could not be made}" ;;
+            2) echo "handled=false" >> "$GITHUB_OUTPUT"; echo "$why"; exit 0 ;;
+            *) echo "::error::The decision on Dependabot's pull request failed (exit $rc); a human merges this one."; exit 1 ;;
+          esac
+          echo "handled=true" >> "$GITHUB_OUTPUT"
+          # The decision on the receipts first (#804): a write that fails
+          # enables nothing.
+          DECIDED=policy RULE="scripts/autopilot.py#dependabot-decide" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null
+          body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
+          # Tied to the head decided on: a later push merges nothing until it is decided again.
+          PR="$PR" HEAD="$HEAD" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
+          echo "Auto-merge enabled: $why."
+
       - name: Enable or disable
-        if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.lane.outputs.handled != 'true' && steps.held.outputs.label == ''
+        if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.lane.outputs.handled != 'true' && steps.dependabot.outputs.handled != 'true' && steps.held.outputs.label == ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           PR: ${{ (inputs.pr || github.event.pull_request.number) }}
