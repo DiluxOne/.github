@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1640,
+  "prd_sha256": "de7d25dbadb0c62e83a86dc2e4119eb66541894741bed3ad9660e621aa177541",
+  "prd": "### Problem\n\nThe engine asks a person to answer for a limit of its own that ended minutes later, and the pull request waits until somebody notices.\n\n### Scope\n\n- A failed job of the engine whose cause is the API rate limit, on an autopilot pull request.\n- The stops already made for that reason.\n\n### Out of scope\n\n- How many API calls the engine makes (#1630, #1631).\n- The review and the merge decision cut by the limit (#1542).\n- A failure of the product's own checks.\n\n### Acceptance criteria\n\nC1: Given an engine job that failed on the API rate limit on an autopilot pull request, when it is the only failed check, then no fix round starts and the job runs again after the limit resets.\nC2: Given a pull request stopped with needs-human only for engine jobs that failed on the rate limit, when those checks have succeeded at the same head, then the next sweep takes the label off and the pull request goes on.\nC3: Given a stop that also has a failed check of the product, or a needs-human a person added, when the sweep reads it, then the label stays.\nC4: Given an engine job that fails on the rate limit again each time it is retried, when its retries are spent, then the board says it waits on the limit and names the job.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T13:59:49Z",
+  "policy": "DiluxOne/.github@79271ee836298c3b3fdace8de976ad90027938ab",
+  "how": "own-bug"
+}
