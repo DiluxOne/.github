@@ -233,6 +233,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           REF: ${{ inputs.central-ref || job.workflow_sha }}
           TIMEOUT: 5
         run: |
@@ -371,6 +372,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: "${{ github.event.action == 'edited' && 60 || 30 }}"
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -2009,6 +2011,7 @@ jobs:
 
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: "30"
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 

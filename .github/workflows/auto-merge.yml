@@ -435,6 +435,7 @@ jobs:
       # decision.
       - name: The waiting gh (#1533)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 5
         run: |
           if test -f "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh"; then bash "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh" --install "$TIMEOUT"

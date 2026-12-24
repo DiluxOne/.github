@@ -183,6 +183,7 @@ jobs:
       # GitHub's API rate limit and its 5xx answers (#925, #1437).
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 5
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
