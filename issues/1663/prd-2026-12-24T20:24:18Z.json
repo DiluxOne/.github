@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1663,
+  "prd_sha256": "9a42b8c03ec46ae3a79f09920cba52dec8fde8455a0f5aa17167b84dd73c9bdb",
+  "prd": "### Problem\n\nA fix in the decision's workflow never reaches the pull requests that wait for it: they stay stopped until something else pushes to their branch.\n\n### Scope\n\n- How the hourly sweep runs a merge decision again after a release.\n\n### Out of scope\n\n- What the decision allows, and which pull requests are decided again.\n- A decision run again for another reason, such as a check GitHub still expects.\n\n### Acceptance criteria\n\nC1: Given a pull request that an older release left to a person, or whose decision failed under it, when the sweep decides it again, then the whole run of its head runs again, once per head and release.\nC2: Given a decision that is run again for a check GitHub still expects at its head, when the sweep asks for it, then only the decision's job runs again, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T20:24:18Z",
+  "policy": "DiluxOne/.github@d77a309e4cd923eea2a76ef1dc19fdc13b1a8c89",
+  "how": "own-bug"
+}
