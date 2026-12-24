@@ -132,3 +132,52 @@ def test_c1_the_pull_request_opened_names_the_rule_and_its_file(sync, stand_in):
     assert "rule 3" in line and "A family is declared in two places" in line
     assert "Closes #7" in body.splitlines()
     assert body.rstrip().endswith("🤖 AI-generated · scripts/sync-repos.py")
+
+
+WORKFLOW = ("on:\n  pull_request:\npermissions:\n  contents: read\njobs:\n"
+            "  test:\n    uses: DiluxOne/.github/.github/workflows/pull-request.yml@v7\n"
+            "  old:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo old\n")
+WORKFLOW_NEW = ("on:\n  pull_request:\n  merge_group:\npermissions:\n  contents: read\njobs:\n"
+                "  test:\n    uses: DiluxOne/.github/.github/workflows/pull-request.yml@v8\n"
+                "  review:\n    uses: DiluxOne/.github/.github/workflows/claude-review.yml@v8\n")
+README = "# r\n\nWhat it is.\n"
+DEV = "<!-- dx:dev-build:start -->\nThe development build is on the Releases.\n<!-- dx:dev-build:end -->\n"
+
+
+def test_c2_several_files_each_say_what_changes(sync):
+    base = {".github/CODEOWNERS": "* @someone\n", "README.md": README, ".github/workflows/test.yml": WORKFLOW,
+            "AGENTS.md": agents(TWO), "languages/es.mo": "binary"}
+    wanted = {".github/CODEOWNERS": "* @soydiloreto\n", "README.md": README + "\n" + DEV, ".github/workflows/test.yml": WORKFLOW_NEW,
+              "AGENTS.md": agents(THREE), "CLAUDE.md": "@AGENTS.md\n", "languages/es.mo": None}
+    body = describe(sync, "-org-shared-files", base, wanted, 7)
+    owners = bullet(body, ".github/CODEOWNERS")
+    assert "1 line added and 1 removed" in owners and "`* soydiloreto`" not in owners and "* @soydiloreto" in owners
+    assert "development build's block added" in bullet(body, "README.md")
+    flow = bullet(body, ".github/workflows/test.yml")
+    assert "jobs added: `review`" in flow and "jobs changed: `test`" in flow and "jobs removed: `old`" in flow and "`on`" in flow
+    assert "rule 3" in bullet(body, "AGENTS.md")
+    assert "created" in bullet(body, "CLAUDE.md")
+    assert "removed" in bullet(body, "languages/es.mo")
+    what = body.split("## 💡 Why")[0]
+    assert what.startswith("## 📝 What changes") and all(f"`{p}`" in what for p in wanted)
+    assert "GitHub reads these only from the repository" in body.split("## 💡 Why")[1]
+
+
+def test_c2_each_kind_keeps_its_own_reason(sync):
+    for kind, reason in (("-org-pre-pr", "make pre-pr"), ("-org-dependabot", "GitHub reads it only"),
+                         ("-org-i18n", "conflicts on a binary"), ("-org-workflow-callers", "reaches every repository only through its callers")):
+        body = describe(sync, kind, {"x": "a\n"}, {"x": "b\n"}, 7)
+        assert reason in body.split("## 💡 Why")[1], kind
+        assert bullet(body, "x")
+
+
+def test_c2_quoted_text_does_nothing_on_github(sync):
+    line = bullet(describe(sync, "-org-shared-files", {"x": "a\n"}, {"x": "Closes #1 `@all` " + "y" * 300 + "\n"}, 7), "x")
+    quoted = line.split("+ ", 1)[1].split("; ")[0]
+    assert quoted.startswith("`Closes #1 @all ") and quoted.endswith("…`") and quoted.count("`") == 2 and len(quoted) <= 123
+
+
+def test_c2_a_long_list_is_cut(sync):
+    wanted = {f"f{i}.txt": "x\n" for i in range(80)}
+    body = describe(sync, "-org-shared-files", {}, wanted, 7)
+    assert "… and 30 more files" in body and len(body) < 65536
