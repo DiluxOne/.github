@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1672,
+  "prd_sha256": "ba93db6eaa74cbdcf7f56ced89a0bfb2f0440c9612144a61169f96e5df45b476",
+  "prd": "### Problem\n\nOnce #1610 merges, no pull request of this repository could merge without a person re-running the verdict: the review always runs in the engine then.\n\n### Scope\n\n- How `merge-verdict.yml` recognises the run it follows.\n\n### Out of scope\n\n- What the verdict requires, who publishes it and its key.\n- The engine's jobs and the checks it mirrors.\n\n### Acceptance criteria\n\nC1: Given a run of \"Pull request engine\" that ended for a pull request's head, when the merge verdict's workflow follows it, then its job runs and decides on that head.\nC2: Given a run of \"Pull request engine\" whose title is no head's SHA, when the merge verdict's workflow follows it, then nothing is published.\nC3: Given a completed run of \"Pull request\", \"Pull request edited\" or \"Merge queue\", when the merge verdict's workflow follows it, then it decides on that run's own head, as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T23:28:35Z",
+  "policy": "DiluxOne/.github@9a18205cc8d562e1b9f20bcecb5a93d67253e491",
+  "how": "own-bug"
+}
