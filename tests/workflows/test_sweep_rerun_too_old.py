@@ -196,3 +196,42 @@ def test_c2_at_another_head_or_another_run_it_is_asked_for():
     gh = GitHub()
     apply(gh, steps_of(red("unit", 5, run=88)), state={"rerun_too_old": dict(mark, head=HEAD)})
     assert gh.posted("actions/jobs/5/rerun"), gh.asked
+
+
+def sweep_step(monkeypatch, gh, steps, state=None):
+    """`autopilot.py head-checks <sha> --apply`, the sweep's step, its exit
+    code and the keys written on the boards."""
+    import io
+    writes = []
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: writes.append((n, item, k)))
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(state or {}), True))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("PR", "5")
+    monkeypatch.setenv("ISSUE", "")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(steps)))
+    return ap.main(["head-checks", HEAD, "--apply"]), writes
+
+
+def test_c3_only_that_refusal_and_the_step_does_not_fail(monkeypatch):
+    gh = GitHub({"actions/jobs/2/rerun": TOO_OLD})
+    rc, writes = sweep_step(monkeypatch, gh, steps_of(red("unit", 2)))
+    assert rc == 0, gh.asked
+    assert [k["rerun_too_old"]["how"] for n, item, k in writes if "rerun_too_old" in k] == ["update-branch"]
+    # Nothing at all to start, the step still does not fail.
+    gh = GitHub({"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE}, pr={"author": "someone", "labels": [], "cross": True})
+    assert sweep_step(monkeypatch, gh, steps_of(red("unit", 2)))[0] == 0
+    # And the next pass, the board read, asks for nothing and does not fail.
+    mark = [k["rerun_too_old"] for n, item, k in writes if "rerun_too_old" in k][0]
+    again = GitHub({"actions/jobs/2/rerun": TOO_OLD})
+    rc, _ = sweep_step(monkeypatch, again, steps_of(red("unit", 2)), state={"rerun_too_old": mark})
+    assert rc == 0 and not again.posted("actions/"), again.asked
+
+
+def test_c3_a_board_that_cannot_be_written_fails_the_step(monkeypatch):
+    gh = GitHub({"actions/jobs/2/rerun": TOO_OLD})
+    def refuse(*a, **k):
+        raise RuntimeError("#5's board could not be written: edited by hand")
+    monkeypatch.setattr(ap, "set_board", refuse)
+    failed = ap.head_checks_apply("o/r", 5, 7, HEAD, steps_of(red("unit", 2)), call=gh, board=refuse)
+    assert failed == ["rerun_too_old"]
