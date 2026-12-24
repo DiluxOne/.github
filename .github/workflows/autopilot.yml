@@ -2514,13 +2514,13 @@ jobs:
             printf '%s' "$PROPOSAL_JSON" > "$RUNNER_TEMP/proposal.json"
             rc=0; PROPOSAL="$RUNNER_TEMP/proposal.json" python3 .dx-central/scripts/split.py open > "$RUNNER_TEMP/record.json" || rc=$?
             if [ "$rc" -eq 2 ]; then
-              echo "::error::#$NUMBER's parts could not all be opened: its next start proposes them again and finds those already open."; exit 1
+              echo "::error::#$NUMBER's parts could not all be opened: its next start opens the proposal stored on its board again and finds those already open."; exit 1
             fi
             if [ "$rc" -eq 0 ]; then
               echo "#$NUMBER is split into $(jq '.parts | length' "$RUNNER_TEMP/record.json") parts."
               # The parts that depend on none start at once (the sweep's
               # start, within the runner limits); the others when their
-              # blockers merge (the triage's `unblock`, the sweep's `next`).
+              # blockers merge (the triage's `unblock`, the sweep's `split.py end`).
               for key in $(jq -r '.parts[] | select(.depends_on == []) | .key' "$RUNNER_TEMP/record.json"); do
                 GH_TOKEN="$SWEEP_TOKEN" REPO="${key%#*}" NUMBER="${key#*#}" python3 .dx-central/scripts/autopilot.py dispatch-sweep \
                   || echo "::warning::The sweep could not be asked for $key; the hourly one starts it."
