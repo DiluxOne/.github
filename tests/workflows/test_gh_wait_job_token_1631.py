@@ -131,3 +131,44 @@ def test_c2_with_no_job_token_every_call_runs_as_today(tmp_path):
     env = setup(tmp_path)
     del env["DX_RATE_STATE"]
     assert token_of(tmp_path, "pr", "view", "2", "--repo", OWN, env=env) == BOT
+
+
+PULLS = ["pr", "view", "2", "--repo", OWN]
+CHECKS = ["api", f"repos/{OWN}/commits/{SHA}/check-runs"]
+
+
+def test_c3_a_refused_read_is_made_again_with_dilux_bots_token(tmp_path):
+    for i, (err, why, kind_only) in enumerate((
+            ("gh: Bad credentials (HTTP 401)", "401", False),
+            ("gh: Resource not accessible by integration (HTTP 403)", "403 not accessible", True),
+            ("gh: API rate limit exceeded for installation ID 1 (HTTP 403)", "rate limit", False),
+            ("gh: You have exceeded a secondary rate limit (HTTP 403)", "rate limit", False))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        env = setup(d)
+        started = time.time()
+        ran, tokens = gh(d, *PULLS, env=env, JOB_ERR=err)
+        assert (ran.returncode, ran.stdout, tokens) == (0, "ok\n", [JOB, BOT]), (err, ran.stderr)
+        assert time.time() - started < 5, "no wait: dilux-bot's token reads at once"
+        assert (f"gh: the job's token could not read `gh pr view…` ({why}): "
+                "read again with dilux-bot's token.") in ran.stderr
+        assert err not in ran.stderr, "the job's refusal is not gh's answer"
+        # Not used again: for that kind of resource after a 403, for every
+        # read after a 401 or a rate limit.
+        assert token_of(d, *PULLS, env=env, JOB_ERR=err) == BOT
+        assert token_of(d, *CHECKS, env=env) == (JOB if kind_only else BOT), err
+
+
+def test_c3_a_404_does_not_fall_back_and_a_5xx_is_retried_with_the_jobs_token(tmp_path):
+    env = setup(tmp_path)
+    ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Not Found (HTTP 404)")
+    assert (ran.returncode, tokens) == (1, [JOB]), ran.stderr
+    assert "gh: Not Found (HTTP 404)" in ran.stderr and "dilux-bot" not in ran.stderr
+    (tmp_path / "jn").unlink()
+    ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Server Error (HTTP 502)", JOB_FAILS="1")
+    assert (ran.returncode, tokens) == (0, [JOB, JOB]), ran.stderr
+    assert "dilux-bot" not in ran.stderr
+    # A 403 that is no "not accessible" (a forbidden thing) is gh's own.
+    (tmp_path / "jn").unlink()
+    ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Must have admin rights (HTTP 403)")
+    assert (ran.returncode, tokens) == (1, [JOB]), ran.stderr

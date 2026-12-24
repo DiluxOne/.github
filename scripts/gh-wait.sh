@@ -261,6 +261,37 @@ own_read() {
   DX_SERVER_RETRY_WRITES='' only_reads "$feed" "$@"
 }
 
+# Why the job's token was refused a read (#1631), or nothing: "401" (bad
+# credentials), "rate limit" (a primary or secondary answer of limit_of) or
+# "403 not accessible" (its grants do not reach the resource). A 404 or a
+# 5xx is no refusal: gh's own answer, or tried again as today.
+job_refused() {
+  local err=$1 out=$2
+  if grep -qE 'HTTP 401\b|Bad credentials' "$err" 2>/dev/null \
+    || grep -qiE '"message": *"Bad credentials' "$out" 2>/dev/null; then echo 401; return 0; fi
+  case $(limit_of "$err" "$out") in primary|secondary) echo "rate limit"; return 0 ;; esac
+  if grep -q 'Resource not accessible by integration' "$err" 2>/dev/null \
+    || grep -qiE '"message": *"Resource not accessible by integration' "$out" 2>/dev/null; then echo "403 not accessible"; fi
+}
+
+# The job's token off (#1631): for the rest of the job after a 401 or a
+# rate limit (`*`), for that kind of resource only after a 403, so a job
+# granted `checks: read` but no `pull-requests: read` still reads its checks.
+job_token_off() {
+  local why=$1 kind=${2#*|}
+  kind=${kind%%|*}
+  case $why in 403*) ;; *) kind='*' ;; esac
+  printf '%s\n' "$kind" >> "$DX_RATE_STATE/job-token-off" 2>/dev/null || true
+}
+
+# Whether the job's token is still on for this target's kind.
+job_token_on() {
+  local kind=${1#*|} off="${DX_RATE_STATE:-}/job-token-off"
+  kind=${kind%%|*}
+  [ -f "$off" ] || return 0
+  ! grep -qxF -e '*' -e "$kind" "$off" 2>/dev/null
+}
+
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 # "primary", "secondary", "server" (GitHub's 502, 503 or 504, #1437) or
@@ -411,7 +442,7 @@ run() {
   jt=$(job_token)
   if [ -n "$jt" ]; then
     tgt=$(target_of "$@")
-    if own_read "$feed" "$tgt" "$@"; then use=1; fi
+    if own_read "$feed" "$tgt" "$@" && job_token_on "$tgt"; then use=1; fi
   fi
   note_start "$gh"
   [ "$use" -eq 0 ] || GH_TOKEN=$jt note_start "$gh"
@@ -423,6 +454,19 @@ run() {
       GH_TOKEN=$jt invoke "$gh" "$@" || rc=$?
     else
       invoke "$gh" "$@" || rc=$?
+    fi
+    # #1631 C3: the job's token refused (401, 403 "not accessible", a rate
+    # limit): the same read again at once with dilux-bot's token, and the
+    # job's token off for the job (or for that kind, on a 403).
+    if [ "$use" -eq 1 ] && [ "$rc" -ne 0 ]; then
+      local why
+      why=$(job_refused "$tmp/err" "$tmp/out")
+      if [ -n "$why" ]; then
+        echo "gh: the job's token could not read \`gh ${1:-} ${2:-}…\` ($why): read again with dilux-bot's token." >&2
+        job_token_off "$why" "$tgt"
+        use=0
+        continue
+      fi
     fi
     kind=""
     [ "$rc" -eq 0 ] || kind=$(limit_of "$tmp/err" "$tmp/out")
