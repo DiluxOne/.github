@@ -15019,7 +15019,62 @@ def _next_rerun(path, step, err):
     return ""
 
 
-def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
+# #1549: GitHub's refusal to re-run a run created over a month ago, as its
+# answer to the re-run says it (HTTP 403 and one of these, lower case).
+TOO_OLD_WORDS = ("created over a month ago", "too old to", "older than")
+TOO_OLD_COMMIT = "chore: start the checks again in a new run"
+TOO_OLD_HOW = {"update-branch": "the default branch merged in", "empty-commit": "one empty commit"}
+
+
+def rerun_too_old(err):
+    """Whether ERR, GitHub's answer to a re-run, refuses it because the run
+    is too old to run again (#1549): `HTTP 403` and GitHub's wording. Any
+    other 403, or any other error, is not. Pure."""
+    text = str(err or "")
+    return "HTTP 403" in text and any(w in text.lower() for w in TOO_OLD_WORDS)
+
+
+def _rerun_key(s):
+    """The `jobs/<id>` or `runs/<id>` a rerun step asks for (#1549). Pure."""
+    return f"jobs/{s.get('id')}" if s.get("target") == "job" else f"runs/{s.get('id')}"
+
+
+def too_old_start(repo, pr, head, board, call=None):
+    """A new run of the checks of pull request PR at HEAD once GitHub refused
+    to re-run its run for its age (#1549), by the engine's usual ways: the
+    default branch merged in (update-branch, `expected_head_sha` so a branch
+    that moved is never overwritten); when GitHub refuses it (already up to
+    date, a conflict), one empty commit through the API (review_push), only
+    on the autopilot's own unclaimed branch of the repository and never
+    while a round holds it (BOARD, the pull request's board: `round_running`,
+    `lost_round`, rule 13). Returns (how, why): `update-branch`,
+    `empty-commit` or `none`."""
+    call = call or gh
+    try:
+        call("api", "-X", "PUT", f"repos/{repo}/pulls/{pr}/update-branch", "-f", f"expected_head_sha={head}")
+        return "update-branch", "the default branch merged in"
+    except RuntimeError as err:
+        refused = f"the branch was not updated ({str(err)[:200]})"
+    board = board if isinstance(board, dict) else {}
+    hold = merge_hold_of(board.get("round_running"), board.get("lost_round"))
+    if hold:
+        return "none", f"{refused}; a round holds it ({str(hold)[:200]}): nothing is pushed"
+    try:
+        got = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq",
+                              "{author: .user.login, labels: [.labels[].name], cross: (.head.repo.full_name != .base.repo.full_name)}") or "{}")
+    except (RuntimeError, ValueError) as err:
+        return "none", f"{refused}; the pull request could not be read ({str(err)[:200]})"
+    got = got if isinstance(got, dict) else {}
+    if got.get("cross") is not False or not autopilots_own(got) or CLAIMED in (got.get("labels") or []):
+        return "none", f"{refused}; the branch is not the autopilot's own unclaimed one of the repository: nothing is pushed"
+    try:
+        pushed = review_push(repo, pr, call=call, message=TOO_OLD_COMMIT)
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        return "none", f"{refused}; GitHub refused the empty commit ({str(err)[:200]})"
+    return "empty-commit", f"one empty commit, {str(pushed)[:12]}"
+
+
+def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state=None, renew=True):
     """What the sweep does with head_check_steps' answer (#1392): every
     `rerun` posted once (a job's, or a whole run's; two failed jobs or more
     of one run, and a job whose run has a later attempt, through that run's
@@ -15031,12 +15086,34 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     board; a step of target `failed` (#1448) asks for its run's
     `rerun-failed-jobs` once, with every job of that run, and the runs
     re-run that way go on the pull request's board (`reran_runs`: run, url,
-    jobs; `reran_runs_head`). One line per act on stdout. Returns the acts
-    that failed."""
+    jobs; `reran_runs_head`). A re-run GitHub refuses because the run is
+    too old (#1549, rerun_too_old) is no failure: the checks start in a new
+    run (too_old_start, when RENEW; never on Dependabot's branch), the
+    refused ids go on the pull request's board (`rerun_too_old`), and a
+    step whose id is there at the same head is not asked for again. STATE
+    is the pull request's board (read when the board is set_board's).
+    One line per act on stdout. Returns the acts that failed."""
     call = call or gh
+    if state is None:
+        state = {}
+        if board is None and pr:
+            try:
+                state = board_state(repo, pr, "pr")[0]
+            except RuntimeError as err:
+                print(f"::warning::{repo}#{pr}: its board could not be read ({str(err)[:200]}): every re-run is asked for.")
     board = board or set_board
-    failed, reran = [], []
+    failed, reran, old = [], [], []
     reruns = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")]
+    marked = state.get("rerun_too_old") if isinstance(state, dict) else None
+    if isinstance(marked, dict) and marked.get("head") == head and isinstance(marked.get("ids"), list):
+        # #1549 C2: a run GitHub refused for its age is not asked for again at this head.
+        ids = {str(i) for i in marked["ids"]}
+        gone = [s for s in reruns if _rerun_key(s) in ids or (s.get("run_id") and f"runs/{s['run_id']}" in ids)]
+        if gone:
+            names = ", ".join(dict.fromkeys(f"`{s.get('check')}`" for s in gone))
+            print(f"{repo}#{pr}: {names}: its run was too old for GitHub to run again at {str(head)[:12]} "
+                  f"({marked.get('url') or 'no link'}): not asked for again.")
+            reruns = [s for s in reruns if s not in gone]
     whole = {s["id"] for s in reruns if s.get("target") not in ("job", "failed")}
     # #1448: a run whose failed jobs a step asks for, every job of it with them.
     through = {s["id"] for s in reruns if s.get("target") == "failed"}
@@ -15083,8 +15160,14 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
             if _refused(err, "already running"):
                 print(f"{repo}#{pr}: {names}: the run is already running ({path}): nothing to ask.")
                 continue
+            if rerun_too_old(err):
+                # #1549: final, never asked for again; a new run is started below.
+                old.append((path, of, err))
+                continue
             print(f"::warning::{repo}#{pr}: {names} could not be re-run ({str(err)[:200]}); the next sweep tries again.")
             failed.extend(dict.fromkeys(s.get("check") for s in of))
+    if old and pr:
+        failed += _too_old_apply(repo, pr, head, old, state, call, board, renew)
     red = red_checks_of(steps)
     if red and issue:
         log = "\n\n".join(f"### {s.get('check')} ({s.get('conclusion')}, {s.get('url')})\n\n{scrub(str(s.get('output') or ''))[-LOG_TAIL:]}"
@@ -15107,6 +15190,41 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
+
+
+def _too_old_apply(repo, pr, head, old, state, call, board, renew):
+    """#1549: the re-runs GitHub refused for their age (OLD: path, steps,
+    error): a new run started once (too_old_start, when RENEW), one line
+    on stdout and `rerun_too_old` on the pull request's board. Returns
+    ["rerun_too_old"] when the board could not be written, else []."""
+    ids, checks = [], []
+    for path, of, _ in old:
+        ids.append("/".join(path.split("/")[:2]))
+        for s in of:
+            ids.append(_rerun_key(s))
+            if s.get("run_id"):
+                ids.append(f"runs/{s['run_id']}")
+            checks.append(" ".join(str(s.get("check") or "?").replace("`", "").split())[:120])
+    first = old[0][1][0]
+    url = str(first.get("url") or first.get("run_url") or "")
+    if not url.startswith("https://github.com/"):
+        url = f"https://github.com/{repo}/actions/{'/'.join(old[0][0].split('/')[:2])}"
+    names = ", ".join(f"`{c}`" for c in dict.fromkeys(checks))
+    if renew:
+        how, why = too_old_start(repo, pr, head, state, call)
+    else:
+        how, why = "none", "Dependabot's branch is never pushed to"
+    said = TOO_OLD_HOW.get(how)
+    print(f"{repo}#{pr}: {names}: its run {url} was too old for GitHub to run again; "
+          + (f"its checks run in a new run ({said})." if said else f"nothing could start a new run ({why}): a push starts it."))
+    mark = {"head": head, "ids": list(dict.fromkeys(ids)), "how": how, "url": url, "checks": list(dict.fromkeys(checks)),
+            "why": inline_text(str(old[0][2]), 200)}
+    try:
+        board(repo, pr, "pr", rerun_too_old=mark)
+    except RuntimeError as err:
+        print(f"::warning::{repo}#{pr}: its board could not name the run too old to run again ({str(err)[:200]}); the next sweep tries again.")
+        return ["rerun_too_old"]
+    return []
 
 
 # --- a red Dependabot pull request of a product (#1392 C8) -----------------
@@ -15577,7 +15695,8 @@ def dependabot_red_apply(repo, apply=False, read=None):
             continue
         try:
             if what == "rerun":
-                failed += head_checks_apply(repo, n, "", pr.get("headRefOid") or "", steps, call=read)
+                # #1549: a run too old to run again is only marked: Dependabot's branch is never pushed to.
+                failed += head_checks_apply(repo, n, "", pr.get("headRefOid") or "", steps, call=read, renew=False)
             elif what == "open":
                 got = dependabot_red_issue(repo, pr, steps)
                 made = read("api", "-X", "POST", f"repos/{repo}/issues", "-f", f"title={got['title']}", "-f", f"body={got['body']}",
