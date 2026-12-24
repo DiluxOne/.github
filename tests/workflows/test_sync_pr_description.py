@@ -4,6 +4,7 @@ reads what changes in each file, not one fixed sentence for every
 repository. Pure functions, and open_change against a stand-in for gh."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ def fake_gh(calls, base, head=None, pr=None):
         if args[:2] == ("pr", "list"):
             return Out(json.dumps([{"headRefName": pr["headRefName"], "number": pr["number"]}] if pr else []))
         if args[0] == "api" and "/contents/" in joined and "Accept: application/vnd.github.raw" in args:
-            path, _, ref = args[1].split("/contents/", 1)[1].partition("?ref=")
+            path, ref = re.fullmatch(r".*?/contents/([^?]*)(?:\?ref=(.*))?", args[1]).groups()
             texts = base if ref == "main" else (head or {})
             return Out(texts[path]) if texts.get(path) is not None else Out("", 1, "gh: Not Found (HTTP 404)")
         if "/git/ref/heads/" in joined:
@@ -96,6 +97,18 @@ def describe(sync, *args):
     """sync.pr_description(*ARGS), once there is one."""
     assert callable(getattr(sync, "pr_description", None)), "sync-repos.py writes no description from the difference"
     return sync.pr_description(*args)
+
+
+def sections(body):
+    """{heading: text} of BODY's `## ` sections, in order."""
+    out, heading = {}, None
+    for line in body.splitlines():
+        if line.startswith("## "):
+            heading = line
+            out[heading] = []
+        elif heading is not None:
+            out[heading].append(line)
+    return {h: "\n".join(lines) for h, lines in out.items()}
 
 
 def opened_body(calls):
@@ -158,22 +171,23 @@ def test_c2_several_files_each_say_what_changes(sync):
     assert "rule 3" in bullet(body, "AGENTS.md")
     assert "created" in bullet(body, "CLAUDE.md")
     assert "removed" in bullet(body, "languages/es.mo")
-    what = body.split("## 💡 Why")[0]
-    assert what.startswith("## 📝 What changes") and all(f"`{p}`" in what for p in wanted)
-    assert "GitHub reads these only from the repository" in body.split("## 💡 Why")[1]
+    parts = sections(body)
+    assert list(parts)[:2] == ["## 📝 What changes", "## 💡 Why"] and body.startswith("## 📝 What changes")
+    assert all(f"`{p}`" in parts["## 📝 What changes"] for p in wanted)
+    assert "GitHub reads these only from the repository" in parts["## 💡 Why"]
 
 
 def test_c2_each_kind_keeps_its_own_reason(sync):
     for kind, reason in (("-org-pre-pr", "make pre-pr"), ("-org-dependabot", "GitHub reads it only"),
                          ("-org-i18n", "conflicts on a binary"), ("-org-workflow-callers", "reaches every repository only through its callers")):
         body = describe(sync, kind, {"x": "a\n"}, {"x": "b\n"}, 7)
-        assert reason in body.split("## 💡 Why")[1], kind
+        assert reason in sections(body)["## 💡 Why"], kind
         assert bullet(body, "x")
 
 
 def test_c2_quoted_text_does_nothing_on_github(sync):
     line = bullet(describe(sync, "-org-shared-files", {"x": "a\n"}, {"x": "Closes #1 `@all` " + "y" * 300 + "\n"}, 7), "x")
-    quoted = line.split("+ ", 1)[1].split("; ")[0]
+    quoted = re.search(r"\+ (`[^`]*`)", line).group(1)
     assert quoted.startswith("`Closes #1 @all ") and quoted.endswith("…`") and quoted.count("`") == 2 and len(quoted) <= 123
 
 
