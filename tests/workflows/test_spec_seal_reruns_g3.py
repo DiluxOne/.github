@@ -162,7 +162,25 @@ def respec_run(monkeypatch, tmp_path, edits, deciders):
 def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
     code, boards, bodies, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"})
     assert code == 0
-    assert boards == [{"respec_head": None}] and bodies and runs
+    assert boards[0] == {"respec_head": None} and bodies and runs
+
+
+def test_1660_c1_a_spec_sealed_again_leaves_the_ask_the_sweep_runs(monkeypatch, tmp_path):
+    """#1660 C1: in a product no run follows the edit of a description, so
+    the ask is on the board, and the sweep runs the head's pipeline for it,
+    once (`rereview_run`)."""
+    code, boards, _, _ = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"})
+    board = {k: v for keys in boards for k, v in keys.items()}
+    assert code == 0 and str(board.get("rereview")).startswith(f"{H}:")
+    posted = []
+    pipeline = {"id": 8, "path": ap.PIPELINE_PATH, "status": "completed", "created_at": T2}
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: posted.append(a[-1]) or "" if "POST" in a else ap.LIVE_DESCRIPTION)
+    monkeypatch.setattr(ap, "all_pages", lambda *a, **k: [pipeline])
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: board.update(kw))
+    node = {"number": 7, "headRefOid": H, "labels": {"nodes": [{"name": "review:full"}]}}
+    assert ap.rereview_run("o/r", node, board, "f" * 40) is True
+    assert ap.rereview_run("o/r", node, board, "f" * 40) is False
+    assert posted == ["repos/o/r/actions/runs/8/rerun"]
 
 
 def test_c8_an_edit_by_someone_who_does_not_decide_is_not_sealed(monkeypatch, tmp_path):

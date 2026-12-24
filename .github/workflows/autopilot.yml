@@ -800,8 +800,8 @@ jobs:
               respec)
                 # #1391 C8: G3 again on the issue's Spec, with the PRD as
                 # sealed, by the engine (no agent): sealed again, and the
-                # decision runs again on the edit it makes; else the end
-                # says what G3 found.
+                # review it asks for decides it again (in a product, by the
+                # hourly sweep); else the end says what G3 found.
                 echo "#$PR: $(jq -r .why <<<"$step")"
                 gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/respec-body.md"
                 rtype=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq '.type.name // ""' 2>/dev/null || true)

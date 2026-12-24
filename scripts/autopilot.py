@@ -17021,9 +17021,8 @@ def main(argv):
         # someone who decides (respec_editors, respec_refusal), G3 again
         # on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
         # the Spec sealed again (receipts.py seal-spec), `respec_head`
-        # cleared and the description's mark toggled, so the edit decides
-        # it again with the review's verdict reused (exit 0); else its
-        # errors (exit 1).
+        # cleared and a full review asked for (rereview_apply), whose run
+        # decides it again (exit 0); else its errors (exit 1).
         head = os.environ.get("HEAD", "")
         try:
             info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences,body")
@@ -17072,7 +17071,9 @@ def main(argv):
                 print(f"the Spec could not be sealed again ({(r.stderr or r.stdout).strip()[:300]})")
                 return 1
             set_board(repo, pr, "pr", respec_head=None)
-            set_body(repo, pr, rereview_body(info.get("body") or ""))
+            # #1660: asked for on the board too, since in a product no run
+            # follows the edit: the sweep runs the pipeline (rereview_run).
+            rereview_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, force=True)
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"G3 could not run again ({str(err)[:300]})")
             return 1
