@@ -372,6 +372,29 @@ repro:
       test: tests/Unit/Repro/Issue{n}Test.php
       needs: [tests/bootstrap.php, tests/Unit/]
       sandbox: php-unit
+    # A PHPUnit test of tests/Integration/ (#1517): the "Integration
+    # (single site)" job of plugin-tests-wp.yml, limited to the one test,
+    # on wp-env's tests site, after the browser way's setup. Declared after
+    # `unit`, so a reproduction, which takes the first way of its layer,
+    # still writes a unit test. The confined run cannot reach Docker: the
+    # same relay as the browser ways runs its `run tests-cli` (#1047).
+    integration:
+      layer: [logic, cli, api]
+      noun: integration test
+      test: tests/Integration/Repro/Issue{n}Test.php
+      needs: [.wp-env.json, package.json, phpunit-integration.xml]
+      setup:
+        - npm ci --no-audit --no-fund
+        - bash {kind}/offline-setup.sh apply
+        - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
+        - bash {kind}/offline-setup.sh block
+      run: npx wp-env run tests-cli sh -c "cd wp-content/plugins/${PWD##*/} && php vendor/bin/phpunit -c phpunit-integration.xml --log-junit build/dx-repro-junit.xml {test}"
+      relay:
+        bin: node_modules/.bin/wp-env
+        script: "{kind}/wp-env-relay.py"
+      junit: build/dx-repro-junit.xml
+      teardown: npx wp-env stop
+      minutes: 20
     browser:
       layer: browser
       noun: browser test
@@ -533,7 +556,8 @@ repro:
 # The "Test first" check (#734, scripts/test-first.py, kinds/README.md): a
 # fix or a feature's pull request carries a test that fails at its base and
 # passes at its head. A PHPUnit test under tests/Unit runs in the unit way's
-# sandbox, with the dev tools `setup` installs; a Playwright spec under
+# sandbox, with the dev tools `setup` installs; one under tests/Integration
+# through the integration way, on wp-env's tests site (#1517); a Playwright spec under
 # tests/e2e through the browser way, on wp-env, and one under
 # tests/e2e/network through the browser-network way, on a subdirectory
 # network with the plugin network-activated (#1032), and one under
@@ -563,6 +587,13 @@ test-first:
       # #1545: the aggregate job when the repository requires it, else
       # every per-version job it requires, all of which must pass.
       check: ["checks / Unit tests", "checks / PHP * unit tests"]
+    # #1517: a PHPUnit test of the integration suite, on wp-env, through
+    # the integration way; its check is the single-site job's, and
+    # sync-repos.py own-checks requires it (and the network job's, where
+    # the caller declares one) on main.
+    - paths: ["tests/Integration/**/*Test.php"]
+      way: integration
+      check: "tests / Integration (single site)"
     # Before the line below: the first entry that matches gives the way.
     - paths: ["tests/e2e/network/**/*.spec.ts", "tests/E2E/network/**/*.spec.ts"]
       way: browser-network
