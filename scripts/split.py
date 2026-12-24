@@ -1047,6 +1047,13 @@ def main(argv):
         print(json.dumps(rec))
         return 0
     if cmd in ("next", "end"):
+        # The limits enforced here (budget, extra parts) may be lowered by
+        # the repository: without its file, read or known absent (an empty
+        # one), nothing is ordered rather than the organisation's applied.
+        mine = os.environ.get("REPO_AUTONOMY") or ""
+        if not mine or not os.path.isfile(mine):
+            print(f"{repo}#{number}: its repository's .github/autonomy.yml was not given (REPO_AUTONOMY): its parts are not ordered.", file=sys.stderr)
+            return 1
         board = board_get(repo, number)
         split = board.get("split") or {}
         if not split.get("parts"):

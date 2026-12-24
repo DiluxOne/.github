@@ -9,6 +9,9 @@ scripts/split.py's end with stand-ins for GitHub, its decider's commands,
 and the workflows' wiring."""
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 
 import yaml
 from steps import ROOT, step
@@ -125,3 +128,43 @@ def test_the_commands_and_the_end_are_wired():
     assert "deciders.py may continue" in run and "split.py command" in run
     assert "!startsWith(github.event.comment.body, '/split ')" in claim["claim"]["if"]
     assert "split.py end" in step("autopilot-sweep.yml", "Start a missed one")["run"]
+
+
+def test_a_repository_s_lowered_budget_stops_a_start_in_the_sweep(tmp_path, monkeypatch):
+    # The sweep's `split.py end` reads the row's repository's own limits
+    # (review of #1607): a lowered `budget-usd` stops a start there.
+    lowered = tmp_path / "autonomy.yml"
+    lowered.write_text("split:\n  budget-usd: 10\n", encoding="utf-8")
+    started = []
+    fake, _ = io({A: "open", B: "open"})
+    fake["cost"] = lambda repo, n: 0
+    fake["start"] = lambda key: started.append(key) or True
+    spent = json.loads(json.dumps(REC))
+    spent["parent_cost"] = 20
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("REPO_AUTONOMY", str(tmp_path / "none.yml"))
+    split.sweep_pass(spent, BODY, fake, split.load_limits(), with_end=False)
+    assert started == [A]  # the organisation's 150: P1 starts
+    started.clear()
+    monkeypatch.setenv("REPO_AUTONOMY", str(lowered))
+    assert split.load_limits()["budget-usd"] == 10
+    _, waits, _ = split.sweep_pass(spent, BODY, fake, split.load_limits(), with_end=False)
+    assert started == [] and waits and "$10.00" in waits["what"]
+
+
+def test_the_order_is_refused_without_the_repository_s_limits(tmp_path):
+    # Without the repository's file, `next` and `end` order nothing rather
+    # than apply the organisation's limits in its place.
+    for given in ("", str(tmp_path / "missing.yml")):
+        env = {**os.environ, "GITHUB_REPOSITORY": "o/r", "NUMBER": "7", "REPO_AUTONOMY": given, "PATH": str(tmp_path)}
+        for cmd in ("next", "end"):
+            ran = subprocess.run([sys.executable, str(ROOT / "scripts" / "split.py"), cmd], env=env, capture_output=True, text=True)
+            assert ran.returncode == 1 and "REPO_AUTONOMY" in ran.stderr
+
+
+def test_the_sweep_gives_the_end_the_row_s_repository_limits():
+    sweep = step("autopilot-sweep.yml", "Start a missed one")["run"]
+    line = next(x for x in sweep.split("\n") if "split.py end" in x and "python3" in x)
+    assert 'REPO_AUTONOMY="$conf/autonomy.yml"' in line
+    before = sweep[:sweep.index(line)]
+    assert before.rindex('repo_conf "$repo"') > before.rindex("jq '.split.parts?")

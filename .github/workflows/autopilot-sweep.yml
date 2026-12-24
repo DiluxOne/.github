@@ -1112,6 +1112,19 @@ jobs:
           esac
           failed=""
           mkdir -p "$RUNNER_TEMP/prs"
+          # A repository's .github/autonomy.yml and review policy, once per
+          # repository, in `$conf`: none is an empty one; one that cannot be
+          # read is listed in `$conf/unreadable` (fails closed).
+          repo_conf() {
+            conf="$RUNNER_TEMP/conf/${1//\//_}"
+            [ ! -d "$conf" ] || return 0
+            mkdir -p "$conf"
+            for f in autonomy review-policy; do
+              gh api "repos/$1/contents/.github/$f.yml" -H "Accept: application/vnd.github.raw" > "$conf/$f.yml" 2> "$conf/$f.err" && continue
+              : > "$conf/$f.yml"
+              grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
+            done
+          }
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
             board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; continue; }
@@ -1119,8 +1132,11 @@ jobs:
             # parts' order and its end (scripts/split.py end), each part read
             # from its row's own repository; the parts themselves start in
             # this pass, as any accepted issue whose blockers are merged.
+            # Its limits are the repository's own, which may be lower (#1357).
             if [ -f .dx-central/scripts/split.py ] && [ "$(jq '.split.parts? // [] | length' <<<"$board")" != 0 ]; then
-              GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="" python3 .dx-central/scripts/split.py end \
+              repo_conf "$repo"
+              [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n's parts are not ordered."; continue; }
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/split.py end \
                 || { echo "::warning::$repo#$n: its parts could not be ordered; the next sweep asks again."; failed="$failed $repo#$n"; }
               continue
             fi
@@ -1152,15 +1168,7 @@ jobs:
             # Bug starts only where it declares a way to reproduce one,
             # #377), once per repository. None is an empty one; one that
             # cannot be read starts nothing there (fails closed).
-            conf="$RUNNER_TEMP/conf/${repo//\//_}"
-            if [ ! -d "$conf" ]; then
-              mkdir -p "$conf"
-              for f in autonomy review-policy; do
-                gh api "repos/$repo/contents/.github/$f.yml" -H "Accept: application/vnd.github.raw" > "$conf/$f.yml" 2> "$conf/$f.err" && continue
-                : > "$conf/$f.yml"
-                grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
-              done
-            fi
+            repo_conf "$repo"
             [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n is not started."; continue; }
             # #1438: the one predicate of acceptance, whatever label, lane or
             # parent made it so; unread, it waits for the next sweep.
