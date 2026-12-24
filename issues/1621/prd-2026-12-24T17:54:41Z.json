@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1621,
+  "prd_sha256": "68bc1c51a0d4c554c7377e2ed408fd1d49dd999cd750eca2922a3236c1b8e7a9",
+  "prd": "### Problem\n\n`sweep-in-step` is a gate that cannot pass, so no version is released, whatever the candidate has. v7.54.1 and the versions before it were released without this scenario.\nReproduced by: https://github.com/DiluxOne/.github/actions/runs/51467773225 scenario `sweep-in-step`.\n\n### Scope\n\n- `sweep-in-step` is quarantined for 7 days at most, naming #1652 as the issue that repairs it: it still plays, and its failure is named in the lane's summary and does not hold the release.\n- The coverage check accepts that no gate expects the sweep only while that quarantine is in force.\n- The maintainer decided this on 2026-12-24.\n\n### Out of scope\n\n- Repairing the scenario: #1652.\n- Every other gate of the release, and the 7 days a quarantine may last.\n- `scripts/autopilot.py` and how the sweep works.\n\n### Acceptance criteria\n\n- C1: Given `sweep-in-step` in quarantine and inside its dates, when it fails and every other scenario passes, then the lane releases the candidate and its summary names `sweep-in-step` as quarantined.\n- C2: Given the quarantine's last day has passed, when `sweep-in-step` fails, then the lane releases nothing.\n- C3: Given no gate that expects the sweep and no quarantine in force for one, when `release-scenarios.py coverage` runs, then it fails and says so, as today.\n- C4: Given any other scenario that is a gate, when someone puts it in the quarantine, then the coverage check refuses it, as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T17:54:41Z",
+  "policy": "DiluxOne/.github@9517cefe3acb",
+  "blocked_by": []
+}
