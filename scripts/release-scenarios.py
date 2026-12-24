@@ -4865,8 +4865,8 @@ def self_test():
           [p.split(":")[0] for p in risk_problems([{"id": "a", "expect": {"labels": ["accepted"]}}, {"id": "b", "opens": {"issue": {}}, "expect": {"labels": ["risk:high"]}}], fake_high, fake_low)],
           ["scenario b"])
     check("#764 C4: the real file: problems() names nothing, and the kind engine-test's high-risk is what policy.py reads",
-          (problems(real), risk_patterns()[0][-1:], load_yaml(os.path.join(ROOT, "kinds", "engine-test", "surface.yml")).get("high-risk")),
-          ([], ["scenarios/high-risk-waits/**"], ["scenarios/high-risk-waits/**"]))
+          (problems(real), risk_patterns()[0][-2:], load_yaml(os.path.join(ROOT, "kinds", "engine-test", "surface.yml")).get("high-risk")),
+          ([], ["scenarios/high-risk-waits/**", "scenarios/sweep-in-step/*.test.md"], ["scenarios/high-risk-waits/**", "scenarios/sweep-in-step/*.test.md"]))
     check("#713 C2: core-one-at-a-time accepts its `before` issue after its triage, and waits for its seal",
           (by713["core-one-at-a-time"]["before"][0]["issue"].get("labels"), [p for p in autopilot_problems([by713["core-one-at-a-time"]])],
            preconditions([by713["core-one-at-a-time"]], real["bodies"], rpack)), (None, [], []))
