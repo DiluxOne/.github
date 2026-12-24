@@ -111,13 +111,17 @@ class World:
         monkeypatch.setattr(ap, "gh", fake_gh)
 
     def reran(self):
-        return ["api", "-X", "POST", "repos/o/r/actions/jobs/900/rerun"] in self.calls
+        """What was asked to run again: `job` (the decision's alone), `run`
+        (the whole run, #1663) or nothing."""
+        asked = [c[3] for c in self.calls if c[:3] == ["api", "-X", "POST"] and c[3].endswith("/rerun")]
+        assert len(asked) <= 1, asked
+        return {"repos/o/r/actions/jobs/900/rerun": "job", "repos/o/r/actions/runs/55/rerun": "run"}[asked[0]] if asked else ""
 
 
 def test_the_sweep_reruns_the_decision_job_and_records_the_head(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, pr())
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
-    assert w.reran(), w.calls
+    assert w.reran() == "job", w.calls
     st, intact = w.ap.board_state("o/r", 8, "pr")
     assert intact and st.get("decision_rerun_head") == HEAD and st.get("decision_rerun_ref") == LATEST
     # The next sweep finds it re-run at this head: nothing again.
@@ -220,13 +224,13 @@ def test_the_failed_decisions_own_check_does_not_hide_it():
 def test_the_sweep_reruns_a_failed_decision_whose_check_is_red(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, pr("FAILURE", nodes=FAILED_DECISION), board=failed_board())
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
-    assert w.reran(), w.calls
+    assert w.reran() == "run", w.calls
 
 
 def test_the_sweep_reruns_a_failed_decision_after_a_release(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=failed_board())
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
-    assert w.reran(), w.calls
+    assert w.reran() == "run", w.calls
     st, _ = w.ap.board_state("o/r", 8, "pr")
     assert st.get("decision_rerun_head") == HEAD and st.get("decision_rerun_ref") == LATEST
     w.calls.clear()
@@ -297,7 +301,7 @@ def test_the_sweep_reruns_a_persons_decision_after_a_release(tmp_path, monkeypat
     # Decided under today's policy (#1391 has nothing to say): the engine's commit alone asks for it.
     w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy=autopilot().verdict_digest()))
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
-    assert w.reran(), w.calls
+    assert w.reran() == "run", w.calls
     st, intact = w.ap.board_state("o/r", 8, "pr")
     assert intact and st.get("decision_rerun_head") == HEAD and st.get("decision_rerun_ref") == LATEST
 
@@ -327,7 +331,7 @@ def test_a_persons_decision_is_re_run_once_per_head_and_release():
 def test_a_second_sweep_re_runs_nothing(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy=autopilot().verdict_digest()))
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
-    assert w.reran(), w.calls
+    assert w.reran() == "run", w.calls
     w.calls.clear()
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
     assert not w.reran(), "within one release, once"
@@ -335,7 +339,7 @@ def test_a_second_sweep_re_runs_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("LATEST_REF", "e" * 40)
     w.calls.clear()
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
-    assert w.reran(), w.calls
+    assert w.reran() == "run", w.calls
 
 
 # #1477 C3 -------------------------------------------------------------------
@@ -346,7 +350,7 @@ def test_a_persons_decision_with_no_engine_named_is_decided_again_once(tmp_path,
     assert ap.decision_rerun(pr("SUCCESS"), person_board(ref=None), LATEST)[0] == "rerun"
     w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(ref=None, person_merges_policy=ap.verdict_digest()))
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
-    assert w.reran(), w.calls
+    assert w.reran() == "run", w.calls
     st, _ = w.ap.board_state("o/r", 8, "pr")
     assert w.ap.decision_rerun(pr("SUCCESS"), st, LATEST)[0] == ""
     w.calls.clear()
@@ -402,3 +406,28 @@ def test_a_stale_verdict_still_asks_its_review_first(tmp_path, monkeypatch):
     monkeypatch.setattr(w.ap, "stale_rereview", lambda repo, n, head, st, digest: (asked.append(n), True)[1])
     assert w.ap.main(["sweep", "decision-rerun"]) == 0
     assert asked == [8] and not w.reran(), w.calls
+
+
+# #1663 ----------------------------------------------------------------------
+
+def test_a_stop_under_an_older_engine_is_decided_by_the_whole_run(tmp_path, monkeypatch):
+    # GitHub keeps a job re-run alone on its first run's reusable workflow.
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy=autopilot().verdict_digest()))
+    w.ap.main(["sweep", "decision-rerun"])
+    assert w.reran() == "run", w.calls
+
+
+def test_the_engines_own_repository_runs_the_job_alone(tmp_path, monkeypatch):
+    # Its pipeline calls its own files, no release's.
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy=autopilot().verdict_digest()))
+    monkeypatch.setattr(w.ap, "engine_repo", lambda repo: True)
+    w.ap.main(["sweep", "decision-rerun"])
+    assert w.reran() == "job", w.calls
+
+
+def test_a_policys_stale_verdict_under_an_older_release_runs_the_whole_run(tmp_path, monkeypatch):
+    # Both reasons at once: the release's workflow decides that one too.
+    w = World(tmp_path, monkeypatch, pr("SUCCESS"), board=person_board(person_merges_policy="old"))
+    monkeypatch.setattr(w.ap, "stale_verdicts", lambda prs, records, digest: [{"action": "decide"}])
+    w.ap.main(["sweep", "decision-rerun"])
+    assert w.reran() == "run", w.calls

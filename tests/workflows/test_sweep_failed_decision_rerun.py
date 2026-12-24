@@ -89,7 +89,8 @@ class World:
         monkeypatch.setattr(ap, "gh", fake_gh)
 
     def reran(self):
-        return ["api", "-X", "POST", "repos/o/r/actions/jobs/900/rerun"] in self.calls
+        # #1663: under a newer release the whole run, so its workflow decides.
+        return ["api", "-X", "POST", "repos/o/r/actions/runs/55/rerun"] in self.calls
 
 
 def test_the_sweep_reruns_it_and_records_head_and_release(tmp_path, monkeypatch):

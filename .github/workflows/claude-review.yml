@@ -497,9 +497,13 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           PR: ${{ (inputs.pr || github.event.pull_request.number) }}
           EVENT_BODY: ${{ github.event.pull_request.body }}
+          BY_INPUT: ${{ inputs.pr }}
         run: |
           set -euo pipefail
           if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/description-now.md"; then
+            # From pull-request-engine.yml the event has none (#1662): an empty
+            # one would be reviewed as the author's.
+            if [ -n "$BY_INPUT" ]; then echo "::error::The description could not be read: nothing is reviewed on an empty one."; exit 1; fi
             echo "::warning::The description could not be read now: the one of this run's event is reviewed."
             printf '%s\n' "$EVENT_BODY" > "$RUNNER_TEMP/description-now.md"
           fi

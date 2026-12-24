@@ -2386,6 +2386,12 @@ def not_green(rollup):
 PERSON_RERUN = "its decision asked a person under an engine older than the latest release: it is decided again"
 # #1546: and for a stop on G7 the sweep asks again under the latest release.
 STOP_RERUN = "it stopped on G7 under an engine older than the latest release: it is decided again"
+# A decision that failed under one.
+FAILED_RERUN = "its merge decision failed under an engine older than the latest release: it is decided again"
+# #1663: the ones a newer release decides. A job re-run alone keeps the
+# reusable workflow of its first run, the older release's, so the whole run
+# is asked for.
+RELEASE_RERUNS = (FAILED_RERUN, PERSON_RERUN, STOP_RERUN)
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
@@ -2437,7 +2443,7 @@ def decision_rerun(pr, board, latest_ref, now=None):
     if failed_here and latest and failed_ref != latest:
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its failed decision was already re-run at this head on the latest release"
-        return "rerun", "its merge decision failed under an engine older than the latest release: it is decided again"
+        return "rerun", FAILED_RERUN
     # #1546: a stop on G7 of an older release (`sweep engine-stops`).
     if latest and board.get("stop_kind") == "g7" and board.get("stop_redecide_ref") == latest and board.get("stop_swept_head") == head and checks_done_green(rollup):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
@@ -2884,7 +2890,9 @@ def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
     job of its head's last pipeline run runs again (`actions: write`, the
-    review's outputs reused, nothing paid again) and the board records the
+    review's outputs reused, nothing paid again), or in a product, when a
+    newer release decides it (RELEASE_RERUNS, #1663), that whole run (the
+    review reuses its verdict at the same head), and the board records the
     head and the latest release: a failed decision, or one that asked a
     person (#1477), under an older engine is decided again once per head
     and release. A board edited by hand re-runs nothing
@@ -2935,6 +2943,9 @@ def sweep_decision_rerun(repo, latest_ref):
             failed.append(n)
             continue
         what, why = decision_rerun(node, st, latest_ref)
+        # #1663: this repository's pipeline calls its own files, not a
+        # release's, so there the decision's job alone is enough.
+        whole = why in RELEASE_RERUNS and not engine_repo(repo)
         # #1391 C7: a verdict an older policy gave is decided again, once
         # per digest: a review first when its record lacks the `reasons`.
         # `verdict_rerun_policy` is written only once its action was taken
@@ -2972,8 +2983,8 @@ def sweep_decision_rerun(repo, latest_ref):
         run_id, job_id = found
         done = {}
         try:
-            gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
-            print(f"#{n}: the decision of run {run_id} runs again.")
+            gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
+            print(f"#{n}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{n}: the decision of run {run_id} runs again.")
             if stale:
                 done["verdict_rerun_policy"] = digest
         except RuntimeError as err:
@@ -17020,10 +17031,9 @@ def main(argv):
         # when every edit of the issue since the bot last wrote it is by
         # someone who decides (respec_editors, respec_refusal), G3 again
         # on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
-        # the Spec sealed again (receipts.py seal-spec), `respec_head`
-        # cleared and the description's mark toggled, so the edit decides
-        # it again with the review's verdict reused (exit 0); else its
-        # errors (exit 1).
+        # the Spec sealed again (receipts.py seal-spec), a full review
+        # asked for (rereview_apply), whose run decides it again, and
+        # `respec_head` cleared (exit 0); else its errors (exit 1).
         head = os.environ.get("HEAD", "")
         try:
             info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences,body")
@@ -17071,8 +17081,13 @@ def main(argv):
             if r.returncode != 0:
                 print(f"the Spec could not be sealed again ({(r.stderr or r.stdout).strip()[:300]})")
                 return 1
+            # #1660: asked for on the board too, since in a product no run
+            # follows the edit: the sweep runs the pipeline (rereview_run).
+            # `respec_head` goes last, so an ask that failed stays visible.
+            if not rereview_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, force=True):
+                print("the Spec is sealed again, but its head could not be read to ask for the review")
+                return 1
             set_board(repo, pr, "pr", respec_head=None)
-            set_body(repo, pr, rereview_body(info.get("body") or ""))
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"G3 could not run again ({str(err)[:300]})")
             return 1

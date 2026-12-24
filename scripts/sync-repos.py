@@ -1288,8 +1288,8 @@ def sync_files(repo, conf, block, dry, part="files"):
         return
     suffix = {"files": "-org-shared-files", "dependabot": "-org-dependabot", "pre-pr": "-org-pre-pr"}[part]
     what = {"files": "shared files", "dependabot": "Dependabot file", "pre-pr": "make pre-pr"}[part]
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith(suffix) for p in open_prs):
+    # One open: its description written again when it is an older run's (#1643).
+    if open_sync_pr(full, suffix, dry) is not None:
         print(f"  a pull request for the {what} is already open; skipped")
         return
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
@@ -1373,9 +1373,8 @@ def sync_files(repo, conf, block, dry, part="files"):
         body = prd("`make pre-pr` is the one check before a pull request in every repository (DiluxOne/.github#479): the "
                    "organisation writes it from the pack of the repository's kind (`pre-pr-make`) into dx.mk, which its "
                    f"Makefile includes, so the person, the agents and the autopilot run the same checks. {changed} differ here.{own}", wanted)
-        pr_body = (f"## 📝 What changes\n\n{changed} as DiluxOne/.github keeps them for a repository of this kind: dx.mk is the "
-                   f"`pre-pr` target, from the kind's pack; the Makefile includes it.{own}\n\n"
-                   "## 💡 Why\n\n`make pre-pr` runs, before a pull request, the checks its pull request and its merge queue run (DiluxOne/.github#479).")
+        # The run's own sentence; pr_description() writes the rest (#1643).
+        pr_body = own
         open_change(repo, default, wanted, "Keep the organisation's make pre-pr in step", body,
                     "chore/{}-org-pre-pr", "chore: keep the organisation's make pre-pr in step", pr_body,
                     "chore: keep {} in step with the organisation", mode="pre-pr")
@@ -1383,16 +1382,14 @@ def sync_files(repo, conf, block, dry, part="files"):
     if part == "dependabot":
         body = prd("The organisation keeps each repository's Dependabot configuration in step with the template of its kind, "
                    f"because GitHub reads it only from the repository: {DEPENDABOT} differs here from it.", wanted)
-        pr_body = (f"## 📝 What changes\n\n{DEPENDABOT} as DiluxOne/.github keeps it for a repository of this kind.\n\n"
-                   "## 💡 Why\n\nGitHub reads it only from the repository, so the organisation keeps it in step from one place.")
+        pr_body = ""
         open_change(repo, default, wanted, "Keep the organisation's Dependabot configuration in step", body,
                     "chore/{}-org-dependabot", "chore: keep the organisation's Dependabot configuration in step", pr_body,
                     "chore: keep {} in step with the organisation", mode="dependabot")
         return
     body = prd("The organisation keeps some files the same in every repository, because GitHub reads them only from "
                f"the repository: {changed} differ here from DiluxOne/.github (repos.yml, agents-block.md).", wanted)
-    pr_body = (f"## 📝 What changes\n\n{changed} as DiluxOne/.github keeps them for every repository.\n\n"
-               "## 💡 Why\n\nGitHub reads these only from the repository, so the organisation keeps them in step from one place.")
+    pr_body = ""
     open_change(repo, default, wanted, "Keep the organisation's shared files in step", body,
                 "chore/{}-org-shared-files", "chore: keep the organisation's shared files in step", pr_body,
                 "chore: keep {} in step with the organisation", mode="files")
@@ -1564,6 +1561,275 @@ def withdraw_lane(full, number):
         print(f"::warning::{full}#{number}: its lane decision could not be withdrawn on the receipts ({(out.stderr or out.stdout).strip()[:200]})")
 
 
+# The description of what a sync run opens (#1643): each kind's sentence
+# and reason, keyed by its branch's suffix, so that a rewrite of an open
+# pull request (refresh_description) reads them too.
+SYNC_KINDS = {
+    "-org-shared-files": ("The files below as DiluxOne/.github keeps them for every repository (repos.yml, agents-block.md).",
+                          "GitHub reads these only from the repository, so the organisation keeps them in step from one place."),
+    "-org-pre-pr": ("The files below as DiluxOne/.github keeps them for a repository of this kind: dx.mk is the `pre-pr` target, "
+                    "from the kind's pack; the Makefile includes it.",
+                    "`make pre-pr` runs, before a pull request, the checks its pull request and its merge queue run (DiluxOne/.github#479)."),
+    "-org-dependabot": ("The Dependabot configuration as DiluxOne/.github keeps it for a repository of this kind.",
+                        "GitHub reads it only from the repository, so the organisation keeps it in step from one place."),
+    "-org-i18n": ("The translations in the form that merges: the catalogues with no source references and sorted by message, the "
+                  "committed .mo removed, and languages/*.mo in .gitignore (scripts/plugin-i18n.sh normalise; the release and the "
+                  "suites compile the .mo).",
+                  "Two pull requests that add strings then change different lines, and none conflicts on a binary (DiluxOne/.github#452)."),
+    "-org-workflow-callers": ("The workflow callers as the organisation's templates (workflow-templates/ in DiluxOne/.github) have "
+                              "them, with this repository's own values and jobs kept.",
+                              "A job a template gains reaches every repository only through its callers; the daily drift check "
+                              "(DiluxOne/.github, scripts/sync-repos.py check) found these out of step."),
+}
+# Says the description was written from its difference: a body without it
+# is an older one, written again once (refresh_description).
+DESCRIBED = "<!-- dx:sync-description -->"
+# Says the description was written again by refresh_description: with it,
+# a pull request whose commits hold no REFRESH_COMMIT still waits on its
+# empty commit (a run that failed after the edit), and the next run makes it.
+REFRESHED = "<!-- dx:sync-description refreshed -->"
+RULE_RE = re.compile(r"^([0-9]+)\. \*\*(.+?)\*\*", re.M)
+# The list stays well under GitHub's 65536 characters.
+DESCRIBE_MAX_FILES = 50
+DESCRIBE_MAX_CHARS = 30000
+
+
+def quote(text):
+    """A repository's text quoted in a description: one line, no backticks,
+    cut to 120 characters, in inline code, so a mention, a closing keyword
+    or a link in it does nothing on GitHub. Pure."""
+    one = " ".join(str(text).replace("`", "").split())
+    if len(one) > 120:
+        one = one[:119] + "…"
+    return f"`{one}`" if one else "(a blank line)"
+
+
+def org_rules(text):
+    """The organisation's block of an AGENTS.md as ({number: (title,
+    text)}, the text outside its rules), or None when it has none. Pure."""
+    if not text or START not in text or END not in text or text.index(END) < text.index(START):
+        return None
+    inner = text[text.index(START):text.index(END)]
+    found = list(RULE_RE.finditer(inner))
+    rules = {}
+    for i, m in enumerate(found):
+        end = found[i + 1].start() if i + 1 < len(found) else len(inner)
+        rules[int(m.group(1))] = (m.group(2).strip().rstrip("."), inner[m.start():end].strip())
+    return rules, inner[:found[0].start()] if found else inner
+
+
+def span(numbers):
+    numbers = sorted(numbers)
+    return f"rules {numbers[0]} to {numbers[-1]}" if len(numbers) > 1 else f"rule {numbers[0]}" if numbers else "no numbered rule"
+
+
+def describe_agents(base, wanted):
+    """What changes in AGENTS.md's organisation's block, or None when the
+    block says nothing of it. Pure."""
+    have, want = org_rules(base), org_rules(wanted)
+    if want is None:
+        return None
+    if have is None:
+        return f"the organisation's block added, with {span(want[0])}" if base is not None else f"created, with the organisation's block ({span(want[0])})"
+    parts = []
+    for verb, numbers in (("adds", sorted(set(want[0]) - set(have[0]))),
+                          ("changes", sorted(n for n in set(want[0]) & set(have[0]) if want[0][n] != have[0][n])),
+                          ("removes", sorted(set(have[0]) - set(want[0])))):
+        rules = want[0] if verb != "removes" else have[0]
+        parts += [f"{verb} rule {n}, {quote(rules[n][0])}" for n in numbers]
+    if want[1] != have[1]:
+        parts.append("changes its text outside the numbered rules")
+    return f"in the organisation's block, {'; '.join(parts)}" if parts else None
+
+
+def describe_readme(base, wanted):
+    """What changes in README.md's development build's block (#1128), or
+    None when that block does not change. Pure."""
+    def block_of(text):
+        if not text or README_START not in text or README_END not in text:
+            return None
+        return text[text.index(README_START):text.index(README_END)]
+    have, want = block_of(base), block_of(wanted)
+    if want is None or have == want:
+        return None
+    return "the development build's block added" if have is None else "the development build's block changed"
+
+
+def describe_workflow(base, wanted):
+    """What changes in a workflow: its jobs added, changed or removed, and
+    its other keys that change; None when it cannot be read. Pure."""
+    try:
+        have = parse_yaml(base) if base is not None else {}
+        want = parse_yaml(wanted)
+    except ValueError:
+        return None
+    if not isinstance(have, dict) or not isinstance(want, dict):
+        return None
+    hj, wj = jobs_of(have), jobs_of(want)
+    names = lambda jobs: ", ".join(quote(j) for j in jobs)  # noqa: E731
+    parts = []
+    for what, jobs in (("jobs added", sorted(set(wj) - set(hj))), ("jobs changed", sorted(j for j in set(wj) & set(hj) if wj[j] != hj[j])),
+                       ("jobs removed", sorted(set(hj) - set(wj)))):
+        if jobs:
+            parts.append(f"{what}: {names(jobs)}")
+    keys = sorted(("on" if k is True else str(k)) for k in set(have) | set(want) if k != "jobs" and have.get(k) != want.get(k))
+    if keys:
+        parts.append(f"also changes {names(keys)}")
+    if base is None:
+        return f"created, with the jobs {names(sorted(wj))}" if wj else "created"
+    return "; ".join(parts) or None
+
+
+def describe_lines(base, wanted):
+    """How many lines are added and removed, with up to three of them. Pure."""
+    import difflib
+    diff = list(difflib.unified_diff((base or "").splitlines(), (wanted or "").splitlines(), lineterm="", n=0))
+    # The two header lines go by position, the hunks' by their "@@": a
+    # content line that begins with "--" or "++" is still counted.
+    body = [l for l in diff[2:] if not l.startswith("@@")]
+    added = [l[1:] for l in body if l.startswith("+")]
+    removed = [l[1:] for l in body if l.startswith("-")]
+    shown = [f"+ {quote(l)}" for l in added[:3]]
+    shown += [f"− {quote(l)}" for l in removed[:3 - len(shown)]]
+    said = f"{len(added)} line{'s' if len(added) != 1 else ''} added and {len(removed)} removed"
+    return f"{said}: {'; '.join(shown)}" if shown else said
+
+
+def describe_files(base, wanted):
+    """One bullet per file of WANTED ({path: text, or None for a file
+    removed}) saying what changes in it from BASE ({path: text or None}, the
+    default branch's): the rules of AGENTS.md's organisation's block, the
+    development build's block of README.md, a workflow's jobs, a file
+    created or removed, else its lines (#1643). Capped. Pure."""
+    items = []
+    paths = list(wanted)
+    for i, path in enumerate(paths):
+        have, want = base.get(path), wanted[path]
+        name = quote(path)
+        if want is None:
+            said = "removed"
+        elif path == "AGENTS.md":
+            said = describe_agents(have, want)
+        elif path == "README.md":
+            said = describe_readme(have, want)
+        elif path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")):
+            said = describe_workflow(have, want)
+        else:
+            said = None
+        if said is None:
+            if have is None:
+                count = len(want.splitlines())
+                said = f"created ({count} line{'s' if count != 1 else ''})"
+            else:
+                said = describe_lines(have, want)
+        item = f"- {name}: {said}"
+        if i >= DESCRIBE_MAX_FILES or sum(len(x) + 1 for x in items) + len(item) > DESCRIBE_MAX_CHARS:
+            items.append(f"- … and {len(paths) - i} more file{'s' if len(paths) - i != 1 else ''}")
+            break
+        items.append(item)
+    return items
+
+
+def pr_description(kind, base, wanted, number, extra=""):
+    """The description of a sync run's pull request (#1643): what changes,
+    the kind's sentence (SYNC_KINDS, by its branch's suffix) with the run's
+    EXTRA and then each file's change (describe_files), why, the marker that
+    says it was written from its difference, the issue it closes and the AI
+    line. Pure."""
+    what, why = SYNC_KINDS.get(kind, ("The files below as DiluxOne/.github keeps them.", "The organisation keeps them in step from one place."))
+    items = "\n".join(describe_files(base, wanted))
+    return (f"## 📝 What changes\n\n{what}{extra}\n\n{items}\n\n## 💡 Why\n\n{why}\n\n{DESCRIBED}\n\n"
+            f"Closes #{number}\n\n🤖 AI-generated · scripts/sync-repos.py")
+
+
+def read_at(full, ref, path):
+    """PATH's text in FULL at REF, None when it is not there; any other
+    failure (a rate limit, a server error) raises: it is not a missing file."""
+    out = gh("api", f"repos/{full}/contents/{path}?ref={ref}", "-H", "Accept: application/vnd.github.raw", check=False)
+    if out.returncode == 0:
+        return out.stdout
+    if "404" in out.stderr or "Not Found" in out.stderr:
+        return None
+    raise RuntimeError(f"could not read {path}: {out.stderr.strip()[:200]}")
+
+
+REFRESH_COMMIT = "chore: review the description written from its difference"
+
+
+def review_commit(full, branch):
+    """One empty commit on BRANCH of FULL through the API (GitHub signs
+    it), so the required workflow reviews the description (#1643). A call
+    that fails raises."""
+    sha = json.loads(gh("api", f"repos/{full}/git/ref/heads/{branch}").stdout)["object"]["sha"]
+    tree = gh("api", f"repos/{full}/git/commits/{sha}", "--jq", ".tree.sha").stdout.strip()
+    new = gh("api", "-X", "POST", f"repos/{full}/git/commits", "-f", f"message={REFRESH_COMMIT}", "-f", f"tree={tree}",
+             "-f", f"parents[]={sha}", "--jq", ".sha").stdout.strip()
+    gh("api", "-X", "PATCH", f"repos/{full}/git/refs/heads/{branch}", "-f", f"sha={new}")
+
+
+def refresh_description(full, pr):
+    """An open sync pull request (PR, a row of `gh pr list`) whose
+    description is an older run's fixed text, with no DESCRIBED marker,
+    gets its description written again from its difference (#1643): its
+    files at its base and at its head, the issue it closes kept from its
+    old body (a `Closes #<n>` line) or else its branch's. Then one empty
+    commit through the API (GitHub signs it), on the sync run's own branch:
+    the organisation's required workflow reviews on a push, and an edit of a
+    head already reviewed reuses that verdict with the description
+    unchecked, so the push is what gets the new description reviewed. A
+    body with the marker is left as it is, so no run pays for a second
+    review. The body written again carries REFRESHED too: one with it whose
+    commits hold no REFRESH_COMMIT (the commit failed after the edit) gets
+    only its empty commit on the next run. True when it wrote it; a read or
+    a write that fails is said and changes nothing more, and the next run
+    tries again."""
+    try:
+        view = json.loads(gh("pr", "view", str(pr.get("number") or pr["headRefName"]), "--repo", full,
+                             "--json", "files,baseRefName,headRefName,body,number,commits").stdout)
+        body = view.get("body") or ""
+        branch, default = view["headRefName"], view["baseRefName"]
+        if DESCRIBED in body:
+            committed = any((c or {}).get("messageHeadline") == REFRESH_COMMIT for c in view.get("commits") or [])
+            if REFRESHED not in body or committed:
+                return False
+            review_commit(full, branch)
+            print(f"  the empty commit for its description's review, made again: {full}#{view['number']}")
+            return True
+        kind = next((k for k in SYNC_KINDS if branch.endswith(k)), None)
+        closes = re.search(r"^Closes #([0-9]+)$", body.replace("\r", ""), re.M) or re.match(r"^[a-z]+/([0-9]+)-org-", branch)
+        if kind is None or closes is None:
+            print(f"  ::warning::{full}#{view.get('number')}: not a sync pull request this script can describe; its description is left as it is")
+            return False
+        paths = [f["path"] for f in view.get("files") or []]
+        head = {p: read_at(full, branch, p) for p in paths}
+        # A file removed is described as removed: its base is not read (a
+        # binary .mo, #452, is no text).
+        base = {p: read_at(full, default, p) for p in paths if head[p] is not None}
+        text = pr_description(kind, base, head, closes.group(1)).replace(DESCRIBED, f"{DESCRIBED}\n{REFRESHED}", 1)
+        gh("pr", "edit", str(view["number"]), "--repo", full, "--body", text)
+        review_commit(full, branch)
+    except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f"  ::warning::{full}: the open sync pull request's description could not be written again ({str(exc)[:200]}); the next run tries again")
+        return False
+    print(f"  its description written again from its difference, and one empty commit for its review: {full}#{view['number']}")
+    return True
+
+
+def open_sync_pr(full, suffix, dry):
+    """The open pull request of a sync run whose branch ends with SUFFIX,
+    its description written again when it is an older one's
+    (refresh_description, not on a dry run nor a person's); None when there
+    is none."""
+    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName,number").stdout)
+    pr = next((p for p in open_prs if p["headRefName"].endswith(suffix)), None)
+    # Only dilux-bot's run (by_git() false) writes it again: a person's
+    # empty commit through the API is not signed, the ruleset refuses it,
+    # and the description would then never be reviewed.
+    if pr is not None and not dry and not by_git():
+        refresh_description(full, pr)
+    return pr
+
+
 def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_body, message_form, mode=None):
     """An issue (Type Task) and a pull request that closes it, writing
     `wanted` ({path: content}) on the branch branch_form.format(<issue>),
@@ -1571,8 +1837,15 @@ def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_bo
     half way left its issue (and maybe its branch): they are reused instead
     of opening a second one. With `mode` (a kind of run of the org-sync
     lane: files, callers), a new issue carries the run's marker and, once
-    its Type is Task, the lane's label (lane_text())."""
+    its Type is Task, the lane's label (lane_text()). The pull request's
+    description is written from its difference (pr_description(), #1643):
+    PR_BODY is the run's own sentence, which goes before each file's
+    change; a PR_BODY that starts with a `## ` heading is a caller's whole
+    description (scripts/family-proposal.py), used as it is with the issue
+    it closes and the AI line."""
     full = f"{ORG}/{repo['name']}"
+    # Read before anything is opened: a read that fails opens nothing.
+    base = {path: read_at(full, default, path) for path, content in wanted.items() if content is not None}
     found = json.loads(gh("issue", "list", "--repo", full, "--state", "open", "--search", f"in:title \"{title}\"", "--json", "number,title,body").stdout)
     found = [i for i in found if i["title"] == title]
     text, marker = lane_text(full, mode, wanted)
@@ -1604,7 +1877,12 @@ def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_bo
         git_branch(full, default, branch, wanted, message_form)
     else:
         api_branch(full, default, branch, wanted, message_form)
-    pr_body = f"{pr_body}\n\nCloses #{number}\n\n🤖 AI-generated · scripts/sync-repos.py"
+    if pr_body.startswith("## "):
+        # A caller's whole body (scripts/family-proposal.py: its own
+        # sections, a branch no SYNC_KINDS names) is used as it was.
+        pr_body = f"{pr_body}\n\nCloses #{number}\n\n🤖 AI-generated · scripts/sync-repos.py"
+    else:
+        pr_body = pr_description(branch_form.split("{}", 1)[1], base, wanted, number, pr_body)
     pr = gh("pr", "create", "--repo", full, "--base", default, "--head", branch,
             "--title", pr_title, "--body", pr_body).stdout.strip()
     print(f"  issue #{number} ({f'lane {LANE}: the policy accepts it' if lane else 'accept it'}) and {pr}")
@@ -1665,8 +1943,7 @@ def sync_i18n(repo, dry):
     if repo_kind(full, default) != "wordpress-plugin":
         print("  not a WordPress plugin: no translations to bring in step")
         return
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith("-org-i18n") for p in open_prs):
+    if open_sync_pr(full, "-org-i18n", dry) is not None:
         print("  a pull request for the translations is already open; skipped")
         return
 
@@ -1696,10 +1973,7 @@ def sync_i18n(repo, dry):
     body = prd("A plugin's pull requests conflict on its translations: every one regenerates the whole languages/*.pot and *.po, "
                "whose source references move with any code, and the binary .mo. In the form that merges (DiluxOne/.github#452) "
                "they carry no references, are sorted by message, and no .mo is committed: it is built when the plugin is packaged.", wanted)
-    pr_body = (f"## 📝 What changes\n\n{changed}: the catalogues with no source references and sorted by message, the committed "
-               ".mo removed, and languages/*.mo in .gitignore (scripts/plugin-i18n.sh normalise; the release and the suites compile "
-               "the .mo).\n\n## 💡 Why\n\nTwo pull requests that add strings then change different lines, and none conflicts on a "
-               "binary (DiluxOne/.github#452).")
+    pr_body = ""
     open_change(repo, default, wanted, "Keep the translations in the form that merges", body,
                 "chore/{}-org-i18n", "chore: keep the translations in the form that merges", pr_body,
                 "chore: {} in the form that merges")
@@ -1770,8 +2044,7 @@ def sync_callers(repo, conf, dry, diffs=True):
     added = {p: to_major(t, behind, current) for p, t in added.items()} if behind else added
     parsed_moved = {p: (t, parse_yaml(t)) for p, t in moved.items()}
     shared = shared_callers([(n, d, caller_for(dict(d, _name=n), parsed_moved, False)) for n, (_, d) in templates_for(kind, conf, major).items()])
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith("-org-workflow-callers") for p in open_prs):
+    if open_sync_pr(full, "-org-workflow-callers", dry) is not None:
         return callers_verdict(repo, "behind", "a pull request for the workflow callers is already open; skipped")
     owned = (conf.get("callers") or {}).get("repository-owned") or {}
     wanted, notes, stuck = {}, list(held), set()
@@ -1883,9 +2156,8 @@ def sync_callers(repo, conf, dry, diffs=True):
     body = prd(f"The organisation's workflow templates ({templates_named} in DiluxOne/.github) have jobs or settings "
                f"that {changed} here lack. Each caller is brought in step job by job, keeping the values that are "
                f"this repository's (its support URL, slug, version constant, profile) and its own jobs and inputs.{move}", wanted)
-    pr_body = (f"## 📝 What changes\n\n{changed} as {templates_named} has them, with this repository's own values and jobs kept.{move}\n\n"
-               "## 💡 Why\n\nA job a template gains reaches every repository only through its callers; the daily drift check "
-               "(DiluxOne/.github, scripts/sync-repos.py check) found these out of step.")
+    # The run's own sentence; pr_description() writes the rest (#1643).
+    pr_body = f" Their templates: {templates_named}.{move}"
     if old:
         open_change(repo, default, wanted, f"Move the workflow callers to {to} of the shared workflows", body,
                     "ci/{}-org-workflow-callers", f"ci: move the workflow callers to {to}", pr_body,
@@ -6864,6 +7136,20 @@ def self_test():
         check("org-sync: a checkout not merged into main marks nothing", "dx-lane" not in create[create.index("--body") + 1] and not any("lane:org-sync" in c for c in calls), calls)
     finally:
         globals()["gh"], ORG, ORG_COMMIT, globals()["withdraw_lane"] = saved_gh, saved_org, saved_commit, saved_withdraw
+
+    # #1643: the description written from the difference (the cases are in
+    # tests/workflows/test_sync_pr_description.py).
+    rules = lambda n: f"# A\n\n{START} -->\n" + "".join(f"{i}. **Rule {i}.** Text.\n" for i in range(1, n + 1)) + END + "\n"  # noqa: E731
+    got = describe_files({"AGENTS.md": rules(2), "x": "a\n"}, {"AGENTS.md": rules(3), "x": "b\n", "gone": None, "new": "n\n"})
+    check("#1643 C1: a rule added is named, by number and title, on its file's line",
+          got[0] == "- `AGENTS.md`: in the organisation's block, adds rule 3, `Rule 3`", got)
+    check("#1643 C2: every file says what changes in it",
+          got[1:] == ["- `x`: 1 line added and 1 removed: + `b`; − `a`", "- `gone`: removed", "- `new`: created (1 line)"], got)
+    check("#1643: a quote is one inert line of inline code", quote("Closes #1 `@all`\nnext") == "`Closes #1 @all next`", quote("Closes #1 `@all`\nnext"))
+    told = pr_description("-org-shared-files", {}, {"x": "y\n"}, 7, " Extra.")
+    check("#1643: the description has its sentence, its list, its reason, the marker, Closes and the AI line, in that order",
+          told.startswith("## 📝 What changes\n\nThe files below") and "repository (repos.yml, agents-block.md). Extra.\n\n- `x`: created" in told
+          and told.index("## 💡 Why") < told.index(DESCRIBED) < told.index("Closes #7") and told.endswith("🤖 AI-generated · scripts/sync-repos.py"), told)
 
     # #452: what a plugin's languages/ needs to merge.
     upper = lambda text: text.upper()  # noqa: E731  a stand-in form

@@ -65,7 +65,7 @@ def test_c2_g7_runs_another_ways_test_again_with_no_secret():
     assert "secrets." not in text and "DILUX_BOT" not in text
     # Only the lane's branch by dilux-bot, for which the route is GitHub's runner.
     # (`decide` holds dilux-bot's key, so it runs on GitHub's runner alone, #1529.)
-    assert "-the-bug-reproduced-from-" in job["runs-on"] and job["runs-on"].endswith("|| 'ubuntu-latest' }}")
+    assert job["runs-on"] == "ubuntu-latest"
     assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
     assert "-the-bug-reproduced-from-" in job["if"] and "head.repo.full_name == github.repository" in job["if"]
     checkouts = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
