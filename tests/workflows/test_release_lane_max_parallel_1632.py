@@ -27,3 +27,9 @@ def test_c1_at_most_8_groups_at_once_and_every_group_plays():
     # Every group: the matrix is still each group `move` printed, nothing cut.
     assert s["matrix"] == {"group": "${{ fromJSON(needs.move.outputs.groups) }}"}
     assert jobs()["play"]["name"] == "Scenarios ${{ matrix.group.id }}"
+
+
+def test_c2_one_group_failing_cancels_none_waiting_or_playing():
+    s = strategy()
+    assert s.get("max-parallel") == 8
+    assert s.get("fail-fast") is False
