@@ -115,7 +115,7 @@ class Gh:
         if args[:2] == ("pr", "view"):
             if "mergedAt" in " ".join(args):
                 return json.dumps({"labels": [], "comments": [], "state": "MERGED", "mergedAt": "2026-12-20T10:03:00Z"})
-            return json.dumps({"number": 7, "body": "- [x] **C1**\n\nCloses #5", "headRefName": "feat/5-a-greeting", "headRefOid": "abc",
+            return json.dumps({"number": 7, "body": "- [x] **C1**\n\nCloses #5", "headRefName": "feat/5-a-greeting", "headRefOid": "abc" * 13 + "d",
                                "title": "feat: a greeting", "isDraft": True, "comments": []})
         if args[:2] == ("run", "list") and "--workflow" in args:
             return json.dumps(self.sweep)

@@ -1704,6 +1704,9 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
     # #1629: the commit each `push` landed on main (`land`), the base its
     # pull request's `behind` is read against.
     landed = {}
+    # #1652: the pull request each issue it reads `behind` of was seen
+    # closing, read once the issue lists it no more (it merged).
+    known = {}
 
     def failed(why, url, cls="engine", seen=None):
         """A failing row of its class: GitHub's (`infrastructure`) whatever
@@ -1726,8 +1729,10 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
         while True:
             try:
                 seen = observe(repo, on[0], on[1], run, heads(want), (landed.get("behind") or "main") if behind_read(want) else None,
-                               (central_of(), began) if "sweep" in (want or {}) else None)
+                               (central_of(), began) if "sweep" in (want or {}) else None, known.get(on) if behind_read(want) else None)
                 pull = seen.get("pull") or {}
+                if behind_read(want) and on[0] == "issue" and str(pull.get("number") or "").isdigit():
+                    known[on] = int(pull["number"])
                 if observed is not None:
                     # #843: the pull requests it observed, whose runs are its.
                     observed["titles"] |= {str(pull["title"])} if pull.get("title") else set()
@@ -1923,7 +1928,7 @@ def bot_login(login):
     return bool(name) and name in {str(org.APP), str(org.BOT).removesuffix("[bot]")}
 
 
-def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None):
+def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None, known=None):
     """What a poll sees of the issue or pull request `number`: its labels,
     comments, state and, for a pull request (its own, or the one that closes
     the issue), its body, branch, title, whether it is a draft and whom its
@@ -1935,7 +1940,12 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None)
     and its head, the base kept in `pull.behind_of`; for a pull request
     that merged, its merge commit's oid (`merge_commit`); with `sweep` ((central, since)), what the
     sweeps of `repo` in the central repository since then concluded
-    (`sweep_conclusion`)."""
+    (`sweep_conclusion`). #1652: `known`, the number of the pull request an
+    earlier poll saw closing the issue, is read when the issue's closing
+    references list none any more (it merged), and, with `behind`, a
+    merged one whose last head lacks the landed commit is in step when its
+    merge commit holds it (`pull.in_step_by`: "merge"), or says it merged
+    before the landing (`pull.merged_before`)."""
     # A `gh` that fails raises GhError; `play` retries a transient one.
     # Each command with its own fields (#1445: scripts/gh-fields.py).
     if what == "pr":
@@ -1966,7 +1976,9 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None)
         # #698: the pull request that closes it, from the issue's own
         # references (the newest), never a search per poll: the search API
         # allows 30 a minute, which every scenario at once shares.
-        refs = closing_pulls(repo, view)
+        # #1652: once it merged, the issue may list it no more: the one an
+        # earlier poll saw (`known`) is read by its number.
+        refs = closing_pulls(repo, view) or ([int(known)] if str(known or "").isdigit() else [])
         if refs:
             pull = json.loads(run("pr", "view", str(max(refs)), "--repo", repo, "--json", "number,body,headRefName,title,isDraft,comments" + (",headRefOid" if behind else "")) or "{}")
             said = [c.get("body", "") for c in pull.get("comments") or [] if bot_login((c.get("author") or {}).get("login"))]
@@ -1978,9 +1990,26 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None)
         # commit the scenario landed, so a later commit on main (another
         # scenario's merge) does not count. Only an oid goes into the path.
         base = behind_base(behind)
-        got = str(run("api", f"repos/{repo}/compare/{base}...{view['headRefOid']}", "--jq", ".behind_by") or "").strip()
-        seen["pull"]["behind"] = int(got) > 0 if got.isdigit() else None
+        got = behind_by(repo, base, view["headRefOid"], run)
+        seen["pull"]["behind"] = None if got is None else got > 0
         seen["pull"]["behind_of"] = base
+        if got == 0:
+            seen["pull"]["in_step_by"] = "head"
+        if got and base != "main":
+            # #1652: a last head behind the landed commit. Merged, the queue
+            # merged it on top of a main that held it when its merge commit
+            # does (nothing to bring in step), else it merged before the
+            # landing. A merge commit that is no oid is not read: the row
+            # stays behind, failing closed.
+            merged = view if what == "pr" else {}
+            if what != "pr" and str(seen["pull"].get("number") or "").isdigit():
+                merged = json.loads(run("pr", "view", str(seen["pull"]["number"]), "--repo", repo, "--json", "mergedAt,mergeCommit") or "{}")
+            merge = oid((merged.get("mergeCommit") or {}).get("oid")) if merged.get("mergedAt") else ""
+            on = behind_by(repo, base, merge, run) if merge else None
+            if on == 0:
+                seen["pull"]["behind"], seen["pull"]["in_step_by"] = False, "merge"
+            elif on:
+                seen["pull"]["merged_before"] = True
     if sweep:
         central, since = sweep
         runs = json.loads(run("run", "list", "--repo", central, "--workflow", SWEEP_WORKFLOW, "--limit", "200", "--created", f">={since}",
@@ -1993,6 +2022,24 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None)
     # Nothing queued or in progress in the test repository (#694: `hopeless`).
     seen["idle"] = not any(str(r.get("status") or "").lower() in RUNNING for r in runs)
     return seen
+
+
+def oid(value):
+    """`value` when it is a commit oid (40 hex characters), lower case,
+    else "": only an oid goes into an API path (#1652). Pure."""
+    text = str(value) if isinstance(value, str) else ""
+    return text.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", text) else ""
+
+
+def behind_by(repo, base, head, run=gh):
+    """How many commits of `base` the commit `head` lacks, from GitHub's
+    compare, or None when it cannot be read: a `head` that is no oid
+    (#1652) or an answer that is no count."""
+    head = oid(head)
+    if not head:
+        return None
+    got = str(run("api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".behind_by") or "").strip()
+    return int(got) if got.isdigit() else None
 
 
 def behind_base(behind):
