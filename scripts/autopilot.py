@@ -8149,8 +8149,8 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
     steps' log (failed_steps), None when it could not be read}; `board`:
     the pull request's. Not when none failed; when one fails on the default
     branch too (#1068's path), does not pass there, or has no readable log;
-    when a log shows a transient, network or registry error (#928 C3's
-    rerun, twice since #1345 C6: rerunnable) or a missing tool
+    when a log shows a transient, network or registry error, or GitHub's
+    API limit (#928 C3's rerun, twice since #1345 C6: rerunnable) or a missing tool
     (#682, the kind's pack). `same` when the failure has the signature the
     board took at an older head (`own_fix_sig` at `own_fix_sig_head`): the
     round did not fix it. Returns {fix, same, jobs, sig, why}. Pure."""
@@ -8176,7 +8176,7 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
             return dict(out, why=f"{name}'s log could not be read")
         if rerunnable(log):
             # #1345 C6: the runner's, which runs again, not the change's.
-            return dict(out, why=f"{name} failed on a transient, network or registry error")
+            return dict(out, why=f"{name} failed on a transient, network or registry error, or on GitHub's API limit")
         if NOT_FOUND.search(log):
             return dict(out, why=f"{name} failed on a missing tool")
     # GitHub's own last line of every failed step says nothing of which
