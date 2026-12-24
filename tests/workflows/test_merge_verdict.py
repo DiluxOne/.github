@@ -144,3 +144,37 @@ def test_the_verdict_goes_on_the_runs_head_the_groups_commit():
     assert text.count("SHA: ${{ github.event.workflow_run.head_sha }}") == 2, "it reads and publishes on the run's head"
     group = "${{ github.event.workflow_run.head_sha }}"
     assert workflow()["concurrency"]["group"].endswith(group)
+
+
+# #1626: "Pull request edited" publishes the same required checks (same job
+# ids) on the same head when a title or description changes. When its run
+# turns a failed check green, the verdict must be decided again, or the pull
+# request waits for a push or a manual re-run.
+def edited_workflows():
+    names = []
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        on = triggers(data)
+        pr = on.get("pull_request") if isinstance(on, dict) else None
+        types = (pr.get("types") or []) if isinstance(pr, dict) else []
+        # org-pull-request.yml is the other repositories' pipeline: every
+        # job of it skips in this one.
+        if "edited" in types and path.name not in (WORKFLOW.name, "org-pull-request.yml"):
+            names.append(data.get("name"))
+    return sorted(names)
+
+
+def test_every_workflow_on_pull_request_edited_starts_the_verdict():
+    started = triggers(workflow())["workflow_run"]["workflows"]
+    assert "Pull request edited" in started, started
+    assert edited_workflows() and set(edited_workflows()) <= set(started), (edited_workflows(), started)
+
+
+CONVENTIONS = "Conventions / Conventional Commits"
+
+
+def test_a_conventions_check_that_failed_then_passed_on_the_same_head_passes(tmp_path):
+    rules = rule({"context": CONVENTIONS}, {"context": "Scripts (self-tests)"})
+    checks = [run(CONVENTIONS, "failure", rid=1), run("Scripts (self-tests)", rid=2), run(CONVENTIONS, "success", rid=3)]
+    got = decide(rules, checks, tmp_path)
+    assert got == {**got, "status": "completed", "conclusion": "success"}, got
