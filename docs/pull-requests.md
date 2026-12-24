@@ -192,7 +192,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    rest. In a product (every adopted repository but DiluxOne/.github,
    #1391) a reason asks for evidence instead of a person: a **second
    review**, by another model that does not see the first one's answer
-   (claude-review.yml's `second-review` job, paid for only when a reason
+   (claude-review.yml's `second-review` job, which Dependabot's pull
+   requests there get too, #1467, paid for only when a reason
    holds or the review is unsure), that does not block, and for Access
    and Security a test that an unauthorised user is refused, for No way
    back a test that runs the change on data and shows what is kept or
@@ -283,7 +284,21 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    verdict on its issue is read again (`autonomy.py lane-settle`, #1532): an
    issue the lane accepts now is accepted on the receipts, so no maintainer
    is asked for it, and a compare that cannot be read writes nothing and is
-   never said "not merged". Any other pull request: a human, with [`scripts/squash-merge.sh`](../scripts/squash-merge.sh)
+   never said "not merged". Dependabot's pull request of a product (#1467,
+   any repository but DiluxOne/.github) is decided on evidence as well
+   (`autopilot.py dependabot-decide`), whatever the policy floor and the
+   risk: a minor or patch update merges once its required checks are green,
+   when the review does not block and its description is true, and when
+   each reason that holds (Security, Access, Rules, No way back) has the
+   evidence a product asks, the second review first. The update type is read
+   from Dependabot's own commits, each signed by GitHub, on a branch only
+   Dependabot pushed to, never from the title or the description. A person merges a major version (one in a
+   group is enough), a type that cannot be read, a commit or a push
+   that is not Dependabot's, a change to a workflow, `.github/autonomy.yml`,
+   `.github/review-policy.yml` or the `dx:org` block of `AGENTS.md`, and
+   one whose evidence is missing, since nothing is pushed to its branch;
+   the board says which. A red one is still the `dependabot-red` lane's.
+   Any other pull request: a human, with [`scripts/squash-merge.sh`](../scripts/squash-merge.sh)
    `<owner/repo> <number>` (description verbatim, then the credits' trailers: the Credits block's people and the commits' human co-authors, never a model or a bot, `scripts/credits.py`), or
    GitHub's auto-merge when the floor is low, the verdict is low risk and low
    complexity, nothing blocks, the author is trusted and the policy says

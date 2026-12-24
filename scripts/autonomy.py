@@ -2547,7 +2547,7 @@ def self_test():
     # The sync lane's step in auto-merge.yml reads the repository's policy
     # as the revert's does: only a missing file reads as none.
     am = open(os.path.join(HERE, "..", ".github", "workflows", "auto-merge.yml"), encoding="utf-8").read()
-    step = am[am.index("name: A sync run's pull request"):am.index("name: Enable or disable")]
+    step = am[am.index("name: A sync run's pull request"):am.index("name: A Dependabot pull request")]
     check("auto-merge.yml: the sync lane reads only a missing .github/autonomy.yml as none",
           ("|| : >" not in step, "grep -qE '404|Not Found'" in step, "autonomy.py\" lane-merge" in step), (True, True, True))
     # #283: a release pull request is decided by its own proof, before the
