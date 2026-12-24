@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1632,
+  "prd_sha256": "15ec0bb91f1fb2a95c0ce45d6b1c0f021f5029f8e293f95390b42c2e48eb2dc5",
+  "prd": "### Problem\n\nThe peak of the scenarios meets the hourly sweep on the same API budget, and the calls refused then fail scenarios for a reason that is not the candidate's.\n\n### Scope\n\n- How many groups of scenarios the release lane plays at the same time: 8 at most.\n- The timeouts of `back` and `act` stay as they are.\n\n### Out of scope\n\n- Which scenarios are played, which ones are gates, and what each one expects.\n- The time limit of each scenario.\n\n### Acceptance criteria\n\nC1: Given a release lane, when it plays its scenarios, then at most 8 groups play at the same time and every group plays.\nC2: Given that one group fails, when the others are waiting or playing, then they play to their end, as today.\nC3: Given a group that waits for its turn, when it starts, then it has the same time as today: the `play` job's 60 minutes, its play step's 50 and the player's 47 do not change.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T13:56:40Z",
+  "policy": "DiluxOne/.github@79271ee83629",
+  "blocked_by": []
+}
