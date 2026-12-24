@@ -266,20 +266,31 @@ def merge(org, repo, where=""):
             warn(f"claims.{key}: a repository can only lower it; kept {claims[key]}.")
     if claims:
         out["claims"] = claims
+    # #1357: a split's limits; a repository only lowers them.
+    mine = repo.get("split") if isinstance(repo.get("split"), dict) else {}
+    split = dict(org.get("split") or {})
+    for key, value in mine.items():
+        if key in split and isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < split[key]:
+            split[key] = value
+        elif key in split and value != split[key]:
+            warn(f"split.{key}: a repository can only lower it; kept {split[key]}.")
+    if split:
+        out["split"] = split
     for name, lane in out["lanes"].items():
         lane.setdefault("enabled", True)
     return out
 
 
-TOP_KEYS = {"claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes"}
+TOP_KEYS = {"split", "claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes"}
 BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr", "families-proposal")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
+SPLIT = ("max-criteria", "max-modules", "retries", "extra-parts", "budget-usd")
 MODES = ("guided", "decide", "full")  # in order, the strictest first
 # What merge() lets a repository's own file do with each key, as
 # policy/settings-schema.yml says it (#568, its `repo:`); any other key is
 # never a repository's. The self-test holds the two together.
 REPO_RULES = {"autopilot": "stricter", "autopilot-mode": "up-to-ceiling", "budgets-usd.*": "lower-only",
-              "claims.*": "lower-only", "constitution": "add-only", "person-only": "add-only", "person-merges": "add-only",
+              "claims.*": "lower-only", "split.*": "lower-only", "constitution": "add-only", "person-only": "add-only", "person-merges": "add-only",
               "lanes.*.enabled": "stricter", "lanes.*.accept": "stricter", "lanes.*.repositories": "stricter",
               "lanes.*.merge": "up-to-ceiling"}
 LANE_KEYS = {"description", "accept", "type", "origin", "repositories", "evidence", "merge", "ceiling", "constitution-merge", "enabled"}
@@ -311,6 +322,9 @@ def problems(policy):
     c = policy.get("claims", {})
     if not isinstance(c, dict) or set(c) - set(CLAIMS) or not all(isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 365 for v in c.values()):
         out.append(f"claims: {', '.join(CLAIMS)}, each a whole number from 1 to 365")
+    sp = policy.get("split", {})
+    if not isinstance(sp, dict) or set(sp) - set(SPLIT) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1000 for v in sp.values()):
+        out.append(f"split: {', '.join(SPLIT)}, each a number above 0 and at most 1000")
     for key in ("autopilot-rounds", "autopilot-runs"):
         if key in policy and not (isinstance(policy[key], int) and not isinstance(policy[key], bool) and policy[key] > 0):
             out.append(f"{key}: a whole number above 0")

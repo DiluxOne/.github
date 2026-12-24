@@ -537,8 +537,16 @@ jobs:
     permissions:
       contents: read
     strategy:
-      # One group's failure never cancels another's results.
+      # One group's failure never cancels another's results, playing or
+      # queued.
       fail-fast: false
+      # Eight groups at a time at most (#1632): at their peak the scenarios
+      # shared the API budget with the hourly sweep, and the calls refused
+      # failed scenarios for a reason that was not the candidate's. Every
+      # group still plays: GitHub queues those past the eighth and starts
+      # each when a slot frees, and a job's timeout-minutes counts from its
+      # start, so a group that waits keeps its 60, 50 and 47 minutes.
+      max-parallel: 8
       matrix:
         group: ${{ fromJSON(needs.move.outputs.groups) }}
     steps:

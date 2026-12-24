@@ -278,6 +278,12 @@
                              a pointer to a new dated line carrying TEXT,
                              when a later round made it false (#1324; the
                              agent runs it)
+  autopilot.py contract NAME WHY
+                             a part of a split (#1357) finds a contract
+                             its parent's board holds wrong: NAME and why,
+                             written on the parent's board (split.py
+                             object), never a change of the contract by the
+                             part (the agent runs it)
   autopilot.py apply FILE [KINDS]
                              the agent's outbox, applied with the key: each
                              intent through the command a person's run uses
@@ -291,7 +297,7 @@
   autopilot.py --test        self-test
 
 With DX_IO set (the agent's job, which holds no key, #287), push, check,
-decision, tick, reply, spec, credits, finish, title, describe and supersede (AGENT_COMMANDS) check what they can locally, as feedback to the
+decision, tick, reply, spec, credits, finish, title, describe, supersede and contract (AGENT_COMMANDS) check what they can locally, as feedback to the
 agent, and leave an intent in DX_IO/outbox.jsonl instead of writing to
 GitHub; `apply` does it later, in a job with the key and no agent.
 
@@ -4561,6 +4567,50 @@ def idle_hours(dates, now=None):
     return int((now - max(seen)).total_seconds() // 3600)
 
 
+def run_cost(paths):
+    """#1357: what the agents' logs at PATHS cost, from each log's last
+    `result` message (`total_cost_usd`, as model-cache.py reads it). Pure
+    but for reading the logs; a log that cannot be read costs nothing."""
+    total = 0.0
+    for p in paths or ():
+        events = read_events(p) if p else []
+        result = ([e for e in events if isinstance(e, dict) and e.get("type") == "result"] or [{}])[-1]
+        try:
+            total += float(result.get("total_cost_usd") or 0)
+        except (TypeError, ValueError):
+            pass
+    return round(total, 4)
+
+
+def add_run_cost(repo, number, paths):
+    """#1357: the run's cost added to the issue's board `cost_usd`; a
+    board that cannot be written is a warning, never the run's end."""
+    cost = run_cost(paths)
+    if not cost or not number:
+        return
+    try:
+        st, ok = board_state(repo, number, "issue")
+        if ok:
+            set_board(repo, number, "issue", cost_usd=round(float(st.get("cost_usd") or 0) + cost, 4))
+    except (RuntimeError, ValueError) as err:
+        print(f"::warning::#{number}'s board: this run's cost could not be added ({str(err)[:200]}).")
+
+
+def split_end(split, pr):
+    """#1357: whether a start's end is the split's: the draft job decided
+    the issue is split (`propose`), was half opened (`reopen`) or already
+    is (`parts`), and no draft opened. Pure."""
+    return not pr and split in ("propose", "reopen", "parts")
+
+
+def split_candidate(issue, state):
+    """#1357: whether next-step asks split.py to decide on the issue: a
+    Feature, not a sub-issue (a part, or a decision's, the delegated lane),
+    not a decision with Repositories. Pure."""
+    return (issue.get("type") == "Feature" and not issue.get("parent") and not issue.get("repositories")
+            and (state.get("lane") or "") != "delegated")
+
+
 def next_step(state):
     """The one thing to do for an issue and its autopilot pull request (#561).
     Pure. `state` (JSON, gathered from the API by the workflow, never from
@@ -4580,7 +4630,10 @@ def next_step(state):
     runs, cap, round, rounds; model_limited, on pr or issue, the board's
     key of a job the model refused for its usage limit, #1330, a wait for
     `model`; issue.blocked_by, the open issues it depends on (#1347,
-    `blockers`), and repo, for their URL. Returns {action, why} and, by action, `as`
+    `blockers`), and repo, for their URL; issue.type, and split (#1357,
+    the board's `split` key, null when not decided: present only where the
+    caller reads it), for a split's decision and a split parent's wait on
+    its parts. Returns {action, why} and, by action, `as`
     (the mode autopilot.yml runs), `left`, `how`, `who`, `for`."""
     issue = state.get("issue") or {}
     labels = issue.get("labels") or []
@@ -4631,6 +4684,15 @@ def next_step(state):
             if asks:
                 return {**wait("dependency", "whoever decides here", why), "ask": asks[0]["ask"], "name": who}
             return wait("dependency", who, why)
+        # #1357: a parent split into parts opens no pull request of its
+        # own: its parts carry the work (split.py), and it waits on them.
+        split = state.get("split")
+        if isinstance(split, dict) and split.get("parts"):
+            left = [str(r.get("key")) for r in split["parts"] if isinstance(r, dict) and r.get("state") not in ("merged", "dropped")]
+            return wait("parts", ", ".join(left) or "its end", "split into parts, each its own sub-issue and pull request: the parent opens none, "
+                        + (f"and waits on {', '.join(left)}" if left else "and closes once each criterion holds on main"))
+        if state.get("spec") and "split" in state and split is None and split_candidate(issue, state):
+            return {"action": "split", "as": "start", "why": "a Feature with its Spec and no split decided: the engine decides whether it is split before any code"}
         if state.get("spec"):
             busy = core_busy(state.get("spec_files"), state.get("core"), state.get("others"))
             if busy:
@@ -5293,7 +5355,7 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
     `board`: its board; `labels`: its labels; `busy`: runs-busy's ids (or
     any text when they could not be read); `closed`: a person closed its
     autopilot pull request unmerged; `drafted`: its autopilot pull request
-    is open. Only next-step's start (`spec` or `draft`, as `start`), with
+    is open. Only next-step's start (`spec`, `split` or `draft`, as `start`), with
     no wait of the sweep's other passes on its board, no `needs-human` (C4:
     a claim, an assignee, a question asked already make next-step wait), no
     continue already asked for and no run queued or in progress. #1438 C3:
@@ -5326,7 +5388,7 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
         return "", "its autopilot pull request is open: its own flow has it"
     if closed:
         return "", "a person closed its autopilot pull request unmerged: the sweep does not start it again"
-    if not (step.get("action") in ("spec", "draft") and step.get("as") == "start"):
+    if not (step.get("action") in ("spec", "split", "draft") and step.get("as") == "start"):
         return "", str(step.get("why") or "next-step starts nothing")
     if str(busy or "").strip():
         return "", "an autopilot run of it is queued or in progress, or its runs could not be read"
@@ -5358,7 +5420,7 @@ def edit_starts(step, board):
     (`draft`, #1002: the draft opens from it, issue-triage.yml starting it as
     a continue). Any other edit starts nothing."""
     step = step or {}
-    return bool((board or {}).get("shape_refused")) and step.get("action") in ("spec", "draft") and step.get("as") == "start"
+    return bool((board or {}).get("shape_refused")) and step.get("action") in ("spec", "split", "draft") and step.get("as") == "start"
 
 
 # A review finding someone who decides settled in a comment (#699 C5):
@@ -11240,8 +11302,18 @@ Clamp the value in Sum::add.
     if wf is not None:
         jobs = wf["jobs"]
         text = lambda job: json.dumps(jobs[job])
-        agents = [j for j in jobs if "claude-code-action" in text(j)]
+        # #1357: `split`'s model only reads (Read, Glob, Grep), a Feature's
+        # code, and its issue's body from the draft job, with no key and no
+        # `issues:`: checked on its own below.
+        agents = [j for j in jobs if "claude-code-action" in text(j) and j != "split"]
         keyed = [j for j in jobs if "DILUX_BOT_PRIVATE_KEY" in text(j)]
+        if "split" in jobs:
+            models = [st for st in jobs["split"]["steps"] if "claude-code-action" in str(st.get("uses", ""))]
+            check("#1357: the split's model reads alone, with no key and no tool that writes",
+                  ("split" in keyed, jobs["split"].get("permissions"), len(models),
+                   all('--allowedTools "Read,Glob,Grep"' in st["with"]["claude_args"] and "Bash,Write,Edit" in st["with"]["claude_args"]
+                       and "github.token" in st["with"]["github_token"] for st in models)),
+                  (False, {"contents": "read"}, 3, True))
         check("#287: the agent's jobs hold no key and read with the job's own token", 
               (sorted(agents), [j for j in agents if j in keyed], [jobs[j].get("permissions") for j in agents],
                all("github.token" in st.get("with", {}).get("github_token", "") for j in agents for st in jobs[j]["steps"] if "claude-code-action" in str(st.get("uses", "")))),
@@ -11253,7 +11325,7 @@ Clamp the value in Sum::add.
                agent_env.get("DX_PULLS")],
               [True, True, "${{ github.workspace }}/.dx-io/pulls.json"])
         check("#287: the jobs with the key run no agent, on GitHub's fresh runners",
-              (sorted(keyed), {jobs[j]["runs-on"] for j in keyed if j != "where"}), (["apply", "draft", "prep", "rate-limited", "where", "workflows"], {"ubuntu-latest"}))
+              (sorted(keyed), {jobs[j]["runs-on"] for j in keyed if j != "where"}), (["apply", "draft", "parts", "prep", "rate-limited", "where", "workflows"], {"ubuntu-latest"}))
         steps = lambda job: jobs[job]["steps"]
         sid = lambda job, key: next(i for i, st in enumerate(steps(job)) if st.get("id") == key)
         tree = lambda job: next(st for st in steps(job) if st.get("name") == "The working tree")["run"]
@@ -12486,7 +12558,7 @@ IO_ENV = "DX_IO"
 OUTBOX = "outbox.jsonl"
 PR_TITLE = "pr-title.txt"  # the pull request's title, as `inputs` read it (#1311)
 # The most text an intent may carry, by kind.
-INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000, "supersede": 2000}
+INTENTS = {"decision": 2000, "tick": 0, "ready": 8000, "ask": 6000, "stop": 3000, "reply": 4000, "spec": 30000, "credits": 8000, "title": 100, "describe": 30000, "supersede": 2000, "contract": 2000}
 # An intent after which nothing else is applied: the run ends there.
 FINAL = ("ask", "stop")
 
@@ -13375,6 +13447,16 @@ def agent_helper(argv, io):
         return 0
     if cmd == ["check"]:
         return run_pre_pr(io)
+    if cmd == ["contract"]:
+        # #1357: a part finds a contract of its parent wrong: said on the
+        # parent's board by the workflow when the agent ends.
+        name, why = (argv[1].strip() if len(argv) > 1 else ""), " ".join(argv[2:]).strip()
+        if not name or not why or len(name) + len(why) > INTENTS["contract"] - 1:
+            print('No: run contract "<name>" "<why it is wrong>", the name of a contract on the parent\'s board.')
+            return 1
+        queue(io, {"kind": "contract", "text": f"{name}\t{why}"})
+        print("Noted: it goes on the parent's board when you end; build on the contract as it is meanwhile.")
+        return 0
     if cmd == ["decision"]:
         text = " ".join(argv[1:]).strip()
         if not text:
@@ -13548,7 +13630,7 @@ def agent_helper(argv, io):
     return 64
 
 
-AGENT_COMMANDS = ("push", "base", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede")
+AGENT_COMMANDS = ("push", "base", "check", "decision", "tick", "reply", "spec", "credits", "finish", "title", "describe", "supersede", "contract")
 
 
 def reply_target(comment, pr, author):
@@ -13778,7 +13860,8 @@ def _apply_intents(intents, repo, number, pr):
                 rc = 1
             failed += 1 if rc else 0
             continue
-        argv = {"decision": ["decision", text], "tick": ["tick", it.get("id", "")], "ask": ["finish", "ask", text]}.get(kind)
+        argv = {"decision": ["decision", text], "tick": ["tick", it.get("id", "")], "ask": ["finish", "ask", text],
+                "contract": ["contract", *text.split("\t", 1)]}.get(kind)
         if kind == "credits":
             tmp = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "credits.md")
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -15762,6 +15845,13 @@ def main(argv):
         # verdict): the workflow then leaves the push to `finish ready`,
         # one push with the ready commit; 1 when not.
         return 0 if ready_in_outbox(argv[1] if len(argv) > 1 else "", verdict_of(os.environ.get("PREPR"))) else 1
+    if argv[:1] == ["contract"]:
+        # #1357: a part's objection to a contract, on its parent's board.
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "split.py"), "object"],
+                             capture_output=True, text=True, env={**os.environ, "GITHUB_REPOSITORY": repo, "NUMBER": str(number),
+                                                                  "CONTRACT": argv[1] if len(argv) > 1 else "", "WHY": " ".join(argv[2:])})
+        print(out.stdout.strip() or out.stderr.strip()[:300])
+        return out.returncode
     if argv[:1] == ["decision"]:
         # A decision the PRD left open, logged on the pull request (#193).
         new = add_decision(pr_json(repo, pr, "body")["body"], " ".join(argv[1:]), datetime.date.today().isoformat())
@@ -17541,6 +17631,15 @@ def main(argv):
                     fh.write("verdict=core\n")
             print(f"waits for #{n}")
             return 0
+        if split_end(os.environ.get("SPLIT", ""), pr):
+            # #1357: a large Feature split (or being split) into parts opens
+            # no draft of its own: the `split` job and the parts carry it;
+            # never a stop, never `needs-human`.
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                    fh.write("verdict=split\n")
+            print(f"split: {os.environ.get('SPLIT')}")
+            return 0
         if os.environ.get("HELD"):
             # A person took the issue mid-run (#488): the run stepped aside
             # before it wrote, and says so where it works.
@@ -17561,6 +17660,9 @@ def main(argv):
             ended = model_limited_end(repo, number, pr, mode, reset)
             if ended is not None:
                 return ended
+        # #1357: what this run's agents cost goes on the issue's board
+        # (`cost_usd`), which split.py sums for a split parent and its parts.
+        add_run_cost(repo, number, [os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
         started = os.environ.get("STARTED", "")
         run_url = os.environ.get("RUN_URL", "")
         events_ = read_events(os.environ.get("WORK_LOG", ""))
