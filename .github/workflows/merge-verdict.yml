@@ -21,6 +21,9 @@ name: Merge verdict
 # on the head: its own head_sha is main's, so the head is its title, the
 # pull request's head SHA (scripts/pr-run.py head), and the verdict waits
 # in the same group as the pipeline's for that head.
+# The engine's run is known by its workflow's name
+# (`github.event.workflow.name`, #1672): GitHub gives a run's own name,
+# `workflow_run.name`, as its run-name, there the head's SHA.
 # In the merge queue (#1529 C5) it decides the same way on the group's
 # commit, the run's head, once the pipeline and "Merge queue" end there, and
 # the queue waits for that verdict before it merges the group.
@@ -38,7 +41,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: merge-verdict-${{ github.event.workflow_run.name == 'Pull request engine' && github.event.workflow_run.display_title || github.event.workflow_run.head_sha }}
+  group: merge-verdict-${{ github.event.workflow.name == 'Pull request engine' && github.event.workflow_run.display_title || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -48,7 +51,7 @@ jobs:
     # waits on (main's ruleset requires the verdict there too); never a push.
     # And the engine's run (#1610), which runs on workflow_run of a pull
     # request's.
-    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group' || (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.name == 'Pull request engine')
+    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group' || (github.event.workflow_run.event == 'workflow_run' && github.event.workflow.name == 'Pull request engine')
     runs-on: ubuntu-latest # fresh: it holds dilux-gate's key
     environment: engine-merge
     timeout-minutes: 10
@@ -65,7 +68,7 @@ jobs:
       - name: The head
         id: head
         env:
-          WORKFLOW: ${{ github.event.workflow_run.name }}
+          WORKFLOW: ${{ github.event.workflow.name }}
           TITLE: ${{ github.event.workflow_run.display_title }}
           RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
         run: python3 scripts/pr-run.py head

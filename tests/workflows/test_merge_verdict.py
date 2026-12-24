@@ -207,4 +207,4 @@ def test_the_edited_trigger_widens_no_permission_environment_or_runner():
     assert cond == ("github.event.workflow_run.event == 'pull_request' || "
                     "github.event.workflow_run.event == 'merge_group' || "
                     "(github.event.workflow_run.event == 'workflow_run' && "
-                    "github.event.workflow_run.name == 'Pull request engine')"), cond
+                    "github.event.workflow.name == 'Pull request engine')"), cond
