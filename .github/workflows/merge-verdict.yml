@@ -16,6 +16,11 @@ name: Merge verdict
 # on that commit (merge-verdict.py decide). It checks out nothing of the
 # pull request: main's scripts only. Each completed run of the pipeline
 # decides again, so the last one to end publishes the verdict that counts.
+# So does each completed run of "Pull request engine" (#1610), where the
+# review and the auto-merge decision run and whose `mirror` puts their checks
+# on the head: its own head_sha is main's, so the head is its title, the
+# pull request's head SHA (scripts/pr-run.py head), and the verdict waits
+# in the same group as the pipeline's for that head.
 # In the merge queue (#1529 C5) it decides the same way on the group's
 # commit, the run's head, once the pipeline and "Merge queue" end there, and
 # the queue waits for that verdict before it merges the group.
@@ -27,13 +32,13 @@ on:
     # request edited" (#1626) publishes the same required checks on the same
     # head when the title or the description changes, so its end decides
     # again too: a conventions check it turns green unblocks the merge.
-    workflows: ["Pull request", "Merge queue", "Pull request edited"]
+    workflows: ["Pull request", "Merge queue", "Pull request edited", "Pull request engine"]
     types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: merge-verdict-${{ github.event.workflow_run.head_sha }}
+  group: merge-verdict-${{ github.event.workflow_run.name == 'Pull request engine' && github.event.workflow_run.display_title || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -41,7 +46,9 @@ jobs:
     name: Merge verdict · publish
     # A pull request's head, or a merge group's commit, which the queue
     # waits on (main's ruleset requires the verdict there too); never a push.
-    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group'
+    # And the engine's run (#1610), which runs on workflow_run of a pull
+    # request's.
+    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group' || (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.name == 'Pull request engine')
     runs-on: ubuntu-latest # fresh: it holds dilux-gate's key
     environment: engine-merge
     timeout-minutes: 10
@@ -53,12 +60,22 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      # The run's head, or the engine's title (#1610): empty when the
+      # engine's run was not a pull request's, and nothing is published.
+      - name: The head
+        id: head
+        env:
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: python3 scripts/pr-run.py head
       - name: The gates' results of the head
         id: decide
+        if: steps.head.outputs.sha != ''
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
+          SHA: ${{ steps.head.outputs.sha }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
@@ -68,6 +85,7 @@ jobs:
           cat "$RUNNER_TEMP/verdict.json"
       - name: dilux-gate's token
         id: app
+        if: steps.head.outputs.sha != ''
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.DX_GATE_APP_ID || secrets.DX_GATE_APP_ID }}
@@ -75,10 +93,11 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-checks: write # the verdict
       - name: The verdict, on the head
+        if: steps.head.outputs.sha != ''
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
+          SHA: ${{ steps.head.outputs.sha }}
           NAME: "Merge verdict"
         run: |
           set -euo pipefail

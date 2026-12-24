@@ -60,6 +60,8 @@ SNAPSHOT = {
     "workflow-templates/security-patch.yml": "6c1f86895a9f4b40",
     "workflow-templates/svn-auth-check-wp.yml": "5baa6cd9187eac29",
     "workflow-templates/test-pull-request.yml": "727ec10f20d0d487",
+    # #1662: on workflow_run, main's files; `checks: write` on GITHUB_TOKEN puts its jobs' checks on the head.
+    ".github/workflows/pull-request-engine.yml": "3e962a089c0442d2",
 }
 CALLS = re.compile(r"uses: .*\b(%s)\b" % "|".join(re.escape(s) for s in SIX))
 

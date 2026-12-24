@@ -1,0 +1,322 @@
+name: Pull request engine
+
+# Not reusable: this repository's own (#1610). Every job of its pull
+# request pipeline that holds a secret runs here, never in a workflow whose
+# YAML is the pull request's own: GitHub's two-step pattern, as
+# merge-verdict.yml (#1529) and issues-fork.yml (#1043) use it.
+#
+# Step one is pull-request.yml and pull-request-edited.yml, on
+# `pull_request`: the gates (conventions, "Test first", the security gate,
+# actionlint, the scripts), with no secret, and a `record` job that leaves
+# the pull request's number and the event's action in the artifact
+# `pull-request-event`. Step two is this workflow, on `workflow_run` of
+# either, so always from main's copy of this file, of the reusables it
+# calls (./ is main here) and of scripts/pr-run.py, never a pull request's:
+#
+#   read          (GITHUB_TOKEN, read only, no secret) the artifact's number
+#                 and action, checked (pr-run.py read); the pull request from
+#                 the API, accepted only when its head is the run's, from a
+#                 branch of this repository (a fork's runs nothing, C6),
+#                 open; each gate's result from the run's jobs. A run whose
+#                 YAML still has its own review (a pull request open before
+#                 #1610) is left to it; a head that moved stops here (#888).
+#   checks        (GITHUB_TOKEN, `checks: write`, no secret) the review's
+#                 check, in progress, on the head, before it runs.
+#   assignee, review (with its second review), auto-merge, autopilot-fix,
+#   waiting, screenshots
+#                 as they ran in the `pull_request` run before #1610, with
+#                 the same conditions over `read`'s outputs, the same
+#                 secrets, `central-ref: main`; the reusables read the pull
+#                 request from their `pr` inputs. None runs the pull
+#                 request's code with a secret (C3): they check out main's
+#                 scripts and read the pull request as data (the review's
+#                 and the screenshots' jobs that run its code hold no secret,
+#                 as before).
+#   mirror        (GITHUB_TOKEN, `checks: write`, no secret) a job of a
+#                 `workflow_run` run reports on main's commit: each job's
+#                 result goes on the head under its name of before
+#                 (`review / Claude review`, `auto-merge / …`), its details
+#                 the job's page here, so review-reply.yml, the sweep and
+#                 G7 find them, and `Merge verdict` (merge-verdict.yml, on
+#                 this workflow's end too) reads them.
+#
+# The run's title is the head's SHA (on a pull request's run; "not a pull
+# request" otherwise): merge-verdict.yml reads the head from it
+# (pr-run.py head), GitHub's `workflow_run.head_sha` of this run being main's.
+
+on:
+  workflow_run:
+    workflows: ["Pull request", "Pull request edited"]
+    types: [completed]
+
+run-name: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha || 'not a pull request' }}
+
+permissions: {}
+
+# One run for each head and each pipeline's run, never cancelled: an edit
+# and a push of the same head each get theirs.
+concurrency:
+  group: pull-request-engine-${{ github.event.workflow_run.head_sha }}-${{ github.event.workflow_run.name }}
+  cancel-in-progress: false
+
+jobs:
+  read:
+    name: engine · read
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest # fresh: it runs on workflow_run
+    timeout-minutes: 5
+    permissions:
+      contents: read # main's scripts
+      actions: read # the artifact and the run's jobs
+      pull-requests: read
+      checks: read
+    outputs:
+      go: ${{ steps.read.outputs.go }}
+      fork: ${{ steps.read.outputs.fork }}
+      current: ${{ steps.read.outputs.current }}
+      kind: ${{ steps.read.outputs.kind }}
+      number: ${{ steps.read.outputs.number }}
+      action: ${{ steps.read.outputs.action }}
+      head-sha: ${{ steps.read.outputs.head-sha }}
+      head-ref: ${{ steps.read.outputs.head-ref }}
+      base-sha: ${{ steps.read.outputs.base-sha }}
+      base-ref: ${{ steps.read.outputs.base-ref }}
+      draft: ${{ steps.read.outputs.draft }}
+      labels: ${{ steps.read.outputs.labels }}
+      author: ${{ steps.read.outputs.author }}
+      author-type: ${{ steps.read.outputs.author-type }}
+      author-association: ${{ steps.read.outputs.author-association }}
+      title: ${{ steps.read.outputs.title }}
+      autopilot: ${{ steps.read.outputs.autopilot }}
+      review: ${{ steps.read.outputs.review }}
+      gates-ok: ${{ steps.read.outputs.gates-ok }}
+      gate-failed: ${{ steps.read.outputs.gate-failed }}
+      round-of: ${{ steps.read.outputs.round-of }}
+      conventions: ${{ steps.read.outputs.conventions }}
+      actionlint: ${{ steps.read.outputs.actionlint }}
+      scripts: ${{ steps.read.outputs.scripts }}
+      security-gate: ${{ steps.read.outputs.security-gate }}
+      test-first: ${{ steps.read.outputs.test-first }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      # A fork's run, or one whose YAML is older than #1610, has none.
+      - name: The record of the pull request's run
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pull-request-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/pull-request-event
+      # The run's head SHA and head repository are read from the event's
+      # file, never through an expression in the script.
+      - name: Checked against the run and the API
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
+        run: python3 scripts/pr-run.py read "$RUNNER_TEMP/pull-request-event/pull-request.txt"
+
+  checks:
+    name: engine · checks
+    needs: read
+    if: needs.read.outputs.go == 'true' && needs.read.outputs.review == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write # the review's check on the head
+    outputs:
+      ids: ${{ steps.start.outputs.ids }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: The review, in progress on the head
+        id: start
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.read.outputs.head-sha }}
+        run: python3 scripts/pr-run.py start
+
+  # The issues it closes go to its author, when a member (#73).
+  assignee:
+    needs: read
+    if: needs.read.outputs.go == 'true'
+    permissions: {}
+    uses: ./.github/workflows/pull-request-assignee.yml
+    with:
+      central-ref: main
+      pr: ${{ needs.read.outputs.number }}
+      head-sha: ${{ needs.read.outputs.head-sha }}
+      action: ${{ needs.read.outputs.action }}
+      author: ${{ needs.read.outputs.author }}
+      author-type: ${{ needs.read.outputs.author-type }}
+      author-association: ${{ needs.read.outputs.author-association }}
+    secrets:
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+
+  # After the gates of the pull request's run (pr-run.py read: on a push,
+  # conventions, actionlint, scripts and the security gate; on an edit, the
+  # conventions), never when an autopilot pull request is marked ready
+  # (#820: the push that follows starts the one review).
+  review:
+    # order: after its check is in progress on the head, so what looks for
+    # the review's run by name finds it while it runs.
+    needs: [read, checks]
+    if: ${{ !cancelled() && needs.read.outputs.go == 'true' && needs.read.outputs.review == 'true' }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/claude-review.yml
+    with:
+      profile: general
+      central-ref: main
+      pr: ${{ needs.read.outputs.number }}
+      head-sha: ${{ needs.read.outputs.head-sha }}
+      action: ${{ needs.read.outputs.action }}
+      base-sha: ${{ needs.read.outputs.base-sha }}
+      base-ref: ${{ needs.read.outputs.base-ref }}
+      head-ref: ${{ needs.read.outputs.head-ref }}
+      author: ${{ needs.read.outputs.author }}
+      author-type: ${{ needs.read.outputs.author-type }}
+      labels: ${{ needs.read.outputs.labels }}
+      draft: ${{ needs.read.outputs.draft }}
+      title: ${{ needs.read.outputs.title }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+
+  # #888: not on a run whose commit is no longer the head; #1533: not on a
+  # review GitHub's API rate limit stopped (the hourly sweep re-runs it).
+  # "Test first" ended in the pull request's run, before this one started.
+  auto-merge:
+    needs: [read, review]
+    if: always() && needs.read.outputs.go == 'true' && needs.review.result != 'skipped' && needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == ''
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read # the head's check runs, for G7 (#842)
+    uses: ./.github/workflows/auto-merge.yml
+    with:
+      central-ref: main
+      risk: ${{ needs.review.outputs.risk }}
+      complexity: ${{ needs.review.outputs.complexity }}
+      floor: ${{ needs.review.outputs.floor }}
+      trusted: ${{ needs.review.outputs.trusted }}
+      blocking: ${{ needs.review.outputs.blocking }}
+      description-ok: ${{ needs.review.outputs.description-ok }}
+      description-mismatch: ${{ needs.review.outputs.description-mismatch }}
+      enabled: ${{ needs.review.outputs.auto-merge }}
+      pr: ${{ needs.read.outputs.number }}
+      head-sha: ${{ needs.read.outputs.head-sha }}
+      action: ${{ needs.read.outputs.action }}
+      base-sha: ${{ needs.read.outputs.base-sha }}
+      base-ref: ${{ needs.read.outputs.base-ref }}
+      head-ref: ${{ needs.read.outputs.head-ref }}
+      author: ${{ needs.read.outputs.author }}
+      author-type: ${{ needs.read.outputs.author-type }}
+      labels: ${{ needs.read.outputs.labels }}
+      draft: ${{ needs.read.outputs.draft }}
+      title: ${{ needs.read.outputs.title }}
+    secrets:
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+
+  # An autopilot pull request here (dilux-bot's own branch, never a fork's,
+  # ready, at its head) gets one round of fixes (#504) as before #1610:
+  # after a push, when its review blocks, ends without a verdict or finds
+  # the description wrong, or a gate of the push's run failed or its time
+  # limit cancelled it (#741, #972, #1286: `gate-failed`, the round reads
+  # the failed jobs at the head); after an edit, only on a review that run
+  # made (`fresh`, #928). Never on a review GitHub's API rate limit
+  # stopped (#1533). The round's own guards (superseded, the cap) are
+  # autopilot.yml's; `round-of` is the issue its branch works on (#1373).
+  autopilot-fix:
+    needs: [read, review]
+    if: always() && needs.read.outputs.go == 'true' && github.repository == 'DiluxOne/.github' && needs.read.outputs.autopilot == 'true' && needs.read.outputs.draft != 'true' && needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == '' && ((needs.read.outputs.kind == 'push' && (needs.read.outputs.gate-failed == 'true' || needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.review.outputs.description-mismatch == 'true')) || (needs.read.outputs.kind == 'edited' && needs.review.outputs.fresh == 'true' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.review.outputs.description-mismatch == 'true')))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/autopilot.yml
+    with:
+      mode: fix
+      pr: ${{ needs.read.outputs.number }}
+      round-of: ${{ needs.read.outputs.round-of }}
+      # The commit the pull request's run checked (#820), and the run whose
+      # gates failed (#741), which is not this one.
+      head-sha: ${{ needs.read.outputs.head-sha }}
+      gates-run: ${{ format('{0}', github.event.workflow_run.id) }}
+      description-ok: ${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}
+      central-ref: main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+
+  # What waits on whom (#564), after the review and the merge decision.
+  waiting:
+    # order: after the review, whose verdict and labels the board shows,
+    # and the auto-merge decision, whose failed merge it names (#1267).
+    needs: [read, review, auto-merge]
+    if: always() && needs.read.outputs.go == 'true' && needs.read.outputs.kind == 'push'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/waiting-update.yml
+    with:
+      central-ref: main
+      pull-request: ${{ needs.read.outputs.number }}
+    secrets:
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+
+  # The before and after screenshots of an autopilot pull request marked
+  # ready (#564): its `take` job runs the code with no secret.
+  screenshots:
+    needs: read
+    if: needs.read.outputs.go == 'true' && needs.read.outputs.kind == 'push' && needs.read.outputs.action == 'ready_for_review' && needs.read.outputs.autopilot == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr-screenshots.yml
+    with:
+      central-ref: main
+      pr: ${{ needs.read.outputs.number }}
+      head-sha: ${{ needs.read.outputs.head-sha }}
+      action: ${{ needs.read.outputs.action }}
+      base-sha: ${{ needs.read.outputs.base-sha }}
+      author: ${{ needs.read.outputs.author }}
+      labels: ${{ needs.read.outputs.labels }}
+    secrets:
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+
+  # Every job's check on the head (C4), and a fork's skipped review (C6).
+  mirror:
+    name: engine · mirror
+    # order: after every other job of the run, whose results it puts on
+    # the head (it reads them from the API, not from `needs`).
+    needs: [read, checks, assignee, review, auto-merge, autopilot-fix, waiting, screenshots]
+    if: always() && (needs.read.outputs.go == 'true' || needs.read.outputs.fork == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # this run's jobs
+      checks: write # their checks on the head
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: The jobs' checks, on the head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.read.outputs.head-sha }}
+          IDS: ${{ needs.checks.outputs.ids }}
+          FORK: ${{ needs.read.outputs.fork }}
+          GATES_OK: ${{ needs.read.outputs.gates-ok }}
+        run: python3 scripts/pr-run.py mirror
