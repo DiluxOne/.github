@@ -107,6 +107,13 @@ jobs:
         # the wake-up of the VM (#154), which cannot wait for the VM it starts,
         # and the "Test first" check (#734), which runs a pull request's tests.
         run: python3 scripts/runner-route.py check
+      - name: No secret in a workflow that starts on pull_request
+        # Its YAML is the pull request's own, so a secret it names reaches the
+        # pull request's code: the jobs that need one run in
+        # pull-request-engine.yml, from main's files (#1610). Names the file
+        # and the job; the jobs not held yet are a list in the script that
+        # only shrinks.
+        run: python3 scripts/pr-secrets.py check
       - name: No merge-conflict markers
         # A rebase resolved by hand can leave a conflict's markers (diff3's
         # base section among them) in a file that still parses (#152).
@@ -284,6 +291,7 @@ jobs:
       - run: python3 scripts/claim.py --test
       - run: python3 scripts/fork-pr.py --test
       - run: python3 scripts/pr-run.py --test
+      - run: python3 scripts/pr-secrets.py --test
       - run: python3 scripts/fork-approve.py --test
       - run: python3 scripts/issue-schema.py --test
       - run: python3 scripts/prd-fit.py --test

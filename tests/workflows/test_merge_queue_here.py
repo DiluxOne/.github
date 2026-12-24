@@ -13,6 +13,7 @@ runner decides them (a job whose `if:` has no status function runs only
 when every job it needs succeeded), and a called workflow's check is
 `<caller job> / <its job's name>`; a skipped caller reports under its own
 name alone."""
+import re
 from pathlib import Path
 
 import yaml
@@ -147,6 +148,11 @@ def test_c2_the_per_pull_request_checks_pass_with_no_checkout_and_no_secret():
         assert "secrets." not in yaml.safe_dump(job), name
 
 
+def names_secret(job):
+    """A `secrets.` expression in JOB; scripts/pr-secrets.py is a file's name."""
+    return bool(re.search(r"(?<![\w./-])secrets\.", yaml.safe_dump(job)))
+
+
 def test_c2_nothing_that_runs_on_a_merge_group_reads_a_secret():
     for path in sorted(FLOWS.glob("*.yml")):
         wf = workflow(path.name)
@@ -159,11 +165,11 @@ def test_c2_nothing_that_runs_on_a_merge_group_reads_a_secret():
             results[name] = "success" if ran else "skipped"
             if not ran:
                 continue
-            assert "secrets" not in job and "secrets." not in yaml.safe_dump(job), (path.name, name)
+            assert "secrets" not in job and not names_secret(job), (path.name, name)
             if "uses" in job:
                 for sub, conclusion, cjob in checks(workflow(Path(job["uses"]).name), ctx):
                     if conclusion == "success":
-                        assert "secrets." not in yaml.safe_dump(cjob), (path.name, name, sub)
+                        assert not names_secret(cjob), (path.name, name, sub)
 
 
 def test_the_pull_requests_pipeline_is_unchanged():

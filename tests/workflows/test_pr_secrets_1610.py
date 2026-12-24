@@ -9,6 +9,7 @@ Every job that needs one runs in pull-request-engine.yml, on workflow_run.
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,7 +44,7 @@ def secrets_of(job):
     elif isinstance(sec, dict):
         found |= set(sec)
     text = yaml.safe_dump({k: v for k, v in job.items() if k != "secrets"})
-    return found | set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
+    return found | set(re.findall(r"(?<![\w./-])secrets\.([A-Za-z0-9_]+)", text))
 
 
 def test_c1_the_pull_request_pipeline_holds_no_secret():
@@ -86,3 +87,114 @@ def test_c1_the_engine_holds_them_and_runs_on_workflow_run():
         assert name in jobs, name
     for name in ("read", "checks", "mirror"):
         assert "secrets" not in jobs[name] and "secrets." not in yaml.safe_dump(jobs[name]), name
+
+
+# C7: scripts/pr-secrets.py, run by the actionlint job of pull-request.yml,
+# fails a workflow of this repository that starts on `pull_request` and
+# hands a job a secret, naming the file and the job. The jobs it does not
+# hold yet are a list in the script, each with its reason, that only
+# shrinks (the maintainer's answer on #1625, 2026-12-24).
+import importlib.util
+import subprocess
+import sys
+
+SCRIPT = ROOT / "scripts/pr-secrets.py"
+
+# The list as it is today. It may lose entries, never gain one.
+NOT_YET = {
+    ("issues.yml", "triage"), ("issues.yml", "repro"), ("issues.yml", "repro-triaged"),
+    ("issues.yml", "accepted"), ("issues.yml", "claim"), ("issues.yml", "waiting"),
+    ("issues.yml", "autopilot-sweep"),
+    ("org-pull-request.yml", "assignee"), ("org-pull-request.yml", "wake-vm"),
+    ("org-pull-request.yml", "review"), ("org-pull-request.yml", "auto-merge"),
+    ("org-pull-request.yml", "waiting"), ("org-pull-request.yml", "screenshots"),
+    ("org-pull-request.yml", "autopilot-fix"), ("org-pull-request.yml", "autopilot-queue"),
+    ("runner-image.yml", "build"),
+}
+
+
+def script():
+    spec = importlib.util.spec_from_file_location("pr_secrets", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run(*args):
+    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, cwd=ROOT)
+
+
+def write(tmp_path, name, text):
+    d = tmp_path / ".github/workflows"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(text, encoding="utf-8")
+    return d
+
+
+def test_c7_this_repository_passes():
+    r = run("check")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("job", [
+    "    secrets: inherit\n    uses: ./.github/workflows/x.yml\n",
+    "    secrets:\n      key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}\n    uses: ./.github/workflows/x.yml\n",
+    "    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n        env:\n          T: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n",
+    "    runs-on: ubuntu-latest\n    if: secrets.X != ''\n    steps:\n      - run: echo hi\n",
+    "    uses: ./.github/workflows/x.yml\n    with:\n      k: ${{ secrets['DX_GATE_PRIVATE_KEY'] }}\n",
+])
+def test_c7_a_pull_request_workflow_that_names_a_secret_fails_naming_file_and_job(tmp_path, job):
+    d = write(tmp_path, "new-pr.yml", "on:\n  pull_request:\njobs:\n  ok:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n  leaky:\n" + job)
+    r = run("check", "--dir", str(d))
+    assert r.returncode == 1, r.stdout + r.stderr
+    out = r.stdout + r.stderr
+    assert "new-pr.yml" in out and "`leaky`" in out and "`ok`" not in out, out
+
+
+@pytest.mark.parametrize("on", ["on: pull_request\n", "on: [push, pull_request]\n", "on:\n  pull_request:\n    types: [opened]\n"])
+def test_c7_every_form_of_on_is_read(tmp_path, on):
+    d = write(tmp_path, "a.yml", on + "jobs:\n  j:\n    secrets: inherit\n    uses: ./x.yml\n")
+    r = run("check", "--dir", str(d))
+    assert r.returncode == 1 and "a.yml" in r.stdout + r.stderr and "`j`" in r.stdout + r.stderr
+
+
+def test_c7_a_workflow_that_does_not_start_on_pull_request_is_not_its_concern(tmp_path):
+    d = write(tmp_path, "b.yml", "on:\n  workflow_call:\n  push:\njobs:\n  j:\n    secrets: inherit\n    uses: ./x.yml\n")
+    assert run("check", "--dir", str(d)).returncode == 0
+
+
+def test_c7_a_job_of_the_list_in_another_file_is_not_exempt(tmp_path):
+    # The list names a file and a job: a `claim` job of a new workflow fails.
+    d = write(tmp_path, "c.yml", "on: pull_request\njobs:\n  claim:\n    secrets: inherit\n    uses: ./x.yml\n")
+    r = run("check", "--dir", str(d))
+    assert r.returncode == 1 and "c.yml" in r.stdout + r.stderr and "`claim`" in r.stdout + r.stderr
+
+
+def test_c7_a_listed_job_that_holds_no_secret_any_more_must_leave_the_list(tmp_path):
+    d = write(tmp_path, "issues.yml", "on: pull_request\njobs:\n  claim:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n")
+    r = run("check", "--dir", str(d))
+    assert r.returncode == 1 and "issues.yml" in r.stdout + r.stderr and "`claim`" in r.stdout + r.stderr
+
+
+def test_c7_the_list_only_shrinks_and_says_why():
+    listed = script().NOT_YET
+    assert set(listed) <= NOT_YET, sorted(set(listed) - NOT_YET)
+    for key, why in listed.items():
+        assert isinstance(why, str) and len(why) > 20, key
+    for job in ("claim", "waiting", "autopilot-sweep"):
+        if ("issues.yml", job) in listed:
+            # Not a safe job: it does receive one today (rule 8's finding).
+            assert "does receive a secret on a same-repository pull request" in listed[("issues.yml", job)], job
+
+
+def test_c7_ci_runs_it_and_its_self_test():
+    jobs = load(WF / "pull-request.yml")["jobs"]
+    lint = "\n".join(str(s.get("run") or "") for s in jobs["actionlint"]["steps"])
+    assert "python3 scripts/pr-secrets.py check" in lint
+    scripts = "\n".join(str(s.get("run") or "") for j in jobs.values() for s in j.get("steps") or [])
+    assert "python3 scripts/pr-secrets.py --test" in scripts
+
+
+def test_c7_its_self_test_passes():
+    r = run("--test")
+    assert r.returncode == 0, r.stdout + r.stderr
