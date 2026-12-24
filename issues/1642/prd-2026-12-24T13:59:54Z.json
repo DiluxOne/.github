@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1642,
+  "prd_sha256": "03334e46f8cbeaf426271b64ce3ac4651e08ee4f91b6d7c38c8012ca964adef2",
+  "prd": "### Problem\n\nA change that is one line from done has to be taken over by hand or thrown away, which is what the engine exists to avoid.\n\n### Scope\n\n- What `/autopilot more` gives to a pull request that spent its rounds, its runs or both.\n- What the stop, the board and the reply say about it.\n\n### Out of scope\n\n- The number of rounds and runs a pull request starts with.\n- Who may use the command, and how many extensions there are.\n\n### Acceptance criteria\n\nC1: Given an autopilot pull request that spent its rounds, when someone who decides comments `/autopilot more` with a hint, then needs-human comes off and one round starts that reads the hint.\nC2: Given the same command, when the pull request already had all its extensions, then no round starts and the reply says so.\nC3: Given the same command from someone who does not decide there, when it is read, then nothing changes.\nC4: Given a pull request that stops because its rounds are spent and has extensions left, when the stop is written, then it names the command that gives it more.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T13:59:54Z",
+  "policy": "DiluxOne/.github@79271ee836298c3b3fdace8de976ad90027938ab",
+  "how": "own-bug"
+}
