@@ -204,9 +204,10 @@ def needs(body, issue_type, parent="", board=None, lim=None):
     if isinstance(split, dict) and split.get("parts"):
         return "parts", "its parts are open: the parent opens no pull request of its own"
     if isinstance(split, dict) and split.get("decided") == "opening":
-        # A run that failed half way through opening: proposed again, and
-        # the parts already open are found by their title, never twice.
-        return "criteria", "its parts were being opened when a run failed: proposed again"
+        # A run that failed half way through opening: the proposal stored
+        # on the board is opened again (to_open), and the parts already
+        # open are found by their title, never twice.
+        return "criteria", "its parts were being opened when a run failed: its stored proposal is opened again"
     if isinstance(split, dict) and split.get("decided"):
         return "skip", f"decided already: {split.get('decided')}"
     if (issue_type or "") != "Feature":
@@ -914,19 +915,31 @@ def read_part(rd):
     return read
 
 
-def open_parts(io, repo, number, parent, proposal):
-    """Open the parts: the contracts on the parent's board first (C1), then
-    one sub-issue per part, linked, its order as "blocked by", then the
-    table. IO stands in for GitHub: board(split), create(title, body) ->
-    number, link(number), block(number, by_number). Returns the record."""
+def to_open(earlier, proposal):
+    """The proposal a run opens: the one a run that failed half way stored
+    on the board (EARLIER, the board's `split`), never a new one, whose
+    parts would open beside the ones already open; else PROPOSAL. Pure."""
+    if isinstance(earlier, dict) and earlier.get("decided") == "opening" and isinstance(earlier.get("proposal"), dict):
+        return earlier["proposal"]
+    return proposal
+
+
+def open_parts(io, repo, number, parent, proposal, earlier=None):
+    """Open the parts: the proposal and its contracts on the parent's board
+    first (C1), then one sub-issue per part, linked, its order as "blocked
+    by", then the table. IO stands in for GitHub: board(split),
+    create(title, body) -> number, link(number), block(number, by_number).
+    EARLIER, the board's `split`: a half-opened one's stored proposal is
+    opened again (to_open). Returns the record."""
+    proposal = to_open(earlier, proposal)
     ref = ref_of(repo, number)
-    pending = {"decided": "opening", "proposal_sha256": sha(proposal),
+    pending = {"decided": "opening", "proposal_sha256": sha(proposal), "proposal": proposal,
                "contracts": record(proposal, {str(p["id"]): 0 for p in proposal["parts"]}, repo)["contracts"]}
     # The contracts first: no part exists before what they share is written.
     io["board"](pending)
     opened = {}
-    # A run that failed half way left some open and linked: found by their
-    # title, never opened twice.
+    # A run that failed half way left some open and linked: the same stored
+    # proposal gives the same titles, so they are found, never opened twice.
     have = io["existing"]() if "existing" in io else {}
     for pid in order(proposal):
         p = next(x for x in proposal["parts"] if str(x["id"]) == pid)
@@ -1039,7 +1052,8 @@ def main(argv):
             return 1
         try:
             parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-            rec = open_parts(_gh_io(repo, number), repo, number, parent, proposal)
+            earlier = board_get(repo, number).get("split")
+            rec = open_parts(_gh_io(repo, number), repo, number, parent, proposal, earlier)
         except RuntimeError as exc:
             # Half way: the next start proposes again and finds what opened.
             print(f"The parts could not all be opened: {exc}", file=sys.stderr)

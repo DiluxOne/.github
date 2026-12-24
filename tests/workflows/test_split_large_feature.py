@@ -188,3 +188,36 @@ def test_the_split_job_takes_the_runner_choice():
     assert "DX_RUNNER_HEAVY" in jobs["split"]["runs-on"]
     assert jobs["split"]["runs-on"] == jobs["spec"]["runs-on"] == jobs["work"]["runs-on"]
     assert "where" in jobs["split"]["needs"]
+
+
+def test_a_half_opened_split_opens_its_stored_proposal_not_a_second_set():
+    # Review of #1607: the second create fails; the rerun's model words its
+    # parts otherwise, yet no part opens twice and no second set opens.
+    board, subs, created = {}, {}, []
+
+    def create(title, body):
+        if len(created) == 1 and not board.get("retried"):
+            raise RuntimeError("gh issue create: HTTP 502")
+        n = 20 + len(created)
+        created.append((n, title))
+        return n
+    io = {"board": lambda state: board.update(split=json.loads(json.dumps(state))), "create": create,
+          "link": lambda n: subs.__setitem__(dict(created)[n], n), "existing": lambda: dict(subs),
+          "block": lambda n, by: None}
+    parent = {"title": "feat: export", "body": BODY}
+    try:
+        split.open_parts(io, "o/r", 7, parent, PROPOSAL)
+        raise AssertionError("the first run should have failed half way")
+    except RuntimeError:
+        pass
+    assert board["split"]["decided"] == "opening" and len(created) == 1
+    assert split.needs(BODY, "Feature", board=board)[0] == "criteria"
+    reworded = json.loads(json.dumps(PROPOSAL))
+    for p in reworded["parts"]:
+        p["title"] = "another wording of " + p["title"]
+    board["retried"] = True
+    rec = split.open_parts(io, "o/r", 7, parent, reworded, board["split"])
+    titles = [t for _, t in created]
+    assert len(created) == 3 and len(set(titles)) == 3
+    assert not any("another wording" in t for t in titles)
+    assert sorted(r["number"] for r in rec["parts"]) == [20, 21, 22]
