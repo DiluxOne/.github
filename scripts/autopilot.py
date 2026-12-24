@@ -169,6 +169,12 @@
   autopilot.py decide        whether a pull request the autopilot opened may
                              merge on its own (gate G7); prints why; exit 0
                              when it may
+  autopilot.py dependabot-decide
+                             whether Dependabot's pull request of a product
+                             may merge on its evidence (#1467; COMMITS, its
+                             commits, one JSON per line, and decide's files);
+                             prints why; exit 0 when it may, 1 when a person
+                             merges it, 2 when it is not decided here
   autopilot.py inputs MODE   what the agent reads, written to DX_IO by a job
                              with the key (#287): spec.md (the issue's Spec),
                              pr.md (the pull request's body), pr-title.txt
@@ -6685,6 +6691,90 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     return True, f"merges by policy: lane {lane_name}, risk {risk}, complexity {complexity}, every criterion with its test{passed}"
 
 
+DEPENDABOT = "dependabot[bot]"
+# Dependabot's update types, the highest first (#1467).
+UPDATE_TYPES = ("version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch")
+UPDATE_BLOCK = re.compile(r"^---\n(updated-dependencies:\n.*?)^\.\.\.$", re.M | re.S)
+
+
+def dependabot_update(commits, head):
+    """(update type, why not) of Dependabot's pull request (#1467): the
+    highest of UPDATE_TYPES its COMMITS (GitHub's list of the pull
+    request's) name in the block Dependabot writes in its commit's message,
+    never read from the pull request's title or text. "" with why when it
+    cannot be trusted or read: no commit at HEAD, a commit whose author is
+    not Dependabot or that GitHub did not sign for it (a person's signature
+    over Dependabot's name is that person's commit), no block or two, or a
+    dependency with no known type, unless another is a major. Pure."""
+    commits = commits if isinstance(commits, list) else []
+    if not commits or not all(isinstance(c, dict) for c in commits) or commits[-1].get("sha") != head:
+        return "", "its commits could not be read at its head"
+    found = []
+    for c in commits:
+        who, by = ((c.get(k) or {}).get("login") for k in ("author", "committer"))
+        data = c.get("commit") or {}
+        if who != DEPENDABOT or by not in ("web-flow", DEPENDABOT) or (data.get("verification") or {}).get("verified") is not True:
+            return "", f"its commit {str(c.get('sha'))[:7]} is not Dependabot's, signed by GitHub"
+        message = str(data.get("message") or "").replace("\r", "")
+        blocks = UPDATE_BLOCK.findall(message)
+        try:
+            rows = autonomy.parse_text(blocks[0])["updated-dependencies"] if len(blocks) == 1 and message.count("updated-dependencies:") == 1 else None
+        except (ValueError, KeyError, TypeError):
+            rows = None
+        if not isinstance(rows, list) or not rows:
+            return "", "its commit does not name what it updates"
+        found += [r.get("update-type") if isinstance(r, dict) else None for r in rows]
+    if UPDATE_TYPES[0] in found:
+        return UPDATE_TYPES[0], ""
+    if any(t not in UPDATE_TYPES for t in found):
+        return "", "a dependency it updates has no known type"
+    return next(t for t in UPDATE_TYPES if t in found), ""
+
+
+def dependabot_decide(policy, update_type, files, widening, labels, sensitive, blocking, description_ok, review_reasons, second_review, autopilot_var,
+                      head_checks=None, required_checks=None, decl=None, head_sha="", update_why="", switch="true", trusted="true"):
+    """(handled, may it merge, why) for Dependabot's pull request of a
+    product (#1467), decided on evidence as #1391 decides the autopilot's.
+    Not handled, so decided as any other: outside a product
+    (autonomy.is_product) or with the autopilot off. A person's: a major or
+    an UPDATE_TYPE that could not be read (UPDATE_WHY, dependabot_update), a
+    workflow or the engine's controls changed (autonomy.controls), the
+    policy's auto-merge off (SWITCH), Dependabot not among the trusted
+    authors (TRUSTED), the review blocking or its description not true, no
+    required check on the base branch. Then each reason that holds asks its
+    evidence (evidence_missing), which a person reads when it is missing:
+    nothing is pushed to Dependabot's branch, so no round follows. The
+    required checks themselves hold the merge on GitHub. Pure."""
+    if not autonomy.is_product(policy) or (autopilot_var or "").strip().lower() == "off" or not policy.get("autopilot", False):
+        return False, False, "not a product's, or the autopilot is off: decided as any other pull request"
+    if update_type == UPDATE_TYPES[0]:
+        return True, False, f"a major version update ({update_type}): a person merges it"
+    if update_type not in UPDATE_TYPES:
+        return True, False, f"Dependabot's update type could not be read{f' ({update_why})' if update_why else ''}: a person merges it"
+    if not files:
+        return True, False, "the files it changes could not be read: a person merges it"
+    held = [("Rules", f, "it changes the engine's controls") for f in files if autonomy.WORKFLOW_PATH.match(f) or f.startswith(".github/workflows/")]
+    held += [r for r in autonomy.controls(policy, files, widening) if r not in held]
+    if held:
+        return True, False, autonomy.say_reasons(held)
+    if switch != "true":
+        return True, False, "the policy has auto-merge off"
+    if trusted != "true":
+        return True, False, "the author is not in trusted-authors"
+    if blocking != "false":
+        return True, False, "the review is blocking"
+    if description_ok != "true":
+        return True, False, "the description does not match the code"
+    if not required_checks:
+        return True, False, "no required check of the base branch could be read: nothing would hold it to its tests"
+    asks = autonomy.asks_of(autonomy.person_reasons(policy, files, labels, [], sensitive), review_reasons)
+    missing = evidence_missing(asks, "", set(files), set(files), head_checks, required_checks, decl, "", head_sha, second_review)
+    if missing:
+        return True, False, EVIDENCE_MISSING + "; ".join(missing)
+    met = "its evidence for " + ", ".join(dict.fromkeys(a["reason"] for a in asks)) if asks else "every reason answered no"
+    return True, True, f"merges by evidence: Dependabot's {update_type}, the review not blocking and {met}"
+
+
 def g3_threats(body, files, kind="", extra=()):
     """Why the change needs its Spec's threats (#958), for G7's G3 recheck:
     scripts/impact.py's trigger on the Spec in BODY, on the paths the change
@@ -10565,6 +10655,25 @@ Clamp the value in Sum::add.
     check("#561 C4, #1344 C5 decide: a product repository's workflow that widens nothing merges; its own policy is still a person's (Rules)",
           [decide(autonomy.merge(org, {}, "o/product"), spec, "low", "low", "false", "true", ["header.php", "tests/e2e/toggle.spec.ts", f], head + [f], "", widening=[])[0]
            for f in (".github/workflows/ci.yml", ".github/autonomy.yml")], [True, False])
+    # #1467: Dependabot's pull request of a product, on its evidence.
+    dhead, dpol = "d" * 40, autonomy.merge(org, {}, "o/product")
+    drow = lambda *types: "x\n\n---\nupdated-dependencies:\n" + "".join(f"- dependency-name: a\n  update-type: {t}\n" for t in types) + "...\n"
+    dcommit = lambda *types, **k: {"sha": dhead, "author": {"login": k.get("author", DEPENDABOT)}, "committer": {"login": k.get("by", "web-flow")},
+                                   "commit": {"message": drow(*types), "verification": {"verified": k.get("verified", True)}}}
+    major, minor, patch = UPDATE_TYPES
+    check("#1467 C1 dependabot_update: the highest type its signed commit names",
+          [dependabot_update([dcommit(*t)], dhead)[0] for t in ((patch,), (patch, minor), (minor, major), (major, "odd"))], [patch, minor, major, major])
+    check("#1467 C3 dependabot_update: another's commit, one unsigned or signed by a person, an unknown type or another head is not read",
+          [dependabot_update([c], h)[0] for c, h in ((dcommit(minor, author="ana"), dhead), (dcommit(minor, verified=False), dhead), (dcommit(minor, by="ana"), dhead),
+                                                     (dcommit(minor, "odd"), dhead), (dcommit(minor), "e" * 40))], [""] * 5)
+    ddec = lambda t=minor, files=("package.json",), reasons=(), second=None, p=dpol, widening=(): dependabot_decide(
+        p, t, list(files), list(widening), [], [], "false", "true", list(reasons), second, "", required_checks=["CI"], head_sha=dhead)
+    check("#1467 C1 dependabot_decide: a minor or a patch with nothing held merges", (ddec()[:2], ddec(patch)[:2]), ((True, True), (True, True)))
+    check("#1467 C2 dependabot_decide: a reason answered yes waits for the second review",
+          ddec(reasons=[("Security", "", "the review says so")])[2].startswith(EVIDENCE_MISSING + "a second review"), True)
+    check("#1467 C3 dependabot_decide: a major, an unread type, a workflow or a widening is a person's",
+          [r[:2] for r in (ddec(major), ddec(""), ddec(files=(".github/workflows/ci.yml",)), ddec(widening=["unknown"]))], [(True, False)] * 4)
+    check("#1467 C4 dependabot_decide: the organisation's own is not decided here", ddec(p=cpol)[0], False)
     check("#84 decide: never under the lane without its evidence in the PRD", lok(body=spec, files=["header.php", "tests/e2e/toggle.spec.ts"], head=head), False)
     check("#84 decide: never when the repository switches the lane off", decide(autonomy.merge(org, {"lanes": {REPRO: {"enabled": False}}}), lane_spec, "low", "low", "false", "true", lhead, lhead, "", BOT, REPRO, sha)[0], False)
     check("#84 G6: the reproduction test is C1's test", criteria_evidence(lane_spec, set(lhead), set(lhead)), [])
@@ -17621,6 +17730,19 @@ def main(argv):
             answer = None
         print(second_comment(second_record(answer, os.environ.get("HEAD", "")), os.environ.get("RUN_URL", "")))
         return 0
+    if argv[:1] == ["dependabot-decide"]:
+        # #1467, for auto-merge.yml.
+        read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+        update_type, update_why = dependabot_update(read_json_lines(os.environ.get("COMMITS") or ""), os.environ.get("HEAD", ""))
+        checks = check_evidence(os.environ, repo)
+        handled, ok, why = dependabot_decide(
+            pol, update_type, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else ["unknown"], read_lines("PR_LABELS"),
+            read_lines("SENSITIVE") if os.environ.get("SENSITIVE") else ["unknown"], os.environ.get("BLOCKING", ""), os.environ.get("DESCRIPTION_OK", ""),
+            autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))), review_record(os.environ.get("SECOND_REVIEW", "")), var,
+            **{k: checks[k] for k in ("head_checks", "required_checks", "decl", "head_sha")},
+            update_why=update_why, switch=os.environ.get("SWITCH", ""), trusted=os.environ.get("TRUSTED", ""))
+        print(why)
+        return 2 if not handled else 0 if ok else 1
     if argv[:1] == ["decide"]:
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
         ok, why = decide(pol, body, os.environ.get("RISK", ""), os.environ.get("COMPLEXITY", ""), os.environ.get("BLOCKING", ""),
