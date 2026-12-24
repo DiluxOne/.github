@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1623,
+  "prd_sha256": "8354e409bbce986d3bb5501d76f41c10e1db8b394ea6b40cc3dd08af1f62e72b",
+  "prd": "### Problem\n\nPull requests that are green and have nothing to fix wait for the maintainer for a reason that stopped being true minutes later.\n\n### Scope\n\n- The merge decision of the autopilot's pull requests of a product, when the only thing missing is a required check that has not finished.\n- The hourly sweep's rule for running a decision again.\n\n### Out of scope\n\n- A check that failed, was skipped or never ran: decided as today.\n- The merge caps of a lane (#1496) and Dependabot's pull requests (#1467).\n\n### Acceptance criteria\n\nC1: Given a product's autopilot pull request whose only unmet criteria wait for a required check still queued or in progress at the head, when the merge decision runs, then it enables no merge, mentions no person, and the board names the check it waits for.\nC2: Given that decision and every check of the same head finished green, when the hourly sweep runs, then the merge decision runs again once at that head, without waiting for a release.\nC3: Given a criterion whose required check failed, was skipped or never ran at the head, when the merge decision runs, then it is refused as today.\nC4: Given a pull request that a pending check already sent to a person before this change, when the hourly sweep runs with every check of that head green, then the merge decision runs again once at that head.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T01:29:20Z",
+  "policy": "DiluxOne/.github@3d27f72749b1743173390c4c906f05dd0c2d4482",
+  "how": "own-bug"
+}
