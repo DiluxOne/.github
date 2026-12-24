@@ -7,6 +7,7 @@ the default branch, with the reusables it calls by `./`), and with
 `central-ref: main` for the scripts; no `pull_request` workflow of this
 repository calls them.
 """
+import re
 from pathlib import Path
 
 import yaml
@@ -55,3 +56,53 @@ def test_c2_the_engine_never_checks_out_the_pull_request_for_its_own_scripts():
                 # The event's commit, main's: no ref, no repository of the pull request.
                 assert "ref" not in s["with"] and "repository" not in s["with"], name
                 assert s["with"]["persist-credentials"] is False, name
+
+
+# C3: what runs the pull request's code (its tools, its scripts, its make,
+# its tests), outside the engine's own checkout (.dx-central).
+RUNS_ITS_CODE = re.compile(r"(?<![\w./$}-])(\./\w|scripts/|make\b|npm\b|npx\b|composer\b|vendor/|node_modules|pytest|phpunit)")
+NOTICE = re.compile(r'"::(warning|error|notice)::[^"]*"')
+
+
+def code_run(job):
+    """The commands of JOB's steps that run the pull request's code."""
+    found = []
+    for s in job.get("steps") or []:
+        for line in str(s.get("run") or "").splitlines():
+            line = NOTICE.sub("", line.split(" # ")[0])
+            if line.lstrip().startswith("#"):
+                continue
+            found += [line.strip() for _ in RUNS_ITS_CODE.finditer(line)]
+    return found
+
+
+def holds_secret(job):
+    return "secrets." in yaml.safe_dump(job)
+
+
+def test_c3_a_job_the_engine_starts_that_holds_a_secret_runs_no_code_of_the_pull_request():
+    doc = load(ENGINE)
+    # Its own jobs hold none.
+    for name in ("read", "checks", "mirror"):
+        assert not holds_secret(doc["jobs"][name]) and "secrets" not in doc["jobs"][name], name
+    # The reusables it calls: each job that holds a secret runs main's
+    # scripts only (.dx-central), never the pull request's.
+    for job, reusable in MOVED.items():
+        if job == "autopilot-fix":
+            # The autopilot's own round on its own branch (the Spec's choice
+            # (a)): dilux-bot's pull requests only, never a fork's.
+            assert "needs.read.outputs.autopilot == 'true'" in doc["jobs"][job]["if"]
+            continue
+        called = load(WF / reusable)
+        for name, j in called["jobs"].items():
+            if holds_secret(j):
+                assert not code_run(j), (reusable, name, code_run(j)[:3])
+
+
+def test_c3_the_jobs_that_run_its_code_hold_no_secret():
+    # The screenshots' `take` and G7's `repro` run the pull request's code:
+    # with no secret, a read-only token, on GitHub's fresh runner.
+    for reusable, name in (("pr-screenshots.yml", "take"), ("auto-merge.yml", "repro")):
+        j = load(WF / reusable)["jobs"][name]
+        assert not holds_secret(j), (reusable, name)
+        assert all(v in ("read", "none") for v in j["permissions"].values()), (reusable, name)
