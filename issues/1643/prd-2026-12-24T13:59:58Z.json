@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1643,
+  "prd_sha256": "f0da031b18ea8084869a5f4be678c691e392c4aadf4e89c3a327112b766e1082",
+  "prd": "### Problem\n\nEvery change to the organisation's rules can leave one pull request per repository waiting for a person, for a text a script wrote.\n\n### Scope\n\n- The description of the pull requests `sync-repos.py` opens or updates.\n- The ones already open whose description the review refused.\n\n### Out of scope\n\n- What the review asks of a description.\n- The pull requests reviewed before v7.51.2 (#1539).\n\n### Acceptance criteria\n\nC1: Given a rule added to the organisation's block, when the sync pull request is opened, then its description names that rule and the file it is in.\nC2: Given a sync that changes several files, when its pull request is opened, then the description says what changes in each one.\nC3: Given an open sync pull request with the old fixed text, when the next run finds it, then its description is written again from its difference and it is reviewed again.\nC4: Given a sync pull request whose files are the ones the run wrote and whose review finds nothing to fix, when it is decided, then no person is asked to accept it.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T13:59:58Z",
+  "policy": "DiluxOne/.github@79271ee836298c3b3fdace8de976ad90027938ab",
+  "how": "own-bug"
+}
