@@ -113,10 +113,12 @@ def test_c5_a_spec_under_tests_E2E_gets_the_browser_way_and_its_check():
 def test_c6_the_sync_reports_a_check_required_under_none_of_its_names(capsys, monkeypatch):
     sync = load("sync_repos_1545", "sync-repos.py")
     d = decl()
-    assert sync.pack_checks_unrequired(d, PHP + ["tests / E2E (single)", "tests / E2E (network)"]) == []
-    assert sync.pack_checks_unrequired(d, PHP + ["tests / E2E (network)"]) == ["tests / E2E (single)"]
-    assert sync.pack_checks_unrequired(d, PHP + ["tests / E2E (network) shard 1/3"]) == ["tests / E2E (Playwright)", "tests / E2E (network)", "tests / E2E (single)"]
-    assert sync.pack_checks_unrequired(d, ["checks / Unit tests", "tests / E2E (Playwright)"]) == ["tests / E2E (network)", "tests / E2E (single)"]
+    # #1517: the integration entry's check is required beside these.
+    PHP_ = PHP + ["tests / Integration (single site)"]
+    assert sync.pack_checks_unrequired(d, PHP_ + ["tests / E2E (single)", "tests / E2E (network)"]) == []
+    assert sync.pack_checks_unrequired(d, PHP_ + ["tests / E2E (network)"]) == ["tests / E2E (single)"]
+    assert sync.pack_checks_unrequired(d, PHP_ + ["tests / E2E (network) shard 1/3"]) == ["tests / E2E (Playwright)", "tests / E2E (network)", "tests / E2E (single)"]
+    assert sync.pack_checks_unrequired(d, ["checks / Unit tests", "tests / E2E (Playwright)"]) == ["tests / E2E (network)", "tests / E2E (single)", "tests / Integration (single site)"]
     monkeypatch.setattr(sync, "required_checks", lambda r: r["checks"])
     sync.report_pack_checks("DiluxOne/diluxone-users-wordpress", "diluxone-users-wordpress",
                             [{"enforcement": "active", "checks": PHP + ["tests / E2E (network)", "tests / E2E (single)"]}])
