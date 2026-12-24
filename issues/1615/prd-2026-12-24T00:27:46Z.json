@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1615,
+  "prd_sha256": "3ccb1f33ca2dcc8fe541c39f17c7299d10987628eb3a0157871c1ee50aba4cee",
+  "prd": "### Problem\n\nA pull request with nothing wrong waits for a person whenever the App's hourly budget runs out while its board is written.\n\n### Scope\n\n- A failed check whose log shows GitHub's API limit is run again as a transient error is, within the re-runs there are today.\n- It starts no fix round and adds no `needs-human`.\n- A log that also shows a failed test is judged as today.\n\n### Out of scope\n\n- Pull requests already stopped this way before the fix (#1542).\n- The review and the merge decision, which have their own handling (#1533).\n- The App's hourly budget.\n\n### Acceptance criteria\n\nC1: Given a failed check of an autopilot pull request whose log says \"API rate limit exceeded\" or \"secondary rate limit\", when the engine decides whether to start a round, then it starts none and the check is one to run again.\nC2: Given a failed check whose log holds the lines `scripts/gh-wait.sh` writes when the limit is spent, when the engine decides, then the same happens.\nC3: Given a failed check whose log names no limit and no transient error, when the engine decides, then a round starts, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T00:27:46Z",
+  "policy": "DiluxOne/.github@17cac022585c4e99a69499b2909cdc06c84119fc",
+  "how": "own-bug"
+}
