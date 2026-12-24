@@ -110,3 +110,108 @@ def test_c3_the_jobs_that_run_its_code_hold_no_secret():
         j = load(WF / reusable)["jobs"][name]
         assert not holds_secret(j), (reusable, name)
         assert all(v in ("read", "none") for v in j["permissions"].values()), (reusable, name)
+
+
+# C8: a description edited, or `review:full` added (read live when the
+# review is due: on the next push, or on the edit auto-merge's rereview
+# writes after adding it), is reviewed by main's files, once. The edit's
+# `pull_request` run only records it; the engine's run of "Pull request
+# edited" reviews it; nothing else does.
+import importlib.util
+
+PR_RUN = ROOT / "scripts/pr-run.py"
+REVIEW = "./.github/workflows/claude-review.yml"
+
+
+def pr_run():
+    spec = importlib.util.spec_from_file_location("pr_run", PR_RUN)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def calls_review(doc):
+    return sorted(n for n, j in (doc.get("jobs") or {}).items() if str(j.get("uses") or "").endswith("/claude-review.yml"))
+
+
+def test_c8_the_edit_s_run_only_records_it():
+    doc = load(WF / "pull-request-edited.yml")
+    assert on_of(doc) == {"pull_request": {"types": ["edited"]}}
+    assert calls_review(doc) == []
+    record = doc["jobs"]["record"]
+    # Every edit is recorded (the title's or the description's), as every
+    # edit started the review before.
+    assert record.get("if", "github.event_name == 'pull_request'") == "github.event_name == 'pull_request'"
+    assert "needs" not in record
+
+
+def test_c8_no_pull_request_workflow_of_this_repository_reviews():
+    for path in sorted(WF.glob("*.yml")):
+        doc = load(path)
+        if "pull_request" not in on_of(doc):
+            continue
+        for name in calls_review(doc):
+            # The products' pipeline: never in DiluxOne/.github.
+            assert path.name == "org-pull-request.yml", (path.name, name)
+            assert "github.repository != 'DiluxOne/.github'" in doc["jobs"][name]["if"], name
+    # An edit or a label never starts the push's pipeline: the edit has its
+    # own, and `review:full` is read when the review is due.
+    types = on_of(load(WF / "pull-request.yml"))["pull_request"]["types"]
+    assert "edited" not in types and "labeled" not in types
+
+
+def test_c8_the_engine_reviews_an_edit_from_main_once_per_head():
+    doc = load(ENGINE)
+    assert "Pull request edited" in on_of(doc)["workflow_run"]["workflows"]
+    review = doc["jobs"]["review"]
+    assert review["uses"] == REVIEW and review["with"]["central-ref"] == "main"
+    assert review["with"]["action"] == "${{ needs.read.outputs.action }}"
+    assert review["with"]["pr"] == "${{ needs.read.outputs.number }}"
+    assert "needs.read.outputs.review == 'true'" in review["if"]
+    # One run per head and pipeline, an edit's apart from a push's, never
+    # cancelled: a later edit waits, it does not cut the review short.
+    conc = doc["concurrency"]
+    assert "github.event.workflow_run.head_sha" in conc["group"] and "github.event.workflow_run.name" in conc["group"]
+    assert conc["cancel-in-progress"] is False
+
+
+def _accept(jobs, action="edited", workflow="Pull request edited"):
+    mod = pr_run()
+    sha = "a" * 40
+    pr = {"number": 7, "state": "open", "draft": False, "title": "feat: x", "author_association": "MEMBER",
+          "head": {"sha": sha, "ref": "feat/7-x", "repo": {"full_name": "o/r"}},
+          "base": {"sha": "b" * 40, "ref": "main"}, "user": {"login": "someone", "type": "User"},
+          "labels": [{"name": "review:full"}]}
+    run = {"event": "pull_request", "head_sha": sha, "head_repository": {"full_name": "o/r"}}
+    return mod.accept("7", action, pr, run, workflow, "o/r", jobs, "bot[bot]")
+
+
+def test_c8_an_edit_whose_conventions_pass_is_reviewed():
+    got = _accept([{"name": "conventions / Conventions (branch, title, commits)", "conclusion": "success"},
+                   {"name": "record", "conclusion": "success"}])
+    assert (got["go"], got["kind"], got["review"], got["action"]) == ("true", "edited", "true", "edited")
+    assert "review:full" in got["labels"].split(",")
+    # The title unchanged, "Test first" skipped: the edit is still reviewed.
+    got = _accept([{"name": "conventions / Conventions (branch, title, commits)", "conclusion": "success"},
+                   {"name": "test-first / Test first", "conclusion": "skipped"}])
+    assert got["review"] == "true"
+
+
+def test_c8_an_edit_whose_conventions_fail_is_not_reviewed():
+    got = _accept([{"name": "conventions / Conventions (branch, title, commits)", "conclusion": "failure"}])
+    assert got["review"] == "false"
+
+
+def test_c8_an_old_yaml_s_edit_that_reviewed_itself_is_not_reviewed_twice():
+    got = _accept([{"name": "conventions / Conventions (branch, title, commits)", "conclusion": "success"},
+                   {"name": "review / Claude review", "conclusion": "success"}])
+    assert got["go"] == "false" and got.get("review") != "true"
+
+
+def test_c8_review_full_is_read_live_for_the_engine_s_pull_request():
+    text = (WF / "claude-review.yml").read_text(encoding="utf-8")
+    assert re.search(r'FULL_LABEL=\$\(gh pr view "\$PR" --repo "\$GITHUB_REPOSITORY" --json labels', text)
+    scope = next(s for j in load(WF / "claude-review.yml")["jobs"].values() for s in j.get("steps") or []
+                 if s.get("id") == "scope")
+    assert scope["env"]["PR"] == "${{ (inputs.pr || github.event.pull_request.number) }}"
+    assert scope["env"]["ACTION"] == "${{ (inputs.action || github.event.action) }}"
