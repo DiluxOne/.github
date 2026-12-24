@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1680,
+  "prd_sha256": "b8789da8a78a989a540bcf6489f8c0c87dc77c9bbb3642e860979551c0fcc020",
+  "prd": "### Problem\n\nThe issues that depend on it wait for ever, and the engine may start work that is already on the default branch.\n\n### Scope\n\n- An open issue whose autopilot pull request merged into the default branch with no closing reference from GitHub.\n\n### Out of scope\n\n- Why GitHub did not link them.\n- A pull request GitHub linked: GitHub closes its issue.\n- A pull request that is not the autopilot's own.\n- An issue split into parts, which closes by its own rule (#1357).\n\n### Acceptance criteria\n\nC1: Given an autopilot's own pull request merged into the default branch with no closing reference, whose body and branch name the same open issue, when the sweep runs, then that issue is closed as completed, with one comment that links the pull request.\nC2: Given a merged pull request whose body and branch name different issues, or only one of them names one, when the sweep runs, then no issue is closed.\nC3: Given a merged pull request that is not dilux-bot's, that does not carry `autopilot`, whose branch is in a fork, or whose base is not the default branch, when the sweep runs, then no issue is closed.\nC4: Given an issue reopened after that merge, when the sweep runs, then it stays open.\nC5: Given a repository whose merged pull requests cannot be read, when the sweep runs, then no issue is closed and the run says so.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T23:56:02Z",
+  "policy": "DiluxOne/.github@7057479c6019b197be2952c41c7879dc44144e92",
+  "how": "own-bug"
+}
