@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1651,
+  "prd_sha256": "4a2e24fcc713014b609934e9ca112fcb313032beedf0a9194d3f884a9b2ed3d3",
+  "prd": "### Problem\n\nThe engine's own verdict stops the engine: no pull request of this repository that is red goes on without a person.\n\n### Scope\n\n- How the sweep reads the engine's own verdict among the checks at a pull request's head.\n\n### Out of scope\n\n- What the verdict decides, who posts it and which checks are required.\n- A required check of any other App.\n\n### Acceptance criteria\n\nC1: Given an autopilot pull request with a red check of its own and a `Merge verdict` of dilux-gate, required, when the sweep reads it, then the red check gets its re-run or its fix round as if the verdict were not there.\nC2: Given a `Merge verdict` that is red, or absent from the head, when every other check is green, then the sweep starts nothing for it.\nC3: Given a required check that another App posts, whatever its name, when the sweep reads it, then nothing starts and the log says why, as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T17:54:05Z",
+  "policy": "DiluxOne/.github@9517cefe3acb9b977822d9ba4f2a8a134d10895e",
+  "how": "own-bug"
+}
