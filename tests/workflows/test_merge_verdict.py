@@ -188,3 +188,16 @@ def test_a_conventions_check_still_failed_after_the_edited_run_names_it(tmp_path
     assert got == {**got, "status": "completed", "conclusion": "failure"}, got
     assert f"- failed: {CONVENTIONS}" in got["summary"], got["summary"]
     assert "- failed: Scripts (self-tests)" not in got["summary"], got["summary"]
+
+
+def test_the_edited_trigger_widens_no_permission_environment_or_runner():
+    data = workflow()
+    assert "Pull request edited" in triggers(data)["workflow_run"]["workflows"]
+    assert data.get("permissions") == {}, data.get("permissions")
+    job = publish_job()
+    assert job.get("permissions") == {"contents": "read", "checks": "read"}, job.get("permissions")
+    assert env_name(job) == "engine-merge"
+    assert job.get("runs-on") == "ubuntu-latest"
+    cond = " ".join(str(job.get("if", "")).split())
+    assert cond == ("github.event.workflow_run.event == 'pull_request' || "
+                    "github.event.workflow_run.event == 'merge_group'"), cond
