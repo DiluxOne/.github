@@ -601,6 +601,13 @@ BOARD_ATTEMPTS = 5
 BOARD_BACKOFF_MAX = 5
 
 
+ADDED_KEYS = ("cost_usd",)
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def _count(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
@@ -626,6 +633,12 @@ def merge_changes(fresh, first, changes):
             if was is not None and now_ is not None and v > was:
                 out[k] = now_ + (v - was)
                 continue
+        # #1357: a run's cost adds too, as a counter of dollars.
+        if k in ADDED_KEYS and _num(v) is not None:
+            was, now_ = _num(first.get(k, 0)), _num(fresh.get(k, 0))
+            if was is not None and now_ is not None and v > was:
+                out[k] = round(now_ + (v - was), 4)
+                continue
         if k == "runs" and _runs(v) is not None and _runs(fresh.get(k)) is not None:
             before = {r["n"]: r for r in _runs(first.get(k)) or []}
             mine = {r["n"]: r for r in _runs(v) if before.get(r["n"]) != r}
@@ -641,7 +654,10 @@ def _holds(back, want, changes):
     """Whether the board read back holds what the job wrote of its keys: a
     counter at least as high (another job may have added since)."""
     for k in changes:
-        if k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
+        if k in ADDED_KEYS and _num(want.get(k)) is not None and _num(back.get(k)) is not None:
+            if back[k] < want[k]:
+                return False
+        elif k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
             if back[k] < want[k]:
                 return False
         elif k == "runs" and _runs(want.get(k)) is not None:
@@ -1107,7 +1123,25 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
     # by hand, so a person's edit is never given a valid hash.
     block = raw_state if not intact else (state_block(state) if state else "")
     mark = f"{SEAL_MARK}\n" if last_seal else ""
-    return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + f"\n\n{AI}" + (f"\n{block}" if block else "")
+    # #1357: a split parent's parts and their contracts, rendered by code
+    # from its `split` key (split.py board_section), never from a state
+    # edited by hand.
+    parts = split_section((state or {}).get("split")) if intact else ""
+    parts = f"\n\n{parts}" if parts else ""
+    return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + parts + f"\n\n{AI}" + (f"\n{block}" if block else "")
+
+
+def split_section(split):
+    """The board's section of a split (#1357), from scripts/split.py."""
+    if not isinstance(split, dict) or not split:
+        return ""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("split_board", os.path.join(HERE, "split.py"))
+    if not os.path.exists(spec.origin):
+        return ""
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.board_section(split)
 
 
 def pr_board_text(state=None, intact=True, raw_state=""):
