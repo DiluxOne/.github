@@ -11460,7 +11460,8 @@ Clamp the value in Sum::add.
         check("#504 C1 #1610: this repository's autopilot-fix runs the round in the engine, after its review, from main, with the repository's guard",
               (here_fix.get("uses"), sorted(here_fix.get("needs")), (here_fix.get("with") or {}).get("mode"), (here_fix.get("with") or {}).get("central-ref"),
                here_fix.get("permissions"), here_fix.get("secrets"), mine in guards(here_fix), theirs in cond(here_fix)),
-              ("./.github/workflows/autopilot.yml", ["read", "review"], "fix", "main", {"contents": "read"}, "inherit", True, False))
+              ("./.github/workflows/autopilot.yml", ["read", "review"], "fix", "main", {"contents": "read"},
+               {k: "${{ secrets.%s }}" % k for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "DILUX_BOT_PRIVATE_KEY")}, True, False))
         check("#504 C2 #1610: no round here for another author's pull request, one without the label (`autopilot`), a draft, a stale head or a rate-limited review",
               [g for g in ["always()", "needs.read.outputs.go == 'true'", "needs.read.outputs.autopilot == 'true'", "needs.read.outputs.draft != 'true'",
                            "needs.review.outputs.current != 'false'", "needs.review.outputs.rate-limited == ''"] if g not in guards(here_fix)], [])
