@@ -235,3 +235,25 @@ def test_c3_a_board_that_cannot_be_written_fails_the_step(monkeypatch):
     monkeypatch.setattr(ap, "set_board", refuse)
     failed = ap.head_checks_apply("o/r", 5, 7, HEAD, steps_of(red("unit", 2)), call=gh, board=refuse)
     assert failed == ["rerun_too_old"]
+
+
+def test_c4_any_other_403_is_reported_as_today(monkeypatch, capsys):
+    for error in (NOT_ACCESSIBLE, "gh: Must have admin rights to Repository. (HTTP 403)", "HTTP 502: Bad Gateway"):
+        gh = GitHub({"actions/jobs/2/rerun": error})
+        rc, writes = sweep_step(monkeypatch, gh, steps_of(red("unit", 2)))
+        assert rc == 1, error
+        assert not gh.posted("update-branch") and not gh.posted("git/refs/heads"), gh.asked
+        assert not [k for n, item, k in writes if "rerun_too_old" in k], writes
+        said = capsys.readouterr()
+        assert "could not be re-run" in said.err and "the next sweep tries again" in said.err, said
+
+
+def test_c4_a_too_old_refusal_hides_no_other_failure_of_the_pass(monkeypatch):
+    gh = GitHub({"actions/runs/77/rerun-failed-jobs": TOO_OLD, "actions/jobs/9/rerun": NOT_ACCESSIBLE})
+    steps = steps_of(red("unit", 2), red("e2e", 3), red("lint", 9, run=88))
+    rc, writes = sweep_step(monkeypatch, gh, steps)
+    assert rc == 1
+    mark = [k["rerun_too_old"] for n, item, k in writes if "rerun_too_old" in k]
+    assert len(mark) == 1 and "runs/88" not in mark[0]["ids"] and "jobs/9" not in mark[0]["ids"], mark
+    failed = ap.head_checks_apply("o/r", 5, 7, HEAD, steps, call=GitHub(dict(gh.refuse)), board=lambda *a, **k: None)
+    assert failed == ["lint"]
