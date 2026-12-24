@@ -172,7 +172,8 @@
   autopilot.py dependabot-decide
                              whether Dependabot's pull request of a product
                              may merge on its evidence (#1467; COMMITS, its
-                             commits, one JSON per line, and decide's files);
+                             commits, and PUSHES, its branch's activity, one
+                             JSON per line, and decide's files);
                              prints why; exit 0 when it may, 1 when a person
                              merges it, 2 when it is not decided here
   autopilot.py inputs MODE   what the agent reads, written to DX_IO by a job
@@ -6697,18 +6698,27 @@ UPDATE_TYPES = ("version-update:semver-major", "version-update:semver-minor", "v
 UPDATE_BLOCK = re.compile(r"^---\n(updated-dependencies:\n.*?)^\.\.\.$", re.M | re.S)
 
 
-def dependabot_update(commits, head):
+def dependabot_update(commits, head, pushes):
     """(update type, why not) of Dependabot's pull request (#1467): the
     highest of UPDATE_TYPES its COMMITS (GitHub's list of the pull
     request's) name in the block Dependabot writes in its commit's message,
     never read from the pull request's title or text. "" with why when it
-    cannot be trusted or read: no commit at HEAD, a commit whose author is
+    cannot be trusted or read: no commit at HEAD, a push to its branch that
+    is not Dependabot's (PUSHES, GitHub's activity of the branch, newest
+    first: who pushed, which a commit's author, written by whoever commits,
+    does not say), a commit whose author is
     not Dependabot or that GitHub did not sign for it (a person's signature
     over Dependabot's name is that person's commit), no block or two, or a
     dependency with no known type, unless another is a major. Pure."""
     commits = commits if isinstance(commits, list) else []
     if not commits or not all(isinstance(c, dict) for c in commits) or commits[-1].get("sha") != head:
         return "", "its commits could not be read at its head"
+    pushes = pushes if isinstance(pushes, list) else []
+    if not pushes or not all(isinstance(p, dict) for p in pushes) or pushes[0].get("after") != head:
+        return "", "who pushed its head could not be read"
+    other = next((p for p in pushes if (p.get("actor") or {}).get("login") != DEPENDABOT), None)
+    if other:
+        return "", f"the push of {str(other.get('after'))[:7]} to its branch is not Dependabot's"
     found = []
     for c in commits:
         who, by = ((c.get(k) or {}).get("login") for k in ("author", "committer"))
@@ -10660,12 +10670,15 @@ Clamp the value in Sum::add.
     drow = lambda *types: "x\n\n---\nupdated-dependencies:\n" + "".join(f"- dependency-name: a\n  update-type: {t}\n" for t in types) + "...\n"
     dcommit = lambda *types, **k: {"sha": dhead, "author": {"login": k.get("author", DEPENDABOT)}, "committer": {"login": k.get("by", "web-flow")},
                                    "commit": {"message": drow(*types), "verification": {"verified": k.get("verified", True)}}}
+    dpush = lambda who=DEPENDABOT, after=dhead: {"after": after, "actor": {"login": who}}
     major, minor, patch = UPDATE_TYPES
     check("#1467 C1 dependabot_update: the highest type its signed commit names",
-          [dependabot_update([dcommit(*t)], dhead)[0] for t in ((patch,), (patch, minor), (minor, major), (major, "odd"))], [patch, minor, major, major])
+          [dependabot_update([dcommit(*t)], dhead, [dpush()])[0] for t in ((patch,), (patch, minor), (minor, major), (major, "odd"))], [patch, minor, major, major])
     check("#1467 C3 dependabot_update: another's commit, one unsigned or signed by a person, an unknown type or another head is not read",
-          [dependabot_update([c], h)[0] for c, h in ((dcommit(minor, author="ana"), dhead), (dcommit(minor, verified=False), dhead), (dcommit(minor, by="ana"), dhead),
+          [dependabot_update([c], h, [dpush(after=h)])[0] for c, h in ((dcommit(minor, author="ana"), dhead), (dcommit(minor, verified=False), dhead), (dcommit(minor, by="ana"), dhead),
                                                      (dcommit(minor, "odd"), dhead), (dcommit(minor), "e" * 40))], [""] * 5)
+    check("#1467 C3 dependabot_update: a push by another, another head's, or none read is not trusted",
+          [dependabot_update([dcommit(minor)], dhead, p)[0] for p in ([dpush("ana")], [dpush(), dpush("ana", "e" * 40)], [dpush(after="e" * 40)], [])], [""] * 4)
     ddec = lambda t=minor, files=("package.json",), reasons=(), second=None, p=dpol, widening=(): dependabot_decide(
         p, t, list(files), list(widening), [], [], "false", "true", list(reasons), second, "", required_checks=["CI"], head_sha=dhead)
     check("#1467 C1 dependabot_decide: a minor or a patch with nothing held merges", (ddec()[:2], ddec(patch)[:2]), ((True, True), (True, True)))
@@ -17733,7 +17746,8 @@ def main(argv):
     if argv[:1] == ["dependabot-decide"]:
         # #1467, for auto-merge.yml.
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
-        update_type, update_why = dependabot_update(read_json_lines(os.environ.get("COMMITS") or ""), os.environ.get("HEAD", ""))
+        update_type, update_why = dependabot_update(read_json_lines(os.environ.get("COMMITS") or ""), os.environ.get("HEAD", ""),
+                                                      read_json_lines(os.environ.get("PUSHES") or ""))
         checks = check_evidence(os.environ, repo)
         handled, ok, why = dependabot_decide(
             pol, update_type, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else ["unknown"], read_lines("PR_LABELS"),

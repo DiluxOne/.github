@@ -139,9 +139,9 @@ name: Auto-merge
 # dependabot-decide): the review not blocking and its description true, a
 # second review and the reason's test when a reason holds, and the required
 # checks, which GitHub waits for. Its update type is read from Dependabot's
-# own commits, each one signed by GitHub, never from the pull request's
-# text. A person merges a major, a type that cannot be read, a commit that is
-# not Dependabot's, and a change to a workflow or to the engine's controls;
+# own commits, each one signed by GitHub, on a branch only Dependabot
+# pushed to, never from the pull request's text. A person merges a major, a
+# type that cannot be read, a commit or a push that is not Dependabot's, and a change to a workflow or to the engine's controls;
 # nothing is ever pushed to its branch, so what is missing is a person's
 # too, named on the board. With DX_AUTOPILOT off, and in DiluxOne/.github,
 # the usual decision applies.
@@ -1049,6 +1049,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           TITLE: ${{ github.event.pull_request.title }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
@@ -1085,6 +1086,9 @@ jobs:
           # Its commits, whose authors, signatures and update types decide:
           # unread is no commit, a person's.
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits?per_page=100" --paginate --jq '.[] | {sha, author: {login: .author.login}, committer: {login: .committer.login}, commit: {message: .commit.message, verification: {verified: .commit.verification.verified}}} | tojson' > "$d/commits" || : > "$d/commits"
+          # Who pushed its branch: a commit's author is written by whoever
+          # commits, a push's actor by GitHub. Unread is a person's too.
+          gh api "repos/$GITHUB_REPOSITORY/activity?per_page=100&ref=$(jq -rn --arg r "refs/heads/$HEAD_REF" '$r | @uri')" --jq '.[] | {after, actor: {login: .actor.login}} | tojson' > "$d/pushes" || : > "$d/pushes"
           # Every file, a renamed one's old path too.
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > "$d/files"
           if [ "$(wc -l < "$d/files")" -ge 3000 ]; then person "the file list may be cut at the API's 3000"; fi
@@ -1119,7 +1123,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&per_page=100" --paginate 2>/dev/null | jq -c '.workflow_runs[] | {path, check_suite_id}' > "$d/runs" || : > "$d/runs"
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/review-policy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$d/review-policy.yml" 2>/dev/null || : > "$d/review-policy.yml"
           rc=0
-          why=$(REPO_AUTONOMY="$d/autonomy.yml" COMMITS="$d/commits" FILES="$d/files" PR_LABELS="$d/labels" WIDENING="$d/widening" SENSITIVE="$d/sensitive" \
+          why=$(REPO_AUTONOMY="$d/autonomy.yml" COMMITS="$d/commits" PUSHES="$d/pushes" FILES="$d/files" PR_LABELS="$d/labels" WIDENING="$d/widening" SENSITIVE="$d/sensitive" \
                 CRITERIA_VERDICT="$d/review.json" SECOND_REVIEW="$d/second.json" HEAD_CHECKS="$d/checks" REQUIRED_CHECKS="$d/required" HEAD_RUNS="$d/runs" \
                 TEST_FIRST_POLICY="$d/review-policy.yml" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" dependabot-decide) || rc=$?
           case $rc in

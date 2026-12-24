@@ -63,10 +63,14 @@ def commit(*types, sha=HEAD, author=DEPENDABOT, committer="web-flow", verified=T
             "commit": {"message": message(*types) if text is None else text, "verification": {"verified": verified, "reason": "valid"}}}
 
 
-def update(commits, head=HEAD):
+def push(who=DEPENDABOT, after=HEAD):
+    return {"after": after, "actor": {"login": who}, "activity_type": "push"}
+
+
+def update(commits, head=HEAD, pushes=None):
     read = getattr(ap, "dependabot_update", None)
     assert callable(read), "autopilot.py reads no Dependabot update type"
-    return read(commits, head)
+    return read(commits, head, [push()] if pushes is None else pushes)
 
 
 def decide(update_type=MINOR, files=LOCK, policy=THERE, record=ALL_NO, second=None, **kw):
@@ -100,7 +104,7 @@ def comments(first=ALL_NO, second=None):
     return out
 
 
-def gh(commits, files, said, labels=("dependencies",), unread=""):
+def gh(commits, files, said, labels=("dependencies",), unread="", pushes=None):
     """gh for a Dependabot pull request: jq answers what --jq asks. UNREAD:
     the call that names it fails."""
     q = 'q=.; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done\n'
@@ -108,6 +112,7 @@ def gh(commits, files, said, labels=("dependencies",), unread=""):
     broken = f"  *{unread}*) echo 'HTTP 502' >&2; exit 1 ;;\n" if unread else ""
     return (q + 'case "$*" in\n' + broken +
             f"  *'/pulls/9/commits'*) {give(commits)} ;;\n"
+            f"  *'/activity?'*) {give([push()] if pushes is None else pushes)} ;;\n"
             f"  *'/pulls/9/files'*) {give([{'filename': f} for f in files])} ;;\n"
             f"  *'/issues/9/comments'*) {give(said)} ;;\n"
             f"  *'/issues/9 '*) {give({'labels': [{'name': l} for l in labels]})} ;;\n"
@@ -126,7 +131,7 @@ YQ = ('case "$*" in\n'
       "  *has*) echo true ;;\n  *) echo ;;\nesac")
 
 
-def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", **env):
+def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", pushes=None, **env):
     """auto-merge.yml's decision on a Dependabot pull request, run."""
     s = next((s for _, s in steps_of("auto-merge.yml", "decide") if s.get("id") == "dependabot"), None)
     assert s, "auto-merge.yml has no step that decides a Dependabot pull request"
@@ -135,9 +140,10 @@ def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", **env):
     for name in ("autopilot.py", "receipts.py", "merge-method.py", "credits.py", "no-widening.py", "surface.py"):
         (scripts / name).write_text(FAKE, encoding="utf-8")
     ran = run(s, tmp_path, central=False,
-              stubs={"gh": gh([commit(MINOR, PATCH)] if commits is None else commits, files, comments() if said is None else said, unread=unread),
+              stubs={"gh": gh([commit(MINOR, PATCH)] if commits is None else commits, files, comments() if said is None else said, unread=unread,
+                               pushes=pushes),
                      "git": 'case "$1" in clone) mkdir -p "${@: -1}" ;; esac', "sleep": ":", "yq": YQ},
-              env={"GITHUB_REPOSITORY": PRODUCT, "DX_BOT_LOGIN": BOT, "PR": "9", "HEAD": HEAD, "BASE": BASE, "BASE_REF": "main", "TITLE": "build(deps): bump",
+              env={"GITHUB_REPOSITORY": PRODUCT, "DX_BOT_LOGIN": BOT, "PR": "9", "HEAD": HEAD, "BASE": BASE, "BASE_REF": "main", "HEAD_REF": "dependabot/npm_and_yarn/x", "TITLE": "build(deps): bump",
                    "GH_TOKEN": "t", "CHECKS_TOKEN": "t", "DX_AUTOPILOT": "", "SWITCH": "true", "TRUSTED": "true", "BLOCKING": "false",
                    "DESCRIPTION_OK": "true", "DESCRIPTION_MISMATCH": "false", **env})
     assert ran.code == 0, ran.stdout + ran.stderr
@@ -269,8 +275,16 @@ def test_c3_a_commit_that_is_not_dependabots_is_a_persons(tmp_path, other):
     assert merged(ran) == [] and "not Dependabot's" in person_for(ran)[0]
 
 
-def test_c3_commits_that_cannot_be_read_are_a_persons(tmp_path):
-    ran = decision(tmp_path, unread="/pulls/9/commits")
+def test_c3_a_push_by_another_is_a_persons_whatever_the_commit_says(tmp_path):
+    for pushes in ([push("someone")], [push(), push("someone", "e" * 40)], [push(after="e" * 40)], [push(None)], []):
+        assert update([commit(MINOR)], pushes=pushes)[0] == "", pushes
+    ran = decision(tmp_path, pushes=[push("someone")])
+    assert merged(ran) == [] and "not Dependabot's" in person_for(ran)[0]
+
+
+@pytest.mark.parametrize("unread", ["/pulls/9/commits", "/activity?"])
+def test_c3_commits_or_pushes_that_cannot_be_read_are_a_persons(tmp_path, unread):
+    ran = decision(tmp_path, unread=unread)
     assert merged(ran) == [] and "could not be read" in person_for(ran)[0]
 
 
