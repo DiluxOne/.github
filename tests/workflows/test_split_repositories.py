@@ -87,7 +87,7 @@ def test_validation_on_main_asks_the_rows_repository():
     repos = {a[1] for a in rd.asked}
     assert repos == {"o/a", "o/b"}
     assert ("api", "o/b", "repos/o/b/contents/tests/test_seven.py?ref=main") in rd.asked
-    assert ("api", "o/a", "repos/o/a/commits/sa/check-runs?per_page=100") in rd.asked
+    assert ("api", "o/a", "repos/o/a/commits/sa/check-runs?per_page=100&page=1") in rd.asked
 
 
 def test_the_parts_state_is_read_through_the_rows_repository(tmp_path):

@@ -704,12 +704,17 @@ def budget_wait(split, lim=None):
 
 # --- the end ------------------------------------------------------------------------
 
+# VALIDATE's answer when no check ran at the part's merge commit nor at its
+# pull request's head: nothing could be validated.
+UNCHECKED = "unchecked"
+
 def end(split, all_ids, validate, lim=None):
     """What follows once no part is open. VALIDATE(row, criterion) says
-    whether one criterion holds on main (True, False, or None when it cannot
-    be read); VALIDATE(row, "flow") the whole flow's test, on the carrier's
-    row. Returns (action, detail): `wait` (a part not merged, or a state
-    unknown), `ask` (criteria with no owner and no reason, or the extra
+    whether one criterion holds on main (True, False, None when it cannot
+    be read, or UNCHECKED when no check ran); VALIDATE(row, "flow") the
+    whole flow's test, on the carrier's row. Returns (action, detail):
+    `wait` (a part not merged, or a state unknown), `unchecked` (no check
+    ran for them), `ask` (criteria with no owner and no reason, or the extra
     parts spent), `extra` (the criteria not met, for one more part), or
     `close`. Pure but for VALIDATE."""
     lim = lim or limits()
@@ -721,7 +726,7 @@ def end(split, all_ids, validate, lim=None):
     if left:
         return "ask", left
     reasons = (split or {}).get("reasons") or {}
-    unmet, unknown = [], []
+    unmet, unknown, unchecked = [], [], []
     for c in all_ids:
         if c in reasons:
             continue
@@ -729,12 +734,19 @@ def end(split, all_ids, validate, lim=None):
         got = validate(row, c) if row else False
         if got is None:
             unknown.append(c)
+        elif got == UNCHECKED:
+            unchecked.append(c)
         elif not got:
             unmet.append(c)
     carrier = next((r for r in live if r.get("key") == (split or {}).get("carrier")), None) or (live[-1] if live else None)
     flow = validate(carrier, "flow") if carrier else False
     if unknown or flow is None:
         return "wait", unknown + (["the whole flow"] if flow is None else [])
+    # No check ran at the merge commit nor at the pull request's head: it
+    # cannot be validated, and waiting would never tell (review of #1607):
+    # the board says so, and the parent does not close.
+    if unchecked or flow == UNCHECKED:
+        return "unchecked", unchecked + (["the whole flow"] if flow == UNCHECKED else [])
     if not unmet and flow:
         return "close", []
     # The whole flow failed with every criterion met alone: the parts work
@@ -799,25 +811,63 @@ def sweep_pass(split, parent_body, io, lim=None, with_end=True, parent_ref="the 
             f"`/split new` (one more part with them) or `/split drop {left[0]}: <reason>`.")}
     if not with_end:
         return split, waits, said
+    if split.get("pending_extra"):
+        # A pass that failed half way through opening one more part: it is
+        # finished, never opened again (nor counted again).
+        said.append(f"extra part: {finish_extra(split, io)}")
+        return split, waits, said
     action, detail = end(split, ids, io["validate"], lim)
     said.append(f"end: {action} {', '.join(detail)}".strip())
     if action == "close":
         io["close"]()
         split["closed"] = True
     elif action == "extra":
-        n = io["create"]("What is missing on main", extra_body(parent_body, detail, parent_ref, int(split.get("extra_parts") or 0) + 1, split.get("flow_test")))
-        io["link"](n)
-        repo = split["parts"][0]["repo"] if split.get("parts") else ""
-        split["extra_parts"] = int(split.get("extra_parts") or 0) + 1
-        split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
-                               "criteria": detail, "depends_on": [], "state": "open", "cost": 0})
-        split["carrier"] = ref_of(repo, n)
+        k = int(split.get("extra_parts") or 0) + 1
+        # The intent first, counted (review of #1607): a pass that fails
+        # after it finishes this part, and never passes the cap.
+        split["extra_parts"] = k
+        split["pending_extra"] = {"title": f"What is missing on main (extra part {k})", "criteria": detail, "carrier": True,
+                                  "body": extra_body(parent_body, detail, parent_ref, k, split.get("flow_test"))}
+        if io.get("board"):
+            io["board"](split)
+        finish_extra(split, io)
+    elif action == "unchecked" and split.get("unchecked_asked") != detail and not waits:
+        split["unchecked_asked"] = detail
+        waits = {"role": "whoever decides here", "what": (
+            f"{', '.join(detail)} cannot be validated on main: no check ran at the merge commit of the part that carries them, "
+            f"nor at its pull request's head. Run its checks again, or `/split drop {detail[0]}: <reason>`.")}
     elif action == "ask" and split.get("end_asked") != detail and not waits:
         split["end_asked"] = detail
         waits = {"role": "whoever decides here", "what": (
             f"{', '.join(detail)} are not met on main after {int(split.get('extra_parts') or 0)} extra part(s), or have no part: "
             f"`/split move {' '.join(detail)} to #N`, `/split new` or `/split drop {detail[0]}: <reason>`.")}
     return split, waits, said
+
+
+def finish_extra(split, io):
+    """Open the part the board's `pending_extra` records (its title, body
+    and criteria), linked under the parent, and add its row: the one a
+    sweep or a `/split new` recorded before opening it. Rerun-safe: one
+    already a sub-issue with its title, or a number already recorded, is
+    used, never opened twice. IO: create, link, and, optional, board(split)
+    and existing() -> {title: number}. Returns the new part's ref."""
+    pend = split["pending_extra"]
+    have = io["existing"]() if io.get("existing") else {}
+    n, linked = (have[pend["title"]], True) if pend["title"] in have else (pend.get("number"), False)
+    if not n:
+        n = io["create"](pend["title"], pend["body"])
+        pend["number"] = n
+        if io.get("board"):
+            io["board"](split)
+    if not linked:
+        io["link"](n)
+    repo = split["parts"][0]["repo"] if split.get("parts") else ""
+    split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
+                           "criteria": pend["criteria"], "depends_on": [], "state": "open", "cost": 0})
+    if pend.get("carrier"):
+        split["carrier"] = ref_of(repo, n)
+    del split["pending_extra"]
+    return ref_of(repo, n)
 
 
 def _pass_io(repo, number, start_with, workflow_ref, flow_test):
@@ -844,7 +894,7 @@ def _pass_io(repo, number, start_with, workflow_ref, flow_test):
             "validate": _validate(rd, flow_test),
             "close": lambda: gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment",
                                 f"Every criterion of this issue holds on `main`, and the whole flow's test passed across its parts.\n\n{AI}"),
-            "create": gio["create"], "link": gio["link"]}
+            "create": gio["create"], "link": gio["link"], "existing": gio["existing"], "board": gio["board"]}
 
 
 def objection(split, part, name, why):
@@ -1032,6 +1082,25 @@ def _gh_io(repo, number):
             "block": lambda n, by: rd.link(repo, n, ref_of(repo, by)), "blocked": blocked}
 
 
+def check_runs(rd, repo, sha_):
+    """Every check run at SHA_ in REPO, through every page of 100; a read
+    cut short (fewer than its `total_count`) raises: never a decision over
+    part of them. [] when there is no SHA_."""
+    if not sha_:
+        return []
+    runs, page = [], 1
+    while True:
+        got = rd.api(f"repos/{repo}/commits/{sha_}/check-runs?per_page=100&page={page}", repo) or {}
+        batch = got.get("check_runs") or []
+        runs += batch
+        total = int(got.get("total_count") if got.get("total_count") is not None else len(runs))
+        if len(runs) >= total:
+            return runs
+        if len(batch) < 100:
+            raise RuntimeError(f"{repo}@{sha_}: {len(runs)} of {total} check runs read")
+        page += 1
+
+
 def _validate(rd, flow_test):
     """VALIDATE(row, criterion) on main: the part's merged pull request
     names the criterion's test (its checklist's `Test:`), the test exists
@@ -1059,12 +1128,17 @@ def _validate(rd, flow_test):
                 if "404" in str(exc):
                     return False
                 raise
-            sha_ = prs[-1].get("sha") or ""
-            runs = (rd.api(f"repos/{repo}/commits/{sha_}/check-runs?per_page=100", repo) or {}).get("check_runs") or []
-            done = [r for r in runs if r.get("status") == "completed"]
-            if not done or len(done) < len(runs):
+            # Every check run, page by page (a failing one past the first
+            # 100 is seen); none at the merge commit (checks that ran on the
+            # pull request or the merge queue alone), those at its head.
+            runs = check_runs(rd, repo, prs[-1].get("sha") or "")
+            if not runs and (pr.get("head") or {}).get("sha"):
+                runs = check_runs(rd, repo, pr["head"]["sha"])
+            if not runs:
+                return UNCHECKED
+            if any(r.get("status") != "completed" for r in runs):
                 return None
-            return all(r.get("conclusion") in ("success", "skipped", "neutral") for r in done)
+            return all(r.get("conclusion") in ("success", "skipped", "neutral") for r in runs)
         except RuntimeError:
             return None
     return validate
@@ -1199,11 +1273,12 @@ def main(argv):
             parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
             left = unowned(split, list(criteria(parent["body"])))
             io = _gh_io(repo, number)
-            n = io["create"](f"The criteria left of #{number}", extra_body(parent["body"], left, ref_of(repo, number), len(split["parts"]) + 1))
-            io["link"](n)
-            split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
-                                   "criteria": left, "depends_on": [], "state": "open", "cost": 0})
-            reply = f"{why}: {ref_of(repo, n)}"
+            # Recorded first, then opened (finish_extra): a run that fails
+            # half way is finished by the sweep, never opened twice.
+            split["pending_extra"] = {"title": f"The criteria left of #{number} (part {len(split['parts']) + 1})", "criteria": left,
+                                      "body": extra_body(parent["body"], left, ref_of(repo, number), len(split["parts"]) + 1)}
+            io["board"](split)
+            reply = f"{why}: {finish_extra(split, io)}"
         if what:
             board_set(repo, number, split=split, waits=None)
         gh("issue", "comment", str(number), "--repo", repo, "--body", f"`/split`: {plain(reply, 300)}.\n\n{AI}")

@@ -190,3 +190,102 @@ def test_the_sweep_gives_the_end_the_row_s_repository_limits():
     assert 'REPO_AUTONOMY="$conf/autonomy.yml"' in line
     before = sweep[:sweep.index(line)]
     assert before.rindex('repo_conf "$repo"') > before.rindex("jq '.split.parts?")
+
+
+class PagedReader:
+    """depends.py's reader as _validate uses it, with RUNS check runs at the
+    merge commit `m` (100 a page) and HEAD_RUNS at the head `h`."""
+
+    def __init__(self, runs, head_runs=(), cut=False):
+        self.runs, self.head_runs, self.cut, self.asked = list(runs), list(head_runs), cut, []
+
+    def closing(self, repo, n):
+        return [{"number": 7, "merged": True, "sha": "m"}]
+
+    def api(self, path, repo=None, *a):
+        self.asked.append(path)
+        if path.endswith("/pulls/7"):
+            return {"body": "- [x] **C1** Given …\n  Test: tests/test_one.py\n", "head": {"sha": "h"}}
+        if "/check-runs" in path:
+            runs = self.runs if "/commits/m/" in path else self.head_runs
+            page = int(path.rsplit("page=", 1)[-1])
+            batch = runs[(page - 1) * 100:page * 100]
+            return {"total_count": len(runs) + (1 if self.cut else 0), "check_runs": batch}
+        return {"default_branch": "main"}
+
+
+OK = {"status": "completed", "conclusion": "success"}
+ROW = {"repo": "o/r", "number": 21}
+
+
+def test_a_failing_check_past_the_first_100_is_seen():
+    # Review of #1607: the merge commit's checks are read page by page.
+    rd = PagedReader([OK] * 150 + [{"status": "completed", "conclusion": "failure"}])
+    assert split._validate(rd, "")(ROW, "C1") is False
+    assert any(p.endswith("page=2") for p in rd.asked)
+    assert split._validate(PagedReader([OK] * 230), "")(ROW, "C1") is True
+
+
+def test_a_check_read_cut_short_decides_nothing():
+    assert split._validate(PagedReader([OK] * 30, cut=True), "")(ROW, "C1") is None
+
+
+def test_no_check_at_the_merge_commit_reads_the_pull_request_s_head():
+    assert split._validate(PagedReader([], [OK]), "")(ROW, "C1") is True
+    assert split._validate(PagedReader([], [{"status": "completed", "conclusion": "failure"}]), "")(ROW, "C1") is False
+
+
+def test_no_check_anywhere_is_said_on_the_board_once_and_the_parent_stays_open():
+    assert split._validate(PagedReader([], []), "")(ROW, "C1") == split.UNCHECKED
+    fake, done = io({A: "merged", B: "merged"})
+    fake["validate"] = lambda row, c: split.UNCHECKED if c == "C3" else True
+    rec, waits, _ = split.sweep_pass(REC, BODY, fake)
+    assert done["closed"] == 0 and not done["created"]
+    assert waits and "C3" in waits["what"] and "no check ran" in waits["what"]
+    assert split.sweep_pass(rec, BODY, fake)[1] is None  # asked once
+
+
+def test_an_extra_part_opened_half_way_is_finished_never_opened_twice():
+    # Review of #1607: the board write after the create fails; the next
+    # pass finds the recorded part, opens no second one, and the cap holds.
+    boards = []
+    fake, done = io({A: "merged", B: "merged"}, fails=("C3",))
+    fake["board"] = lambda s: boards.append(json.loads(json.dumps(s)))
+    with_board_fail = dict(fake)
+    calls = {"n": 0}
+
+    def board_then_fail(s):
+        calls["n"] += 1
+        boards.append(json.loads(json.dumps(s)))
+        if calls["n"] == 2:  # after the create
+            raise RuntimeError("the board could not be written")
+    with_board_fail["board"] = board_then_fail
+    try:
+        split.sweep_pass(REC, BODY, with_board_fail)
+        raise AssertionError("the pass should have failed")
+    except RuntimeError:
+        pass
+    # What the board kept: the first write, the intent, counted.
+    kept = boards[0]
+    assert kept["extra_parts"] == 1 and "pending_extra" in kept and len(done["created"]) == 1
+    # The created part is linked under the parent now (it was created and
+    # the board then failed): the next pass finds it by title.
+    title = kept["pending_extra"]["title"]
+    fake["existing"] = lambda: {title: 31}
+    linked = []
+    fake["link"] = lambda n: linked.append(n)
+    rec, _, said = split.sweep_pass(kept, BODY, fake)
+    assert len(done["created"]) == 1 and linked == []
+    assert rec["extra_parts"] == 1 and "pending_extra" not in rec
+    assert rec["parts"][-1]["key"] == "o/r#31" and rec["parts"][-1]["criteria"] == ["C3"] and rec["carrier"] == "o/r#31"
+
+
+def test_an_extra_part_created_but_not_linked_is_linked_not_created_again():
+    fake, done = io({A: "merged", B: "merged"}, fails=("C3",))
+    rec = json.loads(json.dumps(REC))
+    rec["extra_parts"] = 1
+    rec["pending_extra"] = {"title": "What is missing on main (extra part 1)", "criteria": ["C3"], "carrier": True, "body": "b", "number": 33}
+    linked = []
+    fake["link"] = lambda n: linked.append(n)
+    rec, _, _ = split.sweep_pass(rec, BODY, fake)
+    assert done["created"] == [] and linked == [33] and rec["parts"][-1]["number"] == 33 and rec["extra_parts"] == 1
