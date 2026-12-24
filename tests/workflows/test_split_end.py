@@ -293,3 +293,16 @@ def test_an_extra_part_created_but_not_linked_is_linked_not_created_again():
     fake["link"] = lambda n: linked.append(n)
     rec, _, _ = split.sweep_pass(rec, BODY, fake)
     assert done["created"] == [] and linked == [33] and rec["parts"][-1]["number"] == 33 and rec["extra_parts"] == 1
+
+
+def test_no_command_gives_away_the_criteria_of_a_part_half_way_open():
+    # Review of #1607: `/split new` over a recorded part lost its number and
+    # opened a second one with the same criteria.
+    rec = json.loads(json.dumps(REC))
+    rec["parts"][0]["state"] = "dropped"
+    left = split.unowned(rec, IDS)
+    rec["pending_extra"] = {"title": "The criteria left of #20 (part 3)", "criteria": left, "body": "b", "number": 33}
+    for text in ("/split new", f"/split drop {left[0]}: no longer wanted", f"/split move {left[0]} to #22"):
+        got, what, why = split.command(rec, text, lambda n: BODY)
+        assert what == "" and "being opened" in why and got == rec
+    assert split.command(rec, "/split more")[1] == "more"  # the cost cap is another matter

@@ -936,6 +936,10 @@ def command(split, text, body_of=None):
         split["more"] = int(split.get("more") or 0) + 1
         split["budget_asked"] = False
         return split, "more", "the cap is raised once more"
+    if split.get("pending_extra"):
+        # Its criteria are in no row until it ends (finish_extra): given
+        # away here, two parts would carry them (review of #1607).
+        return split, "", "one more part is being opened: the next hourly pass finishes it, ask again after it"
     if verb == "new":
         if not left:
             return split, "", "every criterion has a part or a written reason"
