@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1666,
+  "prd_sha256": "d1d02c1995dece39a0db3f655465f2de613a5005fbb0f6288a7a27cd7cf7e8d4",
+  "prd": "### Problem\n\nThe release candidate v7.55.1 fails the release scenario `sweep-in-step` in what the engine did: its `until` or `expect` did not hold, or could no longer hold, so the lane releases nothing and `v7` stays where it is.\nReproduced by: https://github.com/DiluxOne/.github/actions/runs/51655373223 scenario `sweep-in-step`.\n\n### Scope\n\n- The cause of the failure above, in the engine, fixed with a test that would have caught it.\n\n### Out of scope\n\n- Changing the gates or what they check.\n\n### Acceptance criteria\n\n- C1: Given v7.55.1's candidate with the fix, when the release lane plays `sweep-in-step` in the test repository, then it passes and the lane releases it.\n\n### Criticality\n\nCritical",
+  "accepted_by": "policy (lane bugfix-reproduced)",
+  "at": "2026-12-24T21:02:35Z",
+  "policy": "DiluxOne/.github@d77a309e4cd9"
+}
