@@ -202,5 +202,9 @@ def test_the_edited_trigger_widens_no_permission_environment_or_runner():
     assert env_name(job) == "engine-merge"
     assert job.get("runs-on") == "ubuntu-latest"
     cond = " ".join(str(job.get("if", "")).split())
+    # #1610: plus the engine's own runs, a workflow_run of "Pull request
+    # engine" alone, whose head is its title.
     assert cond == ("github.event.workflow_run.event == 'pull_request' || "
-                    "github.event.workflow_run.event == 'merge_group'"), cond
+                    "github.event.workflow_run.event == 'merge_group' || "
+                    "(github.event.workflow_run.event == 'workflow_run' && "
+                    "github.event.workflow_run.name == 'Pull request engine')"), cond
