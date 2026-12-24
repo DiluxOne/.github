@@ -1388,6 +1388,7 @@ jobs:
                        ACTION="Review it yourself and merge or close it, or raise budgets-usd.review-per-pr in the policy (above \$$SPENT) and add the review:full label for another review." \
                        RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" python3 .dx-central/scripts/autopilot.py stop-body)
                 gh label create needs-human --repo "$GITHUB_REPOSITORY" --color D93F0B --description "The autopilot handed this over to a person" >/dev/null 2>&1 || true
+                PR="$PR" HEAD="$SHA" python3 .dx-central/scripts/autopilot.py stop-record other || true
                 gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null
                 gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$stop" >/dev/null
               else
@@ -1648,11 +1649,17 @@ jobs:
                      ACTION="Take the pull request over, or answer here how to settle that finding; the autopilot goes on with your answer." \
                      RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" python3 .dx-central/scripts/autopilot.py stop-body)
               gh label create needs-human --repo "$GITHUB_REPOSITORY" --color D93F0B --description "The autopilot handed this over to a person" >/dev/null 2>&1 || true
+              PR="$PR" HEAD="$SHA" python3 .dx-central/scripts/autopilot.py stop-record g6 || true
               gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null
               gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$stop" >/dev/null
               echo "### The review and the fix are going round in circles" >> "$GITHUB_STEP_SUMMARY"
               echo "Review $count repeats review $COUNT: $repeated. needs-human added." >> "$GITHUB_STEP_SUMMARY"
             fi
+          fi
+          # #1546: a stop on the review that the hourly sweep asked again
+          # after a release: this review does not block, so it comes off.
+          if [ "$fresh" = true ] && [ "$OWN" = true ] && [ "$blocking" != true ]; then
+            PR="$PR" python3 .dx-central/scripts/autopilot.py stop-clear g6 || true
           fi
           if [ "$blocking" = true ]; then
             echo "::error::The review found a blocking problem; see the summary comment."
