@@ -994,8 +994,10 @@ def poll_calls(s):
     Pure."""
     wants = [s.get("expect") or {}] + [st.get("until") or {} for st in s.get("steps") or [] if isinstance(st, dict)]
     n = 3 if "pull" in (s.get("opens") or {}) and any(heads(w) for w in wants) else 2
-    # #1445: the compare of main and its head, and the sweep's runs.
-    n += 1 if any(behind_read(w) for w in wants) else 0
+    # #1445: the compare of main and its head, and the sweep's runs;
+    # #1652: with a head behind the landed commit, its merge read and the
+    # compare of its merge commit.
+    n += 3 if any(behind_read(w) for w in wants) else 0
     n += 1 if any("sweep" in w for w in wants) else 0
     return n + (1 if "bot_labeled" in (s.get("expect") or {}) else 0)
 
@@ -2056,8 +2058,7 @@ def behind_base(behind):
     """The base `observe` compares a pull request's head against (#1629):
     `behind` when it is a commit oid (40 hex characters), else `main`.
     Pure."""
-    text = str(behind) if isinstance(behind, str) else ""
-    return text.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", text) else "main"
+    return oid(behind) or "main"
 
 
 def waits_role(said):
