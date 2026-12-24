@@ -161,3 +161,38 @@ def test_c1_the_board_says_so(monkeypatch):
             "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []}, "board": {"rerun_too_old": mark},
             "commits": {"nodes": [{"commit": {"oid": "c" * 40, "statusCheckRollup": {"state": "PENDING"}}}]}}
     assert "too old for GitHub to run again" in waiting.waits_of(item, ["boss"])["what"]
+
+
+def test_c2_the_old_run_is_not_asked_for_a_second_time(capsys):
+    steps = steps_of(red("unit", 2))
+    gh = GitHub({"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE},
+                pr={"author": "someone", "labels": ["autopilot"], "cross": False})
+    failed, writes = apply(gh, steps)
+    mark = too_old_of(writes)
+    assert failed == [] and mark["how"] == "none"
+    # The next pass, the same pull request at the same head, its board read.
+    again = GitHub({"actions/jobs/2/rerun": TOO_OLD})
+    failed, writes = apply(again, steps, state={"rerun_too_old": mark})
+    assert failed == [] and not again.posted("actions/"), again.asked
+    assert not again.posted("update-branch") and not [k for a, k in writes if "rerun_too_old" in k]
+    assert "not asked for again" in capsys.readouterr().out
+
+
+def test_c2_a_job_of_the_marked_run_is_not_asked_for_either():
+    gh = GitHub({"actions/runs/77/rerun-failed-jobs": TOO_OLD})
+    failed, writes = apply(gh, steps_of(red("unit", 2), red("e2e", 3)))
+    mark = too_old_of(writes)
+    assert failed == [] and "runs/77" in mark["ids"]
+    again = GitHub()
+    failed, _ = apply(again, steps_of(red("lint", 4)), state={"rerun_too_old": mark})
+    assert failed == [] and not again.posted("actions/"), again.asked
+
+
+def test_c2_at_another_head_or_another_run_it_is_asked_for():
+    mark = {"head": "c" * 40, "ids": ["jobs/2", "runs/77"], "how": "none", "url": "https://github.com/o/r/actions/runs/77/job/2"}
+    gh = GitHub()
+    assert apply(gh, steps_of(red("unit", 2)), state={"rerun_too_old": mark})[0] == []
+    assert gh.posted("actions/jobs/2/rerun"), gh.asked
+    gh = GitHub()
+    apply(gh, steps_of(red("unit", 5, run=88)), state={"rerun_too_old": dict(mark, head=HEAD)})
+    assert gh.posted("actions/jobs/5/rerun"), gh.asked
