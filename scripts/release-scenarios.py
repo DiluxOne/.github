@@ -56,7 +56,10 @@ false, behind or not, #1445: of the commit the scenario's `push: behind`
 landed when it has one, so a later commit on main does not count, else of
 main, #1629; #1652: read whether or not it merged, the pull request it saw
 read by its number once the issue lists it no more, and a merged one in
-step when its merge commit holds the landed commit), `sweep` (#1445: `success`, what the
+step when its merge commit holds the landed commit; #1666: the autopilot's
+lands its `push: behind` once its draft exists, before an `until` on its
+body, for a draft whose criteria are ticked may merge before the landing,
+`behind_order_problems`), `sweep` (#1445: `success`, what the
 central repository's sweeps of the test repository since the scenario
 began concluded, `sweep_conclusion`; at least one gating scenario expects
 it, `sweep_problems`: the scheduled sweep is still no pair to play, its
@@ -801,6 +804,30 @@ def sweep_problems(scenarios, quarantine=(), today=None):
     held = quarantined_on(quarantine, today or datetime.datetime.now(datetime.timezone.utc).date())
     if not any((s.get("gate") is True or s.get("id") in held) and (s.get("expect") or {}).get("sweep") == "success" for s in scenarios):
         out.append(f"no scenario with `gate: true` in {SCENARIOS} expects the sweep (`expect.sweep: success`): a sweep that reads no pull request would release (#1445)")
+    return out
+
+
+def behind_order_problems(scenarios):
+    """Every scenario of the autopilot's (it opens an issue) that expects
+    its pull request's `behind` and waits, with an `until` on the pull
+    request's `body` (its criteria ticked, so it can be ready and merge on
+    its own), before its `push: behind` lands (#1666): its draft may merge
+    before the landing, and nothing is left for the sweep to bring in step.
+    A scenario with no `push: behind` is not this check's concern. Pure."""
+    out = []
+    for s in scenarios:
+        expect = s.get("expect") if isinstance(s.get("expect"), dict) else {}
+        pull = expect.get("pull")
+        if not (isinstance(pull, dict) and "behind" in pull and (s.get("opens") or {}).get("issue")):
+            continue
+        steps = [st for st in s.get("steps") or [] if isinstance(st, dict)]
+        at = next((i for i, st in enumerate(steps) if str(st.get("push")) == "behind"), None)
+        if at is None:
+            continue
+        if any(isinstance(st.get("until"), dict) and isinstance(st["until"].get("pull"), dict) and "body" in st["until"]["pull"]
+               for st in steps[:at]):
+            out.append(f"scenario {s.get('id') or '?'}: waits on its pull request's body (its criteria ticked) before its `push: behind`, "
+                       "so its draft may merge before the landing and the sweep has nothing to bring in step: land it once the draft exists (#1666)")
     return out
 
 
@@ -3657,12 +3684,14 @@ def problems(conf, root=ROOT):
     give (`risk_problems`, #764), and every path or setting of the table of
     paths that names no scenario that exists (`paths`, #696), and (#1445)
     no gating scenario that expects the sweep, nor one in a quarantine in
-    force (`sweep_problems`, #1621)."""
+    force (`sweep_problems`, #1621), nor one that lands its `push: behind`
+    after its criteria are ticked (`behind_order_problems`, #1666)."""
     pack = test_pack(root)
     scenarios = conf.get("scenarios") or []
     return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {}, conf.get("quarantine") or [])
             + hands_problems(scenarios)
             + sweep_problems(scenarios, conf.get("quarantine") or [])
+            + behind_order_problems(scenarios)
             + preconditions(scenarios, conf.get("bodies") or {}, pack, dispatchable(root, pack), schema_passes(root), conf.get("types") or {},
                             test_repro(root))
             + lane_problems(load_yaml(os.path.join(root, LANE)))
