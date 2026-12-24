@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1676,
+  "prd_sha256": "b087cb9946ec8b273de7ae4c5e148a85d4ffe6f7c961def529f628d9aba59dc1",
+  "prd": "### Problem\n\nA spent API budget, which no release causes or fixes, takes a good release off every repository and opens a Critical bug about it.\n\n### Scope\n\n- What the step \"The items it could not read (#1437)\" says when GitHub's API rate limit stopped calls of its job.\n\n### Out of scope\n\n- The share of unread items that fails a job no limit stopped.\n- What else rolls a release back, and how many API calls the engine makes (#1630).\n\n### Acceptance criteria\n\nC1: Given a job whose calls GitHub's API rate limit stopped, when more than the set share of its items went unread, then the step warns with the items and the reset, and does not fail.\nC2: Given a job no limit stopped, when more than the set share of its items went unread, then the step fails, as today.\nC3: Given a note of the limit that holds no reset, when more than the set share of its items went unread, then the step fails, as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T23:41:44Z",
+  "policy": "DiluxOne/.github@7057479c6019b197be2952c41c7879dc44144e92",
+  "how": "own-bug"
+}
