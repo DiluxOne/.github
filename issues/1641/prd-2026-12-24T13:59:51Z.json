@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1641,
+  "prd_sha256": "6b0bcb707218b0fe4e5f43692bbffdb5fbdb3088a60934b5ffe47057a49b4116",
+  "prd": "### Problem\n\nWork that is finished in its own repository is sent back for work that belongs to another, until its rounds are spent and a person has to step in.\n\n### Scope\n\n- G6 and the review, for a criterion the sealed Spec places in another repository.\n- What the board says while such a criterion waits, and after a stop.\n\n### Out of scope\n\n- Splitting an issue across repositories (#1369).\n- A criterion of this repository's own.\n\n### Acceptance criteria\n\nC1: Given a criterion the sealed Spec places in another repository of the organisation, when the issue carried out there is closed as completed by a merged pull request, then G6 takes that criterion as met here.\nC2: Given the same criterion, when that issue is still open, then no fix round starts and the board names the issue it waits on, with its link.\nC3: Given a criterion placed in another repository with no issue that carries it, or in a repository outside the organisation, when G6 runs, then the criterion is not met and the reason says why.\nC4: Given a pull request that stopped with needs-human, when its board is read, then it does not say it waits on a fix round.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T13:59:51Z",
+  "policy": "DiluxOne/.github@79271ee836298c3b3fdace8de976ad90027938ab",
+  "how": "own-bug"
+}
