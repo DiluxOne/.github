@@ -284,6 +284,36 @@ job_token_off() {
   printf '%s\n' "$kind" >> "$DX_RATE_STATE/job-token-off" 2>/dev/null || true
 }
 
+# A write's object (#1631 C4), to $DX_RATE_STATE/written: an issue's or a
+# pull request's number (they share their numbers), or `*` when the
+# arguments do not name it (a comment by its id, a new issue, a GraphQL
+# mutation). A write to the job's own repository, or to none named (gh's
+# guess is the job's own); never another's.
+note_write() {
+  local tgt=$1 repo=${1%%|*} kind n=${1##*|}
+  kind=${tgt#*|}; kind=${kind%%|*}
+  case $kind in
+    graphql) n='*' ;;
+    issues|pulls)
+      [ -z "$repo" ] || [ "$(lower "$repo")" = "$(lower "${GITHUB_REPOSITORY:-}")" ] || return 0
+      [ -n "$n" ] || n='*' ;;
+    *) return 0 ;;
+  esac
+  printf '%s\n' "$n" >> "$DX_RATE_STATE/written" 2>/dev/null || true
+}
+
+# Whether an issue or pull-request read is of no object this job wrote
+# (#1631 C4): a read of one written, of any after a `*`, or of a list or an
+# unnamed one after any write, is dilux-bot's. Checks and runs always are.
+not_written() {
+  local kind=${1#*|} n=${1##*|} w="${DX_RATE_STATE:-}/written"
+  kind=${kind%%|*}
+  case $kind in issues|pulls) ;; *) return 0 ;; esac
+  [ -s "$w" ] || return 0
+  [ -n "$n" ] || return 1
+  ! grep -qxF -e '*' -e "$n" "$w" 2>/dev/null
+}
+
 # Whether the job's token is still on for this target's kind.
 job_token_on() {
   local kind=${1#*|} off="${DX_RATE_STATE:-}/job-token-off"
@@ -442,7 +472,8 @@ run() {
   jt=$(job_token)
   if [ -n "$jt" ]; then
     tgt=$(target_of "$@")
-    if own_read "$feed" "$tgt" "$@" && job_token_on "$tgt"; then use=1; fi
+    if ! DX_SERVER_RETRY_WRITES='' only_reads "$feed" "$@"; then note_write "$tgt"; fi
+    if own_read "$feed" "$tgt" "$@" && job_token_on "$tgt" && not_written "$tgt"; then use=1; fi
   fi
   note_start "$gh"
   [ "$use" -eq 0 ] || GH_TOKEN=$jt note_start "$gh"

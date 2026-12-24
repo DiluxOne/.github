@@ -172,3 +172,43 @@ def test_c3_a_404_does_not_fall_back_and_a_5xx_is_retried_with_the_jobs_token(tm
     (tmp_path / "jn").unlink()
     ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Must have admin rights (HTTP 403)")
     assert (ran.returncode, tokens) == (1, [JOB]), ran.stderr
+
+
+def test_c4_after_a_write_the_same_object_is_read_with_dilux_bots_token(tmp_path):
+    env = setup(tmp_path)
+    assert token_of(tmp_path, "issue", "comment", "5", "--repo", OWN, "--body", "x", env=env) == BOT
+    for args in (["api", f"repos/{OWN}/issues/5"], ["api", f"repos/{OWN}/issues/5/comments"],
+                 ["api", f"repos/{OWN}/pulls/5/reviews"], ["pr", "view", "5", "--repo", OWN],
+                 ["issue", "view", f"https://github.com/{OWN}/issues/5"]):
+        assert token_of(tmp_path, *args, env=env) == BOT, args
+    assert token_of(tmp_path, "api", f"repos/{OWN}/issues/6", env=env) == JOB
+    assert token_of(tmp_path, "pr", "view", "6", "--repo", OWN, env=env) == JOB
+    # A list may hold the object written: dilux-bot's. Checks and runs are no
+    # issue or pull request.
+    assert token_of(tmp_path, "issue", "list", "--repo", OWN, env=env) == BOT
+    assert token_of(tmp_path, *CHECKS, env=env) == JOB
+    # A write through the API names its object the same way.
+    assert token_of(tmp_path, "api", "-X", "POST", f"repos/{OWN}/pulls/6/requested_reviewers",
+                    "-f", "reviewers[]=x", env=env) == BOT
+    assert token_of(tmp_path, "api", f"repos/{OWN}/issues/6", env=env) == BOT
+    assert token_of(tmp_path, "api", f"repos/{OWN}/issues/7", env=env) == JOB
+
+
+def test_c4_a_write_whose_object_is_not_named_turns_every_issue_read_to_dilux_bot(tmp_path):
+    for i, write in enumerate((["api", "-X", "PATCH", f"repos/{OWN}/issues/comments/99", "-f", "body=x"],
+                               ["api", "graphql", "-f", "query=mutation{x}"],
+                               ["issue", "create", "--repo", OWN, "--title", "x"],
+                               ["issue", "comment", "--repo", OWN, "--body", "x"])):
+        d = tmp_path / str(i)
+        d.mkdir()
+        env = setup(d)
+        assert token_of(d, *write, env=env) == BOT
+        for args in (["api", f"repos/{OWN}/issues/1"], ["pr", "view", "2", "--repo", OWN]):
+            assert token_of(d, *args, env=env) == BOT, (write, args)
+        assert token_of(d, *CHECKS, env=env) == JOB
+    # A write elsewhere leaves the job's own objects to its token.
+    d = tmp_path / "other"
+    d.mkdir()
+    env = setup(d)
+    assert token_of(d, "issue", "comment", "5", "--repo", "Other/Repo", "--body", "x", env=env) == BOT
+    assert token_of(d, "api", f"repos/{OWN}/issues/5", env=env) == JOB
