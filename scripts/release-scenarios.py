@@ -848,7 +848,10 @@ def holds(expect, seen):
             if pull.get("behind") is None:
                 out.append(f"the pull request's place against {base} is not read yet")
             elif bool(pull.get("behind")) != bool(pattern):
-                out.append(f"the pull request is {'still' if pull.get('behind') else 'not'} behind {said}")
+                # #1652: a merged one whose merge commit lacks it too merged
+                # before the landing.
+                before = ": it merged before `push behind` landed" if pull.get("behind") and pull.get("merged_before") else ""
+                out.append(f"the pull request is {'still' if pull.get('behind') else 'not'} behind {said}{before}")
         elif not re.search(str(pattern), "" if pull.get(key) is None else str(pull.get(key))):
             out.append(f"the pull request's {key} is not {pattern}")
     for name, conclusion in (expect.get("check") or {}).items():
@@ -940,6 +943,11 @@ def hopeless(expect, seen, settled=False):
             out.append(f"{got} comments with {marker} already, past {n}")
     # #699: a label a person moved stays moved.
     out += by_hand(expect, seen)
+    # #1652: a pull request merged before `push behind` landed is never in
+    # step with it.
+    pull = seen.get("pull") or {}
+    if (expect.get("pull") or {}).get("behind") is False and pull.get("behind") and pull.get("merged_before"):
+        out.append(f"the pull request merged before `push behind` landed {pull.get('behind_of')}")
     # #1445: a sweep that failed (its read of the pull requests, #1437).
     if expect.get("sweep") and seen.get("sweep") and seen["sweep"] != expect["sweep"]:
         out.append(f"the sweep of the test repository concluded {seen['sweep']}")
@@ -4364,6 +4372,11 @@ def self_test():
     got = [observe("o/t", "issue", "5", merged_fake(m), False, behind="a" * 40, known=7)["pull"] for m in (0, 2)]
     check("#1652: a merged pull request the issue lists no more is read; in step through its merge commit, or merged before the landing",
           [(p["number"], p["behind"], p.get("in_step_by"), p.get("merged_before")) for p in got], [(7, False, "merge", None), (7, True, None, True)])
+    late = {"pull": {"behind": True, "behind_of": "a" * 40, "merged_before": True}}
+    check("#1652: a pull request merged before the landing fails, saying so, and can no longer hold",
+          (holds({"pull": {"behind": False}}, late)[0], hopeless({"pull": {"behind": False}}, late)),
+          (f"the pull request is still behind {'a' * 40}, the commit `push behind` landed on main: it merged before `push behind` landed",
+           [f"the pull request merged before `push behind` landed {'a' * 40}"]))
     check("#1652: with no pull request it saw, none is read", "pull" in observe("o/t", "issue", "5", merged_fake(0), False, behind="a" * 40), False)
     st, fake = pushed(merges=False)
     got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",

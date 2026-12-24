@@ -183,3 +183,29 @@ def test_a_draft_the_queue_merged_on_top_of_the_landing_passes():
 def test_a_head_in_step_says_so():
     seen = observe(REPO, "issue", "5", Gh({(LANDED, HEAD): [0]}), False, behind=LANDED)
     assert seen["pull"]["behind"] is False and seen["pull"]["in_step_by"] == "head"
+
+
+# C3 ---------------------------------------------------------------------
+
+def test_an_open_draft_still_behind_fails_naming_the_landed_commit():
+    row = play(Gh({(LANDED, HEAD): [1]}))
+    assert row["ok"] is False
+    assert any(f"the pull request is still behind {LANDED}, the commit `push behind` landed on main" in w for w in row["why"]), row["why"]
+
+
+def test_a_draft_merged_before_the_landing_fails_saying_so():
+    # Its merge commit lacks the landed commit too: it merged before
+    # `push behind` landed, and nothing can bring it in step any more.
+    stub = Gh({(LANDED, HEAD): [1], (LANDED, MERGE): [1]}, listed=1, merged_after=1)
+    row = play(stub)
+    assert row["ok"] is False
+    assert any("merged before `push behind` landed" in w and LANDED in w for w in row["why"]), row["why"]
+    assert any("it can no longer hold" in w for w in row["why"]), row["why"]
+
+
+def test_a_merge_commit_that_is_no_oid_is_not_read_and_fails_closed():
+    stub = Gh({(LANDED, HEAD): [1]}, listed=0, merged_after=0, merge="x/../../evil")
+    seen = observe(REPO, "issue", "5", stub, False, behind=LANDED, known=7)
+    assert seen["pull"]["behind"] is True
+    assert compared(stub) == [f"{LANDED}...{HEAD}"]
+    assert scen.holds(EXPECT, {**seen, "number": "5"})
