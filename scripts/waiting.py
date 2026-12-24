@@ -668,7 +668,8 @@ def lane_accepted(item, read=None, judge=None):
     (a decision's sub-issue) or a `lane:<name>` label (a policy lane's
     issue, dependabot-red's among them), the pull request's closing issues
     or the issue itself, is read whole as G2 reads it (autonomy.read_issue)
-    and judged with the function the gates use (autonomy.lane_accepts);
+    and judged with the function the gates use (autonomy.lane_accepts), with
+    the run that opened it (#1546: bugfix-reproduced needs it);
     the answer is set on its node as `laneAccepted`, for blocker and
     issue_blocker. Once per issue and run; a read or judgement that fails,
     or a lane that refuses, leaves it unaccepted. An issue with neither is
@@ -685,7 +686,7 @@ def lane_accepted(item, read=None, judge=None):
             try:
                 import autonomy  # noqa: E402  only for a lane's issue
                 issue = (read or autonomy.read_issue)(repo, node.get("number"))
-                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, None, r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
+                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, autonomy.read_run(i, r), r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:  # fails closed: today's board
                 print(f"::warning::{key}'s acceptance could not be read: {err}")
                 ok = False

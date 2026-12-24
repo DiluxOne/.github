@@ -572,6 +572,12 @@ def graphql_board(item, bots, read_all=None):
 # commits did not build on the branch, until a round makes it up) and
 # `merge_held_head` (the head whose merge merge-method.py merge_hold held, which the hourly
 # sweep decides again once the hold is over).
+# And on a pull request's board (#1546): `stop_kind`, `stop_ref` and
+# `stop_head` (why the autopilot stopped on it, under which engine commit, at
+# which head, autopilot.py record_stop), `stop_swept_ref` / `stop_swept_head`
+# (the release and the head the hourly sweep last decided its stop for), and
+# what came of it: `stop_confirmed_ref`, it still holds under that release, or
+# `stop_redecide_ref`, its gate was asked again (stop_row).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
@@ -823,6 +829,18 @@ def waits_row(waits):
     parts = [p for p in waits.get("parts") or [] if isinstance(p, str) and PART_URL.fullmatch(p)]
     listed = "".join(f"<br>{p}" for p in parts)
     return f"| Waits on | {whom}: {clean(waits.get('what'))}{link}{listed} |"
+
+
+def stop_row(state):
+    """The board's "Stopped" row (#1546): the release that decided an
+    engine's stop again, or a merge decision that asks a person or failed
+    (#1477, run again under it). None when no release did. Pure."""
+    asked = state.get("decision_ref") if state.get("decision") in ("person", "failed") else None
+    for said, ref in (("confirmed under", state.get("stop_confirmed_ref")), ("decided again under", state.get("stop_redecide_ref")),
+                      ("confirmed under", asked if asked == state.get("decision_rerun_ref") else None)):
+        if re.fullmatch(r"[0-9a-f]{40}", str(ref or "")):
+            return f"| Stopped | {said} release `{ref[:7]}` |"
+    return None
 
 
 PART_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+")
@@ -1134,6 +1152,9 @@ def pr_board_text(state=None, intact=True, raw_state=""):
         rows.append("| State | ✗ the board's state was edited by hand: the bot sets nothing on it and mentions nobody; a maintainer restores it |")
     row = waits_row((state or {}).get("waits")) if intact else None
     rows.append(row or "| Waits on | nobody |")
+    row = stop_row(state or {}) if intact else None
+    if row:
+        rows.append(row)
     block = raw_state if not intact else (state_block(state) if state else "")
     return f"{BOARD}\n**The pull request's board**\n\n" + "\n".join(rows) + f"\n\n{AI}" + (f"\n{block}" if block else "")
 
