@@ -45,7 +45,8 @@ name: Autopilot in step with main
 # the checks at its head read with every attempt and every page (#1392,
 # #1440: autopilot.py head-checks, its base branch's required checks, the
 # head's check runs and workflow runs; a read that cannot follow every page
-# is said, with what it read of how many, and nothing starts for it): a check cancelled or timed out with no test failed, or
+# is said, with what it read of how many, and nothing starts for it; the
+# engine's own merge verdict is left out, #1651): a check cancelled or timed out with no test failed, or
 # failed on an error of the runner, or required and absent with nothing
 # queued or running (its cancelled run re-run whole), runs again, the first
 # run and two more; a failed one runs once more (two or more of one run,
