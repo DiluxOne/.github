@@ -270,3 +270,40 @@ def test_c3_the_next_run_finds_it_and_opens_nothing_new(sync, stand_in, monkeypa
     sync.sync_files({"name": "r", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"}, {}, block(THREE), False)
     assert len(edited(calls)) == 1 and "rule 3" in bullet(edited(calls)[0], "AGENTS.md")
     assert not any(c[:2] in (("issue", "create"), ("pr", "create")) for c in calls)
+
+
+def test_c4_a_sync_pull_request_the_review_finds_nothing_in_merges_with_no_person(sync, stand_in, monkeypatch):
+    """The whole path: the issue and the description open_change writes for
+    a files run, and a review that does not block and finds the description
+    matches, are decided `merge` by autonomy.py sync_merge, no person asked."""
+    autonomy = sync.autonomy
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    owners, base_agents = "* @soydiloreto\n", agents(TWO)
+    the_block = block(THREE) + "\n"
+    wanted = {".github/CODEOWNERS": owners, "AGENTS.md": sync.with_block(base_agents, the_block)}
+    calls = stand_in({"AGENTS.md": base_agents})
+    monkeypatch.setattr(sync, "org_commit", lambda: (sha, None))
+    sync.open_change({"name": "r"}, "main", wanted, "Keep the organisation's shared files in step", sync.prd("Shared files.", wanted),
+                     "chore/{}-org-shared-files", "chore: keep the organisation's shared files in step", "",
+                     "chore: keep {} in step with the organisation", mode="files")
+    body = opened_body(calls)
+    assert "rule 3" in bullet(body, "AGENTS.md") and "created" in bullet(body, ".github/CODEOWNERS")
+    assert "<!-- dx:sync-description -->" in body
+    assert ("issue", "edit", "7", "--repo", "o/r", "--add-label", "lane:org-sync") in calls
+    create = next(c for c in calls if c[:2] == ("issue", "create"))
+    issue = {"number": 7, "author": {"login": "dilux-bot"}, "body": create[create.index("--body") + 1], "lastEditedAt": None,
+             "issueType": {"name": "Task"}, "labels": {"nodes": [{"name": "lane:org-sync"}]},
+             "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "lane:org-sync"},
+                                          "actor": {"__typename": "Bot", "login": "dilux-bot"}}]}}
+    facts = {"merged": True, "repos.yml": json.dumps({"files": {".github/CODEOWNERS": owners}}), "agents-block.md": the_block, "templates": {}}
+    facts["main"] = {k: facts[k] for k in ("repos.yml", "agents-block.md", "templates")}
+    change = {"files": [{"status": "modified", "path": "AGENTS.md"}, {"status": "added", "path": ".github/CODEOWNERS"}],
+              "head": dict(wanted), "base": {"AGENTS.md": base_agents}}
+    run = {"pr": {"number": 8, "author": {"login": "dilux-bot"}, "headRefName": "chore/7-org-shared-files"},
+           "change": lambda: change, "org": lambda _sha, _contents=False: facts}
+    policy = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {})
+    green = {"risk": "low", "complexity": "low", "blocking": "false", "description_ok": "true"}
+    ok, why = autonomy.sync_merge(policy, issue, "o/r", "", run, green)
+    assert ok is True, why
+    held, why = autonomy.sync_merge(policy, issue, "o/r", "", run, dict(green, description_ok="false"))
+    assert held is False and "description" in why
