@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1629,
+  "prd_sha256": "1c04ca4530fabf4618b7e9977a7275399a74cb70b4cf917a73fffc60e6c56570",
+  "prd": "### Problem\n\nThe check that proves the sweep brings a pull request in step cannot pass, whatever the engine does, so it proves nothing and holds every release.\n\n### Scope\n\n- The scenario `sweep-in-step`: what it opens, and what it compares.\n- Its quarantine entry, taken out, and its `gate: true` put back, when it passes.\n\n### Out of scope\n\n- How the sweep brings a pull request in step.\n- What decides the merge of a pull request.\n\n### Acceptance criteria\n\nC1: Given the scenario's pull request, when the engine decides its merge while the scenario plays, then the pull request stays open until the scenario's row is read.\nC2: Given another scenario that merges into `main` after the sweep ran, when `sweep-in-step` is read, then that later commit does not make it fail.\nC3: Given a sweep that does not bring the pull request in step, when `sweep-in-step` is read, then it fails and says the pull request is still behind the commit it landed.\nC4: Given the repaired scenario, when `release-scenarios.py coverage` runs, then `sweep-in-step` has `gate: true` and is not in the quarantine.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T03:58:35Z",
+  "policy": "DiluxOne/.github@ebc9f2685f6bdc1c19f979c29c2ba701e783665d",
+  "how": "own-bug"
+}
