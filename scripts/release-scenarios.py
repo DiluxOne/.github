@@ -52,7 +52,9 @@ a `before`'s file says its `says` alone),
 n}, how many comments carry it, #696), `pull` (`closes`,
 `branch`, `title`, `draft`, `waits` (whom its board says it waits on,
 #699), patterns; `false` for none that closes it, #713; `behind`, true or
-false, behind main or not, #1445), `sweep` (#1445: `success`, what the
+false, behind or not, #1445: of the commit the scenario's `push: behind`
+landed when it has one, so a later commit on main does not count, else of
+main, #1629), `sweep` (#1445: `success`, what the
 central repository's sweeps of the test repository since the scenario
 began concluded, `sweep_conclusion`; at least one gating scenario expects
 it, `sweep_problems`: the scheduled sweep is still no pair to play, its
@@ -838,11 +840,15 @@ def holds(expect, seen):
             if not re.search(rf"Closes #{re.escape(str(want))}\b", pull.get("body") or ""):
                 out.append(f"the pull request does not say Closes #{want}")
         elif key == "behind":
-            # #1445: behind main or not, from the compare of main and its head.
+            # #1445: behind its base or not, from the compare of the base
+            # and its head; #1629: the base is the commit the scenario's
+            # `push behind` landed when there is one (`behind_of`), else main.
+            base = str(pull.get("behind_of") or "main")
+            said = base if base == "main" else f"{base}, the commit `push behind` landed on main"
             if pull.get("behind") is None:
-                out.append("the pull request's place against main is not read yet")
+                out.append(f"the pull request's place against {base} is not read yet")
             elif bool(pull.get("behind")) != bool(pattern):
-                out.append(f"the pull request is {'still' if pull.get('behind') else 'not'} behind main")
+                out.append(f"the pull request is {'still' if pull.get('behind') else 'not'} behind {said}")
         elif not re.search(str(pattern), "" if pull.get(key) is None else str(pull.get(key))):
             out.append(f"the pull request's {key} is not {pattern}")
     for name, conclusion in (expect.get("check") or {}).items():

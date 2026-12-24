@@ -154,3 +154,20 @@ def test_with_no_landed_commit_it_compares_against_main():
     stub = Gh({"main": 0})
     seen = scen.observe(REPO, "issue", "5", stub, False, behind="x/../../evil")
     assert compared(stub) == [f"main...{HEAD}"] and seen["pull"].get("behind_of") == "main"
+
+
+# C3 ---------------------------------------------------------------------
+
+def test_a_sweep_that_does_not_bring_it_in_step_fails_naming_the_commit():
+    row, _ = play({"main": 3, LANDED: 1})
+    assert row["ok"] is False
+    assert any(f"still behind {LANDED}" in w and "push behind" in w for w in row["why"]), row["why"]
+
+
+def test_holds_names_the_base_it_read():
+    expect = {"pull": {"behind": False}}
+    assert scen.holds(expect, {"pull": {"behind": True, "behind_of": LANDED}})[0] == \
+        f"the pull request is still behind {LANDED}, the commit `push behind` landed on main"
+    assert scen.holds(expect, {"pull": {"behind": True, "behind_of": "main"}})[0] == "the pull request is still behind main"
+    assert scen.holds(expect, {"pull": {"behind": True}})[0] == "the pull request is still behind main"
+    assert scen.holds(expect, {"pull": {"behind": False, "behind_of": LANDED}}) == []
