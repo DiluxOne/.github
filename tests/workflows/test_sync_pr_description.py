@@ -312,6 +312,7 @@ def test_c4_a_sync_pull_request_the_review_finds_nothing_in_merges_with_no_perso
 def test_c3_only_the_bot_s_run_writes_it_again(sync, stand_in, monkeypatch):
     """A person's run (by_git) and a dry run leave it to the daily drift run:
     a person's empty commit through the API is not signed."""
+    assert callable(getattr(sync, "open_sync_pr", None)), "sync-repos.py has no step that finds the open sync pull request"
     pr = open_pr()
     for dry, person in ((True, False), (False, True)):
         calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
