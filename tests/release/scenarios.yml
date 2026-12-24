@@ -595,10 +595,13 @@ scenarios:
   # (`pull.behind: false`), and its run for the test repository must end
   # green (`sweep: success`): a sweep that reads no pull request fails its
   # read step (#1437) or leaves the draft behind, and, a gate, stops the
-  # release. #1629: its draft, the fixed change alone, is high risk from its
-  # path (kinds/engine-test/surface.yml `high-risk`), so G7 leaves its merge
-  # to a person and it stays open until this row is read, then the cleanup
-  # closes it.
+  # release (#1621 set it aside until #1652 repaired it). #1629: its draft
+  # is read against the commit its own `push: behind` landed. #1652: its issue is accepted by a person, so its draft
+  # may merge on its own (the `human-issue` lane, which no risk holds,
+  # #1344) before this row is read: the row reads it whether or not it
+  # merged (the pull request it saw, by its number, once the issue lists it
+  # no more), its last head, or, merged by the queue on top of the landed
+  # commit, its merge commit; one merged before the landing fails, saying so.
   - id: sweep-in-step
     gate: true
     minutes: 15

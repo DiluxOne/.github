@@ -2,6 +2,41 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.55.0](https://github.com/DiluxOne/.github/releases/tag/v7.55.0) · 2026-12-24
+
+### Features
+
+- a job reads its own repository with its own token ([#1644](https://github.com/DiluxOne/.github/pull/1644))
+- the engine splits a large PRD into parts that ship alone, and car… ([#1607](https://github.com/DiluxOne/.github/pull/1607))
+- a release scenario proves the sweep works, and v7 moves first on… ([#1603](https://github.com/DiluxOne/.github/pull/1603))
+- the engine proposes the families of repositories with evidence, a… ([#1600](https://github.com/DiluxOne/.github/pull/1600))
+
+### Fixes
+
+- **autopilot:** the sweep reads past the engine's own merge verdict ([#1655](https://github.com/DiluxOne/.github/pull/1655))
+- the release scenario sweep-in-step can never pass ([#1633](https://github.com/DiluxOne/.github/pull/1633))
+- the merge verdict is not decided again after an edit fixes the tit… ([#1627](https://github.com/DiluxOne/.github/pull/1627))
+- a product's green Dependabot bump merges on evidence ([#1622](https://github.com/DiluxOne/.github/pull/1622))
+- g7 cannot accept a plugin criterion proven by an integration test ([#1612](https://github.com/DiluxOne/.github/pull/1612))
+- a pull request of the engine moves no release back ([#1619](https://github.com/DiluxOne/.github/pull/1619))
+- a job GitHub's API limit stopped runs again, with no round ([#1618](https://github.com/DiluxOne/.github/pull/1618))
+- the hourly sweep of a repository has 45 minutes, not 15 ([#1616](https://github.com/DiluxOne/.github/pull/1616))
+- a release decides again what an older engine stopped ([#1611](https://github.com/DiluxOne/.github/pull/1611))
+- the merge decision reads an issue GitHub did not link ([#1608](https://github.com/DiluxOne/.github/pull/1608))
+
+### CI
+
+- the release lane plays its scenarios a few at a time ([#1647](https://github.com/DiluxOne/.github/pull/1647))
+
+### Build and dependencies
+
+- **deps:** Bump ubuntu from `168a88c` to `541f4bc` in /runner ([#1636](https://github.com/DiluxOne/.github/pull/1636))
+
+### Maintenance
+
+- **deps:** Bump the github-actions group across 1 directory with 2 updates ([#1637](https://github.com/DiluxOne/.github/pull/1637))
+- release v7.54.1 ([#1609](https://github.com/DiluxOne/.github/pull/1609))
+
 ## [7.54.1](https://github.com/DiluxOne/.github/releases/tag/v7.54.1) · 2026-12-23
 
 ### Fixes
