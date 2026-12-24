@@ -108,6 +108,6 @@ def test_c4_the_verdict_job_takes_the_head_from_the_step_that_reads_it():
     assert steps["decide"]["env"]["SHA"] == "${{ steps.head.outputs.sha }}"
     publish = next(s for s in job["steps"] if s.get("name") == "The verdict, on the head")
     assert publish["env"]["SHA"] == "${{ steps.head.outputs.sha }}"
-    assert "github.event.workflow_run.name == 'Pull request engine'" in job["if"]
+    assert "github.event.workflow.name == 'Pull request engine'" in job["if"]
     group = load(WF / "merge-verdict.yml")["concurrency"]["group"]
     assert "display_title" in group and "head_sha" in group
