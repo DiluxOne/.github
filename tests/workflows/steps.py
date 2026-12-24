@@ -121,6 +121,10 @@ def step(wf, key, job=None):
     return found[0]
 
 
+# #1610: a reusable's field of the pull request, from its input or its event.
+INPUT_OR_EVENT = re.compile(r"\(inputs\.[A-Za-z0-9_-]+ \|\| [A-Za-z0-9_.*-]+\)")
+
+
 class _Absent(dict):
     """EXPRS as `evaluate`'s context: a path it does not name is ''."""
     def __contains__(self, key):
@@ -131,17 +135,17 @@ class _Absent(dict):
 
 
 def expand(text, exprs):
-    """TEXT with each `${{ expr }}` replaced by EXPRS[expr]; an expression
-    EXPRS does not name is evaluated over its paths (#1610: a reusable's
-    `inputs.pr || github.event.pull_request.number`), '' when it cannot be."""
+    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent);
+    one of a reusable's fields of the pull request (#1610: `(inputs.pr ||
+    github.event.pull_request.number)`) that EXPRS does not name is read from
+    the paths it names."""
     def one(m):
         if m.group(1) in exprs:
             return str(exprs[m.group(1)])
-        try:
-            got = evaluate(m.group(1), _Absent(exprs))
-        except Exception:
+        if not INPUT_OR_EVENT.fullmatch(m.group(1)):
             return ""
-        return "" if got is None or got == "" else (str(got).lower() if isinstance(got, bool) else str(got))
+        got = evaluate(m.group(1), _Absent(exprs))
+        return "" if got is None or got == "" else str(got)
     return EXPR.sub(one, str(text))
 
 

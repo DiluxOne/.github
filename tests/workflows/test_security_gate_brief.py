@@ -94,7 +94,11 @@ def test_c6_the_review_downloads_the_gates_artifact_into_its_brief():
             # the pull request's run ended, on its gates' results.
             engine = yaml.safe_load((WORKFLOWS / "pull-request-engine.yml").read_text(encoding="utf-8"))["jobs"]
             assert "needs.read.outputs.review == 'true'" in engine["review"]["if"]
-            assert '"security-gate"' in (WORKFLOWS / "../../scripts/pr-run.py").read_text(encoding="utf-8").split("PUSH_GATES = ")[1].splitlines()[0]
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("pr_run_956", WORKFLOWS / "../../scripts/pr-run.py")
+            pr_run = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(pr_run)
+            assert "security-gate" in pr_run.PUSH_GATES
             continue
         assert "security-gate" in jobs["review"]["needs"], wf
 

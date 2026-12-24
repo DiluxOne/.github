@@ -62,6 +62,7 @@ def test_c2_the_engine_never_checks_out_the_pull_request_for_its_own_scripts():
 # its tests), outside the engine's own checkout (.dx-central).
 RUNS_ITS_CODE = re.compile(r"(?<![\w./$}-])(\./\w|scripts/|make\b|npm\b|npx\b|composer\b|vendor/|node_modules|pytest|phpunit)")
 NOTICE = re.compile(r'"::(warning|error|notice)::[^"]*"')
+COMMENT = re.compile(r"(^\s*|\s)#\s.*$")
 
 
 def code_run(job):
@@ -69,7 +70,7 @@ def code_run(job):
     found = []
     for s in job.get("steps") or []:
         for line in str(s.get("run") or "").splitlines():
-            line = NOTICE.sub("", line.split(" # ")[0])
+            line = COMMENT.sub("", NOTICE.sub("", line))
             if line.lstrip().startswith("#"):
                 continue
             found += [line.strip() for _ in RUNS_ITS_CODE.finditer(line)]

@@ -101,7 +101,7 @@ def org_starts(job, action="edited", fresh="true", conventions="success", **kw):
            "needs.review.outputs.current": "true", "needs.review.outputs.rate-limited": "", "needs.review.outputs.description-mismatch": "false",
            "needs.conventions.result": conventions, "needs.security-gate.result": "success", "needs.test-first.result": "success"}
     ctx.update(kw)
-    return bool(evaluate(str(job["if"]), engine_ctx(ctx, "Pull request edited")))
+    return bool(evaluate(str(job["if"]), ctx))
 
 
 def test_c5_every_other_repository_rounds_an_edits_fresh_blocker_too():
