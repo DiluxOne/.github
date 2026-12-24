@@ -7945,14 +7945,21 @@ RUNNER_NETWORK = re.compile(r"\bRPC failed\b|^(?:\S+Z\s+)?fatal: early EOF\b|une
                             r"|\bECONNRESET\b|\bETIMEDOUT\b|npm ERR! network\b|\bcurl: \((?:6|7|28|35|52|56)\)", re.I | re.M)
 
 
+# #1615: GitHub's API limit, as the API and gh say it and as gh-wait.sh does.
+API_LIMIT = re.compile(r"\bAPI rate limit exceeded\b|\bsecondary rate limit\b"
+                       r"|GitHub's API rate limit (?:\([a-z]+\) is spent\b|for the App resets at\b)", re.I)
+
+
 def rerunnable(log):
     """Whether a failed check's log shows a failure of the runner and not
     of the change (#1345 C6), which runs again without spending a round:
     GitHub's transient error (TRANSIENT, #928 C3), the runner's network
-    (RUNNER_NETWORK), or a registry's rate limit or refusal (REGISTRY,
-    INFRA's lines of #1272). Pure."""
+    (RUNNER_NETWORK), a registry's rate limit or refusal (REGISTRY,
+    INFRA's lines of #1272), or GitHub's API limit (API_LIMIT, #1615) where
+    no test failed. Pure."""
     log = log or ""
-    return bool(TRANSIENT.search(log) or RUNNER_NETWORK.search(log) or REGISTRY.search(log))
+    return bool(TRANSIENT.search(log) or RUNNER_NETWORK.search(log) or REGISTRY.search(log)
+                or (API_LIMIT.search(log) and not test_failed(log)))
 
 
 # #1392: a line of a job's log that says a test failed (pytest, PHPUnit,
