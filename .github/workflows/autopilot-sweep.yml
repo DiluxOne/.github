@@ -955,7 +955,9 @@ jobs:
       # latest release (`decision_ref` on its board, none counting as
       # older, #1477):
       # only the decision job of its head's last pipeline run (the review's
-      # outputs reused, nothing paid again), with this token's actions:
+      # outputs reused, nothing paid again), or in a product, when a newer
+      # release decides it, that whole run (#1663: a job re-run alone keeps
+      # the older release's workflow), with this token's actions:
       # write, and `decision_rerun_head` / `decision_rerun_ref` on its
       # board, so each head and each release runs it again once at most.
       # #1391 C7: a stale verdict too, "a person merges it" decided under
