@@ -397,7 +397,10 @@ jobs:
     needs: repos
     if: needs.repos.outputs.list != '' && needs.repos.outputs.list != '[]'
     runs-on: ubuntu-latest # fresh: it holds the bot's key, with contents: write on the repository it sweeps (#287)
-    timeout-minutes: 15
+    # #1614: a repository with many open pull requests, or a wait on the
+    # App's API limit, takes more than 15 minutes, and what a cut leaves out
+    # is the last steps, every hour. Under the hour its App token lasts.
+    timeout-minutes: 45
     # Search allows 30 calls a minute, and each entry makes about a dozen:
     # a few at a time, each waiting on the limit (scripts/gh-wait.sh).
     strategy:
@@ -450,7 +453,7 @@ jobs:
       # search limit the matrix's entries share, within this job's time.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 15
+          TIMEOUT: 45
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       # #802: the flow's old labels onto the boards, before anything reads
