@@ -1825,15 +1825,17 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
 
     def land(arg, path, content=None):
         """`path` landed on main (#698), with other content than any push
-        wrote on the head (or `content`, #707): an accepted, claimed Docs
-        issue of the scenario and a docs pull request that closes it, polled
+        wrote on the head (or `content`, #707), and than any earlier try of
+        this run landed, by its issue's number (#1677: the same text leaves
+        the pull request with no diff, which never merges on its own): an
+        accepted, claimed Docs issue of the scenario and a docs pull request that closes it, polled
         until it merged (the auto-merge of a low-risk change). [] once it
         did, else why not."""
         n = open_issue(repo, land_issue(sid, arg), bodies, sid, run, sid, types)
         made.append(("issue", n))
         branch = landing(sid, arg)
         created_at = fresh_branch(repo, branch, run)
-        write_file(repo, branch, path, scenario_text(sid, arg, "main", run_id) if content is None else content, run, head=created_at)
+        write_file(repo, branch, path, scenario_text(sid, arg, "main", f"{run_id}, issue #{n}") if content is None else content, run, head=created_at)
         body = pull_text(body_of("pull", bodies) if "{issue}" in body_of("pull", bodies) else "{files}\n\nCloses #{issue}", n, [path])
         got = run("pr", "create", "--repo", repo, "--head", branch, "--title", f"docs: the scenario {sid} lands {arg} on main",
                   "--body-file", "-", input=marked(body, sid)).strip()
@@ -4393,6 +4395,18 @@ def self_test():
     got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
                {"f": "f", "task": "t", "pull": "Closes #{issue}"}, fake, lambda s: None, 1)
     check("#698: `behind` writes nothing on the head, only its own file on main", (got["ok"], puts(st)), (True, [("docs/scenario-p-behind", "scenarios/p/behind.md")]))
+    texts = []
+    for issue in ("13", "17"):
+        st, fake = pushed()
+
+        def tried(*a, input=None, issue=issue, fake=fake):
+            got = fake(*a, input=input)
+            return got.replace("/issues/13", f"/issues/{issue}") if a[:2] == ("issue", "create") else got
+        got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
+                   {"f": "f", "task": "t", "pull": "Closes #{issue}"}, tried, lambda s: None, 1, run_id="7-1")
+        texts.append((got["ok"], commits(st["io"])[0][3]["scenarios/p/behind.md"]))
+    check("#1677: a try that lands again in the same run writes another text on main",
+          ([ok for ok, _ in texts], texts[0][1] != texts[1][1]), ([True, True], True))
     check("#1629: the base `behind` is read against is a commit oid, else main",
           [behind_base(b) for b in ("A" * 40, "main", True, None, "a" * 39, "x/../../evil")], ["a" * 40] + ["main"] * 5)
 
