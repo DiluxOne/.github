@@ -11,6 +11,7 @@ behind it). C4: it stays a gate, out of the quarantine. `gh` is a stub: no
 call reaches GitHub, nothing sleeps."""
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,6 +26,7 @@ _spec.loader.exec_module(scen)
 CONF = yaml.safe_load((ROOT / "tests/release/scenarios.yml").read_text())
 PACK = yaml.safe_load((ROOT / "kinds/engine-test/pack.yml").read_text())
 REPO = "DiluxOne/test-repo"
+COMPARE = re.compile(r"/compare/(?P<base>[^/]+?)\.\.\.(?P<head>[^/]+)$")
 
 
 def by_id(sid):
@@ -98,9 +100,9 @@ class Gh:
         if a[:2] == ("run", "list") and "--workflow" in a:
             return json.dumps([{"displayTitle": f"Autopilot in step with main · {REPO} 12", "status": "completed", "conclusion": "success",
                                 "createdAt": "2026-12-20T10:05:00Z", "url": "https://github.com/DiluxOne/.github/actions/runs/1"}])
-        if a[:1] == ("api",) and "/compare/" in a[1]:
-            base = a[1].split("/compare/", 1)[1].split("...", 1)[0]
-            return f"{self.behind.get(base, 0)}\n"
+        cmp = COMPARE.search(a[1]) if a[:1] == ("api",) else None
+        if cmp:
+            return f"{self.behind.get(cmp['base'], 0)}\n"
         if a[:1] == ("api",) and "/contents/" in a[1] and "?ref=" in a[1]:
             raise scen.GhError("gh api: HTTP 404: Not Found", 1, "", "HTTP 404")
         if a[-1:] == (".sha",):
@@ -109,7 +111,8 @@ class Gh:
 
 
 def compared(stub):
-    return [a[1].split("/compare/", 1)[1] for a in stub.calls if a[:1] == ("api",) and "/compare/" in a[1]]
+    found = [COMPARE.search(a[1]) for a in stub.calls if a[:1] == ("api",)]
+    return [f"{m['base']}...{m['head']}" for m in found if m]
 
 
 def play(behind):
