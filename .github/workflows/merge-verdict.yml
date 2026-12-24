@@ -23,8 +23,11 @@ name: Merge verdict
 on:
   workflow_run:
     # The merge group runs both (#1529 C5): the pipeline, and the queue's
-    # own, which passes the checks decided on each pull request.
-    workflows: ["Pull request", "Merge queue"]
+    # own, which passes the checks decided on each pull request. "Pull
+    # request edited" (#1626) publishes the same required checks on the same
+    # head when the title or the description changes, so its end decides
+    # again too: a conventions check it turns green unblocks the merge.
+    workflows: ["Pull request", "Merge queue", "Pull request edited"]
     types: [completed]
 
 permissions: {}
