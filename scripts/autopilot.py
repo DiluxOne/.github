@@ -14026,7 +14026,7 @@ def failed_checks_of(repo, pr):
             own = {}
         ids = {j.get("id") for j in failed}
         return failed + ([j for j in own.get("jobs") or [] if j.get("id") not in ids] if own.get("fix") else [])
-    return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), head)
+    return checks_failed(pipeline_jobs(repo, run), issue_comments(repo, pr), head)
 
 
 def default_head_jobs(repo, workflows=None):
@@ -14089,6 +14089,18 @@ def cancel_said(repo, job):
     return "\n".join(texts)
 
 
+def pipeline_jobs(repo, run):
+    """run_jobs() of the run `run`, and of DX_GATES_RUN when it is another
+    (#1610: the pull request engine's fix round reads the gates of the
+    pull request's run, which holds them, and the review of its own).
+    Raises when the jobs could not be read."""
+    jobs = run_jobs(repo, run)
+    gates = os.environ.get("DX_GATES_RUN", "")
+    if gates and gates != run and gates.isdigit():
+        jobs += run_jobs(repo, gates)
+    return jobs
+
+
 def run_jobs(repo, run):
     """The jobs of the run `run`, every page, its gates that their time
     limit cancelled taken as failed (with_timeouts, #1286). Raises when the
@@ -14144,7 +14156,7 @@ def superseded_of(repo, pr):
     run_head = os.environ.get("RUN_HEAD", "")
     if run_head and head and run_head != head:
         return superseded(run, run_head, head, None, [])
-    jobs = run_jobs(repo, run)
+    jobs = pipeline_jobs(repo, run)
     # #1286: a gate a newer commit's run or a person cancelled, nothing
     # else to fix: no round, as for a superseded run.
     why = cancelled_why(jobs)

@@ -139,8 +139,8 @@ def test_c2_the_verdict_resolves_stale_threads_only_on_a_bot_authors_pull_reques
     # The workflow passes the author through `env:`, never `${{ }}` in `run:`.
     from steps import step
     s = step("claude-review.yml", "verdict")
-    assert s["env"]["AUTHOR"] == "${{ github.event.pull_request.user.login }}"
-    assert s["env"]["AUTHOR_TYPE"] == "${{ github.event.pull_request.user.type }}"
+    assert s["env"]["AUTHOR"] == "${{ (inputs.author || github.event.pull_request.user.login) }}"
+    assert s["env"]["AUTHOR_TYPE"] == "${{ (inputs.author-type || github.event.pull_request.user.type) }}"
     assert "pull_request.user" not in s["run"]
 
 

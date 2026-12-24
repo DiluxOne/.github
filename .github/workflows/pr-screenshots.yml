@@ -38,6 +38,59 @@ on:
         description: The ref of DiluxOne/.github whose scripts and packs run. Empty (the default) means the very commit this workflow runs from, job.workflow_sha (#287).
         type: string
         default: ''
+      # #1610: the pull request as data, for a caller that runs on
+      # `workflow_run` (this repository's pull-request-engine.yml), where
+      # `github.event.pull_request` is empty. Empty (the default), the event's
+      # own pull request is read, as before: org-pull-request.yml and every
+      # other caller pass none of them.
+      pr:
+        description: The pull request's number (#1610); empty reads the event's pull request.
+        type: string
+        default: ''
+      head-sha:
+        description: The pull request's head commit, with `pr` (#1610).
+        type: string
+        default: ''
+      action:
+        description: The pull request event's action (opened, synchronize, edited, …), with `pr` (#1610).
+        type: string
+        default: ''
+      base-sha:
+        description: The pull request's base commit, with `pr` (#1610).
+        type: string
+        default: ''
+      base-ref:
+        description: The pull request's base branch, with `pr` (#1610).
+        type: string
+        default: ''
+      head-ref:
+        description: The pull request's head branch, with `pr` (#1610).
+        type: string
+        default: ''
+      author:
+        description: The pull request's author's login, with `pr` (#1610).
+        type: string
+        default: ''
+      author-type:
+        description: The pull request's author's type (User, Bot), with `pr` (#1610).
+        type: string
+        default: ''
+      author-association:
+        description: The pull request's author's association, with `pr` (#1610).
+        type: string
+        default: ''
+      labels:
+        description: The pull request's labels, joined by commas, with `pr` (#1610).
+        type: string
+        default: ''
+      draft:
+        description: "`true` when the pull request is a draft, with `pr` (#1610)."
+        type: string
+        default: ''
+      title:
+        description: The pull request's title, with `pr` (#1610).
+        type: string
+        default: ''
     secrets:
       DILUX_BOT_PRIVATE_KEY:
         required: false
@@ -53,9 +106,9 @@ jobs:
   take:
     name: Before and after
     if: >-
-      github.event_name == 'pull_request' && github.event.action == 'ready_for_review' &&
-      contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'pull_request' || inputs.pr != '') && (inputs.action || github.event.action) == 'ready_for_review' &&
+      (contains(github.event.pull_request.labels.*.name, 'autopilot') || contains(format(',{0},', inputs.labels), ',autopilot,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN &&
+      (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -74,21 +127,21 @@ jobs:
       - name: The head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           path: after
           fetch-depth: 0
           persist-credentials: false
       - name: The base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
           path: before
           persist-credentials: false
       - name: The browser-layer specs it affects
         id: plan
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
+          HEAD: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
         run: |
           set -euo pipefail
           git -C after diff --name-only "$BASE...$HEAD" | DIR=after CENTRAL=.dx-central python3 .dx-central/scripts/screenshots.py plan > "$RUNNER_TEMP/dx-shots-plan.json"
@@ -141,7 +194,7 @@ jobs:
       - name: The images and the section
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
           FAILED: ${{ needs.take.result != 'success' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
