@@ -857,9 +857,14 @@ def finish_extra(split, io):
     if not n:
         n = io["create"](pend["title"], pend["body"])
         pend["number"] = n
-        if io.get("board"):
-            io["board"](split)
-    if not linked:
+        # Linked even when the board cannot be written: the next pass finds
+        # it by its number or, linked, by its title.
+        try:
+            if io.get("board"):
+                io["board"](split)
+        finally:
+            io["link"](n)
+    elif not linked:
         io["link"](n)
     repo = split["parts"][0]["repo"] if split.get("parts") else ""
     split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,

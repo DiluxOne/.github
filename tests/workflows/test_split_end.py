@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
 from steps import ROOT, step
@@ -208,7 +209,7 @@ class PagedReader:
             return {"body": "- [x] **C1** Given …\n  Test: tests/test_one.py\n", "head": {"sha": "h"}}
         if "/check-runs" in path:
             runs = self.runs if "/commits/m/" in path else self.head_runs
-            page = int(path.rsplit("page=", 1)[-1])
+            page = int(parse_qs(urlsplit(path).query)["page"][0])
             batch = runs[(page - 1) * 100:page * 100]
             return {"total_count": len(runs) + (1 if self.cut else 0), "check_runs": batch}
         return {"default_branch": "main"}
@@ -260,6 +261,8 @@ def test_an_extra_part_opened_half_way_is_finished_never_opened_twice():
         if calls["n"] == 2:  # after the create
             raise RuntimeError("the board could not be written")
     with_board_fail["board"] = board_then_fail
+    linked = []
+    with_board_fail["link"] = lambda n: linked.append(n)
     try:
         split.sweep_pass(REC, BODY, with_board_fail)
         raise AssertionError("the pass should have failed")
@@ -268,8 +271,9 @@ def test_an_extra_part_opened_half_way_is_finished_never_opened_twice():
     # What the board kept: the first write, the intent, counted.
     kept = boards[0]
     assert kept["extra_parts"] == 1 and "pending_extra" in kept and len(done["created"]) == 1
-    # The created part is linked under the parent now (it was created and
-    # the board then failed): the next pass finds it by title.
+    # The board lost its number, and it was linked under the parent all the
+    # same: the next pass finds it by title.
+    assert "number" not in kept["pending_extra"] and linked == [31]
     title = kept["pending_extra"]["title"]
     fake["existing"] = lambda: {title: 31}
     linked = []
