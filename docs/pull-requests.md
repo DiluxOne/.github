@@ -208,7 +208,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    person's there: `.github/autonomy.yml`, `.github/review-policy.yml`,
    `.github/CODEOWNERS`, `.claude/**`, the `dx:org` block of `AGENTS.md`
    and a workflow that widens a permission, a secret or a trigger. A Spec
-   that no longer matches its seal goes through G3 again (`respec`) and is
+   that no longer matches its seal goes through G3 again (`respec`, also
+   with `needs-human`: the edit is the person's answer) and is
    sealed again only when everyone who edited the issue since the bot
    wrote it decides there (`who-decides`); else the issue says who, and a
    verdict an older policy gave is decided again by the hourly sweep.

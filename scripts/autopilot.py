@@ -4713,6 +4713,16 @@ def next_step(state):
     if not pr.get("author_is_bot", True):
         return none(f"#{pr.get('number')} is not the bot's: the autopilot stays out")
     pr_labels = pr.get("labels") or []
+    # #1391 C8: its Spec no longer matches the Spec's seal: the engine
+    # checks it against G3 again, with the PRD as sealed, and seals it again
+    # (respec-run). It runs no round and waits on no person, so a pull
+    # request a person has (`needs-human`) gets it too: the edit is that
+    # person's answer (#1670).
+    respec = None
+    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
+        respec = {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
+    if "needs-human" in pr_labels and respec and not pr.get("draft", True):
+        return respec
     if "needs-human" in pr_labels:
         return wait("answer", "a maintainer", "the autopilot stopped and a person has it (`needs-human`): a maintainer answers on the pull request, or takes it over")
     # #1304: a workflow patch on the board waits on no person: the round's
@@ -4810,11 +4820,8 @@ def next_step(state):
         if rnd > rounds:
             return wait("claim", "anyone", f"its last round ended without a result and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "retry": True, "why": "a silent end: one round from that run's log"}
-    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
-        # #1391 C8: its Spec no longer matches the Spec's seal: the engine
-        # checks it against G3 again, with the PRD as sealed, and seals it
-        # again (respec-run); no round, no person.
-        return {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
+    if respec:
+        return respec
     if pr.get("refusal_fix_head") and pr.get("refusal_fix_head") == pr.get("head"):
         # #1345 C3: G7 refused it at this head for a finding a round can
         # fix (refusal-fix): a counted round that fixes it.
@@ -8575,13 +8582,15 @@ def respec_apply(repo, pr, head, board, issue, issue_labels):
     `pr` closes no longer matches its seal (receipts.py verify-spec):
     `autopilot:continue` on the issue and `respec_head` = head on the
     board, whose run's next-step answers `spec` (as `respec`); once per
-    head. True when it asked. Raises when a write fails."""
+    head and engine (`respec_ref`, #1670: one an older engine left with no
+    answer is asked again). True when it asked. Raises when a write fails."""
     board = board if isinstance(board, dict) else {}
-    if not head or not issue or board.get("respec_head") == head:
+    ref = _merge_method().engine_ref()
+    if not head or not issue or (board.get("respec_head") == head and (not ref or board.get("respec_ref") == ref)):
         return False
     if "autopilot:continue" not in (issue_labels or []):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
-    set_board(repo, pr, "pr", respec_head=head)
+    set_board(repo, pr, "pr", respec_head=head, respec_ref=ref or None)
     return True
 
 
@@ -17099,7 +17108,7 @@ def main(argv):
             if not rereview_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, force=True):
                 print("the Spec is sealed again, but its head could not be read to ask for the review")
                 return 1
-            set_board(repo, pr, "pr", respec_head=None)
+            set_board(repo, pr, "pr", respec_head=None, respec_ref=None)
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"G3 could not run again ({str(err)[:300]})")
             return 1

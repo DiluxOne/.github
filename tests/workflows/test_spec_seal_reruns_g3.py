@@ -7,7 +7,10 @@ board waits on the autopilot, never on a person's merge."""
 import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -75,8 +78,41 @@ def test_c8_respec_writes_the_board_and_the_continue_once(monkeypatch):
     calls, boards = [], []
     monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
     monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
+    engine(monkeypatch, "e1")
     assert ap.respec_apply("o/r", 7, H, {}, 3, []) is True
-    assert any("autopilot:continue" in c for c in calls) and boards == [{"respec_head": H}]
+    assert any("autopilot:continue" in c for c in calls) and boards == [{"respec_head": H, "respec_ref": "e1"}]
+    assert ap.respec_apply("o/r", 7, H, boards[0], 3, []) is False
+
+
+def engine(monkeypatch, ref):
+    """These scripts at the engine's commit REF."""
+    monkeypatch.setattr(ap, "_merge_method", lambda: types.SimpleNamespace(engine_ref=lambda: ref))
+
+
+def test_1670_c1_a_spec_a_person_corrected_is_sealed_again_with_needs_human():
+    # The edit is the answer the pull request waited for: G3 needs no person.
+    step = ap.next_step(state(respec_head=H, labels=["autopilot", "needs-human"]))
+    assert (step["action"], step.get("as")) == ("spec", "respec"), step
+
+
+@pytest.mark.parametrize("pr", [{}, {"respec_head": "b" * 40}, {"respec_head": H, "draft": True}], ids=["no ask", "an older head's", "a draft"])
+def test_1670_c2_needs_human_waits_for_a_person_with_no_ask_at_its_head(pr):
+    step = ap.next_step(state(**{"labels": ["autopilot", "needs-human"], "record": {"sha": H, "blocking": True}, "checks_failed": True, **pr}))
+    assert (step["action"], step.get("for")) == ("wait", "answer"), step
+
+
+def test_1670_c3_a_newer_engine_asks_again_once(monkeypatch):
+    calls, boards = [], []
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
+    engine(monkeypatch, "e2")
+    # Written before #1670, with no engine named, and under an older one.
+    for old in ({"respec_head": H}, {"respec_head": H, "respec_ref": "e1"}):
+        assert ap.respec_apply("o/r", 7, H, old, 3, []) is True, old
+        assert boards[-1] == {"respec_head": H, "respec_ref": "e2"}
+    assert ap.respec_apply("o/r", 7, H, boards[-1], 3, []) is False
+    # The engine's commit unread: once per head, as before.
+    engine(monkeypatch, "")
     assert ap.respec_apply("o/r", 7, H, {"respec_head": H}, 3, []) is False
 
 
@@ -169,7 +205,7 @@ def respec_run(monkeypatch, tmp_path, edits, deciders, calls=None, refuses=()):
 def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
     code, boards, bodies, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"})
     assert code == 0
-    assert boards[-1] == {"respec_head": None} and bodies and runs
+    assert boards[-1] == {"respec_head": None, "respec_ref": None} and bodies and runs
 
 
 def test_1660_c1_a_spec_sealed_again_leaves_the_ask_the_sweep_runs(monkeypatch, tmp_path):
@@ -194,7 +230,7 @@ def test_1660_c1_a_spec_sealed_again_leaves_the_ask_the_sweep_runs(monkeypatch, 
 
 def test_1660_an_ask_that_fails_does_not_say_the_decision_runs_again(monkeypatch, tmp_path):
     code, boards, _, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"}, refuses=[("pr", "edit")])
-    assert code == 1 and runs and {"respec_head": None} not in boards
+    assert code == 1 and runs and {"respec_head": None, "respec_ref": None} not in boards
 
 
 def test_c8_an_edit_by_someone_who_does_not_decide_is_not_sealed(monkeypatch, tmp_path):
