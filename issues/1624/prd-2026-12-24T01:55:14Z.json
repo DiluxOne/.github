@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1624,
+  "prd_sha256": "05b273c2d4cb05b78c0899b16a1529a09d460b998c8de26aeaa19656bc0fea10",
+  "prd": "### Problem\n\nA pull request with nothing wrong is held by a review that nobody made, and only a new commit gets it reviewed.\n\n### Scope\n\n- What the second review's job writes when the model gave no answer.\n- Whether a record with no answer counts as the head's second review, when the job runs again and in the merge decision.\n\n### Out of scope\n\n- A second review that answered and blocks: as today.\n- How much of GitHub's API limit the engine spends.\n\n### Acceptance criteria\n\nC1: Given a second review whose model step failed with no answer, when the job ends, then the pull request gets no second review record and the job does not end green.\nC2: Given a head whose only second review record has no answer (blocking, with an empty summary, no test and nothing proved), when the second review's job runs again on that head, then the review is asked for again.\nC3: Given such a head, when the merge decision runs, then nothing merges and the second review counts as missing, not as blocking.\nC4: Given a second review that answered with `blocking: true` and a summary, when the merge decision runs, then it blocks as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T01:55:14Z",
+  "policy": "DiluxOne/.github@3d27f72749b1743173390c4c906f05dd0c2d4482",
+  "how": "own-bug"
+}
