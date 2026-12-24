@@ -1720,8 +1720,9 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
     # #1629: the commit each `push` landed on main (`land`), the base its
     # pull request's `behind` is read against.
     landed = {}
-    # #1652: the pull request each issue it reads `behind` of was seen
-    # closing, read once the issue lists it no more (it merged).
+    # #1652: the pull request each issue was seen closing, by any poll,
+    # read by a poll that reads `behind` once the issue lists it no more
+    # (it merged).
     known = {}
 
     def failed(why, url, cls="engine", seen=None):
@@ -1747,7 +1748,10 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
                 seen = observe(repo, on[0], on[1], run, heads(want), (landed.get("behind") or "main") if behind_read(want) else None,
                                (central_of(), began) if "sweep" in (want or {}) else None, known.get(on) if behind_read(want) else None)
                 pull = seen.get("pull") or {}
-                if behind_read(want) and on[0] == "issue" and str(pull.get("number") or "").isdigit():
+                # #1652: every poll of the issue that sees its pull request
+                # remembers it, whatever it reads: it can merge before the
+                # first poll that reads `behind` (while `push: behind` lands).
+                if on[0] == "issue" and str(pull.get("number") or "").isdigit():
                     known[on] = int(pull["number"])
                 if observed is not None:
                     # #843: the pull requests it observed, whose runs are its.

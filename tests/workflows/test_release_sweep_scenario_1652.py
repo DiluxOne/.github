@@ -152,6 +152,22 @@ def test_the_draft_merging_before_the_row_is_read_still_passes():
     assert stub.views >= 2 and stub.pulls >= 2
 
 
+def test_the_draft_merging_while_push_behind_lands_still_passes():
+    # The issue lists the draft only for the `until` step's poll; it merges
+    # while `push: behind` waits for its landing to merge, so no `expect`
+    # poll sees it listed. The draft the `until` step saw is still read.
+    stub = Gh({(LANDED, HEAD): [1], (LANDED, MERGE): [0]}, listed=1, merged_after=0)
+    s = {**by_id("sweep-in-step"), "steps": [{"until": {"pull": {"closes": True}}}, {"push": "behind"}]}
+    real = scen.now_iso
+    scen.now_iso = lambda: "2026-12-20T10:00:00Z"
+    try:
+        row = scen._play(s, REPO, "v7-next", CONF.get("bodies") or {}, stub, lambda _s: None, minutes=1, run_id="r1")
+    finally:
+        scen.now_iso = real
+    assert row["ok"] is True, row["why"]
+    assert stub.views >= 2 and f"{LANDED}...{MERGE}" in compared(stub)
+
+
 def test_a_pull_request_it_never_saw_is_not_taken_from_elsewhere():
     # Without a pull request seen closing its own issue, nothing is read.
     seen = observe(REPO, "issue", "5", Gh({}, listed=0), False, behind=LANDED)
