@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1660,
+  "prd_sha256": "f82d132dfb10a92ca261301a0943442970ed7fdbbf236f3af60ef1a1ba5a1d30",
+  "prd": "### Problem\n\nIn a product the pipeline is a workflow that the organisation's ruleset requires, and an edit of a description starts no run of it. The Spec sealed again counts on that edit alone, so the correction that should free the pull request leaves it stopped for good.\n\n### Scope\n\n- What is asked for once the Spec of an autopilot pull request is sealed again.\n\n### Out of scope\n\n- Who may correct a Spec, and what G3 checks in it.\n- What the merge decision allows.\n\n### Acceptance criteria\n\nC1: Given a ready autopilot pull request of a product whose Spec was sealed again, when the next hourly sweep reads it, then its pipeline runs again at the same head, once.\nC2: Given a Spec that G3 refuses, or that was edited by someone who does not decide, when the run reads it, then it is not sealed and no review is asked for, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T19:55:17Z",
+  "policy": "DiluxOne/.github@6ceae7e1606b7742ff536cf7f926b169d67b47a8",
+  "how": "own-bug"
+}
