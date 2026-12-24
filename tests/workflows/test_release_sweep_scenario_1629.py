@@ -3,9 +3,11 @@
 Two faults kept it red whatever the engine did. Its draft, the autopilot's
 fixed change of a complete Feature, merged on its own before its row was
 read (C1), and it compared the draft's head against `main`'s tip, which
-another scenario's merge moves after the sweep ran (C2). Now the draft's
-path is high risk in the test repository's kind, so G7 leaves its merge to a
-person and it stays open, and the comparison's base is the commit the
+another scenario's merge moves after the sweep ran (C2). Its draft's path
+was made high risk in the test repository's kind so that G7 would leave its
+merge to a person (C1 still holds that floor; #1652 found the draft merges on
+its own all the same, in the `human-issue` lane, and reads it merged or not),
+and the comparison's base is the commit the
 scenario's own `push: behind` landed (C3 names it when the draft is still
 behind it). C4: it stays a gate, or in the quarantine of #1621 while #1652
 repairs it. `gh` is a stub: no call reaches GitHub, nothing sleeps."""
@@ -42,7 +44,7 @@ def floor(path):
 
 # C1 ---------------------------------------------------------------------
 
-def test_the_scenarios_draft_is_high_risk_so_it_waits_for_a_person():
+def test_the_scenarios_draft_is_high_risk_from_its_path():
     # The draft is the autopilot's fixed change alone (pack.yml
     # `fixed-change`): its one file gets the high floor from its path.
     draft = PACK["fixed-change"]["file"].format(scenario="sweep-in-step", n=1)
