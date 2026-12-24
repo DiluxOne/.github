@@ -2,6 +2,18 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.55.1](https://github.com/DiluxOne/.github/releases/tag/v7.55.1) · 2026-12-24
+
+### Fixes
+
+- **autopilot:** a Spec sealed again is decided again in a product ([#1661](https://github.com/DiluxOne/.github/pull/1661))
+- the scenario sweep-in-step still merges its own pull request and f… ([#1656](https://github.com/DiluxOne/.github/pull/1656))
+- **release:** sweep-in-step is quarantined for seven days at most ([#1657](https://github.com/DiluxOne/.github/pull/1657))
+
+### Maintenance
+
+- release v7.55.0 ([#1659](https://github.com/DiluxOne/.github/pull/1659))
+
 ## [7.55.0](https://github.com/DiluxOne/.github/releases/tag/v7.55.0) · 2026-12-24
 
 ### Features
