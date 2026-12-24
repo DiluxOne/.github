@@ -307,6 +307,7 @@ def test_c3_a_failed_review_commit_is_made_on_the_next_run(sync, stand_in, monke
 
 
 def test_c2_lines_that_look_like_diff_headers_are_counted(sync):
+    assert callable(getattr(sync, "describe_lines", None)), "sync-repos.py says nothing of a file's lines that changed"
     said = sync.describe_lines("a\n++x\n", "---\na\n")
     assert said.startswith("1 line added and 1 removed"), said
     assert "+ `---`" in said and "− `++x`" in said, said
