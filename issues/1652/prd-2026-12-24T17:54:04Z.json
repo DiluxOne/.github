@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1652,
+  "prd_sha256": "9b430ba6bf8b17b94820788df7c0a058f3ae191cc850f68d48024b345cf278c8",
+  "prd": "### Problem\n\nA gate that cannot pass stops every release of the engine.\n\n### Scope\n\n- The scenario `sweep-in-step`, the data of the test repository's kind it uses, and what reads its row.\n- Taking `sweep-in-step` out of the quarantine of #1621 and making it a gate again.\n\n### Out of scope\n\n- What the merge decision merges, for any repository.\n- The other scenarios.\n\n### Acceptance criteria\n\nC1: Given the scenario's pull request, green and approved, when the merge decision of the engine reads it, then it does not merge before the scenario's row is read, or its merge does not change the row's result.\nC2: Given a sweep that works, when the lane plays `sweep-in-step`, then the row passes.\nC3: Given a sweep that does not bring the pull request in step, when the lane plays `sweep-in-step`, then the row fails and says so.\nC4: Given the repaired scenario, when `release-scenarios.py coverage` runs, then `sweep-in-step` has `gate: true` and is in no quarantine.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T17:54:04Z",
+  "policy": "DiluxOne/.github@9517cefe3acb9b977822d9ba4f2a8a134d10895e",
+  "how": "own-bug"
+}
