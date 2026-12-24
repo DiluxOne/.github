@@ -45,7 +45,7 @@ def test_c5_a_blocking_review_of_a_description_edit_starts_a_fix_round():
     # round-of: the concurrency group's key, read from the branch (#1373).
     assert job["with"]["round-of"] == "${{ needs.read.outputs.round-of }}"
     assert sorted(job["needs"]) == ["read", "review"]
-    assert job["permissions"] == {"contents": "read"} and job["secrets"] == "inherit"
+    assert job["permissions"] == {"contents": "read"} and job["secrets"]["DILUX_BOT_PRIVATE_KEY"]
 
 
 def test_c5_no_round_for_a_reused_verdict_or_what_a_push_would_not_round_either():
