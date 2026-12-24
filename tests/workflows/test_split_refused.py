@@ -122,6 +122,6 @@ def test_no_sub_issue_opens_and_the_issue_is_coded_whole(tmp_path):
         assert ran.code == 0, ran.stdout + ran.stderr
         assert not [c for c in ran.of("gh") if c[:2] == ["issue", "create"] or "sub_issues" in " ".join(c)], name
         sets = [c for c in calls if c[:3] == ["receipts.py", "state", "set"]]
-        assert len(sets) == 1 and json.loads(sets[0][3].split("=", 1)[1])["decided"] == "whole", name
+        assert len(sets) == 1 and json.loads(sets[0][3].removeprefix("split="))["decided"] == "whole", name
         # Its start is asked of the sweep: the draft opens as today.
         assert ["autopilot.py", "dispatch-sweep"] in calls, name

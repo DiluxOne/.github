@@ -11174,7 +11174,8 @@ Clamp the value in Sum::add.
         jobs = wf["jobs"]
         text = lambda job: json.dumps(jobs[job])
         # #1357: `split`'s model only reads (Read, Glob, Grep), a Feature's
-        # code and its issue, with no key: checked on its own below.
+        # code, and its issue's body from the draft job, with no key and no
+        # `issues:`: checked on its own below.
         agents = [j for j in jobs if "claude-code-action" in text(j) and j != "split"]
         keyed = [j for j in jobs if "DILUX_BOT_PRIVATE_KEY" in text(j)]
         if "split" in jobs:
@@ -11183,7 +11184,7 @@ Clamp the value in Sum::add.
                   ("split" in keyed, jobs["split"].get("permissions"), len(models),
                    all('--allowedTools "Read,Glob,Grep"' in st["with"]["claude_args"] and "Bash,Write,Edit" in st["with"]["claude_args"]
                        and "github.token" in st["with"]["github_token"] for st in models)),
-                  (False, {"contents": "read", "issues": "read"}, 3, True))
+                  (False, {"contents": "read"}, 3, True))
         check("#287: the agent's jobs hold no key and read with the job's own token", 
               (sorted(agents), [j for j in agents if j in keyed], [jobs[j].get("permissions") for j in agents],
                all("github.token" in st.get("with", {}).get("github_token", "") for j in agents for st in jobs[j]["steps"] if "claude-code-action" in str(st.get("uses", "")))),

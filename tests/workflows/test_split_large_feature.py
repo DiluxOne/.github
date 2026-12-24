@@ -133,7 +133,7 @@ def test_no_pull_request_opens_for_the_parent():
     script = next(s["run"] for s in jobs["draft"]["steps"] if s.get("id") == "draft")
     assert script.index("split.py needs") < script.index("autopilot.py draft")
     assert "split=propose" in script and "split=parts" in script
-    assert jobs["split"]["needs"] == ["prep", "draft"] and jobs["parts"]["needs"] == ["prep", "draft", "split"] and "needs.draft.outputs.split == 'propose'" in jobs["split"]["if"]
+    assert jobs["split"]["needs"] == ["where", "prep", "draft"] and jobs["parts"]["needs"] == ["prep", "draft", "split"] and "needs.draft.outputs.split == 'propose'" in jobs["split"]["if"]
     ap = load("autopilot_c1", "autopilot.py")
     assert ap.split_end("propose", "") and ap.split_end("parts", "") and not ap.split_end("", "")
 
@@ -178,3 +178,13 @@ def test_the_split_job_reads_the_issue_from_the_draft_job(tmp_path):
     assert (got.temp / "body.md").read_text(encoding="utf-8").strip() == body.strip()
     assert not [c for c in got.of("gh") if "issues/" in " ".join(c)]
     assert "C11" in got.output["prompt"]
+
+
+def test_the_split_job_takes_the_runner_choice():
+    # The split job holds no key and runs a model, as the Spec and the work
+    # do: it takes their runner choice (scripts/runner-route.py), which the
+    # actionlint job refused when it was a bare `ubuntu-latest`.
+    jobs = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8"))["jobs"]
+    assert "DX_RUNNER_HEAVY" in jobs["split"]["runs-on"]
+    assert jobs["split"]["runs-on"] == jobs["spec"]["runs-on"] == jobs["work"]["runs-on"]
+    assert "where" in jobs["split"]["needs"]

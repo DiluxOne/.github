@@ -8,6 +8,7 @@ reads every workflow and workflow template, finds each job that calls one of
 this repository's workflows (`./.github/workflows/X.yml` or
 `DiluxOne/.github/.github/workflows/X.yml@ref`), and checks every job of X
 against the calling job's permissions."""
+import re
 from pathlib import Path
 
 import pytest
@@ -46,10 +47,8 @@ def load(path):
 
 def called(uses):
     """The path of this repository's workflow USES calls, or None."""
-    for prefix in ("./.github/workflows/", "DiluxOne/.github/.github/workflows/"):
-        if uses.startswith(prefix):
-            return WORKFLOWS / uses[len(prefix):].split("@")[0]
-    return None
+    m = re.fullmatch(r"(?:\./|DiluxOne/\.github/)\.github/workflows/([^@]+)(?:@.*)?", uses)
+    return WORKFLOWS / m.group(1) if m else None
 
 
 def wider(asked, given):

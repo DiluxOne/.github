@@ -2272,9 +2272,9 @@ jobs:
   # asked of anyone.
   split:
     name: Autopilot · the split
-    needs: [prep, draft]
+    needs: [where, prep, draft]
     if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.draft.outputs.split == 'propose' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 60
     # It reads the repository, and writes nothing. The issue's body comes
     # from the draft job: no `issues:` here, or the callers that give
@@ -2534,6 +2534,19 @@ jobs:
           WHY="coded whole: $why" python3 .dx-central/scripts/split.py whole
           GH_TOKEN="$SWEEP_TOKEN" REPO="$GITHUB_REPOSITORY" python3 .dx-central/scripts/autopilot.py dispatch-sweep \
             || echo "::warning::The sweep could not be asked for #$NUMBER; the hourly one starts it."
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
       # by scripts/gh-wait.sh with no API call (the limit is spent then),

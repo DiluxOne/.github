@@ -47,7 +47,7 @@ def test_the_draft_job_writes_whole_and_opens_the_draft(tmp_path):
     assert "split" not in ran.output
     sets = [c for c in calls if c[:3] == ["receipts.py", "state", "set"]]
     assert len(sets) == 1 and sets[0][3].startswith("split=")
-    assert json.loads(sets[0][3].split("=", 1)[1])["decided"] == "whole"
+    assert json.loads(sets[0][3].removeprefix("split="))["decided"] == "whole"
     # And on to the draft, as today.
     assert ["autopilot.py", "draft"] in calls
     assert calls.index(sets[0]) < calls.index(["autopilot.py", "draft"])
