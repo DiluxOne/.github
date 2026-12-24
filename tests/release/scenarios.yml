@@ -18,7 +18,8 @@
 # `identity`), and every issue and pull request a scenario opens is closed
 # after it (`cleanup: after-run`).
 #
-# The lane plays every scenario at once, each in its own job
+# The lane plays every scenario, each in its own job, eight at a time at
+# most (#1632)
 # (release-lane.yml `play`; release-scenarios.py groups, #694). Each writes
 # only under its own directory of the test repository, scenarios/<id>/ (its
 # fixed change too), and only core-one-at-a-time's is the core

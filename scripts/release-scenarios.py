@@ -3838,8 +3838,8 @@ def self_test():
           (got["ok"], got["why"], [c for c in forked if c[:2] == ("repo", "fork")]), (False, [FORK_NEEDS], []))
     lane = load_yaml(os.path.join(ROOT, ".github", "workflows", "release-lane.yml"))["jobs"]
     pstep = next(st for st in lane["play"]["steps"] if st.get("id") == "play")
-    check("C9 #1178: the limits the run relies on: every scenario at once, its ATTEMPTS attempts under the play step's 50 minutes, polled every 75 seconds",
-          ("max-parallel" in (lane["play"].get("strategy") or {}), ATTEMPTS * max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 50, POLL,
+    check("C9 #1178 #1632: the limits the run relies on: eight groups at a time at most, its ATTEMPTS attempts under the play step's 50 minutes, polled every 75 seconds",
+          ((lane["play"].get("strategy") or {}).get("max-parallel") != 8, ATTEMPTS * max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 50, POLL,
            pstep["env"].get(FORK_SECRET)), (False, True, 75, "${{ secrets.DX_TEST_FORK_TOKEN }}"))
     titles = []
 
