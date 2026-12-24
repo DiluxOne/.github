@@ -8151,6 +8151,13 @@ FAILED_CONCLUSIONS = ("failure", "startup_failure")
 ACTIONS_APP = "github-actions"
 
 
+def verdict_identity(conf=None):
+    """(check, app) of the engine's own merge verdict (org.yml
+    `identities.gate`, #1529): ("", "") when org.yml names none."""
+    gate = ((org.load() if conf is None else conf).get("identities") or {}).get("gate") or {}
+    return str(gate.get("check") or ""), str(gate.get("app") or "")
+
+
 def _minutes(start, end):
     """Whole minutes between two of GitHub's ISO times; None unread. Pure."""
     try:
@@ -8192,17 +8199,23 @@ def head_check_steps(required, runs, busy, notes=None):
       and `url`, for the board;
     - `unreadable`: something could not be read, or a check that is not
       GitHub Actions' bears a required name: nothing starts (`why`).
-    `notes`: read_head_checks' lines on a read it could not finish (#1440),
-    which the `unreadable` why carries. Pure."""
+    The engine's own verdict (verdict_identity: its name and its App) is
+    left out, red or absent (#1651): no re-run and no round of the pull
+    request brings it, and the branch may require it. `notes`:
+    read_head_checks' lines on a read it could not finish (#1440), which
+    the `unreadable` why carries. Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
         what = "the base branch's required checks" if required is None else "the head's check runs" if runs is None else "the head's workflow runs"
         return [{"step": "unreadable", "check": "", "why": f"{what} could not be read: nothing starts for it"}]
     by = collections.OrderedDict()
+    verdict, gate_app = verdict_identity()
     for r in runs:
         if not isinstance(r, dict) or not r.get("name"):
             return [{"step": "unreadable", "check": "", "why": "a check run at the head could not be read: nothing starts for it"}]
+        if verdict and (str(r["name"]), str(r.get("app") or "")) == (verdict, gate_app):
+            continue
         by.setdefault(str(r["name"]), []).append(r)
     steps = []
     for name, tries in by.items():
@@ -8255,7 +8268,7 @@ def head_check_steps(required, runs, busy, notes=None):
                                   minutes=_minutes(last.get("started_at"), last.get("completed_at")), output=last.get("log") or "",
                                   why=f"`{name}` failed again at the same head: a fix round with its output"))
     for name in required:
-        if name in by:
+        if name in by or (verdict and name == verdict):
             continue
         # Absent: required, and no check run of it at the head. A run
         # queued or in progress may still bring it; else it counts as a

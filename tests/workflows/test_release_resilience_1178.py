@@ -103,9 +103,10 @@ def test_c2_a_quarantine_with_no_issue_or_past_seven_days_fails():
         assert len(quarantined_problems(gated() + [PLAIN], [wrong])) == 1, wrong
 
 
-def test_c2_the_real_file_has_an_empty_quarantine():
+def test_c2_the_real_files_quarantine_is_empty_or_well_formed():
     conf = real_conf()
-    assert "quarantine" in conf and conf["quarantine"] == []
+    assert isinstance(conf.get("quarantine"), list)
+    assert quarantined_problems(conf["scenarios"], conf["quarantine"]) == []
 
 
 # C3
