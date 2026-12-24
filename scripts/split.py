@@ -763,7 +763,7 @@ def sweep_pass(split, parent_body, io, lim=None, with_end=True, parent_ref="the 
         # criteria go; the parent never closes with one unowned.
         split["dropped_asked"] = left
         waits = {"role": "whoever decides here", "what": (
-            f"{', '.join(left)} have no part since one closed without merging: `/split move {' '.join(left)} to #N` (an open part), "
+            f"{', '.join(left)} have no part since one closed without merging: `/split move {' '.join(left)} to #N` (an open part whose PRD carries them), "
             f"`/split new` (one more part with them) or `/split drop {left[0]}: <reason>`.")}
     if not with_end:
         return split, waits, said
@@ -832,10 +832,13 @@ def objection(split, part, name, why):
 COMMAND = re.compile(r"^/split\s+(more|new|move|drop)\b(.*)$", re.I | re.M)
 
 
-def command(split, text):
+def command(split, text, body_of=None):
     """A decider's `/split …` applied to the record. Returns (split, what
     to do: `more`, `new` (open one part with the unowned criteria), `move`,
-    `drop`, or "" with why it is refused). Pure."""
+    `drop`, or "" with why it is refused). BODY_OF(number), the issue text
+    of a part: a criterion moves only to a part whose PRD carries it, the
+    text its agent works from and its pull request proves. Pure but for
+    BODY_OF."""
     m = COMMAND.search(text or "")
     if not m:
         return split, "", "no /split command"
@@ -861,6 +864,14 @@ def command(split, text):
         bad = [c for c in ids if c not in left]
         if bad:
             return split, "", f"{', '.join(bad)} already has a part"
+        try:
+            carried = criteria(body_of(int(target["number"])) if body_of else "")
+        except Exception:  # noqa: BLE001 - unread carries nothing
+            carried = {}
+        missing = [c for c in ids if c not in carried]
+        if missing:
+            return split, "", (f"{target['key']}'s PRD does not carry {', '.join(missing)}, so its pull request would never build "
+                               "nor prove it: add it to that issue's Acceptance criteria first, or use `/split new`")
         target["criteria"] = list(target.get("criteria") or []) + ids
         return split, "move", f"{', '.join(ids)} go to {target['key']}"
     mm = re.fullmatch(r"(C\d+)\s*:\s*(.+)", rest, re.S)
@@ -1111,7 +1122,8 @@ def main(argv):
                f"Only someone who decides here may change how this issue's parts go on; nothing changed.\n\n{AI}")
             return 0
         board = board_get(repo, number)
-        split, what, why = command(board.get("split") or {}, text)
+        split, what, why = command(board.get("split") or {}, text,
+                                   lambda n: json.loads(gh("issue", "view", str(n), "--repo", repo, "--json", "body")).get("body") or "")
         reply = why
         if what == "new":
             parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))

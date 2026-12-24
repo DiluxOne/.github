@@ -115,10 +115,32 @@ def test_a_move_names_an_open_part():
     rec = json.loads(json.dumps(REC))
     rec["parts"][0]["state"] = "dropped"
     left = split.unowned(rec, IDS)
-    got, what, why = split.command(rec, f"/split move {' '.join(left)} to #22")
+    got, what, why = split.command(rec, f"/split move {' '.join(left)} to #22", lambda n: BODY)
     assert what == "move" and split.unowned(got, IDS) == []
     rec["parts"][1]["state"] = "merged"
-    assert split.command(rec, f"/split move {left[0]} to #22")[1] == ""  # merged: no longer open
+    assert split.command(rec, f"/split move {left[0]} to #22", lambda n: BODY)[1] == ""  # merged: no longer open
+
+
+def test_a_move_goes_only_to_a_part_whose_prd_carries_it_and_end_proves_it_there():
+    # Review of #1607: a criterion moved to a part whose PRD lacks it would
+    # never be built nor proved there; the move is refused, and the parent
+    # still holds. Once the part's PRD carries it, the end validates it on
+    # that part.
+    rec = json.loads(json.dumps(REC))
+    rec["parts"][0]["state"] = "dropped"
+    left = split.unowned(rec, IDS)
+    p2_body = split.sample_prd(11)  # carries C1..C11
+    lacking = "\n".join(x for x in p2_body.split("\n") if not any(x.startswith(f"- {c}:") for c in left))
+    got, what, why = split.command(rec, f"/split move {' '.join(left)} to #22", lambda n: lacking)
+    assert what == "" and "does not carry" in why and split.unowned(got, IDS) == left
+    fake, done = io({A: "dropped", B: "merged"})
+    split.sweep_pass(got, BODY, fake)
+    assert done["closed"] == 0
+    got, what, _ = split.command(rec, f"/split move {' '.join(left)} to #22", lambda n: p2_body)
+    assert what == "move"
+    fake, done = io({A: "dropped", B: "merged"})
+    split.sweep_pass(got, BODY, fake)
+    assert {(B, c) for c in left} <= set(done["validated"]) and done["closed"] == 1
 
 
 def test_the_commands_and_the_end_are_wired():
