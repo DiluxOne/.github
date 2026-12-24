@@ -156,3 +156,30 @@ def test_a_pull_request_it_never_saw_is_not_taken_from_elsewhere():
     # Without a pull request seen closing its own issue, nothing is read.
     seen = observe(REPO, "issue", "5", Gh({}, listed=0), False, behind=LANDED)
     assert "pull" not in seen
+
+
+# C2 ---------------------------------------------------------------------
+
+def test_a_sweep_that_brings_the_open_draft_in_step_passes():
+    stub = Gh({(LANDED, HEAD): [2, 0]})
+    row = play(stub)
+    assert row["ok"] is True, row["why"]
+    assert compared(stub) and all(c == f"{LANDED}...{HEAD}" for c in compared(stub))
+
+
+def test_a_draft_the_queue_merged_on_top_of_the_landing_passes():
+    # Its last head lacks the landed commit, but its merge commit holds it:
+    # it was never left behind, the sweep had nothing to bring in step.
+    stub = Gh({(LANDED, HEAD): [1], (LANDED, MERGE): [0]}, listed=0, merged_after=0)
+    seen = observe(REPO, "issue", "5", stub, False, behind=LANDED, known=7)
+    assert seen["pull"]["behind"] is False
+    assert seen["pull"]["in_step_by"] == "merge"
+    stub = Gh({(LANDED, HEAD): [1], (LANDED, MERGE): [0]}, listed=1, merged_after=1)
+    row = play(stub)
+    assert row["ok"] is True, row["why"]
+    assert f"{LANDED}...{MERGE}" in compared(stub)
+
+
+def test_a_head_in_step_says_so():
+    seen = observe(REPO, "issue", "5", Gh({(LANDED, HEAD): [0]}), False, behind=LANDED)
+    assert seen["pull"]["behind"] is False and seen["pull"]["in_step_by"] == "head"

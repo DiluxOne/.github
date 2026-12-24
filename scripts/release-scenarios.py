@@ -4346,6 +4346,25 @@ def self_test():
     check("#698: `behind` writes nothing on the head, only its own file on main", (got["ok"], puts(st)), (True, [("docs/scenario-p-behind", "scenarios/p/behind.md")]))
     check("#1629: the base `behind` is read against is a commit oid, else main",
           [behind_base(b) for b in ("A" * 40, "main", True, None, "a" * 39, "x/../../evil")], ["a" * 40] + ["main"] * 5)
+
+    def merged_fake(on_merge, listed=False):
+        """Issue 5, which lists the pull request 7 no more (merged, last head
+        behind the landed commit by 1); its merge commit `on_merge` behind."""
+        def fake(*a, input=None, token=None):
+            if a[:2] == ("issue", "view"):
+                return json.dumps({"labels": [], "comments": [], "state": "CLOSED",
+                                   "closedByPullRequestsReferences": [{"number": 7}] if listed else []})
+            if a[:2] == ("pr", "view"):
+                return json.dumps({"number": 7, "body": "Closes #5", "headRefName": "feat/5-x", "headRefOid": "b" * 40, "title": "feat: x",
+                                   "isDraft": False, "comments": [], "mergedAt": "2026-12-20T10:20:00Z", "mergeCommit": {"oid": "c" * 40}})
+            if a[:1] == ("api",) and "/compare/" in a[1]:
+                return "1\n" if a[1].endswith("b" * 40) else f"{on_merge}\n"
+            return "[]"
+        return fake
+    got = [observe("o/t", "issue", "5", merged_fake(m), False, behind="a" * 40, known=7)["pull"] for m in (0, 2)]
+    check("#1652: a merged pull request the issue lists no more is read; in step through its merge commit, or merged before the landing",
+          [(p["number"], p["behind"], p.get("in_step_by"), p.get("merged_before")) for p in got], [(7, False, "merge", None), (7, True, None, True)])
+    check("#1652: with no pull request it saw, none is read", "pull" in observe("o/t", "issue", "5", merged_fake(0), False, behind="a" * 40), False)
     st, fake = pushed(merges=False)
     got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
                {"f": "f", "task": "t", "pull": "Closes #{issue}"}, fake, lambda s: None, 1)
