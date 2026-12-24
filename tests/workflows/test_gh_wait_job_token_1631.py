@@ -17,7 +17,8 @@ JOB = "ghs_JOBTOKEN_1631_job_value"
 BOT = "ghs_BOTTOKEN_1631_bot_value"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
-# A fake gh: each call's GH_TOKEN and arguments, one line in $T/calls. The
+# A fake gh: each call's GH_TOKEN, one line in $T/tokens (its arguments in
+# $T/calls). The
 # job's token answers JOB_ERR (on stderr, exit 1) for its first JOB_FAILS
 # calls when JOB_ERR is set; dilux-bot's answers BOT_ERR for its first
 # BOT_FAILS calls the same way. `api rate_limit` (free) is not recorded.
@@ -25,7 +26,8 @@ FAKE = r"""#!/usr/bin/env bash
 if [ "$1 $2" = "api rate_limit" ]; then
   echo "{\"resources\": {\"core\": {\"remaining\": 7, \"limit\": 9, \"reset\": ${RESET:-1}}}}"; exit 0
 fi
-printf '%s|%s\n' "$GH_TOKEN" "$*" >> "$T/calls"
+printf '%s\n' "$GH_TOKEN" >> "$T/tokens"
+printf '%s\n' "$*" >> "$T/calls"
 if [ "$GH_TOKEN" = "$JOB" ] && [ -n "${JOB_ERR:-}" ]; then
   n=$(cat "$T/jn" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/jn"
   if [ "$n" -lt "${JOB_FAILS:-99}" ]; then printf '%b\n' "$JOB_ERR" >&2; exit 1; fi
@@ -59,11 +61,11 @@ def setup(tmp_path, job=True):
 
 
 def gh(tmp_path, *args, env, stdin=None, **extra):
-    (tmp_path / "calls").unlink(missing_ok=True)
+    (tmp_path / "tokens").unlink(missing_ok=True)
     ran = subprocess.run(["bash", str(WRAPPER), *args], input=stdin, capture_output=True, text=True,
                          env={**env, **extra}, timeout=60)
-    calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
-    return ran, [c.split("|", 1)[0] for c in calls]
+    tokens = tmp_path / "tokens"
+    return ran, tokens.read_text().splitlines() if tokens.exists() else []
 
 
 def token_of(tmp_path, *args, env, **extra):
@@ -151,7 +153,7 @@ def test_c3_a_refused_read_is_made_again_with_dilux_bots_token(tmp_path):
         assert (ran.returncode, ran.stdout, tokens) == (0, "ok\n", [JOB, BOT]), (err, ran.stderr)
         assert time.time() - started < 5, "no wait: dilux-bot's token reads at once"
         assert (f"gh: the job's token could not read `gh pr view…` ({why}): "
-                "read again with dilux-bot's token.") in ran.stderr
+                "read again with the step's token.") in ran.stderr
         assert err not in ran.stderr, "the job's refusal is not gh's answer"
         # Not used again: for that kind of resource after a 403, for every
         # read after a 401 or a rate limit.
@@ -163,11 +165,11 @@ def test_c3_a_404_does_not_fall_back_and_a_5xx_is_retried_with_the_jobs_token(tm
     env = setup(tmp_path)
     ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Not Found (HTTP 404)")
     assert (ran.returncode, tokens) == (1, [JOB]), ran.stderr
-    assert "gh: Not Found (HTTP 404)" in ran.stderr and "dilux-bot" not in ran.stderr
+    assert "gh: Not Found (HTTP 404)" in ran.stderr and "could not read" not in ran.stderr
     (tmp_path / "jn").unlink()
     ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Server Error (HTTP 502)", JOB_FAILS="1")
     assert (ran.returncode, tokens) == (0, [JOB, JOB]), ran.stderr
-    assert "dilux-bot" not in ran.stderr
+    assert "could not read" not in ran.stderr
     # A 403 that is no "not accessible" (a forbidden thing) is gh's own.
     (tmp_path / "jn").unlink()
     ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Must have admin rights (HTTP 403)")

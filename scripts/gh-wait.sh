@@ -304,7 +304,7 @@ note_write() {
 
 # Whether an issue or pull-request read is of no object this job wrote
 # (#1631 C4): a read of one written, of any after a `*`, or of a list or an
-# unnamed one after any write, is dilux-bot's. Checks and runs always are.
+# unnamed one after any write, is the step's token's. Checks and runs never are.
 not_written() {
   local kind=${1#*|} n=${1##*|} w="${DX_RATE_STATE:-}/written"
   kind=${kind%%|*}
@@ -487,13 +487,13 @@ run() {
       invoke "$gh" "$@" || rc=$?
     fi
     # #1631 C3: the job's token refused (401, 403 "not accessible", a rate
-    # limit): the same read again at once with dilux-bot's token, and the
+    # limit): the same read again at once with the step's token, and the
     # job's token off for the job (or for that kind, on a 403).
     if [ "$use" -eq 1 ] && [ "$rc" -ne 0 ]; then
       local why
       why=$(job_refused "$tmp/err" "$tmp/out")
       if [ -n "$why" ]; then
-        echo "gh: the job's token could not read \`gh ${1:-} ${2:-}…\` ($why): read again with dilux-bot's token." >&2
+        echo "gh: the job's token could not read \`gh ${1:-} ${2:-}…\` ($why): read again with the step's token." >&2
         job_token_off "$why" "$tgt"
         use=0
         continue
