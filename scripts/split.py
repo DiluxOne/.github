@@ -197,7 +197,8 @@ def needs(body, issue_type, parent="", board=None, lim=None):
     """Whether an issue is split, from its PRD and its Spec. Pure. Returns
     (decide, why): `skip` (not one to split: a Bug, Docs or Task, a part or
     another sub-issue, a decision with Repositories, or one decided
-    already), `parts` (split already: its parts carry the work), `criteria`
+    already), `parts` (split already: its parts carry the work), `opening`
+    (a run failed half way through opening its parts), `criteria`
     or `modules` (split, for that reason), `whole` (coded whole, as today)."""
     lim = lim or limits()
     split = (board or {}).get("split") if isinstance(board, dict) else None
@@ -207,7 +208,9 @@ def needs(body, issue_type, parent="", board=None, lim=None):
         # A run that failed half way through opening: the proposal stored
         # on the board is opened again (to_open), and the parts already
         # open are found by their title, never twice.
-        return "criteria", "its parts were being opened when a run failed: its stored proposal is opened again"
+        # The model is not asked again: `opening` goes straight to the
+        # `parts` job (the draft job's `split=reopen`).
+        return "opening", "its parts were being opened when a run failed: its stored proposal is opened again"
     if isinstance(split, dict) and split.get("decided"):
         return "skip", f"decided already: {split.get('decided')}"
     if (issue_type or "") != "Feature":
@@ -265,7 +268,7 @@ The rules of a part:
 3. Every criterion is in exactly one part, with its own id (C8 stays C8): never renumbered, never repeated, never left out.
 4. What two parts share is a contract: each function, hook, setting, table or format one part offers and another uses, with its `name`, its `shape` (its signature or format), the part that owns it (`owner`) and the path of one test both sides run (`test`). A part lists in `offers` the contracts it owns and in `uses` those it needs; it uses only a contract some part offers.
 5. `depends_on` lists the parts that must merge before it starts; no cycle. Parts that depend on none start at once.
-6. One part, the `carrier`, carries the test of the whole flow across the parts (`flow_test`, its path): it is the last to merge.
+6. One part, the `carrier`, carries the test of the whole flow across the parts (`flow_test`, its path): it is the last to merge, so no part lists it in `depends_on`.
 7. Two parts at least; ids `P1`, `P2`, ….
 {again}
 The PRD and its Spec:
@@ -343,8 +346,15 @@ def check(proposal, ids, lim=None):
         for o in p.get("offers") or []:
             if offered.get(str(o)) not in (None, str(p.get("id"))) or str(o) not in offered:
                 out.append(f"part {p.get('id')} offers {plain(o, 60)}, which is not a contract it owns")
-    if str(proposal.get("carrier") or "") not in known:
+    carrier = str(proposal.get("carrier") or "")
+    if carrier not in known:
         out.append("the carrier of the whole flow's test is no part")
+    else:
+        # The carrier merges last (blockers_of): a part that waits on it
+        # would merge after it, and its flow test would not be whole.
+        on = sorted(n for n, deps in edges.items() if carrier in deps)
+        if on:
+            out.append(f"the carrier {carrier} must merge last, yet {', '.join(on)} depend{'s' if len(on) == 1 else ''} on it")
     if not path_text(proposal.get("flow_test")):
         out.append("the whole flow's test has no path")
     return out
@@ -386,6 +396,28 @@ def verdict(answer, ids, tries, lim=None):
     if tries >= lim["retries"]:
         return {"verdict": "whole", "reasons": reasons, "tries": tries + 1}
     return {"verdict": "retry", "reasons": reasons, "tries": tries + 1}
+
+
+def after_split(proposal, result, why, lost="", rate_limited=""):
+    """What the `parts` job does with the `split` job's outputs: `open` (a
+    proposal held), `whole` (the model answered and its answers were
+    refused `retries` + 1 times: WHY says so), or `later` (the model could
+    not be asked: its job failed, was cancelled or rate-limited, or an
+    answer was lost; nothing is written, and its next start asks again). A
+    model's outage is never a refusal. Pure."""
+    if str(proposal or "").strip():
+        return "open"
+    if str(rate_limited or "").strip() or str(lost or "").strip() or result != "success":
+        return "later"
+    return "whole" if str(why or "").strip() else "later"
+
+
+def may_write_whole(split):
+    """Whether `whole` may be written over the board's SPLIT: never over a
+    split being opened or open, whose parts carry the work. Pure."""
+    if not isinstance(split, dict):
+        return True
+    return not split.get("parts") and split.get("decided") != "opening"
 
 
 def propose(ask, body, lim=None):
@@ -939,7 +971,9 @@ def open_parts(io, repo, number, parent, proposal, earlier=None):
     """Open the parts: the proposal and its contracts on the parent's board
     first (C1), then one sub-issue per part, linked, its order as "blocked
     by", then the table. IO stands in for GitHub: board(split),
-    create(title, body) -> number, link(number), block(number, by_number).
+    create(title, body) -> number, link(number), block(number, by_number),
+    and, optional, existing() -> {title: number} of the sub-issues and
+    blocked(number) -> {numbers it is blocked by now}.
     EARLIER, the board's `split`: a half-opened one's stored proposal is
     opened again (to_open). Returns the record."""
     proposal = to_open(earlier, proposal)
@@ -962,8 +996,12 @@ def open_parts(io, repo, number, parent, proposal, earlier=None):
         io["link"](opened[pid])
     rec = record(proposal, opened, repo)
     for pid, deps in blockers_of(proposal).items():
+        # A rerun finds the links a failed run already made and adds only
+        # the missing ones: GitHub may refuse a link made twice.
+        made = io["blocked"](opened[pid]) if "blocked" in io and deps else set()
         for d in deps:
-            io["block"](opened[pid], opened[d])
+            if opened[d] not in made:
+                io["block"](opened[pid], opened[d])
     # The owners in the contracts are now the parts' own refs.
     io["board"](rec)
     return rec
@@ -985,9 +1023,13 @@ def _gh_io(repo, number):
         subs = json.loads(gh("api", f"repos/{repo}/issues/{number}/sub_issues?per_page=100") or "[]")
         return {s["title"]: int(s["number"]) for s in subs if isinstance(s, dict) and s.get("title")}
 
+    def blocked(n):
+        return {int(d["ref"].rsplit("#", 1)[-1]) for d in rd.relation(repo, n)
+                if d.get("ref") and d["ref"].lower().startswith(f"{repo.lower()}#")}
+
     rd = reader(repo)
     return {"board": lambda split: board_set(repo, number, split=split), "create": create, "link": link, "existing": existing,
-            "block": lambda n, by: rd.link(repo, n, ref_of(repo, by))}
+            "block": lambda n, by: rd.link(repo, n, ref_of(repo, by)), "blocked": blocked}
 
 
 def _validate(rd, flow_test):
@@ -1048,22 +1090,50 @@ def main(argv):
         print(json.dumps(SCHEMA, separators=(",", ":")))
         return 0
     if cmd == "check":
-        got = verdict(os.environ.get("OUT") or "", list(criteria(body)), int(os.environ.get("TRIES") or 0), load_limits())
+        out = os.environ.get("OUT") or ""
+        if not out.strip() and os.environ.get("MODEL") in ("failure", "cancelled"):
+            # The model could not be asked (an outage, a rate limit, its
+            # time): no refusal, and nothing asked again in this run.
+            print(json.dumps({"verdict": "lost", "reasons": [f"the model's step ended {os.environ.get('MODEL')} with no answer"],
+                              "tries": int(os.environ.get("TRIES") or 0)}))
+            return 0
+        got = verdict(out, list(criteria(body)), int(os.environ.get("TRIES") or 0), load_limits())
         if got["verdict"] == "open":
             got["proposal"] = json.loads(os.environ["OUT"])
         print(json.dumps(got))
         return 0
+    if cmd == "after":
+        print(after_split(os.environ.get("PROPOSAL_JSON"), os.environ.get("SPLIT_RESULT", ""), os.environ.get("WHY3"),
+                          os.environ.get("LOST"), os.environ.get("RATE_LIMITED")))
+        return 0
     if cmd == "whole":
+        # Never over a split being opened or open (its parts carry the
+        # work); a board that cannot be read is not written either.
+        try:
+            earlier = board_get(repo, number).get("split")
+        except RuntimeError as exc:
+            print(f"{exc}: `whole` is not written.", file=sys.stderr)
+            return 1
+        if not may_write_whole(earlier):
+            print(f"{repo}#{number}'s split is {earlier.get('decided') or 'open'}: `whole` is not written over it.", file=sys.stderr)
+            return 3
         board_set(repo, number, split={"decided": "whole", "why": os.environ.get("WHY") or "", "tries": int(os.environ.get("TRIES") or 0)})
         return 0
     if cmd == "open":
-        proposal = json.load(open(os.environ["PROPOSAL"], encoding="utf-8"))
-        if check(proposal, list(criteria(body)), load_limits()):
+        # PROPOSAL may be absent: a half-opened split (`split=reopen`)
+        # opens the proposal stored on its board, and asks no model.
+        try:
+            earlier = board_get(repo, number).get("split")
+        except RuntimeError as exc:
+            print(f"The parts could not all be opened: {exc}", file=sys.stderr)
+            return 2
+        given = os.environ.get("PROPOSAL") or ""
+        proposal = to_open(earlier, json.load(open(given, encoding="utf-8")) if given and os.path.isfile(given) else None)
+        if not isinstance(proposal, dict) or check(proposal, list(criteria(body)), load_limits()):
             print("The proposal does not hold: nothing opens.", file=sys.stderr)
             return 1
         try:
             parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-            earlier = board_get(repo, number).get("split")
             rec = open_parts(_gh_io(repo, number), repo, number, parent, proposal, earlier)
         except RuntimeError as exc:
             # Half way: the next start proposes again and finds what opened.

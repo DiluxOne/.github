@@ -4598,9 +4598,9 @@ def add_run_cost(repo, number, paths):
 
 def split_end(split, pr):
     """#1357: whether a start's end is the split's: the draft job decided
-    the issue is split (`propose`) or already is (`parts`), and no draft
-    opened. Pure."""
-    return not pr and split in ("propose", "parts")
+    the issue is split (`propose`), was half opened (`reopen`) or already
+    is (`parts`), and no draft opened. Pure."""
+    return not pr and split in ("propose", "reopen", "parts")
 
 
 def split_candidate(issue, state):

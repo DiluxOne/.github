@@ -1949,7 +1949,8 @@ jobs:
       why: ${{ steps.draft.outputs.why }}
       held: ${{ steps.draft.outputs.held }}
       core: ${{ steps.draft.outputs.core }}
-      # #1357: `propose` (the `split` job proposes the parts) or `parts`.
+      # #1357: `propose` (the `split` job proposes the parts), `reopen`
+      # (the `parts` job opens the proposal stored on the board) or `parts`.
       split: ${{ steps.draft.outputs.split }}
       # #1357: the issue's body, read here with the bot's token, for the
       # `split` job, which asks for no `issues:` of its own: a called
@@ -2093,8 +2094,8 @@ jobs:
           BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py seal-spec
           # #1357: a large Feature is split into parts before any code
           # (scripts/split.py needs, its limits in policy/autonomy.yml
-          # `split:`): `propose` hands it to the `split` job, `parts` (split
-          # already) opens nothing, `whole` is written on the board and the
+          # `split:`): `propose` hands it to the `split` job, `reopen` (half
+          # opened) to the `parts` job alone, `parts` (split already) opens nothing, `whole` is written on the board and the
           # draft opens as today. A board that cannot be read decides
           # nothing: the draft waits for the next start.
           if [ -f .dx-central/scripts/split.py ]; then
@@ -2107,6 +2108,10 @@ jobs:
             echo "Split: $(jq -r '"\(.decide): \(.why)"' <<<"$decided")"
             case $(jq -r .decide <<<"$decided") in
               parts) echo "split=parts" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              # A run failed half way through opening the parts: the
+              # `parts` job opens the proposal stored on the board, and
+              # the model is not asked again.
+              opening) echo "split=reopen" >> "$GITHUB_OUTPUT"; exit 0 ;;
               criteria|modules)
                 eof="DX_$(openssl rand -hex 16)"
                 { echo "split=propose"; echo "body<<$eof"; cat "$RUNNER_TEMP/body.md"; echo; echo "$eof"; } >> "$GITHUB_OUTPUT"; exit 0 ;;
@@ -2284,7 +2289,10 @@ jobs:
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
       proposal: ${{ steps.check1.outputs.proposal || steps.check2.outputs.proposal || steps.check3.outputs.proposal }}
-      why: ${{ steps.check3.outputs.why }}
+      why: ${{ steps.check1.outputs.why || steps.check2.outputs.why || steps.check3.outputs.why }}
+      # The model could not be asked (its step failed with no answer): not
+      # a refusal, and the issue is not coded whole for it.
+      lost: ${{ steps.check1.outputs.lost || steps.check2.outputs.lost || steps.check3.outputs.lost }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2342,6 +2350,7 @@ jobs:
         if: ${{ !cancelled() && steps.inputs.outputs.prompt != '' }}
         env:
           OUT: ${{ steps.model1.outputs.structured_output }}
+          MODEL: ${{ steps.model1.outcome }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
           TRIES: 0
         run: |
@@ -2356,6 +2365,7 @@ jobs:
             retry)
               eof="DX_$(openssl rand -hex 16)"
               { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" REASONS="$RUNNER_TEMP/reasons.json" python3 .dx-central/scripts/split.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT" ;;
+            lost) echo "lost=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check1.json" | head -c 300)" >> "$GITHUB_OUTPUT" ;;
             whole) echo "why=its proposals were refused 1 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check1.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT" ;;
           esac
       - name: The model proposes the parts (try 2)
@@ -2383,6 +2393,7 @@ jobs:
         if: ${{ !cancelled() && steps.check1.outputs.verdict == 'retry' }}
         env:
           OUT: ${{ steps.model2.outputs.structured_output }}
+          MODEL: ${{ steps.model2.outcome }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
           TRIES: 1
         run: |
@@ -2397,6 +2408,7 @@ jobs:
             retry)
               eof="DX_$(openssl rand -hex 16)"
               { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" REASONS="$RUNNER_TEMP/reasons.json" python3 .dx-central/scripts/split.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT" ;;
+            lost) echo "lost=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check2.json" | head -c 300)" >> "$GITHUB_OUTPUT" ;;
             whole) echo "why=its proposals were refused 2 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check2.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT" ;;
           esac
       - name: The model proposes the parts (try 3)
@@ -2424,6 +2436,7 @@ jobs:
         if: ${{ !cancelled() && steps.check2.outputs.verdict == 'retry' }}
         env:
           OUT: ${{ steps.model3.outputs.structured_output }}
+          MODEL: ${{ steps.model3.outcome }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
           TRIES: 2
         run: |
@@ -2438,6 +2451,7 @@ jobs:
             retry)
               eof="DX_$(openssl rand -hex 16)"
               { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" REASONS="$RUNNER_TEMP/reasons.json" python3 .dx-central/scripts/split.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT" ;;
+            lost) echo "lost=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check3.json" | head -c 300)" >> "$GITHUB_OUTPUT" ;;
             whole) echo "why=its proposals were refused 3 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check3.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT" ;;
           esac
 
@@ -2454,7 +2468,7 @@ jobs:
   parts:
     name: Autopilot · the parts
     needs: [prep, draft, split]
-    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.draft.outputs.split == 'propose' }}
+    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && (needs.draft.outputs.split == 'propose' || needs.draft.outputs.split == 'reopen') }}
     runs-on: ubuntu-latest # fresh: it holds the key, never beside the model (#287)
     timeout-minutes: 15
     permissions: {}
@@ -2503,16 +2517,32 @@ jobs:
           NUMBER: ${{ needs.prep.outputs.issue }}
           PROPOSAL_JSON: ${{ needs.split.outputs.proposal }}
           WHY3: ${{ needs.split.outputs.why }}
+          LOST: ${{ needs.split.outputs.lost }}
+          RATE_LIMITED: ${{ needs.split.outputs.rate-limited }}
           SPLIT_RESULT: ${{ needs.split.result }}
+          SPLIT: ${{ needs.draft.outputs.split }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>/dev/null || : > "$RUNNER_TEMP/repo-autonomy.yml"
           export REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" BODY="$RUNNER_TEMP/body.md"
-          if [ -n "$PROPOSAL_JSON" ]; then
-            printf '%s' "$PROPOSAL_JSON" > "$RUNNER_TEMP/proposal.json"
-            rc=0; PROPOSAL="$RUNNER_TEMP/proposal.json" python3 .dx-central/scripts/split.py open > "$RUNNER_TEMP/record.json" || rc=$?
+          # A half-opened split (`reopen`) opens the proposal stored on its
+          # board: the model was not asked, and `whole` is never written
+          # over it (split.py whole refuses too).
+          if [ "$SPLIT" = reopen ]; then what=open; else what=$(python3 .dx-central/scripts/split.py after); fi
+          if [ "$what" = later ] && [ -n "$RATE_LIMITED" ]; then
+            echo "::notice::#$NUMBER's split waits for GitHub's rate limit to reset (the rate-limited job): nothing is decided."; exit 0
+          fi
+          if [ "$what" = later ]; then
+            # The model could not be asked (its job failed or was rate
+            # limited, an answer lost): no refusal, nothing written.
+            echo "::error::#$NUMBER's split could not be asked of the model (the split's job: $SPLIT_RESULT${LOST:+; $LOST}${RATE_LIMITED:+; rate-limited}): nothing is decided, and its next start asks again."; exit 1
+          fi
+          if [ "$what" = open ]; then
+            proposal=""
+            if [ -n "$PROPOSAL_JSON" ]; then printf '%s' "$PROPOSAL_JSON" > "$RUNNER_TEMP/proposal.json"; proposal="$RUNNER_TEMP/proposal.json"; fi
+            rc=0; PROPOSAL="$proposal" python3 .dx-central/scripts/split.py open > "$RUNNER_TEMP/record.json" || rc=$?
             if [ "$rc" -eq 2 ]; then
               echo "::error::#$NUMBER's parts could not all be opened: its next start opens the proposal stored on its board again and finds those already open."; exit 1
             fi
@@ -2528,10 +2558,16 @@ jobs:
               exit 0
             fi
           fi
-          # No answer that held, the retries spent (or the model's job lost):
+          # The model answered and no answer held, the retries spent:
           # coded whole, said on the board, its start asked of the sweep.
-          why=${WHY3:-"no proposal held (the split's job: $SPLIT_RESULT)"}
-          WHY="coded whole: $why" python3 .dx-central/scripts/split.py whole
+          if [ "$SPLIT" = reopen ]; then
+            echo "::error::#$NUMBER's stored proposal does not hold: nothing opens, and its split is not written over."; exit 1
+          fi
+          why=${WHY3:-"no proposal held"}
+          rc=0; WHY="coded whole: $why" python3 .dx-central/scripts/split.py whole || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::#$NUMBER's board: \`whole\` was not written (split.py whole: exit $rc)."; exit 1
+          fi
           GH_TOKEN="$SWEEP_TOKEN" REPO="$GITHUB_REPOSITORY" python3 .dx-central/scripts/autopilot.py dispatch-sweep \
             || echo "::warning::The sweep could not be asked for #$NUMBER; the hourly one starts it."
 

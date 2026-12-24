@@ -135,7 +135,7 @@ def test_no_pull_request_opens_for_the_parent():
     assert "split=propose" in script and "split=parts" in script
     assert jobs["split"]["needs"] == ["where", "prep", "draft"] and jobs["parts"]["needs"] == ["prep", "draft", "split"] and "needs.draft.outputs.split == 'propose'" in jobs["split"]["if"]
     ap = load("autopilot_c1", "autopilot.py")
-    assert ap.split_end("propose", "") and ap.split_end("parts", "") and not ap.split_end("", "")
+    assert ap.split_end("propose", "") and ap.split_end("parts", "") and ap.split_end("reopen", "") and not ap.split_end("", "")
 
 
 def test_a_part_needs_no_second_acceptance():
@@ -211,7 +211,7 @@ def test_a_half_opened_split_opens_its_stored_proposal_not_a_second_set():
     except RuntimeError:
         pass
     assert board["split"]["decided"] == "opening" and len(created) == 1
-    assert split.needs(BODY, "Feature", board=board)[0] == "criteria"
+    assert split.needs(BODY, "Feature", board=board)[0] == "opening"
     reworded = json.loads(json.dumps(PROPOSAL))
     for p in reworded["parts"]:
         p["title"] = "another wording of " + p["title"]
@@ -221,3 +221,34 @@ def test_a_half_opened_split_opens_its_stored_proposal_not_a_second_set():
     assert len(created) == 3 and len(set(titles)) == 3
     assert not any("another wording" in t for t in titles)
     assert sorted(r["number"] for r in rec["parts"]) == [20, 21, 22]
+
+
+def test_a_rerun_adds_only_the_blocked_by_links_still_missing():
+    # Review of #1607: the second "blocked by" fails; the rerun finds the
+    # links already made and adds only the missing ones, never one twice.
+    board, subs, created, links = {}, {}, [], set()
+
+    def create(title, body):
+        n = 20 + len(created)
+        created.append((n, title))
+        return n
+
+    def block(n, by):
+        assert (n, by) not in links, f"#{n} blocked by #{by} twice"
+        if len(links) == 1 and not board.get("retried"):
+            raise RuntimeError("gh api dependencies/blocked_by: HTTP 502")
+        links.add((n, by))
+    io = {"board": lambda state: board.update(split=json.loads(json.dumps(state))), "create": create,
+          "link": lambda n: subs.__setitem__(dict(created)[n], n), "existing": lambda: dict(subs),
+          "block": block, "blocked": lambda n: {by for (m, by) in links if m == n}}
+    parent = {"title": "feat: export", "body": BODY}
+    try:
+        split.open_parts(io, "o/r", 7, parent, PROPOSAL)
+        raise AssertionError("the first run should have failed at the second link")
+    except RuntimeError:
+        pass
+    assert len(links) == 1 and board["split"]["decided"] == "opening"
+    board["retried"] = True
+    rec = split.open_parts(io, "o/r", 7, parent, PROPOSAL, board["split"])
+    want = {(rec_n, by_n) for rec_n, by_n in links}
+    assert len(created) == 3 and len(want) == 2 and rec["parts"]
