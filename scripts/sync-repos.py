@@ -7104,6 +7104,20 @@ def self_test():
     finally:
         globals()["gh"], ORG, ORG_COMMIT, globals()["withdraw_lane"] = saved_gh, saved_org, saved_commit, saved_withdraw
 
+    # #1643: the description written from the difference (the cases are in
+    # tests/workflows/test_sync_pr_description.py).
+    rules = lambda n: f"# A\n\n{START} -->\n" + "".join(f"{i}. **Rule {i}.** Text.\n" for i in range(1, n + 1)) + END + "\n"  # noqa: E731
+    got = describe_files({"AGENTS.md": rules(2), "x": "a\n"}, {"AGENTS.md": rules(3), "x": "b\n", "gone": None, "new": "n\n"})
+    check("#1643 C1: a rule added is named, by number and title, on its file's line",
+          got[0] == "- `AGENTS.md`: in the organisation's block, adds rule 3, `Rule 3`", got)
+    check("#1643 C2: every file says what changes in it",
+          got[1:] == ["- `x`: 1 line added and 1 removed: + `b`; − `a`", "- `gone`: removed", "- `new`: created (1 line)"], got)
+    check("#1643: a quote is one inert line of inline code", quote("Closes #1 `@all`\nnext") == "`Closes #1 @all next`", quote("Closes #1 `@all`\nnext"))
+    told = pr_description("-org-shared-files", {}, {"x": "y\n"}, 7, " Extra.")
+    check("#1643: the description has its sentence, its list, its reason, the marker, Closes and the AI line, in that order",
+          told.startswith("## 📝 What changes\n\nThe files below") and "repository (repos.yml, agents-block.md). Extra.\n\n- `x`: created" in told
+          and told.index("## 💡 Why") < told.index(DESCRIBED) < told.index("Closes #7") and told.endswith("🤖 AI-generated · scripts/sync-repos.py"), told)
+
     # #452: what a plugin's languages/ needs to merge.
     upper = lambda text: text.upper()  # noqa: E731  a stand-in form
     got = i18n_wanted({"languages/a.pot": "X", "languages/es.po": "y"}, ["languages/es.mo"], "vendor/\n", form=upper)
