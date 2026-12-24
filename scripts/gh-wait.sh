@@ -182,7 +182,7 @@ job_token() {
 # from --repo/-R, a URL, `repos/<o>/<r>/` or GH_REPO; never gh's guess from
 # the git remote.
 target_of() {
-  local cmd=${1:-} verb=${2:-} a repo="" kind="" n="" ep="" rest
+  local cmd=${1:-} a repo="" kind="" n="" ep="" rest
   case $cmd in
     issue|pr|run)
       case $cmd in issue) kind=issues ;; pr) kind=pulls ;; run) kind=actions ;; esac
@@ -502,7 +502,7 @@ self_test() {
   # The job's own note and deadline are never the self-test's (#962): a case
   # that gives up would write the job's note, and the job would believe the
   # API's rate limit spent.
-  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE DX_SERVER_NOTE DX_SERVER_LATER
+  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE DX_SERVER_NOTE DX_SERVER_LATER DX_JOB_TOKEN DX_JOB_TOKEN_FILE
   TMP_DIR=$(mktemp -d)
   trap 'rm -rf "$TMP_DIR"' EXIT
   t=$TMP_DIR
@@ -606,6 +606,22 @@ FAKE
   check "$(limit_of /dev/null "$t/o") $(limit_of "$t/e" /dev/null)" "server server" "a 5xx, in stderr or GitHub's JSON answer"
   printf 'body: HTTP 502 in an issue\n' > "$t/o"
   check "$(limit_of /dev/null "$t/o")" "" "a 5xx in an issue's text is not GitHub's answer"
+  # #1631: what a call targets, and which reads the job's token makes.
+  for c in "o/r|issues|5|issue view 5 --repo o/r" "o/r|pulls|5|pr diff https://github.com/o/r/pull/5" \
+           "o/r|pulls|5|api /repos/o/r/pulls/5/files?per_page=9" "o/r|issues||api repos/o/r/issues/comments/7" \
+           "o/r|checks||api repos/o/r/commits/abc/check-runs" "o/r|actions||run list -R o/r -L 9" \
+           "o/r|||api repos/o/r/contents/x" "|graphql||api graphql -f query=query{x}" "|pulls|2|pr view 2"; do
+    want=${c%|*}
+    # shellcheck disable=SC2086  # the arguments, split on purpose
+    check "$(GH_REPO='' target_of ${c##*|})" "$want" "target_of: ${c##*|}"
+  done
+  for c in "0|api repos/O/R/issues/1" "0|pr view 2 --repo o/r" "1|pr view 2" "1|pr view 2 -R x/y" \
+           "1|issue comment 1 -R o/r -b x" "1|api repos/o/r/issues -f title=x" "1|api repos/o/r/git/refs" "1|pr status -R o/r"; do
+    want=${c%%|*}; rc=0
+    # shellcheck disable=SC2086  # the arguments, split on purpose
+    GITHUB_REPOSITORY=o/r GH_REPO='' DX_SERVER_RETRY_WRITES=1 own_read /dev/null "$(GH_REPO='' target_of ${c#*|})" ${c#*|} || rc=1
+    check "$rc" "$want" "own_read: ${c#*|}"
+  done
   rc=0; reads_stdin api x -F "body=@-" || rc=1; check "$rc" 0 "body=@- reads stdin"
   rc=0; reads_stdin pr view 1 || rc=1; check "$rc" 1 "pr view reads none"
   [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

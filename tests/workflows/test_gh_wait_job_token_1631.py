@@ -89,3 +89,45 @@ def test_c1_a_read_of_its_own_repository_uses_the_jobs_token(tmp_path):
         assert token_of(tmp_path, *args, env=env) == JOB, args
     # GH_REPO names the repository as --repo does.
     assert token_of(tmp_path, "pr", "view", "2", env=env, GH_REPO=OWN) == JOB
+
+
+BOT_CALLS = (["issue", "edit", "5", "--repo", OWN, "--add-label", "x"],
+             ["issue", "comment", "5", "--repo", OWN, "--body", "x"],
+             ["api", "-X", "PATCH", f"repos/{OWN}/issues/5", "-f", "state=closed"],
+             ["api", f"repos/{OWN}/issues/5/labels", "-f", "labels[]=x"],
+             ["api", "-X", "GET", "search/issues", "-f", f"q=repo:{OWN}"],
+             ["api", "graphql", "-f", "query=query{viewer{login}}"],
+             ["api", f"repos/Other/Repo/issues/1"],
+             ["api", f"repos/{OWN}/contents/x"],
+             ["api", f"repos/{OWN}/git/ref/heads/main"],
+             ["api", f"repos/{OWN}/collaborators/x/permission"],
+             ["api", f"repos/{OWN}"],
+             ["pr", "view", "2"],
+             ["pr", "view", "2", "--repo", "Other/Repo"],
+             ["pr", "status", "--repo", OWN],
+             ["search", "issues", "x"])
+
+
+def test_c2_a_write_or_another_target_uses_dilux_bots_token(tmp_path):
+    env = setup(tmp_path)
+    for args in BOT_CALLS:
+        assert token_of(tmp_path, *args, env=env) == BOT, args
+    # A write the caller calls idempotent is still a write.
+    assert token_of(tmp_path, *BOT_CALLS[0], env=env, DX_SERVER_RETRY_WRITES="1") == BOT
+    # GH_REPO elsewhere: not its own repository.
+    assert token_of(tmp_path, "pr", "view", "2", env=env, GH_REPO="Other/Repo") == BOT
+
+
+def test_c2_with_no_job_token_every_call_runs_as_today(tmp_path):
+    env = setup(tmp_path, job=False)
+    for args in (*BOT_CALLS, ["api", f"repos/{OWN}/issues/1/comments"], ["pr", "view", "2", "--repo", OWN]):
+        assert token_of(tmp_path, *args, env=env) == BOT, args
+    assert not (tmp_path / "state" / "calls-job").exists()
+    # A job token that is the step's own GH_TOKEN: one call, nothing changes.
+    env = setup(tmp_path)
+    (tmp_path / "job-token").write_text(BOT)
+    assert token_of(tmp_path, "pr", "view", "2", "--repo", OWN, env=env) == BOT
+    # A job with no state kept (no --install) cannot keep C4: dilux-bot's.
+    env = setup(tmp_path)
+    del env["DX_RATE_STATE"]
+    assert token_of(tmp_path, "pr", "view", "2", "--repo", OWN, env=env) == BOT
