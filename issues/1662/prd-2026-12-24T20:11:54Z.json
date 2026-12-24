@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1662,
+  "prd_sha256": "91829fe062d084cb3e5212287b5d9d5b768cb6d1030c089a44ff383ab012c33b",
+  "prd": "### Problem\n\n#1610 holds the engine's core, so most accepted issues of this repository wait behind a pull request that cannot be reviewed.\n\n### Scope\n\n- The pull request engine on main, doing nothing for a pull request whose own run still holds the review.\n\n### Out of scope\n\n- Taking the jobs that hold a secret out of the `pull_request` workflows, and the check that keeps them out (#1610).\n- What the review, the merge decision and the merge verdict decide.\n\n### Acceptance criteria\n\nC1: Given a pull request whose `pull_request` run has a `review` job, when that run ends, then the engine's workflow runs no review, no merge decision and no fix round for it.\nC2: Given a pull request of this repository whose `pull_request` run has no `review` job and leaves its record, when that run ends, then the review and the merge decision run from main's files, and their checks are on its head with today's names.\nC3: Given a pull request from a fork, when its run ends, then no job of the engine's workflow that holds a secret runs for it.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T20:11:54Z",
+  "policy": "DiluxOne/.github@55cafe58b1c0ade27ba9094bb487e837c6bf51df",
+  "how": "own-bug"
+}
