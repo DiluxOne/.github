@@ -61,3 +61,96 @@ def test_the_kinds_high_risk_names_exactly_the_drafts_pattern():
     surface = yaml.safe_load((ROOT / "kinds/engine-test/surface.yml").read_text())
     assert "scenarios/sweep-in-step/*.test.md" in surface["high-risk"]
     assert not scen.risk_problems(CONF["scenarios"], *scen.risk_patterns())
+
+
+# C2 ---------------------------------------------------------------------
+
+LANDED = "a" * 40  # the commit the scenario's `push: behind` landed on main
+HEAD = "b" * 40    # the draft's head
+
+
+class Gh:
+    """A stub `gh`: the scenario's issue 5, closed by the autopilot's draft
+    7 (head HEAD); its landing issue 13 and its pull request 14 to main,
+    merged as LANDED; the central repository's sweep runs, green. `behind`
+    maps a comparison's base to its `behind_by`: main's tip has moved on
+    past LANDED when another scenario merged after the sweep."""
+
+    def __init__(self, behind):
+        self.behind, self.calls, self.issues = behind, [], 0
+
+    def __call__(self, *a, input=None, token=None):
+        self.calls.append(a)
+        if a[:2] == ("issue", "create"):
+            self.issues += 1
+            return f"https://github.com/{REPO}/issues/{5 if self.issues == 1 else 13}\n"
+        if a[:2] == ("pr", "create"):
+            return f"https://github.com/{REPO}/pull/14\n"
+        if a[:2] == ("issue", "view"):
+            return json.dumps({"labels": [{"name": "accepted"}], "comments": [], "state": "OPEN",
+                               "closedByPullRequestsReferences": [{"number": 7, "repository": {"nameWithOwner": REPO}}]})
+        if a[:3] == ("pr", "view", "14"):
+            return json.dumps({"labels": [], "comments": [], "state": "MERGED", "mergedAt": "2026-12-20T10:03:00Z",
+                               "body": "Closes #13", "mergeCommit": {"oid": LANDED}})
+        if a[:2] == ("pr", "view"):
+            return json.dumps({"number": 7, "body": "- [x] **C1**\n\nCloses #5", "headRefName": "feat/5-a-greeting", "headRefOid": HEAD,
+                               "title": "feat: a greeting", "isDraft": True, "comments": []})
+        if a[:2] == ("run", "list") and "--workflow" in a:
+            return json.dumps([{"displayTitle": f"Autopilot in step with main · {REPO} 12", "status": "completed", "conclusion": "success",
+                                "createdAt": "2026-12-20T10:05:00Z", "url": "https://github.com/DiluxOne/.github/actions/runs/1"}])
+        if a[:1] == ("api",) and "/compare/" in a[1]:
+            base = a[1].split("/compare/", 1)[1].split("...", 1)[0]
+            return f"{self.behind.get(base, 0)}\n"
+        if a[:1] == ("api",) and "/contents/" in a[1] and "?ref=" in a[1]:
+            raise scen.GhError("gh api: HTTP 404: Not Found", 1, "", "HTTP 404")
+        if a[-1:] == (".sha",):
+            return "s\n"
+        return "[]"
+
+
+def compared(stub):
+    return [a[1].split("/compare/", 1)[1] for a in stub.calls if a[:1] == ("api",) and "/compare/" in a[1]]
+
+
+def play(behind):
+    """The scenario whole from its landing on: its `push: behind`, then its
+    `expect`, against what the stub says."""
+    s = {**by_id("sweep-in-step"), "steps": [{"push": "behind"}]}
+    stub = Gh(behind)
+    real = scen.now_iso
+    scen.now_iso = lambda: "2026-12-20T10:00:00Z"
+    try:
+        row = scen._play(s, REPO, "v7-next", CONF.get("bodies") or {}, stub, lambda _s: None, minutes=1, run_id="r1")
+    finally:
+        scen.now_iso = real
+    return row, stub
+
+
+def test_the_landing_keeps_the_commit_it_merged():
+    seen = scen.observe(REPO, "pr", "14", Gh({}), False)
+    assert seen["merged"] is True
+    assert seen.get("merge_commit") == LANDED
+
+
+def test_a_later_commit_on_main_does_not_make_it_fail():
+    # Main's tip is 2 commits past the draft (another scenario merged after
+    # the sweep), but the draft has the commit its own landing merged.
+    row, stub = play({"main": 2, LANDED: 0})
+    assert row["ok"] is True, row["why"]
+    assert compared(stub) and all(c == f"{LANDED}...{HEAD}" for c in compared(stub))
+
+
+def test_the_comparison_reads_the_base_it_is_given():
+    seen = scen.observe(REPO, "issue", "5", Gh({"main": 2, LANDED: 0}), False, behind=LANDED)
+    assert seen["pull"]["behind"] is False
+    assert seen["pull"].get("behind_of") == LANDED
+
+
+def test_with_no_landed_commit_it_compares_against_main():
+    stub = Gh({"main": 2})
+    seen = scen.observe(REPO, "issue", "5", stub, False, behind="main")
+    assert seen["pull"]["behind"] is True and seen["pull"].get("behind_of") == "main"
+    # A base that is no commit oid never goes into the API path.
+    stub = Gh({"main": 0})
+    seen = scen.observe(REPO, "issue", "5", stub, False, behind="x/../../evil")
+    assert compared(stub) == [f"main...{HEAD}"] and seen["pull"].get("behind_of") == "main"

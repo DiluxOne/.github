@@ -1695,6 +1695,9 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
     gone = [False]
     # #1445: the sweeps it reads are those since it began.
     began = now_iso()
+    # #1629: the commit each `push` landed on main (`land`), the base its
+    # pull request's `behind` is read against.
+    landed = {}
 
     def failed(why, url, cls="engine", seen=None):
         """A failing row of its class: GitHub's (`infrastructure`) whatever
@@ -1716,7 +1719,7 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
         rest = {k: v for k, v in (want or {}).items() if k not in EVENT_KEYS}
         while True:
             try:
-                seen = observe(repo, on[0], on[1], run, heads(want), behind_read(want),
+                seen = observe(repo, on[0], on[1], run, heads(want), (landed.get("behind") or "main") if behind_read(want) else None,
                                (central_of(), began) if "sweep" in (want or {}) else None)
                 pull = seen.get("pull") or {}
                 if observed is not None:
@@ -1778,6 +1781,8 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
                   "--body-file", "-", input=marked(body, sid)).strip()
         made.append(("pr", got.rstrip("/").rsplit("/", 1)[-1]))
         seen, why = poll({"merged": True}, ("pr", made[-1][1]), None)
+        if not why and (seen or {}).get("merge_commit"):
+            landed[arg] = str(seen["merge_commit"])
         return [f"push {arg}: its pull request to main {got}: {w}" for w in why]
     lands = [str(b["lands"]) for b in s.get("before") or [] if "lands" in b]
     befores = []
@@ -1912,21 +1917,24 @@ def bot_login(login):
     return bool(name) and name in {str(org.APP), str(org.BOT).removesuffix("[bot]")}
 
 
-def observe(repo, what, number, run=gh, head_runs=True, behind=False, sweep=None):
+def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None):
     """What a poll sees of the issue or pull request `number`: its labels,
     comments, state and, for a pull request (its own, or the one that closes
     the issue), its body, branch, title, whether it is a draft and whom its
     board says it waits on (#699); with `head_runs`, the runs on its head:
     those GitHub holds (#709) and whether one ran again (#699: `rerun`);
-    with `behind` (#1445), whether its pull request is behind main, from the
-    compare of main and its head; with `sweep` ((central, since)), what the
+    with `behind` (#1445), whether its pull request is behind that base, a
+    commit oid (#1629: the one the scenario's `push: behind` landed) or
+    `main` (any other value, True among them), from the compare of the base
+    and its head, the base kept in `pull.behind_of`; for a pull request
+    that merged, its merge commit's oid (`merge_commit`); with `sweep` ((central, since)), what the
     sweeps of `repo` in the central repository since then concluded
     (`sweep_conclusion`)."""
     # A `gh` that fails raises GhError; `play` retries a transient one.
     # Each command with its own fields (#1445: scripts/gh-fields.py).
     if what == "pr":
         view = json.loads(run("pr", "view", number, "--repo", repo, "--json",
-                              "labels,comments,body,state,mergedAt,statusCheckRollup,headRefName,headRefOid,title,isDraft") or "{}")
+                              "labels,comments,body,state,mergedAt,mergeCommit,statusCheckRollup,headRefName,headRefOid,title,isDraft") or "{}")
     else:
         view = json.loads(run("issue", "view", number, "--repo", repo, "--json", "labels,comments,body,state,closedByPullRequestsReferences") or "{}")
     seen = {"number": number, "labels": [l.get("name") for l in view.get("labels") or []],
@@ -1937,6 +1945,8 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=False, sweep=None
         seen["pull"] = {"body": view.get("body"), "branch": view.get("headRefName"), "title": view.get("title"), "number": number,
                         "draft": bool(view.get("isDraft")), "waits": waits_role(seen["said"])}
         seen["merged"] = bool(view.get("mergedAt"))
+        # #1629: the commit it landed, from GitHub's own answer.
+        seen["merge_commit"] = str((view.get("mergeCommit") or {}).get("oid") or "")
         seen["checks"] = {c.get("name"): (c.get("conclusion") or "").lower() for c in view.get("statusCheckRollup") or []}
         # #709: a run on its head that GitHub holds for a maintainer's
         # approval (a fork's): it never reports until a person allows it.
@@ -1958,9 +1968,13 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=False, sweep=None
                             "draft": bool(pull.get("isDraft")), "waits": waits_role(said)}
             view["headRefOid"] = pull.get("headRefOid")
     if behind and seen.get("pull") and view.get("headRefOid"):
-        # #1445: commits of main its head lacks.
-        got = str(run("api", f"repos/{repo}/compare/main...{view['headRefOid']}", "--jq", ".behind_by") or "").strip()
+        # #1445: commits of the base its head lacks; #1629: the base is the
+        # commit the scenario landed, so a later commit on main (another
+        # scenario's merge) does not count. Only an oid goes into the path.
+        base = behind_base(behind)
+        got = str(run("api", f"repos/{repo}/compare/{base}...{view['headRefOid']}", "--jq", ".behind_by") or "").strip()
         seen["pull"]["behind"] = int(got) > 0 if got.isdigit() else None
+        seen["pull"]["behind_of"] = base
     if sweep:
         central, since = sweep
         runs = json.loads(run("run", "list", "--repo", central, "--workflow", SWEEP_WORKFLOW, "--limit", "200", "--created", f">={since}",
@@ -1973,6 +1987,14 @@ def observe(repo, what, number, run=gh, head_runs=True, behind=False, sweep=None
     # Nothing queued or in progress in the test repository (#694: `hopeless`).
     seen["idle"] = not any(str(r.get("status") or "").lower() in RUNNING for r in runs)
     return seen
+
+
+def behind_base(behind):
+    """The base `observe` compares a pull request's head against (#1629):
+    `behind` when it is a commit oid (40 hex characters), else `main`.
+    Pure."""
+    text = str(behind) if isinstance(behind, str) else ""
+    return text.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", text) else "main"
 
 
 def waits_role(said):
@@ -4269,6 +4291,8 @@ def self_test():
     got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
                {"f": "f", "task": "t", "pull": "Closes #{issue}"}, fake, lambda s: None, 1)
     check("#698: `behind` writes nothing on the head, only its own file on main", (got["ok"], puts(st)), (True, [("docs/scenario-p-behind", "scenarios/p/behind.md")]))
+    check("#1629: the base `behind` is read against is a commit oid, else main",
+          [behind_base(b) for b in ("A" * 40, "main", True, None, "a" * 39, "x/../../evil")], ["a" * 40] + ["main"] * 5)
     st, fake = pushed(merges=False)
     got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
                {"f": "f", "task": "t", "pull": "Closes #{issue}"}, fake, lambda s: None, 1)
