@@ -17020,9 +17020,9 @@ def main(argv):
         # when every edit of the issue since the bot last wrote it is by
         # someone who decides (respec_editors, respec_refusal), G3 again
         # on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
-        # the Spec sealed again (receipts.py seal-spec), `respec_head`
-        # cleared and a full review asked for (rereview_apply), whose run
-        # decides it again (exit 0); else its errors (exit 1).
+        # the Spec sealed again (receipts.py seal-spec), a full review
+        # asked for (rereview_apply), whose run decides it again, and
+        # `respec_head` cleared (exit 0); else its errors (exit 1).
         head = os.environ.get("HEAD", "")
         try:
             info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences,body")
@@ -17070,10 +17070,13 @@ def main(argv):
             if r.returncode != 0:
                 print(f"the Spec could not be sealed again ({(r.stderr or r.stdout).strip()[:300]})")
                 return 1
-            set_board(repo, pr, "pr", respec_head=None)
             # #1660: asked for on the board too, since in a product no run
             # follows the edit: the sweep runs the pipeline (rereview_run).
-            rereview_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, force=True)
+            # `respec_head` goes last, so an ask that failed stays visible.
+            if not rereview_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, force=True):
+                print("the Spec is sealed again, but its head could not be read to ask for the review")
+                return 1
+            set_board(repo, pr, "pr", respec_head=None)
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"G3 could not run again ({str(err)[:300]})")
             return 1

@@ -121,7 +121,7 @@ def test_c8_only_someone_who_decides_is_sealed_again():
     assert ap.respec_refusal([], {"owner"})
 
 
-def respec_run(monkeypatch, tmp_path, edits, deciders):
+def respec_run(monkeypatch, tmp_path, edits, deciders, calls=None, refuses=()):
     """`autopilot.py respec-run` with the issue's edit history EDITS and
     DECIDERS the logins who decide: its exit, and the board's writes, the
     bodies and the seals it made."""
@@ -138,7 +138,14 @@ def respec_run(monkeypatch, tmp_path, edits, deciders):
     monkeypatch.setattr(ap, "board_state", lambda *a, **k: ({"respec_head": H}, True))
     monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
     monkeypatch.setattr(ap, "set_body", lambda repo, n, text: bodies.append(text))
-    monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"data": {"repository": {"issue": {"userContentEdits": {"nodes": edits}}}}}))
+
+    def gh(*a, **k):
+        if calls is not None:
+            calls.append(a)
+        if a[:2] in refuses:
+            raise RuntimeError("HTTP 502")
+        return json.dumps({"data": {"repository": {"issue": {"userContentEdits": {"nodes": edits}}}}})
+    monkeypatch.setattr(ap, "gh", gh)
 
     class Done:
         returncode, stderr = 0, ""
@@ -162,14 +169,16 @@ def respec_run(monkeypatch, tmp_path, edits, deciders):
 def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
     code, boards, bodies, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"})
     assert code == 0
-    assert boards[0] == {"respec_head": None} and bodies and runs
+    assert boards[-1] == {"respec_head": None} and bodies and runs
 
 
 def test_1660_c1_a_spec_sealed_again_leaves_the_ask_the_sweep_runs(monkeypatch, tmp_path):
     """#1660 C1: in a product no run follows the edit of a description, so
     the ask is on the board, and the sweep runs the head's pipeline for it,
     once (`rereview_run`)."""
-    code, boards, _, _ = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"})
+    calls = []
+    code, boards, bodies, _ = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"}, calls)
+    assert ("pr", "edit", "7", "--repo", "o/r", "--add-label", "review:full") in calls and bodies == [ap.rereview_body("the description")]
     board = {k: v for keys in boards for k, v in keys.items()}
     assert code == 0 and str(board.get("rereview")).startswith(f"{H}:")
     posted = []
@@ -181,6 +190,11 @@ def test_1660_c1_a_spec_sealed_again_leaves_the_ask_the_sweep_runs(monkeypatch, 
     assert ap.rereview_run("o/r", node, board, "f" * 40) is True
     assert ap.rereview_run("o/r", node, board, "f" * 40) is False
     assert posted == ["repos/o/r/actions/runs/8/rerun"]
+
+
+def test_1660_an_ask_that_fails_does_not_say_the_decision_runs_again(monkeypatch, tmp_path):
+    code, boards, _, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"}, refuses=[("pr", "edit")])
+    assert code == 1 and runs and {"respec_head": None} not in boards
 
 
 def test_c8_an_edit_by_someone_who_does_not_decide_is_not_sealed(monkeypatch, tmp_path):
