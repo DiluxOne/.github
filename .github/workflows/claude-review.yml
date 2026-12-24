@@ -128,6 +128,13 @@ name: Claude review
 # review once (autopilot.py sweep_pr_rate_limited). A review that ran clears
 # those keys. GitHub's 5xx, given up after its tries, ends the same way
 # (DX_SERVER_NOTE=1), and only a review that failed sets the output.
+#
+# The job's own token (#1631): `head`, `review` and `second-review` pass
+# github.token to the waiting gh's `--install` step (DX_JOB_TOKEN), so their
+# reads of this repository's issues, pull requests, checks and runs use the
+# job's token instead of the App's shared budget (scripts/gh-wait.sh,
+# docs/workflows.md); no permission is wider. The `rate-limited` job,
+# granted nothing, stays on the App's token.
 
 on:
   workflow_call:
@@ -233,6 +240,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           REF: ${{ inputs.central-ref || job.workflow_sha }}
           TIMEOUT: 5
         run: |
@@ -371,6 +379,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: "${{ github.event.action == 'edited' && 60 || 30 }}"
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -2009,6 +2018,7 @@ jobs:
 
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: "30"
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
