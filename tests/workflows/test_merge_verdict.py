@@ -178,3 +178,13 @@ def test_a_conventions_check_that_failed_then_passed_on_the_same_head_passes(tmp
     checks = [run(CONVENTIONS, "failure", rid=1), run("Scripts (self-tests)", rid=2), run(CONVENTIONS, "success", rid=3)]
     got = decide(rules, checks, tmp_path)
     assert got == {**got, "status": "completed", "conclusion": "success"}, got
+
+
+def test_a_conventions_check_still_failed_after_the_edited_run_names_it(tmp_path):
+    assert "Pull request edited" in triggers(workflow())["workflow_run"]["workflows"]
+    rules = rule({"context": CONVENTIONS}, {"context": "Scripts (self-tests)"})
+    checks = [run(CONVENTIONS, "success", rid=1), run("Scripts (self-tests)", rid=2), run(CONVENTIONS, "failure", rid=3)]
+    got = decide(rules, checks, tmp_path)
+    assert got == {**got, "status": "completed", "conclusion": "failure"}, got
+    assert f"- failed: {CONVENTIONS}" in got["summary"], got["summary"]
+    assert "- failed: Scripts (self-tests)" not in got["summary"], got["summary"]
