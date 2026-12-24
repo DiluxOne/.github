@@ -1951,6 +1951,11 @@ jobs:
       core: ${{ steps.draft.outputs.core }}
       # #1357: `propose` (the `split` job proposes the parts) or `parts`.
       split: ${{ steps.draft.outputs.split }}
+      # #1357: the issue's body, read here with the bot's token, for the
+      # `split` job, which asks for no `issues:` of its own: a called
+      # workflow's job may ask for no more than its callers give, and four
+      # give `contents: read` alone (or the run ends in `startup_failure`).
+      body: ${{ steps.draft.outputs.body }}
     steps:
       - name: App token
         id: bot
@@ -2102,7 +2107,9 @@ jobs:
             echo "Split: $(jq -r '"\(.decide): \(.why)"' <<<"$decided")"
             case $(jq -r .decide <<<"$decided") in
               parts) echo "split=parts" >> "$GITHUB_OUTPUT"; exit 0 ;;
-              criteria|modules) echo "split=propose" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              criteria|modules)
+                eof="DX_$(openssl rand -hex 16)"
+                { echo "split=propose"; echo "body<<$eof"; cat "$RUNNER_TEMP/body.md"; echo; echo "$eof"; } >> "$GITHUB_OUTPUT"; exit 0 ;;
               whole) WHY="$(jq -r .why <<<"$decided")" python3 .dx-central/scripts/split.py whole \
                        || echo "::warning::#$NUMBER's board: its split decision could not be written; it is decided again at its next start." ;;
             esac
@@ -2269,10 +2276,11 @@ jobs:
     if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.draft.outputs.split == 'propose' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # It reads the repository and the issue, and writes nothing.
+    # It reads the repository, and writes nothing. The issue's body comes
+    # from the draft job: no `issues:` here, or the callers that give
+    # `contents: read` alone could not start the run (#1357).
     permissions:
       contents: read
-      issues: read
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
       proposal: ${{ steps.check1.outputs.proposal || steps.check2.outputs.proposal || steps.check3.outputs.proposal }}
@@ -2301,10 +2309,10 @@ jobs:
         id: inputs
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ needs.prep.outputs.issue }}
+          ISSUE_BODY: ${{ needs.draft.outputs.body }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
+          printf '%s' "$ISSUE_BODY" > "$RUNNER_TEMP/body.md"
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>/dev/null || : > "$RUNNER_TEMP/repo-autonomy.yml"
           echo "schema=$(python3 .dx-central/scripts/split.py schema)" >> "$GITHUB_OUTPUT"
           eof="DX_$(openssl rand -hex 16)"

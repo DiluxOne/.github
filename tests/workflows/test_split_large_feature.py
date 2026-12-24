@@ -153,3 +153,28 @@ def test_a_part_needs_no_second_acceptance():
     # A part is never split again.
     assert split.needs(BODY, "Feature", "DiluxOne/r#7")[0] == "skip"
     assert not load("autopilot_c1b", "autopilot.py").split_candidate({"type": "Feature"}, {"lane": "delegated"})
+
+
+def test_the_split_job_reads_the_issue_from_the_draft_job(tmp_path):
+    """The `split` job asks for no `issues:` (a caller giving `contents:
+    read` alone could not start the run): the draft job, which reads the
+    issue with the bot's token, hands its body over, and the split job
+    reads it from there, with no call to GitHub for it."""
+    from split_fx import draft_step
+    from steps import run, step
+    from test_split_small_whole import one_module
+    body = split.sample_prd(11) + one_module(11)
+    ran, _ = draft_step(tmp_path / "draft", body)
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert ran.output["split"] == "propose"
+    assert ran.output["body"].strip() == body.strip()
+    jobs = yaml.safe_load((ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8"))["jobs"]
+    assert "issues" not in jobs["split"]["permissions"]
+    assert jobs["draft"]["outputs"]["body"] == "${{ steps.draft.outputs.body }}"
+    s = step("autopilot.yml", "inputs", job="split")
+    assert s["env"]["ISSUE_BODY"] == "${{ needs.draft.outputs.body }}"
+    got = run(s, tmp_path / "split", stubs={"gh": "exit 1"}, env={"ISSUE_BODY": ran.output["body"]})
+    assert got.code == 0, got.stdout + got.stderr
+    assert (got.temp / "body.md").read_text(encoding="utf-8").strip() == body.strip()
+    assert not [c for c in got.of("gh") if "issues/" in " ".join(c)]
+    assert "C11" in got.output["prompt"]
