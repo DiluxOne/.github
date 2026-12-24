@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1648,
+  "prd_sha256": "2b9bc436c6dfef5430a2831fd6efa969d8e21a5e2cca7a9f6acac7b394c8ca46",
+  "prd": "### Problem\n\nThe engine works with Claude Opus 5.5 (`claude-opus-5-5`) wherever it uses Opus. The maintainer wants it to work with Claude Opus 5.6 (`claude-opus-5-6`). The model is written by hand in eight places, and its name in the line that signs what the engine writes, so moving to a new version means finding each one.\n\n### Scope\n\n- Every setting that selects Opus 5.5 selects Opus 5.6: the `--model` of `autopilot.yml` (two), `issue-repro.yml`, `issue-triage.yml`, `nightly-review.yml` (two) and `security-fix.yml`, and `second-review` in `policy/review-policy.default.yml`.\n- The name in what the engine signs (`AI-generated`, `AI-assisted`, `Assisted-by`), and the examples of it in the documentation and in the organisation's block of AGENTS.md.\n\n### Out of scope\n\n- The steps that use Sonnet, and which model each step uses.\n- Effort, time and cost limits.\n- Recorded history: the changelog, and the text of old issues kept as eval cases.\n- One setting for every step's model.\n\n### Acceptance criteria\n\nC1: Given the workflows and the default review policy, when every setting that selects a model is read, then none selects `claude-opus-5-5` and those that did select `claude-opus-5-6`.\nC2: Given a comment, issue, pull request or commit the engine writes with Opus, when it is signed, then the line names Claude Opus 5.6.\nC3: Given a comment the engine signed as Claude Opus 5.5 before this change, when the engine reads it, then it is still recognised as the engine's own.\nC4: Given a step that uses Sonnet, when its model is read, then it is the one it had.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T15:24:03Z",
+  "policy": "DiluxOne/.github@d5cbfb1e942b",
+  "blocked_by": []
+}
