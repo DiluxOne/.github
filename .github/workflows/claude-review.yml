@@ -76,7 +76,8 @@ name: Claude review
 #      its board: the fix round that starts ends with no round (autopilot.py
 #      model-wait), and the hourly sweep re-runs this run's failed jobs
 #      after the reset; on any other, the comment asks for that re-run.
-#   6. (#1391) On the autopilot's own pull request of a product, when a
+#   6. (#1391) On the autopilot's own pull request of a product, or
+#      Dependabot's (#1467, which closes no issue: the diff alone), when a
 #      reason holds (Security, Access, Rules, No way back, read from git as
 #      auto-merge.yml reads them) or the review is unsure about one
 #      (autopilot.py second-asked), the job `second-review` has another
@@ -1667,7 +1668,8 @@ jobs:
           fi
 
       # #1391 C6: whether the second review is paid for. Only on the
-      # autopilot's own pull request of a product, and only when a reason
+      # autopilot's own pull request of a product, or Dependabot's there
+      # (#1467, auto-merge.yml decides it as well), and only when a reason
       # holds (git's, read here as auto-merge.yml reads them: the files, the
       # issue's and the pull request's labels, the kind's sensitive code)
       # or the first review's record at this head is unsure or says yes
@@ -1681,6 +1683,7 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           PR: ${{ github.event.pull_request.number }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -1689,8 +1692,10 @@ jobs:
         run: |
           set -uo pipefail
           asked=false
-          case ",$LABELS," in *,autopilot,*) own=true ;; *) own=false ;; esac
-          if [ "$own" = true ] && [ "$AUTHOR" = "$DX_BOT_LOGIN" ] && [ "$GITHUB_REPOSITORY" != DiluxOne/.github ] && grep -q second-asked .dx-central/scripts/autopilot.py; then
+          own=false
+          case ",$LABELS," in *,autopilot,*) [ "$AUTHOR" != "$DX_BOT_LOGIN" ] || own=true ;; esac
+          if [ "$AUTHOR" = "dependabot[bot]" ] && [[ "$BRANCH" == dependabot/* ]]; then own=true; fi
+          if [ "$own" = true ] && [ "$GITHUB_REPOSITORY" != DiluxOne/.github ] && grep -q second-asked .dx-central/scripts/autopilot.py; then
             t="$RUNNER_TEMP/second"; mkdir -p "$t"
             asked=true
             if git diff --name-only "$BASE...$SHA" > "$t/files" \
@@ -2043,7 +2048,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           github_token: ${{ steps.bot.outputs.token }}
-          allowed_bots: ${{ steps.bot.outputs.app-slug }}
+          allowed_bots: dependabot[bot],${{ steps.bot.outputs.app-slug }}
           prompt: |
             You are the second reviewer for ${{ github.repository }}, pull request #${{ github.event.pull_request.number }}.
 
