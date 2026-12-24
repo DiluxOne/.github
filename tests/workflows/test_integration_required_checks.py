@@ -165,3 +165,16 @@ def test_the_drift_names_a_missing_integration_check():
     have["rules"][0]["parameters"]["required_status_checks"] += [{"context": SINGLE}]
     assert sync.integration_checks_missing([have], [CHECKS, BOTH]) == [NETWORK]
     assert sync.integration_checks_missing([], [CHECKS, BOTH]) == []
+
+
+def test_a_repos_yml_list_is_written_when_the_workflows_cannot_be_read(monkeypatch, capsys):
+    sync, writes = stubbed(monkeypatch, [], [OWN], required=["checks / PHPStan"])
+
+    def unreadable(full):
+        raise RuntimeError("could not list its workflows: 502")
+    monkeypatch.setattr(sync, "workflow_texts", unreadable)
+    called = []
+    monkeypatch.setattr(sync, "sync_required_checks", lambda full, ctx, mine, dry, verdict=None: called.append(list(ctx)))
+    sync.sync_own_checks(REPO, False)
+    assert called == [["checks / PHPStan"]]
+    assert "could not be read" in capsys.readouterr().out

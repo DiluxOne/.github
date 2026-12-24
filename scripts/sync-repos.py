@@ -3346,17 +3346,23 @@ def sync_own_checks(repo, dry):
     full = f"{ORG}/{repo['name']}"
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     contexts = required_checks_of(repo["name"])
-    texts = workflow_texts(full)
     if contexts:
         # #842: repos.yml says exactly what it requires; the pack's pick
         # and its deletions are not this repository's. Its integration
-        # checks it leaves out (#1517) are said, never added.
+        # checks it leaves out (#1517) are said, never added: a report,
+        # so workflows that cannot be read hold nothing up.
+        try:
+            texts = workflow_texts(full)
+        except RuntimeError as err:
+            print(f"  its integration checks could not be read ({str(err)[:200]})")
+            texts = []
         for check in integration_checks_of(texts):
             if check not in contexts:
                 print(f"  \"{check}\" runs its integration tests and is not in its repos.yml `required-checks`: "
                       "add it there for G7 to count them")
         sync_required_checks(full, contexts, rulesets(full), dry, required_verdict(repo["name"]))
         return
+    texts = workflow_texts(full)
     spec = own_checks_spec(full, default, texts)
     mine = rulesets(full)
     pipeline = pipeline_jobs()
