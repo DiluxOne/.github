@@ -12308,7 +12308,7 @@ def close_unlinked(repo):
                 gh("issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment",
                    f"Done by {p.get('url')}, which merged. GitHub had not linked the two, so the sweep closes it.\n\n{AI_LINE}")
         except (RuntimeError, ValueError) as err:
-            print(f"::error::#{n}: the issue #{p.get('number')} did could not be closed ({str(err)[:200]}).")
+            print(f"::error::#{n}, which #{p.get('number')} did, could not be closed ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
             continue
         print(f"#{n}: {'closed' if what else 'left open'}: {why}.")

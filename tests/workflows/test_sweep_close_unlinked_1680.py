@@ -24,7 +24,7 @@ def pull(**over):
             "headRefName": "feat/594-a-store", "isCrossRepository": False, **over}
 
 
-def sweep(monkeypatch, prs, state="OPEN", events=(), board=None, intact=True):
+def sweep(monkeypatch, prs, state="OPEN", events=(), board=None, intact=True, refused=()):
     """(exit code, the `gh issue close` calls) of `sweep close-unlinked`."""
     closed = []
 
@@ -36,6 +36,8 @@ def sweep(monkeypatch, prs, state="OPEN", events=(), board=None, intact=True):
         if a[:2] == ("issue", "view"):
             return json.dumps({"state": state})
         if a[:2] == ("issue", "close"):
+            if a[2] in refused:
+                raise RuntimeError("HTTP 403")
             closed.append(a)
             return ""
         if a[0] == "api" and a[1].endswith("/events"):
@@ -87,6 +89,13 @@ def test_one_that_closes_by_another_rule_stays_open(monkeypatch, given):
 def test_c5_unread_merged_pull_requests_close_nothing_and_say_so(monkeypatch, capsys):
     code, closed = sweep(monkeypatch, RuntimeError("HTTP 500"))
     assert code == 1 and closed == [] and "::error::" in capsys.readouterr().out
+
+
+def test_one_that_cannot_be_closed_fails_the_pass_and_the_next_one_goes_on(monkeypatch, capsys):
+    other = pull(number=601, body="Closes #595", headRefName="fix/595-a-store")
+    code, closed = sweep(monkeypatch, [pull(), other], refused=("594",))
+    assert code == 1 and [c[2] for c in closed] == ["595"], closed
+    assert "::error::#594, which #600 did" in capsys.readouterr().out
 
 
 def test_the_sweep_runs_it_before_it_starts_anything():
