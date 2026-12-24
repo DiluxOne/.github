@@ -214,3 +214,61 @@ def test_c4_a_write_whose_object_is_not_named_turns_every_issue_read_to_dilux_bo
     env = setup(d)
     assert token_of(d, "issue", "comment", "5", "--repo", "Other/Repo", "--body", "x", env=env) == BOT
     assert token_of(d, "api", f"repos/{OWN}/issues/5", env=env) == JOB
+
+
+def test_c6_no_token_in_the_log_and_the_job_token_in_its_own_file_alone(tmp_path):
+    env = setup(tmp_path, job=False)
+    for k in ("DX_RATE_STATE",):
+        env.pop(k)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    files = {n: tmp_path / n for n in ("path", "env", "summary")}
+    env.update({"RUNNER_TEMP": str(temp), "GITHUB_PATH": str(files["path"]), "GITHUB_ENV": str(files["env"]),
+                "GITHUB_STEP_SUMMARY": str(files["summary"])})
+    ran = subprocess.run(["bash", str(WRAPPER), "--install", "15"], capture_output=True, text=True,
+                         env={**env, "DX_JOB_TOKEN": JOB}, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    logs = [ran.stdout, ran.stderr]
+    token = temp / "dx-gh" / "job-token"
+    assert f"DX_JOB_TOKEN_FILE={token}" in files["env"].read_text().splitlines()
+    assert token.read_text() == JOB and stat.S_IMODE(token.stat().st_mode) == 0o600
+    for f in [*temp.rglob("*"), files["path"], files["env"]]:
+        if f.is_file() and f != token:
+            assert JOB not in f.read_text(errors="replace"), f
+    # As the runner does: the later steps see what --install wrote.
+    env.update(dict(l.split("=", 1) for l in files["env"].read_text().splitlines()))
+    env["PATH"] = f"{files['path'].read_text().strip()}{os.pathsep}{env['PATH']}"
+    steps = (
+        # GitHub's 502 to the job's token: tried again with it.
+        (PULLS, {"JOB_ERR": "gh: Server Error (HTTP 502)", "JOB_FAILS": "1"}, [JOB, JOB]),
+        # A rate limit on dilux-bot's write: it waits and runs it again.
+        (["issue", "comment", "8", "--repo", OWN, "--body", "x"],
+         {"BOT_ERR": "gh: You have exceeded a secondary rate limit (HTTP 403)", "BOT_FAILS": "1"}, [BOT, BOT]),
+        # The job's token refused: read again with dilux-bot's.
+        (CHECKS, {"JOB_ERR": "gh: Bad credentials (HTTP 401)"}, [JOB, BOT]),
+    )
+    for args, extra, want in steps:
+        for n in ("jn", "bn"):
+            (tmp_path / n).unlink(missing_ok=True)
+        ran, tokens = gh(tmp_path, *args, env=env, **extra)
+        assert (ran.returncode, tokens) == (0, want), (args, ran.stderr)
+        logs += [ran.stdout, ran.stderr]
+    ran = subprocess.run(["gh", "--spent"], capture_output=True, text=True, env=env, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    summary = files["summary"].read_text()
+    assert "this job ran 6 calls through gh" in summary and "3 of them with the job's own token" in summary, summary
+    logs += [ran.stdout, ran.stderr, summary]
+    for text in logs:
+        assert JOB not in text and BOT not in text, text
+        assert "JOBTOKEN" not in text and "BOTTOKEN" not in text, text
+
+
+def test_c6_with_no_job_token_install_writes_no_token_file(tmp_path):
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DX_", "GITHUB_"))}
+    env.update({"RUNNER_TEMP": str(temp), "GITHUB_PATH": str(tmp_path / "path"), "GITHUB_ENV": str(tmp_path / "env")})
+    ran = subprocess.run(["bash", str(WRAPPER), "--install", "15"], capture_output=True, text=True, env=env, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    assert "DX_JOB_TOKEN" not in (tmp_path / "env").read_text()
+    assert not (temp / "dx-gh" / "job-token").exists()

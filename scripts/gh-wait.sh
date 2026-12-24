@@ -414,8 +414,10 @@ spent() {
   local gh state=${DX_RATE_STATE:-} now="" calls=0 line key
   key=$(token_key)
   if [ -n "$state" ] && [ -f "$state/calls" ]; then calls=$(wc -c < "$state/calls" | tr -dc 0-9); fi
+  local jcalls=""
+  if [ -n "$state" ] && [ -f "$state/calls-job" ]; then jcalls=$(wc -c < "$state/calls-job" | tr -dc 0-9); fi
   if gh=$(real_gh); then now=$("$gh" api rate_limit 2>/dev/null) || now=""; fi
-  line=$(CALLS="${calls:-0}" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start-${key:-none}" 2>/dev/null)" python3 -c '
+  line=$(CALLS="${calls:-0}" JCALLS="$jcalls" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start-${key:-none}" 2>/dev/null)" python3 -c '
 import json, os, time
 def core(text):
     try:
@@ -426,6 +428,8 @@ def core(text):
 calls = int(os.environ["CALLS"] or 0)
 now, start = core(os.environ["NOW"]), core(os.environ["START"])
 out = ["GitHub API: this job ran %d calls through gh." % calls]
+if os.environ.get("JCALLS"):
+    out[0] = out[0][:-1] + ", %d of them with the job\x27s own token (#1631), not the App\x27s." % int(os.environ["JCALLS"])
 c, g = now.get("core") or {}, now.get("graphql") or {}
 if "remaining" in c:
     reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(c.get("reset") or 0)))
@@ -569,6 +573,15 @@ install() {
     echo "DX_RATE_STATE=$dir/state"
   } >> "$GITHUB_ENV"
   mkdir -p "$dir/state"
+  # #1631: the job's own token (github.token, DX_JOB_TOKEN of this step
+  # alone) to a file of its own, 0600, outside the workspace; only its path
+  # to $GITHUB_ENV, so no later step carries the token in its environment.
+  if [ -n "${DX_JOB_TOKEN:-}" ]; then
+    rm -f "$dir/job-token"
+    ( umask 077 && printf %s "$DX_JOB_TOKEN" > "$dir/job-token" ) && chmod 600 "$dir/job-token" \
+      && echo "DX_JOB_TOKEN_FILE=$dir/job-token" >> "$GITHUB_ENV"
+    echo "gh reads this job's own repository with the job's own token (#1631)."
+  fi
   echo "gh waits on the API's rate limit in this job, until $(iso $(( $(date +%s) + minutes * 60 - 180 )))."
 }
 
