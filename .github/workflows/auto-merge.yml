@@ -193,6 +193,13 @@ name: Auto-merge
 #   Called by org-pull-request.yml, the organisation's required pipeline,
 #   for every repository, and by this repository's own pull-request.yml;
 #   read either for the call and its permissions.
+#
+# The job's own token (#1631): `decide` pass github.token to the waiting
+# gh's `--install` step (DX_JOB_TOKEN), so their reads of this repository's
+# issues, pull requests, checks and runs use the job's token instead of the
+# App's shared budget (scripts/gh-wait.sh, docs/workflows.md); no permission
+# is wider. The `rate-limited` job, granted nothing, stays on the App's
+# token.
 
 on:
   workflow_call:

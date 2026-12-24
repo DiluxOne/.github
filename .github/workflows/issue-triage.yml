@@ -105,6 +105,12 @@ name: Issue triage
 #       with:
 #         support-url: https://wordpress.org/support/plugin/diluxone-offload/
 #       secrets: inherit
+#
+# The job's own token (#1631): `triage` (which installs the waiting gh for
+# it) pass github.token to the waiting gh's `--install` step (DX_JOB_TOKEN),
+# so their reads of this repository's issues, pull requests, checks and runs
+# use the job's token instead of the App's shared budget (scripts/gh-wait.sh,
+# docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:

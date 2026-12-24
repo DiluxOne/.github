@@ -10,7 +10,8 @@
 # pull requests or issues (#1437), and auto-merge.yml's `decide` and the
 # `rate-limited` jobs of auto-merge.yml and claude-review.yml (#1533),
 # and the claims' and the boards' jobs that write (issue-claim.yml,
-# waiting-update.yml, #1588),
+# waiting-update.yml, #1588), and issue-triage.yml's `triage` and
+# issue-repro.yml's `write` and `report` (#1631),
 # installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
@@ -72,7 +73,27 @@
 #       MINUTES less 3 minutes), DX_RATE_NOTE ($RUNNER_TEMP/dx-gh/
 #       rate-limited) and DX_RATE_STATE ($RUNNER_TEMP/dx-gh/state) to
 #       $GITHUB_ENV.
+#       With DX_JOB_TOKEN in its step's environment (#1631: github.token,
+#       given to the `--install` step alone), it writes that token to
+#       $RUNNER_TEMP/dx-gh/job-token (0600) and only DX_JOB_TOKEN_FILE, the
+#       path, to $GITHUB_ENV.
 #   gh-wait.sh --test             its own checks, with a fake gh.
+#
+# The job's own token (#1631): one App's budget for every repository ran out
+# twice in two hours. Where --install got the job's token, a read-only call
+# whose target is the job's own repository ($GITHUB_REPOSITORY, named by
+# --repo, -R, GH_REPO, a URL or `repos/<own>/`: its issues, pull requests,
+# checks and runs) runs with it, for that call only; a write, a search, a
+# GraphQL call, another repository, any other resource and a call that names
+# no repository keep the step's GH_TOKEN, as before. After a write to an
+# issue or a pull request, reads of that object (of every one, when the
+# write does not name it) keep the step's token until the job ends
+# (DX_RATE_STATE/written). A read the job's token is refused (401, 403
+# "Resource not accessible by integration", a rate limit) runs again at
+# once with the step's token, with one log line; a 401 or a rate limit turns
+# the job's token off for the job, a 403 for that kind of resource
+# (DX_RATE_STATE/job-token-off). A 404 is gh's own, and a 5xx is tried again
+# as above, with the same token. `--spent` says how many calls used it.
 set -uo pipefail
 
 MARK="dx-gh-wait"

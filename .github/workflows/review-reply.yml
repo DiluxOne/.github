@@ -57,6 +57,12 @@ name: Claude review reply
 # its PATH as `gh` (`--install` with the job's timeout-minutes), so a call
 # that finds the App's calls spent waits for the reset, within the job's
 # time less 3 minutes (DX_RATE_DEADLINE), and runs again instead of failing.
+#
+# The job's own token (#1631): `answer`, `others`, `credits` and `reply`
+# pass github.token to the waiting gh's `--install` step (DX_JOB_TOKEN), so
+# their reads of this repository's issues, pull requests, checks and runs
+# use the job's token instead of the App's shared budget (scripts/gh-wait.sh,
+# docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:

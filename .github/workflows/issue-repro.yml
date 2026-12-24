@@ -168,6 +168,12 @@ name: Issue reproduction
 #         trigger: triage
 #         triage-bug: ${{ needs.triage.outputs.bug }}
 #       secrets: inherit
+#
+# The job's own token (#1631): `write` and `report` (which install the
+# waiting gh for it) pass github.token to the waiting gh's `--install` step
+# (DX_JOB_TOKEN), so their reads of this repository's issues, pull requests,
+# checks and runs use the job's token instead of the App's shared budget
+# (scripts/gh-wait.sh, docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:
