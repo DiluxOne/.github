@@ -1584,6 +1584,10 @@ SYNC_KINDS = {
 # Says the description was written from its difference: a body without it
 # is an older one, written again once (refresh_description).
 DESCRIBED = "<!-- dx:sync-description -->"
+# Says the description was written again by refresh_description: with it,
+# a pull request whose commits hold no REFRESH_COMMIT still waits on its
+# empty commit (a run that failed after the edit), and the next run makes it.
+REFRESHED = "<!-- dx:sync-description refreshed -->"
 RULE_RE = re.compile(r"^([0-9]+)\. \*\*(.+?)\*\*", re.M)
 # The list stays well under GitHub's 65536 characters.
 DESCRIBE_MAX_FILES = 50
@@ -1680,8 +1684,11 @@ def describe_lines(base, wanted):
     """How many lines are added and removed, with up to three of them. Pure."""
     import difflib
     diff = list(difflib.unified_diff((base or "").splitlines(), (wanted or "").splitlines(), lineterm="", n=0))
-    added = [l[1:] for l in diff if l.startswith("+") and not l.startswith("+++")]
-    removed = [l[1:] for l in diff if l.startswith("-") and not l.startswith("---")]
+    # The two header lines go by position, the hunks' by their "@@": a
+    # content line that begins with "--" or "++" is still counted.
+    body = [l for l in diff[2:] if not l.startswith("@@")]
+    added = [l[1:] for l in body if l.startswith("+")]
+    removed = [l[1:] for l in body if l.startswith("-")]
     shown = [f"+ {quote(l)}" for l in added[:3]]
     shown += [f"− {quote(l)}" for l in removed[:3 - len(shown)]]
     said = f"{len(added)} line{'s' if len(added) != 1 else ''} added and {len(removed)} removed"
@@ -1749,6 +1756,17 @@ def read_at(full, ref, path):
 REFRESH_COMMIT = "chore: review the description written from its difference"
 
 
+def review_commit(full, branch):
+    """One empty commit on BRANCH of FULL through the API (GitHub signs
+    it), so the required workflow reviews the description (#1643). A call
+    that fails raises."""
+    sha = json.loads(gh("api", f"repos/{full}/git/ref/heads/{branch}").stdout)["object"]["sha"]
+    tree = gh("api", f"repos/{full}/git/commits/{sha}", "--jq", ".tree.sha").stdout.strip()
+    new = gh("api", "-X", "POST", f"repos/{full}/git/commits", "-f", f"message={REFRESH_COMMIT}", "-f", f"tree={tree}",
+             "-f", f"parents[]={sha}", "--jq", ".sha").stdout.strip()
+    gh("api", "-X", "PATCH", f"repos/{full}/git/refs/heads/{branch}", "-f", f"sha={new}")
+
+
 def refresh_description(full, pr):
     """An open sync pull request (PR, a row of `gh pr list`) whose
     description is an older run's fixed text, with no DESCRIBED marker,
@@ -1760,15 +1778,23 @@ def refresh_description(full, pr):
     head already reviewed reuses that verdict with the description
     unchecked, so the push is what gets the new description reviewed. A
     body with the marker is left as it is, so no run pays for a second
-    review. True when it wrote it; a read or a write that fails is said and
-    changes nothing more, and the next run tries again."""
+    review. The body written again carries REFRESHED too: one with it whose
+    commits hold no REFRESH_COMMIT (the commit failed after the edit) gets
+    only its empty commit on the next run. True when it wrote it; a read or
+    a write that fails is said and changes nothing more, and the next run
+    tries again."""
     try:
         view = json.loads(gh("pr", "view", str(pr.get("number") or pr["headRefName"]), "--repo", full,
-                             "--json", "files,baseRefName,headRefName,body,number").stdout)
+                             "--json", "files,baseRefName,headRefName,body,number,commits").stdout)
         body = view.get("body") or ""
-        if DESCRIBED in body:
-            return False
         branch, default = view["headRefName"], view["baseRefName"]
+        if DESCRIBED in body:
+            committed = any((c or {}).get("messageHeadline") == REFRESH_COMMIT for c in view.get("commits") or [])
+            if REFRESHED not in body or committed:
+                return False
+            review_commit(full, branch)
+            print(f"  the empty commit for its description's review, made again: {full}#{view['number']}")
+            return True
         kind = next((k for k in SYNC_KINDS if branch.endswith(k)), None)
         closes = re.search(r"^Closes #([0-9]+)$", body.replace("\r", ""), re.M) or re.match(r"^[a-z]+/([0-9]+)-org-", branch)
         if kind is None or closes is None:
@@ -1779,13 +1805,9 @@ def refresh_description(full, pr):
         # A file removed is described as removed: its base is not read (a
         # binary .mo, #452, is no text).
         base = {p: read_at(full, default, p) for p in paths if head[p] is not None}
-        text = pr_description(kind, base, head, closes.group(1))
+        text = pr_description(kind, base, head, closes.group(1)).replace(DESCRIBED, f"{DESCRIBED}\n{REFRESHED}", 1)
         gh("pr", "edit", str(view["number"]), "--repo", full, "--body", text)
-        sha = json.loads(gh("api", f"repos/{full}/git/ref/heads/{branch}").stdout)["object"]["sha"]
-        tree = gh("api", f"repos/{full}/git/commits/{sha}", "--jq", ".tree.sha").stdout.strip()
-        new = gh("api", "-X", "POST", f"repos/{full}/git/commits", "-f", f"message={REFRESH_COMMIT}", "-f", f"tree={tree}",
-                 "-f", f"parents[]={sha}", "--jq", ".sha").stdout.strip()
-        gh("api", "-X", "PATCH", f"repos/{full}/git/refs/heads/{branch}", "-f", f"sha={new}")
+        review_commit(full, branch)
     except (RuntimeError, ValueError, KeyError, TypeError) as exc:
         print(f"  ::warning::{full}: the open sync pull request's description could not be written again ({str(exc)[:200]}); the next run tries again")
         return False

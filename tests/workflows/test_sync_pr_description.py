@@ -277,6 +277,41 @@ def test_c3_a_failed_read_edits_nothing(sync, stand_in, monkeypatch):
     assert edited(calls) == [] and not any(c[:2] == ("api", "-X") for c in calls)
 
 
+def test_c3_a_failed_review_commit_is_made_on_the_next_run(sync, stand_in, monkeypatch):
+    """The edit went through and the empty commit failed (a 5xx on the
+    commit): the next run finds the description written again but no
+    review commit among the pull request's commits, and makes only the
+    commit; once it is there, a run does nothing."""
+    pr = open_pr()
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    real = sync.gh
+
+    def down(*args, **kw):
+        if args[:4] == ("api", "-X", "POST", "repos/o/r/git/commits"):
+            calls.append(args)
+            raise RuntimeError("gh api: HTTP 502")
+        return real(*args, **kw)
+    monkeypatch.setattr(sync, "gh", down)
+    assert refreshes(sync, calls, pr) is False
+    assert len(edited(calls)) == 1 and not any(c[:3] == ("api", "-X", "PATCH") for c in calls)
+    pr = dict(pr, body=edited(calls)[0], commits=[{"messageHeadline": "chore: sync"}])
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    assert refreshes(sync, calls, pr) is True
+    assert edited(calls) == []
+    assert any(c[:4] == ("api", "-X", "POST", "repos/o/r/git/commits") for c in calls)
+    assert any(c[:4] == ("api", "-X", "PATCH", "repos/o/r/git/refs/heads/chore/7-org-shared-files") for c in calls)
+    pr = dict(pr, commits=pr["commits"] + [{"messageHeadline": sync.REFRESH_COMMIT}])
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    assert refreshes(sync, calls, pr) is False
+    assert edited(calls) == [] and not any(c[:2] == ("api", "-X") for c in calls)
+
+
+def test_c2_lines_that_look_like_diff_headers_are_counted(sync):
+    said = sync.describe_lines("a\n++x\n", "---\na\n")
+    assert said.startswith("1 line added and 1 removed"), said
+    assert "+ `---`" in said and "− `++x`" in said, said
+
+
 def test_c3_the_next_run_finds_it_and_opens_nothing_new(sync, stand_in, monkeypatch):
     pr = open_pr()
     calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
