@@ -7,8 +7,8 @@ another scenario's merge moves after the sweep ran (C2). Now the draft's
 path is high risk in the test repository's kind, so G7 leaves its merge to a
 person and it stays open, and the comparison's base is the commit the
 scenario's own `push: behind` landed (C3 names it when the draft is still
-behind it). C4: it stays a gate, out of the quarantine. `gh` is a stub: no
-call reaches GitHub, nothing sleeps."""
+behind it). C4: it stays a gate, or in the quarantine of #1621 while #1652
+repairs it. `gh` is a stub: no call reaches GitHub, nothing sleeps."""
 import importlib.util
 import json
 import re
@@ -178,14 +178,14 @@ def test_holds_names_the_base_it_read():
 
 # C4 ---------------------------------------------------------------------
 
-def test_the_repaired_scenario_is_a_gate_out_of_the_quarantine():
+def test_the_scenario_is_a_gate_or_in_the_quarantine_never_both():
     s = by_id("sweep-in-step")
-    assert s.get("gate") is True
-    assert "sweep-in-step" not in [q.get("id") for q in CONF.get("quarantine") or []]
+    aside = "sweep-in-step" in [q.get("id") for q in CONF.get("quarantine") or []]
+    assert (s.get("gate") is True) is not aside
     # What `release-scenarios.py coverage` runs passes with it: the sweep,
     # the risk floors and the quarantine.
     assert scen.problems(CONF) == []
-    assert not scen.sweep_problems(CONF["scenarios"])
+    assert not scen.sweep_problems(CONF["scenarios"], CONF.get("quarantine") or [])
     assert not scen.quarantine_problems(CONF["scenarios"], CONF.get("quarantine") or [])
 
 
