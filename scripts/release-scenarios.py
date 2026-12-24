@@ -54,7 +54,9 @@ n}, how many comments carry it, #696), `pull` (`closes`,
 #699), patterns; `false` for none that closes it, #713; `behind`, true or
 false, behind or not, #1445: of the commit the scenario's `push: behind`
 landed when it has one, so a later commit on main does not count, else of
-main, #1629), `sweep` (#1445: `success`, what the
+main, #1629; #1652: read whether or not it merged, the pull request it saw
+read by its number once the issue lists it no more, and a merged one in
+step when its merge commit holds the landed commit), `sweep` (#1445: `success`, what the
 central repository's sweeps of the test repository since the scenario
 began concluded, `sweep_conclusion`; at least one gating scenario expects
 it, `sweep_problems`: the scheduled sweep is still no pair to play, its

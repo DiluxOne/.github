@@ -209,3 +209,41 @@ def test_a_merge_commit_that_is_no_oid_is_not_read_and_fails_closed():
     assert seen["pull"]["behind"] is True
     assert compared(stub) == [f"{LANDED}...{HEAD}"]
     assert scen.holds(EXPECT, {**seen, "number": "5"})
+
+
+# C4 ---------------------------------------------------------------------
+
+def comment_above(text, marker):
+    """The comment lines right above `marker` in `text`."""
+    lines = text[:text.index(marker)].splitlines()
+    out = []
+    for line in reversed(lines):
+        if not line.strip().startswith("#"):
+            break
+        out.append(line.strip().lstrip("#").strip())
+    return " ".join(reversed(out))
+
+
+def test_the_repaired_scenario_is_a_gate_out_of_the_quarantine():
+    s = by_id("sweep-in-step")
+    assert s.get("gate") is True
+    assert "sweep-in-step" not in [q.get("id") for q in CONF.get("quarantine") or []]
+    assert scen.problems(CONF) == []
+    assert not scen.quarantine_problems(CONF["scenarios"], CONF.get("quarantine") or [])
+
+
+def test_the_coverage_command_passes():
+    import subprocess
+    got = subprocess.run([sys.executable, str(ROOT / "scripts/release-scenarios.py"), "coverage"], capture_output=True, text=True, cwd=ROOT)
+    assert got.returncode == 0, got.stdout + got.stderr
+
+
+def test_its_comments_no_longer_say_a_person_merges_its_draft():
+    said = comment_above((ROOT / "tests/release/scenarios.yml").read_text(), "  - id: sweep-in-step\n")
+    surface = comment_above((ROOT / "kinds/engine-test/surface.yml").read_text(), "high-risk:\n")
+    for text in (said, surface):
+        assert "leaves its merge to a person" not in text, text
+        assert "merged" in text, text
+    assert "whether or not it merged" in said
+    versioning = (ROOT / "docs/versioning.md").read_text()
+    assert "sweep-in-step" in versioning and "whether or not it merged" in versioning
