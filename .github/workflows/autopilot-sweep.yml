@@ -150,6 +150,10 @@ name: Autopilot in step with main
 # In a product, one whose review was asked for by editing its description
 # has its head's last pipeline run run again, once per ask, as no run
 # follows the edit there (#1595, the same step).
+# One of the autopilot's own that a rule of the engine stopped under an older
+# release, or whose board asks for an acceptance its issue has, is decided
+# again once per release and head (#1546, scripts/autopilot.py sweep
+# engine-stops, the step "Decide again what an older release stopped").
 # An open, non-draft pull request whose required workflow did not start at
 # its head (#1500: its run ended in `startup_failure`, or there is none)
 # has that run re-run once, or, on the autopilot's own branch or an
@@ -897,6 +901,38 @@ jobs:
           grep -q '^def dependabot_red_apply' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref take no Dependabot pull request."; exit 0; }
           GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py dependabot-red --apply \
             || { echo "::error::$REPO: a red Dependabot pull request could not be taken; the next sweep tries again."; exit 1; }
+
+      # #1546: after a release, an open pull request of the autopilot's own
+      # that a rule of the engine stopped (`needs-human`, `stop_kind` on its
+      # board: g6, g7 or the runs cap; one from before it, from its stop
+      # comment) under an older release is decided again, once per release
+      # and head (`stop_swept_ref`, `stop_swept_head`). The cap is counted
+      # here with this policy: below it, `needs-human` comes off and
+      # `autopilot:continue` goes on its accepted issue, never one claimed or
+      # with a run in progress. For g7 the next step runs the decision again,
+      # for g6 a full review is asked, and the gate that passes takes the
+      # label off (`stop-clear`). One that conflicts with main goes to the
+      # round that merges it. Only a label the bot added comes off. A board that
+      # asks for `accepted` on an issue already accepted is corrected.
+      - name: Decide again what an older release stopped
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1546 decide no stop again.
+          grep -q '^def sweep_engine_stops' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref decide no stop again."; exit 0; }
+          latest=$(python3 .dx-central/scripts/engine-ref.py latest) || { echo "::warning::The latest release could not be read: no stop is decided again this hour."; exit 0; }
+          # Its own policy: the runs cap and the lanes that accept. None is an
+          # empty one; one that cannot be read decides nothing this hour.
+          if ! gh api "repos/$REPO/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/stops-autonomy.yml" 2> "$RUNNER_TEMP/stops-autonomy.err"; then
+            grep -q "HTTP 404" "$RUNNER_TEMP/stops-autonomy.err" || { echo "::error::$REPO: its .github/autonomy.yml could not be read; the next sweep tries again."; exit 1; }
+            : > "$RUNNER_TEMP/stops-autonomy.yml"
+          fi
+          LATEST_REF="$latest" GITHUB_REPOSITORY="$REPO" REPO_AUTONOMY="$RUNNER_TEMP/stops-autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep engine-stops \
+            || { echo "::error::$REPO: a stop could not be decided again; the next sweep tries again."; exit 1; }
 
       # #1274: the merge decision runs again on an open, non-draft pull
       # request whose head's checks all finished green while GitHub still
