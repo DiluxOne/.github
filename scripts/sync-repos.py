@@ -1796,10 +1796,14 @@ def refresh_description(full, pr):
 def open_sync_pr(full, suffix, dry):
     """The open pull request of a sync run whose branch ends with SUFFIX,
     its description written again when it is an older one's
-    (refresh_description, not on a dry run); None when there is none."""
+    (refresh_description, not on a dry run nor a person's); None when there
+    is none."""
     open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName,number").stdout)
     pr = next((p for p in open_prs if p["headRefName"].endswith(suffix)), None)
-    if pr is not None and not dry:
+    # Only dilux-bot's run (by_git() false) writes it again: a person's
+    # empty commit through the API is not signed, the ruleset refuses it,
+    # and the description would then never be reviewed.
+    if pr is not None and not dry and not by_git():
         refresh_description(full, pr)
     return pr
 

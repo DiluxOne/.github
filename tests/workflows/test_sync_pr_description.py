@@ -307,3 +307,14 @@ def test_c4_a_sync_pull_request_the_review_finds_nothing_in_merges_with_no_perso
     assert ok is True, why
     held, why = autonomy.sync_merge(policy, issue, "o/r", "", run, dict(green, description_ok="false"))
     assert held is False and "description" in why
+
+
+def test_c3_only_the_bot_s_run_writes_it_again(sync, stand_in, monkeypatch):
+    """A person's run (by_git) and a dry run leave it to the daily drift run:
+    a person's empty commit through the API is not signed."""
+    pr = open_pr()
+    for dry, person in ((True, False), (False, True)):
+        calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+        monkeypatch.setattr(sync, "by_git", lambda env=None, person=person: person)
+        assert sync.open_sync_pr("o/r", "-org-shared-files", dry)["number"] == 8
+        assert edited(calls) == [] and not any(c[:2] == ("api", "-X") for c in calls)
