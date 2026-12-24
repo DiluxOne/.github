@@ -33,3 +33,17 @@ def test_c2_one_group_failing_cancels_none_waiting_or_playing():
     s = strategy()
     assert s.get("max-parallel") == 8
     assert s.get("fail-fast") is False
+
+
+def test_c3_a_group_that_waits_keeps_its_time():
+    j = jobs()
+    assert strategy().get("max-parallel") == 8
+    play = j["play"]
+    assert play["timeout-minutes"] == 60
+    step = next(st for st in play["steps"] if st.get("id") == "play")
+    assert step["timeout-minutes"] == 50
+    assert "--minutes 47" in step["run"]
+    act_env = next(st["env"] for st in j["act"]["steps"] if "SCENARIOS_TIMEOUT" in (st.get("env") or {}))
+    assert (act_env["SCENARIOS_TIMEOUT"], act_env["PLAY_TIMEOUT"]) == (60, 50)
+    # The timeouts of `back` and `act` stay as they are.
+    assert (j["back"]["timeout-minutes"], j["act"]["timeout-minutes"]) == (120, 90)
