@@ -171,3 +171,22 @@ def test_holds_names_the_base_it_read():
     assert scen.holds(expect, {"pull": {"behind": True, "behind_of": "main"}})[0] == "the pull request is still behind main"
     assert scen.holds(expect, {"pull": {"behind": True}})[0] == "the pull request is still behind main"
     assert scen.holds(expect, {"pull": {"behind": False, "behind_of": LANDED}}) == []
+
+
+# C4 ---------------------------------------------------------------------
+
+def test_the_repaired_scenario_is_a_gate_out_of_the_quarantine():
+    s = by_id("sweep-in-step")
+    assert s.get("gate") is True
+    assert "sweep-in-step" not in [q.get("id") for q in CONF.get("quarantine") or []]
+    # What `release-scenarios.py coverage` runs passes with it: the sweep,
+    # the risk floors and the quarantine.
+    assert scen.problems(CONF) == []
+    assert not scen.sweep_problems(CONF["scenarios"])
+    assert not scen.quarantine_problems(CONF["scenarios"], CONF.get("quarantine") or [])
+
+
+def test_the_coverage_command_passes():
+    import subprocess
+    got = subprocess.run([sys.executable, str(ROOT / "scripts/release-scenarios.py"), "coverage"], capture_output=True, text=True, cwd=ROOT)
+    assert got.returncode == 0, got.stdout + got.stderr
