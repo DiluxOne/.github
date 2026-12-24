@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1639,
+  "prd_sha256": "c92794be0ac32afd154060a5effd0765e904859af40ac47ed0d99c1cfff63f0f",
+  "prd": "### Problem\n\nA finished change is held because it did not touch a test it had no reason to touch. The only way round it is to edit the test for nothing, which makes the proof worse.\n\n### Scope\n\n- G6's reading of a criterion the sealed Spec marks as existing behaviour.\n- How the Spec's author is told to mark it, and the documentation of the rule.\n\n### Out of scope\n\n- A criterion of new or changed behaviour: its test must still be added or changed.\n- Which checks are required, and the test-first gate.\n\n### Acceptance criteria\n\nC1: Given a criterion the sealed Spec marks as existing behaviour, when its test exists on the base, is unchanged at the head and a required check that runs it concluded success there, then G6 takes the criterion as met.\nC2: Given the same criterion, when that check is not required, is pending, was skipped or did not succeed, then G6 does not take it as met.\nC3: Given a criterion with no such mark, when its test is not added or changed by the pull request, then G6 still answers that there is no test for it.\nC4: Given a pull request whose own description or files claim the mark and whose sealed Spec does not have it, when G6 runs, then the claim changes nothing.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T13:59:46Z",
+  "policy": "DiluxOne/.github@79271ee836298c3b3fdace8de976ad90027938ab",
+  "how": "own-bug"
+}
