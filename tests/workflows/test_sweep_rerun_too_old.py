@@ -5,6 +5,7 @@ the pull request (the default branch merged in, or one empty commit), the
 board says so, the old run is not asked for again, and the step does not
 fail. Any other 403 is reported as before."""
 import importlib.util
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -71,6 +72,8 @@ def apply(gh, steps, state=None, renew=True):
     # Only what differs from the defaults is passed, so the code as it was
     # fails on an assertion of what the bug breaks, not on a keyword.
     extra = dict({"state": state} if state else {}, **({} if renew else {"renew": False}))
+    takes = inspect.signature(ap.head_checks_apply).parameters
+    assert all(k in takes for k in extra), f"head_checks_apply takes no {sorted(set(extra) - set(takes))}"
     failed = ap.head_checks_apply("o/r", 5, 7, HEAD, steps, call=gh, board=lambda *a, **k: writes.append((a, k)), **extra)
     return failed, writes
 
@@ -147,15 +150,16 @@ def pr_item(board, head=HEAD):
 
 def test_c1_the_board_says_so(monkeypatch):
     monkeypatch.setattr(waiting, "board_of", lambda item, read_all=None: (item["board"], True))
+    too_old_note = getattr(waiting, "too_old_note", lambda item: "")
     mark = {"head": HEAD, "ids": ["jobs/2"], "how": "update-branch", "url": "https://github.com/o/r/actions/runs/77/job/2",
             "checks": ["unit"], "why": "too old"}
-    note = waiting.too_old_note(pr_item({"rerun_too_old": mark}, head="c" * 40))
+    note = too_old_note(pr_item({"rerun_too_old": mark}, head="c" * 40))
     assert "`unit`" in note and mark["url"] in note and "too old for GitHub to run again" in note and "default branch merged in" in note
-    assert "one empty commit" in waiting.too_old_note(pr_item({"rerun_too_old": dict(mark, how="empty-commit")}, head="c" * 40))
-    assert "a push starts it" in waiting.too_old_note(pr_item({"rerun_too_old": dict(mark, how="none")}))
-    assert waiting.too_old_note(pr_item({"rerun_too_old": dict(mark, how="none")}, head="c" * 40)) == ""
-    assert waiting.too_old_note(pr_item({"rerun_too_old": dict(mark, url="javascript:x")})) == ""
-    assert waiting.too_old_note(pr_item({})) == ""
+    assert "one empty commit" in too_old_note(pr_item({"rerun_too_old": dict(mark, how="empty-commit")}, head="c" * 40))
+    assert "a push starts it" in too_old_note(pr_item({"rerun_too_old": dict(mark, how="none")}))
+    assert too_old_note(pr_item({"rerun_too_old": dict(mark, how="none")}, head="c" * 40)) == ""
+    assert too_old_note(pr_item({"rerun_too_old": dict(mark, url="javascript:x")})) == ""
+    assert too_old_note(pr_item({})) == ""
     # On the pull request's line of the waiting view.
     item = {"number": 5, "url": "https://github.com/o/r/pull/5", "isDraft": False, "author": {"login": "dilux-bot"},
             "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []}, "board": {"rerun_too_old": mark},
