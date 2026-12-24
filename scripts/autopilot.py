@@ -15198,6 +15198,10 @@ def _too_old_apply(repo, pr, head, old, state, call, board, renew):
     on stdout and `rerun_too_old` on the pull request's board. Returns
     ["rerun_too_old"] when the board could not be written, else []."""
     ids, checks = [], []
+    before = state.get("rerun_too_old") if isinstance(state, dict) else None
+    if isinstance(before, dict) and before.get("head") == head and isinstance(before.get("ids"), list):
+        # Those already refused at this head stay refused.
+        ids = [str(i) for i in before["ids"]][:100]
     for path, of, _ in old:
         ids.append("/".join(path.split("/")[:2]))
         for s in of:

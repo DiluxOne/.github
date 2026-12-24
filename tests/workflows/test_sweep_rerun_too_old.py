@@ -257,3 +257,11 @@ def test_c4_a_too_old_refusal_hides_no_other_failure_of_the_pass(monkeypatch):
     assert len(mark) == 1 and "runs/88" not in mark[0]["ids"] and "jobs/9" not in mark[0]["ids"], mark
     failed = ap.head_checks_apply("o/r", 5, 7, HEAD, steps, call=GitHub(dict(gh.refuse)), board=lambda *a, **k: None)
     assert failed == ["lint"]
+
+
+def test_c2_a_second_run_too_old_at_the_same_head_keeps_the_first():
+    first = {"head": HEAD, "ids": ["jobs/2", "runs/77"], "how": "none", "url": "https://github.com/o/r/actions/runs/77/job/2"}
+    gh = GitHub({"actions/jobs/5/rerun": TOO_OLD, "update-branch": UP_TO_DATE}, pr={"author": "someone", "labels": [], "cross": False})
+    failed, writes = apply(gh, steps_of(red("unit", 2), red("lint", 5, run=88)), state={"rerun_too_old": first})
+    assert failed == [] and not gh.posted("actions/jobs/2/rerun")
+    assert {"jobs/2", "runs/77", "jobs/5", "runs/88"} <= set(too_old_of(writes)["ids"])
