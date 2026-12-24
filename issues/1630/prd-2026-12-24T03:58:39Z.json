@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1630,
+  "prd_sha256": "8d7d0e379d084259d483ccc52f69bbb2e381d526a8692d0e9f0289fa800223d0",
+  "prd": "### Problem\n\nThe engine spends a good part of its hourly budget on calls that change nothing. When it runs out, every repository stops at once.\n\n### Scope\n\n- The reads of the runs in progress that look for one issue's autopilot run.\n- The writes of a board and of the \"What waits\" issue whose text did not change, and the size of the comment pages.\n- The #802 migration step of the sweep.\n- What a refused call leaves in the log.\n\n### Out of scope\n\n- Which token each call uses.\n- What a board or the \"What waits\" issue says, and who is mentioned.\n- Any gate, lane, permission or limit.\n\n### Acceptance criteria\n\nC1: Given a sweep over a repository with several accepted issues and several runs in progress, when it looks for each issue's autopilot run, then each run's jobs are read once in that pass, and the state is read again just before a new run is started.\nC2: Given a board whose rendered text is the one already on GitHub, when a job writes it, then no write is made and the state it returns is the same as today.\nC3: Given an item with more than 30 comments, when its board is read, then the comments are asked for 100 at a time.\nC4: Given a \"What waits\" text equal to the one already published, when the view is published, then neither the issue nor its label is written.\nC5: Given no open issue or pull request of the organisation's repositories with a label the #802 migration moves, when the sweep runs, then it makes no search for them.\nC6: Given a call that GitHub refuses for a rate limit, when the wrapper handles it, then the log has the resource, the limit, the remaining and the reset that the refused answer carries, and no token.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T03:58:39Z",
+  "policy": "DiluxOne/.github@ebc9f2685f6bdc1c19f979c29c2ba701e783665d",
+  "how": "own-bug"
+}
