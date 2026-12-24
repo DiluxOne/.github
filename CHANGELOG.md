@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.54.1](https://github.com/DiluxOne/.github/releases/tag/v7.54.1) · 2026-12-23
+
+### Fixes
+
+- the sweep re-runs a check that only gathers results, not the suite… ([#1599](https://github.com/DiluxOne/.github/pull/1599))
+
 ## [7.54.0](https://github.com/DiluxOne/.github/releases/tag/v7.54.0) · 2026-12-23
 
 ### Features
 
 - separate identities: dilux-gate gives the merge verdict, dilux-re… ([#1571](https://github.com/DiluxOne/.github/pull/1571))
+
+### Maintenance
+
+- release v7.54.0 ([#1604](https://github.com/DiluxOne/.github/pull/1604))
 
 ## [7.53.0](https://github.com/DiluxOne/.github/releases/tag/v7.53.0) · 2026-12-23
 

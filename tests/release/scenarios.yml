@@ -587,6 +587,21 @@ scenarios:
     steps: [{until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}},
             {until: {pull: {closes: true, body: "\\[x\\] \\*\\*C1\\*\\*"}}}, {push: behind}]
     expect: {pull: {closes: true}}
+  # #1445: the sweep, played through its called path. The draft is left
+  # behind main by a pull request of the scenario that merges, so the test
+  # repository's issues.yml `autopilot-sweep` (at v7-next) asks the central
+  # repository to sweep it. Only the sweep brings the draft in step
+  # (`pull.behind: false`), and its run for the test repository must end
+  # green (`sweep: success`): a sweep that reads no pull request fails its
+  # read step (#1437) or leaves the draft behind, and, a gate, stops the
+  # release.
+  - id: sweep-in-step
+    gate: true
+    minutes: 15
+    opens: {issue: {title: "feat: a greeting, swept", body: complete-feature}}
+    steps: [{until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}},
+            {until: {pull: {closes: true, body: "\\[x\\] \\*\\*C1\\*\\*"}}}, {push: behind}]
+    expect: {pull: {closes: true, behind: false}, sweep: success}
 
   # The review, the required checks and the merge queue.
   - id: review-changes-asked

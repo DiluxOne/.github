@@ -16369,13 +16369,14 @@ def main(argv):
         return 0
     if argv[:1] == ["closing-issue"]:
         # #1580: the first issue pull request PR closes (closing_refs), or
-        # nothing; exit 2, with a warning, when it could not be read.
+        # nothing; exit 2, with a warning, when it could not be read. With
+        # `--only` (#1605), nothing when it closes more than one.
         try:
             refs = pr_json(repo, pr, "closingIssuesReferences")["closingIssuesReferences"]
         except (RuntimeError, ValueError) as err:
             print(f"::warning::#{pr}: the issue it closes could not be read ({str(err)[:200]})", file=sys.stderr)
             return 2
-        print(refs[0]["number"] if refs else "")
+        print(refs[0]["number"] if refs and ("--only" not in argv or len(refs) == 1) else "")
         return 0
     if argv[:1] == ["unlinked-pr"]:
         # #1580: the autopilot's open pull request for issue NUMBER that

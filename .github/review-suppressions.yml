@@ -2,6 +2,16 @@
 # rules this repository accepts, each with its reason: {rule, file,
 # fingerprint, reason}. An entry with no reason suppresses nothing.
 suppressions:
+  # #1368: the families the engine proposes, org-drift.yml's family-proposal
+  # job, with the tokens the maintainer chose on the issue (option A).
+  - rule: zizmor.github-app
+    file: .github/workflows/org-drift.yml
+    fingerprint: 8e2816791b61
+    reason: "The code token spans the installation on purpose (option A, chosen by the maintainer on #1368): it asks for contents and metadata read alone, names no repository so none prints in this public log, and is minted on main alone; the job's only write token is narrowed to .families. The drift job's tokens of the same file span it for the sync and the check, as before."
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/family-proposal.py
+    fingerprint: ca7b519c1894
+    reason: "It runs this repository's own scripts/deciders.py with sys.executable, a fixed path and an argument list (no shell); the action is one of two literals and the logins go on stdin, never into the command."
   # #1178: the release lane's watch, moved out of release-lane.yml into a
   # workflow of its own with the same tokens and checkout it had there.
   - rule: zizmor.dangerous-triggers

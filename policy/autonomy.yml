@@ -97,6 +97,9 @@ budgets-usd:
   autopilot-fix: 10
   security-fix: 10
   review-per-pr: 20
+  # The model that turns a maintainer's words into edits of the proposed
+  # families' table, per run (#1368): it runs only on a decider's new words.
+  families-proposal: 1
 
 # A large Feature split into parts (#1357, scripts/split.py): after its
 # Spec and before any code, an accepted Feature with more than

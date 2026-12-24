@@ -68,6 +68,15 @@ exclude:
 #                  the coherence check (scripts/agent-instructions.py) does
 #                  not ask it for an AGENTS.md and a CLAUDE.md, nor reads
 #                  its instructions. Absent, it is one agents work in.
+#   canary         `true` on one or two repositories at most (#1445): they
+#                  get a release first. Their callers call the engine at
+#                  `@v7-canary` (scripts/sync-repos.py writes them so, once
+#                  a release made that tag); a release moves `v7-canary`
+#                  first, the release watch reads their runs for org.yml
+#                  `release.canary-watch-minutes`, and `v7` moves for every
+#                  other repository only once they stayed green. Never the
+#                  test repository, this one or one `no-workflows` names.
+#                  None named: a release moves `v7` at once, as before.
 # scripts/repos-config.py check holds this to its schema: known kinds, known
 # roles, paths of one repository that never overlap, known attributes.
 repos:
