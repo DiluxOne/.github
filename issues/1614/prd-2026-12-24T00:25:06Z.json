@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1614,
+  "prd_sha256": "224eb568f5a58f8e49ad5e42f7a8920bb14ae9a06770a0a184ccc2ef76ed6076",
+  "prd": "### Problem\n\nThe steps that bring a stopped or stale pull request back by themselves do not run in the repository that has the most of them, so its green pull requests wait for a person.\n\n### Scope\n\n- The time limit of the `sweep` job in `autopilot-sweep.yml`, and the `TIMEOUT` of its waiting `gh`, become 45 minutes.\n- The job's time stays under the hour its App token lasts, held by a test.\n\n### Out of scope\n\n- Making the sweep's steps cheaper in API calls or in time.\n- The order of the sweep's steps.\n- How often the sweep runs.\n\n### Acceptance criteria\n\nC1: Given the `sweep` job of `autopilot-sweep.yml`, when its workflow is read, then its time limit is 45 minutes.\nC2: Given the `sweep` job, when its waiting `gh` is installed, then the time it is told is the job's own limit.\nC3: Given the `sweep` job, when its time limit is read, then it is at least 10 minutes under the 60 that its App token lasts.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T00:25:06Z",
+  "policy": "DiluxOne/.github@17cac022585c4e99a69499b2909cdc06c84119fc",
+  "how": "own-bug"
+}
