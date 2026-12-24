@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1626,
+  "prd_sha256": "bcab893df3c6339b0e031118b06baa9116e73020c1496ed68266b13d9ccbda25",
+  "prd": "### Problem\n\nA pull request with every check green cannot be merged until someone pushes a commit or runs a job again by hand.\n\n### Scope\n\n- The workflows whose end makes `Merge verdict` be decided again.\n\n### Out of scope\n\n- How the verdict is decided, which checks it reads, its key and its environment.\n- Requiring the verdict in other repositories.\n\n### Acceptance criteria\n\nC1: Given a head whose verdict failed only on the conventions check, when \"Pull request edited\" ends with that check green on the same head, then `Merge verdict` is decided again and passes.\nC2: Given a run of \"Pull request edited\" that ends with a required check still failed, when the verdict is decided again, then it stays failed and names that check.\nC3: Given the change, when the workflow's permissions and environment are compared with today's, then they are the same.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T02:12:06Z",
+  "policy": "DiluxOne/.github@3d27f72749b1743173390c4c906f05dd0c2d4482",
+  "how": "own-bug"
+}
