@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1654,
+  "prd_sha256": "192152af43a6d5131069c6ac73368e6acfa676173880ca27ac7bc2f415933df9",
+  "prd": "### Problem\n\nA dependency update, possibly a security one, disappears from the open pull requests with no code that carries it.\n\n### Scope\n\n- When the `dependabot-red` lane closes Dependabot's pull request as superseded.\n\n### Out of scope\n\n- The push that is rejected (#1494) and the update worked twice (#1525).\n\n### Acceptance criteria\n\nC1: Given an autopilot pull request of the lane with no changed files, when the sweep runs, then Dependabot's pull request stays open.\nC2: Given an autopilot pull request of the lane that changes files, when the sweep runs, then Dependabot's pull request is closed as superseded, as today.\nC3: Given that the changed files could not be read, when the sweep runs, then Dependabot's pull request stays open.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T17:54:07Z",
+  "policy": "DiluxOne/.github@9517cefe3acb9b977822d9ba4f2a8a134d10895e",
+  "how": "own-bug"
+}
