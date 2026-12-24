@@ -45,7 +45,8 @@ name: Autopilot in step with main
 # the checks at its head read with every attempt and every page (#1392,
 # #1440: autopilot.py head-checks, its base branch's required checks, the
 # head's check runs and workflow runs; a read that cannot follow every page
-# is said, with what it read of how many, and nothing starts for it): a check cancelled or timed out with no test failed, or
+# is said, with what it read of how many, and nothing starts for it; the
+# engine's own merge verdict is left out, #1651): a check cancelled or timed out with no test failed, or
 # failed on an error of the runner, or required and absent with nothing
 # queued or running (its cancelled run re-run whole), runs again, the first
 # run and two more; a failed one runs once more (two or more of one run,
@@ -211,6 +212,14 @@ name: Autopilot in step with main
 # board's `release_wait`, written by issue-accepted.yml's `release` job) is
 # read again each sweep ("Start a waiting release"), and once nothing is
 # left dilux-bot adds `autopilot:continue`, which starts that job again.
+#
+# A parent split into parts (#1357, scripts/split.py end) opens no pull
+# request: each sweep reads its parts' states and costs from each row's own
+# repository (a state that cannot be read is unknown, and asked again),
+# leaves the parts whose blockers merged to the start pass below, asks once
+# on its board at the cost cap or for a part closed without merging, and,
+# once every part merged, validates each criterion on main: the parent
+# closes as completed, or one more part opens with what is missing.
 #
 # It runs none of the caller's code: the engine's scripts, cloned at the
 # commit this workflow runs from (job.workflow_sha) into .dx-central.
@@ -1104,9 +1113,34 @@ jobs:
           esac
           failed=""
           mkdir -p "$RUNNER_TEMP/prs"
+          # A repository's .github/autonomy.yml and review policy, once per
+          # repository, in `$conf`: none is an empty one; one that cannot be
+          # read is listed in `$conf/unreadable` (fails closed).
+          repo_conf() {
+            conf="$RUNNER_TEMP/conf/${1//\//_}"
+            [ ! -d "$conf" ] || return 0
+            mkdir -p "$conf"
+            for f in autonomy review-policy; do
+              gh api "repos/$1/contents/.github/$f.yml" -H "Accept: application/vnd.github.raw" > "$conf/$f.yml" 2> "$conf/$f.err" && continue
+              : > "$conf/$f.yml"
+              grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
+            done
+          }
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
             board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; continue; }
+            # #1357: a parent split into parts opens no pull request: its
+            # parts' order and its end (scripts/split.py end), each part read
+            # from its row's own repository; the parts themselves start in
+            # this pass, as any accepted issue whose blockers are merged.
+            # Its limits are the repository's own, which may be lower (#1357).
+            if [ -f .dx-central/scripts/split.py ] && [ "$(jq '.split.parts? // [] | length' <<<"$board")" != 0 ]; then
+              repo_conf "$repo"
+              [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n's parts are not ordered."; continue; }
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/split.py end \
+                || { echo "::warning::$repo#$n: its parts could not be ordered; the next sweep asks again."; failed="$failed $repo#$n"; }
+              continue
+            fi
             # The cheap ones first: the passes above have it, or its lost
             # start was said already (#1438 C3).
             [ "$(jq -r '[.swept_said, .core_wait, .core_started, .rate_limited] | map(select(. != null and . != false and . != "" and . != [])) | length' <<<"$board")" = 0 ] || continue
@@ -1135,15 +1169,7 @@ jobs:
             # Bug starts only where it declares a way to reproduce one,
             # #377), once per repository. None is an empty one; one that
             # cannot be read starts nothing there (fails closed).
-            conf="$RUNNER_TEMP/conf/${repo//\//_}"
-            if [ ! -d "$conf" ]; then
-              mkdir -p "$conf"
-              for f in autonomy review-policy; do
-                gh api "repos/$repo/contents/.github/$f.yml" -H "Accept: application/vnd.github.raw" > "$conf/$f.yml" 2> "$conf/$f.err" && continue
-                : > "$conf/$f.yml"
-                grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
-              done
-            fi
+            repo_conf "$repo"
             [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n is not started."; continue; }
             # #1438: the one predicate of acceptance, whatever label, lane or
             # parent made it so; unread, it waits for the next sweep.
@@ -1238,12 +1264,15 @@ jobs:
               GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set dependency= >/dev/null \
                 || echo "::warning::$repo#$n's board: its dependency wait could not be cleared."
             fi
+            # #1357: its Type and its board's `split`, for a split's decision
+            # (`split`, a start) and a split parent's wait on its parts.
+            repositories=false; ! grep -q '^### Repositories' "$RUNNER_TEMP/body.md" || repositories=true
             jq -n --arg lane "$lane" --arg holder "$holder" --arg seal "$seal" --argjson ok "$ok" --arg may "$may" \
               --argjson taken "$taken" --argjson spec "$spec" --argjson labels "$labels" --argjson board "$board" \
-              --argjson blocked "$blocked" --arg repo "$repo" \
-              '{issue: {state: "OPEN", labels: $labels, asked: ($board.asked // null), blocked_by: $blocked,
+              --argjson blocked "$blocked" --arg repo "$repo" --arg type "$type" --argjson repositories "$repositories" \
+              '{issue: {state: "OPEN", labels: $labels, asked: ($board.asked // null), blocked_by: $blocked, type: $type, repositories: $repositories,
                         assignees: (if $holder == "" then [] else ["the person who holds it"] end)},
-                repo: $repo, lane: $lane, may_start: [$ok, $may], seal: $seal, spec: $spec,
+                repo: $repo, lane: $lane, may_start: [$ok, $may], seal: $seal, spec: $spec, split: ($board.split // null),
                 prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json" 2>/dev/null) \
               || { echo "::warning::$repo#$n: next-step could not say its next phase."; continue; }
@@ -1255,7 +1284,7 @@ jobs:
             fi
             busy=""
             case $(jq -r .action <<<"$step") in
-              spec|draft) busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)" ;;
+              spec|split|draft) busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)" ;;
             esac
             out=$(jq -n --argjson step "$step" --argjson board "$board" --argjson labels "$labels" --arg busy "$busy" \
               --slurpfile prs "$prs" --argjson number "$n" --argjson closed "${closed:-null}" \

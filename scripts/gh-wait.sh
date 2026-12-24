@@ -10,7 +10,8 @@
 # pull requests or issues (#1437), and auto-merge.yml's `decide` and the
 # `rate-limited` jobs of auto-merge.yml and claude-review.yml (#1533),
 # and the claims' and the boards' jobs that write (issue-claim.yml,
-# waiting-update.yml, #1588),
+# waiting-update.yml, #1588), and issue-triage.yml's `triage` and
+# issue-repro.yml's `write` and `report` (#1631),
 # installs this as the `gh` first on its PATH (`--install`), so the bash
 # steps and the Python scripts' gh calls all go through it:
 #
@@ -72,7 +73,27 @@
 #       MINUTES less 3 minutes), DX_RATE_NOTE ($RUNNER_TEMP/dx-gh/
 #       rate-limited) and DX_RATE_STATE ($RUNNER_TEMP/dx-gh/state) to
 #       $GITHUB_ENV.
+#       With DX_JOB_TOKEN in its step's environment (#1631: github.token,
+#       given to the `--install` step alone), it writes that token to
+#       $RUNNER_TEMP/dx-gh/job-token (0600) and only DX_JOB_TOKEN_FILE, the
+#       path, to $GITHUB_ENV.
 #   gh-wait.sh --test             its own checks, with a fake gh.
+#
+# The job's own token (#1631): one App's budget for every repository ran out
+# twice in two hours. Where --install got the job's token, a read-only call
+# whose target is the job's own repository ($GITHUB_REPOSITORY, named by
+# --repo, -R, GH_REPO, a URL or `repos/<own>/`: its issues, pull requests,
+# checks and runs) runs with it, for that call only; a write, a search, a
+# GraphQL call, another repository, any other resource and a call that names
+# no repository keep the step's GH_TOKEN, as before. After a write to an
+# issue or a pull request, reads of that object (of every one, when the
+# write does not name it) keep the step's token until the job ends
+# (DX_RATE_STATE/written). A read the job's token is refused (401, 403
+# "Resource not accessible by integration", a rate limit) runs again at
+# once with the step's token, with one log line; a 401 or a rate limit turns
+# the job's token off for the job, a 403 for that kind of resource
+# (DX_RATE_STATE/job-token-off). A 404 is gh's own, and a 5xx is tried again
+# as above, with the same token. `--spent` says how many calls used it.
 set -uo pipefail
 
 MARK="dx-gh-wait"
@@ -160,6 +181,166 @@ only_reads() {
     "") [ "$fields" -eq 0 ] && [ -z "$input" ] ;;
     *) return 1 ;;
   esac
+}
+
+lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# The job's own token (#1631), from the file --install wrote (never from a
+# variable a later step carries); nothing when there is none, when it is
+# the step's GH_TOKEN already, or when no DX_RATE_STATE keeps the job's
+# writes (C4 could not be kept).
+job_token() {
+  local f=${DX_JOB_TOKEN_FILE:-} t
+  [ -n "$f" ] && [ -r "$f" ] && [ -n "${DX_RATE_STATE:-}" ] || return 0
+  t=$(cat "$f" 2>/dev/null) || return 0
+  [ -n "$t" ] && [ "$t" != "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ] || return 0
+  printf %s "$t"
+}
+
+# What a gh call targets (#1631): `<owner/repo>|<kind>|<number>`, each
+# empty when the arguments do not name it. The kind: issues, pulls, checks,
+# actions, graphql, or nothing (any other resource). The repository comes
+# from --repo/-R, a URL, `repos/<o>/<r>/` or GH_REPO; never gh's guess from
+# the git remote.
+target_of() {
+  local cmd=${1:-} a repo="" kind="" n="" ep="" rest
+  case $cmd in
+    issue|pr|run)
+      case $cmd in issue) kind=issues ;; pr) kind=pulls ;; run) kind=actions ;; esac
+      shift 2 2>/dev/null || shift $#
+      while [ $# -gt 0 ]; do
+        a=$1; shift
+        case $a in
+          -R|--repo) repo=${1:-}; shift ;;
+          --repo=*) repo=${a#--repo=} ;;
+          -R?*) repo=${a#-R} ;;
+          -q|--jq|-t|--template|--json|-b|--body|-F|--body-file|-T|--title|-l|--label|--add-label|--remove-label \
+            |-s|--state|-L|--limit|-S|--search|-A|--author|-a|--assignee|--add-assignee|--remove-assignee \
+            |-B|--base|-H|--head|-m|--milestone|-p|--project|--add-project|--remove-project|-r|--reviewer \
+            |--add-reviewer|--remove-reviewer|--reason|--comment|--subject|--workflow|--branch|--user|--event \
+            |--commit|--status|--job|--app|--mention|--created|--match-head-commit) shift ;;
+          -*) ;;
+          *)
+            [ -z "$n" ] || continue
+            case $a in
+              https://github.com/*/*/issues/*|https://github.com/*/*/pull/*)
+                rest=${a#https://github.com/}; repo=$(printf %s "$rest" | cut -d/ -f1-2)
+                n=$(printf %s "$rest" | cut -d/ -f4) ;;
+              *) n=$a ;;
+            esac ;;
+        esac
+      done
+      case $n in *[!0-9]*) n="" ;; esac
+      [ "$cmd" != run ] || n=""
+      [ -n "$repo" ] || repo=${GH_REPO:-} ;;
+    api)
+      shift
+      while [ $# -gt 0 ]; do
+        a=$1; shift
+        case $a in
+          -X|--method|-f|-F|--field|--raw-field|--input|-H|--header|-q|--jq|-t|--template|-p|--preview|--hostname|--cache) shift ;;
+          -*) ;;
+          *) [ -n "$ep" ] || ep=$a ;;
+        esac
+      done
+      ep=${ep#/}; ep=${ep%%\?*}
+      case $ep in
+        graphql) kind=graphql ;;
+        repos/*/*/*)
+          rest=${ep#repos/}
+          repo=${rest%%/*}/$(printf %s "$rest" | cut -d/ -f2)
+          rest=$(printf %s "$rest" | cut -d/ -f3-)
+          [ "$repo" != "{owner}/{repo}" ] || repo=${GH_REPO:-}
+          case $rest in
+            issues|issues/*) kind=issues; n=${rest#issues}; n=${n#/}; n=${n%%/*} ;;
+            pulls|pulls/*) kind=pulls; n=${rest#pulls}; n=${n#/}; n=${n%%/*} ;;
+            commits/*/check-runs|commits/*/check-runs/*|commits/*/check-suites|commits/*/check-suites/*\
+              |commits/*/status|commits/*/statuses|check-runs|check-runs/*|check-suites|check-suites/*) kind=checks ;;
+            actions/runs|actions/runs/*|actions/jobs|actions/jobs/*) kind=actions ;;
+          esac
+          case $n in *[!0-9]*) n="" ;; esac ;;
+      esac ;;
+  esac
+  printf '%s|%s|%s\n' "$repo" "$kind" "$n"
+}
+
+# Whether a call is a read of the job's own repository that the job's
+# token makes (#1631): a read (`only_reads`, never widened by
+# DX_SERVER_RETRY_WRITES) of $GITHUB_REPOSITORY's issues, pull requests,
+# checks or runs.
+own_read() {
+  local feed=$1 tgt=$2; shift 2
+  local repo=${tgt%%|*} kind
+  kind=${tgt#*|}; kind=${kind%%|*}
+  case "${1:-} ${2:-}" in
+    "issue view"|"issue list"|"pr view"|"pr list"|"pr diff"|"pr checks"|"run view"|"run list") ;;
+    api\ *) ;;
+    *) return 1 ;;
+  esac
+  case $kind in issues|pulls|checks|actions) ;; *) return 1 ;; esac
+  [ -n "$repo" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ "$(lower "$repo")" = "$(lower "$GITHUB_REPOSITORY")" ] || return 1
+  DX_SERVER_RETRY_WRITES='' only_reads "$feed" "$@"
+}
+
+# Why the job's token was refused a read (#1631), or nothing: "401" (bad
+# credentials), "rate limit" (a primary or secondary answer of limit_of) or
+# "403 not accessible" (its grants do not reach the resource). A 404 or a
+# 5xx is no refusal: gh's own answer, or tried again as today.
+job_refused() {
+  local err=$1 out=$2
+  if grep -qE 'HTTP 401\b|Bad credentials' "$err" 2>/dev/null \
+    || grep -qiE '"message": *"Bad credentials' "$out" 2>/dev/null; then echo 401; return 0; fi
+  case $(limit_of "$err" "$out") in primary|secondary) echo "rate limit"; return 0 ;; esac
+  if grep -q 'Resource not accessible by integration' "$err" 2>/dev/null \
+    || grep -qiE '"message": *"Resource not accessible by integration' "$out" 2>/dev/null; then echo "403 not accessible"; fi
+}
+
+# The job's token off (#1631): for the rest of the job after a 401 or a
+# rate limit (`*`), for that kind of resource only after a 403, so a job
+# granted `checks: read` but no `pull-requests: read` still reads its checks.
+job_token_off() {
+  local why=$1 kind=${2#*|}
+  kind=${kind%%|*}
+  case $why in 403*) ;; *) kind='*' ;; esac
+  printf '%s\n' "$kind" >> "$DX_RATE_STATE/job-token-off" 2>/dev/null || true
+}
+
+# A write's object (#1631 C4), to $DX_RATE_STATE/written: an issue's or a
+# pull request's number (they share their numbers), or `*` when the
+# arguments do not name it (a comment by its id, a new issue, a GraphQL
+# mutation). A write to the job's own repository, or to none named (gh's
+# guess is the job's own); never another's.
+note_write() {
+  local tgt=$1 repo=${1%%|*} kind n=${1##*|}
+  kind=${tgt#*|}; kind=${kind%%|*}
+  case $kind in
+    graphql) n='*' ;;
+    issues|pulls)
+      [ -z "$repo" ] || [ "$(lower "$repo")" = "$(lower "${GITHUB_REPOSITORY:-}")" ] || return 0
+      [ -n "$n" ] || n='*' ;;
+    *) return 0 ;;
+  esac
+  printf '%s\n' "$n" >> "$DX_RATE_STATE/written" 2>/dev/null || true
+}
+
+# Whether an issue or pull-request read is of no object this job wrote
+# (#1631 C4): a read of one written, of any after a `*`, or of a list or an
+# unnamed one after any write, is the step's token's. Checks and runs never are.
+not_written() {
+  local kind=${1#*|} n=${1##*|} w="${DX_RATE_STATE:-}/written"
+  kind=${kind%%|*}
+  case $kind in issues|pulls) ;; *) return 0 ;; esac
+  [ -s "$w" ] || return 0
+  [ -n "$n" ] || return 1
+  ! grep -qxF -e '*' -e "$n" "$w" 2>/dev/null
+}
+
+# Whether the job's token is still on for this target's kind.
+job_token_on() {
+  local kind=${1#*|} off="${DX_RATE_STATE:-}/job-token-off"
+  kind=${kind%%|*}
+  [ -f "$off" ] || return 0
+  ! grep -qxF -e '*' -e "$kind" "$off" 2>/dev/null
 }
 
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -254,8 +435,10 @@ spent() {
   local gh state=${DX_RATE_STATE:-} now="" calls=0 line key
   key=$(token_key)
   if [ -n "$state" ] && [ -f "$state/calls" ]; then calls=$(wc -c < "$state/calls" | tr -dc 0-9); fi
+  local jcalls=""
+  if [ -n "$state" ] && [ -f "$state/calls-job" ]; then jcalls=$(wc -c < "$state/calls-job" | tr -dc 0-9); fi
   if gh=$(real_gh); then now=$("$gh" api rate_limit 2>/dev/null) || now=""; fi
-  line=$(CALLS="${calls:-0}" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start-${key:-none}" 2>/dev/null)" python3 -c '
+  line=$(CALLS="${calls:-0}" JCALLS="$jcalls" NOW="$now" START="$( [ -n "$state" ] && cat "$state/start-${key:-none}" 2>/dev/null)" python3 -c '
 import json, os, time
 def core(text):
     try:
@@ -266,6 +449,8 @@ def core(text):
 calls = int(os.environ["CALLS"] or 0)
 now, start = core(os.environ["NOW"]), core(os.environ["START"])
 out = ["GitHub API: this job ran %d calls through gh." % calls]
+if os.environ.get("JCALLS"):
+    out[0] = out[0][:-1] + ", %d of them with the job\x27s own token (#1631), not the App\x27s." % int(os.environ["JCALLS"])
 c, g = now.get("core") or {}, now.get("graphql") or {}
 if "remaining" in c:
     reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(c.get("reset") or 0)))
@@ -289,6 +474,13 @@ print(" ".join(out))
   return 0
 }
 
+# Runs gh once, its stdin from $feed, its output into $tmp (run's).
+invoke() {
+  if [ "$feed" = /dev/stdin ]; then "$@" > "$tmp/out" 2> "$tmp/err"
+  else "$@" < "$feed" > "$tmp/out" 2> "$tmp/err"
+  fi
+}
+
 run() {
   local gh rc kind reset wait now deadline tries=0 stries=0 sfirst=0 status
   gh=$(real_gh) || { echo "gh-wait.sh: no gh on PATH but this wrapper." >&2; exit 127; }
@@ -299,12 +491,38 @@ run() {
   if reads_stdin "$@"; then cat > "$tmp/in"; feed="$tmp/in"; fi
   local reads=0
   if only_reads "$feed" "$@"; then reads=1; fi
+  # #1631: a read of the job's own repository runs with the job's token,
+  # for this call only; every other call with the step's GH_TOKEN.
+  local jt use=0 tgt=""
+  jt=$(job_token)
+  if [ -n "$jt" ]; then
+    tgt=$(target_of "$@")
+    if ! DX_SERVER_RETRY_WRITES='' only_reads "$feed" "$@"; then note_write "$tgt"; fi
+    if own_read "$feed" "$tgt" "$@" && job_token_on "$tgt" && not_written "$tgt"; then use=1; fi
+  fi
   note_start "$gh"
+  [ "$use" -eq 0 ] || GH_TOKEN=$jt note_start "$gh"
   while :; do
     rc=0
     [ -z "${DX_RATE_STATE:-}" ] || printf . >> "$DX_RATE_STATE/calls" 2>/dev/null || true
-    if [ "$feed" = /dev/stdin ]; then "$gh" "$@" > "$tmp/out" 2> "$tmp/err" || rc=$?
-    else "$gh" "$@" < "$feed" > "$tmp/out" 2> "$tmp/err" || rc=$?
+    if [ "$use" -eq 1 ]; then
+      printf . >> "$DX_RATE_STATE/calls-job" 2>/dev/null || true
+      GH_TOKEN=$jt invoke "$gh" "$@" || rc=$?
+    else
+      invoke "$gh" "$@" || rc=$?
+    fi
+    # #1631 C3: the job's token refused (401, 403 "not accessible", a rate
+    # limit): the same read again at once with the step's token, and the
+    # job's token off for the job (or for that kind, on a 403).
+    if [ "$use" -eq 1 ] && [ "$rc" -ne 0 ]; then
+      local why
+      why=$(job_refused "$tmp/err" "$tmp/out")
+      if [ -n "$why" ]; then
+        echo "gh: the job's token could not read \`gh ${1:-} ${2:-}…\` ($why): read again with the step's token." >&2
+        job_token_off "$why" "$tgt"
+        use=0
+        continue
+      fi
     fi
     kind=""
     [ "$rc" -eq 0 ] || kind=$(limit_of "$tmp/err" "$tmp/out")
@@ -376,6 +594,15 @@ install() {
     echo "DX_RATE_STATE=$dir/state"
   } >> "$GITHUB_ENV"
   mkdir -p "$dir/state"
+  # #1631: the job's own token (github.token, DX_JOB_TOKEN of this step
+  # alone) to a file of its own, 0600, outside the workspace; only its path
+  # to $GITHUB_ENV, so no later step carries the token in its environment.
+  if [ -n "${DX_JOB_TOKEN:-}" ]; then
+    rm -f "$dir/job-token"
+    ( umask 077 && printf %s "$DX_JOB_TOKEN" > "$dir/job-token" ) && chmod 600 "$dir/job-token" \
+      && echo "DX_JOB_TOKEN_FILE=$dir/job-token" >> "$GITHUB_ENV"
+    echo "gh reads this job's own repository with the job's own token (#1631)."
+  fi
   echo "gh waits on the API's rate limit in this job, until $(iso $(( $(date +%s) + minutes * 60 - 180 )))."
 }
 
@@ -384,7 +611,7 @@ self_test() {
   # The job's own note and deadline are never the self-test's (#962): a case
   # that gives up would write the job's note, and the job would believe the
   # API's rate limit spent.
-  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE DX_SERVER_NOTE DX_SERVER_LATER
+  unset DX_RATE_NOTE DX_RATE_DEADLINE DX_RATE_STATE DX_SERVER_NOTE DX_SERVER_LATER DX_JOB_TOKEN DX_JOB_TOKEN_FILE
   TMP_DIR=$(mktemp -d)
   trap 'rm -rf "$TMP_DIR"' EXIT
   t=$TMP_DIR
@@ -488,6 +715,22 @@ FAKE
   check "$(limit_of /dev/null "$t/o") $(limit_of "$t/e" /dev/null)" "server server" "a 5xx, in stderr or GitHub's JSON answer"
   printf 'body: HTTP 502 in an issue\n' > "$t/o"
   check "$(limit_of /dev/null "$t/o")" "" "a 5xx in an issue's text is not GitHub's answer"
+  # #1631: what a call targets, and which reads the job's token makes.
+  for c in "o/r|issues|5|issue view 5 --repo o/r" "o/r|pulls|5|pr diff https://github.com/o/r/pull/5" \
+           "o/r|pulls|5|api /repos/o/r/pulls/5/files?per_page=9" "o/r|issues||api repos/o/r/issues/comments/7" \
+           "o/r|checks||api repos/o/r/commits/abc/check-runs" "o/r|actions||run list -R o/r -L 9" \
+           "o/r|||api repos/o/r/contents/x" "|graphql||api graphql -f query=query{x}" "|pulls|2|pr view 2"; do
+    want=${c%|*}
+    # shellcheck disable=SC2086  # the arguments, split on purpose
+    check "$(GH_REPO='' target_of ${c##*|})" "$want" "target_of: ${c##*|}"
+  done
+  for c in "0|api repos/O/R/issues/1" "0|pr view 2 --repo o/r" "1|pr view 2" "1|pr view 2 -R x/y" \
+           "1|issue comment 1 -R o/r -b x" "1|api repos/o/r/issues -f title=x" "1|api repos/o/r/git/refs" "1|pr status -R o/r"; do
+    want=${c%%|*}; rc=0
+    # shellcheck disable=SC2086  # the arguments, split on purpose
+    GITHUB_REPOSITORY=o/r GH_REPO='' DX_SERVER_RETRY_WRITES=1 own_read /dev/null "$(GH_REPO='' target_of ${c#*|})" ${c#*|} || rc=1
+    check "$rc" "$want" "own_read: ${c#*|}"
+  done
   rc=0; reads_stdin api x -F "body=@-" || rc=1; check "$rc" 0 "body=@- reads stdin"
   rc=0; reads_stdin pr view 1 || rc=1; check "$rc" 1 "pr view reads none"
   [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
