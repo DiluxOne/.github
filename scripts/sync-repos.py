@@ -1840,7 +1840,9 @@ def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_bo
     its Type is Task, the lane's label (lane_text()). The pull request's
     description is written from its difference (pr_description(), #1643):
     PR_BODY is the run's own sentence, which goes before each file's
-    change."""
+    change; a PR_BODY that starts with a `## ` heading is a caller's whole
+    description (scripts/family-proposal.py), used as it is with the issue
+    it closes and the AI line."""
     full = f"{ORG}/{repo['name']}"
     # Read before anything is opened: a read that fails opens nothing.
     base = {path: read_at(full, default, path) for path, content in wanted.items() if content is not None}
@@ -1875,7 +1877,12 @@ def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_bo
         git_branch(full, default, branch, wanted, message_form)
     else:
         api_branch(full, default, branch, wanted, message_form)
-    pr_body = pr_description(branch_form.split("{}", 1)[1], base, wanted, number, pr_body)
+    if pr_body.startswith("## "):
+        # A caller's whole body (scripts/family-proposal.py: its own
+        # sections, a branch no SYNC_KINDS names) is used as it was.
+        pr_body = f"{pr_body}\n\nCloses #{number}\n\n🤖 AI-generated · scripts/sync-repos.py"
+    else:
+        pr_body = pr_description(branch_form.split("{}", 1)[1], base, wanted, number, pr_body)
     pr = gh("pr", "create", "--repo", full, "--base", default, "--head", branch,
             "--title", pr_title, "--body", pr_body).stdout.strip()
     print(f"  issue #{number} ({f'lane {LANE}: the policy accepts it' if lane else 'accept it'}) and {pr}")

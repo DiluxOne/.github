@@ -369,3 +369,30 @@ def test_c3_only_the_bot_s_run_writes_it_again(sync, stand_in, monkeypatch):
         monkeypatch.setattr(sync, "by_git", lambda env=None, person=person: person)
         assert sync.open_sync_pr("o/r", "-org-shared-files", dry)["number"] == 8
         assert edited(calls) == [] and not any(c[:2] == ("api", "-X") for c in calls)
+
+
+FAMILY_BODY = ("## 📝 What changes\n\nThe `## Repo family` section of `AGENTS.md`: what this repository offers and what it needs, "
+               "from its own code.\n\n## 💡 Why\n\nA maintainer accepted the organisation's families.")
+
+
+def test_a_caller_s_whole_body_is_kept_as_it_was(sync, stand_in):
+    """scripts/family-proposal.py passes a whole body (its own sections) and
+    a branch no SYNC_KINDS names: it is used as it was, each heading once,
+    with the issue it closes and the AI line."""
+    calls = stand_in({"AGENTS.md": "# AGENTS.md\n"})
+    sync.open_change({"name": "r"}, "main", {"AGENTS.md": "# AGENTS.md\n\n## Repo family\n\nOffers x.\n"},
+                     "Declare the repository's family", "PRD.", "docs/{}-repo-family",
+                     "docs: declare the repository's family", FAMILY_BODY, "docs: declare the repository's family in {}")
+    body = opened_body(calls)
+    assert body.count("## 📝 What changes") == 1 and body.count("## 💡 Why") == 1
+    assert body.startswith(FAMILY_BODY)
+    assert "as DiluxOne/.github keeps them" not in body
+    assert "Closes #7" in body.splitlines()
+    assert body.rstrip().endswith("🤖 AI-generated · scripts/sync-repos.py")
+
+
+def test_family_proposal_still_passes_a_whole_body():
+    """The fixture above is the family caller's: its body is the one
+    scripts/family-proposal.py passes."""
+    text = (ROOT / "scripts/family-proposal.py").read_text()
+    assert json.dumps(FAMILY_BODY, ensure_ascii=False) in text and '"docs/{}-repo-family"' in text
