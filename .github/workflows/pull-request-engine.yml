@@ -189,7 +189,10 @@ jobs:
       labels: ${{ needs.read.outputs.labels }}
       draft: ${{ needs.read.outputs.draft }}
       title: ${{ needs.read.outputs.title }}
-    secrets: inherit
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
 
   # #888: not on a run whose commit is no longer the head; #1533: not on a
   # review GitHub's API rate limit stopped (the hourly sweep re-runs it).
@@ -224,7 +227,8 @@ jobs:
       labels: ${{ needs.read.outputs.labels }}
       draft: ${{ needs.read.outputs.draft }}
       title: ${{ needs.read.outputs.title }}
-    secrets: inherit
+    secrets:
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
 
   # An autopilot pull request here (dilux-bot's own branch, never a fork's,
   # ready, at its head) gets one round of fixes (#504) as before #1610:
@@ -251,7 +255,10 @@ jobs:
       gates-run: ${{ format('{0}', github.event.workflow_run.id) }}
       description-ok: ${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}
       central-ref: main
-    secrets: inherit
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
 
   # What waits on whom (#564), after the review and the merge decision.
   waiting:

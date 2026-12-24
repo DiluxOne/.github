@@ -9,6 +9,7 @@ main's files. C3: a fork's gets no job that holds a secret."""
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -139,3 +140,11 @@ def test_c2_a_description_not_read_is_never_reviewed_as_empty(tmp_path, by_input
     assert done.returncode == code, done.stdout + done.stderr
     if not by_input:
         assert "the event's" in (tmp_path / "out").read_text(encoding="utf-8")
+
+
+def test_c2_each_call_gets_only_the_secrets_its_workflow_names():
+    for job, reusable in CALLS.items():
+        text = (WF / reusable).read_text(encoding="utf-8")
+        used = {n for n in re.findall(r"secrets\.([A-Z0-9_]+)", text)}
+        given = engine()[job]["secrets"]
+        assert given == {n: "${{ secrets.%s }}" % n for n in used}, job

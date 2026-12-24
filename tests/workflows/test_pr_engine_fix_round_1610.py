@@ -51,7 +51,7 @@ def test_c5_a_blocking_review_starts_the_round_with_no_persons_step():
     assert job["with"]["round-of"] == "${{ needs.read.outputs.round-of }}"
     assert job["with"]["head-sha"] == "${{ needs.read.outputs.head-sha }}"
     assert job["with"]["gates-run"] == "${{ format('{0}', github.event.workflow_run.id) }}"
-    assert job["with"]["central-ref"] == "main" and job["secrets"] == "inherit"
+    assert job["with"]["central-ref"] == "main" and job["secrets"]["DILUX_BOT_PRIVATE_KEY"]
     # No label, no approval, no environment: nothing waits on a person.
     assert "environment" not in job and "label" not in str(job["if"]).replace("labels", "")
 
