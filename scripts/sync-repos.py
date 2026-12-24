@@ -1288,8 +1288,8 @@ def sync_files(repo, conf, block, dry, part="files"):
         return
     suffix = {"files": "-org-shared-files", "dependabot": "-org-dependabot", "pre-pr": "-org-pre-pr"}[part]
     what = {"files": "shared files", "dependabot": "Dependabot file", "pre-pr": "make pre-pr"}[part]
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith(suffix) for p in open_prs):
+    # One open: its description written again when it is an older run's (#1643).
+    if open_sync_pr(full, suffix, dry) is not None:
         print(f"  a pull request for the {what} is already open; skipped")
         return
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
@@ -1746,6 +1746,64 @@ def read_at(full, ref, path):
     raise RuntimeError(f"could not read {path}: {out.stderr.strip()[:200]}")
 
 
+REFRESH_COMMIT = "chore: review the description written from its difference"
+
+
+def refresh_description(full, pr):
+    """An open sync pull request (PR, a row of `gh pr list`) whose
+    description is an older run's fixed text, with no DESCRIBED marker,
+    gets its description written again from its difference (#1643): its
+    files at its base and at its head, the issue it closes kept from its
+    old body (a `Closes #<n>` line) or else its branch's. Then one empty
+    commit through the API (GitHub signs it), on the sync run's own branch:
+    the organisation's required workflow reviews on a push, and an edit of a
+    head already reviewed reuses that verdict with the description
+    unchecked, so the push is what gets the new description reviewed. A
+    body with the marker is left as it is, so no run pays for a second
+    review. True when it wrote it; a read or a write that fails is said and
+    changes nothing more, and the next run tries again."""
+    try:
+        view = json.loads(gh("pr", "view", str(pr.get("number") or pr["headRefName"]), "--repo", full,
+                             "--json", "files,baseRefName,headRefName,body,number").stdout)
+        body = view.get("body") or ""
+        if DESCRIBED in body:
+            return False
+        branch, default = view["headRefName"], view["baseRefName"]
+        kind = next((k for k in SYNC_KINDS if branch.endswith(k)), None)
+        closes = re.search(r"^Closes #([0-9]+)$", body.replace("\r", ""), re.M) or re.match(r"^[a-z]+/([0-9]+)-org-", branch)
+        if kind is None or closes is None:
+            print(f"  ::warning::{full}#{view.get('number')}: not a sync pull request this script can describe; its description is left as it is")
+            return False
+        paths = [f["path"] for f in view.get("files") or []]
+        head = {p: read_at(full, branch, p) for p in paths}
+        # A file removed is described as removed: its base is not read (a
+        # binary .mo, #452, is no text).
+        base = {p: read_at(full, default, p) for p in paths if head[p] is not None}
+        text = pr_description(kind, base, head, closes.group(1))
+        gh("pr", "edit", str(view["number"]), "--repo", full, "--body", text)
+        sha = json.loads(gh("api", f"repos/{full}/git/ref/heads/{branch}").stdout)["object"]["sha"]
+        tree = gh("api", f"repos/{full}/git/commits/{sha}", "--jq", ".tree.sha").stdout.strip()
+        new = gh("api", "-X", "POST", f"repos/{full}/git/commits", "-f", f"message={REFRESH_COMMIT}", "-f", f"tree={tree}",
+                 "-f", f"parents[]={sha}", "--jq", ".sha").stdout.strip()
+        gh("api", "-X", "PATCH", f"repos/{full}/git/refs/heads/{branch}", "-f", f"sha={new}")
+    except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f"  ::warning::{full}: the open sync pull request's description could not be written again ({str(exc)[:200]}); the next run tries again")
+        return False
+    print(f"  its description written again from its difference, and one empty commit for its review: {full}#{view['number']}")
+    return True
+
+
+def open_sync_pr(full, suffix, dry):
+    """The open pull request of a sync run whose branch ends with SUFFIX,
+    its description written again when it is an older one's
+    (refresh_description, not on a dry run); None when there is none."""
+    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName,number").stdout)
+    pr = next((p for p in open_prs if p["headRefName"].endswith(suffix)), None)
+    if pr is not None and not dry:
+        refresh_description(full, pr)
+    return pr
+
+
 def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_body, message_form, mode=None):
     """An issue (Type Task) and a pull request that closes it, writing
     `wanted` ({path: content}) on the branch branch_form.format(<issue>),
@@ -1852,8 +1910,7 @@ def sync_i18n(repo, dry):
     if repo_kind(full, default) != "wordpress-plugin":
         print("  not a WordPress plugin: no translations to bring in step")
         return
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith("-org-i18n") for p in open_prs):
+    if open_sync_pr(full, "-org-i18n", dry) is not None:
         print("  a pull request for the translations is already open; skipped")
         return
 
@@ -1954,8 +2011,7 @@ def sync_callers(repo, conf, dry, diffs=True):
     added = {p: to_major(t, behind, current) for p, t in added.items()} if behind else added
     parsed_moved = {p: (t, parse_yaml(t)) for p, t in moved.items()}
     shared = shared_callers([(n, d, caller_for(dict(d, _name=n), parsed_moved, False)) for n, (_, d) in templates_for(kind, conf, major).items()])
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith("-org-workflow-callers") for p in open_prs):
+    if open_sync_pr(full, "-org-workflow-callers", dry) is not None:
         return callers_verdict(repo, "behind", "a pull request for the workflow callers is already open; skipped")
     owned = (conf.get("callers") or {}).get("repository-owned") or {}
     wanted, notes, stuck = {}, list(held), set()

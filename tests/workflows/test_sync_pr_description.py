@@ -181,3 +181,92 @@ def test_c2_a_long_list_is_cut(sync):
     wanted = {f"f{i}.txt": "x\n" for i in range(80)}
     body = describe(sync, "-org-shared-files", {}, wanted, 7)
     assert "… and 30 more files" in body and len(body) < 65536
+
+
+OLD = ("## 📝 What changes\n\nAGENTS.md as DiluxOne/.github keeps them for every repository.\n\n## 💡 Why\n\n"
+       "GitHub reads these only from the repository, so the organisation keeps them in step from one place.\n\n"
+       "Closes #7\n\n🤖 AI-generated · scripts/sync-repos.py")
+
+
+def open_pr(body=OLD, branch="chore/7-org-shared-files"):
+    return {"number": 8, "body": body, "headRefName": branch, "baseRefName": "main", "files": [{"path": "AGENTS.md"}]}
+
+
+def edited(calls):
+    edits = [c for c in calls if c[:2] == ("pr", "edit")]
+    return [c[c.index("--body") + 1] for c in edits]
+
+
+def refreshes(sync, calls, pr):
+    assert callable(getattr(sync, "refresh_description", None)), "sync-repos.py writes no open pull request's description again"
+    return sync.refresh_description("o/r", {"headRefName": pr["headRefName"], "number": pr["number"]})
+
+
+def test_c3_the_old_fixed_text_is_written_again_from_its_difference(sync, stand_in):
+    pr = open_pr()
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    assert refreshes(sync, calls, pr) is True
+    bodies = edited(calls)
+    assert len(bodies) == 1, calls
+    body = bodies[0]
+    assert "rule 3" in bullet(body, "AGENTS.md") and "A family is declared in two places" in bullet(body, "AGENTS.md")
+    assert "<!-- dx:sync-description -->" in body and "Closes #7" in body.splitlines()
+
+
+def test_c3_and_it_is_reviewed_again(sync, stand_in):
+    """The organisation's required workflow reviews on a push, never on an
+    edit alone (an edit of a head already reviewed reuses its verdict and
+    leaves the description unchecked): one empty commit, through the API so
+    GitHub signs it, after the edit, on the sync run's own branch."""
+    pr = open_pr()
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    refreshes(sync, calls, pr)
+    edit = next(i for i, c in enumerate(calls) if c[:2] == ("pr", "edit"))
+    post = next(i for i, c in enumerate(calls) if c[:4] == ("api", "-X", "POST", "repos/o/r/git/commits"))
+    patch = next(i for i, c in enumerate(calls) if c[:4] == ("api", "-X", "PATCH", "repos/o/r/git/refs/heads/chore/7-org-shared-files"))
+    assert edit < post < patch
+    message = next(a for a in calls[post] if a.startswith("message="))
+    assert len(message) - len("message=") <= 72 and message.startswith("message=chore")
+    assert f"tree={'t' * 40}" in calls[post] and f"parents[]={'b' * 40}" in calls[post]
+
+
+def test_c3_a_description_already_written_is_left_as_it_is(sync, stand_in):
+    pr = open_pr(body="## 📝 What changes\n\n- `AGENTS.md`: x\n\n<!-- dx:sync-description -->\n\nCloses #7")
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    assert refreshes(sync, calls, pr) is False
+    assert edited(calls) == [] and not any(c[:2] == ("api", "-X") for c in calls)
+
+
+def test_c3_the_issue_closed_is_the_old_body_s_else_the_branch_s(sync, stand_in):
+    pr = open_pr(body="Some text.\nIt says Closes #99 in a sentence.\nCloses #12")
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    refreshes(sync, calls, pr)
+    assert "Closes #12" in edited(calls)[0].splitlines() and "Closes #99" not in edited(calls)[0]
+    pr = open_pr(body="No closing line.", branch="chore/41-org-shared-files")
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    refreshes(sync, calls, pr)
+    assert "Closes #41" in edited(calls)[0].splitlines()
+
+
+def test_c3_a_failed_read_edits_nothing(sync, stand_in, monkeypatch):
+    pr = open_pr()
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    real = sync.gh
+
+    def limited(*args, **kw):
+        if args[0] == "api" and "/contents/" in args[1]:
+            calls.append(args)
+            return Out("", 1, "HTTP 403: API rate limit exceeded")
+        return real(*args, **kw)
+    monkeypatch.setattr(sync, "gh", limited)
+    assert refreshes(sync, calls, pr) is False
+    assert edited(calls) == [] and not any(c[:2] == ("api", "-X") for c in calls)
+
+
+def test_c3_the_next_run_finds_it_and_opens_nothing_new(sync, stand_in, monkeypatch):
+    pr = open_pr()
+    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    monkeypatch.setattr(sync, "repo_kind", lambda full, default: None)
+    sync.sync_files({"name": "r", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"}, {}, block(THREE), False)
+    assert len(edited(calls)) == 1 and "rule 3" in bullet(edited(calls)[0], "AGENTS.md")
+    assert not any(c[:2] in (("issue", "create"), ("pr", "create")) for c in calls)
