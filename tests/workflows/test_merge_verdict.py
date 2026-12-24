@@ -141,6 +141,9 @@ def test_it_decides_on_a_merge_group_as_on_a_pull_request():
 
 def test_the_verdict_goes_on_the_runs_head_the_groups_commit():
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert text.count("SHA: ${{ github.event.workflow_run.head_sha }}") == 2, "it reads and publishes on the run's head"
-    group = "${{ github.event.workflow_run.head_sha }}"
+    # #1610: the head comes from one step, `pr-run.py head`: the run's
+    # head_sha, or the engine's run's title, the pull request's head.
+    assert text.count("SHA: ${{ steps.head.outputs.sha }}") == 2, "it reads and publishes on the run's head"
+    assert "RUN_HEAD: ${{ github.event.workflow_run.head_sha }}" in text
+    group = "|| github.event.workflow_run.head_sha }}"
     assert workflow()["concurrency"]["group"].endswith(group)

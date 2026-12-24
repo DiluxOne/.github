@@ -33,6 +33,13 @@ the event's action.
                          engine's run); the one `start` posted (IDS) is
                          completed in place. On a fork's head (FORK=true),
                          the one check its review leaves today, skipped.
+  pr-run.py head         the head merge-verdict.yml decides on, from the
+                         completed run it runs on (WORKFLOW, TITLE, RUN_HEAD):
+                         the engine's run is titled by the pull request's
+                         head (its own head_sha is main's); any other run's
+                         head is its own. Writes `sha` to GITHUB_OUTPUT,
+                         empty when the engine's run was not a pull
+                         request's.
   pr-run.py --test
 
 A job of a `workflow_run` run reports on main's commit, never on the pull
@@ -183,6 +190,17 @@ def accept(number, action, pr, run, workflow, repo, jobs, bot):
         "round-of": m.group(1) if m else "",
     })
     return out
+
+
+ENGINE = "Pull request engine"
+
+
+def head_of(workflow, title, run_head):
+    """The head merge-verdict.yml decides on: the engine's run's title (a
+    commit's SHA, else nothing), any other run's head_sha. Pure."""
+    if workflow == ENGINE:
+        return title if re.fullmatch(r"[0-9a-f]{40}", str(title or "")) else ""
+    return str(run_head or "")
 
 
 def start_payload(head, run_url):
@@ -388,6 +406,9 @@ def self_test():
     ok("start: in progress on the head", (start_payload(sha, "u")["status"], start_payload(sha, "u")["name"]), ("in_progress", REVIEW_CHECK))
     ok("fork: the review skipped", [b["name"] for _, _, b in fork_payloads(sha, True, "u", 9)], [REVIEW_CHECK])
     ok("fork: the caller skipped when a gate failed", [b["conclusion"] for _, _, b in fork_payloads(sha, False, "u", 9)], ["skipped"])
+    ok("head: the engine's title", head_of(ENGINE, sha, "b" * 40), sha)
+    ok("head: not a pull request's", head_of(ENGINE, "not a pull request", "b" * 40), "")
+    ok("head: the pipeline's own", head_of("Pull request", "x", sha), sha)
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 
@@ -405,6 +426,11 @@ def main(argv):
             return 0
         if argv == ["mirror"]:
             return mirror(repo)
+        if argv == ["head"]:
+            sha = head_of(os.environ.get("WORKFLOW", ""), os.environ.get("TITLE", ""), os.environ.get("RUN_HEAD", ""))
+            write_outputs({"sha": sha})
+            print(f"the head: {sha or 'none (not a pull request)'}")
+            return 0
     except (Refused, OSError, RuntimeError, ValueError, KeyError) as err:
         print(f"::error::The pull request engine, refused: {err}. Nothing was done.")
         return 1

@@ -40,15 +40,16 @@ name: Pull request engine
 #                 G7 find them, and `Merge verdict` (merge-verdict.yml, on
 #                 this workflow's end too) reads them.
 #
-# The run's title is the head's SHA: merge-verdict.yml reads the head from
-# it (GitHub's `workflow_run.head_sha` of this run is main's).
+# The run's title is the head's SHA (on a pull request's run; "not a pull
+# request" otherwise): merge-verdict.yml reads the head from it
+# (pr-run.py head), GitHub's `workflow_run.head_sha` of this run being main's.
 
 on:
   workflow_run:
     workflows: ["Pull request", "Pull request edited"]
     types: [completed]
 
-run-name: ${{ github.event.workflow_run.head_sha }}
+run-name: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha || 'not a pull request' }}
 
 permissions: {}
 
