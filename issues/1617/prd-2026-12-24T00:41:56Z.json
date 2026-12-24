@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1617,
+  "prd_sha256": "8572755f78aa8fb3a346ff4e8f14048004d5e53465b2858c5f81d108e52797cf",
+  "prd": "### Problem\n\nEvery product stays on the previous release because of an open pull request of the engine, and the release's bug has no cause to find.\n\n### Scope\n\n- How the release watch judges the runs of the central repository.\n- The canaries' watch and the other repositories' runs are judged as today.\n\n### Out of scope\n\n- Moving `v7` to v7.54.1 again: the next release carries its change.\n- The cause of #1607's failure to start.\n\n### Acceptance criteria\n\nC1: Given the central repository is adopted and one of its runs ends in `startup_failure` after the move, when the watch reads it, then it moves nothing back.\nC2: Given the central repository is adopted and one of its runs fails in \"The items it could not read (#1437)\", when the watch reads it, then it moves `v7` back, as today.\nC3: Given another adopted repository's run that ends in `startup_failure` after the move, when the watch reads it, then it moves `v7` back, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-24T00:41:56Z",
+  "policy": "DiluxOne/.github@17cac022585c4e99a69499b2909cdc06c84119fc",
+  "how": "own-bug"
+}
