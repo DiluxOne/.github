@@ -125,6 +125,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    its verdict stayed behind such commits; of the autopilot's own with every
    criterion met, behind commits that change files too (#1593), within what
    a pull request's reviews may cost (`budgets-usd.review-per-pr`).
+   A verdict from before #1532 that judged the description against an
+   empty range (the review incremental, its head an empty commit that is
+   no merge, the description found not to match) gets one full review at
+   its head from the sweep too (#1539, `empty_rereview_head`), whose new
+   run decides it on the latest engine: a sync pull request's issue is then
+   accepted on the receipts when its named commit compares `ahead` or
+   `identical`, so no maintainer is asked to accept it.
    The autopilot's own pull request whose last review blocked is reviewed
    past that cap, so its fix round's push is read (#1062); a review there
    that finds again exactly what the previous one found stops it with
