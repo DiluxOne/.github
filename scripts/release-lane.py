@@ -1088,9 +1088,9 @@ def engine_failure(run_, central, before=None):
     event, not the engine); one whose earlier
     run is not in `before` (unread, or none) still is. A failed job in one
     of READ_STEPS is the engine's too (#1437); in the central repository's
-    own runs, which the watch reads for it alone (`central_own`, when the
-    central repository is not adopted), it is the only failure that
-    counts. Pure."""
+    own runs (`central_own`, adopted or not, #1617: a pull request there
+    runs its own workflow files, not the release's), it is the only
+    failure that counts. Pure."""
     if run_.get("central_own"):
         return run_.get("conclusion") == "failure" and any(
             isinstance(j, dict) and any(st in READ_STEPS for st in j.get("steps") or []) for j in run_.get("failed_jobs") or [])
@@ -1393,9 +1393,9 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
         # a quiet half hour: the last poll failing is an error.
         try:
             fulls = adopted(org_name, prop, read)
-            runs = [r for full in fulls for r in runs_since(full, since, read, before)]
-            if central not in fulls:
-                runs += [dict(r, central_own=True) for r in runs_since(central, since, read, before)]
+            runs = [r for full in fulls if full != central for r in runs_since(full, since, read, before)]
+            # Adopted or not (#1617): its pull requests run their own files.
+            runs += [dict(r, central_own=True) for r in runs_since(central, since, read, before)]
             failed = ""
         except (RuntimeError, ValueError) as err:
             runs, failed = [], str(err)

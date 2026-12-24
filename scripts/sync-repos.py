@@ -89,8 +89,10 @@ archived and not excluded in repos.yml:
             `all`.
   own-checks  a repository whose kind asks for it (kinds/<kind>/pack.yml,
             `own-checks`) gets a ruleset named "own checks" requiring its own
-            jobs' checks, from its last merged pull request; one that exists
-            is left as it is. Then its rulesets the organisation's cover
+            jobs' checks, from its last merged pull request, and the
+            integration checks its caller of plugin-tests-wp.yml runs
+            (#1517); one that exists only gains those it lacks (and the PHP
+            floor's, #1118). Then its rulesets the organisation's cover
             (another one on the default branch, a tag ruleset the same as the
             organisation's) are deleted. A repository whose repos.yml entry
             names its `required-checks` (#842; DiluxOne/.github: "Scripts
@@ -3274,6 +3276,51 @@ def pack_checks_unrequired(decl, required):
     return sorted(want)
 
 
+def caller_of(texts, workflow):
+    """(job id, its `with:`) of the first job of these workflow TEXTS that
+    calls WORKFLOW, a reusable workflow of the organisation (#1517); None
+    when none does. A text that does not parse is passed over. Pure."""
+    for text in texts or []:
+        try:
+            data = parse_yaml(text)
+        except ValueError:
+            continue
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        for job_id, job in (jobs or {}).items() if isinstance(jobs, dict) else []:
+            uses = str((job or {}).get("uses") or "") if isinstance(job, dict) else ""
+            if re.match(r"DiluxOne/\.github/\.github/workflows/" + re.escape(workflow) + r"@", uses):
+                given = job.get("with")
+                return str(job_id), (given if isinstance(given, dict) else {})
+    return None
+
+
+def integration_checks_of(texts):
+    """The integration checks the repository's caller of plugin-tests-wp.yml
+    runs (#1517, scripts/pre-pr.py integration_checks, from the plan CI
+    reads), single site first; [] when no workflow calls it, its
+    `integration` is false, or its inputs are ones CI refuses (CI then
+    fails them itself, and nothing would report the names)."""
+    pre_pr = _script("pre_pr", "pre-pr.py")
+    found = caller_of(texts, pre_pr.TESTS_WORKFLOW)
+    if found is None:
+        return []
+    try:
+        return pre_pr.integration_checks(found[1], found[0])
+    except ValueError:
+        return []
+
+
+def integration_checks_missing(mine, texts):
+    """The integration checks (integration_checks_of) the repository's "own
+    checks" (in MINE, its rulesets) does not require (#1517); [] when it
+    has no "own checks", which the sync creates with them."""
+    own = next((r for r in mine or [] if r.get("name") == OWN), None)
+    if own is None:
+        return []
+    have = set(required_checks(own))
+    return [c for c in integration_checks_of(texts) if c not in have]
+
+
 def report_pack_checks(full, name, mine):
     """Prints the pack's `check:` names that are not a required check of
     the repository under any of their names (#1391 C9, #1545): it fails
@@ -3292,17 +3339,31 @@ def sync_own_checks(repo, dry):
     """Creates "own checks" where the kind asks for it and there is none: the
     pack's jobs' checks on the last merged pull requests, plus every check
     the repository's old default-branch rulesets required that is not the
-    organisation pipeline's, so none is lost. Then deletes what superseded()
-    finds; a ruleset with a rule or a check nothing else carries stays."""
+    organisation pipeline's, so none is lost, and the integration checks its
+    caller of plugin-tests-wp.yml runs (#1517), which one that exists gains
+    too. Then deletes what superseded() finds; a ruleset with a rule or a
+    check nothing else carries stays."""
     full = f"{ORG}/{repo['name']}"
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     contexts = required_checks_of(repo["name"])
     if contexts:
         # #842: repos.yml says exactly what it requires; the pack's pick
-        # and its deletions are not this repository's.
+        # and its deletions are not this repository's. Its integration
+        # checks it leaves out (#1517) are said, never added: a report,
+        # so workflows that cannot be read hold nothing up.
+        try:
+            texts = workflow_texts(full)
+        except RuntimeError as err:
+            print(f"  its integration checks could not be read ({str(err)[:200]})")
+            texts = []
+        for check in integration_checks_of(texts):
+            if check not in contexts:
+                print(f"  \"{check}\" runs its integration tests and is not in its repos.yml `required-checks`: "
+                      "add it there for G7 to count them")
         sync_required_checks(full, contexts, rulesets(full), dry, required_verdict(repo["name"]))
         return
-    spec = own_checks_spec(full, default, workflow_texts(full))
+    texts = workflow_texts(full)
+    spec = own_checks_spec(full, default, texts)
     mine = rulesets(full)
     pipeline = pipeline_jobs()
     own = next((r for r in mine if r.get("name") == OWN), None)
@@ -3314,20 +3375,25 @@ def sync_own_checks(repo, dry):
         jobs = set(spec.get("jobs") or [])
         stale = set(below_php_floor(have, floor, jobs))
         back = below_floor_restored(have, floor, pack_php_minimum(full, default), jobs)
-        if stale or back:
+        # #1517: the integration jobs it runs, which G7 counts, are
+        # required too; added in the same PUT, never removed.
+        added = integration_checks_missing([own], texts)
+        if stale or back or added:
+            said = f"; requires {', '.join(added)}" if added else ""
             if dry:
-                print(f"  would set \"{OWN}\": drop {', '.join(sorted(stale)) or 'nothing'}; require again {', '.join(back) or 'nothing'}")
+                print(f"  would set \"{OWN}\": drop {', '.join(sorted(stale)) or 'nothing'}; require again {', '.join(back) or 'nothing'}"
+                      + (f"; require {', '.join(added)}" if added else ""))
             else:
                 gh("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-",
-                   input_text=json.dumps(with_contexts_back(without_contexts(own, stale), back)))
-                print(f"  \"{OWN}\": dropped {', '.join(sorted(stale)) or 'nothing'}; requires again {', '.join(back) or 'nothing'}")
+                   input_text=json.dumps(with_contexts_back(without_contexts(own, stale), back + added)))
+                print(f"  \"{OWN}\": dropped {', '.join(sorted(stale)) or 'nothing'}; requires again {', '.join(back) or 'nothing'}{said}")
     if spec and not any(r.get("name") == OWN for r in mine):
         # Only what an active ruleset required on the default branch: a
         # release branch's checks, or a disabled ruleset's, may never run there.
         old = {c for r in mine if r.get("target") == "branch" and r.get("enforcement") == "active"
                and set(((r.get("conditions") or {}).get("ref_name") or {}).get("include") or ["none"]) <= MAIN_REFS
                for c in required_checks(r) if c.split(" / ", 1)[0] not in pipeline}
-        contexts = sorted(set(own_contexts(recent_check_names(full), spec)) | old)
+        contexts = sorted(set(own_contexts(recent_check_names(full), spec)) | old | set(integration_checks_of(texts)))
         # Checks the last pull requests ran before the PHP floor rose.
         stale = set(below_php_floor(contexts, php_floor_of(full, default), set(spec.get("jobs") or [])))
         contexts = [c for c in contexts if c not in stale]
@@ -4227,6 +4293,12 @@ def drift(repo, conf, labels, block, current=0):
             found.append(f"its \"{OWN}\" ruleset does not require exactly {', '.join(wanted)}{also} (repos.yml `required-checks`, `sync-repos.py own-checks`)")
         elif mine is not None and own_checks_spec(full, default, texts) and not any(r.get("name") == OWN for r in mine):
             found.append(f"no \"{OWN}\" ruleset: nothing requires its own jobs' checks (`sync-repos.py own-checks`)")
+        elif mine is not None and not wanted and own_checks_spec(full, default, texts):
+            # #1517: its integration jobs, which G7 counts, required on main.
+            lacking = integration_checks_missing(mine, texts)
+            if lacking:
+                found.append(f"its \"{OWN}\" ruleset does not require {', '.join(lacking)}: a criterion its integration tests prove "
+                             "cannot meet G7 (`sync-repos.py own-checks` adds them)")
         for _, rname in superseded(repo["name"], mine or [], org, pipeline_jobs()):
             found.append(f"the ruleset \"{rname}\" is covered by the organisation's (`sync-repos.py own-checks` deletes it)")
         # #562 C3: a merge queue it is to have waits for every check its
@@ -6591,6 +6663,12 @@ def self_test():
         check("#562 own checks: the kind is repos.yml's, the review policy is never read for it", False, str(exc))
     globals()["gh"] = lambda *a, check=True, input_text=None: type("O", (), {"stdout": "", "returncode": 1, "stderr": "HTTP 404"})()
     check("own checks: no policy, no ruleset", own_checks_spec("o/r", "main", ["uses: DiluxOne/.github/.github/workflows/plugin-checks-wp.yml@v5"]) is None)
+    tests_caller = ("jobs:\n  tests:\n    uses: DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7\n"
+                    "    with:\n      integration-targets: '[\"single\",\"network\"]'\n")
+    check("#1517 own checks: the caller's integration checks, single site first",
+          integration_checks_of([tests_caller]) == ["tests / Integration (single site)", "tests / Integration (network)"],
+          integration_checks_of([tests_caller]))
+    check("#1517 own checks: none without a caller of plugin-tests-wp.yml", integration_checks_of(["jobs: {}\n"]) == [])
     globals()["gh"] = saved_gh
     check("pipeline: the organisation's required jobs", {"conventions", "review"} <= pipeline_jobs(), pipeline_jobs())
     # #842: repos.yml `required-checks`, written exactly as "own checks".

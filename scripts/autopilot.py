@@ -8007,14 +8007,21 @@ RUNNER_NETWORK = re.compile(r"\bRPC failed\b|^(?:\S+Z\s+)?fatal: early EOF\b|une
                             r"|\bECONNRESET\b|\bETIMEDOUT\b|npm ERR! network\b|\bcurl: \((?:6|7|28|35|52|56)\)", re.I | re.M)
 
 
+# #1615: GitHub's API limit, as the API and gh say it and as gh-wait.sh does.
+API_LIMIT = re.compile(r"\bAPI rate limit exceeded\b|\bsecondary rate limit\b"
+                       r"|GitHub's API rate limit (?:\([a-z]+\) is spent\b|for the App resets at\b)", re.I)
+
+
 def rerunnable(log):
     """Whether a failed check's log shows a failure of the runner and not
     of the change (#1345 C6), which runs again without spending a round:
     GitHub's transient error (TRANSIENT, #928 C3), the runner's network
-    (RUNNER_NETWORK), or a registry's rate limit or refusal (REGISTRY,
-    INFRA's lines of #1272). Pure."""
+    (RUNNER_NETWORK), a registry's rate limit or refusal (REGISTRY,
+    INFRA's lines of #1272), or GitHub's API limit (API_LIMIT, #1615) where
+    no test failed. Pure."""
     log = log or ""
-    return bool(TRANSIENT.search(log) or RUNNER_NETWORK.search(log) or REGISTRY.search(log))
+    return bool(TRANSIENT.search(log) or RUNNER_NETWORK.search(log) or REGISTRY.search(log)
+                or (API_LIMIT.search(log) and not test_failed(log)))
 
 
 # #1392: a line of a job's log that says a test failed (pytest, PHPUnit,
@@ -8204,8 +8211,8 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
     steps' log (failed_steps), None when it could not be read}; `board`:
     the pull request's. Not when none failed; when one fails on the default
     branch too (#1068's path), does not pass there, or has no readable log;
-    when a log shows a transient, network or registry error (#928 C3's
-    rerun, twice since #1345 C6: rerunnable) or a missing tool
+    when a log shows a transient, network or registry error, or GitHub's
+    API limit (#928 C3's rerun, twice since #1345 C6: rerunnable) or a missing tool
     (#682, the kind's pack). `same` when the failure has the signature the
     board took at an older head (`own_fix_sig` at `own_fix_sig_head`): the
     round did not fix it. Returns {fix, same, jobs, sig, why}. Pure."""
@@ -8231,7 +8238,7 @@ def own_fixable(head_jobs, main_jobs, logs, board, head=""):
             return dict(out, why=f"{name}'s log could not be read")
         if rerunnable(log):
             # #1345 C6: the runner's, which runs again, not the change's.
-            return dict(out, why=f"{name} failed on a transient, network or registry error")
+            return dict(out, why=f"{name} failed on a transient, network or registry error, or on GitHub's API limit")
         if NOT_FOUND.search(log):
             return dict(out, why=f"{name} failed on a missing tool")
     # GitHub's own last line of every failed step says nothing of which
