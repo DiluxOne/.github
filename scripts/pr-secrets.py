@@ -14,7 +14,10 @@ request wrote. Every job that needs one runs in pull-request-engine.yml, on
                                     `secrets:` map, or a `secrets.` (or
                                     `secrets[`) expression anywhere in it,
                                     and for a `secrets.` in the workflow's
-                                    own `env:`.
+                                    own `env:`. A workflow with a key twice in
+                                    one mapping fails too, whatever its `on`:
+                                    GitHub rejects it, and a plain YAML
+                                    loader keeps the last copy in silence.
   pr-secrets.py --test              its self-test
 
 NOT_YET below is the list of the jobs it does not hold yet, each with its
@@ -65,6 +68,29 @@ NOT_YET = {
         "but the YAML that decides it is the pull request's own; not moved by #1610"),
 }
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    """A safe loader that refuses a key twice in one mapping, as GitHub does."""
+
+
+def _unique_mapping(loader, node, deep=False):
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"key `{key}` is duplicated (line {key_node.start_mark.line + 1})", key_node.start_mark)
+        seen.add(key)
+    return loader.construct_mapping(node, deep=deep)
+
+
+UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping)
+
+
+def load(text):
+    """TEXT as YAML; a key twice in one mapping is an error."""
+    return yaml.load(text, Loader=UniqueKeyLoader)
+
+
 SECRET_REF = re.compile(r"(?<![\w./-])secrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['\"]([^'\"]+)['\"]\s*\])")
 
 
@@ -104,7 +130,10 @@ def check(wf_dir):
     errors = []
     for path in sorted(Path(wf_dir).glob("*.y*ml")):
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load(path.read_text(encoding="utf-8"))
+        except yaml.constructor.ConstructorError as e:
+            errors.append(f"{path.name}: {e.problem}: GitHub rejects the workflow")
+            continue
         except yaml.YAMLError as e:
             errors.append(f"{path.name}: not YAML ({e.__class__.__name__}), cannot check it")
             continue
@@ -143,6 +172,10 @@ def selftest():
         ("on: pull_request\njobs:\n  j:\n    runs-on: x\n    steps:\n      - run: python3 scripts/pr-secrets.py check\n", []),
         # A listed job elsewhere is not exempt; one that holds nothing must leave.
         ("on: pull_request\njobs:\n  claim:\n    secrets: inherit\n    uses: ./x.yml\n", ["`claim`"]),
+        # A key twice (a merge that repeats the file) fails, whatever the `on`.
+        ("name: a\non: workflow_run\njobs:\n  j:\n    runs-on: x\nname: a\njobs:\n  k:\n    runs-on: x\n",
+         ["`name` is duplicated"]),
+        ("on: workflow_call\njobs:\n  j:\n    runs-on: x\n    runs-on: y\n", ["`runs-on` is duplicated"]),
     ]
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:

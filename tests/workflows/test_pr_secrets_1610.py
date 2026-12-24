@@ -198,3 +198,18 @@ def test_c7_ci_runs_it_and_its_self_test():
 def test_c7_its_self_test_passes():
     r = run("--test")
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_workflow_with_a_key_twice_fails_naming_file_and_key(tmp_path):
+    """A merge that repeats a workflow's text (efbf5d6, the engine) leaves
+    each top-level key twice: GitHub rejects the file, while yaml.safe_load
+    keeps the last copy in silence, so the check refuses it whatever its `on`."""
+    once = (WF / "pull-request-engine.yml").read_text(encoding="utf-8")
+    d = write(tmp_path, "pull-request-engine.yml", once + once)
+    r = run("check", "--dir", str(d))
+    assert r.returncode == 1 and "pull-request-engine.yml" in r.stdout and "`name` is duplicated" in r.stdout
+
+
+def test_every_workflow_has_each_key_once():
+    r = run("check")
+    assert "duplicated" not in r.stdout, r.stdout
