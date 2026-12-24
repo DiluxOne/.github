@@ -215,6 +215,59 @@ on:
         description: "`true` when the review read the description and found it does not match the code (#1318), from the review's outputs; `description-ok` false without it is a description edited after the review. On the autopilot's own pull request, a mismatch is written on its board (`description_mismatch_head`), and the autopilot's fix round corrects it."
         type: string
         default: ''
+      # #1610: the pull request as data, for a caller that runs on
+      # `workflow_run` (this repository's pull-request-engine.yml), where
+      # `github.event.pull_request` is empty. Empty (the default), the event's
+      # own pull request is read, as before: org-pull-request.yml and every
+      # other caller pass none of them.
+      pr:
+        description: The pull request's number (#1610); empty reads the event's pull request.
+        type: string
+        default: ''
+      head-sha:
+        description: The pull request's head commit, with `pr` (#1610).
+        type: string
+        default: ''
+      action:
+        description: The pull request event's action (opened, synchronize, edited, …), with `pr` (#1610).
+        type: string
+        default: ''
+      base-sha:
+        description: The pull request's base commit, with `pr` (#1610).
+        type: string
+        default: ''
+      base-ref:
+        description: The pull request's base branch, with `pr` (#1610).
+        type: string
+        default: ''
+      head-ref:
+        description: The pull request's head branch, with `pr` (#1610).
+        type: string
+        default: ''
+      author:
+        description: The pull request's author's login, with `pr` (#1610).
+        type: string
+        default: ''
+      author-type:
+        description: The pull request's author's type (User, Bot), with `pr` (#1610).
+        type: string
+        default: ''
+      author-association:
+        description: The pull request's author's association, with `pr` (#1610).
+        type: string
+        default: ''
+      labels:
+        description: The pull request's labels, joined by commas, with `pr` (#1610).
+        type: string
+        default: ''
+      draft:
+        description: "`true` when the pull request is a draft, with `pr` (#1610)."
+        type: string
+        default: ''
+      title:
+        description: The pull request's title, with `pr` (#1610).
+        type: string
+        default: ''
     secrets:
       DILUX_BOT_PRIVATE_KEY:
         required: true
@@ -241,7 +294,7 @@ jobs:
   # network but the machine's. A unit test's lane issue runs nothing here.
   repro:
     name: The reproduction test, again (no secrets)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')
+    if: (github.event_name == 'pull_request' || inputs.pr != '') && (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository) && (contains(github.event.pull_request.labels.*.name, 'autopilot') || contains(format(',{0},', inputs.labels), ',autopilot,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN && contains((inputs.head-ref || github.event.pull_request.head.ref), '/') && contains((inputs.head-ref || github.event.pull_request.head.ref), '-the-bug-reproduced-from-')
     # The lane's branch, by dilux-bot: the route always gives GitHub's runner.
     runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 45
@@ -256,7 +309,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           persist-credentials: false
       # Nothing of the repository's runs in this job but the way's own
       # setup, from the sealed PRD (the commands the reproduction ran,
@@ -275,7 +328,7 @@ jobs:
         id: issue
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
         run: |
           set -euo pipefail
           issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
@@ -327,7 +380,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.run.outcome == 'success'
         with:
-          name: repro-junit-${{ github.event.pull_request.head.sha }}
+          name: repro-junit-${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           path: ${{ runner.temp }}/repro/junit.xml
           retention-days: 3
           if-no-files-found: ignore
@@ -345,7 +398,7 @@ jobs:
     # After the optional `repro` job, skipped for every other pull request
     # (#257, scripts/needs-chain.py).
     needs: repro
-    if: "!cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+    if: "!cancelled() && (github.event_name == 'pull_request' || inputs.pr != '') && (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository)"
     # checks: the head's check runs, which G7 reads with the job's own token
     # (#842): a criterion's test counts once its required check passed.
     permissions:
@@ -376,7 +429,7 @@ jobs:
       # (rereview: `review:full` and an edit of its body).
       - name: App token (a round or a review, #1345)
         id: round-bot
-        if: contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+        if: (contains(github.event.pull_request.labels.*.name, 'autopilot') || contains(format(',{0},', inputs.labels), ',autopilot,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN
         continue-on-error: true
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
@@ -432,7 +485,7 @@ jobs:
         if: needs.repro.outputs.ran == 'yes'
         continue-on-error: true
         with:
-          name: repro-junit-${{ github.event.pull_request.head.sha }}
+          name: repro-junit-${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           path: ${{ runner.temp }}/repro-junit
 
       # A pull request the autopilot opened is decided by the autonomy
@@ -447,12 +500,12 @@ jobs:
         id: autopilot
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          LABELS: ${{ (inputs.labels || join(github.event.pull_request.labels.*.name, ',')) }}
+          AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
+          BASE: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
@@ -469,8 +522,8 @@ jobs:
           # #842: the head's check runs (the job's token, `checks: read`),
           # the base branch's rules, and the title's type.
           CHECKS_TOKEN: ${{ github.token }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          TITLE: ${{ (inputs.title || github.event.pull_request.title) }}
         run: |
           set -euo pipefail
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
@@ -695,7 +748,7 @@ jobs:
       # a token of its own, since that needs issues: write.
       - name: App token (a revert's issue)
         id: revert-bot
-        if: contains(github.event.pull_request.labels.*.name, 'revert') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'revert/') && steps.autopilot.outputs.handled != 'true'
+        if: (contains(github.event.pull_request.labels.*.name, 'revert') || contains(format(',{0},', inputs.labels), ',revert,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN && startsWith((inputs.head-ref || github.event.pull_request.head.ref), 'revert/') && steps.autopilot.outputs.handled != 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
@@ -711,13 +764,13 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           ISSUE_TOKEN: ${{ steps.revert-bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
+          PR_URL: ${{ (inputs.pr != '' && format('{0}/{1}/pull/{2}', github.server_url, github.repository, inputs.pr) || github.event.pull_request.html_url) }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
@@ -792,10 +845,10 @@ jobs:
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true'
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
         run: |
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
@@ -838,10 +891,10 @@ jobs:
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.held.outputs.label == ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          PR_AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           BLOCKING: ${{ inputs.blocking }}
@@ -928,12 +981,12 @@ jobs:
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.held.outputs.label == ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          PR_AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
+          HEAD_REF: ${{ (inputs.head-ref || github.event.pull_request.head.ref) }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
+          BASE_SHA: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
@@ -1024,11 +1077,11 @@ jobs:
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.lane.outputs.handled != 'true' && steps.held.outputs.label == ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           SWITCH: ${{ inputs.enabled }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
           FLOOR: ${{ inputs.floor }}
@@ -1093,7 +1146,7 @@ jobs:
   rate-limited:
     name: Auto-merge decision · left to the rate limit
     needs: decide
-    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.decide.outputs.rate-limited != '' }}
+    if: ${{ always() && (github.event_name == 'pull_request' || inputs.pr != '') && (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository) && needs.decide.outputs.rate-limited != '' }}
     runs-on: ubuntu-latest # fresh: it holds the key, and sleeps on no shared runner (#287)
     timeout-minutes: 80
     permissions: {}
@@ -1139,8 +1192,8 @@ jobs:
       - name: The pull request's board
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          HEAD: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           RESET: ${{ steps.reset.outputs.at }}
           JOB: decision
         run: python3 .dx-central/scripts/merge-method.py rate-limited

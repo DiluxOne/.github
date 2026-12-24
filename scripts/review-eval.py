@@ -477,7 +477,7 @@ def review_steps(path=None):
 
 # The expressions of the review's and the verifier's steps the evaluation
 # fills in; any other fails the run by its name (#930 C1).
-KNOWN = ("github.repository", "github.event.pull_request.number", "steps.scope.outputs.model",
+KNOWN = ("github.repository", "(inputs.pr || github.event.pull_request.number)", "steps.scope.outputs.model",
          "steps.scope.outputs.effort", "steps.policy.outputs.budget || '3'", "steps.verify-task.outputs.prompt")
 
 
@@ -615,7 +615,7 @@ def play_review(case, repo_dir, work, steps):
         env.pop(k, None)
     if subprocess.run(["bash", os.path.join(HERE, "review-brief.sh")], cwd=repo_dir, env=env, capture_output=True, text=True).returncode != 0:
         return None
-    values = {"github.repository": case["repo"], "github.event.pull_request.number": case["pr"], "steps.scope.outputs.model": model,
+    values = {"github.repository": case["repo"], "(inputs.pr || github.event.pull_request.number)": case["pr"], "steps.scope.outputs.model": model,
               "steps.scope.outputs.effort": effort, "steps.policy.outputs.budget || '3'": pol.get("budget") or "3"}
     review = ask(fill(steps["review"]["prompt"], values), fill(steps["review"]["args"], values), repo_dir, deadline - time.monotonic())
     if review is None:

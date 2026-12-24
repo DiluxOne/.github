@@ -70,7 +70,7 @@ def test_c2_g7_runs_another_ways_test_again_with_no_secret():
     assert "-the-bug-reproduced-from-" in job["if"] and "head.repo.full_name == github.repository" in job["if"]
     checkouts = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
     assert checkouts and all(s["with"]["persist-credentials"] is False for s in checkouts)
-    assert checkouts[0]["with"]["ref"] == "${{ github.event.pull_request.head.sha }}"
+    assert checkouts[0]["with"]["ref"] == "${{ (inputs.head-sha || github.event.pull_request.head.sha) }}"
     run = step(job["steps"], "run")
     assert run["run"].startswith("bash .dx-central/scripts/repro-run.sh run-ref HEAD ")
     assert run["if"] == "steps.way.outputs.spec != ''"
@@ -113,7 +113,7 @@ def test_c4_the_decision_measures_what_a_reproduced_fix_widens():
 
 
 def test_every_caller_grants_what_the_repro_job_asks():
-    for name in ("org-pull-request.yml", "pull-request.yml", "pull-request-edited.yml"):
+    for name in ("org-pull-request.yml", "pull-request-engine.yml"):
         job = load(name)["jobs"]["auto-merge"]
         # checks: the head's check runs, which G7 reads (#842).
         assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read", "checks": "read"}, name

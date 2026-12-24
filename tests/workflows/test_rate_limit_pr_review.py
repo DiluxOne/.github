@@ -84,7 +84,7 @@ def test_a_review_that_ran_clears_an_earlier_rate_limit():
 
 
 def test_the_pipelines_neither_decide_nor_start_a_round_on_a_review_the_limit_stopped():
-    for name in ("org-pull-request.yml", "pull-request.yml"):
+    for name in ("org-pull-request.yml", "pull-request-engine.yml"):
         js = jobs(name)
         assert "needs.review.outputs.rate-limited == ''" in js["auto-merge"]["if"], name
         # A round on the other gates waits too: the sweep's re-run of the
@@ -96,7 +96,9 @@ def test_the_pipelines_neither_decide_nor_start_a_round_on_a_review_the_limit_st
 def test_a_description_edit_s_run_neither_decides_nor_starts_a_round_on_it():
     """pull-request-edited.yml's decision and round are copies of
     pull-request.yml's guards (#1535's review): the same rate-limited term."""
-    js = jobs("pull-request-edited.yml")
+    # #1610: the edit's decision and round run in pull-request-engine.yml,
+    # the same jobs as a push's.
+    js = jobs("pull-request-engine.yml")
     assert "needs.review.outputs.rate-limited == ''" in js["auto-merge"]["if"]
     assert "needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == '' &&" in js["autopilot-fix"]["if"]
 

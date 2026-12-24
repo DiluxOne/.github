@@ -170,11 +170,15 @@ def test_the_pull_requests_pipeline_is_unchanged():
     """On a pull request each required check is reported once, by the job
     that decides it; the jobs that skip a group still run there."""
     jobs = workflow("pull-request.yml")["jobs"]
-    for name in ("assignee", "scripts-macos", "review", "auto-merge"):
+    for name in ("scripts-macos",):
         assert runs(jobs[name], pull_request(), {n: "success" for n in jobs}), name
         assert not runs(jobs[name], merge_group(), {n: "success" for n in jobs}), name
+    # #1610: the review and the merge decision run in pull-request-engine.yml,
+    # on the pull request's runs alone: never on a group's.
+    engine = workflow("pull-request-engine.yml")["jobs"]
+    assert engine["read"]["if"] == "github.event.workflow_run.event == 'pull_request'"
     names = [c[0] for c in checks(workflow("pull-request.yml"), pull_request())]
     for context in ("conventions / Conventions (branch, title, commits)", "conventions / Docs (links and names)",
-                    "actionlint", "review / Claude review", "Scripts (self-tests)", "test-first / Test first",
+                    "actionlint", "Scripts (self-tests)", "test-first / Test first",
                     "security-gate / Security gate"):
         assert names.count(context) == 1, context

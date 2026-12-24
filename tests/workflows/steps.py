@@ -28,7 +28,8 @@ EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 TOKEN = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|,|'[^']*'|[A-Za-z_][A-Za-z0-9_.*-]*)")
 
 
-FUNCS = {"contains": lambda seq, x: x in seq, "startsWith": lambda s, p: s.startswith(p),
+FUNCS = {"format": lambda f, *a: re.sub(r"\{(\d+)\}", lambda m: str(a[int(m.group(1))]), f),
+         "contains": lambda seq, x: x in seq, "startsWith": lambda s, p: s.startswith(p),
          "toJSON": lambda v: json.dumps(v), "fromJSON": json.loads, "cancelled": lambda: False, "always": lambda: True}
 
 
@@ -120,9 +121,28 @@ def step(wf, key, job=None):
     return found[0]
 
 
+class _Absent(dict):
+    """EXPRS as `evaluate`'s context: a path it does not name is ''."""
+    def __contains__(self, key):
+        return True
+
+    def __missing__(self, key):
+        return ""
+
+
 def expand(text, exprs):
-    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent)."""
-    return EXPR.sub(lambda m: str(exprs.get(m.group(1), "")), str(text))
+    """TEXT with each `${{ expr }}` replaced by EXPRS[expr]; an expression
+    EXPRS does not name is evaluated over its paths (#1610: a reusable's
+    `inputs.pr || github.event.pull_request.number`), '' when it cannot be."""
+    def one(m):
+        if m.group(1) in exprs:
+            return str(exprs[m.group(1)])
+        try:
+            got = evaluate(m.group(1), _Absent(exprs))
+        except Exception:
+            return ""
+        return "" if got is None or got == "" else (str(got).lower() if isinstance(got, bool) else str(got))
+    return EXPR.sub(one, str(text))
 
 
 class Ran:
