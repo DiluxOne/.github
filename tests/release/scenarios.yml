@@ -602,12 +602,16 @@ scenarios:
   # merged (the pull request it saw, by its number, once the issue lists it
   # no more), its last head, or, merged by the queue on top of the landed
   # commit, its merge commit; one merged before the landing fails, saying so.
+  # #1666: so `push: behind` lands as soon as the draft exists, while the
+  # autopilot still works (a draft cannot merge), never after an `until` on
+  # its ticked criteria: by then the draft could merge before the landing,
+  # with nothing left to sweep (`behind_order_problems`).
   - id: sweep-in-step
     gate: true
     minutes: 15
     opens: {issue: {title: "feat: a greeting, swept", body: complete-feature}}
     steps: [{until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}},
-            {until: {pull: {closes: true, body: "\\[x\\] \\*\\*C1\\*\\*"}}}, {push: behind}]
+            {until: {pull: {closes: true}}}, {push: behind}]
     expect: {pull: {closes: true, behind: false}, sweep: success}
 
   # The review, the required checks and the merge queue.
