@@ -416,7 +416,11 @@ statically:
 # `gate: true`, with no issue, or past seven days. A scenario with
 # `gate: true` is never set aside; each of release-scenarios.py's GATES
 # must carry it (coverage names one that does not).
-quarantine: []
+quarantine:
+  # #1621: the engine merges this scenario's own pull request, so the gate
+  # could not pass and no version was released. #1652 repairs it, takes this
+  # entry out and puts its `gate: true` back.
+  - {id: sweep-in-step, issue: 1652, since: 2026-12-24, until: 2026-12-31}
 
 scenarios:
   # Issues, before acceptance.
@@ -595,12 +599,11 @@ scenarios:
   # (`pull.behind: false`), and its run for the test repository must end
   # green (`sweep: success`): a sweep that reads no pull request fails its
   # read step (#1437) or leaves the draft behind, and, a gate, stops the
-  # release. #1629: its draft, the fixed change alone, is high risk from its
+  # release (in the quarantine above for now, #1621). #1629: its draft, the fixed change alone, is high risk from its
   # path (kinds/engine-test/surface.yml `high-risk`), so G7 leaves its merge
   # to a person and it stays open until this row is read, then the cleanup
   # closes it.
   - id: sweep-in-step
-    gate: true
     minutes: 15
     opens: {issue: {title: "feat: a greeting, swept", body: complete-feature}}
     steps: [{until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}},

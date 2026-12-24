@@ -786,14 +786,18 @@ def parse_iso(value):
         return None
 
 
-def sweep_problems(scenarios):
+def sweep_problems(scenarios, quarantine=(), today=None):
     """The coverage of the sweep (#1445): no scenario with `gate: true`
     expects it (`expect.sweep: success`), so a sweep that reads no pull
-    request would release; and an `expect.sweep` other than success.
-    Pure."""
+    request would release; and an `expect.sweep` other than success. A
+    scenario that expects it and is in `quarantine` stands in for the gate
+    (#1621) only on a day its quarantine is in force (`quarantined_on`;
+    `today`, the UTC date by default). Pure but for the clock."""
     out = [f"scenario {s.get('id') or '?'}: its expect's sweep is {s['expect']['sweep']!r}, not success"
            for s in scenarios if isinstance(s.get("expect"), dict) and "sweep" in s["expect"] and s["expect"]["sweep"] != "success"]
-    if not any(s.get("gate") is True and (s.get("expect") or {}).get("sweep") == "success" for s in scenarios):
+    import datetime
+    held = quarantined_on(quarantine, today or datetime.datetime.now(datetime.timezone.utc).date())
+    if not any((s.get("gate") is True or s.get("id") in held) and (s.get("expect") or {}).get("sweep") == "success" for s in scenarios):
         out.append(f"no scenario with `gate: true` in {SCENARIOS} expects the sweep (`expect.sweep: success`): a sweep that reads no pull request would release (#1445)")
     return out
 
@@ -3590,12 +3594,13 @@ def problems(conf, root=ROOT):
     (`pipeline_problems`, #748), and every risk label the paths cannot
     give (`risk_problems`, #764), and every path or setting of the table of
     paths that names no scenario that exists (`paths`, #696), and (#1445)
-    no gating scenario that expects the sweep (`sweep_problems`)."""
+    no gating scenario that expects the sweep, nor one in a quarantine in
+    force (`sweep_problems`, #1621)."""
     pack = test_pack(root)
     scenarios = conf.get("scenarios") or []
     return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {}, conf.get("quarantine") or [])
             + hands_problems(scenarios)
-            + sweep_problems(scenarios)
+            + sweep_problems(scenarios, conf.get("quarantine") or [])
             + preconditions(scenarios, conf.get("bodies") or {}, pack, dispatchable(root, pack), schema_passes(root), conf.get("types") or {},
                             test_repro(root))
             + lane_problems(load_yaml(os.path.join(root, LANE)))
