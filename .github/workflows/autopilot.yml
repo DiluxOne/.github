@@ -36,7 +36,7 @@ name: Autopilot
 #                   agent hands the Spec over (#1007): one refused for its
 #                   threats section alone is asked for it once in the same
 #                   run; a second refusal, or an agent that ends after the
-#                   first, stops with the trigger's entry and match. A large Feature (#1357, policy/autonomy.yml `split:`) is split there into parts, each a sub-issue with its own pull request, by the `split` and `parts` jobs, and opens no draft of its own. Then it opens the draft pull request,
+#                   first, stops with the trigger's entry and match. A large Feature (#1357, policy/autonomy.yml `split:`) is split there into parts, each a sub-issue with its own pull request, by the `split` and `parts` jobs, and opens no draft of its own; so is any PRD of a repository whose AGENTS.md has a `## Repo family` section, among the repositories of its family (#1369: the draft job reads the family, the `parts` job opens each part in its own repository with a token scoped to them). Then it opens the draft pull request,
 #                   labelled `autopilot`: the Spec as a checklist, one box per
 #                   criterion. Then the agent works the criteria in order,
 #                   one commit each, each box ticked only once a commit names
@@ -1983,6 +1983,11 @@ jobs:
       # workflow's job may ask for no more than its callers give, and four
       # give `contents: read` alone (or the run ends in `startup_failure`).
       body: ${{ steps.draft.outputs.body }}
+      # #1369: the family as the `split` job sees it (split.py
+      # family-view), and whether the issue's repository is in one (none,
+      # yes, failed), for the `parts` job, which reads it again itself.
+      family: ${{ steps.draft.outputs.family }}
+      family-read: ${{ steps.family.outputs.read }}
     steps:
       - name: App token
         id: bot
@@ -2029,6 +2034,95 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" --jq .content 2>/dev/null | base64 -d > "$RUNNER_TEMP/repo-autonomy.yml" || : > "$RUNNER_TEMP/repo-autonomy.yml"
 
+      # #1369: a repository whose AGENTS.md has a family section reads its
+      # family, for scripts/split.py (FAMILY): each repository's name,
+      # visibility and `## Repo family` section, to a file, never to the
+      # log. The list with a token that only reads `.families`; the names
+      # and visibility with one that only reads metadata (families.py
+      # names, which first masks the private names for the rest of this
+      # job's log); the sections with one that only reads the contents of
+      # the family's repositories. One with no section reads none and is
+      # split as today. A read that fails opens no draft: the next start
+      # asks again, never splits as if there were no family.
+      - name: The family section (#1369)
+        id: famsec
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          set -euo pipefail
+          section=no
+          if grep -qs '^def model_view' .dx-central/scripts/split.py; then
+            section=$(python3 .dx-central/scripts/families.py section) || section=failed
+          fi
+          echo "section=$section" >> "$GITHUB_OUTPUT"
+      - name: App token (the family list, read only)
+        id: famlist
+        if: steps.famsec.outputs.section == 'yes'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: .families
+          permission-contents: read
+      # Metadata alone, of every repository: it names none, so no name
+      # prints with the action's inputs before the masks.
+      - name: App token (metadata, every repository)
+        id: fammeta
+        if: steps.famsec.outputs.section == 'yes'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-metadata: read
+      - name: The family's repositories (#1369)
+        id: famnames
+        if: steps.famsec.outputs.section == 'yes'
+        env:
+          FAMILIES_TOKEN: ${{ steps.famlist.outputs.token }}
+          REPOS_TOKEN: ${{ steps.fammeta.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # Its stdout is the masks; its stderr is dropped: a traceback
+          # could quote the list in this public log.
+          python3 .dx-central/scripts/families.py names --out "$RUNNER_TEMP/family-names.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          names=$(cat "$RUNNER_TEMP/family-names.json.names")
+          # A family of one repository is none.
+          case $names in *,*) echo "names=$names" >> "$GITHUB_OUTPUT" ;; *) echo "read=none" >> "$GITHUB_OUTPUT" ;; esac
+      - name: App token (the family's AGENTS.md, read only)
+        id: famcode
+        if: steps.famnames.outputs.names != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.famnames.outputs.names }}
+          permission-contents: read
+      - name: The family (#1369)
+        id: family
+        env:
+          SECTION: ${{ steps.famsec.outputs.section }}
+          READ: ${{ steps.famnames.outputs.read }}
+          NAMES: ${{ steps.famnames.outputs.names }}
+          FAMILIES_TOKEN: ${{ steps.famlist.outputs.token }}
+          REPOS_TOKEN: ${{ steps.famcode.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # none: no family, split as today; yes: $RUNNER_TEMP/family.json;
+          # failed: no draft, and the next start asks again.
+          case $SECTION in no) echo "read=none" >> "$GITHUB_OUTPUT"; exit 0 ;; yes) ;; *) echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
+          if [ -n "$READ" ]; then echo "read=$READ" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -z "$NAMES" ] || [ -z "$REPOS_TOKEN" ]; then echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 .dx-central/scripts/families.py members --out "$RUNNER_TEMP/family.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          echo "read=yes" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
@@ -2063,6 +2157,8 @@ jobs:
           REPRO_BRANCH: ${{ needs.prep.outputs.repro-branch }}
           DEFAULT: ${{ needs.prep.outputs.default }}
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
+          # #1369: none, yes ($RUNNER_TEMP/family.json) or failed.
+          FAMILY_READ: ${{ steps.family.outputs.read }}
         run: |
           set -euo pipefail
           gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
@@ -2130,7 +2226,13 @@ jobs:
               echo "why=#$NUMBER's board could not be read, so whether it is split could not be decided; the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
             fi
             parent=""; [ "$LANE" != delegated ] || parent="its parent"
-            decided=$(BODY="$RUNNER_TEMP/body.md" ISSUE_TYPE="$type" PARENT="$parent" BOARD="$board" python3 .dx-central/scripts/split.py needs)
+            # #1369: the family, when its repository is in one (above).
+            fam=""
+            case ${FAMILY_READ:-none} in
+              yes) fam="$RUNNER_TEMP/family.json" ;;
+              failed) echo "why=#$NUMBER's repository says it is in a family (its AGENTS.md's \`## Repo family\`), and the family could not be read, so whether it is split among it could not be decided; the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0 ;;
+            esac
+            decided=$(FAMILY="$fam" BODY="$RUNNER_TEMP/body.md" ISSUE_TYPE="$type" PARENT="$parent" BOARD="$board" python3 .dx-central/scripts/split.py needs)
             echo "Split: $(jq -r '"\(.decide): \(.why)"' <<<"$decided")"
             case $(jq -r .decide <<<"$decided") in
               parts) echo "split=parts" >> "$GITHUB_OUTPUT"; exit 0 ;;
@@ -2138,10 +2240,16 @@ jobs:
               # `parts` job opens the proposal stored on the board, and
               # the model is not asked again.
               opening) echo "split=reopen" >> "$GITHUB_OUTPUT"; exit 0 ;;
-              criteria|modules)
+              criteria|modules|family)
                 eof="DX_$(openssl rand -hex 16)"
-                { echo "split=propose"; echo "body<<$eof"; cat "$RUNNER_TEMP/body.md"; echo; echo "$eof"; } >> "$GITHUB_OUTPUT"; exit 0 ;;
-              whole) WHY="$(jq -r .why <<<"$decided")" python3 .dx-central/scripts/split.py whole \
+                { echo "split=propose"; echo "body<<$eof"; cat "$RUNNER_TEMP/body.md"; echo; echo "$eof"; } >> "$GITHUB_OUTPUT"
+                # #1369: the family as the `split` job sees it, through this
+                # job's output, whose value that job's log prints: from a
+                # public repository the private ones aliased, with no
+                # section (split.py family-view).
+                if [ -n "$fam" ]; then { echo "family<<$eof"; FAMILY="$fam" python3 .dx-central/scripts/split.py family-view; echo "$eof"; } >> "$GITHUB_OUTPUT"; fi
+                exit 0 ;;
+              whole) FAMILY="$fam" WHY="$(jq -r .why <<<"$decided")" python3 .dx-central/scripts/split.py whole \
                        || echo "::warning::#$NUMBER's board: its split decision could not be written; it is decided again at its next start." ;;
             esac
           fi
@@ -2319,6 +2427,9 @@ jobs:
       # The model could not be asked (its step failed with no answer): not
       # a refusal, and the issue is not coded whole for it.
       lost: ${{ steps.check1.outputs.lost || steps.check2.outputs.lost || steps.check3.outputs.lost }}
+      # #1369: a family's statement when only its own repository is
+      # affected (coded whole), for its board.
+      candidates: ${{ steps.check1.outputs.candidates || steps.check2.outputs.candidates || steps.check3.outputs.candidates }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2344,9 +2455,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_BODY: ${{ needs.draft.outputs.body }}
+          # #1369: the family as this job may see it (split.py family-view:
+          # from a public repository the private ones aliased), for the
+          # prompt and every check of this job.
+          FAMILY_VIEW: ${{ needs.draft.outputs.family }}
         run: |
           set -euo pipefail
           printf '%s' "$ISSUE_BODY" > "$RUNNER_TEMP/body.md"
+          if [ -n "$FAMILY_VIEW" ]; then
+            printf '%s' "$FAMILY_VIEW" > "$RUNNER_TEMP/family.json"
+            export FAMILY="$RUNNER_TEMP/family.json"
+            echo "FAMILY=$FAMILY" >> "$GITHUB_ENV"
+          fi
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>/dev/null || : > "$RUNNER_TEMP/repo-autonomy.yml"
           echo "schema=$(python3 .dx-central/scripts/split.py schema)" >> "$GITHUB_OUTPUT"
           eof="DX_$(openssl rand -hex 16)"
@@ -2392,7 +2512,14 @@ jobs:
               eof="DX_$(openssl rand -hex 16)"
               { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" REASONS="$RUNNER_TEMP/reasons.json" python3 .dx-central/scripts/split.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT" ;;
             lost) echo "lost=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check1.json" | head -c 300)" >> "$GITHUB_OUTPUT" ;;
-            whole) echo "why=its proposals were refused 1 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check1.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT" ;;
+            # #1369: only its own repository affected: coded whole, with
+            # the family's statement (split.py own_only).
+            whole) if jq -e .candidates "$RUNNER_TEMP/check1.json" >/dev/null; then
+                     echo "why=$(jq -r .why "$RUNNER_TEMP/check1.json" | head -c 300)" >> "$GITHUB_OUTPUT"
+                     echo "candidates=$(jq -c .candidates "$RUNNER_TEMP/check1.json")" >> "$GITHUB_OUTPUT"
+                   else
+                     echo "why=its proposals were refused 1 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check1.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT"
+                   fi ;;
           esac
       - name: The model proposes the parts (try 2)
         id: model2
@@ -2435,7 +2562,14 @@ jobs:
               eof="DX_$(openssl rand -hex 16)"
               { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" REASONS="$RUNNER_TEMP/reasons.json" python3 .dx-central/scripts/split.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT" ;;
             lost) echo "lost=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check2.json" | head -c 300)" >> "$GITHUB_OUTPUT" ;;
-            whole) echo "why=its proposals were refused 2 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check2.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT" ;;
+            # #1369: only its own repository affected: coded whole, with
+            # the family's statement (split.py own_only).
+            whole) if jq -e .candidates "$RUNNER_TEMP/check2.json" >/dev/null; then
+                     echo "why=$(jq -r .why "$RUNNER_TEMP/check2.json" | head -c 300)" >> "$GITHUB_OUTPUT"
+                     echo "candidates=$(jq -c .candidates "$RUNNER_TEMP/check2.json")" >> "$GITHUB_OUTPUT"
+                   else
+                     echo "why=its proposals were refused 2 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check2.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT"
+                   fi ;;
           esac
       - name: The model proposes the parts (try 3)
         id: model3
@@ -2478,7 +2612,14 @@ jobs:
               eof="DX_$(openssl rand -hex 16)"
               { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" REASONS="$RUNNER_TEMP/reasons.json" python3 .dx-central/scripts/split.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT" ;;
             lost) echo "lost=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check3.json" | head -c 300)" >> "$GITHUB_OUTPUT" ;;
-            whole) echo "why=its proposals were refused 3 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check3.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT" ;;
+            # #1369: only its own repository affected: coded whole, with
+            # the family's statement (split.py own_only).
+            whole) if jq -e .candidates "$RUNNER_TEMP/check3.json" >/dev/null; then
+                     echo "why=$(jq -r .why "$RUNNER_TEMP/check3.json" | head -c 300)" >> "$GITHUB_OUTPUT"
+                     echo "candidates=$(jq -c .candidates "$RUNNER_TEMP/check3.json")" >> "$GITHUB_OUTPUT"
+                   else
+                     echo "why=its proposals were refused 3 times: $(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/check3.json" | tr '\n' ' ' | head -c 300)" >> "$GITHUB_OUTPUT"
+                   fi ;;
           esac
 
       # GitHub's API rate limit (#925): a reset past this job's time, noted
@@ -2534,6 +2675,69 @@ jobs:
         env:
           TIMEOUT: 15
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+      # #1369: in a family, the parts open in each repository the PRD
+      # affects. The family is read again here (the list with a token that
+      # only reads `.families`, the names and visibility with one that only
+      # reads metadata; families.py names masks the private names for the
+      # rest of this job's log first), and a token is minted for this step
+      # alone, scoped to the issue's repository and those the parts open
+      # in (split.py repos: each part's, and the record's home when a part
+      # is private), with `issues: write` for the parts, their links, their
+      # order and their boards, and `contents: read`, which a board's write
+      # needs (its receipts), as the job's own token has. No model runs in
+      # this job (#287).
+      - name: App token (the family list, read only)
+        id: famlist
+        if: needs.draft.outputs.family-read == 'yes'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: .families
+          permission-contents: read
+      - name: App token (metadata, every repository)
+        id: fammeta
+        if: needs.draft.outputs.family-read == 'yes'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-metadata: read
+      - name: The repositories the parts open in (#1369)
+        id: famrepos
+        if: needs.draft.outputs.family-read == 'yes'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          FAMILIES_TOKEN: ${{ steps.famlist.outputs.token }}
+          REPOS_TOKEN: ${{ steps.fammeta.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+          PROPOSAL_JSON: ${{ needs.split.outputs.proposal }}
+        run: |
+          set -euo pipefail
+          # Its stdout is the masks; stderr dropped: a traceback could
+          # quote the list in this public log.
+          python3 .dx-central/scripts/families.py names --out "$RUNNER_TEMP/family.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          proposal=""
+          if [ -n "$PROPOSAL_JSON" ]; then printf '%s' "$PROPOSAL_JSON" > "$RUNNER_TEMP/proposal.json"; proposal="$RUNNER_TEMP/proposal.json"; fi
+          names=$(FAMILY="$RUNNER_TEMP/family.json" PROPOSAL="$proposal" python3 .dx-central/scripts/split.py repos 2>/dev/null) || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          echo "read=yes" >> "$GITHUB_OUTPUT"
+          [ -z "$names" ] || echo "names=${GITHUB_REPOSITORY#*/},$names" >> "$GITHUB_OUTPUT"
+      - name: App token (the parts, across the family)
+        id: famparts
+        if: steps.famrepos.outputs.names != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.famrepos.outputs.names }}
+          permission-contents: read # the receipts (a board's write), as the job's own token
+          permission-issues: write # the parts, their links, their order, their boards, the record
       # The proposal is the model's: data, checked again here before
       # anything opens (split.py open refuses one that does not hold).
       - name: The parts opened, or the issue coded whole
@@ -2548,9 +2752,23 @@ jobs:
           SPLIT_RESULT: ${{ needs.split.result }}
           SPLIT: ${{ needs.draft.outputs.split }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
+          # #1369: the family (none, yes, failed), the one the model saw
+          # (its sha), its statement when coded whole, and the token scoped
+          # to the repositories the parts open in (none: this one alone).
+          FAMILY_READ: ${{ steps.famrepos.outputs.read || needs.draft.outputs.family-read }}
+          FAMILY_VIEW: ${{ needs.draft.outputs.family }}
+          CANDIDATES: ${{ needs.split.outputs.candidates }}
+          PARTS_TOKEN: ${{ steps.famparts.outputs.token }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
+          case ${FAMILY_READ:-none} in
+            yes)
+              export FAMILY="$RUNNER_TEMP/family.json"
+              [ -z "$FAMILY_VIEW" ] || FAMILY_SHA=$(jq -r '.sha // empty' <<<"$FAMILY_VIEW")
+              export FAMILY_SHA="${FAMILY_SHA:-}" ;;
+            failed) echo "::error::#$NUMBER's family could not be read: nothing opens, and its next start asks again."; exit 1 ;;
+          esac
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>/dev/null || : > "$RUNNER_TEMP/repo-autonomy.yml"
           export REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" BODY="$RUNNER_TEMP/body.md"
           # A half-opened split (`reopen`) opens the proposal stored on its
@@ -2568,7 +2786,7 @@ jobs:
           if [ "$what" = open ]; then
             proposal=""
             if [ -n "$PROPOSAL_JSON" ]; then printf '%s' "$PROPOSAL_JSON" > "$RUNNER_TEMP/proposal.json"; proposal="$RUNNER_TEMP/proposal.json"; fi
-            rc=0; PROPOSAL="$proposal" python3 .dx-central/scripts/split.py open > "$RUNNER_TEMP/record.json" || rc=$?
+            rc=0; GH_TOKEN="${PARTS_TOKEN:-$GH_TOKEN}" PROPOSAL="$proposal" python3 .dx-central/scripts/split.py open > "$RUNNER_TEMP/record.json" || rc=$?
             if [ "$rc" -eq 2 ]; then
               echo "::error::#$NUMBER's parts could not all be opened: its next start opens the proposal stored on its board again and finds those already open."; exit 1
             fi

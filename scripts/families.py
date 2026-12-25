@@ -36,6 +36,13 @@ change together. This script holds only what the reader does not.
                      family` section, and the family's `tickets`, written
                      to FILE alone, never to the log; exit 1 when any of
                      it could not be read
+  families.py names --out FILE
+                     the same with no section, read with FAMILIES_TOKEN and
+                     REPOS_TOKEN (metadata alone): stdout carries only the
+                     masks of the family's private repositories (`::add-
+                     mask::`, so the rest of the job's log never shows
+                     them), FILE the family, FILE.names its repositories by
+                     name, comma separated, for a token's `repositories:`
   families.py --test
 """
 import hashlib
@@ -247,12 +254,14 @@ def section_text(agents_md):
     return "\n".join(out).strip()
 
 
-def members(list_token, repos_token, owner, repo, opener=None, api=API):
+def members(list_token, repos_token, owner, repo, opener=None, api=API, sections=True):
     """(ok, doc): REPO's family (#1369), for split.py's FAMILY: {members:
     [{repo, private, section}], tickets}. Its members [] when REPO is in no
     family. Not ok when the list, a repository's metadata or its AGENTS.md
     could not be read: the split waits, never splits as if there were no
-    family. DOC names repositories: it goes to a file, never to a log."""
+    family. DOC names repositories: it goes to a file, never to a log.
+    SECTIONS false (`names`): no AGENTS.md is read, and each section is
+    "", for a job that needs the names and visibility alone."""
     kind, text = fetch(list_token, owner, opener=opener, api=api)
     if kind != "found":
         return False, {}
@@ -268,11 +277,34 @@ def members(list_token, repos_token, owner, repo, opener=None, api=API):
         status, meta = get_json(repos_token, f"/repos/{r}", opener, api)
         if status != 200 or not isinstance(meta, dict) or not isinstance(meta.get("private"), bool):
             return False, {}
-        kind, agents = get_file(repos_token, r, "AGENTS.md", opener=opener, api=api)
-        if kind == "failed":
-            return False, {}
+        agents = ""
+        if sections:
+            kind, agents = get_file(repos_token, r, "AGENTS.md", opener=opener, api=api)
+            if kind == "failed":
+                return False, {}
         out.append({"repo": r, "private": meta["private"], "section": section_text(agents)})
     return True, {"members": out, "tickets": fam.get("tickets") or ""}
+
+
+def masks(doc):
+    """The workflow commands that hide DOC's private repositories from the
+    rest of the job's log (#1369 C4), each by its `owner/name` and its name:
+    a step's inputs and environment are printed, and a token scoped to them
+    names them in its `repositories:`. Pure."""
+    out = []
+    for m in (doc or {}).get("members") or []:
+        if isinstance(m, dict) and m.get("private") is not False and m.get("repo"):
+            for v in (m["repo"], m["repo"].split("/", 1)[-1]):
+                line = f"::add-mask::{v}"
+                if line not in out:
+                    out.append(line)
+    return out
+
+
+def short_names(doc):
+    """DOC's repositories by name alone, comma separated, for a token's
+    `repositories:`. Pure."""
+    return ",".join(m["repo"].split("/", 1)[-1] for m in (doc or {}).get("members") or [] if isinstance(m, dict) and m.get("repo"))
 
 
 def _test():
@@ -332,6 +364,8 @@ def _test():
     def fam_world(fail=""):
         def op(req, timeout=30):
             url = req.full_url
+            if fail == "/contents/AGENTS.md" and url.endswith(fail):
+                raise urllib.error.HTTPError(url, 500, "x", {}, io.BytesIO())
             if url.endswith("/contents/families.yml"):
                 return io.BytesIO(b"version: 1\nfamilies:\n  a:\n    repos: [x, y]\n")
             if url.endswith("/repos/o/x") or url.endswith("/repos/o/y"):
@@ -346,6 +380,10 @@ def _test():
     check("#1369 members: the family, private or not, with its sections", (ok_, [(m["repo"], m["private"], m["section"]) for m in doc["members"]]),
           (True, [("o/x", False, "Offers dates."), ("o/y", True, "Offers dates.")]))
     check("#1369 members: in no family, none", members("t", "t", "o", "o/q", opener=fam_world())[1]["members"], [])
+    ok_, doc = members("t", "t", "o", "o/x", opener=fam_world("/contents/AGENTS.md"), sections=False)
+    check("#1369 names: no AGENTS.md read, no section", (ok_, [m["section"] for m in doc["members"]]), (True, ["", ""]))
+    check("#1369 names: the private ones masked, by owner/name and name", masks(doc), ["::add-mask::o/y", "::add-mask::y"])
+    check("#1369 names: the token's repositories", short_names(doc), "x,y")
     check("#1369 members: a metadata unread is no family", members("t", "t", "o", "o/x", opener=fam_world("/repos/o/y"))[0], False)
     check("C5 a public one fails", daily("t", "t", "o", opener=world(False))[0], False)
     for f in fails:
@@ -380,6 +418,24 @@ def main(argv):
                 fh.write("The family list passes its daily check.\n" if ok else
                          "The family list fails its daily check:\n\n" + "".join(f"- {line}\n" for line in lines))
         print("The family check passed." if ok else "The family check failed, see the private repository.")
+        return 0 if ok else 1
+    if argv[:1] == ["names"]:
+        # #1369: the parts job's and the sweep's read, before a token is
+        # scoped to the family: the private names are masked first.
+        out = argv[argv.index("--out") + 1] if "--out" in argv[:-1] else ""
+        if not out:
+            print("names needs --out FILE", file=sys.stderr)
+            return 64
+        ok, doc = members(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), os.environ.get("OWNER", ""),
+                          os.environ.get("GITHUB_REPOSITORY", ""), sections=False)
+        if ok:
+            for line in masks(doc):
+                print(line)
+            with open(out, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            with open(out + ".names", "w", encoding="utf-8") as fh:
+                fh.write(short_names(doc))
+        print("The family is read." if ok else "The family could not be read: it is asked again on the next start.")
         return 0 if ok else 1
     if argv[:1] == ["members"]:
         # #1369: trusted runs only. The family names repositories, private

@@ -38,12 +38,22 @@ it as completed, or opens one more part with what is missing, at most
   split.py prompt     the model's task (BODY; REASONS, a file of the last
                       refusal's reasons, optional; FAMILY, the family's
                       repositories and sections as data, #1369)
+  split.py family-view
+                      FAMILY as the `split` job sees it (#1369 C4: from a
+                      public repository, each private one aliased, with no
+                      section) and its `sha`, for a job output
+  split.py repos      the repositories other than GITHUB_REPOSITORY that
+                      opening PROPOSAL (else the one stored on the board)
+                      writes in, by name, comma separated: the `parts`
+                      job's token is scoped to them
   split.py check      the model's answer (OUT, its structured output) checked
                       against BODY, with TRIES (the refusals so far): JSON
                       {verdict: open|retry|whole, reasons, proposal}
   split.py open       the parts opened for NUMBER from PROPOSAL (a file):
                       the contracts on its board first, then the sub-issues,
-                      their links and their order, then the table; exit 1
+                      their links and their order, then the table (#1369:
+                      PROPOSAL's aliases mapped back, FAMILY_SHA the
+                      family the model saw); exit 1
                       when the proposal does not hold, 2 when GitHub failed
                       half way (the next start proposes again, and finds
                       the parts already open by their title)
@@ -242,6 +252,72 @@ def family_repos(family):
         seen.add(r.lower())
         out.append({"repo": r, "private": f.get("private") is not False, "section": str(f.get("section") or "")})
     return out if len(out) >= 2 else []
+
+
+# A private repository as the model's job sees it from a public one.
+ALIAS = "a-private-repository-"
+
+
+def model_view(doc, own):
+    """The family as the `split` job (the model, and its public log) sees
+    it (#1369 C4): a step's environment and inputs are printed, so seen
+    from a public repository each private one is `owner/a-private-
+    repository-N`, in the list's order, with no section: the model says
+    from the PRD alone whether it is affected. From a private repository
+    (its log is private) as it is. A repository not in the list counts as
+    public. Pure."""
+    fam = family_repos((doc or {}).get("members"))
+    if not fam:
+        return {"members": []}
+    if any(f["repo"].lower() == str(own or "").lower() and f["private"] for f in fam):
+        return {"members": fam}
+    owner, out, k = str(own or "").split("/", 1)[0], [], 0
+    for f in fam:
+        if f["private"]:
+            k += 1
+            out.append({"repo": f"{owner}/{ALIAS}{k}", "private": True,
+                        "section": "A private repository: neither its name nor what it offers is shown in this public run. Say from the PRD alone whether it is affected."})
+        else:
+            out.append(f)
+    return {"members": out}
+
+
+def family_sha(doc):
+    """What the alias of each private repository rests on: the family's
+    repositories and visibility, in order. The `parts` job maps the model's
+    aliases back only when its own read gives the same. Pure."""
+    return sha([[f["repo"].lower(), f["private"]] for f in family_repos((doc or {}).get("members"))])
+
+
+def unalias(answer, doc, own):
+    """ANSWER (a proposal, or a list of candidates) with model_view's
+    aliases turned back into the repositories they stand for; anything
+    else as it is (check refuses a repository outside the family). Pure."""
+    view = family_repos(model_view(doc, own).get("members"))
+    real = family_repos((doc or {}).get("members"))
+    back = {v["repo"].lower(): r["repo"] for v, r in zip(view, real) if v["repo"] != r["repo"]}
+    if not back:
+        return answer
+    got = json.loads(json.dumps(answer))
+    rows = got if isinstance(got, list) else [*(got.get("parts") or []), *(got.get("repositories") or [])] if isinstance(got, dict) else []
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("repo") or "").lower() in back:
+            row["repo"] = back[str(row["repo"]).lower()]
+    return got
+
+
+def write_repos(proposal, doc, own):
+    """The repositories other than OWN that opening PROPOSAL writes in
+    (#1369): each part's, and the record's home when a part is private and
+    OWN is public; by name alone, sorted, for the `parts` job's token. Pure."""
+    fam = family_repos((doc or {}).get("members"))
+    private = {f["repo"].lower() for f in fam if f["private"]}
+    names = {part_repo(p, own) for p in (proposal or {}).get("parts") or [] if isinstance(p, dict)}
+    out = {r for r in names if r.lower() != own.lower()}
+    if own.lower() not in private and any(r.lower() in private for r in names):
+        out.add(record_home(doc, own.split("/", 1)[0]))
+    owner = own.split("/", 1)[0].lower()
+    return sorted(r.split("/", 1)[1] for r in out if r.split("/", 1)[0].lower() == owner)
 
 
 def needs(body, issue_type, parent="", board=None, lim=None, family=None):
@@ -1553,7 +1629,7 @@ def _gh_io(repo, number, record_repo=""):
 
     rd = reader(repo)
     return {"board": lambda split: board_set(repo, number, split=split), "create": create, "link": link, "existing": existing,
-            "accepts": accepts, "ask_accept": ask_accept, "record_issue": record_issue, "record_existing": record_existing,
+            "acceptor": acceptor, "accepts": accepts, "ask_accept": ask_accept, "record_issue": record_issue, "record_existing": record_existing,
             "record_board": lambda split: board_set(*rec_at["at"], split=split),
             "block": lambda n, by: rd.link(repo, n, ref_of(repo, by)), "blocked": blocked,
             "create_in": create_in, "link_in": link_in,
@@ -1642,6 +1718,27 @@ def main(argv):
     if cmd == "schema":
         print(json.dumps(SCHEMA, separators=(",", ":")))
         return 0
+    if cmd == "family-view":
+        # #1369: the `split` job's FAMILY, through a job output, whose
+        # value the public log prints: private names aliased (model_view).
+        doc = load_family_doc()
+        print(json.dumps(dict(model_view(doc, repo), sha=family_sha(doc))))
+        return 0
+    if cmd == "repos":
+        # #1369: the repositories the `parts` job's token is scoped to, by
+        # name, comma separated: the proposal given (its aliases mapped
+        # back), else the one stored on the board.
+        doc = load_family_doc()
+        given = os.environ.get("PROPOSAL") or ""
+        proposal = unalias(json.load(open(given, encoding="utf-8")), doc, repo) if given and os.path.isfile(given) else None
+        if proposal is None:
+            try:
+                proposal = to_open(board_get(repo, number).get("split"), None, doc.get("members"))
+            except RuntimeError as exc:
+                print(f"{exc}", file=sys.stderr)
+                return 2
+        print(",".join(write_repos(proposal if isinstance(proposal, dict) else {}, doc, repo)))
+        return 0
     if cmd == "check":
         out = os.environ.get("OUT") or ""
         if not out.strip() and os.environ.get("MODEL") in ("failure", "cancelled"):
@@ -1676,8 +1773,9 @@ def main(argv):
         except ValueError:
             stated = []
         if isinstance(stated, list) and stated:
-            # #1369: the family's statement, escaped again (candidates).
-            whole["candidates"] = candidates({"repositories": stated})
+            # #1369: the family's statement, escaped again (candidates),
+            # the model's aliases mapped back (model_view).
+            whole["candidates"] = candidates({"repositories": unalias(stated, load_family_doc(), repo)})
         fam = load_family()
         if repo.lower() not in {f["repo"].lower() for f in fam if f["private"]}:
             # #1369 C4: a public board never names a private repository.
@@ -1693,13 +1791,21 @@ def main(argv):
     if cmd == "open":
         # PROPOSAL may be absent: a half-opened split (`split=reopen`)
         # opens the proposal stored on its board, and asks no model.
+        given = os.environ.get("PROPOSAL") or ""
+        doc = load_family_doc()
+        seen = os.environ.get("FAMILY_SHA") or ""
+        if given and seen and seen != family_sha(doc):
+            # #1369: the family changed between the model's job and this
+            # one: its aliases could name other repositories.
+            print("The family changed since the parts were proposed: nothing opens, and its next start proposes again.", file=sys.stderr)
+            return 2
         try:
             earlier = board_get(repo, number).get("split")
         except RuntimeError as exc:
             print(f"The parts could not all be opened: {exc}", file=sys.stderr)
             return 2
-        given = os.environ.get("PROPOSAL") or ""
-        proposal = to_open(earlier, json.load(open(given, encoding="utf-8")) if given and os.path.isfile(given) else None, load_family())
+        mine = unalias(json.load(open(given, encoding="utf-8")), doc, repo) if given and os.path.isfile(given) else None
+        proposal = to_open(earlier, mine, load_family())
         if isinstance(earlier, dict) and earlier.get("private") and not given:
             print(f"{repo}#{number}'s split is recorded in a private repository: its record reopens it.", file=sys.stderr)
             return 2
@@ -1708,10 +1814,11 @@ def main(argv):
             return 1
         try:
             parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-            doc = load_family_doc()
             io = _gh_io(repo, number, record_home(doc, repo.split("/", 1)[0]))
+            # The parent's acceptor, for a record's hidden state: ACCEPTOR,
+            # else its last `accepted` read from its events.
             rec = open_parts(io, repo, number, parent, proposal, earlier, doc.get("members"),
-                             record_home(doc, repo.split("/", 1)[0]), os.environ.get("ACCEPTOR", ""))
+                             record_home(doc, repo.split("/", 1)[0]), os.environ.get("ACCEPTOR") or io["acceptor"]())
         except ValueError as exc:
             # #1369 C4: a public text that names a private repository.
             print(f"Nothing opens: {exc}", file=sys.stderr)
@@ -1884,6 +1991,22 @@ def self_test():
     ok("public split: a private repository dropped", ([c["repo"] for c in shown["candidates"]], [e["repo"] for e in shown["proposal"]["repositories"]]), (["o/lib"], ["o/lib"]))
     back = to_open({"decided": "opening", "proposal": shown["proposal"]}, None, [{"repo": "o/vault"}, {"repo": "o/lib", "private": False}])
     ok("to open: the private repository back, unaffected", [(e["repo"], e.get("affected")) for e in back["repositories"]], [("o/lib", None), ("o/vault", False)])
+    doc = {"members": [{"repo": "o/app", "private": False, "section": "app"}, {"repo": "o/vault", "private": True, "section": "keys"},
+                       {"repo": "o/lib", "private": False, "section": "lib"}], "tickets": ""}
+    view = model_view(doc, "o/app")
+    ok("model view: from a public repository, a private one aliased, no section",
+       ([m["repo"] for m in view["members"]], "keys" in json.dumps(view), "vault" in json.dumps(view)),
+       (["o/app", "o/a-private-repository-1", "o/lib"], False, False))
+    ok("model view: from a private one, as it is", [m["repo"] for m in model_view(doc, "o/vault")["members"]], ["o/app", "o/vault", "o/lib"])
+    told = {"parts": [{"id": "P1", "repo": "o/a-private-repository-1"}, {"id": "P2", "repo": "o/app"}],
+            "repositories": [{"repo": "o/a-private-repository-1", "affected": True}, {"repo": "o/app", "affected": True}]}
+    back = unalias(told, doc, "o/app")
+    ok("unalias: the aliases back", ([p["repo"] for p in back["parts"]], [e["repo"] for e in back["repositories"]]),
+       (["o/vault", "o/app"], ["o/vault", "o/app"]))
+    ok("unalias: candidates too", [c["repo"] for c in unalias([{"repo": "o/a-private-repository-1"}], doc, "o/app")], ["o/vault"])
+    ok("family sha: changes with the family", family_sha(doc) != family_sha({"members": doc["members"][::-1]}), True)
+    ok("write repos: the parts' and the record's home", write_repos(back, doc, "o/app"), [".families", "vault"])
+    ok("write repos: one repository alone, none", write_repos({"parts": [{"id": "P1"}]}, doc, "o/app"), [])
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 

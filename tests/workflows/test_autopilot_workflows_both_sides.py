@@ -261,6 +261,10 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
     # job hands it, with no key and no `issues:`;
     # its parts are opened by a job with the key and no model.
     assert jobs["split"] == {"permissions": {"contents": "read"}, "secrets": ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "apps": []}
+    # #1369: in a family, the list read, every repository's metadata read,
+    # and, for the opening alone, the parts' repositories with the same
+    # two as the job's own token.
     assert jobs["parts"] == {"permissions": {}, "secrets": ["DILUX_BOT_PRIVATE_KEY"], "apps": [
-        {"permission-contents": "read", "permission-issues": "write"}, {"permission-actions": "write", "permission-metadata": "read"}]}
+        {"permission-contents": "read", "permission-issues": "write"}, {"permission-actions": "write", "permission-metadata": "read"},
+        {"permission-contents": "read"}, {"permission-metadata": "read"}, {"permission-contents": "read", "permission-issues": "write"}]}
     assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "work", "verify", "apply", "workflows", "rate-limited"}
