@@ -99,3 +99,28 @@ def test_c1_an_unreadable_board_holds_the_sweep(ap, monkeypatch, capsys):
     monkeypatch.setattr(ap, "board_state", broken)
     out = sweep(ap, monkeypatch, capsys, {"pr": pull(ap), "issue_labels": ["accepted"], "head_steps": FIX})
     assert out.split("\t")[0] == "", out
+
+
+def decider(ap):
+    return next(m for m in ap.org.MAINTAINERS if not m.endswith("[bot]"))
+
+
+@pytest.mark.parametrize("where", ["issue", "pr"])
+def test_c2_a_decider_s_answer_in_words_lets_the_round_start(ap, monkeypatch, capsys, where):
+    """C2: a maintainer answered in words after `asked`, on the issue or on
+    its pull request: the round starts as today."""
+    answer = [{"author": {"login": decider(ap)}, "createdAt": "2026-12-21T09:00:00Z", "body": "Option 2."}]
+    stub(ap, monkeypatch, {"asked": ASKED}, **({"issue_comments": answer} if where == "issue" else {"pr_comments": answer}))
+    out = sweep(ap, monkeypatch, capsys, {"pr": pull(ap), "issue_labels": ["accepted"], "head_steps": FIX})
+    assert out.split("\t")[0] == "continue", out
+
+
+def test_c2_a_comment_that_does_not_answer_holds(ap, monkeypatch, capsys):
+    """C2's other side: a comment by someone who does not decide, or one
+    before the question, is no answer."""
+    early = [{"author": {"login": decider(ap)}, "createdAt": "2026-12-19T09:00:00Z", "body": "Earlier."},
+             {"author": {"login": "someone-else"}, "createdAt": "2026-12-21T09:00:00Z", "body": "Go on."},
+             {"author": {"login": ap.BOT_LOGINS[0]}, "createdAt": "2026-12-21T09:00:00Z", "body": "A bot."}]
+    stub(ap, monkeypatch, {"asked": ASKED}, issue_comments=early)
+    out = sweep(ap, monkeypatch, capsys, {"pr": pull(ap), "issue_labels": ["accepted"], "head_steps": FIX})
+    assert out.split("\t")[0] == "", out
