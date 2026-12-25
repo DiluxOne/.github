@@ -1,4 +1,4 @@
-"""#1685: a result of the pull request engine copied onto the head is listed by
+"""#1686: a result of the pull request engine copied onto the head is listed by
 GitHub as a job of the pull request's own run; what re-runs a job runs the
 engine's in its place, and the engine does not read its copies as a review
 of the run's own. gh stood in; the jq of review-reply.yml runs for real."""
