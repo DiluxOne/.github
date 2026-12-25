@@ -262,7 +262,9 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    file the pull request adds or changes (but for a criterion the sealed
    Spec marks as existing behaviour on its own tests line, `- C1 → <test>
    (existing behaviour)`, #1639: its test, kept unchanged at the head, is
-   met when a required check that runs it concluded success there; the
+   met when a required check that runs it concluded success there, the
+   check its `test-first:` entry names in `check:`, never "Test first",
+   which runs only the files the pull request changes; the
    mark is read from the issue's Spec alone, never from the pull request,
    and a criterion of new or changed behaviour never carries it); for a
    reproduced bug, the

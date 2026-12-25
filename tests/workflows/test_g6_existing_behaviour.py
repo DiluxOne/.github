@@ -137,3 +137,29 @@ def test_the_spec_author_is_told_of_the_mark_and_the_rule_is_documented():
     for doc in ("docs/pull-requests.md", "docs/workflows.md", "policy/issue-schema.yml"):
         text = (ROOT / doc).read_text(encoding="utf-8")
         assert "(existing behaviour)" in text and "#1639" in text, doc
+
+
+def test_c1_a_kept_test_is_not_proved_by_test_first_which_runs_only_changed_files():
+    # An entry with no `check:` resolves to "Test first", which runs only the
+    # files the pull request changes: it never ran the kept test, so its
+    # success proves nothing of it.
+    tf = ap.TEST_FIRST_CHECK
+    bare = {"tests": [{"paths": ["tests/**"]}], "not-tests": []}
+    for pr_type in ("fix", "feat"):
+        got = dict(ap.criteria_unmet(MARKED, HEAD_FILES, CHANGED, {tf: "success"}, [tf], bare, pr_type, HEAD))
+        assert set(got) == {"C1"} and "runs only the files the pull request changes" in got["C1"], got
+    # Naming "Test first" as the entry's `check:` proves nothing either.
+    named = {"tests": [{"paths": ["tests/**"], "check": tf}], "not-tests": []}
+    got = dict(ap.criteria_unmet(MARKED, HEAD_FILES, CHANGED, {tf: "success"}, [tf], named, "fix", HEAD))
+    assert set(got) == {"C1"} and "runs only the files the pull request changes" in got["C1"], got
+    # A test the pull request changes is still proved by "Test first", as before.
+    changed = CHANGED | {OLD}
+    assert dict(ap.criteria_unmet(UNMARKED, HEAD_FILES, changed, {tf: "success"}, [tf], bare, "fix", HEAD)) == {}
+
+
+def test_the_spec_author_and_the_docs_say_test_first_does_not_prove_a_kept_test():
+    assert "never \"Test first\"" in ap.TESTS_LINE
+    for doc in ("docs/pull-requests.md", "docs/workflows.md", "policy/issue-schema.yml"):
+        text = " ".join((ROOT / doc).read_text(encoding="utf-8").split())
+        assert ("Test first, which runs only the changed files" in text
+                or "Test first\", which runs only the files the pull request changes" in text), doc
