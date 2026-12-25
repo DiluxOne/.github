@@ -11,8 +11,9 @@
 # scripts/agent-keys.py), and the model's step gets only its `token` output:
 # one value, never the others (C11). Each value is masked before anything
 # else; each call runs with that token alone in its environment, from an
-# empty directory with an empty home, through the CLI installed here at the
-# version claude-code-action v1.0.298 installs, by its full path. Nothing
+# empty directory with an empty home, through the CLI fetched here, in a
+# step that holds no token and checked by its checksum, at the version
+# claude-code-action v1.0.298 installs, by its full path. Nothing
 # the calls print reaches the log: the script reads only their `result`
 # event (`is_error`, `api_error_status` and the limit's line), and the
 # job's summary names secrets, never a value.
@@ -106,9 +107,43 @@ outputs:
 runs:
   using: composite
   steps:
+    # The CLI, in a step of its own that holds no token: a process of the
+    # same user can read another's environment, so an empty environment for
+    # the download alone would not keep the tokens from it. The program itself
+    # is fetched, never an installer's script, and nothing of it runs unless
+    # its checksum is the one written here; into a directory of its own, and
+    # called by its full path, never a `claude` the checkout or an earlier
+    # step put on PATH.
+    - id: cli
+      if: format('{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}', inputs.token-1, inputs.token-2, inputs.token-3, inputs.token-4, inputs.token-5, inputs.token-6, inputs.token-7, inputs.token-8, inputs.token-9, inputs.token-10) != ''
+      shell: bash
+      run: |
+        set -uo pipefail
+        # The version claude-code-action v1.0.298 installs (its base-action's
+        # CLAUDE_CODE_VERSION), with its checksums from that version's
+        # manifest.json: the three change together.
+        CLI_VERSION=2.1.345
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) platform=linux-x64 sum=ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6 ;;
+          Linux-aarch64) platform=linux-arm64 sum=15c947b38f057fae24a172a02f236e5d08dab8377f2c7b152c41905f59975ac1 ;;
+          *) echo "No Claude Code CLI for $(uname -s)-$(uname -m)."; exit 0 ;;
+        esac
+        dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/claude-cli.XXXXXX")
+        for t in 1 2 3; do
+          if curl -fsSL --max-time 120 -o "$dir/claude" "https://downloads.claude.ai/claude-code-releases/$CLI_VERSION/$platform/claude" \
+            && echo "$sum  $dir/claude" | sha256sum --check --status; then
+            chmod +x "$dir/claude"
+            echo "path=$dir/claude" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -f "$dir/claude"
+          sleep $((5 * t))
+        done
+        echo "The Claude Code CLI could not be downloaded, or its checksum is not the expected one."
     - id: choose
       shell: bash
       env:
+        CLI: ${{ steps.cli.outputs.path }}
         TOKEN_1: ${{ inputs.token-1 }}
         TOKEN_2: ${{ inputs.token-2 }}
         TOKEN_3: ${{ inputs.token-3 }}
@@ -127,9 +162,7 @@ runs:
         # The runner's bash stops at a failing command (-e): every call that
         # may fail says what happens then.
         set -uo pipefail
-        # The CLI claude-code-action v1.0.298 installs (its base-action's
-        # CLAUDE_CODE_VERSION), and how long one call may take.
-        CLI_VERSION=2.1.345
+        # How long one call may take.
         PROBE_SECONDS=120
         # Every value is masked before anything else is done with it.
         for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -147,19 +180,11 @@ runs:
         done
         work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/claude-token.XXXXXX")
         mkdir -p "$work/probes" "$work/home" "$work/cwd"
-        # The CLI, installed here into a home of its own and called by its
-        # full path: never a `claude` the checkout or an earlier step put on
-        # PATH. When it cannot be had, no call is made and the job goes on
-        # with the first token, as before. The installer is downloaded code:
-        # it runs with no token in its environment.
-        cli="$work/home/.local/bin/claude"
+        # The CLI the step before fetched and checked. Without it no call is
+        # made, and the job goes on with the first token, as before.
+        cli="${CLI:-}"
         if [ "${#loaded[@]}" -gt 0 ] && [ ! -x "$cli" ]; then
-          for t in 1 2 3; do
-            if env -i HOME="$work/home" PATH=/usr/bin:/bin timeout 120 /bin/bash -c "set -o pipefail; /usr/bin/curl -fsSL https://claude.ai/install.sh | /bin/bash -s -- $CLI_VERSION" > /dev/null 2>&1 \
-              && [ -x "$cli" ]; then break; fi
-            sleep $((5 * t))
-          done
-          [ -x "$cli" ] || echo "::warning::The Claude Code CLI could not be installed: no token was called, and the job goes on with the first one, as before."
+          echo "::warning::The Claude Code CLI could not be had: no token was called, and the job goes on with the first one, as before."
         fi
         skipped=" $(printf '%s' "${SKIP:-}" | tr ',' ' ') "
         if [ -x "$cli" ]; then
@@ -184,6 +209,7 @@ runs:
         python3 "$script" choose --dir "$work/probes" --loaded "${loaded[*]:-}" --skip "${SKIP:-}" \
           $([ -n "${API_KEY:-}" ] && echo --api-key) --output "$result" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" || rc=$?
         rm -rf "$work/probes" "$work/home" "$work/cwd"
+        case "$cli" in */claude-cli.*/claude) rm -rf "${cli%/claude}" ;; esac
         if ! grep -q '^verdict=' "$result" 2> /dev/null; then
           # The script could not choose: the job goes on as before, with the
           # first loaded token (or the API key alone), never stopped by this.

@@ -1,6 +1,7 @@
 """Several Claude tokens (#1400): how they reach the model. Only the
 chooser's step (.github/actions/claude-token) names the numbered secrets,
 the model's step gets one token from its output, and no value is printed."""
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,10 @@ def action():
     return yaml.safe_load(ACTION.read_text(encoding="utf-8"))
 
 
+def step_of(name):
+    return next(s for s in action()["runs"]["steps"] if s.get("id") == name)
+
+
 def workflows():
     return {p.name: yaml.safe_load(p.read_text(encoding="utf-8")) for p in sorted((ROOT / ".github/workflows").glob("*.yml"))}
 
@@ -44,37 +49,50 @@ esac
 
 def run_action(tmp_path, tokens, api_key=""):
     """The action's step, the CLI stood in by a stub that records its environment."""
-    s = action()["runs"]["steps"][0]
+    s = step_of("choose")
     stub, envs = tmp_path / "claude", tmp_path / "envs.txt"
     tmp_path.mkdir(parents=True, exist_ok=True)
     stub.write_text(STUB.format(envs=envs), encoding="utf-8")
     stub.chmod(0o755)
-    assert 'cli="$work/home/.local/bin/claude"' in s["run"]
-    s = dict(s, run=s["run"].replace('cli="$work/home/.local/bin/claude"', f'cli="{stub}"'))
     env = {f"TOKEN_{i}": tokens.get(i, "") for i in range(1, 11)}
-    env.update(API_KEY=api_key, MODEL="claude-opus-5-5", SKIP="", ACTION_PATH=str(ACTION.parent))
+    env.update(CLI=str(stub), API_KEY=api_key, MODEL="claude-opus-5-5", SKIP="", ACTION_PATH=str(ACTION.parent))
     ran = steps.run(s, tmp_path, env=env, central=False)
     return ran, (envs.read_text(encoding="utf-8") if envs.exists() else ""), (tmp_path / "summary")
 
 
-def test_c11_the_installer_runs_with_no_token(tmp_path):
-    """The CLI's installer is downloaded code: none of the loaded values, nor
-    the API key, is in its environment."""
-    s, seen, curl = action()["runs"]["steps"][0], tmp_path / "seen.txt", tmp_path / "curl"
-    curl.write_text(f"#!/bin/bash\necho 'env > {seen}'\n", encoding="utf-8")
-    curl.chmod(0o755)
-    assert s["run"].count("/usr/bin/curl") == 1
-    s = dict(s, run=s["run"].replace("/usr/bin/curl", str(curl)).replace("sleep ", "true "))
-    env = {f"TOKEN_{i}": f"sk-ant-oat-{i}" if i < 4 else "" for i in range(1, 11)}
-    env.update(API_KEY="sk-ant-api-key", MODEL="claude-opus-5-5", SKIP="", ACTION_PATH=str(ACTION.parent))
-    ran = steps.run(s, tmp_path, env=env, central=False)
-    assert "PATH=" in seen.read_text(encoding="utf-8"), ran.stdout + ran.stderr
-    assert "sk-ant" not in seen.read_text(encoding="utf-8")
+def test_c11_the_cli_comes_from_a_step_that_holds_no_token(tmp_path):
+    """A process can read the environment of another of the same user: the
+    download has a step of its own, with no token nor key in it, and nothing
+    of what it brings runs unless its checksum is the expected one."""
+    ids = [s.get("id") for s in action()["runs"]["steps"]]
+    assert ids == ["cli", "choose"]
+    s = step_of("cli")
+    assert not s.get("env") and "inputs." not in s["run"] and "secrets." not in s["run"]
+    assert "curl" not in step_of("choose")["run"], "nothing is downloaded where the tokens are"
+    assert step_of("choose")["env"]["CLI"] == "${{ steps.cli.outputs.path }}"
+    stubs, ran_it = tmp_path / "bin", tmp_path / "ran.txt"
+    stubs.mkdir()
+    body = f"#!/bin/bash\ntouch {ran_it}\n"
+    (stubs / "curl").write_text("#!/bin/bash\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\n"
+                                f"printf '%s' '{body}' > \"$out\"\n", encoding="utf-8")
+    (stubs / "sleep").write_text("#!/bin/bash\n", encoding="utf-8")
+    (stubs / "uname").write_text("#!/bin/bash\n[ \"$1\" = -m ] && echo x86_64 || echo Linux\n", encoding="utf-8")
+    for f in stubs.iterdir():
+        f.chmod(0o755)
+    s = dict(s, run=f'export PATH="{stubs}:$PATH"\n' + s["run"])
+    # Another program than the expected one: no path, and it never ran.
+    got = steps.run(s, tmp_path / "other", env={}, central=False)
+    assert got.code == 0 and not got.output.get("path") and not ran_it.exists(), got.stdout + got.stderr
+    # The expected one: its path, executable, not run here either.
+    good = hashlib.sha256(body.encode()).hexdigest()
+    s = dict(s, run=re.sub(r"(linux-x64 sum=)[0-9a-f]{64}", rf"\g<1>{good}", s["run"]))
+    got = steps.run(s, tmp_path / "right", env={}, central=False)
+    assert got.code == 0 and os.access(got.output["path"], os.X_OK) and not ran_it.exists(), got.stdout + got.stderr
 
 
 def test_c11_no_value_is_printed_and_the_model_gets_one_token(tmp_path):
     a = action()
-    run = a["runs"]["steps"][0]["run"]
+    run = step_of("choose")["run"]
     # Every value is masked before anything else is done with it.
     assert run.index("::add-mask::") < run.index("env -i") and run.index("::add-mask::") < run.index("python3")
     # A value is read only to mask it, test it, call with it alone, or give it as the output.
@@ -210,7 +228,7 @@ def test_c14_every_caller_inherits_or_names_the_ten():
 def test_c11_a_chooser_that_cannot_choose_goes_on_as_before(tmp_path):
     """The script failing (an engine fetched without a file it imports, say)
     never stops the job: it goes on with the first loaded token, as before."""
-    a = action()["runs"]["steps"][0]
+    a = step_of("choose")
     broken = tmp_path / "engine"
     (broken / "scripts").mkdir(parents=True)
     (broken / "scripts" / "claude-token.py").write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
@@ -218,9 +236,9 @@ def test_c11_a_chooser_that_cannot_choose_goes_on_as_before(tmp_path):
     stub = tmp_path / "claude"
     stub.write_text("#!/usr/bin/env bash\necho '{}'\n", encoding="utf-8")
     stub.chmod(0o755)
-    s = dict(a, run=a["run"].replace('cli="$work/home/.local/bin/claude"', f'cli="{stub}"'))
+    s = a
     env = {f"TOKEN_{i}": "" for i in range(1, 11)}
-    env.update(TOKEN_2="sk-ant-oat-x", TOKEN_3="sk-ant-oat-y", API_KEY="", MODEL="m", SKIP="",
+    env.update(CLI=str(stub), TOKEN_2="sk-ant-oat-x", TOKEN_3="sk-ant-oat-y", API_KEY="", MODEL="m", SKIP="",
                ACTION_PATH=str(broken / ".github" / "actions" / "claude-token"))
     ran = steps.run(s, tmp_path / "run", env=env, central=False)
     assert ran.code == 0, ran.stdout + ran.stderr

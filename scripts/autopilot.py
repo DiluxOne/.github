@@ -15523,9 +15523,8 @@ def model_limited_end(repo, number, pr, mode, reset):
             f"asked. It runs again on its own after {model_when(reset)} (#1330).")
     if reset <= time.time():
         # #1400 C3: a wait that has already passed.
-        said = ("The model refused this run's agent because its token's usage limit was reached, with too little of the job's "
-                "time left to go on with the next token: the run does not count, nobody is asked, and the next sweep continues "
-                "it (#1400).")
+        said = ("The model refused this run's agent because its token's usage limit was reached: the run does not count, "
+                "nobody is asked, and the next sweep continues it with the next token that has room (#1400).")
     print(said)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
