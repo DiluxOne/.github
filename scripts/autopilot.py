@@ -2473,12 +2473,46 @@ def decision_job(runs, jobs_of):
         if not isinstance(run, dict):
             continue
         jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
-        job = next((j for j in jobs if str(j.get("name") or "").endswith(DECISION_JOB)), None)
+        # The newest: a run may hold several of the engine's copies (#1610).
+        job = max((j for j in jobs if str(j.get("name") or "").endswith(DECISION_JOB)), key=lambda j: int(j.get("id") or 0), default=None)
         if job is None:
             continue
         if run.get("status") != "completed":
             return None
         return run.get("id"), job.get("id")
+    return None
+
+
+# This repository's engine of the pull requests (#1610): its jobs' results
+# are copied onto the head by scripts/pr-run.py `mirror`, and GitHub lists
+# those copies as jobs of the pull request's own run. Asked to re-run one, it
+# re-runs that run instead, which ends in `startup_failure`.
+PR_ENGINE_PATH = ".github/workflows/pull-request-engine.yml"
+MIRRORED = "Mirrored from the pull request engine's run "
+
+
+def mirrored_job(repo, head, run_id, job_id, read=None):
+    """(run id, job id) to re-run for the job JOB_ID of RUN_ID at HEAD:
+    itself, or, when it is a copy of a job of the pull request engine's
+    (only in the engine's repository), the engine's own job of that name in
+    the run the copy names (`external_id`). None when that run has not
+    completed, is not the engine's of HEAD, or has no such job; raises when
+    GitHub cannot be read."""
+    if not engine_repo(repo):
+        return run_id, job_id
+    read = read or gh
+    check = json.loads(read("api", f"repos/{repo}/check-runs/{job_id}") or "{}")
+    if not str((check.get("output") or {}).get("summary") or "").startswith(MIRRORED):
+        return run_id, job_id
+    engine = str(check.get("external_id") or "")
+    if not re.fullmatch(r"[0-9]+", engine):
+        return None
+    run = json.loads(read("api", f"repos/{repo}/actions/runs/{engine}") or "{}")
+    if str(run.get("path") or "").split("@")[0] != PR_ENGINE_PATH or run.get("display_title") != head or run.get("status") != "completed":
+        return None
+    for job in all_pages(read, f"repos/{repo}/actions/runs/{engine}/jobs?filter=latest&per_page=100", "jobs"):
+        if job.get("name") == check.get("name"):
+            return int(engine), job.get("id")
     return None
 
 
@@ -2501,7 +2535,7 @@ def rate_limited_job(runs, jobs_of, job):
         if not isinstance(run, dict):
             continue
         jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
-        found = next((j for j in jobs if str(j.get("name") or "").endswith(REVIEW_JOB_NAME)), None)
+        found = max((j for j in jobs if str(j.get("name") or "").endswith(REVIEW_JOB_NAME)), key=lambda j: int(j.get("id") or 0), default=None)
         if found is None:
             continue
         if run.get("status") != "completed":
@@ -2570,6 +2604,7 @@ def sweep_pr_rate_limited(repo, now=None):
         try:
             runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = rate_limited_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [], job)
+            found = found and mirrored_job(repo, head, *found)
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
@@ -2973,6 +3008,7 @@ def sweep_decision_rerun(repo, latest_ref):
         try:
             runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
+            found = found and mirrored_job(repo, head, *found)
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
@@ -15094,6 +15130,13 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     for path, of in asks.items():
         names = ", ".join(dict.fromkeys(f"`{s.get('check')}`" for s in of))
         try:
+            if path.startswith("jobs/"):
+                # #1610: a copy of the engine's job gives way to that job.
+                real = mirrored_job(repo, head, of[0].get("run_id"), of[0]["id"], call)
+                if real is None:
+                    print(f"{repo}#{pr}: {names}: no completed run of the pull request engine holds it: left to the next sweep.")
+                    continue
+                path = f"jobs/{real[1]}/rerun"
             while True:
                 try:
                     call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
