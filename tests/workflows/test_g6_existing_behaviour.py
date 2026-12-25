@@ -80,3 +80,24 @@ def test_c1_a_marked_unchanged_test_run_green_by_its_required_check_is_met():
     assert unmet(MARKED, {CHECK: "success"}) == {}
     # The American spelling is read the same.
     assert unmet(spec(f"- C1 → {OLD} (existing behavior)"), {CHECK: "success"}) == {}
+
+
+def test_c2_a_marked_test_whose_check_is_not_required_pending_skipped_or_red_is_not_met():
+    cases = [
+        ({CHECK: "success"}, (), "is not a required check"),
+        ({CHECK: "pending"}, (CHECK,), "is pending"),
+        ({CHECK: "skipped"}, (CHECK,), "concluded skipped"),
+        ({CHECK: "failure"}, (CHECK,), "concluded failure"),
+        ({}, (CHECK,), "did not run"),
+    ]
+    for checks, required, why in cases:
+        got = unmet(MARKED, checks, required)
+        assert "C1" in got and why in got["C1"], (checks, required, got)
+    # No checks known (the old callers): nothing proves the kept test.
+    assert [i for i, _ in ap.criteria_unmet(MARKED, HEAD_FILES, CHANGED)] == ["C1"]
+    # A marked test that is not at the head is no test.
+    assert unmet(MARKED, {CHECK: "success"}, head_files=HEAD_FILES - {OLD}) == {"C1": "no test at the head for C1"}
+    # The check is read per test: a green check for another test proves nothing.
+    other = {"tests": [{"paths": ["tests/unit/test_export.py"], "check": "checks / Export"}, *DECL["tests"]], "not-tests": []}
+    got = dict(ap.criteria_unmet(MARKED, HEAD_FILES, CHANGED, {CHECK: "success"}, [CHECK, "checks / Export"], other, "fix", HEAD))
+    assert set(got) == {"C1"} and "`checks / Export` did not run" in got["C1"], got
