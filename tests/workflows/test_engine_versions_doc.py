@@ -14,12 +14,24 @@ PAST = {
 }
 
 
+def sections(text):
+    """{heading line: its body} of the page's `## ` sections, read by the
+    headings' structure rather than cut between two sentences."""
+    parts = re.split(r"^(## .*)$", text, flags=re.MULTILINE)
+    return {head.strip(): body for head, body in zip(parts[1::2], parts[2::2])}
+
+
 def section():
-    text = PAGE.read_text(encoding="utf-8")
-    assert TITLE in text, f"docs/versioning.md has no section {TITLE!r}"
-    body = text.split(TITLE, 1)[1]
-    body = re.split(r"\n## ", body, maxsplit=1)[0]
-    return " ".join(body.split())
+    found = sections(PAGE.read_text(encoding="utf-8"))
+    assert TITLE in found, f"docs/versioning.md has no section {TITLE!r}"
+    return " ".join(found[TITLE].split())
+
+
+def test_sections_reads_each_heading_up_to_the_next():
+    got = sections("intro\n## A\none\n### sub\ntwo\n## B\nthree\n")
+    assert list(got) == ["## A", "## B"]
+    assert "one" in got["## A"] and "two" in got["## A"] and "three" not in got["## A"]
+    assert "three" in got["## B"]
 
 
 def test_c7_the_page_names_each_release_its_permission_and_the_workflows():
