@@ -26,6 +26,7 @@ def pull(**over):
 
 def sweep(monkeypatch, prs, state="OPEN", events=(), board=None, intact=True, refused=()):
     """(exit code, the `gh issue close` calls) of `sweep close-unlinked`."""
+    assert hasattr(ap, "close_unlinked"), "the sweep closes no issue its merge left open"
     closed = []
 
     def gh(*a, **k):
@@ -101,6 +102,7 @@ def test_one_that_cannot_be_closed_fails_the_pass_and_the_next_one_goes_on(monke
 def test_the_sweep_runs_it_before_it_starts_anything():
     steps = yaml.safe_load((ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8"))["jobs"]["sweep"]["steps"]
     names = [s.get("name") for s in steps]
+    assert "Close an issue its merge left open" in names
     at = names.index("Close an issue its merge left open")
     assert at < names.index("Start a missed one")
     assert "sweep close-unlinked" in steps[at]["run"]
