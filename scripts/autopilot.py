@@ -15628,6 +15628,7 @@ def dependabot_red_resume(repo, issue, at, read):
     try:
         _dependabot_red_start(repo, n, read)
     except RuntimeError:
+        # #1062 C5: the stop already posted, the one the answer is to.
         read("issue", "edit", str(n), "--repo", repo, "--add-label", "needs-human")
         raise
 
