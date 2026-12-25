@@ -254,5 +254,6 @@ def test_c3_the_runs_cost_counts_each_continuation():
     s = step(WORKFLOW, "The run's cost")
     env = s.get("env") or {}
     for i in (1, 2, 3):
-        assert env.get(f"MORE{i}_EXECUTION_FILE") == f"${{{{ steps.more{i}.outputs.execution_file }}}}", env
+        # #1400: its repeat with the next token, when it ran.
+        assert env.get(f"MORE{i}_EXECUTION_FILE") == f"${{{{ steps.more{i}-next.outputs.execution_file || steps.more{i}.outputs.execution_file }}}}", env
     assert 'Review, continued' in s["run"]
