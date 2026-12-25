@@ -134,3 +134,30 @@ def test_c1_two_of_one_group_in_one_sweep_open_one_issue(monkeypatch):
     assert len([c for c in calls if c[:3] == ("api", "-X", "POST")]) == 1
     closed = [c for c in calls if c[:2] == ("pr", "close")]
     assert len(closed) == 1 and closed[0][2] == "108" and f"https://github.com/{PRODUCT}/issues/106" in closed[0][-1]
+
+
+def test_c2_with_no_open_issue_of_its_group_the_lane_opens_its_issue(monkeypatch):
+    ap = load("autopilot_1525_c2")
+    offline(ap, monkeypatch)
+    # A stopped issue's own closing is test_dependabot_red_taken.py's; its comments are none here, offline.
+    monkeypatch.setattr(ap, "issue_comments", lambda repo, number: [])
+    new = dependabot_pr(105, NEW)
+    old = dependabot_pr(100, OLD)
+    # No lane issue, or only one stopped, or closed: the group has none open, so its issue opens as today.
+    for issues in ([], [lane_issue(ap, 102, old, labels=[{"name": "lane:dependabot-red"}, {"name": "needs-human"}])],
+                   [lane_issue(ap, 102, old, state="CLOSED", stateReason="COMPLETED")]):
+        pairs = ap.dependabot_red_items(PRODUCT, fake_gh([new], issues, [], []))
+        assert [p for p, _ in pairs if p["number"] == 105][0].get("group_issue") is None
+        calls = []
+        assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([new], issues, [], calls)) == []
+        made = [c for c in calls if c[:3] == ("api", "-X", "POST")]
+        assert len(made) == 1 and "labels[]=lane:dependabot-red" in made[0]
+        assert not any(c[:2] == ("pr", "close") and c[2] == "105" for c in calls)
+    # Re-runs first, as today: no issue while a re-run is left.
+    assert ap.dependabot_red_step(PRODUCT, new, RERUN, None)[0] == "rerun"
+    # A single dependency's update (no digest) keeps one issue per pull request.
+    single = dependabot_pr(110, "dependabot/npm_and_yarn/lodash-4.17.21")
+    issue = lane_issue(ap, 111, dependabot_pr(109, "dependabot/npm_and_yarn/lodash-4.17.20"))
+    pairs = ap.dependabot_red_items(PRODUCT, fake_gh([single], [issue], [], []))
+    assert pairs[0][0].get("group_issue") is None
+    assert ap.dependabot_red_step(PRODUCT, pairs[0][0], FIX, None)[0] == "open"
