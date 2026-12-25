@@ -8084,8 +8084,10 @@ def queue_back(repo, pr, reason, sender, head, bot, later=False):
         step["why"] = f"the merge queue dropped it ({inline_text(scrub(reason), 40) or 'no reason given'}) with no failed check of its own: it is back in the queue at {now_head[:12]}"
         return 0, step
     if out == "failed" or step["action"] in ("queue", "queue-bug"):
-        with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, pr, "pr", queue_answered=answered)
+        # LATER: answered only once queue_answer has asked for its round.
+        if not later:
+            with contextlib.redirect_stdout(sys.stderr):
+                set_board(repo, pr, "pr", queue_answered=answered)
         return 1, step
     if out == "conflict" and step["action"] == "merge-main":
         return 3, step
@@ -8169,8 +8171,9 @@ def queue_answer(repo, pr, issue, bot):
     of PR nothing answered (#1706): queue_back's step, as the `dequeued`
     event gives it; a failed check of its own is a continue on its issue,
     whose run reads the drop from the board (`queue_fix`) and is the queue's
-    round. That continue not asked for, the drop stays unanswered. Raises
-    RuntimeError when a read or a write failed."""
+    round. The drop is marked answered last, so whatever fails before
+    leaves it for the next sweep. Raises RuntimeError when a read or a
+    write failed."""
     drop, why = queue_dropped(repo, pr)
     if not drop:
         return False, why
@@ -8189,9 +8192,10 @@ def queue_answer(repo, pr, issue, bot):
                 gh("issue", "edit", str(issue), "--repo", repo, "--remove-label", "autopilot:continue")
             gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
         except RuntimeError:
-            set_board(repo, pr, "pr", queue_fix=None, queue_answered=None)
+            set_board(repo, pr, "pr", queue_fix=None)
             set_board(repo, issue, swept=None)
             raise
+        set_board(repo, pr, "pr", queue_answered={"head": drop["head"], "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     return True, f"{step['why']}: asked for on #{issue}"
 
 

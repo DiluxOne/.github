@@ -1522,6 +1522,12 @@ jobs:
               fi
             fi
           fi
+          # #1706: this run is that drop's round: a later continue at the
+          # same head is not one.
+          if [ "${SWEPT_QUEUE:-}" = true ]; then
+            ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set queue_fix= >/dev/null \
+              || echo "::warning::#$PR's board: the merge queue's drop could not be cleared."
+          fi
           echo "go=true" >> "$GITHUB_OUTPUT"
       - name: When it starts
         id: when

@@ -235,9 +235,45 @@ def test_c1_the_round_is_told_the_drop_from_the_board_as_from_the_event(tmp_path
     exprs = {**ctx, queue: "true", "inputs.mode": mode, "steps.what.outputs.mode": "fix", "steps.what.outputs.issue": "7", "steps.what.outputs.pr": "5",
              "steps.what.outputs.round": "2"}
     files = {".dx-central/scripts/autopilot.py": HELPER, ".dx-central/scripts/autonomy.py": "print('{\"autopilot-rounds\": 5}')",
-             ".dx-central/scripts/receipts.py": "import sys\nprint('match' if sys.argv[1] == 'verify-prd' else '')"}
-    ran = steps.run(s, tmp_path, central=False, files=files, exprs=exprs, env={"TOLD": str(tmp_path / "told")},
+             ".dx-central/scripts/receipts.py": "import os, sys\nprint('match' if sys.argv[1] == 'verify-prd' else '')\n"
+                                                "if sys.argv[1:3] == ['state', 'set']: open(os.environ['WROTE'], 'a').write(' '.join([os.environ.get('NUMBER', ''), *sys.argv[3:]]) + '\\n')"}
+    ran = steps.run(s, tmp_path, central=False, files=files, exprs=exprs, env={"TOLD": str(tmp_path / "told"), "WROTE": str(tmp_path / "wrote")},
                     stubs={"gh": 'case "$*" in *"--json labels"*) echo false ;; esac'})
     log = ran.stdout + ran.stderr
     assert ran.code == 0 and ran.output.get("go") == "true", log
     assert json.loads((tmp_path / "told").read_text()) == told, log
+    # The drop the sweep left on the board is this round's alone.
+    wrote = (tmp_path / "wrote").read_text().splitlines() if (tmp_path / "wrote").exists() else []
+    assert ("5 queue_fix=" in wrote) is bool(swept), wrote
+
+
+@pytest.mark.parametrize("fails", ["queue_fix", "swept", None])
+def test_c4_the_drop_is_answered_only_once_its_round_was_asked_for(monkeypatch, fails):
+    sys.path.insert(0, str(steps.ROOT / "scripts"))
+    import autopilot
+    wrote = []
+
+    def set_board(repo, number, item="issue", body=None, **keys):
+        if any(k == fails and v is not None for k, v in keys.items()):
+            raise RuntimeError("the board could not be written")
+        wrote.extend(k for k, v in keys.items() if v is not None)
+
+    def gh(*args, **_):
+        if args[:1] == ("api",):
+            return json.dumps({"workflow_runs": [group()]})
+        wrote.extend(a for a in args if a == "--add-label")
+        return ""
+
+    drop = {"at": AT, "reason": "failed_checks", "sender": "github-merge-queue", "head": HEAD}
+    monkeypatch.setattr(autopilot, "queue_dropped", lambda *_: (drop, "dropped"))
+    monkeypatch.setattr(autopilot, "pr_json", lambda *_: PR)
+    monkeypatch.setattr(autopilot, "board_state", lambda *_: ({}, True))
+    monkeypatch.setattr(autopilot, "set_board", set_board)
+    monkeypatch.setattr(autopilot, "gh", gh)
+    if fails:
+        with pytest.raises(RuntimeError):
+            autopilot.queue_answer("o/r", 5, 7, "dilux-bot[bot]")
+        assert "queue_answered" not in wrote
+    else:
+        assert autopilot.queue_answer("o/r", 5, 7, "dilux-bot[bot]")[0] is True
+        assert wrote == ["queue_fix", "swept", "--add-label", "queue_answered"]
