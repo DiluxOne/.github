@@ -908,7 +908,9 @@ jobs:
       # request of that issue is open, Dependabot's is closed with a link
       # to it; when the autopilot stops on it (`needs-human`) or the issue
       # closes unfinished, Dependabot's, the issue and the autopilot's own
-      # are closed with the reason and what would let the version in.
+      # are closed with the reason and what would let the version in; but
+      # when someone who decides answered that stop (#1692), nothing is
+      # closed and the autopilot goes on with the answer.
       # Dependabot's branch is never pushed to. With DX_AUTOPILOT off, or
       # the lane off in the repository, nothing is taken. #1429: the lane's
       # issue is accepted by policy when autonomy.py lane-accept says the
