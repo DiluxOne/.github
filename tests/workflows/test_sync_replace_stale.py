@@ -151,3 +151,20 @@ def test_c1_a_dry_run_says_so_and_changes_nothing(sync, monkeypatch, capsys):
     sync.sync_files(REPO, CONF, BLOCK, True)
     assert not opened(calls) and not closes(calls)
     assert "would replace #6" in capsys.readouterr().out
+
+
+def test_c2_one_with_what_a_run_writes_now_from_the_same_sources_is_left_open(sync, monkeypatch, capsys):
+    calls = stand_in(sync, monkeypatch, {OWNERS: NEW}, sources=SHA)
+    refreshed = []
+    monkeypatch.setattr(sync, "refresh_description", lambda full, pr: refreshed.append(pr["number"]) or False)
+    sync.sync_files(REPO, CONF, BLOCK, False)
+    assert not opened(calls) and not closes(calls)
+    assert refreshed == [6]
+    assert "already open, with what a run writes now; skipped" in capsys.readouterr().out
+
+
+def test_c2_one_whose_issue_has_no_marker_is_judged_on_its_files(sync, monkeypatch, capsys):
+    calls = stand_in(sync, monkeypatch, {OWNERS: NEW}, sources=None)
+    sync.sync_files(REPO, CONF, BLOCK, True)
+    assert not opened(calls) and not closes(calls)
+    assert "already open, with what a run writes now; skipped" in capsys.readouterr().out

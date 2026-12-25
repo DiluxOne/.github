@@ -1477,7 +1477,7 @@ def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
     if verdict == "keep":
         if not dry and not by_git():
             refresh_description(full, pr)
-        print("  a pull request for the shared files is already open; skipped")
+        print("  a pull request for the shared files is already open, with what a run writes now; skipped")
         return
     why = verdict.split(" ", 1)[1].lstrip(": ") if " " in verdict else verdict
     old = sync_issue(view)
