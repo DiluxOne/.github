@@ -166,3 +166,23 @@ def test_c3_a_criterion_with_no_issue_or_outside_the_organisation_is_not_met_and
     assert decide(body(f"{ORG.lower()}/other#12"), state())[0]
     # The Spec writer is told how to place a criterion in another repository.
     assert "owner/name#" in AP.prompt_spec("o/r", 7, "x")
+
+
+RECEIPTS = load("receipts_1641", "receipts.py")
+
+
+def test_c4_a_stopped_pull_requests_board_never_says_it_waits_on_a_fix_round(monkeypatch):
+    fix_round = {"role": WAITING.AUTOPILOT, "what": WAITING.FIX_ROUND, "url": "https://github.com/o/r/pull/9", "step": f"{WAITING.FIX_ROUND}@h1"}
+    board = {"waits": fix_round, "rounds": 1}
+    # The stop is written through record_stop, as every stop is.
+    monkeypatch.setattr(AP, "set_board", lambda repo, n, item, **kw: board.update(kw))
+    monkeypatch.setattr(AP, "board_state", lambda repo, n, item: (dict(board), True))
+    monkeypatch.setattr(AP, "_merge_method", lambda: type("M", (), {"engine_ref": staticmethod(lambda: "e" * 40)}))
+    AP.record_stop("o/r", "9", "g6", "h1")
+    assert board["stop_kind"] == "g6"
+    text = RECEIPTS.pr_board_text(board)
+    assert WAITING.FIX_ROUND not in text and "fix round" not in text, text
+    # It waits on a maintainer, as the waiting view says of needs-human.
+    assert board["waits"]["role"] == WAITING.MAINTAINER and board["waits"]["what"] == WAITING.ACTIONS["needs-human"]
+    # No step and no login: the next update still mentions the maintainer once.
+    assert "step" not in board["waits"] and "who" not in board["waits"]

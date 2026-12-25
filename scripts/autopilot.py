@@ -3293,9 +3293,23 @@ STOP_ELSEWHERE = ("rate_limited", "model_limited", "main_red_stop")
 STOP_ELSEWHERE_AT = ("required_unstarted_head", "merge_held_head")
 
 
-def stop_pairs(kind, ref, head):
-    """The board's record of a stop (#1546), its answers cleared. Pure."""
-    return {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None}
+# #1641 C4: what a stopped pull request's board waits on, as waiting.py says
+# of `needs-human` (its ACTIONS, whose self-test checks they match).
+STOP_WAIT_ROLE = "the maintainer"
+STOP_WAIT_WHAT = "a person takes it from here (`needs-human`): read why and decide"
+
+
+def stop_pairs(kind, ref, head, wait=False):
+    """The board's record of a stop (#1546), its answers cleared. With WAIT
+    (#1641 C4, the stop itself, record_stop), its `waits` replaced by the
+    needs-human wait, so a fix round written before it is never shown on
+    a stopped pull request; with no `step` and no `who`, the next update
+    still mentions the maintainer once. The sweep's record of a stop it
+    looks at again passes none: its waits stay the update's. Pure."""
+    pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None}
+    if wait:
+        pairs["waits"] = {"role": STOP_WAIT_ROLE, "what": STOP_WAIT_WHAT}
+    return pairs
 
 
 def stop_over():
@@ -3336,7 +3350,7 @@ def record_stop(repo, pr, kind, head=""):
         if kind == "agent" and g7_refused(board_state(repo, pr, "pr")[0], head):
             kind = "g7"
         with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head))
+            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True))
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
         print(f"::warning::#{pr}'s board could not record its stop ({kind}): {str(err)[:200]}", file=sys.stderr)
 
@@ -12430,6 +12444,10 @@ Clamp the value in Sum::add.
     check("#1641 elsewhere_verdict: met, waits and each reason not met",
           (met1641, waits1641, [i for i, _ in unmet1641]),
           (["C1"], [("C4", "https://github.com/Ox/x/issues/5")], ["C2", "C3", "C5", "C6"]))
+    w1641 = _load("waiting_1641", "waiting.py")
+    check("#1641 C4 stop_pairs: the stop waits on a maintainer as waiting.py says of needs-human; the sweep's record keeps the update's waits",
+          (stop_pairs("g6", "r", "h", wait=True)["waits"], "waits" in stop_pairs("g6", "r", "h")),
+          ({"role": w1641.MAINTAINER, "what": w1641.ACTIONS["needs-human"]}, False))
     check("#1641 elsewhere_wait_of: the ids and URLs of the refusal, at its head; any other none",
           (elsewhere_wait_of(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)", "h1"), elsewhere_wait_of("the review is blocking", "h1"),
            fixable_refusal(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)")),
