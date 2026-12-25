@@ -259,7 +259,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    did not write the code, found every acceptance criterion of the issue met
    at this head (G6, #193: the brief carries them, its record keeps the
    verdict), the Spec is complete and every criterion's test is a test
-   file the pull request adds or changes; for a reproduced bug, the
+   file the pull request adds or changes (but for a criterion the sealed
+   Spec marks as existing behaviour on its own tests line, `- C1 → <test>
+   (existing behaviour)`, #1639: its test, kept unchanged at the head, is
+   met when a required check that runs it concluded success there; the
+   mark is read from the issue's Spec alone, never from the pull request,
+   and a criterion of new or changed behaviour never carries it); for a
+   reproduced bug, the
    reproduction test is in it with the SHA-256 the PRD sealed (the test that
    failed before; the autopilot ran it only in the sandbox, where it must
    pass before the pull request is ready, and the pull request's own checks

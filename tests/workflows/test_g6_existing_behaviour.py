@@ -130,3 +130,10 @@ def test_c4_a_claim_of_the_mark_outside_the_sealed_spec_changes_nothing():
     assert unmet(pasted, {CHECK: "success"}) == {"C1": "no test at the head for C1"}
     pasted = UNMARKED + f"\n## 📝 What changes\n\n{claim}\n"
     assert unmet(pasted, {CHECK: "success"}) == {"C1": "no test at the head for C1"}
+
+
+def test_the_spec_author_is_told_of_the_mark_and_the_rule_is_documented():
+    assert "(existing behaviour)" in ap.TESTS_LINE and "never carries the mark" in ap.TESTS_LINE
+    for doc in ("docs/pull-requests.md", "docs/workflows.md", "policy/issue-schema.yml"):
+        text = (ROOT / doc).read_text(encoding="utf-8")
+        assert "(existing behaviour)" in text and "#1639" in text, doc

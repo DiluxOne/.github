@@ -7825,7 +7825,10 @@ def notes_text(kind, notes):
 # enforces (scripts/test-first.py) and the review checks too.
 TESTS_LINE = ('one line per criterion: "- C1 → path/to/test-file", a test under the paths the repository declares as tests '
               '(`test-first:` in its .github/review-policy.yml or its kind\'s pack), never a release scenario, a fixture or an expected output: '
-              'the "Test first" check runs it at the base, where it must fail, and at the head')
+              'the "Test first" check runs it at the base, where it must fail, and at the head. A criterion of behaviour that already '
+              'exists and that the change must keep may name its unchanged test as "- C1 → path/to/test-file (existing behaviour)" (#1639): '
+              'G6 then takes it as met when a required check that runs it concluded success at the head; a criterion of new or changed '
+              'behaviour never carries the mark, and its test is added or changed')
 TEST_FIRST_STEP = ("Write its test first, at the path the Spec names, and run it to see it fail on the code as it is: the \"Test first\" check "
                    "runs it at the base, where a fix's test must fail on an assertion and a feature's must fail, and at the head, where it must pass. "
                    "Then implement it.")
