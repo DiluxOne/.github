@@ -86,6 +86,9 @@ name: Claude review
 #      never the first review's answer, and records whether it blocks and
 #      whether the reasons' tests prove them (dx-second-review-record),
 #      once per head; G7 reads it. Nothing holds: it is skipped, unpaid.
+#      No answer is no review (#1624): no record, the job fails, and a
+#      re-run asks for it again; an old record with no answer counts as
+#      missing (autopilot.py second-done, and G7).
 #   5. After `max-auto-reviews` automatic reviews on one PR (default 5), the
 #      next push keeps the last verdict, with auto-merge off, until someone
 #      adds the `review:full` label (read live, so a re-run honours it).
@@ -2140,8 +2143,9 @@ jobs:
             --permission-mode dontAsk
             --json-schema '{"type":"object","additionalProperties":false,"required":["blocking","proves","tests","summary"],"properties":{"blocking":{"type":"boolean"},"proves":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"boolean"},"no-way-back":{"type":"boolean"}}},"tests":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"array","items":{"type":"string","maxLength":200}},"no-way-back":{"type":"array","items":{"type":"string","maxLength":200}}}},"summary":{"type":"string","maxLength":1500}}}'
 
-      # Its record on the pull request: an answer missing (the model did not
-      # finish) is recorded as blocking, so nothing merges on it.
+      # Its record on the pull request. An answer missing (the model did not
+      # finish, or no model is named) is no review (#1624): no record, the
+      # step and the job fail with the run's link, and a re-run asks again.
       - name: Its record
         if: steps.second-brief.outputs.done == 'false'
         env:
@@ -2152,8 +2156,11 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "${OUT:-null}" > "$RUNNER_TEMP/second-answer.json"
-          body=$(ANSWER="$RUNNER_TEMP/second-answer.json" RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-                 python3 .dx-central/scripts/autopilot.py second-comment)
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if ! body=$(ANSWER="$RUNNER_TEMP/second-answer.json" RUN_URL="$run_url" python3 .dx-central/scripts/autopilot.py second-comment); then
+            echo "::error::The second review gave no answer at ${HEAD:0:7}: nothing is recorded, and a re-run asks for it again ($run_url)."
+            exit 1
+          fi
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null
           echo "The second review's record is on #$PR."
 

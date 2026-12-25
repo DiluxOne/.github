@@ -7021,9 +7021,11 @@ SECOND_RECORD = re.compile(r"<!-- dx-second-review-record (\{.*?\}) -->")
 
 def second_record(answer, head):
     """The second review's record (#1391), from its structured ANSWER, for
-    HEAD: {sha, blocking, proves, tests, summary}; a missing or malformed
-    answer blocks, so nothing merges on it. Pure."""
-    answer = answer if isinstance(answer, dict) else {}
+    HEAD: {sha, blocking, proves, tests, summary}. None when the model gave
+    no answer (#1624): the answer missing, not an object, or its `blocking`
+    not a boolean; nothing is recorded for it, and the job fails. Pure."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("blocking"), bool):
+        return None
     proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
     tests = answer.get("tests") if isinstance(answer.get("tests"), dict) else {}
     return {"sha": head, "blocking": answer.get("blocking") is not False,
@@ -12307,6 +12309,11 @@ Clamp the value in Sum::add.
           [dependabot_red_unread(2, ""), dependabot_red_unread(1, "the issue could not be read"),
            dependabot_red_unread(1, "the issue was edited by a person"), dependabot_red_unread(0, "accepts it")],
           [True, True, False, False])
+    check("#1624 C1 second_record: no answer, or a `blocking` that is not a boolean, is no record; an answer is recorded",
+          [second_record(None, "h"), second_record({"summary": "x"}, "h"), second_record({"blocking": "no"}, "h"),
+           (second_record({"blocking": True, "summary": "a hole"}, "h") or {}).get("blocking"),
+           (second_record({"blocking": False}, "h") or {}).get("blocking")],
+          [None, None, None, True, False])
     if not failed:
         print("all tests passed")
     return failed
@@ -18720,7 +18727,12 @@ def main(argv):
             answer = json.loads(open(os.environ.get("ANSWER", ""), encoding="utf-8").read() or "null")
         except (OSError, ValueError):
             answer = None
-        print(second_comment(second_record(answer, os.environ.get("HEAD", "")), os.environ.get("RUN_URL", "")))
+        record = second_record(answer, os.environ.get("HEAD", ""))
+        if record is None:
+            # #1624: no answer is no review; nothing is recorded, the job fails.
+            print("The second review's model gave no answer: nothing is recorded.", file=sys.stderr)
+            return 1
+        print(second_comment(record, os.environ.get("RUN_URL", "")))
         return 0
     if argv[:1] == ["dependabot-decide"]:
         # #1467, for auto-merge.yml.
