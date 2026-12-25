@@ -12239,6 +12239,73 @@ def unlinked_pr(repo, number, read=None):
     return min(mine, default=None)
 
 
+# How many days back close_unlinked reads the autopilot's merged pull requests.
+MERGED_DAYS = 14
+
+
+def close_unlinked_step(pr, default, issue, events, board, intact):
+    """Whether the sweep closes ISSUE, which the merged pull request PR did
+    (#1680: GitHub had not linked them, so it left the issue open): ("close",
+    why) or ("", why). Never one GitHub linked, one closing_refs does not
+    name, one off the DEFAULT branch, one split into parts (it closes by its
+    own rule, #1357), one whose merge was reverted, nor one reopened after
+    the merge (EVENTS, the issue's). A BOARD edited by hand (INTACT false)
+    could hide a split: it stays. Pure."""
+    if pr.get("closingIssuesReferences") or not closing_refs(pr):
+        return "", "GitHub linked it, or it names no one issue"
+    if not default or pr.get("baseRefName") != default:
+        return "", "it did not merge into the default branch"
+    if (issue.get("state") or "").upper() != "OPEN":
+        return "", "its issue is closed"
+    if "reverted" in {l.get("name") for l in pr.get("labels") or []}:
+        return "", "its merge was reverted"
+    if not intact:
+        return "", "its board was edited by hand"
+    if ((board or {}).get("split") or {}).get("parts"):
+        return "", "it was split into parts, and closes once each criterion holds"
+    merged = pr.get("mergedAt") or ""
+    if not merged or any(e.get("event") == "reopened" and (e.get("created_at") or "") > merged for e in events or []):
+        return "", "it was reopened after the merge"
+    return "close", f"#{pr.get('number')} merged and GitHub had not linked it"
+
+
+def close_unlinked(repo):
+    """The sweep's `close-unlinked` (#1680): each open issue of REPO that a
+    merged autopilot pull request (MERGED_DAYS) closes and GitHub did not link is closed
+    as completed, with the pull request's link (close_unlinked_step).
+    Returns the issues it could not close; raises when the merged pull
+    requests cannot be read."""
+    fields = ",".join(dict.fromkeys(("number", "url", "mergedAt", "baseRefName", *CLOSING_FIELDS)))
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=MERGED_DAYS)).strftime("%Y-%m-%d")
+    prs = json.loads(gh("pr", "list", "--limit", str(OPEN_PRS_CAP), "--repo", repo, "--state", "merged", "--label", "autopilot",
+                        "--search", f"merged:>={since}", "--json", fields) or "[]")
+    if len(prs) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the autopilot's pull requests merged since {since} reached the cap of {OPEN_PRS_CAP}: the rest are not read.")
+    mine = [p for p in prs if not p.get("closingIssuesReferences") and closing_refs(p)]
+    if not mine:
+        return []
+    default = gh("api", f"repos/{repo}", "--jq", ".default_branch").strip()
+    failed = []
+    for p in mine:
+        n = closing_refs(p)[0]["number"]
+        try:
+            issue = json.loads(gh("issue", "view", str(n), "--repo", repo, "--json", "state"))
+            if (issue.get("state") or "").upper() != "OPEN":
+                continue
+            pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/events", "--paginate", "--slurp") or "[]")
+            board, intact = board_state(repo, n)
+            what, why = close_unlinked_step(p, default, issue, [e for page in pages for e in page], board, intact)
+            if what == "close":
+                gh("issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment",
+                   f"Done by {p.get('url')}, which merged. GitHub had not linked the two, so the sweep closes it.\n\n{AI_LINE}")
+        except (RuntimeError, ValueError) as err:
+            print(f"::error::#{n}, which #{p.get('number')} did, could not be closed ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+            continue
+        print(f"#{n}: {'closed' if what else 'left open'}: {why}.")
+    return failed
+
+
 def pr_json(repo, pr, fields):
     """`gh pr view`'s FIELDS of a pull request, the issues it closes as
     closing_refs gives them."""
@@ -16677,6 +16744,16 @@ def main(argv):
             print(f"::warning::#{pr}: its stop could not come off ({str(err)[:200]}).")
             return 1
         return 0
+    if argv[:2] == ["sweep", "close-unlinked"]:
+        # #1680: the open issues of GITHUB_REPOSITORY whose autopilot pull
+        # request merged and GitHub did not link (close_unlinked). Exit 1
+        # when they could not be read, or one could not be closed.
+        try:
+            failed = close_unlinked(repo)
+        except (RuntimeError, ValueError) as err:
+            print(f"::error::The merged autopilot pull requests of {repo} could not be read ({str(err)[:200]}): no issue is closed.")
+            return 1
+        return 1 if failed else 0
     if argv[:2] == ["sweep", "required-start"]:
         # #1500: the open pull requests of GITHUB_REPOSITORY whose required
         # workflow did not start at their head (sweep_required_start):
