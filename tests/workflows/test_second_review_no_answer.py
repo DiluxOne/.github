@@ -140,3 +140,12 @@ def test_c3_a_record_with_no_answer_counts_as_missing_not_blocking():
     assert missing and "has not judged it" in missing[0] and not any("blocks" in m for m in missing), missing
     ok, why = decide(NO_ANSWER)
     assert not ok and "has not judged it" in why and "blocks it" not in why, why
+
+
+def test_c4_a_second_review_that_answered_and_blocks_still_blocks():
+    record = ap.second_record({"blocking": True, "summary": "a hole", "proves": {"access": False, "no-way-back": False},
+                               "tests": {"access": [], "no-way-back": []}}, HEAD)
+    assert record is not None and record["blocking"] is True and record["summary"] == "a hole", record
+    assert evidence(record) == ["the second review blocks it"]
+    ok, why = decide(record)
+    assert not ok and "the second review blocks it" in why and "has not judged it" not in why, why
