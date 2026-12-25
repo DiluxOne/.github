@@ -7,6 +7,7 @@ import base64
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -41,11 +42,12 @@ def bot(login="dilux-bot[bot]", name=None):
     return {"author": {"login": login} if login is not None else None, "commit": {"author": {"name": name or login}}}
 
 
-def stand_in(sync, monkeypatch, head, sources=SHA, commits=None, pr_create_fails=False):
+def stand_in(sync, monkeypatch, head, sources=SHA, commits=None, pr_create_fails=False, fail=()):
     """A repository whose default branch holds the CODEOWNERS of an older
     run, with the open pull request #6 of the sync on BRANCH holding HEAD
     ({path: text}) and closing issue #5, whose marker names SOURCES (the
-    org commit; None: no marker). The calls gh got."""
+    org commit; None: no marker). The calls whose first two words FAIL
+    names fail. The calls gh got."""
     calls = []
     sync_mod = sync
     marker = sync_mod.autonomy.sync_marker(sync_mod.LANE, "o/r", "files", sources, head) if sources else ""
@@ -57,6 +59,10 @@ def stand_in(sync, monkeypatch, head, sources=SHA, commits=None, pr_create_fails
 
     def gh(*args, check=True, input_text=None):
         calls.append(args if input_text is None else args + ("<input>", input_text))
+        if args[:2] in fail:
+            if check:
+                raise RuntimeError(f"gh {' '.join(args)}: HTTP 502")
+            return Out("", 1, "HTTP 502")
         out = answer(args)
         if check and out.returncode != 0:
             raise RuntimeError(f"gh {' '.join(args)}: {out.stderr}")
@@ -145,10 +151,14 @@ def test_c1_the_same_files_from_other_sources_are_replaced_too(sync, monkeypatch
     assert {c[:2] for c in closes(calls)} == {("pr", "close"), ("issue", "close")}
 
 
-def test_c1_a_commit_this_checkout_lacks_counts_as_other_sources(sync, monkeypatch):
+def test_c2_sources_that_cannot_be_read_leave_it_open_and_the_run_says_so(sync, monkeypatch, capsys):
+    # A failed read is no verdict: replacing on it would replace a current
+    # pull request on every run.
     calls = stand_in(sync, monkeypatch, {OWNERS: NEW}, sources="d" * 40)
     sync.sync_files(REPO, CONF, BLOCK, False)
-    assert {c[:2] for c in closes(calls)} == {("pr", "close"), ("issue", "close")}
+    assert not opened(calls) and not closes(calls)
+    out = capsys.readouterr().out
+    assert "::warning::" in out and "#6, the open pull request for the shared files, left open" in out and "could not be read" in out
 
 
 def test_c1_a_dry_run_says_so_and_changes_nothing(sync, monkeypatch, capsys):
@@ -213,3 +223,59 @@ def test_c4_with_nothing_a_run_writes_now_the_stale_one_stays_open_and_the_run_s
     assert not closes(calls) and not opened(calls)
     out = capsys.readouterr().out
     assert "#6 left open: the new pull request could not be opened" in out and "nothing to write" in out
+
+
+def test_c1_a_close_that_fails_does_not_stop_the_other_and_is_named(sync, monkeypatch, capsys):
+    calls = stand_in(sync, monkeypatch, {OWNERS: "* @older\n"}, sources=OLD_SHA, fail=(("pr", "close"),))
+    sync.sync_files(REPO, CONF, BLOCK, False)
+    assert {c[:2] for c in closes(calls)} == {("pr", "close"), ("issue", "close")}
+    out = capsys.readouterr().out
+    assert "::warning::o/r: pull request #6, replaced by https://github.com/o/r/pull/8, could not be closed: HTTP 502" in out
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                   check=True, capture_output=True, text=True)
+    return subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def origin(tmp_path):
+    """A repository of two commits, each with repos.yml and agents-block.md:
+    (its path, the older commit, the newer)."""
+    repo = tmp_path / "origin"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    shas = []
+    for owners in ("* @older", "* @o/maintainers"):
+        (repo / "repos.yml").write_text(f'files:\n  .github/CODEOWNERS: "{owners}\\n"\n')
+        (repo / "agents-block.md").write_text(BLOCK)
+        git(repo, "add", ".")
+        shas.append(git(repo, "commit", "-q", "-m", owners))
+    return repo, shas[0], shas[1]
+
+
+def test_files_sources_reads_a_commit_the_checkout_has(sync, monkeypatch, origin):
+    repo, older, newer = origin
+    monkeypatch.setattr(sync, "CENTRAL", str(repo))
+    assert sync.files_sources(newer) == {"files": {OWNERS: NEW}, "agents-block.md": BLOCK}
+    assert sync.files_sources(older) == {"files": {OWNERS: "* @older\n"}, "agents-block.md": BLOCK}
+
+
+def test_files_sources_fetches_an_older_commit_into_a_shallow_checkout(sync, monkeypatch, origin, tmp_path):
+    # org-drift.yml's checkout holds HEAD alone.
+    repo, older, newer = origin
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{repo}", str(clone)], check=True, capture_output=True)
+    assert subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{older}^{{commit}}"], capture_output=True).returncode != 0
+    monkeypatch.setattr(sync, "CENTRAL", str(clone))
+    assert sync.files_sources(older) == {"files": {OWNERS: "* @older\n"}, "agents-block.md": BLOCK}
+
+
+def test_files_sources_is_none_for_a_commit_nowhere(sync, monkeypatch, origin, tmp_path):
+    repo, _older, _newer = origin
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{repo}", str(clone)], check=True, capture_output=True)
+    monkeypatch.setattr(sync, "CENTRAL", str(clone))
+    assert sync.files_sources("d" * 40) is None
+    assert sync.files_sources("not a sha") is None

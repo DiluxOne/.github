@@ -71,7 +71,8 @@ archived and not excluded in repos.yml:
             and merges, like any other change. Its own open pull request is
             judged first (#1708): one with a commit not of dilux-bot is left
             as it is, saying whose; one whose files are what a run writes
-            now, from the sources its issue's marker names, stays open; any
+            now, from the sources its issue's marker names, stays open, as
+            does one whose sources cannot be read (a warning); any
             other is replaced, a new issue and pull request first, then the
             old pull request and its issue closed with a comment that links
             the new one (none closed when the new one cannot be opened).
@@ -1419,14 +1420,21 @@ BOT_LOGINS = (org.BOT, org.APP)
 
 
 def files_sources(sha):
-    """What a files run writes from in this checkout at commit SHA:
-    {"files": repos.yml's `files`, "agents-block.md": its text}; None when
-    this checkout does not have that commit or they do not read."""
+    """What a files run writes from at DiluxOne/.github's commit SHA:
+    {"files": repos.yml's `files`, "agents-block.md": its text}. A commit
+    this checkout lacks (org-drift.yml's is shallow: HEAD alone) is fetched
+    from its origin first (#1708). None when they still do not read: the
+    caller cannot tell, and leaves the pull request as it is."""
+    def git(*args):
+        return subprocess.run(["git", "-C", CENTRAL, *args], capture_output=True, text=True)
+
     def show(path):
-        out = subprocess.run(["git", "-C", CENTRAL, "show", f"{sha}:{path}"], capture_output=True, text=True)
+        out = git("show", f"{sha}:{path}")
         return out.stdout if out.returncode == 0 else None
     if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
         return None
+    if git("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", sha)
     conf, block = show("repos.yml"), show("agents-block.md")
     if conf is None or block is None:
         return None
@@ -1446,7 +1454,7 @@ def sync_issue(view):
 
 
 def stale_shared_files(full, pr, wanted, conf, block):
-    """`keep`, `foreign <why>` or `stale <why>` for the open shared-files
+    """`keep`, `foreign <why>`, `unsure <why>` or `stale <why>` for the open shared-files
     pull request PR (a row of `gh pr list`, or its `gh pr view`) of FULL
     (#1708). Foreign, judged first, when a commit's author is not
     dilux-bot (BOT_LOGINS). Stale when the paths it changes are not
@@ -1454,7 +1462,8 @@ def stale_shared_files(full, pr, wanted, conf, block):
     issue it closes names a commit whose sources (files_sources) differ
     from CONF and BLOCK, by the lane's own test
     (autonomy.files_sources_differ); an issue with no marker is judged on
-    its files alone. A read that fails raises."""
+    its files alone; unsure when that commit's sources cannot be read
+    (left open). A read of GitHub that fails raises."""
     view = pr if "files" in pr else json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
                                                   "--json", "files,body,headRefName,number").stdout)
     # A person's commit (or a pull request a person opened, which carries
@@ -1479,7 +1488,11 @@ def stale_shared_files(full, pr, wanted, conf, block):
         m = autonomy.SYNC_MARKER.search(issue.get("body") or "")
         if m and m.group(2) == "files":
             then = files_sources(m.group(3))
-            if then is None or autonomy.files_sources_differ({"files": then["files"]}, then["agents-block.md"], conf, block):
+            if then is None:
+                # A read that fails is no verdict: closing a current pull
+                # request on it would replace it on every run (#1708).
+                return f"unsure: the sources at {m.group(3)[:12]}, which its issue's marker names, could not be read"
+            if autonomy.files_sources_differ({"files": then["files"]}, then["agents-block.md"], conf, block):
                 return f"stale: written from {m.group(3)[:12]}, whose sources (repos.yml `files`, agents-block.md) differ from now"
     return "keep"
 
@@ -1498,6 +1511,9 @@ def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
     verdict = stale_shared_files(full, view, wanted, conf, block)
     if verdict.startswith("foreign"):
         print(f"  #{view['number']}, the open pull request for the shared files, left as it is: {verdict.split(': ', 1)[1]}")
+        return
+    if verdict.startswith("unsure"):
+        print(f"  ::warning::{full}: #{view['number']}, the open pull request for the shared files, left open: {verdict.split(': ', 1)[1]}")
         return
     if verdict == "keep":
         if not dry and not by_git():
@@ -1521,12 +1537,19 @@ def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
         # gh's own words close the message, after the command and its body.
         print(f"{left} (…{str(exc)[-200:]})" if len(str(exc)) > 200 else f"{left} ({exc})")
         return
-    gh("pr", "close", str(view["number"]), "--repo", full, "--delete-branch", "--comment",
-       f"Replaced by {url}, which holds what DiluxOne/.github's sync writes here now: this one no longer does ({why}).\n\n{AI_LINE}")
+    # Each close on its own: one that fails does not stop the other, and
+    # the run names it, so a person closes what is left.
+    shut = [gh("pr", "close", str(view["number"]), "--repo", full, "--delete-branch", "--comment",
+               f"Replaced by {url}, which holds what DiluxOne/.github's sync writes here now: this one no longer does ({why}).\n\n{AI_LINE}",
+               check=False)]
     if old:
-        gh("issue", "close", old, "--repo", full, "--reason", "not planned", "--comment",
-           f"Replaced by #{number}, https://github.com/{full}/issues/{number}, which holds what DiluxOne/.github writes here now.\n\n{AI_LINE}")
+        shut.append(gh("issue", "close", old, "--repo", full, "--reason", "not planned", "--comment",
+                       f"Replaced by #{number}, https://github.com/{full}/issues/{number}, which holds what DiluxOne/.github writes here now.\n\n{AI_LINE}",
+                       check=False))
     print(f"  replaced #{view['number']} ({why}) by {url}")
+    for what, out in zip((f"pull request #{view['number']}", f"issue #{old}"), shut):
+        if out.returncode != 0:
+            print(f"  ::warning::{full}: {what}, replaced by {url}, could not be closed: {(out.stderr or '').strip()[-200:]}")
 
 
 ORG_COMMIT = None
