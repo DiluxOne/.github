@@ -15293,7 +15293,18 @@ def _next_rerun(path, step, err):
 # answer to the re-run says it (HTTP 403 and one of these, lower case).
 TOO_OLD_WORDS = ("created over a month ago", "too old to", "older than")
 TOO_OLD_COMMIT = "chore: start the checks again in a new run"
-TOO_OLD_HOW = {"update-branch": "the default branch merged in", "empty-commit": "one empty commit"}
+
+
+def too_old_how():
+    """#1549: waiting.py's TOO_OLD_HOW, the words of each way a new run
+    starts, one copy for the board's note and the sweep's line."""
+    global _TOO_OLD_HOW
+    if _TOO_OLD_HOW is None:
+        _TOO_OLD_HOW = _load("waiting_too_old", "waiting.py").TOO_OLD_HOW
+    return _TOO_OLD_HOW
+
+
+_TOO_OLD_HOW = None
 
 
 def rerun_too_old(err):
@@ -15311,37 +15322,38 @@ def _rerun_key(s):
 
 def too_old_start(repo, pr, head, board, call=None):
     """A new run of the checks of pull request PR at HEAD once GitHub refused
-    to re-run its run for its age (#1549), by the engine's usual ways: the
-    default branch merged in (update-branch, `expected_head_sha` so a branch
-    that moved is never overwritten); when GitHub refuses it (already up to
-    date, a conflict), one empty commit through the API (review_push), only
+    to re-run its run for its age (#1549), by the engine's usual ways, only
     on the autopilot's own unclaimed branch of the repository and never
     while a round holds it (BOARD, the pull request's board: `round_running`,
-    `lost_round`, rule 13). Returns (how, why): `update-branch`,
-    `empty-commit` or `none`."""
+    `lost_round`, rule 13): both are checked before anything is pushed.
+    Then the default branch merged in (update-branch, `expected_head_sha` so
+    a branch that moved is never overwritten); when GitHub refuses it
+    (already up to date, a conflict), one empty commit through the API
+    (review_push). Returns (how, why): `update-branch`, `empty-commit` or
+    `none`."""
     call = call or gh
-    try:
-        call("api", "-X", "PUT", f"repos/{repo}/pulls/{pr}/update-branch", "-f", f"expected_head_sha={head}")
-        return "update-branch", "the default branch merged in"
-    except RuntimeError as err:
-        refused = f"the branch was not updated ({str(err)[:200]})"
     board = board if isinstance(board, dict) else {}
     hold = merge_hold_of(board.get("round_running"), board.get("lost_round"))
     if hold:
-        return "none", f"{refused}; a round holds it ({str(hold)[:200]}): nothing is pushed"
+        return "none", f"a round holds it ({str(hold)[:200]}): nothing is pushed"
     try:
         got = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq",
                               "{author: .user.login, labels: [.labels[].name], cross: (.head.repo.full_name != .base.repo.full_name)}") or "{}")
     except (RuntimeError, ValueError) as err:
-        return "none", f"{refused}; the pull request could not be read ({str(err)[:200]})"
+        return "none", f"the pull request could not be read ({str(err)[:200]}): nothing is pushed"
     got = got if isinstance(got, dict) else {}
     if got.get("cross") is not False or not autopilots_own(got) or CLAIMED in (got.get("labels") or []):
-        return "none", f"{refused}; the branch is not the autopilot's own unclaimed one of the repository: nothing is pushed"
+        return "none", "the branch is not the autopilot's own unclaimed one of the repository: nothing is pushed"
+    try:
+        call("api", "-X", "PUT", f"repos/{repo}/pulls/{pr}/update-branch", "-f", f"expected_head_sha={head}")
+        return "update-branch", too_old_how()["update-branch"]
+    except RuntimeError as err:
+        refused = f"the branch was not updated ({str(err)[:200]})"
     try:
         pushed = review_push(repo, pr, call=call, message=TOO_OLD_COMMIT)
     except (RuntimeError, ValueError, KeyError, TypeError) as err:
         return "none", f"{refused}; GitHub refused the empty commit ({str(err)[:200]})"
-    return "empty-commit", f"one empty commit, {str(pushed)[:12]}"
+    return "empty-commit", f"{too_old_how()['empty-commit']}, {str(pushed)[:12]}"
 
 
 def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state=None, renew=True):
@@ -15505,7 +15517,7 @@ def _too_old_apply(repo, pr, head, old, state, call, board, renew):
         how, why = too_old_start(repo, pr, head, state, call)
     else:
         how, why = "none", "Dependabot's branch is never pushed to"
-    said = TOO_OLD_HOW.get(how)
+    said = too_old_how().get(how)
     print(f"{repo}#{pr}: {names}: its run {url} was too old for GitHub to run again; "
           + (f"its checks run in a new run ({said})." if said else f"nothing could start a new run ({why}): a push starts it."))
     mark = {"head": head, "ids": list(dict.fromkeys(ids)), "how": how, "url": url, "checks": list(dict.fromkeys(checks)),

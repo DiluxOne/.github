@@ -123,18 +123,22 @@ def test_c1_never_a_push_on_a_branch_that_is_not_the_autopilots_own():
               {"author": ap.BOT_LOGINS[0], "labels": ["autopilot"], "cross": True},
               {"author": ap.BOT_LOGINS[0], "labels": [], "cross": False})
     for pr in others:
-        gh = GitHub({"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE}, pr=pr)
-        failed, writes = apply(gh, steps_of(red("unit", 2)))
-        assert failed == [] and not gh.posted("git/refs/heads"), pr
-        assert too_old_of(writes)["how"] == "none", pr
+        # update-branch would succeed (a merge of main is a push too), and
+        # when it is refused the empty commit would: neither is asked for.
+        for refuse in ({"actions/jobs/2/rerun": TOO_OLD}, {"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE}):
+            gh = GitHub(refuse, pr=pr)
+            failed, writes = apply(gh, steps_of(red("unit", 2)))
+            assert failed == [] and not gh.posted("update-branch") and not gh.posted("git/refs/heads"), (pr, gh.asked)
+            assert too_old_of(writes)["how"] == "none", pr
 
 
 def test_c1_never_a_push_while_a_round_holds_it():
-    gh = GitHub({"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE})
     running = {"run": 1, "url": "https://github.com/o/r/actions/runs/1", "at": "2099-01-01T00:00:00Z", "since": "2099-01-01T00:00:00Z"}
-    failed, writes = apply(gh, steps_of(red("unit", 2)), state={"round_running": running})
-    assert failed == [] and not gh.posted("git/refs/heads"), gh.asked
-    assert too_old_of(writes)["how"] == "none"
+    for refuse in ({"actions/jobs/2/rerun": TOO_OLD}, {"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE}):
+        gh = GitHub(refuse)
+        failed, writes = apply(gh, steps_of(red("unit", 2)), state={"round_running": running})
+        assert failed == [] and not gh.posted("update-branch") and not gh.posted("git/refs/heads"), gh.asked
+        assert too_old_of(writes)["how"] == "none"
 
 
 def test_c1_dependabots_branch_is_only_marked():

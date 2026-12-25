@@ -909,6 +909,12 @@ def passed_second_note(item):
     return "; ".join(parts)
 
 
+# #1549: how the checks of a run too old to re-run start in a new run
+# (`rerun_too_old.how` on the pull request's board), in the words the board
+# says; autopilot.py's too_old_start reads them from here.
+TOO_OLD_HOW = {"update-branch": "the default branch merged in", "empty-commit": "one empty commit"}
+
+
 def too_old_note(item):
     """#1549: the run GitHub refused to re-run for its age (`rerun_too_old`
     on the pull request's board) and how its checks run again: in a new run
@@ -923,7 +929,7 @@ def too_old_note(item):
     head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
     url = str(got["url"]).split()[0]
     checks = ", ".join(f"`{' '.join(str(c).replace('`', '').split())[:120]}`" for c in got.get("checks") or [] if str(c).strip())
-    said = {"update-branch": "the default branch merged in", "empty-commit": "one empty commit"}.get(got.get("how"))
+    said = TOO_OLD_HOW.get(got.get("how"))
     if said:
         return f"{checks or 'a check'}'s run {url} was too old for GitHub to run again: its checks run in a new run ({said})"
     if not head or got.get("head") != head:

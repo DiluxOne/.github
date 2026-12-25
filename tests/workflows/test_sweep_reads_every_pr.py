@@ -169,7 +169,7 @@ def test_c2_a_cancelled_check_on_the_second_page_runs_again(tmp_path):
     assert reruns(ran) == ["repos/o/r/actions/jobs/101/rerun"], log
     # #1549: the pull request's board is read before its re-runs.
     assert any(c[:3] == ["api", "--paginate", "repos/o/r/issues/7/comments"] for c in ran.of("gh")), log
-    pages =[c for c in ran.of("gh") if any("/check-runs" in a for a in c)]
+    pages = [c for c in ran.of("gh") if any("/check-runs" in a for a in c)]
     assert pages and all("--paginate" in c and "--slurp" in c for c in pages)
     # In the merge queue, it waits for the queue's own retry.
     queued = sweep(tmp_path / "queued", checks, queue=True)
