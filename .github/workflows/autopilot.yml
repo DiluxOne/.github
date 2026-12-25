@@ -300,6 +300,12 @@ name: Autopilot
 # whose review the model refused so ends in `may` with no round
 # (autopilot.py model-wait).
 #
+# Several Claude tokens (#1400): the Spec and the work take their token from
+# .github/actions/claude-token (CLAUDE_CODE_OAUTH_TOKEN, then _2 up to _10,
+# the first that answers). Refused for its limit mid-step with more tokens
+# loaded, the end writes a wait that has already passed (TOKEN_SHORT), which
+# the next sweep continues with the next token, with no round or run counted.
+#
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
 # `needs-human`), or, when the autopilot asks (policy/autonomy.yml,
@@ -401,6 +407,26 @@ on:
         default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      # #1400: up to nine more tokens, each optional; only the chooser's
+      # step (.github/actions/claude-token) names them.
+      CLAUDE_CODE_OAUTH_TOKEN_2:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_3:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_4:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_5:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_6:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_7:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_8:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_9:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_10:
         required: false
       ANTHROPIC_API_KEY:
         required: false
@@ -1863,6 +1889,9 @@ jobs:
       rate-limited: ${{ steps.rate.outputs.reset }}
       # The fixed change's Spec was queued by prep (#563): no model ran.
       outcome: ${{ needs.prep.outputs.fixed == 'true' && 'success' || steps.spec.outcome }}
+      # #1400: the model's limit with more tokens loaded: the end writes a
+      # wait that has already passed.
+      token-short: ${{ steps.spec-switch.outputs.short }}
     steps:
       # The working tree, with the job's token, which only reads; nothing
       # keeps it. A reproduced bug's test was written from an outsider's
@@ -1924,6 +1953,24 @@ jobs:
           # ("Argument list too long", at about 128 KiB).
           echo "prompt=Your task is in the file $GITHUB_WORKSPACE/.dx-io/prompt.md: read it whole, every line, before anything else, and follow it." >> "$GITHUB_OUTPUT"
 
+      - name: The Claude token (#1400)
+        id: token
+        if: needs.prep.outputs.fixed != 'true'
+        uses: ./.dx-central/.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: claude-opus-5-5
+
       - name: Claude writes the Spec
         id: spec
         if: needs.prep.outputs.fixed != 'true'
@@ -1938,8 +1985,8 @@ jobs:
           # Nothing runs in the background (#482), as in the work.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           # The job's own token, which can only read this repository: the
           # agent holds nothing that writes (#287).
           github_token: ${{ github.token }}
@@ -1960,6 +2007,22 @@ jobs:
             --allowedTools "Bash,Read,Write,Glob,Grep"
             --permission-mode dontAsk
             --disallowedTools "Monitor"
+
+      # #1400 C3: the model refused this step for its usage limit and more
+      # tokens are loaded: `short`, the run ends as a wait that has already
+      # passed, and the next sweep continues it with the next token that has
+      # room; what was pushed is kept, and no round or run is counted. The
+      # step does not run again here: no other token reaches a machine
+      # where the agent's shell ran.
+      - name: Whether the next token goes on (#1400)
+        id: spec-switch
+        if: ${{ !cancelled() && steps.spec.outcome != 'skipped' && steps.token.outputs.name != '' && steps.token.outputs.verdict != 'wait' }}
+        env:
+          LOG: ${{ steps.spec.outputs.execution_file }}
+          NAME: ${{ steps.token.outputs.name }}
+          LOADED: ${{ steps.token.outputs.loaded }}
+          REPEAT: "false"
+        run: python3 .dx-central/scripts/claude-token.py after
 
       - name: What the agent left
         if: always()
@@ -2390,6 +2453,26 @@ jobs:
           echo "schema=$(python3 .dx-central/scripts/split.py schema)" >> "$GITHUB_OUTPUT"
           eof="DX_$(openssl rand -hex 16)"
           { echo "prompt<<$eof"; BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/split.py prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
+      # One choice for the three tries: a token refused between them is passed
+      # over by the next run's own choice.
+      - name: The Claude token (#1400)
+        id: token
+        if: ${{ !cancelled() && steps.inputs.outputs.prompt != '' }}
+        uses: ./.dx-central/.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: claude-opus-5-5
+
       - name: The model proposes the parts (try 1)
         id: model1
         if: ${{ !cancelled() && steps.inputs.outputs.prompt != '' }}
@@ -2397,8 +2480,8 @@ jobs:
         timeout-minutes: 12
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           allowed_bots: ${{ vars.DX_BOT_APP }}
           allowed_non_write_users: '*'
@@ -2441,8 +2524,8 @@ jobs:
         timeout-minutes: 12
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           allowed_bots: ${{ vars.DX_BOT_APP }}
           allowed_non_write_users: '*'
@@ -2485,8 +2568,8 @@ jobs:
         timeout-minutes: 12
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           allowed_bots: ${{ vars.DX_BOT_APP }}
           allowed_non_write_users: '*'
@@ -2677,6 +2760,9 @@ jobs:
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
       outcome: ${{ needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || steps.work.outcome }}
+      # #1400: the model's limit with more tokens loaded: the end writes a
+      # wait that has already passed.
+      token-short: ${{ steps.work-switch.outputs.short }}
       # #673: whether `verify` runs `make pre-pr` in full after the agent's
       # step, at the head the agent left (its commits' bundle).
       verify: ${{ steps.left.outputs.verify }}
@@ -2843,6 +2929,24 @@ jobs:
           MODE: ${{ needs.prep.outputs.mode }}
         run: python3 .dx-central/scripts/autopilot.py fixed work
 
+      - name: The Claude token (#1400)
+        id: token
+        if: needs.prep.outputs.fixed != 'true'
+        uses: ./.dx-central/.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: claude-opus-5-5
+
       - name: Claude works
         id: work
         if: needs.prep.outputs.fixed != 'true'
@@ -2881,8 +2985,8 @@ jobs:
           BASH_MAX_TIMEOUT_MS: "7200000"
           BASH_DEFAULT_TIMEOUT_MS: "600000"
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           # The job's own token, which can only read this repository: the
           # agent holds nothing that writes (#287).
           github_token: ${{ github.token }}
@@ -2903,6 +3007,22 @@ jobs:
             --allowedTools "Bash,Read,Edit,MultiEdit,Write,Glob,Grep"
             --permission-mode dontAsk
             --disallowedTools "Monitor"
+
+      # #1400 C3: the model refused this step for its usage limit and more
+      # tokens are loaded: `short`, the run ends as a wait that has already
+      # passed, and the next sweep continues it with the next token that has
+      # room; what was pushed is kept, and no round or run is counted. The
+      # step does not run again here: no other token reaches a machine
+      # where the agent's shell ran.
+      - name: Whether the next token goes on (#1400)
+        id: work-switch
+        if: ${{ !cancelled() && steps.work.outcome != 'skipped' && steps.token.outputs.name != '' && steps.token.outputs.verdict != 'wait' }}
+        env:
+          LOG: ${{ steps.work.outputs.execution_file }}
+          NAME: ${{ steps.token.outputs.name }}
+          LOADED: ${{ steps.token.outputs.loaded }}
+          REPEAT: "false"
+        run: python3 .dx-central/scripts/claude-token.py after
 
       - name: What the agent left
         id: left
@@ -3706,6 +3826,8 @@ jobs:
           # model refused for its usage limit waits for the reset, free,
           # and a fix round's count goes back to ROUND - 1.
           SPEC_LOG: .dx-out-spec/transcript/1-spec.json
+          # #1400: a limit with more tokens loaded: the next run takes the next.
+          TOKEN_SHORT: ${{ needs.work.outputs.token-short || needs.spec.outputs.token-short }}
           ROUND: ${{ needs.prep.outputs.round }}
           # #673: `apply` kept `ready` back on `verify`'s verdict: a comment
           # with the output's tail, the run free, and a fix round.

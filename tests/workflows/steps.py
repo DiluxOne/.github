@@ -135,17 +135,22 @@ class _Absent(dict):
 
 
 def expand(text, exprs):
-    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent);
-    one of a reusable's fields of the pull request (#1610: `(inputs.pr ||
-    github.event.pull_request.number)`) that EXPRS does not name is read from
-    the paths it names."""
+    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent).
+    An expression EXPRS does not name is read from the paths it names when it
+    is one of a reusable's fields of the pull request (#1610: `(inputs.pr ||
+    github.event.pull_request.number)`), or an `a || b` of paths: the first
+    EXPRS gives a value (#1400: a repeat's output first, then its step's)."""
     def one(m):
-        if m.group(1) in exprs:
-            return str(exprs[m.group(1)])
-        if not INPUT_OR_EVENT.fullmatch(m.group(1)):
+        e = m.group(1)
+        if e in exprs:
+            return str(exprs[e])
+        if INPUT_OR_EVENT.fullmatch(e):
+            got = evaluate(e, _Absent(exprs))
+            return "" if got is None or got == "" else str(got)
+        parts = [p.strip() for p in e.split("||")]
+        if len(parts) < 2 or not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", p) for p in parts):
             return ""
-        got = evaluate(m.group(1), _Absent(exprs))
-        return "" if got is None or got == "" else str(got)
+        return next((str(exprs[p]) for p in parts if exprs.get(p)), "")
     return EXPR.sub(one, str(text))
 
 

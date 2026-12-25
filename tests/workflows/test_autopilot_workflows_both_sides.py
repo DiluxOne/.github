@@ -233,7 +233,7 @@ def jobs_access():
     for name, job in wf["jobs"].items():
         apps = [{k: v for k, v in (s.get("with") or {}).items() if k.startswith("permission-")}
                 for s in job.get("steps") or [] if "create-github-app-token" in str(s.get("uses", ""))]
-        out[name] = {"permissions": job.get("permissions"), "secrets": sorted(set(re.findall(r"secrets\.([A-Z_]+)", json.dumps(job)))),
+        out[name] = {"permissions": job.get("permissions"), "secrets": sorted(set(re.findall(r"secrets\.([A-Z0-9_]+)", json.dumps(job)))),
                      "apps": apps}
     return wf.get("permissions"), out
 
@@ -241,9 +241,11 @@ def jobs_access():
 def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
     top, jobs = jobs_access()
     assert top == {}
+    # #1400: the model's tokens, all ten, which only the chooser's step names.
+    model = sorted(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] + [f"CLAUDE_CODE_OAUTH_TOKEN_{n}" for n in range(2, 11)])
     # The jobs that run the agent hold no App key and read the code alone.
     for agent in ("spec", "work"):
-        assert jobs[agent] == {"permissions": {"contents": "read"}, "secrets": ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "apps": []}
+        assert jobs[agent] == {"permissions": {"contents": "read"}, "secrets": model, "apps": []}
     assert jobs["verify"] == {"permissions": {"contents": "read"}, "secrets": [], "apps": []}
     # A token that may write workflows: the `workflows` job's, after the
     # check, and the apply job's in the organisation's own repository alone.
@@ -260,7 +262,7 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
     # #1357: the split's model reads the code, and the issue's body the draft
     # job hands it, with no key and no `issues:`;
     # its parts are opened by a job with the key and no model.
-    assert jobs["split"] == {"permissions": {"contents": "read"}, "secrets": ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "apps": []}
+    assert jobs["split"] == {"permissions": {"contents": "read"}, "secrets": model, "apps": []}
     assert jobs["parts"] == {"permissions": {}, "secrets": ["DILUX_BOT_PRIVATE_KEY"], "apps": [
         {"permission-contents": "read", "permission-issues": "write"}, {"permission-actions": "write", "permission-metadata": "read"}]}
     assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "work", "verify", "apply", "workflows", "rate-limited"}
