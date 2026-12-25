@@ -453,8 +453,8 @@ def decide(p, results, lane_run=""):
 def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root=".", canaries=(), canary_commit=""):
     """The release pull request, merged, the tag, the move and the Release,
     of the commit the scenarios tried (the plan's `sha`) and nothing else.
-    Main past it still releases it (#1185): the release pull request is
-    built at that commit, brought up to date by merge_when_checked, and the
+    Main past it still releases it (#1185): the release pull request
+    carries that commit's changelog on main's current commit (#1695), and the
     tag and `vN` point at the commit the scenarios tried, never at main or
     the merge; what merged after it is planned by its own green run. An
     earlier lane's release pull request of this version, still open, is
@@ -493,16 +493,19 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root=".", canaries=()
     # (#925): its own is reused (the push below replaces its commit); one
     # someone else opened stops the lane before anything is pushed.
     stale = own_open_pull(repo, branch, run)
-    run("git", "-C", root, "checkout", "-B", branch, planned)
     log = run("python3", os.path.join(HERE, "changelog.py"), "build", "--next", version, "--head", planned)
+    # #1695: on main as it is now, not on the commit the scenarios tried: a
+    # new branch whose workflow files no branch has any more (main changed
+    # them while the lane ran) is refused with a 403, as this token may not
+    # write workflows. The changelog is still the planned commit's.
+    run("git", "-C", root, "checkout", "-B", branch, head)
     with open(os.path.join(root, "CHANGELOG.md"), "w", encoding="utf-8") as fh:
         fh.write(log)
     run("git", "-C", root, "commit", "-qam", f"chore: release {version}")
     # The ruleset refuses an unsigned commit on any branch (#610, #780): the
     # commit is made again through the API with GH_TOKEN (scripts/api-
-    # commit.py), which GitHub signs, onto the planned commit, which is on
-    # main on GitHub (main itself, or below it when main moved, #1185: the
-    # pull request is then BEHIND and merge_when_checked updates it). It
+    # commit.py), which GitHub signs, onto main's commit (main moving again
+    # leaves the pull request BEHIND and merge_when_checked updates it). It
     # runs from the checkout, as candidate() does.
     pushed = run(sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch, "--onto", "HEAD~1", "--force")
     # The head it pushed (api-commit.py says "<branch> is at <sha> on
