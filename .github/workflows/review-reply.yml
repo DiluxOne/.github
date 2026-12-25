@@ -57,6 +57,12 @@ name: Claude review reply
 # its PATH as `gh` (`--install` with the job's timeout-minutes), so a call
 # that finds the App's calls spent waits for the reset, within the job's
 # time less 3 minutes (DX_RATE_DEADLINE), and runs again instead of failing.
+#
+# The job's own token (#1631): `answer`, `others`, `credits` and `reply`
+# pass github.token to the waiting gh's `--install` step (DX_JOB_TOKEN), so
+# their reads of this repository's issues, pull requests, checks and runs
+# use the job's token instead of the App's shared budget (scripts/gh-wait.sh,
+# docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:
@@ -133,7 +139,9 @@ jobs:
        (github.event_name == 'pull_request_review_comment' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       github.event.action == 'created' && github.event.sender.type == 'User' &&
       !startsWith(github.event.comment.body, '/coauthor') && !startsWith(github.event.comment.body, '/uncoauthor')
-    timeout-minutes: 5
+    # An hour at most to the reset of GitHub's API rate limit, then the
+    # job's own work: an answer is waited for, never dropped (#1692).
+    timeout-minutes: 75
     outputs:
       others: ${{ steps.back.outputs.others }}
       issue: ${{ steps.back.outputs.issue }}
@@ -166,7 +174,8 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 5
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+          TIMEOUT: 75
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - name: Bring the autopilot back
@@ -289,9 +298,16 @@ jobs:
           # Only those `who-decides` allows answer (#588,
           # scripts/deciders.py); anyone else, the issue's author included,
           # gives an opinion (#287): summarised for the maintainers next to
-          # the question, never an answer. Who could not be read is no answer.
+          # the question, never an answer.
           if [ -z "$pr" ] && [ "$IS_PR" = true ]; then pr=$NUMBER; fi
-          if ! why=$(NUMBER="$issue" PR="$pr" python3 .dx-central/scripts/deciders.py may answer "$LOGIN"); then
+          rc=0; why=$(NUMBER="$issue" PR="$pr" python3 .dx-central/scripts/deciders.py may answer "$LOGIN") || rc=$?
+          # #1692: only a definite no (exit 1) is someone who does not decide.
+          if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then
+            echo "::error::Who decides could not be read, so the answer on #$issue was not taken. Answer again once GitHub answers."
+            printf '%s\n' "$why" | sed 's/::/: :/g'
+            exit 1
+          fi
+          if [ "$rc" = 1 ]; then
             echo "$why"
             # A stop asked nothing: no answer, and nothing to summarise.
             [ -z "$stopped" ] || exit 0
@@ -436,6 +452,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 10
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -566,6 +583,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 5
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -648,6 +666,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           REF: ${{ inputs.central-ref || job.workflow_sha }}
           TIMEOUT: 15
         run: |
@@ -1025,10 +1044,12 @@ jobs:
           if [ "$(jq -r --arg h "$HEAD" 'if .sha == $h and .blocking == true then "yes" else "no" end' <<<"${record:-null}" 2>/dev/null || echo no)" != yes ]; then
             echo "The review did not block at ${HEAD:0:7}: nothing to run again."; exit 0
           fi
-          # The newest run whose review checked the head, by its check run.
+          # The newest run whose review checked the head, by its check run;
+          # a copy of the pull request engine's (#1610, this repository's)
+          # names its run in `external_id`.
           # shellcheck disable=SC2016 # jq, not shell.
           run=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs" --paginate \
-            --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | select(.status == "completed") | ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id)' \
+            --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | select(.status == "completed") | if ((.output.summary // "") | startswith("Mirrored from the pull request engine")) then .external_id else ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id) end' \
             | sort -n | tail -1)
           [ -n "$run" ] || { echo "No finished review of ${HEAD:0:7} to run again."; exit 0; }
           # The API, not `gh run rerun`: an organisation's required workflow

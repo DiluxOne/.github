@@ -3,12 +3,14 @@
 Two faults kept it red whatever the engine did. Its draft, the autopilot's
 fixed change of a complete Feature, merged on its own before its row was
 read (C1), and it compared the draft's head against `main`'s tip, which
-another scenario's merge moves after the sweep ran (C2). Now the draft's
-path is high risk in the test repository's kind, so G7 leaves its merge to a
-person and it stays open, and the comparison's base is the commit the
+another scenario's merge moves after the sweep ran (C2). Its draft's path
+was made high risk in the test repository's kind so that G7 would leave its
+merge to a person (C1 still holds that floor; #1652 found the draft merges on
+its own all the same, in the `human-issue` lane, and reads it merged or not),
+and the comparison's base is the commit the
 scenario's own `push: behind` landed (C3 names it when the draft is still
-behind it). C4: it stays a gate, out of the quarantine. `gh` is a stub: no
-call reaches GitHub, nothing sleeps."""
+behind it). C4: it stays a gate, or in the quarantine of #1621 while #1652
+repairs it. `gh` is a stub: no call reaches GitHub, nothing sleeps."""
 import importlib.util
 import json
 import re
@@ -42,7 +44,7 @@ def floor(path):
 
 # C1 ---------------------------------------------------------------------
 
-def test_the_scenarios_draft_is_high_risk_so_it_waits_for_a_person():
+def test_the_scenarios_draft_is_high_risk_from_its_path():
     # The draft is the autopilot's fixed change alone (pack.yml
     # `fixed-change`): its one file gets the high floor from its path.
     draft = PACK["fixed-change"]["file"].format(scenario="sweep-in-step", n=1)
@@ -178,14 +180,14 @@ def test_holds_names_the_base_it_read():
 
 # C4 ---------------------------------------------------------------------
 
-def test_the_repaired_scenario_is_a_gate_out_of_the_quarantine():
+def test_the_scenario_is_a_gate_or_in_the_quarantine_never_both():
     s = by_id("sweep-in-step")
-    assert s.get("gate") is True
-    assert "sweep-in-step" not in [q.get("id") for q in CONF.get("quarantine") or []]
+    aside = "sweep-in-step" in [q.get("id") for q in CONF.get("quarantine") or []]
+    assert (s.get("gate") is True) is not aside
     # What `release-scenarios.py coverage` runs passes with it: the sweep,
     # the risk floors and the quarantine.
     assert scen.problems(CONF) == []
-    assert not scen.sweep_problems(CONF["scenarios"])
+    assert not scen.sweep_problems(CONF["scenarios"], CONF.get("quarantine") or [])
     assert not scen.quarantine_problems(CONF["scenarios"], CONF.get("quarantine") or [])
 
 

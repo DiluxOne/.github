@@ -2,6 +2,113 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.56.3](https://github.com/DiluxOne/.github/releases/tag/v7.56.3) · 2026-12-25
+
+### Fixes
+
+- a person's answer is never lost at the rate limit ([#1693](https://github.com/DiluxOne/.github/pull/1693))
+- seal an acceptance whose sealing failed ([#1691](https://github.com/DiluxOne/.github/pull/1691))
+- read the runs of a workflow the organisation requires ([#1690](https://github.com/DiluxOne/.github/pull/1690))
+
+### Maintenance
+
+- release v7.56.2 ([#1694](https://github.com/DiluxOne/.github/pull/1694))
+
+## [7.56.2](https://github.com/DiluxOne/.github/releases/tag/v7.56.2) · 2026-12-25
+
+### Fixes
+
+- a re-run job is the engine's own, never its copy ([#1687](https://github.com/DiluxOne/.github/pull/1687))
+- **autopilot:** an issue GitHub did not link closes with its merge ([#1682](https://github.com/DiluxOne/.github/pull/1682))
+
+### Maintenance
+
+- release v7.56.1 ([#1688](https://github.com/DiluxOne/.github/pull/1688))
+- **deps:** Bump postcss-selector-parser from 7.1.6 to 7.2.1 in /scripts/stylelint ([#1683](https://github.com/DiluxOne/.github/pull/1683))
+
+## [7.56.1](https://github.com/DiluxOne/.github/releases/tag/v7.56.1) · 2026-12-25
+
+### Fixes
+
+- **release:** a scenario's retry lands another text on main ([#1679](https://github.com/DiluxOne/.github/pull/1679))
+- **release:** the API rate limit rolls no release back ([#1678](https://github.com/DiluxOne/.github/pull/1678))
+- **ci:** the merge verdict follows the pull request engine's runs ([#1675](https://github.com/DiluxOne/.github/pull/1675))
+- **autopilot:** a corrected Spec is sealed again with needs-human ([#1671](https://github.com/DiluxOne/.github/pull/1671))
+
+### CI
+
+- no workflow a pull request starts in this repository receives a s… ([#1625](https://github.com/DiluxOne/.github/pull/1625))
+
+### Maintenance
+
+- release v7.56.0 ([#1681](https://github.com/DiluxOne/.github/pull/1681))
+
+## [7.56.0](https://github.com/DiluxOne/.github/releases/tag/v7.56.0) · 2026-12-24
+
+### Features
+
+- a shared-files pull request does not say what changes and asks a p… ([#1645](https://github.com/DiluxOne/.github/pull/1645))
+
+### Fixes
+
+- release scenario sweep-in-step fails ([#1667](https://github.com/DiluxOne/.github/pull/1667))
+- **autopilot:** a release decides again with its own workflow ([#1664](https://github.com/DiluxOne/.github/pull/1664))
+
+### CI
+
+- the pull request engine is on main before its jobs move there ([#1665](https://github.com/DiluxOne/.github/pull/1665))
+
+### Maintenance
+
+- release v7.55.1 ([#1668](https://github.com/DiluxOne/.github/pull/1668))
+
+## [7.55.1](https://github.com/DiluxOne/.github/releases/tag/v7.55.1) · 2026-12-24
+
+### Fixes
+
+- **autopilot:** a Spec sealed again is decided again in a product ([#1661](https://github.com/DiluxOne/.github/pull/1661))
+- the scenario sweep-in-step still merges its own pull request and f… ([#1656](https://github.com/DiluxOne/.github/pull/1656))
+- **release:** sweep-in-step is quarantined for seven days at most ([#1657](https://github.com/DiluxOne/.github/pull/1657))
+
+### Maintenance
+
+- release v7.55.0 ([#1659](https://github.com/DiluxOne/.github/pull/1659))
+
+## [7.55.0](https://github.com/DiluxOne/.github/releases/tag/v7.55.0) · 2026-12-24
+
+### Features
+
+- a job reads its own repository with its own token ([#1644](https://github.com/DiluxOne/.github/pull/1644))
+- the engine splits a large PRD into parts that ship alone, and car… ([#1607](https://github.com/DiluxOne/.github/pull/1607))
+- a release scenario proves the sweep works, and v7 moves first on… ([#1603](https://github.com/DiluxOne/.github/pull/1603))
+- the engine proposes the families of repositories with evidence, a… ([#1600](https://github.com/DiluxOne/.github/pull/1600))
+
+### Fixes
+
+- **autopilot:** the sweep reads past the engine's own merge verdict ([#1655](https://github.com/DiluxOne/.github/pull/1655))
+- the release scenario sweep-in-step can never pass ([#1633](https://github.com/DiluxOne/.github/pull/1633))
+- the merge verdict is not decided again after an edit fixes the tit… ([#1627](https://github.com/DiluxOne/.github/pull/1627))
+- a product's green Dependabot bump merges on evidence ([#1622](https://github.com/DiluxOne/.github/pull/1622))
+- g7 cannot accept a plugin criterion proven by an integration test ([#1612](https://github.com/DiluxOne/.github/pull/1612))
+- a pull request of the engine moves no release back ([#1619](https://github.com/DiluxOne/.github/pull/1619))
+- a job GitHub's API limit stopped runs again, with no round ([#1618](https://github.com/DiluxOne/.github/pull/1618))
+- the hourly sweep of a repository has 45 minutes, not 15 ([#1616](https://github.com/DiluxOne/.github/pull/1616))
+- a release decides again what an older engine stopped ([#1611](https://github.com/DiluxOne/.github/pull/1611))
+- the merge decision reads an issue GitHub did not link ([#1608](https://github.com/DiluxOne/.github/pull/1608))
+
+### CI
+
+- the release lane plays its scenarios a few at a time ([#1647](https://github.com/DiluxOne/.github/pull/1647))
+
+### Build and dependencies
+
+- **deps:** Bump ubuntu from `168a88c` to `541f4bc` in /runner ([#1636](https://github.com/DiluxOne/.github/pull/1636))
+
+### Maintenance
+
+- **deps:** Bump the github-actions group across 1 directory with 2 updates ([#1637](https://github.com/DiluxOne/.github/pull/1637))
+- release v7.54.1 ([#1609](https://github.com/DiluxOne/.github/pull/1609))
+
 ## [7.54.1](https://github.com/DiluxOne/.github/releases/tag/v7.54.1) · 2026-12-23
 
 ### Fixes

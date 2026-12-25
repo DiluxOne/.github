@@ -106,7 +106,7 @@ def test_the_workflows_pass_the_mismatch_to_the_decision():
     assert "description-mismatch" in am[True]["workflow_call"]["inputs"]
     steps = {s.get("id"): s for s in am["jobs"]["decide"]["steps"] if s.get("id")}
     assert steps["autopilot"]["env"]["DESCRIPTION_MISMATCH"] == "${{ inputs.description-mismatch }}"
-    for name in ("pull-request.yml", "pull-request-edited.yml", "org-pull-request.yml", "../../workflow-templates/test-pull-request.yml"):
+    for name in ("pull-request-engine.yml", "org-pull-request.yml", "../../workflow-templates/test-pull-request.yml"):
         wf = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
         calls = [j for j in wf["jobs"].values() if "/auto-merge.yml" in str(j.get("uses", ""))]
         assert calls and all(j["with"].get("description-mismatch") == "${{ needs.review.outputs.description-mismatch }}" for j in calls), name

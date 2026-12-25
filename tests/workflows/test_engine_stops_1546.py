@@ -159,7 +159,7 @@ def test_c1_a_g7_stop_is_decided_again_and_the_merge_takes_the_label_off(tmp_pat
     assert (st.get("stop_redecide_ref"), st.get("stop_swept_ref"), st.get("stop_swept_head")) == (B, B, HEAD), st
     assert "needs-human" in w.labels, "the label stays until the gate has answered"
     assert w.sweep("decision-rerun") == 0
-    assert ["api", "-X", "POST", "repos/o/r/actions/jobs/900/rerun"] in w.calls, w.calls
+    assert ["api", "-X", "POST", "repos/o/r/actions/runs/55/rerun"] in w.calls, w.calls
     assert merged(w) == 0
     assert "needs-human" not in w.labels
     st = w.board()

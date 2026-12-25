@@ -557,7 +557,11 @@ def graphql_board(item, bots, read_all=None):
 # then passed when the sweep ran them again at that head, with both runs'
 # links), and `reran_runs` / `reran_runs_head` (#1448 C4: the runs whose
 # failed jobs the sweep re-ran whole at that head, as a job their red jobs
-# need did not succeed, {run, url, jobs}), and on an issue's, `red_checks` / `red_checks_head` /
+# need did not succeed, {run, url, jobs}), and `rerun_too_old` (#1549:
+# the run GitHub refused to re-run for its age, {head, ids, how, url,
+# checks, why}: the head, the refused `jobs/<id>` / `runs/<id>` the sweep
+# never asks for again at that head, how its checks got a new run,
+# update-branch, empty-commit or none), and on an issue's, `red_checks` / `red_checks_head` /
 # `red_checks_log` (#1392 C2, C4, C5: the checks still red at its pull
 # request's head after their re-runs, for the fix round to read first),
 # and `red_checks_elsewhere` (#1462 C1: those another open accepted issue

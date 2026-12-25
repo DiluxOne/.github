@@ -45,7 +45,8 @@ name: Autopilot in step with main
 # the checks at its head read with every attempt and every page (#1392,
 # #1440: autopilot.py head-checks, its base branch's required checks, the
 # head's check runs and workflow runs; a read that cannot follow every page
-# is said, with what it read of how many, and nothing starts for it): a check cancelled or timed out with no test failed, or
+# is said, with what it read of how many, and nothing starts for it; the
+# engine's own merge verdict is left out, #1651): a check cancelled or timed out with no test failed, or
 # failed on an error of the runner, or required and absent with nothing
 # queued or running (its cancelled run re-run whole), runs again, the first
 # run and two more; a failed one runs once more (two or more of one run,
@@ -159,6 +160,9 @@ name: Autopilot in step with main
 # release, or whose board asks for an acceptance its issue has, is decided
 # again once per release and head (#1546, scripts/autopilot.py sweep
 # engine-stops, the step "Decide again what an older release stopped").
+# An open issue whose autopilot pull request merged and which GitHub had not
+# linked to it is closed as completed (#1680, scripts/autopilot.py sweep
+# close-unlinked, the step "Close an issue its merge left open").
 # An open, non-draft pull request whose required workflow did not start at
 # its head (#1500: its run ended in `startup_failure`, or there is none)
 # has that run re-run once, or, on the autopilot's own branch or an
@@ -883,6 +887,22 @@ jobs:
           [ -z "$short" ] || echo "::error::$short."
           [ -z "$failed$short" ] || exit 1
 
+      # #1680: an issue whose autopilot pull request merged and which GitHub had
+      # not linked to it stays open: it is closed as completed, with the pull
+      # request's link, so what depends on it starts. Before the starts, so
+      # its work is never started again.
+      - name: Close an issue its merge left open
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1680 have no such pass.
+          grep -q '^def close_unlinked(' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref close no such issue."; exit 0; }
+          GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep close-unlinked \
+            || { echo "::error::$REPO: an issue its merge left open could not be closed; the next sweep tries again."; exit 1; }
+
       # #1392 C8: a red Dependabot pull request of a product (any
       # repository but DiluxOne/.github; the `dependabot-red` lane,
       # policy/autonomy.yml) is the autopilot's: its red checks run again
@@ -893,7 +913,9 @@ jobs:
       # request of that issue is open, Dependabot's is closed with a link
       # to it; when the autopilot stops on it (`needs-human`) or the issue
       # closes unfinished, Dependabot's, the issue and the autopilot's own
-      # are closed with the reason and what would let the version in.
+      # are closed with the reason and what would let the version in; but
+      # when someone who decides answered that stop (#1692), nothing is
+      # closed and the autopilot goes on with the answer.
       # Dependabot's branch is never pushed to. With DX_AUTOPILOT off, or
       # the lane off in the repository, nothing is taken. #1429: the lane's
       # issue is accepted by policy when autonomy.py lane-accept says the
@@ -959,7 +981,9 @@ jobs:
       # latest release (`decision_ref` on its board, none counting as
       # older, #1477):
       # only the decision job of its head's last pipeline run (the review's
-      # outputs reused, nothing paid again), with this token's actions:
+      # outputs reused, nothing paid again), or in a product, when a newer
+      # release decides it, that whole run (#1663: a job re-run alone keeps
+      # the older release's workflow), with this token's actions:
       # write, and `decision_rerun_head` / `decision_rerun_ref` on its
       # board, so each head and each release runs it again once at most.
       # #1391 C7: a stale verdict too, "a person merges it" decided under
@@ -1185,8 +1209,17 @@ jobs:
             [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n is not started."; continue; }
             # #1438: the one predicate of acceptance, whatever label, lane or
             # parent made it so; unread, it waits for the next sweep.
-            if ! why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted); then
-              echo "$repo#$n: not started: ${why:-its acceptance could not be read}"; continue
+            accepted() { GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted; }
+            if ! why=$(accepted); then
+              # #1653: a person's acceptance whose sealing failed is sealed
+              # here, when its text did not change since, and read again.
+              if jq -e 'index("accepted")' <<<"$labels" >/dev/null && got=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py seal-recover) \
+                && why=$(accepted); then
+                echo "$repo#$n: $got"
+              else
+                echo "$repo#$n: not started: ${why:-its acceptance could not be read}${got:+ ($got)}"; got=""; continue
+              fi
+              got=""
             fi
             # #1538: whether one a person closed unmerged still holds it. The
             # hold goes on its board, and whom it waits on with it, once; a

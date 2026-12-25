@@ -384,6 +384,14 @@ on:
         description: The review's word on the description (mode fix, #924 C3); `false` asks the round to rewrite it.
         type: string
         default: ''
+      head-sha:
+        description: The commit the calling run checked (mode fix, #820), for a caller on `workflow_run` (pull-request-engine.yml, #1610), whose event has no pull request; empty reads the event's.
+        type: string
+        default: ''
+      gates-run:
+        description: The run whose gates a fix round reads (#741), when it is not the calling run (pull-request-engine.yml's, #1610, reads the pull request's run); empty is the calling run.
+        type: string
+        default: ''
       central-ref:
         type: string
         default: ''
@@ -800,8 +808,8 @@ jobs:
               respec)
                 # #1391 C8: G3 again on the issue's Spec, with the PRD as
                 # sealed, by the engine (no agent): sealed again, and the
-                # decision runs again on the edit it makes; else the end
-                # says what G3 found.
+                # review it asks for decides it again (in a product, by the
+                # hourly sweep); else the end says what G3 found.
                 echo "#$PR: $(jq -r .why <<<"$step")"
                 gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/respec-body.md"
                 rtype=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq '.type.name // ""' 2>/dev/null || true)
@@ -1032,7 +1040,9 @@ jobs:
           QUEUE_HEAD: ${{ github.event.pull_request.head.sha }}
           # #820: the commit the calling run checked, so a fix round knows
           # when a newer run superseded it.
-          RUN_HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN_HEAD: ${{ inputs.head-sha || github.event.pull_request.head.sha }}
+          # #1610: the pull request's run, whose gates the engine's run has not.
+          DX_GATES_RUN: ${{ inputs.gates-run }}
           # At its cap the autopilot hands the issue to people (#488).
           OPEN_TO_CLAIM: "The autopilot reached its cap on this issue, and its pull request waits for a person: anyone may `/claim` this issue to finish it with their own code (CONTRIBUTING.md). It is on the daily list of claims until someone does.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
         run: |
@@ -1199,6 +1209,20 @@ jobs:
           if [ "$v" = unsealed ] && [ "$LANE" = human-issue ] \
             && [ "$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("accepted") == null')" = true ]; then
             no_round "The acceptance was taken back (not ready): the autopilot does not start." "the issue is completed, then a maintainer accepts it again"
+          fi
+          # A person's acceptance whose sealing failed or was cut (#1653):
+          # sealed here in their name when the text did not change since
+          # (autopilot.py seal-recover), so nobody accepts it twice. One
+          # whose own job may still seal it, or that could not be read or
+          # written, waits for the sweep, which asks again and starts it.
+          if [ "$v" = unsealed ] && [ "$LANE" = human-issue ] && grep -q '^def seal_recover(' .dx-central/scripts/autopilot.py; then
+            rc=0; why=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py seal-recover) || rc=$?
+            echo "$why"
+            case $rc in
+              0) v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true) ;;
+              2|3) no_round "The acceptance is not sealed yet: $why" "the sweep seals it, then the autopilot starts on its own" ;;
+              *) v="$v: ${why#*: }" ;;
+            esac
           fi
           # A delegated lane's sub-issue (#575): dilux-bot opened it and the
           # policy accepted it, so no person's label ran issue-accepted.yml
@@ -1574,6 +1598,8 @@ jobs:
           # #1292 C3: a continue's fix round on a gate that failed at the
           # head reads the head's failed jobs, not this run's.
           CHECKS_AT_HEAD: ${{ steps.what.outputs.checks_failed }}
+          # #1610: the pull request's run, whose gates the engine's run has not.
+          DX_GATES_RUN: ${{ inputs.gates-run }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         run: |
           set -euo pipefail

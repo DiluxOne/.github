@@ -64,7 +64,13 @@ def test_the_fix_prompt_carries_the_test_first_note():
 
 
 def test_autopilot_fix_starts_on_a_failed_test_first():
-    for path in (".github/workflows/pull-request.yml", ".github/workflows/org-pull-request.yml", "workflow-templates/test-pull-request.yml"):
+    # #1610: here the round runs in pull-request-engine.yml, on `read`'s
+    # `gate-failed`, which a failed "Test first" sets.
+    from engine import read_outputs
+    ok = {f"needs.{g}.result": "success" for g in ("conventions", "actionlint", "scripts", "security-gate")}
+    assert read_outputs({**ok, "needs.test-first.result": "failure"})["gate-failed"] == "true"
+    assert "needs.read.outputs.gate-failed == 'true'" in yaml.safe_load((ROOT / ".github/workflows/pull-request-engine.yml").read_text(encoding="utf-8"))["jobs"]["autopilot-fix"]["if"]
+    for path in (".github/workflows/org-pull-request.yml", "workflow-templates/test-pull-request.yml"):
         job = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))["jobs"]["autopilot-fix"]
         cond = " ".join(str(job["if"]).split())
         assert "test-first" in job["needs"], path

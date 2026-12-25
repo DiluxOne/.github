@@ -31,6 +31,11 @@ suppressions:
     file: .github/workflows/merge-verdict.yml
     fingerprint: 09103dea8ecd
     reason: "workflow_run runs main's own copy of the workflow and of scripts/merge-verdict.py; it checks out main's scripts only, never the pull request's code, passes the run's data through env:, reads with a read-only GITHUB_TOKEN, and takes dilux-gate's key from the environment engine-merge, which only main deploys to and no admin bypasses."
+  # #1662: the pull request engine, which reviews and decides from main's files.
+  - rule: zizmor.dangerous-triggers
+    file: .github/workflows/pull-request-engine.yml
+    fingerprint: 09103dea8ecd
+    reason: "workflow_run runs main's own copy of the workflow, of the reusable workflows it calls and of scripts/pr-run.py, which takes the run's record as a number and an action of a fixed list and checks the pull request's head against the API; a fork's run starts no job that holds a secret, and each call is handed only the secrets its workflow names (tests/workflows/test_pull_request_engine_first_1662.py)."
   # #1043: a fork's pull request reaches the claim and the board through
   # GitHub's two-step pattern. issues-fork.yml runs on workflow_run from the
   # default branch, checks out nothing of the pull request, and reads its

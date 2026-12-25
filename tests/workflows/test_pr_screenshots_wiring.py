@@ -11,6 +11,15 @@ WF = ROOT / ".github/workflows"
 
 ONLY = ("github.event.action == 'ready_for_review'", "contains(github.event.pull_request.labels.*.name, 'autopilot')",
         "github.event.pull_request.user.login == vars.DX_BOT_LOGIN", "github.event.pull_request.head.repo.full_name == github.repository")
+# #1610: the reusable reads the pull request from its inputs when its caller
+# runs on workflow_run (pull-request-engine.yml), from the event otherwise.
+TAKE_ONLY = ("(inputs.action || github.event.action) == 'ready_for_review'",
+             "(contains(github.event.pull_request.labels.*.name, 'autopilot') || contains(format(',{0},', inputs.labels), ',autopilot,'))",
+             "(inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN",
+             "(inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository)")
+# The engine's `read` accepts only a branch of this repository, and says
+# whether it is the autopilot's (scripts/pr-run.py accept).
+ENGINE_ONLY = ("needs.read.outputs.go == 'true'", "needs.read.outputs.action == 'ready_for_review'", "needs.read.outputs.autopilot == 'true'")
 
 
 def load(name):
@@ -18,11 +27,11 @@ def load(name):
 
 
 def test_the_pipelines_call_it_on_ready_for_review_of_an_autopilot_pull_request_from_the_same_repository():
-    for name, uses in (("pull-request.yml", "./.github/workflows/pr-screenshots.yml"),
+    for name, uses in (("pull-request-engine.yml", "./.github/workflows/pr-screenshots.yml"),
                        ("org-pull-request.yml", "DiluxOne/.github/.github/workflows/pr-screenshots.yml@v7")):
         job = load(name)["jobs"]["screenshots"]
         assert job["uses"] == uses, name
-        for part in ONLY + ("github.event_name == 'pull_request'",):
+        for part in (ENGINE_ONLY if name == "pull-request-engine.yml" else ONLY + ("github.event_name == 'pull_request'",)):
             assert part in job["if"], (name, part)
         assert job["permissions"] == {"contents": "read"}
     on = load("pull-request.yml").get("on") or load("pull-request.yml").get(True)
@@ -34,8 +43,8 @@ def test_the_code_runs_with_no_secret_and_the_key_never_meets_it():
     assert set(doc.get("on") or doc.get(True)) == {"workflow_call"}
     take, publish = doc["jobs"]["take"], doc["jobs"]["publish"]
     cond = " ".join(take["if"].split())
-    for part in ONLY:
-        assert part in cond
+    for part in TAKE_ONLY:
+        assert part in cond, part
     assert "pull_request_target" not in (WF / "pr-screenshots.yml").read_text(encoding="utf-8")
     assert take["permissions"] == {"contents": "read"} and take["runs-on"] == "ubuntu-latest"
     text = yaml.safe_dump(take)

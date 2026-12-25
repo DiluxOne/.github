@@ -2386,6 +2386,12 @@ def not_green(rollup):
 PERSON_RERUN = "its decision asked a person under an engine older than the latest release: it is decided again"
 # #1546: and for a stop on G7 the sweep asks again under the latest release.
 STOP_RERUN = "it stopped on G7 under an engine older than the latest release: it is decided again"
+# A decision that failed under one.
+FAILED_RERUN = "its merge decision failed under an engine older than the latest release: it is decided again"
+# #1663: the ones a newer release decides. A job re-run alone keeps the
+# reusable workflow of its first run, the older release's, so the whole run
+# is asked for.
+RELEASE_RERUNS = (FAILED_RERUN, PERSON_RERUN, STOP_RERUN)
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
@@ -2437,7 +2443,7 @@ def decision_rerun(pr, board, latest_ref, now=None):
     if failed_here and latest and failed_ref != latest:
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its failed decision was already re-run at this head on the latest release"
-        return "rerun", "its merge decision failed under an engine older than the latest release: it is decided again"
+        return "rerun", FAILED_RERUN
     # #1546: a stop on G7 of an older release (`sweep engine-stops`).
     if latest and board.get("stop_kind") == "g7" and board.get("stop_redecide_ref") == latest and board.get("stop_swept_head") == head and checks_done_green(rollup):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
@@ -2467,12 +2473,46 @@ def decision_job(runs, jobs_of):
         if not isinstance(run, dict):
             continue
         jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
-        job = next((j for j in jobs if str(j.get("name") or "").endswith(DECISION_JOB)), None)
+        # The newest: a run may hold several of the engine's copies (#1610).
+        job = max((j for j in jobs if str(j.get("name") or "").endswith(DECISION_JOB)), key=lambda j: int(j.get("id") or 0), default=None)
         if job is None:
             continue
         if run.get("status") != "completed":
             return None
         return run.get("id"), job.get("id")
+    return None
+
+
+# This repository's engine of the pull requests (#1610): its jobs' results
+# are copied onto the head by scripts/pr-run.py `mirror`, and GitHub lists
+# those copies as jobs of the pull request's own run. Asked to re-run one, it
+# re-runs that run instead, which ends in `startup_failure`.
+PR_ENGINE_PATH = ".github/workflows/pull-request-engine.yml"
+MIRRORED = "Mirrored from the pull request engine's run "
+
+
+def mirrored_job(repo, head, run_id, job_id, read=None):
+    """(run id, job id) to re-run for the job JOB_ID of RUN_ID at HEAD:
+    itself, or, when it is a copy of a job of the pull request engine's
+    (only in the engine's repository), the engine's own job of that name in
+    the run the copy names (`external_id`). None when that run has not
+    completed, is not the engine's of HEAD, or has no such job; raises when
+    GitHub cannot be read."""
+    if not engine_repo(repo):
+        return run_id, job_id
+    read = read or gh
+    check = json.loads(read("api", f"repos/{repo}/check-runs/{job_id}") or "{}")
+    if not str((check.get("output") or {}).get("summary") or "").startswith(MIRRORED):
+        return run_id, job_id
+    engine = str(check.get("external_id") or "")
+    if not re.fullmatch(r"[0-9]+", engine):
+        return None
+    run = json.loads(read("api", f"repos/{repo}/actions/runs/{engine}") or "{}")
+    if str(run.get("path") or "").split("@")[0] != PR_ENGINE_PATH or run.get("display_title") != head or run.get("status") != "completed":
+        return None
+    for job in all_pages(read, f"repos/{repo}/actions/runs/{engine}/jobs?filter=latest&per_page=100", "jobs"):
+        if job.get("name") == check.get("name"):
+            return int(engine), job.get("id")
     return None
 
 
@@ -2495,7 +2535,7 @@ def rate_limited_job(runs, jobs_of, job):
         if not isinstance(run, dict):
             continue
         jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
-        found = next((j for j in jobs if str(j.get("name") or "").endswith(REVIEW_JOB_NAME)), None)
+        found = max((j for j in jobs if str(j.get("name") or "").endswith(REVIEW_JOB_NAME)), key=lambda j: int(j.get("id") or 0), default=None)
         if found is None:
             continue
         if run.get("status") != "completed":
@@ -2564,6 +2604,7 @@ def sweep_pr_rate_limited(repo, now=None):
         try:
             runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = rate_limited_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [], job)
+            found = found and mirrored_job(repo, head, *found)
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
@@ -2936,7 +2977,9 @@ def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
     job of its head's last pipeline run runs again (`actions: write`, the
-    review's outputs reused, nothing paid again) and the board records the
+    review's outputs reused, nothing paid again), or in a product, when a
+    newer release decides it (RELEASE_RERUNS, #1663), that whole run (the
+    review reuses its verdict at the same head), and the board records the
     head and the latest release: a failed decision, or one that asked a
     person (#1477), under an older engine is decided again once per head
     and release. A verdict that judged the description against an empty
@@ -2999,6 +3042,9 @@ def sweep_decision_rerun(repo, latest_ref):
             failed.append(n)
             continue
         what, why = decision_rerun(node, st, latest_ref)
+        # #1663: this repository's pipeline calls its own files, not a
+        # release's, so there the decision's job alone is enough.
+        whole = why in RELEASE_RERUNS and not engine_repo(repo)
         # #1391 C7: a verdict an older policy gave is decided again, once
         # per digest: a review first when its record lacks the `reasons`.
         # `verdict_rerun_policy` is written only once its action was taken
@@ -3026,6 +3072,7 @@ def sweep_decision_rerun(repo, latest_ref):
         try:
             runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
+            found = found and mirrored_job(repo, head, *found)
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
@@ -3036,8 +3083,8 @@ def sweep_decision_rerun(repo, latest_ref):
         run_id, job_id = found
         done = {}
         try:
-            gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
-            print(f"#{n}: the decision of run {run_id} runs again.")
+            gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
+            print(f"#{n}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{n}: the decision of run {run_id} runs again.")
             if stale:
                 done["verdict_rerun_policy"] = digest
         except RuntimeError as err:
@@ -3350,6 +3397,139 @@ def accepted_now(repo, number, pol, var):
         seal = ""
     ok, why = acceptance(name, why, seal)
     return ok, why, issue
+
+
+# #1653: an accepted issue whose acceptance was never sealed, the job that
+# seals it (issue-accepted.yml) having failed or been cut. Its history says
+# whether the engine may seal it now, in the name of whoever accepted it.
+SEAL_HISTORY = """query($o: String!, $n: String!, $i: Int!) {
+  repository(owner: $o, name: $n) { issue(number: $i) {
+    state body lastEditedAt labels(first: 100) { nodes { name } }
+    timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT, BLOCKED_BY_ADDED_EVENT, BLOCKED_BY_REMOVED_EVENT]) { nodes { __typename
+      ... on LabeledEvent { createdAt actor { __typename login } label { name } }
+      ... on UnlabeledEvent { createdAt label { name } }
+      ... on RenamedTitleEvent { createdAt }
+      ... on BlockedByAddedEvent { createdAt actor { login } }
+      ... on BlockedByRemovedEvent { createdAt actor { login } } } } } } }"""
+# How long after the acceptance its own job may still write the seal (its
+# time limit, and the wait for GitHub's API rate limit to reset).
+SEAL_RECOVERY_MINUTES = 120
+
+
+class SealPending(RuntimeError):
+    """The seal may still come: nothing is decided, and the next sweep looks."""
+
+
+def seal_recovery(issue, may, ready, now=None):
+    """(ok, login, why): whether the engine may seal ISSUE (as SEAL_HISTORY
+    reads it) as it stands, for the acceptance of LOGIN (#1653): it is open
+    and carries `accepted`; the last event of that label is a person's
+    adding it; neither its text nor its title changed at that second or
+    after, nor its "blocked by" but by someone who decides; READY(body), it
+    passes G1; and MAY(login) -> (ok, why), that person decides. Whatever is
+    missing or cannot be read is no. Raises SealPending less than
+    SEAL_RECOVERY_MINUTES after the acceptance: its own job may still seal
+    it. Pure but for MAY, READY and the clock (NOW)."""
+    issue = issue if isinstance(issue, dict) else {}
+    if issue.get("state") != "OPEN" or "accepted" not in _labels(issue):
+        return False, "", "it is not an open issue with `accepted`"
+    events = [e for e in (issue.get("timelineItems") or {}).get("nodes") or [] if isinstance(e, dict)]
+    last = next((e for e in reversed(events) if (e.get("label") or {}).get("name") == "accepted"), None)
+    actor = (last or {}).get("actor") or {}
+    login, at = str(actor.get("login") or ""), _when((last or {}).get("createdAt"))
+    if not last or last.get("__typename") != "LabeledEvent" or actor.get("__typename") != "User" or not login or not at:
+        return False, "", "the last 100 changes of its labels, title and relation name no person who added `accepted`"
+    if "lastEditedAt" not in issue or not isinstance(issue.get("body"), str):
+        return False, "", "when its text was last edited could not be read"
+    changes = [issue["lastEditedAt"]] if issue["lastEditedAt"] is not None else []
+    changes += [e.get("createdAt") for e in events if e.get("__typename") == "RenamedTitleEvent"]
+    for when in map(_when, changes):
+        if when is None or when >= at:
+            return False, "", "its text or its title changed after it was accepted"
+    for e in events:
+        if str(e.get("__typename")).startswith("BlockedBy"):
+            who, when = str((e.get("actor") or {}).get("login") or ""), _when(e.get("createdAt"))
+            if when is None or (when >= at and not (who and may(who)[0])):
+                return False, "", "what blocks it was changed after it was accepted by someone who does not decide"
+    if not ready(issue["body"]):
+        return False, "", "its PRD does not pass G1"
+    ok, why = may(login)
+    if ok and (now or datetime.datetime.now(datetime.timezone.utc)) - at < datetime.timedelta(minutes=SEAL_RECOVERY_MINUTES):
+        raise SealPending(f"accepted less than {SEAL_RECOVERY_MINUTES} minutes ago: its own job may still seal it")
+    return (True, login, f"accepted by {login} at {last['createdAt']}, its text not edited since") if ok else (False, "", f"{login} does not decide here: {why}")
+
+
+def _when(text):
+    """An ISO time as a datetime; None when it is none."""
+    try:
+        when = datetime.datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else None
+
+
+def seal_recover(repo, number, read=None, script=None, may=None):
+    """`seal-recover` (#1653): the acceptance of issue NUMBER of REPO that
+    was never sealed, sealed now when seal_recovery says so, and said once
+    on the issue. (sealed, why). The text sealed is the one read with the
+    history; its dependencies are checked and sealed with it, as
+    issue-accepted.yml does (#1363). Raises when GitHub cannot be read or
+    written, and SealPending."""
+    read, script = read or gh, script or dependabot_red_script
+    owner, _, name = repo.partition("/")
+    got = json.loads(read("api", "graphql", "-f", f"query={SEAL_HISTORY}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"i={number}") or "{}")
+    issue = ((got.get("data") or {}).get("repository") or {}).get("issue")
+    if not issue:
+        raise RuntimeError("the issue could not be read")
+    with tempfile.TemporaryDirectory() as tmp:
+        body = os.path.join(tmp, "body.md")
+        with open(body, "w", encoding="utf-8", newline="") as fh:
+            fh.write(issue.get("body") or "")
+        env = {"GITHUB_REPOSITORY": repo, "NUMBER": str(number), "BODY": body}
+        rc, out, err = script("receipts.py", ["verify-prd"], env)
+        word = (out.strip().splitlines() or [""])[-1]
+        if rc != 0 or word not in ("unsealed", "match"):
+            if word == "changed":
+                return False, "its PRD changed after its seal"
+            raise RuntimeError(f"its seal could not be read: {(err or out).strip()[:200]}")
+        if word == "match":
+            return False, "its PRD is sealed already"
+        ok, login, why = seal_recovery(issue, may or (lambda who: _may_accept(repo, number, who)), _passes_g1)
+        if not ok:
+            return False, why
+        policy_ref = dependabot_red_policy_ref()
+        if not policy_ref:
+            raise RuntimeError("the policy's commit could not be read")
+        rc, out, err = script("depends.py", ["check"], env)
+        if rc != 0:
+            try:
+                refused = [str(r) for r in json.loads(out)["refused"]]
+            except (ValueError, KeyError, TypeError):
+                refused = []
+            if not refused:
+                raise RuntimeError(f"its dependencies could not be checked: {(err or out).strip()[:200]}")
+            return False, f"its dependencies are refused: {'; '.join(refused)[:300]}"
+        rc, blocked, err = script("depends.py", ["live"], env)
+        if rc != 0:
+            raise RuntimeError(f"what blocks it could not be read: {(err or blocked).strip()[:200]}")
+        rc, out, err = script("receipts.py", ["seal-prd"], dict(env, ACCEPTED_BY=login, ACCEPTED_HOW="", ANSWER_URL="", BLOCKED_BY=blocked.strip(), KIND="", POLICY_REF=policy_ref))
+        if rc == 3:
+            return False, "its Spec does not pass G3"
+        if rc != 0:
+            raise RuntimeError(f"its seal could not be written: {(err or out).strip()[:200]}")
+    try:
+        read("issue", "comment", str(number), "--repo", repo, "--body",
+             f"The acceptance of this issue by `{login}` had no seal: the job that writes it did not finish. The engine wrote it now, as the text has not "
+             "changed since, so nobody accepts it again.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
+        refresh_board(repo, number)
+    except RuntimeError as err:
+        print(f"::warning::#{number}: its seal was written, and could not be said on the issue ({str(err)[:200]}).", file=sys.stderr)
+    return True, why
+
+
+def _passes_g1(body):
+    r = subprocess.run([sys.executable, os.path.join(HERE, "issue-schema.py"), "g1"], input=body, capture_output=True, text=True)
+    return r.returncode == 0
 
 
 # #1500: a required workflow that GitHub did not start at a head.
@@ -4766,6 +4946,16 @@ def next_step(state):
     if not pr.get("author_is_bot", True):
         return none(f"#{pr.get('number')} is not the bot's: the autopilot stays out")
     pr_labels = pr.get("labels") or []
+    # #1391 C8: its Spec no longer matches the Spec's seal: the engine
+    # checks it against G3 again, with the PRD as sealed, and seals it again
+    # (respec-run). It runs no round and waits on no person, so a pull
+    # request a person has (`needs-human`) gets it too: the edit is that
+    # person's answer (#1670).
+    respec = None
+    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
+        respec = {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
+    if "needs-human" in pr_labels and respec and not pr.get("draft", True):
+        return respec
     if "needs-human" in pr_labels:
         return wait("answer", "a maintainer", "the autopilot stopped and a person has it (`needs-human`): a maintainer answers on the pull request, or takes it over")
     # #1304: a workflow patch on the board waits on no person: the round's
@@ -4863,11 +5053,8 @@ def next_step(state):
         if rnd > rounds:
             return wait("claim", "anyone", f"its last round ended without a result and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "retry": True, "why": "a silent end: one round from that run's log"}
-    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
-        # #1391 C8: its Spec no longer matches the Spec's seal: the engine
-        # checks it against G3 again, with the PRD as sealed, and seals it
-        # again (respec-run); no round, no person.
-        return {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
+    if respec:
+        return respec
     if pr.get("refusal_fix_head") and pr.get("refusal_fix_head") == pr.get("head"):
         # #1345 C3: G7 refused it at this head for a finding a round can
         # fix (refusal-fix): a counted round that fixes it.
@@ -8215,6 +8402,13 @@ FAILED_CONCLUSIONS = ("failure", "startup_failure")
 ACTIONS_APP = "github-actions"
 
 
+def verdict_identity(conf=None):
+    """(check, app) of the engine's own merge verdict (org.yml
+    `identities.gate`, #1529): ("", "") when org.yml names none."""
+    gate = ((org.load() if conf is None else conf).get("identities") or {}).get("gate") or {}
+    return str(gate.get("check") or ""), str(gate.get("app") or "")
+
+
 def _minutes(start, end):
     """Whole minutes between two of GitHub's ISO times; None unread. Pure."""
     try:
@@ -8256,17 +8450,23 @@ def head_check_steps(required, runs, busy, notes=None):
       and `url`, for the board;
     - `unreadable`: something could not be read, or a check that is not
       GitHub Actions' bears a required name: nothing starts (`why`).
-    `notes`: read_head_checks' lines on a read it could not finish (#1440),
-    which the `unreadable` why carries. Pure."""
+    The engine's own verdict (verdict_identity: its name and its App) is
+    left out, red or absent (#1651): no re-run and no round of the pull
+    request brings it, and the branch may require it. `notes`:
+    read_head_checks' lines on a read it could not finish (#1440), which
+    the `unreadable` why carries. Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
         what = "the base branch's required checks" if required is None else "the head's check runs" if runs is None else "the head's workflow runs"
         return [{"step": "unreadable", "check": "", "why": f"{what} could not be read: nothing starts for it"}]
     by = collections.OrderedDict()
+    verdict, gate_app = verdict_identity()
     for r in runs:
         if not isinstance(r, dict) or not r.get("name"):
             return [{"step": "unreadable", "check": "", "why": "a check run at the head could not be read: nothing starts for it"}]
+        if verdict and (str(r["name"]), str(r.get("app") or "")) == (verdict, gate_app):
+            continue
         by.setdefault(str(r["name"]), []).append(r)
     steps = []
     for name, tries in by.items():
@@ -8319,7 +8519,7 @@ def head_check_steps(required, runs, busy, notes=None):
                                   minutes=_minutes(last.get("started_at"), last.get("completed_at")), output=last.get("log") or "",
                                   why=f"`{name}` failed again at the same head: a fix round with its output"))
     for name in required:
-        if name in by:
+        if name in by or (verdict and name == verdict):
             continue
         # Absent: required, and no check run of it at the head. A run
         # queued or in progress may still bring it; else it counts as a
@@ -8615,13 +8815,15 @@ def respec_apply(repo, pr, head, board, issue, issue_labels):
     `pr` closes no longer matches its seal (receipts.py verify-spec):
     `autopilot:continue` on the issue and `respec_head` = head on the
     board, whose run's next-step answers `spec` (as `respec`); once per
-    head. True when it asked. Raises when a write fails."""
+    head and engine (`respec_ref`, #1670: one an older engine left with no
+    answer is asked again). True when it asked. Raises when a write fails."""
     board = board if isinstance(board, dict) else {}
-    if not head or not issue or board.get("respec_head") == head:
+    ref = _merge_method().engine_ref()
+    if not head or not issue or (board.get("respec_head") == head and (not ref or board.get("respec_ref") == ref)):
         return False
     if "autopilot:continue" not in (issue_labels or []):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
-    set_board(repo, pr, "pr", respec_head=head)
+    set_board(repo, pr, "pr", respec_head=head, respec_ref=ref or None)
     return True
 
 
@@ -10638,7 +10840,7 @@ A class on html.
         if args[:2] == ("run", "list"):
             return {"in_progress": "11\n12\n", "queued": "13\n"}[args[args.index("--status") + 1]]
         return {"11": "Autopilot (continue) · may it run · #7\nAutopilot (continue) · the agent\n",
-                "12": "Autopilot (continue) · may it run · #70\n", "13": "Autopilot (fix) · may it run · #7\n"}[args[2]]
+                "12": "Autopilot (continue) · may it run · #70\n", "13": "Autopilot (fix) · may it run · #7\n"}[args[1].split("/")[5]]
 
     def broken934(*args, input_text=None):
         raise RuntimeError("HTTP 502")
@@ -11473,11 +11675,12 @@ Clamp the value in Sum::add.
                ran_as("continue", False, [], merge="BLOCKED")), ("fix", "fix", "continue", "continue"))
         check("#556: a merge state GitHub has not worked out yet (UNKNOWN) is read again; one that stays unknown is no conflict",
               (ran_as("continue", False, [], merge="UNKNOWN", later="DIRTY"), ran_as("continue", False, [], merge="UNKNOWN")), ("fix", "continue"))
-        # #504: the fix round runs here from this repository's own pipeline,
-        # with the condition every other repository's has, but the
-        # repository: each runs it once.
-        pipeline = lambda name: yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", name), encoding="utf-8"))["jobs"]["autopilot-fix"]
-        here_fix, org_fix = pipeline("pull-request.yml"), pipeline("org-pull-request.yml")
+        # #504: the fix round runs here once, with the condition every other
+        # repository's has, but the repository. #1610: here it runs in the
+        # pull request engine (workflow_run, main's files), on `read`'s
+        # outputs instead of the event's pull request.
+        wf = lambda name: yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", name), encoding="utf-8"))["jobs"]
+        here_fix, org_fix = wf("pull-request-engine.yml")["autopilot-fix"], wf("org-pull-request.yml")["autopilot-fix"]
         cond = lambda job: " ".join(str(job.get("if", "")).split())
         mine, theirs = "github.repository == 'DiluxOne/.github'", "github.repository != 'DiluxOne/.github'"
         def top_and(c):
@@ -11492,40 +11695,27 @@ Clamp the value in Sum::add.
                     continue
                 i += 1
             return parts + [c[start:]]
-        # #741: what starts the round (the one clause on `needs`), and the
-        # guards around it.
-        trigger = lambda job: next((p for p in top_and(cond(job)) if "needs." in p), "")
-        guards = lambda job: [p for p in top_and(cond(job)) if "needs." not in p]
-        check("#504 C1: this repository's autopilot-fix runs the round here, after its review, with the organisation's guards but the repository",
-              (here_fix.get("uses"), "review" in here_fix.get("needs"), (here_fix.get("with") or {}).get("mode"), (here_fix.get("with") or {}).get("central-ref"),
-               here_fix.get("permissions"), here_fix.get("secrets"), mine in cond(here_fix),
-               guards(here_fix) == [g.replace(theirs, mine) for g in guards(org_fix)] + ["github.event.action != 'edited'"]),
-              ("./.github/workflows/autopilot.yml", True, "fix", "main", {"contents": "read"}, "inherit", True, True))
-        clauses = ["github.event_name == 'pull_request'", "needs.review.outputs.blocking == 'true'", "contains(github.event.pull_request.labels.*.name, 'autopilot')",
-                   "github.event.pull_request.user.login == vars.DX_BOT_LOGIN", "github.event.action != 'edited'"]
-        check("#504 C2: no round here for another author's pull request, one without the label, a review that does not block, or an edit",
-              ([c for c in clauses if c not in cond(here_fix)], [c for c in clauses if c not in cond(org_fix)], " || " in " && ".join(guards(here_fix))), ([], [], False))
-        here_trigger = trigger(here_fix).strip("()").split(" || ")
-        check("#741 C2: this repository's round starts on a review that failed (it died before its verdict) as on one that blocks",
-              ("needs.review.result == 'failure'" in here_trigger, "needs.review.outputs.blocking == 'true'" in here_trigger, here_trigger[:2]),
-              (True, True, ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'"]))
-        check("#741 C1: this repository's round waits for every gate the review waits on and Test first (#972), and starts when one of them failed, on a ready pull request only",
-              (here_fix.get("needs"), "needs.scripts.result == 'failure'" in here_trigger, [f"needs.{g}.result == 'failure'" in here_trigger for g in ("conventions", "actionlint")],
-               "needs.review.outputs.blocking == 'true'" in here_trigger, trigger(here_fix).startswith("("), "!github.event.pull_request.draft" in guards(here_fix),
-               sorted(here_fix.get("needs")) == sorted(yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request.yml"), encoding="utf-8"))["jobs"]["review"]["needs"] + ["review", "test-first", "autopilot-key"])),
-              (["conventions", "actionlint", "scripts", "security-gate", "review", "test-first", "autopilot-key"], True, [True, True], True, True, True, True))
-        # #928 C5: the edited workflow's round, with this repository's
-        # guards but the edit's own (it runs only on `edited`), on a review
-        # that run made (`fresh`), after the jobs that workflow has.
-        edited_wf = yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request-edited.yml"), encoding="utf-8"))["jobs"]
-        edited_fix = edited_wf.get("autopilot-fix") or {}
-        fresh = "needs.review.outputs.fresh == 'true'"
-        check("#928 C5: pull-request-edited.yml's autopilot-fix keeps pull-request.yml's guards, on a fresh review, after its own jobs",
-              (edited_fix.get("uses"), (edited_fix.get("with") or {}).get("mode"), edited_fix.get("permissions"), edited_fix.get("secrets"),
-               sorted(edited_fix.get("needs") or []) == sorted(edited_wf["review"]["needs"] + ["review", "autopilot-key"]),
-               [g for g in guards(edited_fix) if g != fresh] == [g for g in guards(here_fix) if g != "github.event.action != 'edited'"],
-               fresh in top_and(cond(edited_fix))),
-              ("./.github/workflows/autopilot.yml", "fix", {"contents": "read"}, "inherit", True, True, True))
+        # #741: what starts the round (the one clause on the review or the
+        # gates), and the guards around it.
+        trigger = lambda job: next((p for p in top_and(cond(job)) if p.startswith("(")), "")
+        guards = lambda job: [p for p in top_and(cond(job)) if not p.startswith("(")]
+        check("#504 C1 #1610: this repository's autopilot-fix runs the round in the engine, after its review, from main, with the repository's guard",
+              (here_fix.get("uses"), sorted(here_fix.get("needs")), (here_fix.get("with") or {}).get("mode"), (here_fix.get("with") or {}).get("central-ref"),
+               here_fix.get("permissions"), here_fix.get("secrets"), mine in guards(here_fix), theirs in cond(here_fix)),
+              ("./.github/workflows/autopilot.yml", ["read", "review"], "fix", "main", {"contents": "read"},
+               {k: "${{ secrets.%s }}" % k for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "DILUX_BOT_PRIVATE_KEY")}, True, False))
+        check("#504 C2 #1610: no round here for another author's pull request, one without the label (`autopilot`), a draft, a stale head or a rate-limited review",
+              [g for g in ["always()", "needs.read.outputs.go == 'true'", "needs.read.outputs.autopilot == 'true'", "needs.read.outputs.draft != 'true'",
+                           "needs.review.outputs.current != 'false'", "needs.review.outputs.rate-limited == ''"] if g not in guards(here_fix)], [])
+        here_trigger = [p.strip("()") for p in top_and(trigger(here_fix).strip("()").split(") || (")[0])]
+        here_edit = [p.strip("()") for p in top_and(trigger(here_fix).strip("()").split(") || (")[-1])]
+        reasons = ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", "needs.review.outputs.description-mismatch == 'true'"]
+        check("#741 C1 C2 #1610: a push's round starts on a failed gate of the pull request's run (gate-failed), a blocking review or one that died before its verdict",
+              (here_trigger[0], here_trigger[1].split(" || ")), ("needs.read.outputs.kind == 'push'", ["needs.read.outputs.gate-failed == 'true'"] + reasons))
+        check("#928 C5 #1610: an edit's round starts only on a review it made (`fresh`), never on a gate",
+              (here_edit[:2], here_edit[2].split(" || ")), (["needs.read.outputs.kind == 'edited'", "needs.review.outputs.fresh == 'true'"], reasons))
+        check("#928 C5 #1610: pull-request-edited.yml holds no round of its own any more",
+              "autopilot-fix" in wf("pull-request-edited.yml") or "autopilot-fix" in wf("pull-request.yml"), False)
         # #741 C3: the fix branch of "May it start", run with gh stood in:
         # past the cap, `needs-human` and the comment that says what fails.
         may_run = steps("prep")[sid("prep", "may")]["run"]
@@ -11591,6 +11781,10 @@ Clamp the value in Sum::add.
         rc, calls, out = gate(cap, failing)
         check("#741 C3: within the cap, the round starts", (rc, out, "needs-human" in calls), (0, "go=true\n", False))
         org_trigger = trigger(org_fix).strip("()").split(" || ")
+        # The organisation's guards: its clauses on no job's result.
+        org_guards = [p for p in top_and(cond(org_fix)) if "needs." not in p]
+        clauses = ["github.event_name == 'pull_request'", "needs.review.outputs.blocking == 'true'", "contains(github.event.pull_request.labels.*.name, 'autopilot')",
+                   "github.event.pull_request.user.login == vars.DX_BOT_LOGIN"]
         # #924 C3: a review that says the description does not match starts
         # the round too, in both pipelines.
         DESCRIPTION_FIX = "needs.review.outputs.description-mismatch == 'true'"
@@ -11603,23 +11797,20 @@ Clamp the value in Sum::add.
         check("#504 C3: every other repository's round never runs here, and is called as it was",
               (theirs in cond(org_fix), mine in cond(org_fix), "review" in org_fix.get("needs"), bool(re.fullmatch(r"DiluxOne/\.github/\.github/workflows/autopilot\.yml@v\d+", str(org_fix.get("uses")))),
                org_fix.get("with"), org_fix.get("permissions"), org_fix.get("secrets"),
-               guards(org_fix) == ["always()", clauses[0], theirs, "!github.event.pull_request.draft"] + clauses[2:4],
+               org_guards == ["always()", clauses[0], theirs, "!github.event.pull_request.draft"] + clauses[2:4],
                top_and(cond(org_fix))[-1] == "(github.event.action != 'edited' || needs.review.outputs.fresh == 'true')"),
               (True, False, True, True, {"mode": "fix", "pr": "${{ format('{0}', github.event.pull_request.number) }}",
                                          "round-of": "${{ needs.autopilot-key.outputs.issue }}",
                                          "description-ok": "${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}"}, {"contents": "read"}, "inherit", True, True))
         org_jobs = yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "org-pull-request.yml"), encoding="utf-8"))["jobs"]
         check("#741 C5: every other repository's round waits for the conventions, the security gate (#956), Test first (#972) and the review, and starts on any failing or a blocking review, on a ready pull request",
-              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first", "autopilot-key"]), "!github.event.pull_request.draft" in guards(org_fix)),
+              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first", "autopilot-key"]), "!github.event.pull_request.draft" in org_guards),
               (["conventions", "security-gate", "review", "test-first", "autopilot-key"], ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", gate_clause("conventions"),
                                                              gate_clause("security-gate"), gate_clause("test-first"), DESCRIPTION_FIX]
                                                             + [cancel_clause(g) for g in ("conventions", "security-gate", "test-first")], True, True))
-        check("#741 C5: the two triggers are the same apart from the gate list, which is each pipeline's own",
-              ([c for c in here_trigger if c not in [k(g) for g in here_fix.get("needs") if g != "review" for k in (gate_clause, cancel_clause)]],
-               [c for c in org_trigger if c not in [k(g) for g in org_fix.get("needs") if g != "review" for k in (gate_clause, cancel_clause)]],
-               sorted(here_trigger) == sorted(org_trigger + [k(g) for g in ("actionlint", "scripts") for k in (gate_clause, cancel_clause)])),
-              (["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", DESCRIPTION_FIX],
-               ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", DESCRIPTION_FIX], True))
+        check("#741 C5 #1610: the engine's push trigger is the organisation's, its gates read as one (gate-failed)",
+              sorted(c for c in org_trigger if c not in [k(g) for g in org_fix.get("needs") if g != "review" for k in (gate_clause, cancel_clause)]),
+              sorted(c for c in here_trigger[1].split(" || ") if c != "needs.read.outputs.gate-failed == 'true'"))
     # #488: a person's claim holds the issue; the autopilot does not start.
     check("C1 held_by: `claimed` holds it; an accepted issue nobody holds does not",
           (held_by({"labels": ["accepted", "claimed"]}, []), held_by({"labels": ["accepted"]}, [])), ("a person claimed it (`claimed`)", ""))
@@ -12293,6 +12484,73 @@ def unlinked_pr(repo, number, read=None):
     return min(mine, default=None)
 
 
+# How many days back close_unlinked reads the autopilot's merged pull requests.
+MERGED_DAYS = 14
+
+
+def close_unlinked_step(pr, default, issue, events, board, intact):
+    """Whether the sweep closes ISSUE, which the merged pull request PR did
+    (#1680: GitHub had not linked them, so it left the issue open): ("close",
+    why) or ("", why). Never one GitHub linked, one closing_refs does not
+    name, one off the DEFAULT branch, one split into parts (it closes by its
+    own rule, #1357), one whose merge was reverted, nor one reopened after
+    the merge (EVENTS, the issue's). A BOARD edited by hand (INTACT false)
+    could hide a split: it stays. Pure."""
+    if pr.get("closingIssuesReferences") or not closing_refs(pr):
+        return "", "GitHub linked it, or it names no one issue"
+    if not default or pr.get("baseRefName") != default:
+        return "", "it did not merge into the default branch"
+    if (issue.get("state") or "").upper() != "OPEN":
+        return "", "its issue is closed"
+    if "reverted" in {l.get("name") for l in pr.get("labels") or []}:
+        return "", "its merge was reverted"
+    if not intact:
+        return "", "its board was edited by hand"
+    if ((board or {}).get("split") or {}).get("parts"):
+        return "", "it was split into parts, and closes once each criterion holds"
+    merged = pr.get("mergedAt") or ""
+    if not merged or any(e.get("event") == "reopened" and (e.get("created_at") or "") > merged for e in events or []):
+        return "", "it was reopened after the merge"
+    return "close", f"#{pr.get('number')} merged and GitHub had not linked it"
+
+
+def close_unlinked(repo):
+    """The sweep's `close-unlinked` (#1680): each open issue of REPO that a
+    merged autopilot pull request (MERGED_DAYS) closes and GitHub did not link is closed
+    as completed, with the pull request's link (close_unlinked_step).
+    Returns the issues it could not close; raises when the merged pull
+    requests cannot be read."""
+    fields = ",".join(dict.fromkeys(("number", "url", "mergedAt", "baseRefName", *CLOSING_FIELDS)))
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=MERGED_DAYS)).strftime("%Y-%m-%d")
+    prs = json.loads(gh("pr", "list", "--limit", str(OPEN_PRS_CAP), "--repo", repo, "--state", "merged", "--label", "autopilot",
+                        "--search", f"merged:>={since}", "--json", fields) or "[]")
+    if len(prs) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the autopilot's pull requests merged since {since} reached the cap of {OPEN_PRS_CAP}: the rest are not read.")
+    mine = [p for p in prs if not p.get("closingIssuesReferences") and closing_refs(p)]
+    if not mine:
+        return []
+    default = gh("api", f"repos/{repo}", "--jq", ".default_branch").strip()
+    failed = []
+    for p in mine:
+        n = closing_refs(p)[0]["number"]
+        try:
+            issue = json.loads(gh("issue", "view", str(n), "--repo", repo, "--json", "state"))
+            if (issue.get("state") or "").upper() != "OPEN":
+                continue
+            pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/events", "--paginate", "--slurp") or "[]")
+            board, intact = board_state(repo, n)
+            what, why = close_unlinked_step(p, default, issue, [e for page in pages for e in page], board, intact)
+            if what == "close":
+                gh("issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment",
+                   f"Done by {p.get('url')}, which merged. GitHub had not linked the two, so the sweep closes it.\n\n{AI_LINE}")
+        except (RuntimeError, ValueError) as err:
+            print(f"::error::#{n}, which #{p.get('number')} did, could not be closed ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+            continue
+        print(f"#{n}: {'closed' if what else 'left open'}: {why}.")
+    return failed
+
+
 def pr_json(repo, pr, fields):
     """`gh pr view`'s FIELDS of a pull request, the issues it closes as
     closing_refs gives them."""
@@ -12462,7 +12720,7 @@ def queue_unleave(repo, pr, head, board=None):
         print(f"::warning::#{pr}'s board still says the autopilot took it out of the merge queue at {head[:12]}: {str(err)[:200]}", file=sys.stderr)
 
 
-def review_push(repo, pr, call=None, message=READY_COMMIT):
+def review_push(repo, pr, call=None, message=READY_COMMIT, expected=None):
     """One empty commit on the branch once it is ready, made through the API
     so GitHub signs it (#269). The organisation's required workflow, which
     runs the review, runs on a push to a pull request, not on it being
@@ -12471,11 +12729,14 @@ def review_push(repo, pr, call=None, message=READY_COMMIT):
     the reproduction's proof still hold. Only when the round has no commit
     of its own left to push: otherwise `finish ready` makes the same empty
     commit locally and pushes it with the agent's commits, in one push, so
-    one review run starts (#820)."""
+    one review run starts (#820). With EXPECTED, a head other than that
+    one is raised and nothing is pushed (#1549)."""
     call = call or gh
     left = leave_queue(repo, pr, call=call)
     try:
         head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
+        if expected and head["sha"] != expected:
+            raise RuntimeError(f"the branch moved to {str(head['sha'])[:12]} since {str(expected)[:12]} was read")
         tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
         sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
                    "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
@@ -14089,7 +14350,7 @@ def failed_checks_of(repo, pr):
             own = {}
         ids = {j.get("id") for j in failed}
         return failed + ([j for j in own.get("jobs") or [] if j.get("id") not in ids] if own.get("fix") else [])
-    return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), head)
+    return checks_failed(pipeline_jobs(repo, run), issue_comments(repo, pr), head)
 
 
 def default_head_jobs(repo, workflows=None):
@@ -14152,6 +14413,18 @@ def cancel_said(repo, job):
     return "\n".join(texts)
 
 
+def pipeline_jobs(repo, run):
+    """run_jobs() of the run `run`, and of DX_GATES_RUN when it is another
+    (#1610: the pull request engine's fix round reads the gates of the
+    pull request's run, which holds them, and the review of its own).
+    Raises when the jobs could not be read."""
+    jobs = run_jobs(repo, run)
+    gates = os.environ.get("DX_GATES_RUN", "")
+    if gates and gates != run and gates.isdigit():
+        jobs += run_jobs(repo, gates)
+    return jobs
+
+
 def run_jobs(repo, run):
     """The jobs of the run `run`, every page, its gates that their time
     limit cancelled taken as failed (with_timeouts, #1286). Raises when the
@@ -14207,7 +14480,7 @@ def superseded_of(repo, pr):
     run_head = os.environ.get("RUN_HEAD", "")
     if run_head and head and run_head != head:
         return superseded(run, run_head, head, None, [])
-    jobs = run_jobs(repo, run)
+    jobs = pipeline_jobs(repo, run)
     # #1286: a gate a newer commit's run or a person cancelled, nothing
     # else to fix: no round, as for a superseded run.
     why = cancelled_why(jobs)
@@ -15095,7 +15368,78 @@ def _next_rerun(path, step, err):
     return ""
 
 
-def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
+# #1549: GitHub's refusal to re-run a run created over a month ago, as its
+# answer to the re-run says it (HTTP 403 and one of these, lower case).
+TOO_OLD_WORDS = ("created over a month ago", "too old to", "older than")
+TOO_OLD_COMMIT = "chore: start the checks again in a new run"
+
+
+def too_old_how():
+    """#1549: waiting.py's TOO_OLD_HOW, the words of each way a new run
+    starts, one copy for the board's note and the sweep's line."""
+    global _TOO_OLD_HOW
+    if _TOO_OLD_HOW is None:
+        _TOO_OLD_HOW = _load("waiting_too_old", "waiting.py").TOO_OLD_HOW
+    return _TOO_OLD_HOW
+
+
+_TOO_OLD_HOW = None
+
+
+def rerun_too_old(err):
+    """Whether ERR, GitHub's answer to a re-run, refuses it because the run
+    is too old to run again (#1549): `HTTP 403` and GitHub's wording. Any
+    other 403, or any other error, is not. Pure."""
+    text = str(err or "")
+    return "HTTP 403" in text and any(w in text.lower() for w in TOO_OLD_WORDS)
+
+
+def _rerun_key(s):
+    """The `jobs/<id>` or `runs/<id>` a rerun step asks for (#1549). Pure."""
+    return f"jobs/{s.get('id')}" if s.get("target") == "job" else f"runs/{s.get('id')}"
+
+
+def too_old_start(repo, pr, head, board, call=None):
+    """A new run of the checks of pull request PR at HEAD once GitHub refused
+    to re-run its run for its age (#1549), by the engine's usual ways, only
+    on the autopilot's own unclaimed branch of the repository and never
+    while a round holds it (BOARD, the pull request's board: `round_running`,
+    `lost_round`, rule 13; None when it could not be read, and then nothing
+    is pushed): both are checked before anything is pushed.
+    Then the default branch merged in (update-branch, `expected_head_sha` so
+    a branch that moved is never overwritten); when GitHub refuses it
+    (already up to date, a conflict), one empty commit through the API
+    (review_push). Returns (how, why): `update-branch`, `empty-commit` or
+    `none`."""
+    call = call or gh
+    if not isinstance(board, dict):
+        # A board that could not be read, or a caller that did not read it,
+        # is never taken for one with no round on it.
+        return "none", "its board could not be read: nothing is pushed"
+    hold = merge_hold_of(board.get("round_running"), board.get("lost_round"))
+    if hold:
+        return "none", f"a round holds it ({str(hold)[:200]}): nothing is pushed"
+    try:
+        got = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq",
+                              "{author: .user.login, labels: [.labels[].name], cross: (.head.repo.full_name != .base.repo.full_name)}") or "{}")
+    except (RuntimeError, ValueError) as err:
+        return "none", f"the pull request could not be read ({str(err)[:200]}): nothing is pushed"
+    got = got if isinstance(got, dict) else {}
+    if got.get("cross") is not False or not autopilots_own(got) or CLAIMED in (got.get("labels") or []):
+        return "none", "the branch is not the autopilot's own unclaimed one of the repository: nothing is pushed"
+    try:
+        call("api", "-X", "PUT", f"repos/{repo}/pulls/{pr}/update-branch", "-f", f"expected_head_sha={head}")
+        return "update-branch", too_old_how()["update-branch"]
+    except RuntimeError as err:
+        refused = f"the branch was not updated ({str(err)[:200]})"
+    try:
+        pushed = review_push(repo, pr, call=call, message=TOO_OLD_COMMIT, expected=head)
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        return "none", f"{refused}; GitHub refused the empty commit ({str(err)[:200]})"
+    return "empty-commit", f"{too_old_how()['empty-commit']}, {str(pushed)[:12]}"
+
+
+def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state=None, renew=True):
     """What the sweep does with head_check_steps' answer (#1392): every
     `rerun` posted once (a job's, or a whole run's; two failed jobs or more
     of one run, and a job whose run has a later attempt, through that run's
@@ -15107,12 +15451,54 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     board; a step of target `failed` (#1448) asks for its run's
     `rerun-failed-jobs` once, with every job of that run, and the runs
     re-run that way go on the pull request's board (`reran_runs`: run, url,
-    jobs; `reran_runs_head`). One line per act on stdout. Returns the acts
-    that failed."""
+    jobs; `reran_runs_head`). A re-run GitHub refuses because the run is
+    too old (#1549, rerun_too_old) is no failure: the checks start in a new
+    run (too_old_start, when RENEW; never on Dependabot's branch), the
+    refused ids go on the pull request's board (`rerun_too_old`), and a
+    step whose id is there at the same head is not asked for again. STATE
+    is the pull request's board (read when the board is set_board's); a
+    board that could not be read, or is not intact, or a writer passed
+    without STATE, is unknown, and then nothing is pushed for a run too old.
+    One line per act on stdout. Returns the acts that failed."""
     call = call or gh
+    known = state is not None
+    if state is None:
+        state = {}
+        if board is None and pr:
+            try:
+                state, known = board_state(repo, pr, "pr")
+            except RuntimeError as err:
+                print(f"::warning::{repo}#{pr}: its board could not be read ({str(err)[:200]}): every re-run is asked for, and nothing is pushed.")
     board = board or set_board
-    failed, reran = [], []
-    reruns = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")]
+    failed, reran, old = [], [], []
+    reruns = []
+    for s in steps or []:
+        if not (isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")):
+            continue
+        if s.get("target") == "job":
+            # #1610: a copy of the engine's job gives way to that job, and
+            # to its run, before any re-run is grouped by run.
+            try:
+                real = mirrored_job(repo, head, s.get("run_id"), s["id"], call)
+            except (RuntimeError, ValueError, AttributeError) as err:
+                print(f"::warning::{repo}#{pr}: `{s.get('check')}` could not be read ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(s.get("check"))
+                continue
+            if real is None:
+                print(f"{repo}#{pr}: `{s.get('check')}`: no completed run of the pull request engine holds it: left to the next sweep.")
+                continue
+            s = dict(s, run_id=real[0], id=real[1])
+        reruns.append(s)
+    marked = state.get("rerun_too_old") if isinstance(state, dict) else None
+    if isinstance(marked, dict) and marked.get("head") == head and isinstance(marked.get("ids"), list):
+        # #1549 C2: a run GitHub refused for its age is not asked for again at this head.
+        ids = {str(i) for i in marked["ids"]}
+        gone = [s for s in reruns if _rerun_key(s) in ids or (s.get("run_id") and f"runs/{s['run_id']}" in ids)]
+        if gone:
+            names = ", ".join(dict.fromkeys(f"`{s.get('check')}`" for s in gone))
+            print(f"{repo}#{pr}: {names}: its run was too old for GitHub to run again at {str(head)[:12]} "
+                  f"({marked.get('url') or 'no link'}): not asked for again.")
+            reruns = [s for s in reruns if s not in gone]
     whole = {s["id"] for s in reruns if s.get("target") not in ("job", "failed")}
     # #1448: a run whose failed jobs a step asks for, every job of it with them.
     through = {s["id"] for s in reruns if s.get("target") == "failed"}
@@ -15159,8 +15545,14 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
             if _refused(err, "already running"):
                 print(f"{repo}#{pr}: {names}: the run is already running ({path}): nothing to ask.")
                 continue
+            if rerun_too_old(err):
+                # #1549: final, never asked for again; a new run is started below.
+                old.append((path, of, err))
+                continue
             print(f"::warning::{repo}#{pr}: {names} could not be re-run ({str(err)[:200]}); the next sweep tries again.")
             failed.extend(dict.fromkeys(s.get("check") for s in of))
+    if old and pr:
+        failed += _too_old_apply(repo, pr, head, old, state if known else None, call, board, renew)
     red = red_checks_of(steps)
     if red and issue:
         log = "\n\n".join(f"### {s.get('check')} ({s.get('conclusion')}, {s.get('url')})\n\n{scrub(str(s.get('output') or ''))[-LOG_TAIL:]}"
@@ -15183,6 +15575,45 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
+
+
+def _too_old_apply(repo, pr, head, old, state, call, board, renew):
+    """#1549: the re-runs GitHub refused for their age (OLD: path, steps,
+    error): a new run started once (too_old_start, when RENEW), one line
+    on stdout and `rerun_too_old` on the pull request's board. Returns
+    ["rerun_too_old"] when the board could not be written, else []."""
+    ids, checks = [], []
+    before = state.get("rerun_too_old") if isinstance(state, dict) else None
+    if isinstance(before, dict) and before.get("head") == head and isinstance(before.get("ids"), list):
+        # Those already refused at this head stay refused.
+        ids = [str(i) for i in before["ids"]][:100]
+    for path, of, _ in old:
+        ids.append("/".join(path.split("/")[:2]))
+        for s in of:
+            ids.append(_rerun_key(s))
+            if s.get("run_id"):
+                ids.append(f"runs/{s['run_id']}")
+            checks.append(" ".join(str(s.get("check") or "?").replace("`", "").split())[:120])
+    first = old[0][1][0]
+    url = str(first.get("url") or first.get("run_url") or "")
+    if not url.startswith("https://github.com/"):
+        url = f"https://github.com/{repo}/actions/{'/'.join(old[0][0].split('/')[:2])}"
+    names = ", ".join(f"`{c}`" for c in dict.fromkeys(checks))
+    if renew:
+        how, why = too_old_start(repo, pr, head, state, call)
+    else:
+        how, why = "none", "Dependabot's branch is never pushed to"
+    said = too_old_how().get(how)
+    print(f"{repo}#{pr}: {names}: its run {url} was too old for GitHub to run again; "
+          + (f"its checks run in a new run ({said})." if said else f"nothing could start a new run ({why}): a push starts it."))
+    mark = {"head": head, "ids": list(dict.fromkeys(ids)), "how": how, "url": url, "checks": list(dict.fromkeys(checks)),
+            "why": inline_text(str(old[0][2]), 200)}
+    try:
+        board(repo, pr, "pr", rerun_too_old=mark)
+    except RuntimeError as err:
+        print(f"::warning::{repo}#{pr}: its board could not name the run too old to run again ({str(err)[:200]}); the next sweep tries again.")
+        return ["rerun_too_old"]
+    return []
 
 
 # --- a red Dependabot pull request of a product (#1392 C8) -----------------
@@ -15503,6 +15934,58 @@ def _dependabot_red_start(repo, number, read, body=None):
     print(f"{repo}#{number}: its start is asked for (`autopilot:continue`)")
 
 
+def dependabot_red_answered(repo, issue, said):
+    """(who, when) answered the autopilot's last stop or silent end on the
+    lane's ISSUE (#1692): the first person `who-decides` lets answer who wrote
+    after it in SAID (the REST API's comments of the issue and its pull
+    requests, oldest first), or ("", ""). None after a cap, which a comment does
+    not lift. Raises when who decides cannot be read."""
+    if run_end(said) not in ("stop", "silent"):
+        return "", ""
+    end = max(_at(c) for c in said if _login(c) in BOT_LOGINS and str(c.get("body") or "").startswith((STOP, SILENT)))
+    prs = [p for p in issue.get("prs") or [] if str(p.get("state") or "").upper() == "OPEN"]
+    env = {"GITHUB_REPOSITORY": repo, "NUMBER": str(issue["number"]), "PR": str(prs[0]["number"]) if prs else ""}
+    asked = []
+    for c in said:
+        who = _login(c)
+        if _at(c) <= end or (c.get("user") or {}).get("type") != "User" or who in asked or str(c.get("body") or "").lstrip().startswith("/"):
+            continue
+        asked.append(who)
+        rc, out, err = dependabot_red_script("deciders.py", ["may", "answer", who], env)
+        if rc == 0:
+            return who, _at(c)
+        if rc != 1:
+            raise RuntimeError(f"who decides could not be read: {(out or err).strip()[:200]}")
+    return "", ""
+
+
+def dependabot_red_resume(repo, issue, at, read):
+    """The autopilot brought back to the lane's ISSUE with the answer its
+    stop got at AT (#1692), as review-reply.yml's answer does: on a pull request
+    of its own ready for review, `answered_stop` on its board first (#1009);
+    `needs-human` off, then its start. Raised when an act fails: the issue's
+    `needs-human` goes on again, so the next sweep tries."""
+    n = int(issue["number"])
+    for p in issue.get("prs") or []:
+        if str(p.get("state") or "").upper() != "OPEN":
+            continue
+        view = json.loads(read("pr", "view", str(p["number"]), "--repo", repo, "--json", "isDraft,labels"))
+        if view["isDraft"] is False:
+            rc, out, err = dependabot_red_script("receipts.py", ["state", "set", f"answered_stop={json.dumps(at)}"],
+                                                 {"GITHUB_REPOSITORY": repo, "NUMBER": str(p["number"]), "ITEM": "pr"})
+            if rc != 0:
+                raise RuntimeError(f"#{p['number']}'s board could not be written: {(err or out).strip()[:200]}")
+        if "needs-human" in _labels(view):
+            read("api", "-X", "DELETE", f"repos/{repo}/issues/{p['number']}/labels/needs-human")
+    read("api", "-X", "DELETE", f"repos/{repo}/issues/{n}/labels/needs-human")
+    try:
+        _dependabot_red_start(repo, n, read)
+    except RuntimeError:
+        # #1062 C5: the stop already posted, the one the answer is to.
+        read("issue", "edit", str(n), "--repo", repo, "--add-label", "needs-human")
+        raise
+
+
 def dependabot_red_policy_ref():
     """The central checkout's commit, the policy the lane decided by
     (#1429, as issue-repro.yml reads it); "" when it cannot be read."""
@@ -15632,9 +16115,21 @@ def dependabot_red_apply(repo, apply=False, read=None):
                 said = issue_comments(repo, issue["number"])
                 for p in issue.get("prs") or []:
                     said += issue_comments(repo, p["number"])
-                issue["stop"] = stop_reason_of(sorted(said, key=lambda c: str(c.get("created_at") or "")))
-            except (RuntimeError, ValueError, KeyError):
-                issue["stop"] = ""
+                said.sort(key=lambda c: str(c.get("created_at") or ""))
+                issue["stop"] = stop_reason_of(said)
+                # #1692: a stop someone who decides answered is not closed
+                # over; its answer brings the autopilot back.
+                who, at = dependabot_red_answered(repo, issue, said) if ok and str(issue.get("state") or "").upper() == "OPEN" else ("", "")
+                if who:
+                    print(f"{repo}#{issue['number']}: answer: `{who}` answered the autopilot's stop")
+                    if apply:
+                        dependabot_red_resume(repo, issue, at, read)
+                    continue
+            except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+                print(f"::warning::{repo}#{issue.get('number')}: whether its stop was answered could not be read, or taken ({str(err)[:200]}): "
+                      "nothing is closed, and the next sweep tries again.")
+                failed.append(issue.get("number"))
+                continue
         what, why = dependabot_red_step(repo, pr, steps, issue) if ok else ("", why_open)
         print(f"{repo}#{n}: {what or 'nothing'}: {why}")
         if issue and not what and "seal" in issue:
@@ -15653,7 +16148,8 @@ def dependabot_red_apply(repo, apply=False, read=None):
             continue
         try:
             if what == "rerun":
-                failed += head_checks_apply(repo, n, "", pr.get("headRefOid") or "", steps, call=read)
+                # #1549: a run too old to run again is only marked: Dependabot's branch is never pushed to.
+                failed += head_checks_apply(repo, n, "", pr.get("headRefOid") or "", steps, call=read, renew=False)
             elif what == "open":
                 got = dependabot_red_issue(repo, pr, steps)
                 made = read("api", "-X", "POST", f"repos/{repo}/issues", "-f", f"title={got['title']}", "-f", f"body={got['body']}",
@@ -16256,7 +16752,7 @@ def main(argv):
         # pull requests whose last dx-main-red mark names it get the default
         # branch merged in (update-branch, so every check runs on the fix),
         # or, when that cannot be done, their failed runs at their head run
-        # again (`gh run rerun --failed`); the autopilot resumes from the new
+        # again (`rerun-failed-jobs`); the autopilot resumes from the new
         # result. Exit 0; 2 when the pull requests could not be read.
         closed = os.environ.get("ISSUE", "")
         if not closed.isdigit():
@@ -16294,7 +16790,8 @@ def main(argv):
             for r in runs:
                 if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
                     try:
-                        gh("run", "rerun", str(r["id"]), "--failed", "--repo", repo)
+                        # The API, not `gh run rerun`: a 404 on a required workflow's run (#1689).
+                        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
                         print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, #{closed} being closed.")
                     except RuntimeError as err:
                         print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
@@ -16719,6 +17216,16 @@ def main(argv):
             print(f"::warning::#{pr}: its stop could not come off ({str(err)[:200]}).")
             return 1
         return 0
+    if argv[:2] == ["sweep", "close-unlinked"]:
+        # #1680: the open issues of GITHUB_REPOSITORY whose autopilot pull
+        # request merged and GitHub did not link (close_unlinked). Exit 1
+        # when they could not be read, or one could not be closed.
+        try:
+            failed = close_unlinked(repo)
+        except (RuntimeError, ValueError) as err:
+            print(f"::error::The merged autopilot pull requests of {repo} could not be read ({str(err)[:200]}): no issue is closed.")
+            return 1
+        return 1 if failed else 0
     if argv[:2] == ["sweep", "required-start"]:
         # #1500: the open pull requests of GITHUB_REPOSITORY whose required
         # workflow did not start at their head (sweep_required_start):
@@ -17083,10 +17590,9 @@ def main(argv):
         # when every edit of the issue since the bot last wrote it is by
         # someone who decides (respec_editors, respec_refusal), G3 again
         # on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
-        # the Spec sealed again (receipts.py seal-spec), `respec_head`
-        # cleared and the description's mark toggled, so the edit decides
-        # it again with the review's verdict reused (exit 0); else its
-        # errors (exit 1).
+        # the Spec sealed again (receipts.py seal-spec), a full review
+        # asked for (rereview_apply), whose run decides it again, and
+        # `respec_head` cleared (exit 0); else its errors (exit 1).
         head = os.environ.get("HEAD", "")
         try:
             info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences,body")
@@ -17134,8 +17640,13 @@ def main(argv):
             if r.returncode != 0:
                 print(f"the Spec could not be sealed again ({(r.stderr or r.stdout).strip()[:300]})")
                 return 1
-            set_board(repo, pr, "pr", respec_head=None)
-            set_body(repo, pr, rereview_body(info.get("body") or ""))
+            # #1660: asked for on the board too, since in a product no run
+            # follows the edit: the sweep runs the pipeline (rereview_run).
+            # `respec_head` goes last, so an ask that failed stays visible.
+            if not rereview_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, force=True):
+                print("the Spec is sealed again, but its head could not be read to ask for the review")
+                return 1
+            set_board(repo, pr, "pr", respec_head=None, respec_ref=None)
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"G3 could not run again ({str(err)[:300]})")
             return 1
@@ -18182,6 +18693,21 @@ def main(argv):
             print(f"#{number} could not be read ({str(err)[:200]})")
             return 2
         print(f"#{number}: {why}")
+        return 0 if ok else 1
+    if argv[:1] == ["seal-recover"]:
+        # #1653: issue NUMBER's acceptance sealed now when the job that
+        # seals it never did (seal_recover): exit 0 when it sealed it, 1
+        # when it must not, 2 when it could not, 3 when its own job may
+        # still seal it; prints why.
+        try:
+            ok, why = seal_recover(repo, number)
+        except SealPending as wait:
+            print(f"#{number}: {wait}")
+            return 3
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
+            print(f"#{number}'s acceptance could not be sealed ({str(err)[:200]})")
+            return 2
+        print(f"#{number}: {'sealed: ' if ok else ''}{why}")
         return 0 if ok else 1
     if argv[:1] == ["accept-queries"]:
         # #1438: the search qualifiers of the candidates, one per line.
