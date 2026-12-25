@@ -186,3 +186,41 @@ def test_c4_a_stopped_pull_requests_board_never_says_it_waits_on_a_fix_round(mon
     assert board["waits"]["role"] == WAITING.MAINTAINER and board["waits"]["what"] == WAITING.ACTIONS["needs-human"]
     # No step and no login: the next update still mentions the maintainer once.
     assert "step" not in board["waits"] and "who" not in board["waits"]
+
+
+SCHEMA = load("issue_schema_1641", "issue-schema.py")
+
+
+def test_the_state_elsewhere_is_read_with_a_token_of_its_own_minted_only_when_placed(capsys, monkeypatch):
+    """The maintainer's answer on #1723: one more token in the decide job,
+    minted only when the sealed Spec places a criterion in another
+    repository, with issues and pull requests read alone, used only by
+    elsewhere-read and never given to decide or to any write."""
+    import io
+    import yaml
+    # issue-schema.py placed: the issue's body on stdin; exit 0 when the
+    # Spec places a criterion in another repository, 1 when it does not.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(body()))
+    assert SCHEMA.main(["placed"]) == 0
+    monkeypatch.setattr(sys, "stdin", io.StringIO(body(TEST.replace("here", "there"))))
+    assert SCHEMA.main(["placed"]) == 1
+    capsys.readouterr()
+    steps = yaml.safe_load((ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8"))["jobs"]["decide"]["steps"]
+    ids = [s.get("id") for s in steps]
+    placed = steps[ids.index("placed")]
+    assert "issue-schema.py\" placed" in placed["run"] and "GITHUB_OUTPUT" in placed["run"]
+    token = steps[ids.index("elsewhere-bot")]
+    assert token["if"] == "steps.placed.outputs.placed == 'true'"
+    w = token["with"]
+    assert w["owner"] == "${{ github.repository_owner }}" and "repositories" not in w
+    assert {k: v for k, v in w.items() if k.startswith("permission-")} == {"permission-issues": "read", "permission-pull-requests": "read"}
+    # Only the decide step gets it, only elsewhere-read uses it, and it is
+    # out of the environment of every other command the step runs.
+    users = [s for s in steps if "steps.elsewhere-bot.outputs.token" in yaml.safe_dump(s)]
+    assert [s.get("id") for s in users] == ["autopilot"]
+    run = users[0]["run"]
+    assert users[0]["env"]["ELSEWHERE_TOKEN"] == "${{ steps.elsewhere-bot.outputs.token }}"
+    assert run.count("ELSEWHERE_TOKEN") == 2 and "unset ELSEWHERE_TOKEN" in run
+    lines = [l for l in run.splitlines() if "$elsewhere_token" in l and '[ -n "$elsewhere_token" ]' not in l]
+    assert len(lines) == 1 and "autopilot.py\" elsewhere-read" in lines[0] and lines[0].lstrip().startswith('GH_TOKEN="$elsewhere_token"')
+    assert run.index("elsewhere-read") < run.index("autopilot.py\" decide)") and "export ELSEWHERE=" in run

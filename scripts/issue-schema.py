@@ -22,6 +22,10 @@
         but main-red.py's old after-merge one (#1548, after_merge); a
         criterion the sealed Spec places in another repository carries a
         note that G6 judges it from that issue (#1641, elsewhere_of)
+  issue-schema.py placed                     the criteria the Spec of the issue
+        body on stdin places in another repository (#1641, elsewhere_of),
+        as JSON; exit 0 when there is one, 1 when none: auto-merge.yml
+        mints the token that reads their issues only then
   issue-schema.py hash prd|spec              print the SHA-256 of that part,
         normalised (#81 seals it): line endings, trailing spaces, HTML
         comments and runs of blank lines do not change it; a word does.
@@ -74,6 +78,7 @@ Environment: ISSUE_SCHEMA, the schema (default: policy/issue-schema.yml next
 to this script).
 """
 import hashlib
+import io
 import json
 import os
 import re
@@ -1192,6 +1197,14 @@ A class on <html> and a cookie.
     check_("#1641 elsewhere_of: an issue, a repository alone; a test path stays a test",
            placed, {"C2": {"repo": "DiluxOne/other", "issue": 12}, "C3": {"repo": "DiluxOne/.github", "issue": None},
                     "C5": {"repo": "acme/x", "issue": 3}})
+    for text, code in (("### Spec: tests\n\n- C2 → DiluxOne/other#12\n", 0), ("### Spec: tests\n\n- C1 → tests/a.py\n", 1)):
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin, sys.stdout = io.StringIO(text), io.StringIO()
+        try:
+            got = main(["placed"])
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+        check_(f"#1641 placed: exit {code}", got, code)
     check_("#1641 elsewhere_of: only the Spec's tests", elsewhere_of("### Problem\n\n- C2 → DiluxOne/other#12\n"), {})
     check_("#1641 placed_note: the issue's URL, else the repository",
            (placed_note(placed["C2"]), placed_note(placed["C3"])),
@@ -1228,6 +1241,11 @@ def main(argv):
     if argv == ["without-spec"]:
         sys.stdout.write(without_spec(sys.stdin.read()))
         return 0
+    if argv == ["placed"]:
+        # #1641: whether the decide job mints its token for elsewhere-read.
+        placed = elsewhere_of(sys.stdin.read())
+        print(json.dumps(placed))
+        return 0 if placed else 1
     if argv == ["markers"]:
         print(json.dumps([{"name": n, "writer": w, "pattern": p} for n, w, p in LEADING_MARKS], indent=2))
         return 0
