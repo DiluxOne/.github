@@ -116,3 +116,28 @@ def test_c2_the_duplicates_open_autopilot_pull_request_closes_with_the_same_link
     assert not any(c[:2] == ("api", "-X") and "DELETE" in c for c in calls)
     # The pull request closes before its issue.
     assert calls.index(prs[0]) < calls.index(done[0])
+
+
+def test_c3_a_held_merged_or_queued_duplicate_is_left(monkeypatch):
+    ap = load("autopilot_1718_c3")
+    offline(ap, monkeypatch)
+    lane = {"name": "lane:dependabot-red"}
+    cases = [
+        ([lane_issue(ap, 34, 22, A2, labels=[lane, {"name": "claimed"}])], [mine_pr(35, 34)]),
+        ([lane_issue(ap, 34, 22, A2, assignees=[{"login": "ana"}])], [mine_pr(35, 34)]),
+        ([lane_issue(ap, 34, 22, A2)], [mine_pr(35, 34, state="MERGED")]),
+        ([lane_issue(ap, 34, 22, A2)], [mine_pr(35, 34, queued=True)]),
+        ([lane_issue(ap, 34, 22, A2)], [mine_pr(33, 34, state="MERGED"), mine_pr(35, 34)]),
+    ]
+    for dup, mine in cases:
+        issues = [lane_issue(ap, 30, 20, A1)] + dup
+        assert ap.dependabot_red_duplicates(issues, mine) == [], (dup[0]["labels"], dup[0]["assignees"], mine)
+        calls = []
+        assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, mine, calls)) == []
+        assert not closes(calls, "issue") and not closes(calls, "pr")
+    # The bot assigned holds nothing; the other duplicate of the group still closes.
+    issues = [lane_issue(ap, 30, 20, A1), lane_issue(ap, 34, 22, A2, labels=[lane, {"name": "claimed"}]),
+              lane_issue(ap, 38, 24, A3, assignees=[{"login": "dilux-bot[bot]"}])]
+    calls = []
+    assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, [mine_pr(35, 34)], calls)) == []
+    assert [c[2] for c in closes(calls, "issue")] == ["38"] and not closes(calls, "pr")

@@ -16038,6 +16038,12 @@ def dependabot_red_duplicates(issues, mine):
         for i in group[1:]:
             prs = [p for p in mine or [] if isinstance(p, dict)
                    and any(int((r or {}).get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+            # C3: never one a person holds (a claim, a person assigned), nor
+            # one whose autopilot pull request merged or is in the queue.
+            people = [str((a.get("login") if isinstance(a, dict) else a) or "") for a in i.get("assignees") or []]
+            if held_by({"labels": _labels(i), "assignees": people}, []) or any(
+                    str(p.get("state") or "").upper() == "MERGED" or p.get("isInMergeQueue") for p in prs):
+                continue
             close.append((i, [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]))
         if close:
             out.append({"key": key, "kept": kept, "close": close})
