@@ -148,6 +148,11 @@ name: Autopilot in step with main
 # One that waits on a person only because an empty commit or a merge of
 # main left its last verdict behind gets one full review at its head
 # (#1559, the same step).
+# One whose description was judged against an empty incremental range
+# (before #1532's `empty_range`) and found not to match gets one full
+# review at its head, whose new run decides it on the latest engine, its
+# sync step's lane-settle accepting the lane's issue on the receipts
+# (#1539, the same step).
 # In a product, one whose review was asked for by editing its description
 # has its head's last pipeline run run again, once per ask, as no run
 # follows the edit there (#1595, the same step).
@@ -991,6 +996,14 @@ jobs:
       # at its head, when no commit since the last one (not blocking) changes
       # it (empty commits, merges of main): a full review is asked for, once
       # per head (`kept_rereview_head`).
+      # #1539: one whose board holds `description_mismatch_head` at its
+      # head, whose review's record there is incremental and not matching
+      # and whose head commit changes no file and is no merge (a range read
+      # empty, before #1532): a full review is asked for instead of the
+      # job's re-run, which would reuse that verdict and the old workflow
+      # file, once per head (`empty_rereview_head`, with
+      # `decision_rerun_head` / `decision_rerun_ref`); its new run's sync
+      # step accepts the lane's issue on the receipts (lane-settle).
       # A board edited by hand re-runs nothing. The re-run job writes its
       # result to the board as the decision does.
       - name: Run the merge decision again
