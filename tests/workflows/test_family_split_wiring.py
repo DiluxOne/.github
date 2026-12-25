@@ -115,7 +115,7 @@ def test_the_model_gets_the_family_as_data_and_holds_no_key():
     wf = workflow("autopilot.yml")
     job = wf["jobs"]["split"]
     assert not any("create-github-app-token" in str(s.get("uses")) for s in job["steps"])
-    assert step("autopilot.yml", "inputs", job="split")["env"]["FAMILY_VIEW"] == "${{ needs.draft.outputs.family }}"
+    assert step("autopilot.yml", "inputs", job="split")["env"].get("FAMILY_VIEW") == "${{ needs.draft.outputs.family }}"
     w = token("draft", "famcode")
     assert {k: v for k, v in w.items() if k.startswith("permission-")} == {"permission-contents": "read"}
 
