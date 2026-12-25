@@ -73,6 +73,12 @@ def sweep(ap, monkeypatch, capsys, got):
     return capsys.readouterr().out
 
 
+def step_of(out):
+    """The step the sweep printed: its line's first field."""
+    what, _, _ = out.rstrip("\n").partition("\t")
+    return what
+
+
 FIX = [{"step": "fix", "check": "tests", "why": "tests failed after its re-runs"}]
 
 
@@ -98,7 +104,7 @@ def test_c1_an_unreadable_board_holds_the_sweep(ap, monkeypatch, capsys):
 
     monkeypatch.setattr(ap, "board_state", broken)
     out = sweep(ap, monkeypatch, capsys, {"pr": pull(ap), "issue_labels": ["accepted"], "head_steps": FIX})
-    assert out.split("\t")[0] == "", out
+    assert step_of(out) == "", out
 
 
 def decider(ap):
@@ -112,7 +118,7 @@ def test_c2_a_decider_s_answer_in_words_lets_the_round_start(ap, monkeypatch, ca
     answer = [{"author": {"login": decider(ap)}, "createdAt": "2026-12-21T09:00:00Z", "body": "Option 2."}]
     stub(ap, monkeypatch, {"asked": ASKED}, **({"issue_comments": answer} if where == "issue" else {"pr_comments": answer}))
     out = sweep(ap, monkeypatch, capsys, {"pr": pull(ap), "issue_labels": ["accepted"], "head_steps": FIX})
-    assert out.split("\t")[0] == "continue", out
+    assert step_of(out) == "continue", out
 
 
 def test_c2_a_comment_that_does_not_answer_holds(ap, monkeypatch, capsys):
@@ -123,7 +129,7 @@ def test_c2_a_comment_that_does_not_answer_holds(ap, monkeypatch, capsys):
              {"author": {"login": ap.BOT_LOGINS[0]}, "createdAt": "2026-12-21T09:00:00Z", "body": "A bot."}]
     stub(ap, monkeypatch, {"asked": ASKED}, issue_comments=early)
     out = sweep(ap, monkeypatch, capsys, {"pr": pull(ap), "issue_labels": ["accepted"], "head_steps": FIX})
-    assert out.split("\t")[0] == "", out
+    assert step_of(out) == "", out
 
 
 def test_c3_the_round_s_end_keeps_the_draft_and_names_the_question(ap, monkeypatch):
@@ -182,7 +188,7 @@ def test_c4_with_no_question_the_sweep_does_what_it_did(ap, monkeypatch, capsys,
     else:
         got["pr"] = pull(ap, draft=True, merge="BEHIND")
     out = sweep(ap, monkeypatch, capsys, got)
-    assert out.split("\t")[0] == want, out
+    assert step_of(out) == want, out
     before = ap.sweep_step(got["pr"], got["issue_labels"], head_steps=got.get("head_steps"),
                            idle_hours=ap.idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]), pr_board={})
     assert out.rstrip("\n") == "\t".join(before), (out, before)
@@ -193,5 +199,5 @@ def test_c4_a_pull_request_that_closes_no_issue_reads_no_board(ap, monkeypatch, 
     """C4: with no closing issue nobody was asked: nothing is read for it."""
     log = stub(ap, monkeypatch, {"asked": ASKED})
     out = sweep(ap, monkeypatch, capsys, {"pr": dict(pull(ap), closingIssuesReferences=[]), "issue_labels": ["accepted"], "head_steps": FIX})
-    assert out.split("\t")[0] == "continue", out
+    assert step_of(out) == "continue", out
     assert not [c for c in log if c[0] == "board"], log
