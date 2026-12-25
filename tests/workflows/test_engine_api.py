@@ -272,3 +272,60 @@ def test_c2_type_breaking_makes_the_next_version_a_major():
     nv = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(nv)
     assert nv.decide((7, 58, 0), [(1, ["type:breaking"]), (2, ["type:feat"])], 2)["next"] == "8.0.0"
+
+
+def test_c3_only_additions_pass_and_are_listed_as_additions(repo):
+    triage = TRIAGE.replace("""\
+      mode:
+        type: string
+        required: false
+""", """\
+      mode:
+        type: string
+        required: false
+      fresh:
+        type: boolean
+        required: false
+      with-default:
+        type: string
+        required: true
+        default: x
+""").replace("""\
+    outputs:
+      verdict:
+        value: ${{ jobs.run.outputs.verdict }}
+""", """\
+    outputs:
+      verdict:
+        value: ${{ jobs.run.outputs.verdict }}
+      reason:
+        value: ${{ jobs.run.outputs.reason }}
+""").replace("""\
+      extra:
+        required: false
+""", """\
+      extra:
+        required: false
+      token-2:
+        required: false
+""").replace("      issues: write\n      contents: read\n", "      issues: write\n")
+    write(repo, {".github/workflows/issue-triage.yml": triage, ".github/workflows/new-flow.yml": GONE,
+                 ".github/actions/claude-token/action.yml": ACTION.replace("  key:\n    required: false\n", "  key:\n    required: false\n  more:\n    required: false\n"),
+                 ".github/actions/new-one/action.yml": ACTION})
+    out = check(repo, "feat: more", '["type:feat"]')
+    assert out.returncode == 0, out.stdout + out.stderr
+    for needle in ("`fresh`", "`with-default`", "`reason`", "`token-2`", "`new-flow.yml`", "`new-one`", "`more`"):
+        assert needle in out.stdout, f"{needle} not listed in:\n{out.stdout}"
+    assert "breaking:" not in out.stdout
+    assert "No change breaks a caller." in out.stdout
+
+
+def test_c3_no_change_passes(repo):
+    out = check(repo, "fix: nothing a caller sees", '["type:fix"]')
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "nothing a caller uses changed" in out.stdout
+
+
+def test_c3_a_workflow_that_is_not_reusable_is_not_surface(repo):
+    write(repo, {".github/workflows/pull-request.yml": None, ".github/workflows/other.yml": NOT_REUSABLE})
+    assert check(repo).returncode == 0
