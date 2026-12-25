@@ -110,3 +110,23 @@ def test_c3_an_unmarked_criterion_whose_test_is_not_added_or_changed_has_no_test
     assert unmet(both, {CHECK: "success"}) == {"C2": "no test at the head for C2"}
     # The mark has to follow the test on the criterion's own line.
     assert unmet(spec(f"- C1 (existing behaviour) → {OLD}"), {CHECK: "success"}) == {"C1": "no test at the head for C1"}
+
+
+def test_c4_a_claim_of_the_mark_outside_the_sealed_spec_changes_nothing():
+    import inspect
+    claim = f"- C1 → {OLD} (existing behaviour)"
+    # G6 is given no text but the issue's sealed Spec (BODY): the pull
+    # request's description and files are not among its inputs.
+    params = list(inspect.signature(ap.criteria_unmet).parameters)
+    assert params == ["body", "head_files", "changed", "checks", "required", "decl", "pr_type", "head_sha", "fixed"], params
+    # A file the pull request adds that claims it: its name and text are no mark.
+    claimed = f"docs/{claim.replace(' ', '_')}.md"
+    assert unmet(UNMARKED, {CHECK: "success"}, changed=CHANGED | {claimed},
+                 head_files=HEAD_FILES | {claimed}) == {"C1": "no test at the head for C1"}
+    # The claim written anywhere but the criterion's own tests line of the
+    # sealed Spec (a description pasted under the approach, after the tests
+    # section) is no mark either.
+    pasted = UNMARKED.replace("Keep the empty rows.", f"Keep the empty rows.\n\n{claim}")
+    assert unmet(pasted, {CHECK: "success"}) == {"C1": "no test at the head for C1"}
+    pasted = UNMARKED + f"\n## 📝 What changes\n\n{claim}\n"
+    assert unmet(pasted, {CHECK: "success"}) == {"C1": "no test at the head for C1"}
