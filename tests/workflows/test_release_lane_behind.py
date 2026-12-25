@@ -34,7 +34,7 @@ def behind_run(changed="CHANGELOG.md\n", moved_by_lane=True):
             return json.dumps({"mergedAt": "2026-11-21T10:00:00Z", "mergeCommit": {"oid": "abc123"}, "state": "MERGED", "headRefOid": "h2"})
         updated = fake.has("gh", "pr", "update-branch") if moved_by_lane else len(reads) > 1
         return json.dumps({"mergedAt": None, "state": "OPEN", "headRefOid": "h2" if updated else "h1",
-                           "mergeStateStatus": "BLOCKED" if updated else "BEHIND",
+                           "mergeStateStatus": "CLEAN" if updated else "BEHIND",
                            "statusCheckRollup": [{"name": "ci", "status": "COMPLETED"}]})
     checks_at_h2 = []
 
