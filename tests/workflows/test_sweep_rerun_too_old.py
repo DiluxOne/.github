@@ -67,11 +67,13 @@ class GitHub:
         return [a for a in self.asked if any(what in str(x) for x in a)]
 
 
-def apply(gh, steps, state=None, renew=True):
+def apply(gh, steps, state={}, renew=True):
+    """head_checks_apply with a board writer and STATE, the board it read
+    (an empty one by default; None, a writer passed without a board read)."""
     writes = []
     # Only what differs from the defaults is passed, so the code as it was
     # fails on an assertion of what the bug breaks, not on a keyword.
-    extra = dict({"state": state} if state else {}, **({} if renew else {"renew": False}))
+    extra = dict({"state": state} if state is not None else {}, **({} if renew else {"renew": False}))
     takes = inspect.signature(ap.head_checks_apply).parameters
     assert all(k in takes for k in extra), f"head_checks_apply takes no {sorted(set(extra) - set(takes))}"
     failed = ap.head_checks_apply("o/r", 5, 7, HEAD, steps, call=gh, board=lambda *a, **k: writes.append((a, k)), **extra)
@@ -141,6 +143,32 @@ def test_c1_never_a_push_while_a_round_holds_it():
         assert too_old_of(writes)["how"] == "none"
 
 
+def unreadable(*a, **k):
+    raise RuntimeError("#5's board could not be read: HTTP 502")
+
+
+def test_c1_never_a_push_when_the_board_is_unknown(monkeypatch, capsys):
+    # The board could not be read, was edited by hand, or a writer was
+    # passed without it: no round on it is never assumed.
+    for refuse in ({"actions/jobs/2/rerun": TOO_OLD}, {"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE}):
+        gh = GitHub(refuse)
+        failed, writes = apply(gh, steps_of(red("unit", 2)), state=None)
+        assert failed == [] and not gh.posted("update-branch") and not gh.posted("git/"), gh.asked
+        assert too_old_of(writes)["how"] == "none"
+        for read in (unreadable, lambda *a, **k: ({}, False)):
+            gh = GitHub(refuse)
+            rc, writes = sweep_step(monkeypatch, gh, steps_of(red("unit", 2)), read=read)
+            assert rc == 0 and not gh.posted("update-branch") and not gh.posted("git/"), gh.asked
+            assert [k["rerun_too_old"]["how"] for n, item, k in writes if "rerun_too_old" in k] == ["none"], writes
+    assert "nothing is pushed" in capsys.readouterr().out
+
+
+def test_c1_the_empty_commit_only_on_the_head_that_was_read():
+    gh = GitHub({"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE})
+    failed = ap.head_checks_apply("o/r", 5, 7, "c" * 40, steps_of(red("unit", 2)), call=gh, board=lambda *a, **k: None, state={})
+    assert failed == [] and not gh.posted("git/commits") and not gh.posted("git/refs"), gh.asked
+
+
 def test_c1_dependabots_branch_is_only_marked():
     gh = GitHub({"actions/jobs/2/rerun": TOO_OLD})
     failed, writes = apply(gh, steps_of(red("unit", 2)), renew=False)
@@ -206,14 +234,14 @@ def test_c2_at_another_head_or_another_run_it_is_asked_for():
     assert gh.posted("actions/jobs/5/rerun"), gh.asked
 
 
-def sweep_step(monkeypatch, gh, steps, state=None):
+def sweep_step(monkeypatch, gh, steps, state=None, read=None):
     """`autopilot.py head-checks <sha> --apply`, the sweep's step, its exit
-    code and the keys written on the boards."""
+    code and the keys written on the boards (READ, board_state's stand-in)."""
     import io
     writes = []
     monkeypatch.setattr(ap, "gh", gh)
     monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **k: writes.append((n, item, k)))
-    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(state or {}), True))
+    monkeypatch.setattr(ap, "board_state", read or (lambda repo, n, item="issue": (dict(state or {}), True)))
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("PR", "5")
     monkeypatch.setenv("ISSUE", "")

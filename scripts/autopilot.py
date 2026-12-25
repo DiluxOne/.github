@@ -12644,7 +12644,7 @@ def queue_unleave(repo, pr, head, board=None):
         print(f"::warning::#{pr}'s board still says the autopilot took it out of the merge queue at {head[:12]}: {str(err)[:200]}", file=sys.stderr)
 
 
-def review_push(repo, pr, call=None, message=READY_COMMIT):
+def review_push(repo, pr, call=None, message=READY_COMMIT, expected=None):
     """One empty commit on the branch once it is ready, made through the API
     so GitHub signs it (#269). The organisation's required workflow, which
     runs the review, runs on a push to a pull request, not on it being
@@ -12653,11 +12653,14 @@ def review_push(repo, pr, call=None, message=READY_COMMIT):
     the reproduction's proof still hold. Only when the round has no commit
     of its own left to push: otherwise `finish ready` makes the same empty
     commit locally and pushes it with the agent's commits, in one push, so
-    one review run starts (#820)."""
+    one review run starts (#820). With EXPECTED, a head other than that
+    one is raised and nothing is pushed (#1549)."""
     call = call or gh
     left = leave_queue(repo, pr, call=call)
     try:
         head = json.loads(call("api", f"repos/{repo}/pulls/{pr}", "--jq", "{sha: .head.sha, ref: .head.ref}"))
+        if expected and head["sha"] != expected:
+            raise RuntimeError(f"the branch moved to {str(head['sha'])[:12]} since {str(expected)[:12]} was read")
         tree = call("api", f"repos/{repo}/git/commits/{head['sha']}", "--jq", ".tree.sha").strip()
         sha = call("api", "-X", "POST", f"repos/{repo}/git/commits", "-f", f"message={message}", "-f", f"tree={tree}",
                    "-f", f"parents[]={head['sha']}", "--jq", ".sha").strip()
@@ -15325,14 +15328,18 @@ def too_old_start(repo, pr, head, board, call=None):
     to re-run its run for its age (#1549), by the engine's usual ways, only
     on the autopilot's own unclaimed branch of the repository and never
     while a round holds it (BOARD, the pull request's board: `round_running`,
-    `lost_round`, rule 13): both are checked before anything is pushed.
+    `lost_round`, rule 13; None when it could not be read, and then nothing
+    is pushed): both are checked before anything is pushed.
     Then the default branch merged in (update-branch, `expected_head_sha` so
     a branch that moved is never overwritten); when GitHub refuses it
     (already up to date, a conflict), one empty commit through the API
     (review_push). Returns (how, why): `update-branch`, `empty-commit` or
     `none`."""
     call = call or gh
-    board = board if isinstance(board, dict) else {}
+    if not isinstance(board, dict):
+        # A board that could not be read, or a caller that did not read it,
+        # is never taken for one with no round on it.
+        return "none", "its board could not be read: nothing is pushed"
     hold = merge_hold_of(board.get("round_running"), board.get("lost_round"))
     if hold:
         return "none", f"a round holds it ({str(hold)[:200]}): nothing is pushed"
@@ -15350,7 +15357,7 @@ def too_old_start(repo, pr, head, board, call=None):
     except RuntimeError as err:
         refused = f"the branch was not updated ({str(err)[:200]})"
     try:
-        pushed = review_push(repo, pr, call=call, message=TOO_OLD_COMMIT)
+        pushed = review_push(repo, pr, call=call, message=TOO_OLD_COMMIT, expected=head)
     except (RuntimeError, ValueError, KeyError, TypeError) as err:
         return "none", f"{refused}; GitHub refused the empty commit ({str(err)[:200]})"
     return "empty-commit", f"{too_old_how()['empty-commit']}, {str(pushed)[:12]}"
@@ -15373,16 +15380,19 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
     run (too_old_start, when RENEW; never on Dependabot's branch), the
     refused ids go on the pull request's board (`rerun_too_old`), and a
     step whose id is there at the same head is not asked for again. STATE
-    is the pull request's board (read when the board is set_board's).
+    is the pull request's board (read when the board is set_board's); a
+    board that could not be read, or is not intact, or a writer passed
+    without STATE, is unknown, and then nothing is pushed for a run too old.
     One line per act on stdout. Returns the acts that failed."""
     call = call or gh
+    known = state is not None
     if state is None:
         state = {}
         if board is None and pr:
             try:
-                state = board_state(repo, pr, "pr")[0]
+                state, known = board_state(repo, pr, "pr")
             except RuntimeError as err:
-                print(f"::warning::{repo}#{pr}: its board could not be read ({str(err)[:200]}): every re-run is asked for.")
+                print(f"::warning::{repo}#{pr}: its board could not be read ({str(err)[:200]}): every re-run is asked for, and nothing is pushed.")
     board = board or set_board
     failed, reran, old = [], [], []
     reruns = []
@@ -15466,7 +15476,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
             print(f"::warning::{repo}#{pr}: {names} could not be re-run ({str(err)[:200]}); the next sweep tries again.")
             failed.extend(dict.fromkeys(s.get("check") for s in of))
     if old and pr:
-        failed += _too_old_apply(repo, pr, head, old, state, call, board, renew)
+        failed += _too_old_apply(repo, pr, head, old, state if known else None, call, board, renew)
     red = red_checks_of(steps)
     if red and issue:
         log = "\n\n".join(f"### {s.get('check')} ({s.get('conclusion')}, {s.get('url')})\n\n{scrub(str(s.get('output') or ''))[-LOG_TAIL:]}"
