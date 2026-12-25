@@ -29,8 +29,7 @@ def github(*args, input_text=None):
         return f"{REQUIRED}\n{OURS}\n" if "in_progress" in args else f"{OTHER}\n"
     if args[0] == "run":
         raise RuntimeError(f"failed to get run: HTTP 404: Not Found (https://api.github.com/repos/{REPO}/actions/workflows/1)")
-    run = args[1].split("/")[5]
-    names = JOBS[run]
+    names = next(jobs for run, jobs in JOBS.items() if args[1].startswith(f"repos/{REPO}/actions/runs/{run}/jobs"))
     return "\n".join(names if "--paginate" in args else names[:100])
 
 
