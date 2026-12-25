@@ -2,6 +2,18 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.56.3](https://github.com/DiluxOne/.github/releases/tag/v7.56.3) · 2026-12-25
+
+### Fixes
+
+- a person's answer is never lost at the rate limit ([#1693](https://github.com/DiluxOne/.github/pull/1693))
+- seal an acceptance whose sealing failed ([#1691](https://github.com/DiluxOne/.github/pull/1691))
+- read the runs of a workflow the organisation requires ([#1690](https://github.com/DiluxOne/.github/pull/1690))
+
+### Maintenance
+
+- release v7.56.2 ([#1694](https://github.com/DiluxOne/.github/pull/1694))
+
 ## [7.56.2](https://github.com/DiluxOne/.github/releases/tag/v7.56.2) · 2026-12-25
 
 ### Fixes
