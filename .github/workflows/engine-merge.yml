@@ -208,7 +208,9 @@ jobs:
             --permission-mode dontAsk
             --json-schema '{"type":"object","additionalProperties":false,"required":["blocking","proves","tests","widens","asked","summary"],"properties":{"blocking":{"type":"boolean"},"proves":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"boolean"},"no-way-back":{"type":"boolean"}}},"tests":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"array","items":{"type":"string","maxLength":200}},"no-way-back":{"type":"array","items":{"type":"string","maxLength":200}}}},"widens":{"type":"array","maxItems":20,"items":{"type":"string","maxLength":300}},"asked":{"type":"array","maxItems":40,"items":{"type":"object","additionalProperties":false,"required":["ask","answer"],"properties":{"ask":{"type":"string","maxLength":300},"answer":{"type":"string","enum":["yes","no","unsure"]}}}},"summary":{"type":"string","maxLength":1500}}}'
 
-      # An answer missing (the model did not finish) is a blocking record.
+      # An answer missing (the model did not finish) is no record (#1624):
+      # G7 finds the second review missing, the verdict fails, and the
+      # engine's next run at this head asks again.
       - name: G7 from main, with its second review
         id: final
         if: steps.first.outputs.state == 'review'
