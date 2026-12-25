@@ -43,8 +43,15 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 ZERO = "0" * 40
+# #1705: GitHub can refuse, for a moment, an object it has just made (not
+# yet visible): a commit's tree or parent, the commit a branch is moved to.
+# Only these HTTP 422 refusals are asked again; "Reference does not exist"
+# (the branch itself) and every other refusal end the push at once.
+NOT_YET = ("Tree SHA does not exist", "Parent SHA does not exist", "Object does not exist")
+COMMIT_TRIES = 4  # in all; waiting 2 s, 4 s, 8 s between them
 
 
 def git(*args, cwd=None):
@@ -173,7 +180,32 @@ def writing(entries):
     return f" (writing {', '.join(paths[:5])}{', …' if len(paths) > 5 else ''})"
 
 
-def make(api, repo, c, parents, head, on, sent, cwd=None):
+def not_yet(exc):
+    """Whether a refusal names an object the push has just made (#1705)."""
+    text = str(exc)
+    return "422" in text and any(m in text for m in NOT_YET)
+
+
+def send(api, method, path, body, sleep=time.sleep):
+    """api(method, path, body), asked again with the same body while GitHub
+    answers that an object the push has just made does not exist yet,
+    COMMIT_TRIES times in all; the last refusal, and any other at once, is
+    raised unchanged (#1705)."""
+    for attempt in range(COMMIT_TRIES):
+        try:
+            return api(method, path, body)
+        except RuntimeError as exc:
+            if attempt == COMMIT_TRIES - 1 or not not_yet(exc):
+                raise
+            sleep(2 ** (attempt + 1))
+
+
+def send_commit(api, repo, body, sleep=time.sleep):
+    """POST git/commits with `body`, through send() (#1705)."""
+    return send(api, "POST", f"repos/{repo}/git/commits", body, sleep=sleep)
+
+
+def make(api, repo, c, parents, head, on, sent, cwd=None, sleep=time.sleep):
     """The local commit c made again on GitHub on top of `head`, its tree
     built on the commit `on` (head, or a merge's main, #1320) with the
     entries `sent` (changes() from it): blobs, tree, commit. Returns the
@@ -192,10 +224,10 @@ def make(api, repo, c, parents, head, on, sent, cwd=None):
     base_tree = api("GET", f"repos/{repo}/git/commits/{on}")["tree"]["sha"]
     tree = api("POST", f"repos/{repo}/git/trees", {"base_tree": base_tree, "tree": entries})["sha"] if entries else base_tree
     message = git("log", "-1", "--format=%B", c, cwd=cwd).rstrip("\n")
-    return api("POST", f"repos/{repo}/git/commits", {"message": message, "tree": tree, "parents": [head, *parents[1:]]})["sha"]
+    return send_commit(api, repo, {"message": message, "tree": tree, "parents": [head, *parents[1:]]}, sleep=sleep)["sha"]
 
 
-def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None):
+def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None, sleep=time.sleep):
     """Make HEAD's commits that GitHub lacks again through the API; returns
     the new head on GitHub."""
     remote = remote_head(api, repo, branch)
@@ -227,14 +259,14 @@ def push(repo, branch, onto=None, force=False, api=gh_api, cwd=None):
         # Relative to the first parent, which `head` is on GitHub, or to main.
         sent = changes(parents[0] if on == head else on, c, cwd=cwd)
         try:
-            head = make(api, repo, c, parents, head, on, sent, cwd=cwd)
+            head = make(api, repo, c, parents, head, on, sent, cwd=cwd, sleep=sleep)
         except RuntimeError as exc:
             # #1320: a refusal names the commit and the paths it sent.
             raise RuntimeError(f"{c[:12]}: {exc}{writing(sent)}") from exc
     if remote is None:
-        api("POST", f"repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": head})
+        send(api, "POST", f"repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": head}, sleep=sleep)
     elif head != remote:
-        api("PATCH", f"repos/{repo}/git/refs/heads/{branch}", {"sha": head, "force": force})
+        send(api, "PATCH", f"repos/{repo}/git/refs/heads/{branch}", {"sha": head, "force": force}, sleep=sleep)
     # The local branch follows: same trees, GitHub's commits.
     refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
     try:
@@ -561,6 +593,29 @@ def self_test():
         third = git(*env, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "main", "-p", "side", "-m", "octopus", cwd=work).strip()
         git("reset", "-q", "--hard", third, cwd=work)
         refused("push merge: an octopus merge is refused", "feat/2-m", "merges 3 parents")
+
+    # #1705: a tree GitHub has just made, not yet visible, is asked again;
+    # any other refusal is raised at once.
+    def flaky(refusals):
+        asked = []
+
+        def api(method, path, body=None):
+            asked.append(body)
+            if len(asked) <= len(refusals):
+                raise RuntimeError(refusals[len(asked) - 1])
+            return {"sha": "f" * 40}
+        return api, asked
+
+    waits = []
+    api, asked = flaky(["POST git/commits: Tree SHA does not exist (HTTP 422)"])
+    check("send_commit: a tree not yet visible is sent again, the same", (send_commit(api, "o/r", {"tree": "t"}, sleep=waits.append)["sha"], asked, waits),
+          ("f" * 40, [{"tree": "t"}, {"tree": "t"}], [2]))
+    api, asked = flaky(["POST git/commits: Resource not accessible by integration (HTTP 403)"])
+    try:
+        send_commit(api, "o/r", {"tree": "t"}, sleep=waits.append)
+        check("send_commit: any other refusal is raised at once", "sent", "refused")
+    except RuntimeError:
+        check("send_commit: any other refusal is raised at once", (len(asked), waits), (1, [2]))
 
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
