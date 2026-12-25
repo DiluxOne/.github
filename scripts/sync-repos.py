@@ -68,7 +68,13 @@ archived and not excluded in repos.yml:
             and `lane:org-sync`, and the autonomy policy accepts it (and may
             merge its pull request) with no person (policy/autonomy.yml,
             lane org-sync, #155); otherwise the maintainer accepts the issue
-            and merges, like any other change.
+            and merges, like any other change. Its own open pull request is
+            judged first (#1708): one with a commit not of dilux-bot is left
+            as it is, saying whose; one whose files are what a run writes
+            now, from the sources its issue's marker names, stays open; any
+            other is replaced, a new issue and pull request first, then the
+            old pull request and its issue closed with a comment that links
+            the new one (none closed when the new one cannot be opened).
   dependabot  .github/dependabot.yml, written from the template of the
             repository's kind (kinds/<kind>/dependabot.yml, else
             policy/dependabot.default.yml) with only the ecosystems it has
