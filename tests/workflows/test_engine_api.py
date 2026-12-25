@@ -1,0 +1,243 @@
+"""The engine's public surface against its last release (#1732): what a
+caller uses (reusable workflows, composite actions, their inputs, outputs,
+secrets and the permissions they ask of the calling job) is compared with the
+highest vX.Y.Z tag, and a change that breaks a caller fails the check unless
+the pull request is marked as breaking."""
+import os
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/engine-api.py"
+
+TRIAGE = """\
+on:
+  workflow_call:
+    inputs:
+      central-ref:
+        type: string
+        required: false
+        default: main
+      mode:
+        type: string
+        required: false
+    outputs:
+      verdict:
+        value: ${{ jobs.run.outputs.verdict }}
+    secrets:
+      app-key:
+        required: true
+      extra:
+        required: false
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - run: echo hi
+"""
+
+GONE = """\
+on:
+  workflow_call: {}
+permissions: {}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+"""
+
+ACTION = """\
+name: Token
+inputs:
+  key:
+    required: false
+outputs:
+  token:
+    value: x
+runs:
+  using: composite
+  steps:
+    - run: echo
+      shell: bash
+"""
+
+NOT_REUSABLE = """\
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+"""
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+
+def write(repo, files):
+    for rel, text in files.items():
+        path = repo / rel
+        if text is None:
+            if path.exists():
+                path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text), encoding="utf-8")
+
+
+BASE = {
+    ".github/workflows/issue-triage.yml": TRIAGE,
+    ".github/workflows/gone.yml": GONE,
+    ".github/workflows/pull-request.yml": NOT_REUSABLE,
+    ".github/actions/claude-token/action.yml": ACTION,
+}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    r = tmp_path / "engine"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    git(r, "config", "user.email", "t@example.com")
+    git(r, "config", "user.name", "t")
+    write(r, BASE)
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "base")
+    git(r, "tag", "v1.4.0")
+    # An older tag the check must not pick.
+    git(r, "tag", "v1.3.9")
+    return r
+
+
+def check(repo, title="feat: something", labels="[]", *extra):
+    env = dict(os.environ, TITLE=title, LABELS=labels)
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    return subprocess.run(["python3", str(SCRIPT), "check", "--root", str(repo), *extra], env=env, capture_output=True, text=True)
+
+
+def test_c1_each_breaking_change_fails_the_check_and_says_what_a_caller_does(repo):
+    triage = TRIAGE.replace("""\
+      mode:
+        type: string
+        required: false
+""", """\
+      mode:
+        type: string
+        required: true
+      model:
+        type: string
+        required: true
+""").replace("""\
+    outputs:
+      verdict:
+        value: ${{ jobs.run.outputs.verdict }}
+""", "").replace("""\
+      extra:
+        required: false
+""", """\
+      extra:
+        required: true
+""").replace("""\
+      issues: write
+      contents: read
+""", """\
+      issues: write
+      contents: read
+      pull-requests: read
+""")
+    action = ACTION.replace("""\
+inputs:
+  key:
+    required: false
+""", "inputs: {}\n")
+    write(repo, {".github/workflows/issue-triage.yml": triage, ".github/workflows/gone.yml": None,
+                 ".github/actions/claude-token/action.yml": action})
+    out = check(repo)
+    assert out.returncode == 1, out.stdout + out.stderr
+    said = out.stdout
+    assert "v1.4.0" in said
+    for needle in (
+        "gone.yml",                       # a workflow removed or renamed
+        "`mode`",                         # an input that becomes required
+        "`model`",                        # a new required input with no default
+        "`verdict`",                      # an output removed
+        "`extra`",                        # a secret that becomes required
+        "`pull-requests: read`",          # a permission it did not ask for
+        "claude-token",                   # an action's input removed
+        "`key`",
+    ):
+        assert needle in said, f"{needle} not named in:\n{said}"
+    assert "add it to the `permissions:` of the job that calls it" in said
+    assert "pass `model`" in said
+    assert "stop reading" in said and "stop passing `key`" in said
+
+
+def test_c1_a_removed_secret_or_input_and_a_higher_permission_level_break(repo):
+    triage = TRIAGE.replace("""\
+      app-key:
+        required: true
+""", "").replace("""\
+      central-ref:
+        type: string
+        required: false
+        default: main
+""", "").replace("      issues: write\n      contents: read\n", "      issues: write\n      contents: write\n")
+    write(repo, {".github/workflows/issue-triage.yml": triage})
+    out = check(repo)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "`app-key`" in out.stdout and "`central-ref`" in out.stdout
+    assert "`contents: write`" in out.stdout
+
+
+def test_c1_a_whole_action_removed_breaks(repo):
+    write(repo, {".github/actions/claude-token/action.yml": None})
+    out = check(repo)
+    assert out.returncode == 1
+    assert "claude-token" in out.stdout
+
+
+def test_c1_a_repository_with_no_release_tag_fails_rather_than_compare_with_nothing(tmp_path):
+    r = tmp_path / "bare"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    git(r, "config", "user.email", "t@example.com")
+    git(r, "config", "user.name", "t")
+    write(r, BASE)
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "base")
+    out = check(r)
+    assert out.returncode == 1
+    assert "vX.Y.Z" in out.stdout + out.stderr
+
+
+def test_c1_the_script_carries_its_self_test_run_by_the_scripts_job():
+    assert subprocess.run(["python3", str(SCRIPT), "--test"], capture_output=True, text=True).returncode == 0
+    assert "python3 scripts/engine-api.py --test" in (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+
+
+def test_c1_the_check_runs_on_the_engines_pull_requests_with_the_tags_and_untrusted_text_in_env():
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/engine-api.yml").read_text(encoding="utf-8"))
+    on = wf.get(True, wf.get("on"))
+    assert set(on["pull_request"]["types"]) >= {"opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"}
+    assert "pull_request_target" not in on
+    assert wf["permissions"] == {"contents": "read"}
+    job = next(iter(wf["jobs"].values()))
+    checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["fetch-depth"] == 0
+    run = next(s for s in job["steps"] if "engine-api.py check" in str(s.get("run", "")))
+    assert run["env"]["TITLE"] == "${{ github.event.pull_request.title }}"
+    assert "github.event.pull_request.labels" in run["env"]["LABELS"]
+    assert "${{" not in run["run"]

@@ -1,0 +1,42 @@
+name: Engine API (callers)
+
+# This repository's own, not reusable (#1732). A caller pins the engine to a
+# version and trusts that a minor or a patch asks nothing of it: this compares
+# what a caller uses (the reusable workflows, their inputs, outputs, secrets
+# and the permissions they ask of the calling job, and the composite actions)
+# with the last release, the highest vX.Y.Z tag, and fails when a change
+# breaks a caller and the pull request is not marked as breaking (`!` in its
+# title, or `type:breaking`): scripts/engine-api.py, docs/versioning.md. It
+# runs on `edited` and on the labels too, so a `!` added to the title or a
+# `type:breaking` label re-runs it alone. No secret, `contents: read`; the
+# title and the labels are untrusted and travel through `env:` only.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-api-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Engine API (callers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The release tags: the comparison's base.
+          fetch-depth: 0
+      - name: What a caller uses, against the last release
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: python3 scripts/engine-api.py check
