@@ -207,7 +207,7 @@ def callers():
     return takes, out
 
 
-def test_c14_every_caller_inherits_or_names_the_ten():
+def test_c14_every_caller_inherits_or_names_the_tokens_its_engine_takes():
     takes, found = callers()
     assert {"autopilot.yml", "claude-review.yml", "issue-triage.yml", "nightly-review.yml", "security-fix.yml"} <= takes
     named = set()
@@ -218,11 +218,16 @@ def test_c14_every_caller_inherits_or_names_the_ten():
         assert isinstance(sec, dict), (path, job)
         if not any(k.startswith("CLAUDE_CODE_OAUTH_TOKEN") for k in sec):
             continue
+        if path.startswith("workflow-templates/"):
+            # #1734: a template calls the released engine (`@v7`), and GitHub
+            # refuses a whole workflow that passes it a secret it does not
+            # declare: the numbered ones wait for a release that does.
+            assert [k for k in sec if k.startswith("CLAUDE_CODE_OAUTH_TOKEN")] == NAMES[:1], (path, job)
+            continue
         for n in NAMES:
             assert sec.get(n) == "${{ secrets.%s }}" % n, (path, job, n)
         named.add(path)
-    assert {".github/workflows/issues.yml", "workflow-templates/issues.yml", "workflow-templates/nightly-review.yml",
-            "workflow-templates/security-fix.yml", "workflow-templates/security-patch.yml"} <= named
+    assert ".github/workflows/issues.yml" in named
 
 
 def test_c11_a_chooser_that_cannot_choose_goes_on_as_before(tmp_path):
