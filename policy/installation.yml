@@ -1,0 +1,70 @@
+# What an installation of the engine asks of the organisation (#1732): the
+# one list of what no pull request can set up (its App and the App's
+# permissions, secrets, variables, rulesets). scripts/install.py reads the
+# App's permissions from here (APP_PERMISSIONS), and
+# tests/workflows/test_installation_policy.py holds install.py's steps and
+# docs/installing.md to it.
+#
+# Each item: `id` (the name GitHub knows it by), `kind` (app, permission,
+# secret, variable or ruleset), `level`, `since` (the first release that
+# asked for it; `unreleased` until it ships), `why`, and for a permission of
+# the organisation's App its `access` (read or write).
+#
+#   required   something that worked stops without it
+#   optional   the engine works without it, and does more with it
+#   own-repo   this repository's alone (DiluxOne/.github's own identities and
+#              environments): another organisation never sets it up
+#
+# scripts/engine-api.py `check` compares this file with the last release's
+# copy: a new `required` item, one that becomes `required`, or a permission
+# asked at a higher `access`, breaks an installation that pins a version, so
+# the pull request must be marked as breaking (docs/versioning.md). A release
+# with no copy of this file has nothing to compare.
+items:
+  # The organisation's App: it writes (comments, labels, the autopilot's
+  # branches) in every repository.
+  - {id: organisation-app, kind: app, level: required, since: v6.5.0, why: "the organisation's own App, installed on every repository: the engine's runs act as it"}
+  - {id: actions, kind: permission, access: write, level: required, since: v6.5.0, why: "re-runs a job and dispatches the engine's own workflows"}
+  - {id: checks, kind: permission, access: read, level: required, since: v6.5.0, why: "reads the checks of a pull request's head"}
+  - {id: contents, kind: permission, access: write, level: required, since: v6.5.0, why: "the autopilot's branches and the release pull requests"}
+  - {id: issues, kind: permission, access: write, level: required, since: v6.5.0, why: "the triage, the boards and the labels"}
+  - {id: metadata, kind: permission, access: read, level: required, since: v6.5.0, why: "every App token"}
+  - {id: organization_administration, kind: permission, access: read, level: required, since: v6.5.0, why: "reads the organisation's rulesets"}
+  - {id: organization_projects, kind: permission, access: write, level: required, since: v6.5.0, why: "the organisation's projects"}
+  - {id: pull_requests, kind: permission, access: write, level: required, since: v6.5.0, why: "opens, reviews and merges pull requests"}
+  - {id: repository_projects, kind: permission, access: write, level: required, since: v6.5.0, why: "the repositories' projects"}
+
+  - {id: DILUX_BOT_PRIVATE_KEY, kind: secret, level: required, since: v1.0.0, why: "the App's private key, which mints its tokens"}
+  # One Claude token: the OAuth token or an API key.
+  - {id: CLAUDE_CODE_OAUTH_TOKEN, kind: secret, level: required, or: ANTHROPIC_API_KEY, since: v5.4.2, why: "the Claude token (`claude setup-token`) of the review, the triage and the autopilot"}
+  - {id: ANTHROPIC_API_KEY, kind: secret, level: required, or: CLAUDE_CODE_OAUTH_TOKEN, since: v1.0.0, why: "an API key in place of the OAuth token"}
+  # #1400: more tokens, used in order when one reaches its limit.
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_2, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_3, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_4, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_5, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_6, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_7, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_8, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_9, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  - {id: CLAUDE_CODE_OAUTH_TOKEN_10, kind: secret, level: optional, since: unreleased, why: "a further Claude token (#1400)"}
+  # The test identity (#563), in the `release` environment of <Org>/.github.
+  - {id: DX_TEST_TOKEN, kind: secret, level: required, since: v7.12.0, why: "the test identity's token, which plays the release scenarios in the test repository"}
+  - {id: DX_TEST_FORK_TOKEN, kind: secret, level: optional, since: v7.14.0, why: "the same identity's token that may fork: without it the one scenario from a fork fails, and nothing else"}
+
+  - {id: DILUX_BOT_CLIENT_ID, kind: variable, level: required, since: v1.0.0, why: "the App's client ID"}
+  - {id: DX_BOT_LOGIN, kind: variable, level: required, since: v6.3.0, why: "the App's login, so the workflows recognise it"}
+  - {id: DX_BOT_APP, kind: variable, level: required, since: v6.3.0, why: "the App's slug"}
+  - {id: DX_BOT_ID, kind: variable, level: required, since: v6.3.0, why: "the App's bot user id"}
+  - {id: DX_TEST_LOGIN, kind: variable, level: required, since: v7.14.0, why: "the test identity's login: the release lane stops while it is unset"}
+  - {id: DX_RUNNER_HEAVY, kind: variable, level: optional, since: v5.9.0, why: "private runners' labels; without it every job runs on GitHub's runners"}
+  - {id: DX_MERGE_QUEUE, kind: variable, level: optional, since: v6.9.0, why: "written by `sync-repos.py merge-queue`, never by hand: where the merge queue is off"}
+
+  - {id: org-pull-request, kind: ruleset, level: required, since: v5.0.0, why: "an organisation ruleset requiring <Org>/.github/.github/workflows/org-pull-request.yml on every repository's default branch"}
+
+  # #1529: one identity per role, in environments of DiluxOne/.github alone.
+  - {id: dilux-gate, kind: app, level: own-repo, since: v7.54.0, why: "gives this repository's merge verdict (merge-verdict.yml), from its `engine-merge` environment"}
+  - {id: DX_GATE_PRIVATE_KEY, kind: secret, level: own-repo, since: v7.54.0, why: "dilux-gate's key, in the `engine-merge` environment"}
+  - {id: DX_GATE_APP_ID, kind: secret, level: own-repo, since: v7.54.0, why: "dilux-gate's App id, in the `engine-merge` environment"}
+  - {id: dilux-release, kind: app, level: own-repo, since: v6.0.0, why: "publishes the engine's tags and releases, from its `release` environment"}
+  - {id: DILUX_RELEASE_PRIVATE_KEY, kind: secret, level: own-repo, since: v2.0.0, why: "dilux-release's key, in the `release` environment"}

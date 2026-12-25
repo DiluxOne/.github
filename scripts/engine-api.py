@@ -20,7 +20,11 @@ would have to do:
   - an input that becomes required with no default, or a secret that
     becomes required (or is new and required);
   - a permission scope a workflow asks for that it did not ask for at the
-    tag, or at a higher level (v7.9.0, v7.19.0: docs/versioning.md).
+    tag, or at a higher level (v7.9.0, v7.19.0: docs/versioning.md);
+  - in policy/installation.yml (what an installation asks of the
+    organisation), a new `required` item, one that becomes `required`, or a
+    permission of the App asked at a higher access. An `optional` or
+    `own-repo` item passes, and so does a release with no such file.
 
 A pull request marked as breaking (a `!` before the `:` of its title, or the
 `type:breaking` label) passes: its next version is a major
@@ -146,9 +150,47 @@ def action(doc):
     return {"inputs": _inputs(doc.get("inputs")), "outputs": sorted(str(o) for o in (doc.get("outputs") or {}))}
 
 
+def installation(text):
+    """policy/installation.yml as {(kind, id): {"level", "access"}}, or
+    None when there is no such file."""
+    if text is None:
+        return None
+    out = {}
+    for item in _yaml(text).get("items") or []:
+        if isinstance(item, dict) and item.get("id") and item.get("kind"):
+            out[(str(item["kind"]), str(item["id"]))] = {"level": str(item.get("level", "")), "access": item.get("access")}
+    return out
+
+
+def installation_changes(old, new):
+    """The changes of policy/installation.yml, as diff's (kind, what, do).
+    Nothing to compare when the release had no such file."""
+    if old is None or new is None:
+        return []
+    changes = []
+    for key in sorted(new):
+        kind, ident = key
+        item, before = new[key], old.get(key)
+        where = f"the installation's {kind} `{ident}`"
+        if item["level"] == "required":
+            if before is None:
+                changes.append(("breaking", f"{where} is new and required", "the organisation's administrator sets it up before taking this version"
+                                if kind != "permission" else f"the organisation's administrator grants its App `{ident}: {item['access']}`"))
+                continue
+            if before["level"] != "required":
+                changes.append(("breaking", f"{where} became required (it was {before['level']})", "the organisation's administrator sets it up before taking this version"))
+                continue
+            if kind == "permission" and LEVEL.get(str(item["access"]), 0) > LEVEL.get(str(before["access"]), 0):
+                changes.append(("breaking", f"{where} is now asked at `{item['access']}` (it was `{before['access']}`)",
+                                f"the organisation's administrator grants its App `{ident}: {item['access']}`"))
+        elif before is None:
+            changes.append(("addition", f"new {item['level']} item of the installation: {kind} `{ident}`", ""))
+    return changes
+
+
 def surface(tree):
     """What a caller uses, from a tree (Disk or Git)."""
-    out = {"workflows": {}, "actions": {}}
+    out = {"workflows": {}, "actions": {}, "installation": installation(tree.read(INSTALLATION))}
     for name in tree.list(WORKFLOWS):
         if not name.endswith((".yml", ".yaml")):
             continue
@@ -220,6 +262,7 @@ def diff(old, new):
         changes.append(("addition", f"new action `{name}`", ""))
     for name in sorted(set(oa) & set(na)):
         _io("action", name, oa[name], na[name], changes)
+    changes.extend(installation_changes(old.get("installation"), new.get("installation")))
     return changes
 
 
@@ -332,6 +375,14 @@ def self_test():
             self.assertFalse(fails)
             self.assertIn("major", lines[-1])
             self.assertFalse(report([], "v1.0.0", False)[1])
+
+        def test_installation(self):
+            old = installation("items:\n  - {id: A, kind: secret, level: optional}\n  - {id: issues, kind: permission, access: read, level: required}\n")
+            self.assertEqual(installation_changes(None, old), [])
+            new = installation("items:\n  - {id: A, kind: secret, level: required}\n  - {id: issues, kind: permission, access: write, level: required}\n"
+                               "  - {id: B, kind: variable, level: own-repo}\n")
+            got = installation_changes(old, new)
+            self.assertEqual([c[0] for c in got], ["breaking", "breaking", "addition"])
 
         def test_this_tree_reads(self):
             s = surface(Disk(ROOT))

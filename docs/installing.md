@@ -7,6 +7,18 @@ The engine is DiluxOne's; the configuration is the organisation's ([phase 12](pl
 - **Its own App**, made by an administrator of the organisation and installed on every repository. The installer prints GitHub's form to create it, filled in (`scripts/install.py`, `APP_PERMISSIONS`: actions, contents, issues, pull requests, organisation and repository projects write; checks, metadata and organisation administration read; private, no webhook): `https://github.com/organizations/<Org>/settings/apps/new?name=<Org>-bot&...`. Then its private key, its installation on all repositories, the secret `DILUX_BOT_PRIVATE_KEY` and the variables below. DiluxOne's App and its key never leave DiluxOne.
 - **A token for Claude**: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or `ANTHROPIC_API_KEY`. An organisation that holds more tokens adds them as `CLAUDE_CODE_OAUTH_TOKEN_2` up to `CLAUDE_CODE_OAUTH_TOKEN_10`, each its own organisation secret (#1400): the engine uses them in order, the next when one reaches its usage limit or Claude refuses it, and back to the lowest once its limit resets. To add one, create the secret with the next free number; to replace one, update that secret alone; to remove one, delete it (an empty number is skipped). Dependabot's secrets need the same ones. Tokens of one account share its limits. Anthropic's documentation recommends an API key for a secret shared across an organisation's repositories, so whoever loads several tokens checks the terms that apply to them. The details: [several Claude tokens](workflows.md#several-claude-tokens).
 
+### What it asks for, in one file
+
+[`policy/installation.yml`](../policy/installation.yml) is the one list of what an installation asks of the organisation (#1732), each item `required` (something that worked stops without it), `optional`, or `own-repo` (DiluxOne/.github's alone, never set up elsewhere), with the release that first asked for it:
+
+- the App, `organisation-app`, with its permissions (`APP_PERMISSIONS` of `scripts/install.py` is read from it): `actions` write, `checks` read, `contents` write, `issues` write, `metadata` read, `organization_administration` read, `organization_projects` write, `pull_requests` write, `repository_projects` write;
+- the secrets `DILUX_BOT_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`, and `DX_TEST_TOKEN` (required), `CLAUDE_CODE_OAUTH_TOKEN_2` up to `CLAUDE_CODE_OAUTH_TOKEN_10` and `DX_TEST_FORK_TOKEN` (optional);
+- the variables `DILUX_BOT_CLIENT_ID`, `DX_BOT_LOGIN`, `DX_BOT_APP`, `DX_BOT_ID` and `DX_TEST_LOGIN` (required), `DX_RUNNER_HEAVY` and `DX_MERGE_QUEUE` (optional; the engine writes the second);
+- the ruleset `org-pull-request` (required);
+- and, `own-repo`, DiluxOne's own identities: `dilux-gate` (v7.54.0, the merge verdict) and `dilux-release`, with their keys.
+
+A pull request of the engine that adds a `required` item, makes one `required` or asks the App for more fails the check "Engine API (callers)" unless it is marked as breaking, so an organisation that pins a minor never meets a new requirement ([versioning](versioning.md)). `tests/workflows/test_installation_policy.py` holds this page and `install.py` to the file.
+
 ## Install
 
 From a checkout of this repository, as an administrator of the organisation:
