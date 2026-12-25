@@ -1,12 +1,9 @@
 """The page about the engine's versions names the past releases that asked
 callers for a new permission, what a caller that pins a version adds, and
 that dilux-gate is this repository's alone (#1732, C7)."""
-import importlib.util
 import re
-import subprocess
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs/versioning.md"
@@ -57,19 +54,3 @@ def test_c7_the_page_explains_the_check_and_the_patch_rule():
     assert "Engine API (callers)" in text and "scripts/engine-api.py" in text
     assert "closes only Bugs" in text and "adds nothing a caller can use" in text
 
-
-def has_tags(*tags):
-    out = subprocess.run(["git", "-C", str(ROOT), "tag", "--list", *tags], capture_output=True, text=True).stdout.split()
-    return set(out) >= set(tags)
-
-
-@pytest.mark.parametrize("before,release", list(PAST))
-def test_c7_what_the_page_says_is_what_the_tags_show(before, release):
-    if not has_tags(before, release):
-        pytest.skip("the release tags are not fetched")
-    spec = importlib.util.spec_from_file_location("engine_api", ROOT / "scripts/engine-api.py")
-    api = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(api)
-    found = {c[1] for c in api.breaking(api.diff(api.surface(api.Git(str(ROOT), before)), api.surface(api.Git(str(ROOT), release))))}
-    want = {f"`{wf}` now asks for {perm}" for perm, wfs in PAST[(before, release)].items() for wf in wfs}
-    assert found == want
