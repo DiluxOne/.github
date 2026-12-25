@@ -1,15 +1,17 @@
 """#1421 C6: a pull request that loosens the rule that decides its own
 merge is decided by the rule of `main`, never by its own.
 
-The maintainer's answer (Option 1): the verdict is a check run of an App of
-its own, required in the ruleset of `main` by its `integration_id`, written
-by a `workflow_run` job (engine-merge.yml) that GitHub runs from `main`'s
-file. That job checks out `main` alone, on `ubuntu-latest`, restores no
-cache, takes nothing the pull request's run produced as true, reads the
-pull request from the API and binds the verdict to its head SHA. G7 and
-the second review run inside it. Until those settings exist, nothing here
-lets a `person-only` change merge: G7 in the pull request's own run waits
-on the verdict from `main` ("decided from main")."""
+The maintainer's answer (Option 1, built on #1529): the verdict is
+dilux-gate's check `Merge verdict`, required in the ruleset of `main` by
+dilux-gate's `integration_id`, written by merge-verdict.yml, a
+`workflow_run` job GitHub runs from `main`'s file, in the environment
+`engine-merge`; no second verdict, App or environment. That job checks out
+`main` alone, on `ubuntu-latest`, restores no cache, takes nothing the pull
+request's run produced as true, reads the pull request from the API and
+binds the verdict to its head SHA. G7's rule for the engine and the second
+review run inside it. Until main's ruleset requires it, nothing here lets a
+`person-only` change merge: G7 in the pull request's own run waits on the
+verdict from `main` ("decided from main")."""
 import importlib.util
 import re
 import sys
@@ -37,7 +39,7 @@ APP = 424242
 SPEC = (ROOT / "tests" / "workflows" / "test_engine_controls_merge.py").read_text()
 SPEC = re.search(r'SPEC = """(.*?)"""', SPEC, re.S).group(1)
 # The change loosens the rule and the workflow that decide its own merge.
-CHECK = getattr(ap, "ENGINE_MERGE_CHECK", "Engine merge verdict")
+CHECK = ap.ENGINE_MERGE_CHECK
 LOOSENS = sorted(["scripts/autopilot.py", ".github/workflows/auto-merge.yml", "policy/autonomy.yml",
                   "tests/workflows/test_waiting_board.py"])
 
@@ -104,12 +106,23 @@ def test_c6_the_command_line_fails_closed_without_the_guard(tmp_path):
     rules = tmp_path / "rules"
     rules.write_text('{"type":"required_status_checks","parameters":{"required_status_checks":'
                      f'[{{"context":"{CHECK}","integration_id":{APP}}}]}}}}\n')
-    assert guard({}) is False
-    assert guard({"ENGINE_MERGE_APP_ID": str(APP)}) is False
-    assert guard({"REQUIRED_CHECKS": str(rules)}) is False
-    assert guard({"REQUIRED_CHECKS": str(rules), "ENGINE_MERGE_APP_ID": "1"}) is False
-    assert guard({"REQUIRED_CHECKS": str(tmp_path / "none"), "ENGINE_MERGE_APP_ID": str(APP)}) is False
-    assert guard({"REQUIRED_CHECKS": str(rules), "ENGINE_MERGE_APP_ID": str(APP)}) is True
+    conf = {"identities": {"gate": {"app": "dilux-gate", "id": APP, "check": CHECK}}}
+    assert guard({}, conf) is False
+    assert guard({"GATE_APP_ID": str(APP)}, conf) is False
+    assert guard({"REQUIRED_CHECKS": str(rules), "GATE_APP_ID": "1"}, conf) is False
+    assert guard({"REQUIRED_CHECKS": str(tmp_path / "none")}, conf) is False
+    assert guard({"REQUIRED_CHECKS": str(rules)}, {}) is False
+    # dilux-gate's id, from main's org.yml: no variable a person must set.
+    assert guard({"REQUIRED_CHECKS": str(rules)}, conf) is True
+
+
+def test_c6_the_verdict_is_dilux_gates_merge_verdict():
+    """The maintainer's answer: build on merge-verdict.yml and
+    merge-verdict.py; no second verdict, App or environment."""
+    gate = ap.org.load()["identities"]["gate"]
+    assert CHECK == gate["check"] == "Merge verdict"
+    assert ap.gate_app_id() == str(gate["id"]) == "6345823"
+    assert gate["environment"] == "engine-merge"
 
 
 def test_c6_a_change_of_no_control_is_not_held_by_it():
@@ -220,20 +233,18 @@ WF = ROOT / ".github" / "workflows"
 
 
 def test_c6_the_verdict_job_runs_from_main_only():
-    path = WF / "engine-merge.yml"
-    assert path.exists(), "engine-merge.yml is missing"
+    path = WF / "merge-verdict.yml"
     text = path.read_text()
     wf = yaml.safe_load(text)
     on = wf.get(True) or wf.get("on")
     assert list(on) == ["workflow_run"], on
     assert on["workflow_run"]["workflows"][0] == "Pull request"
-    assert set(on["workflow_run"]["workflows"]) <= {"Pull request", "Pull request edited", "Pull request engine"}
+    assert set(on["workflow_run"]["workflows"]) <= {"Pull request", "Merge queue", "Pull request edited", "Pull request engine"}
     assert on["workflow_run"]["types"] == ["completed"]
     for name, job in wf["jobs"].items():
         assert job["runs-on"] == "ubuntu-latest", name
-        if "verdict" in name:
-            env = job.get("environment")
-            assert (env if isinstance(env, str) else (env or {}).get("name")) == "engine-merge", name
+        env = job.get("environment")
+        assert (env if isinstance(env, str) else (env or {}).get("name")) == "engine-merge", name
         for step in job.get("steps") or []:
             uses = str(step.get("uses") or "")
             assert "actions/cache" not in uses and "download-artifact" not in uses, step
@@ -246,39 +257,60 @@ def test_c6_the_verdict_job_runs_from_main_only():
         for line in text.splitlines():
             if bad in line and "run:" not in line and not line.strip().startswith("#"):
                 assert line.strip().startswith(("HEAD_SHA:", "RUN_HEAD:", "RUN_EVENT:", "HEAD_BRANCH:", "if:", "group:")) or "steps." in line, line
-    assert "engine-verdict" in text and "second-review-brief.sh" in text
+    assert "engine-verdict" in text and "second-review-brief.sh" in text and "merge-verdict.py engine" in text
 
 
-def test_c6_the_verdict_is_decided_once_the_engine_has_reviewed():
+def test_c6_there_is_no_second_verdict_app_or_environment():
+    assert not (WF / "engine-merge.yml").exists()
+    for path in WF.glob("*.yml"):
+        text = path.read_text()
+        assert "DX_ENGINE_MERGE" not in text and "Engine merge verdict" not in text, path.name
+        if path.name != "merge-verdict.yml":
+            assert "DX_GATE_PRIVATE_KEY" not in text, path.name
+    envs = set()
+    for path in WF.glob("*.yml"):
+        for job in (yaml.safe_load(path.read_text()) or {}).get("jobs", {}).values():
+            env = job.get("environment")
+            name = env if isinstance(env, str) else (env or {}).get("name")
+            # A reusable's environment is its caller's input, not a new one.
+            if name and "${{" not in str(name):
+                envs.add(name)
+    assert envs <= set(ap.org.load()["environments"]), envs
+
+
+def test_c6_the_second_review_runs_once_the_engine_has_reviewed():
     """#1610 moved the review into "Pull request engine", which runs after
-    "Pull request" ends: the verdict of a pull request is decided at the
-    engine's end, on the head its title names (pr-run.py head), never at
-    the pipeline's end, before the review exists; the pipeline's end
-    decides a merge group only."""
-    wf = yaml.safe_load((WF / "engine-merge.yml").read_text())
+    "Pull request" ends: the second review runs at the engine's end, on the
+    head its title names (pr-run.py head), once the gates passed; at the
+    end of any other run the verdict waits for it (ENGINE_RUN false); a
+    merge group carries its pull request's head's verdict."""
+    wf = yaml.safe_load((WF / "merge-verdict.yml").read_text())
     on = wf.get(True) or wf.get("on")
     assert "Pull request engine" in on["workflow_run"]["workflows"]
     assert "workflow.name == 'Pull request engine'" in wf["concurrency"]["group"]
     assert "workflow_run.display_title" in wf["concurrency"]["group"]
     job = wf["jobs"]["verdict"]
-    cond = " ".join(str(job["if"]).split())
-    assert "github.event.workflow_run.event == 'pull_request'" not in cond, cond
-    assert "github.event.workflow_run.event == 'merge_group'" in cond, cond
-    assert "github.event.workflow_run.event == 'workflow_run' && github.event.workflow.name == 'Pull request engine'" in cond, cond
     steps = {s.get("id"): s for s in job["steps"] if s.get("id")}
     assert "pr-run.py head" in steps["head"]["run"]
     assert steps["head"]["env"]["TITLE"] == "${{ github.event.workflow_run.display_title }}"
-    assert steps["pr"]["env"]["HEAD_SHA"] == "${{ steps.head.outputs.sha }}"
-    assert "steps.head.outputs.sha != ''" in steps["pr"]["if"] and "merge_group" not in steps["pr"]["if"]
+    assert steps["pr"]["env"]["HEAD_AT"] == "${{ steps.head.outputs.sha }}"
+    assert "steps.decide.outputs.passed == 'true'" in steps["pr"]["if"] and "!= 'merge_group'" in steps["pr"]["if"]
+    assert "steps.decide.outputs.passed == 'true'" in steps["carry"]["if"] and "engine-carry" in steps["carry"]["run"]
+    assert "github.event.workflow.name == 'Pull request engine'" in steps["brief"]["if"]
+    names = [s.get("name") for s in job["steps"]]
+    overlay = names.index("The engine's rule, on the verdict")
+    assert names.index("Second review") < overlay < names.index("dilux-gate's token"), names
+    rule = job["steps"][overlay]
+    assert rule["env"]["ENGINE_RUN"] == "${{ github.event.workflow.name == 'Pull request engine' }}"
     last = job["steps"][-1]
-    assert last["env"]["HEAD_SHA"] == "${{ steps.head.outputs.sha }}", last
+    assert last["env"]["SHA"] == "${{ steps.head.outputs.sha }}", last
 
 
 def test_c6_the_pull_requests_own_run_cannot_turn_the_guard_on_by_itself():
     am = (WF / "auto-merge.yml").read_text()
     # The guard is read from the base branch's rules through the API and
-    # the App's id, a repository variable the pull request cannot set.
-    assert "ENGINE_MERGE_APP_ID: ${{ vars.DX_ENGINE_MERGE_APP_ID }}" in am
+    # dilux-gate's id from main's org.yml, never a variable of the run.
+    assert "ENGINE_MERGE_APP_ID" not in am and "GATE_APP_ID" not in am
     assert 'REQUIRED_CHECKS="$RUNNER_TEMP/required-checks"' in am
     # A wait on main is neither a person's merge nor a fix round.
     assert '"decided from main: "*)' in am

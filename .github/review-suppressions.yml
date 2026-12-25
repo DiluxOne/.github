@@ -30,7 +30,7 @@ suppressions:
   - rule: zizmor.dangerous-triggers
     file: .github/workflows/merge-verdict.yml
     fingerprint: 09103dea8ecd
-    reason: "workflow_run runs main's own copy of the workflow and of scripts/merge-verdict.py; it checks out main's scripts only, never the pull request's code, passes the run's data through env:, reads with a read-only GITHUB_TOKEN, and takes dilux-gate's key from the environment engine-merge, which only main deploys to and no admin bypasses."
+    reason: "workflow_run runs main's own copy of the workflow and of scripts/merge-verdict.py; it checks out main's files only, never the pull request's code (#1421: its commits are fetched as git objects that nothing runs, for main's no-widening.py and the second review's brief, whose model has Read, Glob and Grep alone), passes the run's data through env:, reads with a read-only GITHUB_TOKEN, and takes dilux-gate's key, after the second review, for the publish alone, from the environment engine-merge, which only main deploys to and no admin bypasses."
   # #1662: the pull request engine, which reviews and decides from main's files.
   - rule: zizmor.dangerous-triggers
     file: .github/workflows/pull-request-engine.yml

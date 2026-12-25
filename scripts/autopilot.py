@@ -7502,14 +7502,15 @@ def engine_refusal(asks, record, head=""):
 
 
 # #1421 C6: the change never judges itself. The verdict on the engine's
-# change that touches a control or widens is a check run of an App of its
-# own (not dilux-bot), required in the ruleset of `main` by its
-# `integration_id`; engine-merge.yml writes it from `main`'s file
-# (`workflow_run`), with `main`'s scripts and policy, G7 and the second
-# review inside, reading the pull request from the API and binding the
-# verdict to its head SHA. Until main requires it, G7 in the pull
+# change that touches a control or widens is dilux-gate's check `Merge
+# verdict` (#1529, org.yml `identities.gate`), which the ruleset of `main`
+# requires by dilux-gate's `integration_id`: merge-verdict.yml writes it
+# from `main`'s file (`workflow_run`), with `main`'s scripts and policy,
+# this rule (engine_verdict) and the second review inside, reading the pull
+# request from the API and binding the verdict to its head SHA. No second
+# verdict, App or environment. Until main requires it, G7 in the pull
 # request's own run turns no such merge on ("decided from main").
-ENGINE_MERGE_CHECK = "Engine merge verdict"
+ENGINE_MERGE_CHECK = "Merge verdict"
 DECIDED_FROM_MAIN = "decided from main: "
 # The states a required check passes on, as GitHub reads them.
 CHECK_PASSES = ("success", "neutral", "skipped")
@@ -7547,14 +7548,24 @@ def engine_merge_ready(rules, app_id, context=ENGINE_MERGE_CHECK):
     return False
 
 
-def engine_guard(env):
+def gate_app_id(conf=None):
+    """dilux-gate's App id (org.yml `identities.gate.id`, #1529), the App
+    whose `Merge verdict` main's ruleset requires: "" when org.yml names
+    none."""
+    gate = ((org.load() if conf is None else conf).get("identities") or {}).get("gate") or {}
+    return str(gate.get("id") or "")
+
+
+def engine_guard(env, conf=None):
     """#1421 C6: G7's guard in `decide`, from its environment: whether the
     base branch's rules (REQUIRED_CHECKS, the file of JSON lines
-    auto-merge.yml reads) require the check of the engine-merge App
-    (ENGINE_MERGE_APP_ID), engine_merge_ready. Nothing, or anything
-    unreadable, is no guard: the command line fails closed."""
+    auto-merge.yml reads) require `Merge verdict` from dilux-gate (its id
+    from main's org.yml, gate_app_id; GATE_APP_ID only in a test),
+    engine_merge_ready. Nothing, or anything unreadable, is no guard: the
+    command line fails closed."""
     env = env or {}
-    return engine_merge_ready(read_json_lines(env.get("REQUIRED_CHECKS", "")), env.get("ENGINE_MERGE_APP_ID", ""))
+    app = env.get("GATE_APP_ID") or gate_app_id(conf)
+    return engine_merge_ready(read_json_lines(env.get("REQUIRED_CHECKS", "")), app)
 
 
 def required_unmet(required, checks, head, own=ENGINE_MERGE_CHECK):
@@ -7647,7 +7658,7 @@ def carried_verdict(runs, head, app_id, context=ENGINE_MERGE_CHECK):
     try:
         app = int(str(app_id).strip())
     except ValueError:
-        return "failure", "the engine-merge App is not configured"
+        return "failure", "dilux-gate's App id is not known (org.yml identities.gate.id)"
     mine = [r for r in runs or [] if isinstance(r, dict) and r.get("name") == context and (r.get("app") or {}).get("id") == app
             and r.get("head_sha") == head]
     if not mine:
@@ -7955,7 +7966,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             return False, ELSEWHERE_WAIT + ", ".join(f"{i} {url}" for i, url in waits) + " (G6)"
     if engine and main_guard is False:
         return False, (f"{DECIDED_FROM_MAIN}it changes {'; '.join(engine)[:300]}, which only the verdict from main "
-                       f"(engine-merge.yml, the check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
+                       f"(merge-verdict.yml, dilux-gate's check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
     passed = ", its required check green at the head" if head_checks is not None else ""
     if engine:
         passed += ", a second review that does not block and finds the issue asks for " + "; ".join(engine)[:300]
@@ -9642,6 +9653,8 @@ def widening_stop_apply(repo, pr, issue, why):
     a write fails."""
     if fixable_refusal(why) != "widening" or not issue:
         return False
+    # #1062 C5: widening_stop_text builds the stop with stop_body(): the
+    # log line it quotes and its one action.
     gh("issue", "comment", str(issue), "--repo", repo, "--body", widening_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
     record_stop(repo, pr, "g7")
@@ -13270,10 +13283,12 @@ Clamp the value in Sum::add.
            engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
           [True, False, False, False])
     eng_rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": ENGINE_MERGE_CHECK, "integration_id": 9}]}}]
-    check("#1421 C6 engine_merge_ready: main's rules require the App's check by its id; engine_guard fails closed",
+    gate_conf = {"identities": {"gate": {"app": "dilux-gate", "id": 9, "check": ENGINE_MERGE_CHECK}}}
+    check("#1421 C6 engine_merge_ready: main's rules require dilux-gate's check by its id; engine_guard fails closed",
           [engine_merge_ready(eng_rules, "9"), engine_merge_ready(eng_rules, "8"), engine_merge_ready(eng_rules, ""), engine_merge_ready(None, "9"),
-           engine_guard({}), engine_guard({"ENGINE_MERGE_APP_ID": "9"})],
-          [True, False, False, False, False, False])
+           engine_guard({}, gate_conf), engine_guard({"GATE_APP_ID": "9"}, gate_conf), gate_app_id(gate_conf), gate_app_id({}),
+           ENGINE_MERGE_CHECK == verdict_identity()[0]],
+          [True, False, False, False, False, False, "9", "", True])
     check("#1421 C6 required_unmet: by the App that owns the check, never by name; the verdict not asked of itself",
           [required_unmet([{"context": "A", "integration_id": 1}, {"context": ENGINE_MERGE_CHECK, "integration_id": 9}],
                           [{"name": "A", "app": {"id": 1}, "status": "completed", "conclusion": "success"}], "h"),
@@ -13378,7 +13393,7 @@ def gh(*args, input_text=None):
 
 
 def engine_cli(mode, repo, pol):
-    """#1421 C6, for engine-merge.yml (the verdict from main), each read
+    """#1421 C6, for merge-verdict.yml (the verdict from main), each read
     from the API with the job's tokens, nothing of the pull request's run
     taken as true. Writes `key=value` lines to stdout (GITHUB_OUTPUT).
     engine-pr: the open pull request on DEFAULT whose head is HEAD_SHA
@@ -13388,7 +13403,8 @@ def engine_cli(mode, repo, pol):
       receipts.py verify-prd said so), ANSWER (the second review's
       structured answer of this job, a file; missing: none) -> state, why.
     engine-carry: a merge group's (HEAD_BRANCH) verdict carried from its
-      pull request's head, by the App APP_ID (carried_verdict)."""
+      pull request's head, by dilux-gate (APP_ID, or org.yml's
+      identities.gate.id; carried_verdict)."""
     head = os.environ.get("HEAD_SHA", "")
     default = os.environ.get("DEFAULT", "")
     out = lambda k, v: print(f"{k}={one_line(str(v), 900)}")
@@ -13401,7 +13417,7 @@ def engine_cli(mode, repo, pol):
         pages = json.loads(gh("api", f"repos/{repo}/commits/{at}/check-runs?check_name={urllib.parse.quote(ENGINE_MERGE_CHECK)}&per_page=100",
                               "--paginate", "--slurp") or "[]")
         runs = sorted((r for page in pages for r in page.get("check_runs") or []), key=lambda r: str(r.get("completed_at") or r.get("started_at") or ""))
-        state, why = carried_verdict(runs, at, os.environ.get("APP_ID", ""))
+        state, why = carried_verdict(runs, at, os.environ.get("APP_ID", "") or gate_app_id())
         out("state", state); out("why", f"#{number}: {why}")
         return 0
     if mode == "engine-pr":
@@ -20151,7 +20167,7 @@ def main(argv):
         print("true" if asked else "false")
         return 0
     if argv[:1] == ["engine-source"]:
-        # #1421 C6, for engine-merge.yml: exit 0 only in the run only main
+        # #1421 C6, for merge-verdict.yml: exit 0 only in the run only main
         # can run (engine_merge_source: EVENT, REF, DEFAULT).
         if engine_merge_source(os.environ.get("EVENT", ""), os.environ.get("REF", ""), os.environ.get("DEFAULT", "")):
             return 0

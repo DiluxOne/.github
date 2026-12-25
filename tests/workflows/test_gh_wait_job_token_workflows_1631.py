@@ -49,7 +49,7 @@ SNAPSHOT = {
     ".github/workflows/org-pull-request.yml": "f36d8f72aab0583e",
     ".github/workflows/pull-request-comments.yml": "dabaa08febbfc7ff",
     ".github/workflows/pull-request-edited.yml": "1fcaae0f3ba6e1f4",
-    ".github/workflows/pull-request-engine.yml": "3e962a089c0442d2",
+    ".github/workflows/pull-request-engine.yml": "d01a875834ae4d78",
     ".github/workflows/pull-request.yml": "6f939d1ff9a36d48",
     ".github/workflows/review-reply.yml": "ab1783920202459f",
     "workflow-templates/issues-fork.yml": "48cbcbd76f79ea38",
@@ -65,7 +65,8 @@ SNAPSHOT = {
     "workflow-templates/svn-auth-check-wp.yml": "5baa6cd9187eac29",
     "workflow-templates/test-pull-request.yml": "727ec10f20d0d487",
     # #1662: on workflow_run, main's files; `checks: write` on GITHUB_TOKEN puts its jobs' checks on the head.
-    ".github/workflows/pull-request-engine.yml": "3e962a089c0442d2",
+    # #1421 C8: its `merged-note` job reads contents alone (dilux-bot's token writes the note).
+    ".github/workflows/pull-request-engine.yml": "d01a875834ae4d78",
 }
 CALLS = re.compile(r"uses: .*\b(%s)\b" % "|".join(re.escape(s) for s in SIX))
 

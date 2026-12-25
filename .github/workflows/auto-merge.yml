@@ -596,9 +596,6 @@ jobs:
           CHECKS_TOKEN: ${{ github.token }}
           BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
           TITLE: ${{ (inputs.title || github.event.pull_request.title) }}
-          # #1421 C6: the engine-merge App, whose check main's ruleset must
-          # require before G7 here turns on the merge of a control change.
-          ENGINE_MERGE_APP_ID: ${{ vars.DX_ENGINE_MERGE_APP_ID }}
         run: |
           set -euo pipefail
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
@@ -802,9 +799,10 @@ jobs:
           export ELSEWHERE="$RUNNER_TEMP/elsewhere.json"
           # #1421 C6: the change never judges itself. The engine's change that
           # touches a control or widens merges only on the verdict from main
-          # (engine-merge.yml): `decide` turns its merge on only once these
-          # rules of the base branch require that App's check
-          # (ENGINE_MERGE_APP_ID), and otherwise waits "decided from main".
+          # (merge-verdict.yml, dilux-gate's `Merge verdict`): `decide` turns
+          # its merge on only once these rules of the base branch require
+          # that check by dilux-gate's id (main's org.yml), and otherwise
+          # waits "decided from main".
           if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide); then
             # The decision on the receipts first (#804): a write that fails
             # enables nothing.
@@ -852,7 +850,7 @@ jobs:
               # head: the review of this head is asked again (its job runs
               # the second review), and nobody is asked to merge; asked
               # already, the board waits on the engine.
-              # #1421 C6: it waits on the verdict from main (engine-merge.yml),
+              # #1421 C6: it waits on the verdict from main (merge-verdict.yml),
               # never on a person and never on a round.
               "decided from main: "*)
                 echo "Not merged: $why."; exit 0 ;;

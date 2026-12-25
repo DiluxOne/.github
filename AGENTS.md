@@ -198,11 +198,12 @@ Rules for any coding agent working in `DiluxOne/.github`.
   not ask for goes back to the autopilot, and then is asked in words on
   the issue. Nobody is asked for a merge; whoever accepted it is told once
   it merges, with how to undo it. The change never judges itself: such a
-  change merges only on the verdict of `main`, a check run that
-  `.github/workflows/engine-merge.yml` writes from `main`'s file with
-  `main`'s scripts (G7 and the second review inside), which the ruleset
-  of `main` requires by its App; until a person creates that App, its
-  environment and the rule, such a change does not merge. An issue
+  change merges only on the verdict of `main`, dilux-gate's check
+  `Merge verdict`, which `.github/workflows/merge-verdict.yml` writes from
+  `main`'s file with `main`'s scripts (G7's rule for the engine and the
+  second review inside), and which the ruleset of `main` requires by
+  dilux-gate's App; until that rule is there, such a change does not
+  merge. An issue
   labelled `security` is still a person's to merge.
 - Workflows are reusable (`on: workflow_call`) unless they are specific to this
   repository. Name them after what they do; add a stack suffix (`-wp`) only
