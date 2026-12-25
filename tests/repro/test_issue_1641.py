@@ -143,3 +143,26 @@ def test_c2_an_open_issue_elsewhere_starts_no_fix_round_and_the_board_names_it(m
     assert what == "rerun" and reason == AP.ELSEWHERE_RERUN
     done = {**board, "elsewhere_rerun_at": AP.elsewhere_rerun_key()}
     assert AP.decision_rerun(green, done, "r1")[0] == ""
+
+
+def test_c3_a_criterion_with_no_issue_or_outside_the_organisation_is_not_met_and_says_why():
+    # No issue carries it.
+    merges, why = decide(body(OTHER), {})
+    assert not merges and f"C2: is placed in {OTHER} with no issue that carries it" in why and why.endswith("(G6)"), why
+    # A repository outside the organisation, whatever its issue's state.
+    outside = "someone-else/other"
+    merges, why = decide(body(f"{outside}#12"), state())
+    assert not merges and f"C2: is placed in {outside}, outside the organisation" in why, why
+    # Closed as not planned, or with no merged pull request; or not read.
+    merges, why = decide(body(), state(reason="NOT_PLANNED", merged_pr=False))
+    assert not merges and f"{URL} was closed without a merged pull request" in why, why
+    merges, why = decide(body(), state(merged_pr=False))
+    assert not merges and f"{URL} was closed without a merged pull request" in why, why
+    merges, why = decide(body(), {})
+    assert not merges and f"{URL} could not be read" in why, why
+    # None of these is a fix round's, nor a wait: a person's, with the reason.
+    assert AP.fixable_refusal(why) == "" and not why.startswith(AP.ELSEWHERE_WAIT)
+    # The organisation's name is compared case-insensitively.
+    assert decide(body(f"{ORG.lower()}/other#12"), state())[0]
+    # The Spec writer is told how to place a criterion in another repository.
+    assert "owner/name#" in AP.prompt_spec("o/r", 7, "x")

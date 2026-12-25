@@ -7987,7 +7987,9 @@ TESTS_LINE = ('one line per criterion: "- C1 → path/to/test-file", a test unde
               'the "Test first" check runs it at the base, where it must fail, and at the head. A criterion of behaviour that already '
               'exists and that the change must keep may name its unchanged test as "- C1 → path/to/test-file (existing behaviour)" (#1639): '
               'G6 then takes it as met when a required check that runs it (its `test-first:` entry\'s `check:`, never "Test first", which runs only the changed files) concluded success at the head; a criterion of new or changed '
-              'behaviour never carries the mark, and its test is added or changed')
+              'behaviour never carries the mark, and its test is added or changed. A criterion carried out in another repository of the '
+              'organisation names, instead of a test, the issue there that carries it, "- C2 → owner/name#12" (#1641): G6 takes it as met once '
+              'that issue is closed as completed by a merged pull request, and waits on it, with no fix round, while it is open')
 TEST_FIRST_STEP = ("Write its test first, at the path the Spec names, and run it to see it fail on the code as it is: the \"Test first\" check "
                    "runs it at the base, where a fix's test must fail on an assertion and a feature's must fail, and at the head, where it must pass. "
                    "Then implement it.")
