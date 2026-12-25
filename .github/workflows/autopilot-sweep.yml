@@ -34,7 +34,8 @@ name: Autopilot in step with main
 # gets the step that event asks for (autopilot.py queue-answer): back to the
 # queue when no check of its own failed, the queue's fix round
 # (`autopilot:continue`, with `queue_fix` on its board) when one did, and
-# out it stays when a person took it out; once per drop (`queue_answered`).
+# out it stays when a person took it out; once per drop
+# (`queue_answered`; again when no round took it, #1729).
 # So does a draft whose board still holds a
 # `workflows` entry from before #1305 (#1323: no `patch_b64`, the marked
 # comment's `id`), read from its board (receipts.py state get): a counted
