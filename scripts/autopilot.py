@@ -12422,7 +12422,18 @@ Clamp the value in Sum::add.
            dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
            dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
           ["rerun", "open", "supersede", "close", "", ""])
-    lane_i = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
+    check("#1525 dependabot_group_key: a group's branch less its digest; none without it",
+          [dependabot_group_key("dependabot/composer/composer-c15cba939e"), dependabot_group_key("dependabot/composer/composer-a9330080aa"),
+           dependabot_group_key("dependabot/composer/wordpress-0123456789"), dependabot_group_key("dependabot/npm_and_yarn/lodash-4.17.21"),
+           dependabot_group_key(None)],
+          ["dependabot/composer/composer", "dependabot/composer/composer", "dependabot/composer/wordpress", "", ""])
+    grp = {"number": 30, "url": "https://github.com/o/r/issues/30", "prs": []}
+    check("#1525 dependabot_red_step: still red with its group's issue open, superseded by its work; re-runs first",
+          [dependabot_red_step("o/r", dict(dep, group_issue=grp), dep_fix, None),
+           dependabot_red_step("o/r", dict(dep, group_issue=dict(grp, prs=[{"state": "OPEN", "url": "https://github.com/o/r/pull/31"}])), dep_fix, None),
+           dependabot_red_step("o/r", dict(dep, group_issue=grp), [{"step": "rerun", "why": "x"}], None)[0]],
+          [("supersede", grp["url"]), ("supersede", "https://github.com/o/r/pull/31"), "rerun"])
+    lane_i ={"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
     check("#1429 C1 dependabot_red_accept_step: accept an unsealed one, start a sealed one once; never one taken or unread",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (True, "open"))[0],
            dependabot_red_accept_step(dict(lane_i, seal="match"), (True, "open"))[0],
@@ -15781,11 +15792,36 @@ def is_dependabot(pr):
     return who in ("dependabot", "dependabot[bot]", "app/dependabot")
 
 
+def dependabot_group_key(branch):
+    """The group of a Dependabot pull request's BRANCH (#1525): its name
+    less the `-<10 hex>` digest Dependabot ends a grouped update's branch
+    with (`dependabot/<ecosystem>/[<directory>/]<group>-<digest>`), which
+    changes with every new version set; "" for a branch without it. Pure."""
+    m = re.fullmatch(r"(dependabot/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+?)-[0-9a-f]{10}", str(branch or ""))
+    return m.group(1) if m else ""
+
+
+def dependabot_issue_branch(body):
+    """The Dependabot branch a lane issue's BODY names (dependabot_red_issue's
+    "start from its branch `<branch>`"), or "" (#1525). Pure."""
+    m = re.search(r"start from its branch `(dependabot/[^`\s]+)`", str(body or ""))
+    return m.group(1) if m else ""
+
+
+def dependabot_group_link(issue):
+    """The link to a group's lane issue's work (#1525): the autopilot's open
+    or merged pull request of it, else the issue's URL. Pure."""
+    mine = [p for p in (issue or {}).get("prs") or [] if isinstance(p, dict) and str(p.get("state") or "").upper() in ("OPEN", "MERGED")]
+    return (mine[0].get("url") if mine else "") or (issue or {}).get("url") or f"#{(issue or {}).get('number')}"
+
+
 def dependabot_red_step(repo, pr, head_steps, issue):
     """(what, why) for a Dependabot pull request PR of REPO (#1392 C8):
     `rerun` while its red checks have re-runs left (HEAD_STEPS,
     head_check_steps' answer at its head); `open` the lane's issue once one
-    is still red after them; `supersede` it (closed with a link) once the
+    is still red after them, or `supersede` it then with the link to the
+    work of its group's open lane issue (PR's `group_issue`, #1525);
+    `supersede` it (closed with a link) once the
     autopilot's own pull request of that issue (ISSUE, the open or closed
     one that names it: number, url, state, stateReason, labels, prs, stop)
     is open or merged; `close` it with the issue when the autopilot cannot
@@ -15818,6 +15854,10 @@ def dependabot_red_step(repo, pr, head_steps, issue):
         return "", f"its checks could not be read ({bad[0].get('why')}): nothing starts"
     fix = [s for s in steps if s.get("step") == "fix"]
     if fix:
+        group = (pr or {}).get("group_issue")
+        if group:
+            # #1525: its group's lane issue is open already; its work takes this update's place.
+            return "supersede", dependabot_group_link(group)
         return "open", "; ".join(str(s.get("why") or f"`{s.get('check')}` is red") for s in fix) + ", after its re-runs"
     if any(s.get("step") == "rerun" for s in steps):
         return "rerun", "; ".join(str(s.get("why")) for s in steps if s.get("step") == "rerun")
@@ -15890,8 +15930,9 @@ def stop_reason_of(comments):
 
 def dependabot_red_items(repo, read=None):
     """What `dependabot-red` acts on (#1392 C8): [(pr, issue)], each open
-    Dependabot pull request with the lane's issue that names it (or None),
-    and each lane issue stopped or closed unfinished whose Dependabot pull
+    Dependabot pull request with the lane's issue that names it (or None;
+    then its `group_issue`, the open lane issue of its group, when there is
+    one, #1525), and each lane issue stopped or closed unfinished whose Dependabot pull
     request is no longer open (the autopilot's own to close). Raised when a
     list cannot be read."""
     read = read or gh
@@ -15900,14 +15941,22 @@ def dependabot_red_items(repo, read=None):
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
                            "--json", "number,url,state,closingIssuesReferences") or "[]")
-    by_pr = {}
+    by_pr, groups = {}, {}
     for i in sorted(issues, key=lambda i: int(i.get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
         if not m or m.group(1) != DEPENDABOT_LANE:
             continue
         i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
         by_pr[int(m.group(2))] = i
+        key = dependabot_group_key(dependabot_issue_branch(i.get("body")))
+        # #1525: the lowest open lane issue of each group, not stopped.
+        if key and key not in groups and str(i.get("state") or "").upper() == "OPEN" and "needs-human" not in _labels(i):
+            groups[key] = i
     out = [(p, by_pr.pop(int(p["number"]), None)) for p in prs]
+    for p, i in out:
+        group = groups.get(dependabot_group_key(p.get("headRefName"))) if i is None else None
+        if group:
+            p["group_issue"] = group
     for _, i in out:
         # #1429: the open lane issue the autopilot has not taken yet, with
         # its seal and board, for its hand-off (dependabot_red_accept_step).
@@ -16233,9 +16282,14 @@ def dependabot_red_apply(repo, apply=False, read=None):
         # #1429 C3: no issue opened, no check re-run, none accepted; the
         # lane's open issues still say why, once.
         print(f"{repo}: {why_open}: no red Dependabot pull request is taken.")
+    opened = {}
     for pr, issue in dependabot_red_items(repo, read):
         n = pr.get("number")
         steps = []
+        key = dependabot_group_key(pr.get("headRefName"))
+        if issue is None and not pr.get("group_issue") and key in opened:
+            # #1525: a second of a group whose issue this pass opened.
+            pr["group_issue"] = opened[key]
         if not ok and not (issue and "seal" in issue):
             continue
         if issue is None:
@@ -16294,6 +16348,8 @@ def dependabot_red_apply(repo, apply=False, read=None):
                     raise RuntimeError(f"the issue opened could not be read back ({inline_text(made, 120)})")
                 fresh = {"number": int(got_n.group(1)), "state": "OPEN", "labels": [f"lane:{DEPENDABOT_LANE}"], "prs": [],
                          "seal": "unsealed", "board": {}}
+                if key:
+                    opened[key] = {"number": fresh["number"], "url": made.strip(), "prs": []}
                 act, act_why = dependabot_red_accept_step(fresh, (ok, why_open))
                 print(f"{repo}#{fresh['number']}: {act or 'nothing'}: {act_why}")
                 dependabot_red_hand_off(repo, fresh, act, act_why, n, read)
