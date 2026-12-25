@@ -1035,10 +1035,12 @@ jobs:
           if [ "$(jq -r --arg h "$HEAD" 'if .sha == $h and .blocking == true then "yes" else "no" end' <<<"${record:-null}" 2>/dev/null || echo no)" != yes ]; then
             echo "The review did not block at ${HEAD:0:7}: nothing to run again."; exit 0
           fi
-          # The newest run whose review checked the head, by its check run.
+          # The newest run whose review checked the head, by its check run;
+          # a copy of the pull request engine's (#1610, this repository's)
+          # names its run in `external_id`.
           # shellcheck disable=SC2016 # jq, not shell.
           run=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs" --paginate \
-            --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | select(.status == "completed") | ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id)' \
+            --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | select(.status == "completed") | if ((.output.summary // "") | startswith("Mirrored from the pull request engine")) then .external_id else ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id) end' \
             | sort -n | tail -1)
           [ -n "$run" ] || { echo "No finished review of ${HEAD:0:7} to run again."; exit 0; }
           # The API, not `gh run rerun`: an organisation's required workflow

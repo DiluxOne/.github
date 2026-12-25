@@ -2473,12 +2473,46 @@ def decision_job(runs, jobs_of):
         if not isinstance(run, dict):
             continue
         jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
-        job = next((j for j in jobs if str(j.get("name") or "").endswith(DECISION_JOB)), None)
+        # The newest: a run may hold several of the engine's copies (#1610).
+        job = max((j for j in jobs if str(j.get("name") or "").endswith(DECISION_JOB)), key=lambda j: int(j.get("id") or 0), default=None)
         if job is None:
             continue
         if run.get("status") != "completed":
             return None
         return run.get("id"), job.get("id")
+    return None
+
+
+# This repository's engine of the pull requests (#1610): its jobs' results
+# are copied onto the head by scripts/pr-run.py `mirror`, and GitHub lists
+# those copies as jobs of the pull request's own run. Asked to re-run one, it
+# re-runs that run instead, which ends in `startup_failure`.
+PR_ENGINE_PATH = ".github/workflows/pull-request-engine.yml"
+MIRRORED = "Mirrored from the pull request engine's run "
+
+
+def mirrored_job(repo, head, run_id, job_id, read=None):
+    """(run id, job id) to re-run for the job JOB_ID of RUN_ID at HEAD:
+    itself, or, when it is a copy of a job of the pull request engine's
+    (only in the engine's repository), the engine's own job of that name in
+    the run the copy names (`external_id`). None when that run has not
+    completed, is not the engine's of HEAD, or has no such job; raises when
+    GitHub cannot be read."""
+    if not engine_repo(repo):
+        return run_id, job_id
+    read = read or gh
+    check = json.loads(read("api", f"repos/{repo}/check-runs/{job_id}") or "{}")
+    if not str((check.get("output") or {}).get("summary") or "").startswith(MIRRORED):
+        return run_id, job_id
+    engine = str(check.get("external_id") or "")
+    if not re.fullmatch(r"[0-9]+", engine):
+        return None
+    run = json.loads(read("api", f"repos/{repo}/actions/runs/{engine}") or "{}")
+    if str(run.get("path") or "").split("@")[0] != PR_ENGINE_PATH or run.get("display_title") != head or run.get("status") != "completed":
+        return None
+    for job in all_pages(read, f"repos/{repo}/actions/runs/{engine}/jobs?filter=latest&per_page=100", "jobs"):
+        if job.get("name") == check.get("name"):
+            return int(engine), job.get("id")
     return None
 
 
@@ -2501,7 +2535,7 @@ def rate_limited_job(runs, jobs_of, job):
         if not isinstance(run, dict):
             continue
         jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
-        found = next((j for j in jobs if str(j.get("name") or "").endswith(REVIEW_JOB_NAME)), None)
+        found = max((j for j in jobs if str(j.get("name") or "").endswith(REVIEW_JOB_NAME)), key=lambda j: int(j.get("id") or 0), default=None)
         if found is None:
             continue
         if run.get("status") != "completed":
@@ -2570,6 +2604,7 @@ def sweep_pr_rate_limited(repo, now=None):
         try:
             runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = rate_limited_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [], job)
+            found = found and mirrored_job(repo, head, *found)
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
@@ -2973,6 +3008,7 @@ def sweep_decision_rerun(repo, latest_ref):
         try:
             runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
             found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
+            found = found and mirrored_job(repo, head, *found)
         except (RuntimeError, ValueError, AttributeError) as err:
             print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
@@ -3297,6 +3333,139 @@ def accepted_now(repo, number, pol, var):
         seal = ""
     ok, why = acceptance(name, why, seal)
     return ok, why, issue
+
+
+# #1653: an accepted issue whose acceptance was never sealed, the job that
+# seals it (issue-accepted.yml) having failed or been cut. Its history says
+# whether the engine may seal it now, in the name of whoever accepted it.
+SEAL_HISTORY = """query($o: String!, $n: String!, $i: Int!) {
+  repository(owner: $o, name: $n) { issue(number: $i) {
+    state body lastEditedAt labels(first: 100) { nodes { name } }
+    timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT, BLOCKED_BY_ADDED_EVENT, BLOCKED_BY_REMOVED_EVENT]) { nodes { __typename
+      ... on LabeledEvent { createdAt actor { __typename login } label { name } }
+      ... on UnlabeledEvent { createdAt label { name } }
+      ... on RenamedTitleEvent { createdAt }
+      ... on BlockedByAddedEvent { createdAt actor { login } }
+      ... on BlockedByRemovedEvent { createdAt actor { login } } } } } } }"""
+# How long after the acceptance its own job may still write the seal (its
+# time limit, and the wait for GitHub's API rate limit to reset).
+SEAL_RECOVERY_MINUTES = 120
+
+
+class SealPending(RuntimeError):
+    """The seal may still come: nothing is decided, and the next sweep looks."""
+
+
+def seal_recovery(issue, may, ready, now=None):
+    """(ok, login, why): whether the engine may seal ISSUE (as SEAL_HISTORY
+    reads it) as it stands, for the acceptance of LOGIN (#1653): it is open
+    and carries `accepted`; the last event of that label is a person's
+    adding it; neither its text nor its title changed at that second or
+    after, nor its "blocked by" but by someone who decides; READY(body), it
+    passes G1; and MAY(login) -> (ok, why), that person decides. Whatever is
+    missing or cannot be read is no. Raises SealPending less than
+    SEAL_RECOVERY_MINUTES after the acceptance: its own job may still seal
+    it. Pure but for MAY, READY and the clock (NOW)."""
+    issue = issue if isinstance(issue, dict) else {}
+    if issue.get("state") != "OPEN" or "accepted" not in _labels(issue):
+        return False, "", "it is not an open issue with `accepted`"
+    events = [e for e in (issue.get("timelineItems") or {}).get("nodes") or [] if isinstance(e, dict)]
+    last = next((e for e in reversed(events) if (e.get("label") or {}).get("name") == "accepted"), None)
+    actor = (last or {}).get("actor") or {}
+    login, at = str(actor.get("login") or ""), _when((last or {}).get("createdAt"))
+    if not last or last.get("__typename") != "LabeledEvent" or actor.get("__typename") != "User" or not login or not at:
+        return False, "", "the last 100 changes of its labels, title and relation name no person who added `accepted`"
+    if "lastEditedAt" not in issue or not isinstance(issue.get("body"), str):
+        return False, "", "when its text was last edited could not be read"
+    changes = [issue["lastEditedAt"]] if issue["lastEditedAt"] is not None else []
+    changes += [e.get("createdAt") for e in events if e.get("__typename") == "RenamedTitleEvent"]
+    for when in map(_when, changes):
+        if when is None or when >= at:
+            return False, "", "its text or its title changed after it was accepted"
+    for e in events:
+        if str(e.get("__typename")).startswith("BlockedBy"):
+            who, when = str((e.get("actor") or {}).get("login") or ""), _when(e.get("createdAt"))
+            if when is None or (when >= at and not (who and may(who)[0])):
+                return False, "", "what blocks it was changed after it was accepted by someone who does not decide"
+    if not ready(issue["body"]):
+        return False, "", "its PRD does not pass G1"
+    ok, why = may(login)
+    if ok and (now or datetime.datetime.now(datetime.timezone.utc)) - at < datetime.timedelta(minutes=SEAL_RECOVERY_MINUTES):
+        raise SealPending(f"accepted less than {SEAL_RECOVERY_MINUTES} minutes ago: its own job may still seal it")
+    return (True, login, f"accepted by {login} at {last['createdAt']}, its text not edited since") if ok else (False, "", f"{login} does not decide here: {why}")
+
+
+def _when(text):
+    """An ISO time as a datetime; None when it is none."""
+    try:
+        when = datetime.datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else None
+
+
+def seal_recover(repo, number, read=None, script=None, may=None):
+    """`seal-recover` (#1653): the acceptance of issue NUMBER of REPO that
+    was never sealed, sealed now when seal_recovery says so, and said once
+    on the issue. (sealed, why). The text sealed is the one read with the
+    history; its dependencies are checked and sealed with it, as
+    issue-accepted.yml does (#1363). Raises when GitHub cannot be read or
+    written, and SealPending."""
+    read, script = read or gh, script or dependabot_red_script
+    owner, _, name = repo.partition("/")
+    got = json.loads(read("api", "graphql", "-f", f"query={SEAL_HISTORY}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"i={number}") or "{}")
+    issue = ((got.get("data") or {}).get("repository") or {}).get("issue")
+    if not issue:
+        raise RuntimeError("the issue could not be read")
+    with tempfile.TemporaryDirectory() as tmp:
+        body = os.path.join(tmp, "body.md")
+        with open(body, "w", encoding="utf-8", newline="") as fh:
+            fh.write(issue.get("body") or "")
+        env = {"GITHUB_REPOSITORY": repo, "NUMBER": str(number), "BODY": body}
+        rc, out, err = script("receipts.py", ["verify-prd"], env)
+        word = (out.strip().splitlines() or [""])[-1]
+        if rc != 0 or word not in ("unsealed", "match"):
+            if word == "changed":
+                return False, "its PRD changed after its seal"
+            raise RuntimeError(f"its seal could not be read: {(err or out).strip()[:200]}")
+        if word == "match":
+            return False, "its PRD is sealed already"
+        ok, login, why = seal_recovery(issue, may or (lambda who: _may_accept(repo, number, who)), _passes_g1)
+        if not ok:
+            return False, why
+        policy_ref = dependabot_red_policy_ref()
+        if not policy_ref:
+            raise RuntimeError("the policy's commit could not be read")
+        rc, out, err = script("depends.py", ["check"], env)
+        if rc != 0:
+            try:
+                refused = [str(r) for r in json.loads(out)["refused"]]
+            except (ValueError, KeyError, TypeError):
+                refused = []
+            if not refused:
+                raise RuntimeError(f"its dependencies could not be checked: {(err or out).strip()[:200]}")
+            return False, f"its dependencies are refused: {'; '.join(refused)[:300]}"
+        rc, blocked, err = script("depends.py", ["live"], env)
+        if rc != 0:
+            raise RuntimeError(f"what blocks it could not be read: {(err or blocked).strip()[:200]}")
+        rc, out, err = script("receipts.py", ["seal-prd"], dict(env, ACCEPTED_BY=login, ACCEPTED_HOW="", ANSWER_URL="", BLOCKED_BY=blocked.strip(), KIND="", POLICY_REF=policy_ref))
+        if rc == 3:
+            return False, "its Spec does not pass G3"
+        if rc != 0:
+            raise RuntimeError(f"its seal could not be written: {(err or out).strip()[:200]}")
+    try:
+        read("issue", "comment", str(number), "--repo", repo, "--body",
+             f"The acceptance of this issue by `{login}` had no seal: the job that writes it did not finish. The engine wrote it now, as the text has not "
+             "changed since, so nobody accepts it again.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
+        refresh_board(repo, number)
+    except RuntimeError as err:
+        print(f"::warning::#{number}: its seal was written, and could not be said on the issue ({str(err)[:200]}).", file=sys.stderr)
+    return True, why
+
+
+def _passes_g1(body):
+    r = subprocess.run([sys.executable, os.path.join(HERE, "issue-schema.py"), "g1"], input=body, capture_output=True, text=True)
+    return r.returncode == 0
 
 
 # #1500: a required workflow that GitHub did not start at a head.
@@ -10607,7 +10776,7 @@ A class on html.
         if args[:2] == ("run", "list"):
             return {"in_progress": "11\n12\n", "queued": "13\n"}[args[args.index("--status") + 1]]
         return {"11": "Autopilot (continue) · may it run · #7\nAutopilot (continue) · the agent\n",
-                "12": "Autopilot (continue) · may it run · #70\n", "13": "Autopilot (fix) · may it run · #7\n"}[args[2]]
+                "12": "Autopilot (continue) · may it run · #70\n", "13": "Autopilot (fix) · may it run · #7\n"}[args[1].split("/")[5]]
 
     def broken934(*args, input_text=None):
         raise RuntimeError("HTTP 502")
@@ -12237,6 +12406,73 @@ def unlinked_pr(repo, number, read=None):
     if not mine and len(prs) >= OPEN_PRS_CAP:
         raise RuntimeError(f"the open autopilot pull requests reached the cap of {OPEN_PRS_CAP}")
     return min(mine, default=None)
+
+
+# How many days back close_unlinked reads the autopilot's merged pull requests.
+MERGED_DAYS = 14
+
+
+def close_unlinked_step(pr, default, issue, events, board, intact):
+    """Whether the sweep closes ISSUE, which the merged pull request PR did
+    (#1680: GitHub had not linked them, so it left the issue open): ("close",
+    why) or ("", why). Never one GitHub linked, one closing_refs does not
+    name, one off the DEFAULT branch, one split into parts (it closes by its
+    own rule, #1357), one whose merge was reverted, nor one reopened after
+    the merge (EVENTS, the issue's). A BOARD edited by hand (INTACT false)
+    could hide a split: it stays. Pure."""
+    if pr.get("closingIssuesReferences") or not closing_refs(pr):
+        return "", "GitHub linked it, or it names no one issue"
+    if not default or pr.get("baseRefName") != default:
+        return "", "it did not merge into the default branch"
+    if (issue.get("state") or "").upper() != "OPEN":
+        return "", "its issue is closed"
+    if "reverted" in {l.get("name") for l in pr.get("labels") or []}:
+        return "", "its merge was reverted"
+    if not intact:
+        return "", "its board was edited by hand"
+    if ((board or {}).get("split") or {}).get("parts"):
+        return "", "it was split into parts, and closes once each criterion holds"
+    merged = pr.get("mergedAt") or ""
+    if not merged or any(e.get("event") == "reopened" and (e.get("created_at") or "") > merged for e in events or []):
+        return "", "it was reopened after the merge"
+    return "close", f"#{pr.get('number')} merged and GitHub had not linked it"
+
+
+def close_unlinked(repo):
+    """The sweep's `close-unlinked` (#1680): each open issue of REPO that a
+    merged autopilot pull request (MERGED_DAYS) closes and GitHub did not link is closed
+    as completed, with the pull request's link (close_unlinked_step).
+    Returns the issues it could not close; raises when the merged pull
+    requests cannot be read."""
+    fields = ",".join(dict.fromkeys(("number", "url", "mergedAt", "baseRefName", *CLOSING_FIELDS)))
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=MERGED_DAYS)).strftime("%Y-%m-%d")
+    prs = json.loads(gh("pr", "list", "--limit", str(OPEN_PRS_CAP), "--repo", repo, "--state", "merged", "--label", "autopilot",
+                        "--search", f"merged:>={since}", "--json", fields) or "[]")
+    if len(prs) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the autopilot's pull requests merged since {since} reached the cap of {OPEN_PRS_CAP}: the rest are not read.")
+    mine = [p for p in prs if not p.get("closingIssuesReferences") and closing_refs(p)]
+    if not mine:
+        return []
+    default = gh("api", f"repos/{repo}", "--jq", ".default_branch").strip()
+    failed = []
+    for p in mine:
+        n = closing_refs(p)[0]["number"]
+        try:
+            issue = json.loads(gh("issue", "view", str(n), "--repo", repo, "--json", "state"))
+            if (issue.get("state") or "").upper() != "OPEN":
+                continue
+            pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/events", "--paginate", "--slurp") or "[]")
+            board, intact = board_state(repo, n)
+            what, why = close_unlinked_step(p, default, issue, [e for page in pages for e in page], board, intact)
+            if what == "close":
+                gh("issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment",
+                   f"Done by {p.get('url')}, which merged. GitHub had not linked the two, so the sweep closes it.\n\n{AI_LINE}")
+        except (RuntimeError, ValueError) as err:
+            print(f"::error::#{n}, which #{p.get('number')} did, could not be closed ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+            continue
+        print(f"#{n}: {'closed' if what else 'left open'}: {why}.")
+    return failed
 
 
 def pr_json(repo, pr, fields):
@@ -15137,7 +15373,24 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
                 print(f"::warning::{repo}#{pr}: its board could not be read ({str(err)[:200]}): every re-run is asked for.")
     board = board or set_board
     failed, reran, old = [], [], []
-    reruns = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")]
+    reruns = []
+    for s in steps or []:
+        if not (isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")):
+            continue
+        if s.get("target") == "job":
+            # #1610: a copy of the engine's job gives way to that job, and
+            # to its run, before any re-run is grouped by run.
+            try:
+                real = mirrored_job(repo, head, s.get("run_id"), s["id"], call)
+            except (RuntimeError, ValueError, AttributeError) as err:
+                print(f"::warning::{repo}#{pr}: `{s.get('check')}` could not be read ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(s.get("check"))
+                continue
+            if real is None:
+                print(f"{repo}#{pr}: `{s.get('check')}`: no completed run of the pull request engine holds it: left to the next sweep.")
+                continue
+            s = dict(s, run_id=real[0], id=real[1])
+        reruns.append(s)
     marked = state.get("rerun_too_old") if isinstance(state, dict) else None
     if isinstance(marked, dict) and marked.get("head") == head and isinstance(marked.get("ids"), list):
         # #1549 C2: a run GitHub refused for its age is not asked for again at this head.
@@ -16337,7 +16590,7 @@ def main(argv):
         # pull requests whose last dx-main-red mark names it get the default
         # branch merged in (update-branch, so every check runs on the fix),
         # or, when that cannot be done, their failed runs at their head run
-        # again (`gh run rerun --failed`); the autopilot resumes from the new
+        # again (`rerun-failed-jobs`); the autopilot resumes from the new
         # result. Exit 0; 2 when the pull requests could not be read.
         closed = os.environ.get("ISSUE", "")
         if not closed.isdigit():
@@ -16375,7 +16628,8 @@ def main(argv):
             for r in runs:
                 if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
                     try:
-                        gh("run", "rerun", str(r["id"]), "--failed", "--repo", repo)
+                        # The API, not `gh run rerun`: a 404 on a required workflow's run (#1689).
+                        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
                         print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, #{closed} being closed.")
                     except RuntimeError as err:
                         print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
@@ -16800,6 +17054,16 @@ def main(argv):
             print(f"::warning::#{pr}: its stop could not come off ({str(err)[:200]}).")
             return 1
         return 0
+    if argv[:2] == ["sweep", "close-unlinked"]:
+        # #1680: the open issues of GITHUB_REPOSITORY whose autopilot pull
+        # request merged and GitHub did not link (close_unlinked). Exit 1
+        # when they could not be read, or one could not be closed.
+        try:
+            failed = close_unlinked(repo)
+        except (RuntimeError, ValueError) as err:
+            print(f"::error::The merged autopilot pull requests of {repo} could not be read ({str(err)[:200]}): no issue is closed.")
+            return 1
+        return 1 if failed else 0
     if argv[:2] == ["sweep", "required-start"]:
         # #1500: the open pull requests of GITHUB_REPOSITORY whose required
         # workflow did not start at their head (sweep_required_start):
@@ -18267,6 +18531,21 @@ def main(argv):
             print(f"#{number} could not be read ({str(err)[:200]})")
             return 2
         print(f"#{number}: {why}")
+        return 0 if ok else 1
+    if argv[:1] == ["seal-recover"]:
+        # #1653: issue NUMBER's acceptance sealed now when the job that
+        # seals it never did (seal_recover): exit 0 when it sealed it, 1
+        # when it must not, 2 when it could not, 3 when its own job may
+        # still seal it; prints why.
+        try:
+            ok, why = seal_recover(repo, number)
+        except SealPending as wait:
+            print(f"#{number}: {wait}")
+            return 3
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
+            print(f"#{number}'s acceptance could not be sealed ({str(err)[:200]})")
+            return 2
+        print(f"#{number}: {'sealed: ' if ok else ''}{why}")
         return 0 if ok else 1
     if argv[:1] == ["accept-queries"]:
         # #1438: the search qualifiers of the candidates, one per line.
