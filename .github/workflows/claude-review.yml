@@ -958,7 +958,10 @@ jobs:
             (a doc and a test is not docs); test, ci, build, chore, style, refactor, perf, revert
             when that is all it is). When a feat looks like a new capability (a new
             provider, a flow the product did not have), say so in one line of the summary as a
-            suggestion of the version:major label; the maintainer decides it, never you. And
+            suggestion of the version:major label; the maintainer decides it, never you. This is
+            ${{ github.repository }}: never make that suggestion in the engine, the organisation's
+            `.github` repository (org.yml `central`), where a major means only that
+            a caller must change something (docs/versioning.md), however large the feat. And
             `description_matches`, true only if the description's "What changes" and "Why"
             describe what the diff does, with nothing claimed that the code does not do and no
             behaviour change left unsaid. When they disagree, say in the summary in one line
@@ -1077,7 +1080,10 @@ jobs:
             (a doc and a test is not docs); test, ci, build, chore, style, refactor, perf, revert
             when that is all it is). When a feat looks like a new capability (a new
             provider, a flow the product did not have), say so in one line of the summary as a
-            suggestion of the version:major label; the maintainer decides it, never you. And
+            suggestion of the version:major label; the maintainer decides it, never you. This is
+            ${{ github.repository }}: never make that suggestion in the engine, the organisation's
+            `.github` repository (org.yml `central`), where a major means only that
+            a caller must change something (docs/versioning.md), however large the feat. And
             `description_matches`, true only if the description's "What changes" and "Why"
             describe what the diff does, with nothing claimed that the code does not do and no
             behaviour change left unsaid. When they disagree, say in the summary in one line
