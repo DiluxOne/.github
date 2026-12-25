@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1702,
+  "prd_sha256": "67e63c2aa7b11c38f191360be200e54cf175a0ab32611054129d5aa41200f837",
+  "prd": "### Problem\n\nA release that passed everything is lost, and the next one starts up to an hour late, without anything saying why.\n\n### Scope\n\n- How the release lane waits for its own release pull request (`merge_when_checked` in `scripts/release-lane.py`).\n\n### Out of scope\n\n- The token's permissions, which stay as they are.\n- Why GitHub refused the review's calls (#1630).\n- What the auto-merge decision does with a release pull request.\n\n### Acceptance criteria\n\nC1: Given a release pull request whose reported checks pass while GitHub still blocks it, as a required check is not reported yet, when the lane looks at it, then it does not ask for the merge and looks again later.\nC2: Given that the lane asked for the merge and the pull request then left the merge queue with auto-merge off, still open and mergeable, when the lane looks at it, then it asks for the merge again.\nC3: Given the same, with a required check failed, when the lane looks at it, then it stops, names the check and tags nothing.\nC4: Given that the pull request is in the merge queue or has auto-merge on, when the lane looks at it, then it asks for nothing more, as today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T06:37:43Z",
+  "policy": "DiluxOne/.github@30b1ce4886d2ad09d3420189bf3dc95d43a0a85f",
+  "how": "own-bug"
+}
