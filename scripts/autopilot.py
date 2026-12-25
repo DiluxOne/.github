@@ -12463,6 +12463,11 @@ Clamp the value in Sum::add.
            dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
            dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
           ["rerun", "open", "supersede", "close", "", ""])
+    check("#1654 dependabot_red_step: only a pull request that changes files supersedes; an empty or unread one leaves it open",
+          [dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u", "changedFiles": n}]})[0]
+           for n in (1, 0, None, True, -1, "2")]
+          + [dependabot_red_step("o/r", dep, dep_fix, {"state": "CLOSED", "stateReason": "COMPLETED", "prs": [{"state": "MERGED", "url": "u", "changedFiles": 0}]})[0]],
+          ["supersede", "", "", "", "", "", ""])
     check("#1525 dependabot_group_key: a group's branch less its digest; none without it",
           [dependabot_group_key("dependabot/composer/composer-c15cba939e"), dependabot_group_key("dependabot/composer/composer-a9330080aa"),
            dependabot_group_key("dependabot/composer/wordpress-0123456789"), dependabot_group_key("dependabot/npm_and_yarn/lodash-4.17.21"),

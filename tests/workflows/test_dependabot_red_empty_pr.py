@@ -88,3 +88,19 @@ def test_c2_a_pull_request_that_changes_files_supersedes_dependabots(monkeypatch
     assert len(closed) == 1 and closed[0][2] == "12" and MINE_URL in closed[0][-1]
     what, why = ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, issue_with(mine_pr(changedFiles=1)))
     assert what == "supersede" and why == MINE_URL
+
+
+def test_c3_files_that_could_not_be_read_leave_dependabots_open(monkeypatch):
+    ap = load("autopilot_1654_c3")
+    # The list did not carry them: the sweep closes nothing.
+    calls = sweep(ap, monkeypatch, mine_pr())
+    assert not any(c[:2] == ("pr", "close") for c in calls)
+    for bad in ({}, {"changedFiles": None}, {"changedFiles": "3"}, {"changedFiles": True}, {"changedFiles": -1}):
+        what, why = ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, issue_with(mine_pr(**bad)))
+        assert what == "" and "could not be read" in why and MINE_URL in why, bad
+    # Never the closed issue's fallback either.
+    closed = issue_with(mine_pr(state="MERGED"), state="CLOSED", stateReason="COMPLETED")
+    assert ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, closed)[0] == ""
+    # The `close` path does not change: a stop still closes both.
+    stopped = issue_with(mine_pr(), labels=["lane:dependabot-red", "needs-human"], stop="pin it below 5")
+    assert ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, stopped)[0] == "close"
