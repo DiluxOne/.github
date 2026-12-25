@@ -27,7 +27,7 @@ MENTION = said(BOT, "1:41", "@boss: a person takes it from here", "Bot")
 ANSWER = said("boss", "1:53", "Option A.")
 
 
-def sweep(monkeypatch, comments, may=0, mine=(), draft=True, apply=True):
+def sweep(monkeypatch, comments, may=0, mine=(), draft=True, apply=True, starts=True):
     """The sweep's pass on lane issue #30, stopped with `needs-human`, whose
     comments are COMMENTS; deciders.py answers MAY. (failed, calls, scripts)."""
     ap, scripts = lane_setup(monkeypatch)
@@ -40,6 +40,8 @@ def sweep(monkeypatch, comments, may=0, mine=(), draft=True, apply=True):
         if args[:2] == ("pr", "view"):
             calls.append(args)
             return json.dumps({"isDraft": draft, "labels": [{"name": "autopilot"}, {"name": "needs-human"}]})
+        if not starts and "autopilot:continue" in args and args[0] == "issue":
+            raise RuntimeError("HTTP 502")
         return inner(*args)
 
     def ran(script, args, env):
@@ -77,11 +79,17 @@ def test_c3_an_answered_stop_is_not_closed_and_goes_on(monkeypatch):
 @pytest.mark.parametrize("draft", [True, False])
 def test_c3_with_a_pull_request_of_its_own(monkeypatch, draft):
     mine = [{"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "closingIssuesReferences": [{"number": 30}]}]
-    failed, calls, scripts = sweep(monkeypatch, [STOPPED, ANSWER], mine=mine, draft=draft)
+    failed, calls, scripts = sweep(monkeypatch, [STOPPED, ANSWER, said("eve", "1:59", "Nice.")], mine=mine, draft=draft)
     assert failed == [] and closed(calls) == []
     assert freed(calls, 31) and freed(calls) and len(started(calls)) == 1
     kept = [c for c in scripts.of("receipts.py", "state") if any("answered_stop" in a for a in c[1])]
     assert [(c[2]["NUMBER"], c[1][2]) for c in kept] == ([] if draft else [("31", 'answered_stop="2026-12-25T01:53:00Z"')])
+
+
+def test_c3_a_start_that_fails_is_tried_by_the_next_sweep(monkeypatch):
+    failed, calls, _ = sweep(monkeypatch, [STOPPED, ANSWER], starts=False)
+    assert failed == [30] and closed(calls) == []
+    assert calls[-1] == ("issue", "edit", "30", "--repo", PRODUCT, "--add-label", "needs-human")
 
 
 def test_c3_a_dry_run_changes_nothing(monkeypatch):

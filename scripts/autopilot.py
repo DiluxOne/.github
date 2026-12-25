@@ -15582,13 +15582,13 @@ def _dependabot_red_start(repo, number, read, body=None):
 
 
 def dependabot_red_answered(repo, issue, said):
-    """Who answered the autopilot's last stop or silent end on the lane's
-    ISSUE (#1692): the first person `who-decides` lets answer who wrote
+    """(who, when) answered the autopilot's last stop or silent end on the
+    lane's ISSUE (#1692): the first person `who-decides` lets answer who wrote
     after it in SAID (the REST API's comments of the issue and its pull
-    requests, oldest first), or "". None after a cap, which a comment does
+    requests, oldest first), or ("", ""). None after a cap, which a comment does
     not lift. Raises when who decides cannot be read."""
     if run_end(said) not in ("stop", "silent"):
-        return ""
+        return "", ""
     end = max(_at(c) for c in said if _login(c) in BOT_LOGINS and str(c.get("body") or "").startswith((STOP, SILENT)))
     prs = [p for p in issue.get("prs") or [] if str(p.get("state") or "").upper() == "OPEN"]
     env = {"GITHUB_REPOSITORY": repo, "NUMBER": str(issue["number"]), "PR": str(prs[0]["number"]) if prs else ""}
@@ -15600,24 +15600,24 @@ def dependabot_red_answered(repo, issue, said):
         asked.append(who)
         rc, out, err = dependabot_red_script("deciders.py", ["may", "answer", who], env)
         if rc == 0:
-            return who
+            return who, _at(c)
         if rc != 1:
             raise RuntimeError(f"who decides could not be read: {(out or err).strip()[:200]}")
-    return ""
+    return "", ""
 
 
-def dependabot_red_resume(repo, issue, read):
+def dependabot_red_resume(repo, issue, at, read):
     """The autopilot brought back to the lane's ISSUE with the answer its
-    stop got (#1692), as review-reply.yml's answer does: on a pull request
+    stop got at AT (#1692), as review-reply.yml's answer does: on a pull request
     of its own ready for review, `answered_stop` on its board first (#1009);
-    `needs-human` off, then its start. Raised when an act fails."""
+    `needs-human` off, then its start. Raised when an act fails: the issue's
+    `needs-human` goes on again, so the next sweep tries."""
     n = int(issue["number"])
     for p in issue.get("prs") or []:
         if str(p.get("state") or "").upper() != "OPEN":
             continue
         view = json.loads(read("pr", "view", str(p["number"]), "--repo", repo, "--json", "isDraft,labels"))
         if view["isDraft"] is False:
-            at = max(_at(c) for c in issue_comments(repo, p["number"]) + issue_comments(repo, n) if (c.get("user") or {}).get("type") == "User")
             rc, out, err = dependabot_red_script("receipts.py", ["state", "set", f"answered_stop={json.dumps(at)}"],
                                                  {"GITHUB_REPOSITORY": repo, "NUMBER": str(p["number"]), "ITEM": "pr"})
             if rc != 0:
@@ -15625,7 +15625,11 @@ def dependabot_red_resume(repo, issue, read):
         if "needs-human" in _labels(view):
             read("api", "-X", "DELETE", f"repos/{repo}/issues/{p['number']}/labels/needs-human")
     read("api", "-X", "DELETE", f"repos/{repo}/issues/{n}/labels/needs-human")
-    _dependabot_red_start(repo, n, read)
+    try:
+        _dependabot_red_start(repo, n, read)
+    except RuntimeError:
+        read("issue", "edit", str(n), "--repo", repo, "--add-label", "needs-human")
+        raise
 
 
 def dependabot_red_policy_ref():
@@ -15761,11 +15765,11 @@ def dependabot_red_apply(repo, apply=False, read=None):
                 issue["stop"] = stop_reason_of(said)
                 # #1692: a stop someone who decides answered is not closed
                 # over; its answer brings the autopilot back.
-                who = dependabot_red_answered(repo, issue, said) if ok and str(issue.get("state") or "").upper() == "OPEN" else ""
+                who, at = dependabot_red_answered(repo, issue, said) if ok and str(issue.get("state") or "").upper() == "OPEN" else ("", "")
                 if who:
                     print(f"{repo}#{issue['number']}: answer: `{who}` answered the autopilot's stop")
                     if apply:
-                        dependabot_red_resume(repo, issue, read)
+                        dependabot_red_resume(repo, issue, at, read)
                     continue
             except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
                 print(f"::warning::{repo}#{issue.get('number')}: whether its stop was answered could not be read, or taken ({str(err)[:200]}): "
