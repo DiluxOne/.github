@@ -1111,6 +1111,28 @@ def is_fixed(pattern, path):
     return re.fullmatch(rx, path or "") is not None
 
 
+# #1639: the mark of a criterion of existing behaviour, on its own line of
+# the sealed Spec's tests, after its test: `- C1 → <test> (existing behaviour)`.
+EXISTING_MARK = re.compile(r"\(existing behaviou?r\)\s*$", re.I)
+
+
+def kept_problem(decl, path, pr_type, required, checks, at):
+    """check_problem for a test the pull request keeps unchanged (#1639):
+    "Test first" runs only the files the pull request changes, so it never
+    ran the kept test at PATH and its success proves nothing of it; an
+    entry with no `check:` (which resolves to it) or a check that resolves
+    to it is no proof. Pure."""
+    why = (f"`{TEST_FIRST_CHECK}` runs only the files the pull request changes, not the kept test `{path}`: "
+           "its `test-first:` entry must name the check that runs it (`check:`)")
+    entry = entry_of(decl, path)
+    if entry is not None and not check_alternatives(entry):
+        return why
+    names = check_names(decl, path, pr_type, required)
+    if names and TEST_FIRST_CHECK in names:
+        return why
+    return check_problem(decl, path, pr_type, required, checks, at)
+
+
 def criteria_unmet(body, head_files, changed=None, checks=None, required=None, decl=None, pr_type="", head_sha="", fixed=""):
     """[(id, why)] of the criteria not met (G6). Each criterion's test, named
     in the Spec, must exist at the head and be one of the files the pull
@@ -1123,7 +1145,13 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     file of the fixed change (FIXED, the test repository's pattern, #860)
     is met by being there and changed: it is what the fixed change writes,
     and no check runs it. A red main's old after-merge criterion holds
-    nothing (#1548, issue-schema.py held)."""
+    nothing (#1548, issue-schema.py held). A criterion BODY's own tests
+    line marks as existing behaviour (EXISTING_MARK, #1639) may keep its
+    test unchanged: with CHANGED and CHECKS given, that test, at the head,
+    is met only when a required check that runs it concluded `success`
+    ("Test first", which runs only the changed files, never proves it:
+    kept_problem); the mark is read from BODY, the issue's sealed Spec, never from the
+    pull request."""
     ids = schema.held(body)
     sections, _ = schema.parse(body)
     tests = next((t for h, t in sections if h == "Spec: tests"), "")
@@ -1133,6 +1161,16 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
         line = next((l for l in tests.split("\n") if re.search(rf"\b{i}\b", l)), "")
         paths = [p for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", line) if TESTISH.search(p)]
         present = [p for p in paths if p in head_files and (changed is None or p in changed)]
+        if not present and checks is not None and changed is not None and EXISTING_MARK.search(line):
+            # #1639: the sealed Spec marks the criterion as existing
+            # behaviour; its test, kept unchanged, is met only by a required
+            # check that runs it green at the head.
+            kept = [p for p in paths if p in head_files and p not in changed]
+            problems = [kept_problem(decl, p, pr_type, required, checks, at) for p in kept]
+            if kept and not all(problems):
+                continue
+            unmet.append((i, f"{i}: {problems[0]}" if problems else f"no test at the head for {i}"))
+            continue
         if not present:
             unmet.append((i, f"no test at the head for {i}"))
             continue
@@ -7805,7 +7843,10 @@ def notes_text(kind, notes):
 # enforces (scripts/test-first.py) and the review checks too.
 TESTS_LINE = ('one line per criterion: "- C1 → path/to/test-file", a test under the paths the repository declares as tests '
               '(`test-first:` in its .github/review-policy.yml or its kind\'s pack), never a release scenario, a fixture or an expected output: '
-              'the "Test first" check runs it at the base, where it must fail, and at the head')
+              'the "Test first" check runs it at the base, where it must fail, and at the head. A criterion of behaviour that already '
+              'exists and that the change must keep may name its unchanged test as "- C1 → path/to/test-file (existing behaviour)" (#1639): '
+              'G6 then takes it as met when a required check that runs it (its `test-first:` entry\'s `check:`, never "Test first", which runs only the changed files) concluded success at the head; a criterion of new or changed '
+              'behaviour never carries the mark, and its test is added or changed')
 TEST_FIRST_STEP = ("Write its test first, at the path the Spec names, and run it to see it fail on the code as it is: the \"Test first\" check "
                    "runs it at the base, where a fix's test must fail on an assertion and a feature's must fail, and at the head, where it must pass. "
                    "Then implement it.")
