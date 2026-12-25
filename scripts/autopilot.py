@@ -3349,7 +3349,7 @@ SEAL_HISTORY = """query($o: String!, $n: String!, $i: Int!) {
       ... on BlockedByRemovedEvent { createdAt actor { login } } } } } } }"""
 # How long after the acceptance its own job may still write the seal (its
 # time limit, and the wait for GitHub's API rate limit to reset).
-SEAL_RECOVERY_MINUTES = 90
+SEAL_RECOVERY_MINUTES = 120
 
 
 class SealPending(RuntimeError):

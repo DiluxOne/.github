@@ -120,8 +120,8 @@ def test_c1_a_seal_that_cannot_be_written_is_not_said(monkeypatch):
 
 def test_c1_its_own_job_is_given_the_time_to_seal_it(monkeypatch):
     with pytest.raises(RuntimeError, match="may still seal it"):
-        recover(monkeypatch, issue(), minutes=80)
-    assert recover(monkeypatch, issue(), minutes=100)[0][0]
+        recover(monkeypatch, issue(), minutes=110)
+    assert recover(monkeypatch, issue(), minutes=130)[0][0]
 
 
 def test_c3_dependencies_refused_or_unread_seal_nothing(monkeypatch):
@@ -136,6 +136,25 @@ def test_c3_what_blocks_it_changed_since_only_by_who_decides(monkeypatch, who, s
     change = {"__typename": "BlockedByRemovedEvent", "createdAt": AFTER, "actor": {"login": who}}
     (ok, _), seals, _ = recover(monkeypatch, issue([label(), change]))
     assert ok is sealed and bool(seals) is sealed
+
+
+def test_c1_c2_what_the_steps_read_of_each_answer(monkeypatch, capsys):
+    ap = autopilot()
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("NUMBER", "9")
+
+    def answer(got):
+        def recovered(repo, number):
+            if isinstance(got, Exception):
+                raise got
+            return got
+        monkeypatch.setattr(ap, "seal_recover", recovered)
+        return ap.main(["seal-recover"]), capsys.readouterr().out.strip()
+
+    assert answer((True, "accepted by boss")) == (0, "#9: sealed: accepted by boss")
+    assert answer((False, "its text changed")) == (1, "#9: its text changed")
+    assert answer(RuntimeError("HTTP 502"))[0] == 2
+    assert answer(ap.SealPending("too soon")) == (3, "#9: too soon")
 
 
 # The sweep's step: `accepted` refuses the unsealed issue until the recovery
