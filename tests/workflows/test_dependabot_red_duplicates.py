@@ -156,3 +156,21 @@ def test_c4_different_groups_or_no_group_close_nothing(monkeypatch):
         calls = []
         assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, [mine_pr(35, 34)], calls)) == []
         assert not closes(calls, "issue") and not closes(calls, "pr")
+
+
+def test_c5_a_stopped_lowest_closes_nothing_in_its_group(monkeypatch):
+    ap = load("autopilot_1718_c5")
+    offline(ap, monkeypatch)
+    lane = {"name": "lane:dependabot-red"}
+    stopped = lane_issue(ap, 30, 20, A1, labels=[lane, {"name": "needs-human"}])
+    issues = [stopped, lane_issue(ap, 34, 22, A2), lane_issue(ap, 38, 24, A3),
+              # Another group's duplicates still close.
+              lane_issue(ap, 40, 26, OTHER), lane_issue(ap, 42, 28, "dependabot/composer/wordpress-abcdef0123")]
+    mine = [mine_pr(35, 34)]
+    assert [g["kept"]["number"] for g in ap.dependabot_red_duplicates(issues, mine)] == [40]
+    calls = []
+    assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, mine, calls)) == []
+    assert [c[2] for c in closes(calls, "issue")] == ["42"] and not closes(calls, "pr")
+    # The lowest is never passed over for the next one: a stopped second one is closed by an open lowest.
+    issues = [lane_issue(ap, 30, 20, A1), lane_issue(ap, 34, 22, A2, labels=[lane, {"name": "needs-human"}])]
+    assert [(g["kept"]["number"], [d["number"] for d, _ in g["close"]]) for g in ap.dependabot_red_duplicates(issues, [])] == [(30, [34])]

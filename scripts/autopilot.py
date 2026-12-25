@@ -16020,8 +16020,11 @@ def dependabot_red_duplicates(issues, mine):
     MINE, the autopilot's pull requests (number, url, state,
     isInMergeQueue, closingIssuesReferences). Per group of two or more open
     issues (dependabot_group_key of the branch the body names; none without
-    one, C4): {"kept": the lowest open one (C1), "close": [(issue, its
-    autopilot pull requests to close)]}. Pure."""
+    one, C4): {"key", "kept": the lowest open one (C1), "close": [(issue,
+    its open autopilot pull requests to close, C2)]}. None of a group whose
+    lowest carries `needs-human` (C5); never a duplicate a person holds,
+    or whose autopilot pull request merged or is in the merge queue (C3).
+    Pure."""
     groups = {}
     for i in sorted(issues or [], key=lambda i: int(i.get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
@@ -16032,7 +16035,9 @@ def dependabot_red_duplicates(issues, mine):
             groups.setdefault(key, []).append(i)
     out = []
     for key, group in groups.items():
-        if len(group) < 2:
+        # C5: a stopped lowest (`needs-human`) holds its whole group; it is
+        # never passed over for the next one.
+        if len(group) < 2 or "needs-human" in _labels(group[0]):
             continue
         kept, close = group[0], []
         for i in group[1:]:
