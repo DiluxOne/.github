@@ -12474,6 +12474,21 @@ Clamp the value in Sum::add.
            dependabot_red_step("o/r", dict(dep, group_issue=dict(grp, prs=[{"state": "OPEN", "url": "https://github.com/o/r/pull/31"}])), dep_fix, None),
            dependabot_red_step("o/r", dict(dep, group_issue=grp), [{"step": "rerun", "why": "x"}], None)[0]],
           [("supersede", grp["url"]), ("supersede", "https://github.com/o/r/pull/31"), "rerun"])
+    dup_body = lambda n, b: f"{DEPENDABOT_MARK.format(number=n)}\nstart from its branch `{b}`"
+    dup_i = [{"number": n, "state": "OPEN", "labels": ["lane:dependabot-red"] + extra, "assignees": who, "url": f"https://github.com/o/r/issues/{n}",
+              "body": dup_body(n - 10, b)} for n, b, extra, who in
+             ((30, "dependabot/composer/composer-c15cba939e", [], []), (34, "dependabot/composer/composer-a9330080aa", [], []),
+              (36, "dependabot/composer/composer-0123456789", ["claimed"], []), (38, "dependabot/composer/composer-abcdef0123", [], []),
+              (40, "dependabot/composer/wordpress-0123456789", [], []), (42, "dependabot/npm_and_yarn/lodash-4.17.21", [], []))]
+    dup_mine = [{"number": 35, "state": "OPEN", "closingIssuesReferences": [{"number": 34}]},
+                {"number": 39, "state": "OPEN", "isInMergeQueue": True, "closingIssuesReferences": [{"number": 38}]}]
+    check("#1718 dependabot_red_duplicates: the lowest of a group kept; the others closed with their open pull request; never a held, "
+          "queued, lone or ungrouped one, nor any under a stopped lowest",
+          [[(g["kept"]["number"], [(i["number"], [p["number"] for p in ps]) for i, ps in g["close"]]) for g in dependabot_red_duplicates(dup_i, dup_mine)],
+           dependabot_red_duplicates([dict(dup_i[0], labels=["needs-human"])] + dup_i[1:], dup_mine),
+           "https://github.com/o/r/issues/30" in dependabot_red_duplicate_comment(dup_i[0]),
+           "#30" in dependabot_red_duplicate_comment(dict(dup_i[0], url="javascript:x"))],
+          [[(30, [(34, [35])])], [], True, True])
     lane_i ={"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
     check("#1429 C1 dependabot_red_accept_step: accept an unsealed one, start a sealed one once; never one taken or unread",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (True, "open"))[0],
@@ -15982,14 +15997,22 @@ def dependabot_red_items(repo, read=None):
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
                            "--json", "number,url,state,closingIssuesReferences") or "[]")
-    by_pr, groups = {}, {}
+    by_pr, groups, lowest = {}, {}, {}
     for i in sorted(issues, key=lambda i: int(i.get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
         if not m or m.group(1) != DEPENDABOT_LANE:
             continue
         i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
-        by_pr[int(m.group(2))] = i
         key = dependabot_group_key(dependabot_issue_branch(i.get("body")))
+        if key and str(i.get("state") or "").upper() == "OPEN":
+            lowest.setdefault(key, i)
+        if (key and key in lowest and lowest[key] is not i and str(i.get("state") or "").upper() == "CLOSED"
+                and str(i.get("stateReason") or "").upper() == "NOT_PLANNED" and "needs-human" not in _labels(i)):
+            # #1718: a duplicate closed for a lower open issue of its group
+            # does not close its Dependabot pull request as unworkable: that
+            # one takes the group's issue, and is superseded by its work.
+            continue
+        by_pr[int(m.group(2))] = i
         # #1525: the lowest open lane issue of each group, not stopped.
         if key and key not in groups and str(i.get("state") or "").upper() == "OPEN" and "needs-human" not in _labels(i):
             groups[key] = i

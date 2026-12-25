@@ -174,3 +174,21 @@ def test_c5_a_stopped_lowest_closes_nothing_in_its_group(monkeypatch):
     # The lowest is never passed over for the next one: a stopped second one is closed by an open lowest.
     issues = [lane_issue(ap, 30, 20, A1), lane_issue(ap, 34, 22, A2, labels=[lane, {"name": "needs-human"}])]
     assert [(g["kept"]["number"], [d["number"] for d, _ in g["close"]]) for g in ap.dependabot_red_duplicates(issues, [])] == [(30, [34])]
+
+
+def test_c1_a_closed_duplicates_dependabot_pull_request_takes_its_groups_issue(monkeypatch):
+    ap = load("autopilot_1718_items")
+    offline(ap, monkeypatch)
+    dep = {"number": 22, "title": "Bump the composer group", "author": {"login": "dependabot[bot]"}, "state": "OPEN",
+           "headRefName": A2, "headRefOid": "b" * 40, "baseRefName": "main", "url": f"https://github.com/{PRODUCT}/pull/22"}
+    kept, dup = lane_issue(ap, 30, 20, A1), lane_issue(ap, 34, 22, A2, state="CLOSED", stateReason="NOT_PLANNED")
+    pairs = ap.dependabot_red_items(PRODUCT, fake_gh([kept, dup], [], [], [dep]))
+    # Not paired with its closed duplicate (which would close it as unworkable): it takes the kept issue, superseded by its work.
+    assert [(p["number"], i) for p, i in pairs] == [(22, None)] and pairs[0][0]["group_issue"]["number"] == 30
+    assert ap.dependabot_red_step(PRODUCT, pairs[0][0], FIX, None) == ("supersede", kept["url"])
+    # A duplicate closed unfinished with no lower open one, or stopped, keeps its own pairing, as today.
+    for issues in ([lane_issue(ap, 34, 22, A2, state="CLOSED", stateReason="NOT_PLANNED")],
+                   [kept, lane_issue(ap, 34, 22, A2, state="CLOSED", stateReason="NOT_PLANNED",
+                                     labels=[{"name": "lane:dependabot-red"}, {"name": "needs-human"}])]):
+        pairs = ap.dependabot_red_items(PRODUCT, fake_gh(issues, [], [], [dep]))
+        assert [(p["number"], i and i["number"]) for p, i in pairs] == [(22, 34)]
