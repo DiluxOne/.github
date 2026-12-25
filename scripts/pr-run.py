@@ -118,6 +118,13 @@ def result(jobs, patterns):
     return "skipped"
 
 
+def own_jobs(jobs):
+    """JOBS without the copies `mirror` left on the head: GitHub lists a
+    check run posted there as a job of the pull request's run, but its page
+    is the check's, not one of an Actions run. Pure."""
+    return [j for j in jobs or [] if not j.get("html_url") or "/actions/runs/" in j["html_url"]]
+
+
 def legacy(jobs):
     """The run has a review of its own: a pull request whose YAML is still
     the one before #1610. Pure."""
@@ -247,7 +254,7 @@ def gh(*args, data=None):
 def jobs_of(repo, run, latest=True):
     flt = "&filter=latest" if latest else ""
     pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100{flt}", "--paginate", "--slurp") or "[]")
-    return [j for page in pages for j in page.get("jobs") or []]
+    return own_jobs([j for page in pages for j in page.get("jobs") or []])
 
 
 def event_file():
