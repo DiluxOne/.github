@@ -161,3 +161,25 @@ def test_c2_with_no_open_issue_of_its_group_the_lane_opens_its_issue(monkeypatch
     pairs = ap.dependabot_red_items(PRODUCT, fake_gh([single], [issue], [], []))
     assert pairs[0][0].get("group_issue") is None
     assert ap.dependabot_red_step(PRODUCT, pairs[0][0], FIX, None)[0] == "open"
+
+
+def test_c3_two_groups_of_one_ecosystem_each_get_their_own_issue(monkeypatch):
+    ap = load("autopilot_1525_c3")
+    offline(ap, monkeypatch)
+    assert ap.dependabot_group_key(OTHER) != ap.dependabot_group_key(NEW)
+    # The composer group's issue open: the wordpress group's red pull request is not superseded by it.
+    issue = lane_issue(ap, 102, dependabot_pr(100, OLD))
+    other = dependabot_pr(120, OTHER)
+    pairs = ap.dependabot_red_items(PRODUCT, fake_gh([other], [issue], [], []))
+    assert pairs[0][0].get("group_issue") is None
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([other], [issue], [], calls)) == []
+    assert len([c for c in calls if c[:3] == ("api", "-X", "POST")]) == 1
+    assert not any(c[:2] == ("pr", "close") for c in calls)
+    # Both groups red in one sweep, with no issue yet: one issue each, none closed.
+    calls = []
+    opened = [f"https://github.com/{PRODUCT}/issues/106", f"https://github.com/{PRODUCT}/issues/121"]
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr(105, NEW), other], [], [], calls, opened)) == []
+    made = [c for c in calls if c[:3] == ("api", "-X", "POST")]
+    assert len(made) == 2 and any("#105" in a for a in made[0]) and any("#120" in a for a in made[1])
+    assert not any(c[:2] == ("pr", "close") for c in calls)
