@@ -19,7 +19,7 @@
 #
 # Outputs: `token` (the chosen value; empty on `none`), `api-key` (the API
 # key, only when no token is loaded: running out of tokens never falls back
-# to it, C12), `name`, `number`, `verdict` (use | wait | invalid | none |
+# to it, C12), `name`, `number`, `loaded` (how many are), `verdict` (use | wait | invalid | none |
 # error, scripts/claude-token.py), `reset` (on wait) and `replace` (the
 # secrets Claude refused as expired, revoked or invalid). `invalid` fails
 # the step, naming them (C8).
@@ -94,6 +94,9 @@ outputs:
   verdict:
     description: use | wait | invalid | none | error
     value: ${{ steps.choose.outputs.verdict }}
+  loaded:
+    description: How many tokens are loaded
+    value: ${{ steps.choose.outputs.loaded }}
   reset:
     description: On wait, the earliest reset among the tokens (epoch seconds)
     value: ${{ steps.choose.outputs.reset }}
@@ -193,6 +196,7 @@ runs:
           fi
         fi
         grep -E '^(verdict|name|number|reset|replace)=' "$result" >> "$GITHUB_OUTPUT"
+        echo "loaded=${#loaded[@]}" >> "$GITHUB_OUTPUT"
         number=$(sed -n 's/^number=//p' "$result")
         token=""
         if [ -n "$number" ]; then v="TOKEN_$number"; token="${!v:-}"; fi

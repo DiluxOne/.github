@@ -366,7 +366,7 @@ def test_c5_the_agents_jobs_hold_only_the_jobs_own_token_that_reads():
             for k, v in list((s.get("with") or {}).items()) + list((s.get("env") or {}).items()):
                 if k == "claude_code_oauth_token":
                     # #1400: the model's token, from its chooser's output.
-                    assert str(v).strip() in ("${{ steps.token.outputs.token }}", "${{ steps.token-next.outputs.token }}"), (name, s.get("name"), k, v)
+                    assert str(v).strip() == "${{ steps.token.outputs.token }}", (name, s.get("name"), k, v)
                 elif "token" in k.lower() and "secrets." not in str(v):
                     assert str(v).strip() == "${{ github.token }}", (name, s.get("name"), k, v)
 

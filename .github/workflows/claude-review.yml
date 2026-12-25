@@ -885,7 +885,7 @@ jobs:
 
       - name: The Claude token (#1400)
         id: token
-        if: (steps.scope.outputs.mode == 'full' || steps.scope.outputs.mode == 'incremental') && steps.fixedrev.outputs.hit != 'true'
+        if: (steps.scope.outputs.mode == 'full' || steps.scope.outputs.mode == 'incremental') && steps.fixedrev.outputs.hit != 'true' && steps.reuse.outputs.hit != 'true'
         uses: ./.dx-central/.github/actions/claude-token
         with:
           token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

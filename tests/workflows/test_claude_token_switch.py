@@ -1,7 +1,8 @@
-"""A token that runs out in the middle of a job (#1400 C3, C4): the job's
-model step runs again with the next token that has room, from what it
-already has, when the job has `token-switch-minutes` left; with less, it
-ends as a wait that has already passed, which the next sweep continues."""
+"""A token that runs out in the middle of a job (#1400 C3, C4): the
+review's model step runs again with the next token that has room, when the
+job has `token-switch-minutes` left; the autopilot's, whose agent has a
+shell, ends as a wait that has already passed, which the next sweep
+continues with the next token."""
 import json
 import sys
 import time
@@ -59,36 +60,40 @@ def assert_repeat(ss, model, switch, chooser, repeat):
     return ids_
 
 
+def test_c3_no_other_token_reaches_a_machine_where_the_agent_ran():
+    """The agent of the Spec and the work has a shell, and may leave there
+    what the next step runs: after it, no step names a token or the key."""
+    for job, model in (("spec", "spec"), ("work", "work")):
+        ss = job_steps("autopilot.yml", job)
+        at = [s.get("id") for s in ss].index(model)
+        assert "Bash" in ss[at]["with"]["claude_args"]
+        for s in ss[at + 1:]:
+            text = json.dumps(s)
+            assert "secrets.CLAUDE_CODE_OAUTH_TOKEN" not in text and "secrets.ANTHROPIC_API_KEY" not in text, s.get("name")
+            assert ".outputs.token }}" not in text and not chooser_of(s), s.get("name")
+
+
+def run_after(tmp_path, s, log_text, loaded):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    log = execution_file(tmp_path / "log.json", log_text, is_error=log_text != "OK")
+    return steps.run(s, tmp_path, env={"LOG": str(log), "NAME": FIRST, "LOADED": loaded, "REPEAT": s["env"]["REPEAT"]}, exprs={})
+
+
 def test_c3_the_autopilot_goes_on_with_the_next_token(tmp_path, monkeypatch):
     assert (ROOT / ".github/actions/claude-token/action.yml").is_file(), "the chooser is a composite action"
     pol = yaml.safe_load((ROOT / "policy/autonomy.yml").read_text(encoding="utf-8"))
     assert pol.get("token-switch-minutes") == 20, "token-switch-minutes is data in policy/autonomy.yml"
-    for job, model, timeout in (("work", "work", 135), ("spec", "spec", 30)):
-        ss = job_steps("autopilot.yml", job)
-        ids = assert_repeat(ss, model, f"{model}-switch", "token-next", f"{model}-next")
-        sw = ids[f"{model}-switch"]
-        assert sw["env"]["TIMEOUT"] == str(timeout), "the job's own timeout-minutes"
-        assert steps.workflow("autopilot.yml")["jobs"][job]["timeout-minutes"] == timeout
-        # The steps after it read the later step's log and outcome.
-        text = json.dumps(steps.workflow("autopilot.yml")["jobs"][job])
-        assert f"steps.{model}-next.outputs.execution_file || steps.{model}.outputs.execution_file" in text
-        assert f"steps.{model}-next.outcome" in text
-        assert f"steps.{model}-switch.outputs.short" in text
-
-    sw = by_id(job_steps("autopilot.yml", "work"))["work-switch"]
-    now = time.time()
-    # Refused for its limit with 60 minutes left: it goes on, the refused
-    # token left out with its reset.
-    go = run_switch(tmp_path / "go", sw, "You've hit your weekly limit · resets 7am (UTC)", now - 75 * 60, 135)
-    assert go.code == 0, go.stderr
-    assert go.output["go"] == "true" and go.output["skip"].startswith(FIRST + "@") and go.output.get("short", "") != "true"
-    assert 0 < int(go.output["minutes"]) <= 120
-    # With less than token-switch-minutes left: no repeat, a wait already passed.
-    short = run_switch(tmp_path / "short", sw, "You've hit your weekly limit · resets 7am (UTC)", now - 120 * 60, 135)
-    assert short.code == 0 and short.output.get("go") == "false" and short.output.get("short") == "true"
-    # Not a limit: nothing changes.
-    other = run_switch(tmp_path / "other", sw, "API Error: 529 Overloaded", now - 10 * 60, 135)
-    assert other.code == 0 and other.output.get("go", "false") == "false" and other.output.get("short", "") != "true"
+    limit = "You've hit your weekly limit · resets 7am (UTC)"
+    for job in ("work", "spec"):
+        s = by_id(job_steps("autopilot.yml", job))[f"{job}-switch"]
+        assert s["env"]["LOADED"] == "${{ steps.token.outputs.loaded }}" and "steps.token.outputs.verdict != 'wait'" in s["if"]
+        assert steps.workflow("autopilot.yml")["jobs"][job]["outputs"]["token-short"] == f"${{{{ steps.{job}-switch.outputs.short }}}}"
+        # Refused for its limit with three loaded: a wait already passed.
+        got = run_after(tmp_path / f"{job}3", s, limit, "3")
+        assert got.code == 0 and got.output["short"] == "true" and got.output["go"] == "false", got.stderr
+        # One loaded: its own reset, as before (C1). Not a limit: nothing.
+        assert run_after(tmp_path / f"{job}1", s, limit, "1").output["short"] == "false"
+        assert run_after(tmp_path / f"{job}x", s, "API Error: 529 Overloaded", "3").output.get("short", "") != "true"
 
     # The end's passed wait: no round nor run counted, nobody asked, and the
     # hourly sweep continues it at once.
@@ -117,22 +122,6 @@ def resolve(text, ctx):
         full = dict({n: "" for n in names if "." in n}, **ctx)
         return str(steps.evaluate(m.group(1), full))
     return steps.EXPR.sub(one, str(text))
-
-
-def test_c3_a_job_the_next_token_finished_is_not_reported_as_failed():
-    """Its first model step failed, so the job ends `failure`: the run's end
-    names it only when no repeat finished its work."""
-    wf = steps.workflow("autopilot.yml")
-    for job in ("spec", "work"):
-        assert wf["jobs"][job]["outputs"]["repeated"] == f"${{{{ steps.{job}-next.outcome == 'success' }}}}"
-    failed = [s["env"]["FAILED"] for s in wf["jobs"]["apply"]["steps"] if "FAILED" in (s.get("env") or {})]
-    assert len(failed) == 1
-    base = {"needs.spec.result": "success", "needs.draft.result": "success", "needs.work.result": "success", "needs.work.outputs.outcome": "success",
-            "needs.spec.outputs.repeated": "", "needs.work.outputs.repeated": ""}
-    said = lambda **kw: steps.evaluate(failed[0].strip()[3:-2].strip(), {**base, **{k.replace("__", "."): v for k, v in kw.items()}})
-    for job in ("spec", "work"):
-        assert said(**{f"needs__{job}__result": "failure"}) == job
-        assert said(**{f"needs__{job}__result": "failure", f"needs__{job}__outputs__repeated": "true"}) == ""
 
 
 def test_c4_the_review_goes_on_with_the_next_token(tmp_path):

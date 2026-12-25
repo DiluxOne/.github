@@ -26,8 +26,7 @@ commands that run code from the checkout. Its author is never trusted when
 it is a bot, so the autopilot's two steps (autopilot.yml's `spec` and
 `work`) turn it off only when the pull request is the bot's own, the
 exact expression BOT_ONLY; any other value there, and the input set to
-anything but "true" in any other step, is refused. Their repeats with the
-next Claude token (#1400, `spec-next` and `work-next`) are the same steps.
+anything but "true" in any other step, is refused.
 
 Several Claude tokens (#1400): CLAUDE_CODE_OAUTH_TOKEN_2 up to _10 are the
 model's secrets too, and may be named only in the `with:` of the chooser's
@@ -58,7 +57,7 @@ VERSION = re.compile(r"v\d+\.\d+\.\d+")
 BOT_ONLY = ("${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.login"
             " || (github.event.issue.pull_request && github.event.issue.user.login))"
             " == vars.DX_BOT_LOGIN && 'false' || 'true' }}")
-BOT_STEPS = {("autopilot.yml", "spec"), ("autopilot.yml", "work"), ("autopilot.yml", "spec-next"), ("autopilot.yml", "work-next")}
+BOT_STEPS = {("autopilot.yml", "spec"), ("autopilot.yml", "work")}
 # #1400: the numbered tokens, and the chooser's action that alone takes them.
 NUMBERED = re.compile(r"^CLAUDE_CODE_OAUTH_TOKEN_(?:[2-9]|10)$")
 CHOOSER = re.compile(r"(^|/)\.github/actions/claude-token$")

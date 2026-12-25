@@ -302,11 +302,9 @@ name: Autopilot
 #
 # Several Claude tokens (#1400): the Spec and the work take their token from
 # .github/actions/claude-token (CLAUDE_CODE_OAUTH_TOKEN, then _2 up to _10,
-# the first that answers). Refused for its limit mid-step with
-# token-switch-minutes (policy/autonomy.yml) left, the step runs once more
-# (`spec-next`, `work-next`) with the next token, from what it already has;
-# with less, the end writes a wait that has already passed (TOKEN_SHORT),
-# which the next sweep continues, with no round or run counted.
+# the first that answers). Refused for its limit mid-step with more tokens
+# loaded, the end writes a wait that has already passed (TOKEN_SHORT), which
+# the next sweep continues with the next token, with no round or run counted.
 #
 # A run never ends in silence (scripts/autopilot.py end): the pull request is
 # ready for review, or the agent said where it stopped and why (a comment and
@@ -1889,13 +1887,10 @@ jobs:
       contents: read
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
-      # The next token finished what the first was refused (#1400): the job
-      # still ends `failure` for its first step, and it is not one.
-      repeated: ${{ steps.spec-next.outcome == 'success' }}
       # The fixed change's Spec was queued by prep (#563): no model ran.
-      outcome: ${{ needs.prep.outputs.fixed == 'true' && 'success' || (steps.spec-next.outcome == 'success' || steps.spec-next.outcome == 'failure') && steps.spec-next.outcome || steps.spec.outcome }}
-      # #1400: the model's limit with too little time left to go on with
-      # the next token: the end writes a wait that has already passed.
+      outcome: ${{ needs.prep.outputs.fixed == 'true' && 'success' || steps.spec.outcome }}
+      # #1400: the model's limit with more tokens loaded: the end writes a
+      # wait that has already passed.
       token-short: ${{ steps.spec-switch.outputs.short }}
     steps:
       # The working tree, with the job's token, which only reads; nothing
@@ -1934,10 +1929,7 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
           echo "ref=$(git -C .dx-central rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
-          # #1400: the engine's commit, fetched again for the next token's
-          # chooser, and when the job started, for token-switch-minutes.
-          { echo "sha=$(git -C .dx-central rev-parse HEAD)"; echo "started=$(date +%s)"; } >> "$GITHUB_OUTPUT"
-          if [ -d .git ]; then printf '%s\n' /.dx-central/ /.dx-io/ /.dx-out/ /.dx-token/ >> .git/info/exclude; fi
+          if [ -d .git ]; then printf '%s\n' /.dx-central/ /.dx-io/ /.dx-out/ >> .git/info/exclude; fi
 
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
@@ -1984,7 +1976,7 @@ jobs:
         if: needs.prep.outputs.fixed != 'true'
         timeout-minutes: 20
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        env: &spec-env
+        env: 
           DX_IO: ${{ github.workspace }}/.dx-io
           NUMBER: ${{ needs.prep.outputs.issue }}
           # Another way's test (#397): how scripts/repro-run.sh runs it.
@@ -2001,14 +1993,14 @@ jobs:
           bot_name: ${{ vars.DX_BOT_LOGIN }}
           bot_id: ${{ vars.DX_BOT_ID }}
           allowed_bots: ${{ vars.DX_BOT_APP }}
-          prompt: &spec-prompt ${{ steps.task.outputs.prompt }}
+          prompt: ${{ steps.task.outputs.prompt }}
           # The action denies the commands that run the checkout's code on a
           # pull request whose author it cannot trust, and a bot is never
           # trusted, so `make pre-pr` could not run on dilux-bot's own draft.
           # Off only there; on anyone else's pull request it stays on (#793,
           # scripts/agent-keys.py BOT_ONLY).
-          restrict_untrusted_prs: &spec-restrict ${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.login || (github.event.issue.pull_request && github.event.issue.user.login)) == vars.DX_BOT_LOGIN && 'false' || 'true' }}
-          claude_args: &spec-args |
+          restrict_untrusted_prs: ${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.login || (github.event.issue.pull_request && github.event.issue.user.login)) == vars.DX_BOT_LOGIN && 'false' || 'true' }}
+          claude_args: |
             --model claude-opus-5-5
             --max-turns 60
             --max-budget-usd ${{ needs.prep.outputs.budget-spec || '3' }}
@@ -2016,79 +2008,26 @@ jobs:
             --permission-mode dontAsk
             --disallowedTools "Monitor"
 
-      # #1400 C3: the model refused this step for its usage limit, and the
-      # job has token-switch-minutes (policy/autonomy.yml) left before its
-      # timeout-minutes: the refused token is left out for the rest of the
-      # job, and the same step runs once more with the next token that has
-      # room, from the files and commits already in the workspace. With less
-      # time, `short`: the run ends as a wait that has already passed, which
-      # the next sweep continues; no round or run is counted.
+      # #1400 C3: the model refused this step for its usage limit and more
+      # tokens are loaded: `short`, the run ends as a wait that has already
+      # passed, and the next sweep continues it with the next token that has
+      # room; what was pushed is kept, and no round or run is counted. The
+      # step does not run again here: no other token reaches a machine
+      # where the agent's shell ran.
       - name: Whether the next token goes on (#1400)
         id: spec-switch
         if: ${{ !cancelled() && steps.spec.outcome != 'skipped' && steps.token.outputs.name != '' && steps.token.outputs.verdict != 'wait' }}
         env:
           LOG: ${{ steps.spec.outputs.execution_file }}
           NAME: ${{ steps.token.outputs.name }}
-          STARTED: ${{ steps.central.outputs.started }}
-          TIMEOUT: "30"
-          STEP: "20"
+          LOADED: ${{ steps.token.outputs.loaded }}
+          REPEAT: "false"
         run: python3 .dx-central/scripts/claude-token.py after
-
-      # The chooser comes from the engine fetched again at the same commit,
-      # never from the tree the agent could write.
-      - name: The engine, for the next token (#1400)
-        if: ${{ !cancelled() && steps.spec-switch.outputs.go == 'true' }}
-        env:
-          SHA: ${{ steps.central.outputs.sha }}
-        run: |
-          set -euo pipefail
-          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
-          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
-          rm -rf .dx-token
-          git init -q .dx-token
-          dx_retry git -C .dx-token fetch -q --depth 1 https://github.com/DiluxOne/.github "$SHA"
-          git -C .dx-token checkout -q FETCH_HEAD && bash .dx-token/scripts/config-overlay.sh .dx-token
-
-      - name: The next Claude token, past the refused one (#1400)
-        id: token-next
-        if: ${{ !cancelled() && steps.spec-switch.outputs.go == 'true' }}
-        uses: ./.dx-token/.github/actions/claude-token
-        with:
-          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
-          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
-          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
-          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
-          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
-          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
-          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
-          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
-          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
-          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
-          skip: ${{ steps.spec-switch.outputs.skip }}
-
-      - name: Claude writes the Spec, with the next token (#1400)
-        id: spec-next
-        if: ${{ !cancelled() && steps.spec-switch.outputs.go == 'true' && steps.token-next.outcome == 'success' }}
-        timeout-minutes: ${{ fromJSON(steps.spec-switch.outputs.minutes || '1') }}
-        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        env: *spec-env
-        with:
-          claude_code_oauth_token: ${{ steps.token-next.outputs.token }}
-          anthropic_api_key: ${{ steps.token-next.outputs.api-key }}
-          github_token: ${{ github.token }}
-          bot_name: ${{ vars.DX_BOT_LOGIN }}
-          bot_id: ${{ vars.DX_BOT_ID }}
-          allowed_bots: ${{ vars.DX_BOT_APP }}
-          prompt: *spec-prompt
-          restrict_untrusted_prs: *spec-restrict
-          claude_args: *spec-args
 
       - name: What the agent left
         if: always()
         env:
-          LOG: ${{ steps.spec-next.outputs.execution_file || steps.spec.outputs.execution_file }}
+          LOG: ${{ steps.spec.outputs.execution_file }}
         run: |
           mkdir -p .dx-out/transcript
           # #1007: an agent that ended after G3 refused its Spec for its
@@ -2820,10 +2759,9 @@ jobs:
       contents: read
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
-      repeated: ${{ steps.work-next.outcome == 'success' }} # as the Spec's (#1400)
-      outcome: ${{ needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || (steps.work-next.outcome == 'success' || steps.work-next.outcome == 'failure') && steps.work-next.outcome || steps.work.outcome }}
-      # #1400: the model's limit with too little time left to go on with
-      # the next token: the end writes a wait that has already passed.
+      outcome: ${{ needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || steps.work.outcome }}
+      # #1400: the model's limit with more tokens loaded: the end writes a
+      # wait that has already passed.
       token-short: ${{ steps.work-switch.outputs.short }}
       # #673: whether `verify` runs `make pre-pr` in full after the agent's
       # step, at the head the agent left (its commits' bundle).
@@ -2875,10 +2813,7 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
           echo "ref=$(git -C .dx-central rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
-          # #1400: the engine's commit, fetched again for the next token's
-          # chooser, and when the job started, for token-switch-minutes.
-          { echo "sha=$(git -C .dx-central rev-parse HEAD)"; echo "started=$(date +%s)"; } >> "$GITHUB_OUTPUT"
-          if [ -d .git ]; then printf '%s\n' /.dx-central/ /.dx-io/ /.dx-out/ /.dx-token/ >> .git/info/exclude; fi
+          if [ -d .git ]; then printf '%s\n' /.dx-central/ /.dx-io/ /.dx-out/ >> .git/info/exclude; fi
 
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
@@ -3018,7 +2953,7 @@ jobs:
         # Under the job's timeout: what it committed still goes on.
         timeout-minutes: 120
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        env: &work-env
+        env: 
           DX_IO: ${{ github.workspace }}/.dx-io
           DX_BASE: ${{ steps.task.outputs.base }}
           # #1374: the `main` the round fetched; once the head holds it (the
@@ -3058,14 +2993,14 @@ jobs:
           bot_name: ${{ vars.DX_BOT_LOGIN }}
           bot_id: ${{ vars.DX_BOT_ID }}
           allowed_bots: ${{ vars.DX_BOT_APP }}
-          prompt: &work-prompt ${{ steps.task.outputs.prompt }}
+          prompt: ${{ steps.task.outputs.prompt }}
           # The action denies the commands that run the checkout's code on a
           # pull request whose author it cannot trust, and a bot is never
           # trusted, so `make pre-pr` could not run on dilux-bot's own draft.
           # Off only there; on anyone else's pull request it stays on (#793,
           # scripts/agent-keys.py BOT_ONLY).
-          restrict_untrusted_prs: &work-restrict ${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.login || (github.event.issue.pull_request && github.event.issue.user.login)) == vars.DX_BOT_LOGIN && 'false' || 'true' }}
-          claude_args: &work-args |
+          restrict_untrusted_prs: ${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.login || (github.event.issue.pull_request && github.event.issue.user.login)) == vars.DX_BOT_LOGIN && 'false' || 'true' }}
+          claude_args: |
             --model claude-opus-5-5
             --max-turns 150
             --max-budget-usd ${{ needs.prep.outputs.budget-work || (needs.prep.outputs.mode == 'fix' && '10' || '20') }}
@@ -3073,74 +3008,21 @@ jobs:
             --permission-mode dontAsk
             --disallowedTools "Monitor"
 
-      # #1400 C3: the model refused this step for its usage limit, and the
-      # job has token-switch-minutes (policy/autonomy.yml) left before its
-      # timeout-minutes: the refused token is left out for the rest of the
-      # job, and the same step runs once more with the next token that has
-      # room, from the files and commits already in the workspace. With less
-      # time, `short`: the run ends as a wait that has already passed, which
-      # the next sweep continues; no round or run is counted.
+      # #1400 C3: the model refused this step for its usage limit and more
+      # tokens are loaded: `short`, the run ends as a wait that has already
+      # passed, and the next sweep continues it with the next token that has
+      # room; what was pushed is kept, and no round or run is counted. The
+      # step does not run again here: no other token reaches a machine
+      # where the agent's shell ran.
       - name: Whether the next token goes on (#1400)
         id: work-switch
         if: ${{ !cancelled() && steps.work.outcome != 'skipped' && steps.token.outputs.name != '' && steps.token.outputs.verdict != 'wait' }}
         env:
           LOG: ${{ steps.work.outputs.execution_file }}
           NAME: ${{ steps.token.outputs.name }}
-          STARTED: ${{ steps.central.outputs.started }}
-          TIMEOUT: "135"
-          STEP: "120"
+          LOADED: ${{ steps.token.outputs.loaded }}
+          REPEAT: "false"
         run: python3 .dx-central/scripts/claude-token.py after
-
-      # The chooser comes from the engine fetched again at the same commit,
-      # never from the tree the agent could write.
-      - name: The engine, for the next token (#1400)
-        if: ${{ !cancelled() && steps.work-switch.outputs.go == 'true' }}
-        env:
-          SHA: ${{ steps.central.outputs.sha }}
-        run: |
-          set -euo pipefail
-          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
-          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
-          rm -rf .dx-token
-          git init -q .dx-token
-          dx_retry git -C .dx-token fetch -q --depth 1 https://github.com/DiluxOne/.github "$SHA"
-          git -C .dx-token checkout -q FETCH_HEAD && bash .dx-token/scripts/config-overlay.sh .dx-token
-
-      - name: The next Claude token, past the refused one (#1400)
-        id: token-next
-        if: ${{ !cancelled() && steps.work-switch.outputs.go == 'true' }}
-        uses: ./.dx-token/.github/actions/claude-token
-        with:
-          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
-          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
-          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
-          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
-          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
-          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
-          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
-          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
-          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
-          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
-          skip: ${{ steps.work-switch.outputs.skip }}
-
-      - name: Claude works, with the next token (#1400)
-        id: work-next
-        if: ${{ !cancelled() && steps.work-switch.outputs.go == 'true' && steps.token-next.outcome == 'success' }}
-        timeout-minutes: ${{ fromJSON(steps.work-switch.outputs.minutes || '1') }}
-        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        env: *work-env
-        with:
-          claude_code_oauth_token: ${{ steps.token-next.outputs.token }}
-          anthropic_api_key: ${{ steps.token-next.outputs.api-key }}
-          github_token: ${{ github.token }}
-          bot_name: ${{ vars.DX_BOT_LOGIN }}
-          bot_id: ${{ vars.DX_BOT_ID }}
-          allowed_bots: ${{ vars.DX_BOT_APP }}
-          prompt: *work-prompt
-          restrict_untrusted_prs: *work-restrict
-          claude_args: *work-args
 
       - name: What the agent left
         id: left
@@ -3148,7 +3030,7 @@ jobs:
         env:
           START: ${{ steps.task.outputs.start }}
           BEGUN: ${{ steps.task.outputs.begun }}
-          WORK_LOG: ${{ steps.work-next.outputs.execution_file || steps.work.outputs.execution_file }}
+          WORK_LOG: ${{ steps.work.outputs.execution_file }}
           WORK_STARTED: ${{ steps.task.outputs.at }}
           DX_IO: ${{ github.workspace }}/.dx-io
           # What claude-code-action restored the configuration from (#1065).
@@ -3927,7 +3809,7 @@ jobs:
           # accepted could not be read and nothing was pushed.
           WHY: ${{ needs.draft.outputs.why || steps.applied.outputs.why }}
           # A job that failed is reported as itself (#561), not as silence.
-          FAILED: ${{ (needs.spec.result == 'failure' && needs.spec.outputs.repeated != 'true') && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '' && needs.work.outputs.repeated != 'true') && 'work' || '' }}
+          FAILED: ${{ needs.spec.result == 'failure' && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '') && 'work' || '' }}
           HELD: ${{ needs.draft.outputs.held || steps.applied.outputs.held }}
           # #1357: the issue is split into parts: no draft, and no stop.
           SPLIT: ${{ needs.draft.outputs.split }}
@@ -3944,7 +3826,7 @@ jobs:
           # model refused for its usage limit waits for the reset, free,
           # and a fix round's count goes back to ROUND - 1.
           SPEC_LOG: .dx-out-spec/transcript/1-spec.json
-          # #1400: a limit with too little time left for the next token.
+          # #1400: a limit with more tokens loaded: the next run takes the next.
           TOKEN_SHORT: ${{ needs.work.outputs.token-short || needs.spec.outputs.token-short }}
           ROUND: ${{ needs.prep.outputs.round }}
           # #673: `apply` kept `ready` back on `verify`'s verdict: a comment

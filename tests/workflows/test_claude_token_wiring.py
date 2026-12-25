@@ -88,6 +88,7 @@ def test_c11_no_value_is_printed_and_the_model_gets_one_token(tmp_path):
     ran, envs, summary = run_action(tmp_path / "a", tokens, api_key="sk-ant-api-key")
     assert ran.code == 0, ran.stdout + ran.stderr
     assert ran.output["name"] == "CLAUDE_CODE_OAUTH_TOKEN_2" and ran.output["token"] == "sk-ant-oat-two"
+    assert ran.output["loaded"] == "3"
     assert ran.output["api-key"] == "", "the API key only when no token is loaded"
     # Each call held its token alone: no other token, no API key.
     calls = [line for line in envs.splitlines()]

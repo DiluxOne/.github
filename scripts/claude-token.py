@@ -48,12 +48,15 @@ with the next token; with less it ends as a wait that has already passed.
     claude-token.py switch --started EPOCH --timeout MINUTES [--now EPOCH]
     claude-token.py after  (env: LOG, NAME, STARTED, TIMEOUT, STEP) the step
                            after a model's step: `go`, `skip`, `minutes` for
-                           its repeat, or `short` (a wait already passed)
+                           its repeat, or `short` (a wait already passed).
+                           REPEAT=false (the autopilot, whose agent has a
+                           shell): never `go`, `short` when LOADED is over 1
     claude-token.py --test
 """
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -228,7 +231,7 @@ def policy_minutes():
         sys.path.insert(0, HERE)
         import autonomy
         value = (autonomy.policy_in_force() or {}).get("token-switch-minutes")
-    except (ImportError, OSError, ValueError, SystemExit):
+    except (ImportError, OSError, ValueError, SystemExit, subprocess.SubprocessError):
         value = None
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else SWITCH_MINUTES
 
@@ -269,6 +272,19 @@ def after(log_text, name, started, timeout, step=None, now=None, minutes=None, m
     kept = [p for p in str(before or "").split() if p.partition("@")[0] != name]
     return {"limited": "true", "skip": " ".join(kept + [f"{name}@{int(reset)}"]), "go": "true" if go else "false",
             "minutes": str(max(run_for, 0)), "short": "false" if go else "true"}
+
+
+def after_agent(log_text, name, loaded, now=None):
+    """What follows the autopilot's model step (#1400 C3), whose agent has a
+    shell: no other token is given to that machine, so the step never runs
+    again there. {} when it was not refused for its limit; else {limited,
+    go: "false", short}: `short` when more than one token is LOADED, a wait
+    already passed, whose next run chooses again; with one, its own reset,
+    as before. Pure but for the clock."""
+    if not autopilot().model_limit(log_text or "", now) or not number_of(name):
+        return {}
+    more = str(loaded or "").isdigit() and int(loaded) > 1
+    return {"limited": "true", "go": "false", "short": "true" if more else "false"}
 
 
 def args_of(argv, flags):
@@ -363,6 +379,9 @@ def self_test():
           after(lim, NAMES[1], now - 5 * 60, 30, 25, now, 20, 3, f"{FIRST}@{seven}"),
           {"limited": "true", "skip": f"{FIRST}@{seven} {NAMES[1]}@{seven}", "go": "true", "minutes": "22", "short": "false"})
     check("after anything else, nothing", (after(busy[0], FIRST, now, 135, 120, now, 20), after(ok[0], FIRST, now, 135, 120, now, 20)), ({}, {}))
+    check("after the agent's step: more tokens, a passed wait; one, its own reset; no limit, nothing",
+          (after_agent(lim, FIRST, "3", now), after_agent(lim, FIRST, "1", now), after_agent(busy[0], FIRST, "3", now)),
+          ({"limited": "true", "go": "false", "short": "true"}, {"limited": "true", "go": "false", "short": "false"}, {}))
     print("all tests passed" if not failed else "FAILED")
     return 1 if failed else 0
 
@@ -378,7 +397,9 @@ def main(argv):
         return cli_choose(argv[1:])
     if argv[:1] == ["after"]:
         e = os.environ
-        got = after(read(e.get("LOG", "")) if e.get("LOG") else "", e.get("NAME", ""), e.get("STARTED") or e.get("DX_STARTED"),
+        log = read(e.get("LOG", "")) if e.get("LOG") else ""
+        got = after_agent(log, e.get("NAME", ""), e.get("LOADED")) if e.get("REPEAT") == "false" else after(
+                    log, e.get("NAME", ""), e.get("STARTED") or e.get("DX_STARTED"),
                     e.get("TIMEOUT"), e.get("STEP") or None, None, policy_minutes(), e.get("MARGIN") or None, e.get("SKIPPED", ""))
         lines = "".join(f"{k}={v}\n" for k, v in got.items()) or "go=false\n"
         print(lines, end="")
@@ -386,8 +407,8 @@ def main(argv):
             with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                 fh.write(lines)
         if got.get("short") == "true":
-            print(f"::notice::{e.get('NAME')} reached its usage limit with too little of the job's time left to go on with the next "
-                  "token: the run ends as a wait that has already passed, and the next sweep continues it (#1400).")
+            print(f"::notice::{e.get('NAME')} reached its usage limit and the next token does not go on in this job: "
+                  "the run ends as a wait that has already passed, and the next sweep continues it (#1400).")
         return 0
     if argv[:1] == ["switch"]:
         a = args_of(argv[1:], set())

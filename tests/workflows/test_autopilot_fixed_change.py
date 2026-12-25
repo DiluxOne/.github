@@ -44,6 +44,4 @@ def test_the_work_writes_the_fixed_change_instead():
 def test_each_job_reports_the_outcome_of_the_step_that_ran():
     wf = workflow()
     assert "needs.prep.outputs.fixed == 'true' && 'success'" in wf["jobs"]["spec"]["outputs"]["outcome"]
-    # #1400: the work's repeat with the next token, when it ran, is the work.
-    assert ("needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || (steps.work-next.outcome == 'success' || steps.work-next.outcome == 'failure')"
-            " && steps.work-next.outcome || steps.work.outcome") in wf["jobs"]["work"]["outputs"]["outcome"]
+    assert "needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || steps.work.outcome" in wf["jobs"]["work"]["outputs"]["outcome"]

@@ -19024,9 +19024,8 @@ def main(argv):
         # #1330: the model refused the agent for its usage limit (the
         # work's log, or the Spec's on a start): a wait, never a failure.
         reset = model_limit_files([os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
-        # #1400 C3: the limit came with too little of the job's time left to
-        # go on with the next token: a wait that has already passed, which
-        # the next sweep continues, from the lowest token again.
+        # #1400 C3: more tokens are loaded: a wait that has already passed,
+        # which the next sweep continues with the first that has room.
         if reset and os.environ.get("TOKEN_SHORT") == "true":
             reset = int(time.time())
         if reset:
