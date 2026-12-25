@@ -17,6 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_verdict_redecided_on_policy import ap  # noqa: E402
+import steps as steps_lib  # noqa: E402  tests/workflows/steps.py: a workflow's step as YAML
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAD, LATEST = "a" * 40, "f" * 40
@@ -182,12 +183,11 @@ def test_c2_the_new_decision_settles_the_lane_on_the_receipts():
     """The whole pipeline that review starts decides the pull request with
     the latest engine: its sync step reads the lane again (lane-settle),
     and an `accept` is written on the receipts as policy's decision."""
-    text = (ROOT / ".github/workflows/auto-merge.yml").read_text()
-    step = text[text.index("- name: A sync run's pull request"):]
-    step = step[:step.index("\n      - name:", 10)]
-    assert "steps.engine.outputs.ref" in step
-    assert "autonomy.py\" lane-settle" in step
-    assert "DECIDED=policy" in step and "receipts.py\" lane-decision" in step
+    lane = steps_lib.step("auto-merge.yml", "lane")
+    assert "steps.engine.outputs.ref" in lane["env"]["CENTRAL_REF"]
+    run = lane["run"]
+    assert "autonomy.py\" lane-settle" in run
+    assert "DECIDED=policy" in run and "receipts.py\" lane-decision" in run
 
 
 @pytest.mark.parametrize("merged", [True], ids=["ahead or identical"])
