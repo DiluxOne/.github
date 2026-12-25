@@ -37,7 +37,7 @@ def lane_run(main="y1"):
         updated = fake.has("gh", "pr", "update-branch")
         behind = moved and not updated
         return json.dumps({"mergedAt": None, "state": "OPEN", "headRefOid": "h2" if updated else "h1",
-                           "mergeStateStatus": "BEHIND" if behind else "BLOCKED",
+                           "mergeStateStatus": "BEHIND" if behind else "CLEAN",
                            "statusCheckRollup": [{"name": "ci", "status": "COMPLETED"}]})
 
     def release_view(argv):
