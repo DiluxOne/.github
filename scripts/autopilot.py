@@ -10643,7 +10643,7 @@ A class on html.
         if args[:2] == ("run", "list"):
             return {"in_progress": "11\n12\n", "queued": "13\n"}[args[args.index("--status") + 1]]
         return {"11": "Autopilot (continue) · may it run · #7\nAutopilot (continue) · the agent\n",
-                "12": "Autopilot (continue) · may it run · #70\n", "13": "Autopilot (fix) · may it run · #7\n"}[args[2]]
+                "12": "Autopilot (continue) · may it run · #70\n", "13": "Autopilot (fix) · may it run · #7\n"}[args[1].split("/")[5]]
 
     def broken934(*args, input_text=None):
         raise RuntimeError("HTTP 502")
@@ -16372,7 +16372,8 @@ def main(argv):
             for r in runs:
                 if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
                     try:
-                        gh("run", "rerun", str(r["id"]), "--failed", "--repo", repo)
+                        # The API, not `gh run rerun`: a 404 on a required workflow's run (#1689).
+                        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
                         print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, #{closed} being closed.")
                     except RuntimeError as err:
                         print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")

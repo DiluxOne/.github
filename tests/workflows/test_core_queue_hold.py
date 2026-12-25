@@ -105,7 +105,7 @@ class World:
             + accepted_arms(tmp_path, self.fx) +
             "  *'--json body'*) echo body ;;\n"
             f"  'run list --repo o/r --status in_progress'*) {'echo 4242' if busy else ':'} ;;\n"
-            "  'run view 4242'*) printf '%s\\n' 'Autopilot (continue) · may it run · #7' 'Autopilot (continue) · the agent' ;;\n"
+            "  *'actions/runs/4242/jobs'*) printf '%s\\n' 'Autopilot (continue) · may it run · #7' 'Autopilot (continue) · the agent' ;;\n"
             "esac\n")
         (bin_dir / "gh").chmod(0o755)
         self.env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", RUNNER_TEMP=str(tmp_path), GITHUB_REPOSITORY="o/r",

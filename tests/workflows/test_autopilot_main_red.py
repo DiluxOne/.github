@@ -191,7 +191,7 @@ def test_closing_the_issue_runs_the_failed_checks_again(ap, monkeypatch, refuse)
         if "actions/runs?head_sha=h9" in args[1]:
             return json.dumps({"workflow_runs": [{"id": 5, "status": "completed", "conclusion": "failure", "name": "Pull request"},
                                                  {"id": 6, "status": "completed", "conclusion": "success", "name": "Plugin checks"}]})
-        if args[:2] == ("run", "rerun"):
+        if args[-1].endswith("/rerun-failed-jobs"):
             return ""
         if args[:4] == ("api", "-X", "PUT", f"repos/{REPO}/pulls/9/update-branch"):
             if refuse:
@@ -204,11 +204,11 @@ def test_closing_the_issue_runs_the_failed_checks_again(ap, monkeypatch, refuse)
     monkeypatch.setenv("ISSUE", "12")
     assert ap.main(["main-red-closed"]) == 0
     updates = [a for a in calls if a[:3] == ("api", "-X", "PUT")]
-    reruns = [a for a in calls if a[:2] == ("run", "rerun")]
+    reruns = [a for a in calls if a[-1].endswith("/rerun-failed-jobs")]
     # The fix is on main: merged into the branch, every check runs on it.
     assert updates == [("api", "-X", "PUT", f"repos/{REPO}/pulls/9/update-branch", "-f", "expected_head_sha=h9")]
     # Only a branch that cannot be updated runs its failed runs again.
-    assert reruns == ([("run", "rerun", "5", "--failed", "--repo", REPO)] if refuse else [])
+    assert reruns == ([("api", "-X", "POST", f"repos/{REPO}/actions/runs/5/rerun-failed-jobs")] if refuse else [])
 
 
 def test_the_board_waits_on_the_issue_while_it_is_open(monkeypatch):
