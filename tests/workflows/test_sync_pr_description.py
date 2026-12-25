@@ -62,6 +62,9 @@ def fake_gh(calls, base, head=None, pr=None):
             return Out("https://github.com/o/r/pull/8\n")
         if args[:2] == ("pr", "view"):
             return Out(json.dumps(pr))
+        if args[:2] == ("api", "--paginate") and args[2].endswith("/commits"):
+            # dilux-bot's commits, as the --jq filter of #1708 lists them.
+            return Out("dilux-bot[bot]\tdilux-bot[bot]\n")
         if args[:2] == ("pr", "list"):
             return Out(json.dumps([{"headRefName": pr["headRefName"], "number": pr["number"]}] if pr else []))
         if args[0] == "api" and "/contents/" in joined and "Accept: application/vnd.github.raw" in args:
@@ -315,7 +318,8 @@ def test_c2_lines_that_look_like_diff_headers_are_counted(sync):
 
 def test_c3_the_next_run_finds_it_and_opens_nothing_new(sync, stand_in, monkeypatch):
     pr = open_pr()
-    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    # It holds what a run writes now (#1708: a stale one is replaced instead).
+    calls = stand_in({"AGENTS.md": agents(TWO), "CLAUDE.md": "@AGENTS.md\n"}, {"AGENTS.md": agents(THREE)}, pr)
     monkeypatch.setattr(sync, "repo_kind", lambda full, default: None)
     sync.sync_files({"name": "r", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"}, {}, block(THREE), False)
     assert len(edited(calls)) == 1 and "rule 3" in bullet(edited(calls)[0], "AGENTS.md")

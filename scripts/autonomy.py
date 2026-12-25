@@ -1207,6 +1207,14 @@ def new_caller_ok(path, head_text, texts, owned, values):
     return re.fullmatch(pattern, head_text) is not None
 
 
+def files_sources_differ(conf, block, conf_now, block_now):
+    """Whether a files run written from CONF (repos.yml as data) and BLOCK
+    (agents-block.md's text) writes from other sources than one from
+    CONF_NOW and BLOCK_NOW: the test of a stale files run, the one
+    sync_merge() refuses and scripts/sync-repos.py replaces (#1708)."""
+    return (conf or {}).get("files") != (conf_now or {}).get("files") or block != block_now
+
+
 def sync_merge(policy, issue, repository, autopilot_var, sync, review):
     """(True, why) when a sync lane's pull request merges on its own; (False,
     why) when a person merges it. Pure: `sync` as sync_accepts() reads it,
@@ -1245,7 +1253,7 @@ def sync_merge(policy, issue, repository, autopilot_var, sync, review):
     short = repository.split("/")[-1]
     kind = entry_kind(conf, short)
     if mode == "files":
-        stale = conf.get("files") != conf_now.get("files") or facts.get("agents-block.md") != now.get("agents-block.md")
+        stale = files_sources_differ(conf, facts.get("agents-block.md"), conf_now, now.get("agents-block.md"))
     elif mode in ("pre-pr", "dependabot"):
         # That run's sources: the kind's pack and templates, the default
         # template and the repository's entry (#562).
