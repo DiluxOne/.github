@@ -62,6 +62,8 @@ def recover(monkeypatch, item, seal="unsealed", decides=("boss",), sealing=0, re
         return sealing, "{}", ""
 
     monkeypatch.setattr(ap, "refresh_board", lambda *a: None)
+    # The runner of "Test first" has the files with no git repository.
+    monkeypatch.setattr(ap, "dependabot_red_policy_ref", lambda: "0123456789ab")
     if minutes is not None:
         item["timelineItems"]["nodes"][0]["createdAt"] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)).isoformat()
     got = ap.seal_recover(REPO, 9, gh, script, lambda who: (who in decides, "a code owner decides"))
@@ -182,5 +184,6 @@ def test_c1_c2_the_sweep_seals_it_and_starts_it(tmp_path, monkeypatch, recovers)
 
 def test_c1_the_start_asks_for_the_recovery_before_it_refuses():
     run = steps.step("autopilot.yml", "May it start", job="prep")["run"]
+    assert "autopilot.py seal-recover" in run, "the start refuses an unsealed acceptance and never tries to seal it"
     ask = run.index("autopilot.py seal-recover")
     assert run.index("The acceptance was taken back") < ask < run.index("The autopilot did not run: the issue's PRD is not the one sealed")
