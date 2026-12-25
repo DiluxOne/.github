@@ -4,7 +4,8 @@ each control it changed and each widening, and how to undo it. The note
 is built by merged_note, planned by merged_note_plan from the merged
 pull request, its comments (the second review's record at its head, and
 the note's marker, so a re-run posts nothing) and its issue's timeline,
-and posted by pull-request.yml's `merged-note` job on the push to main."""
+and posted by pull-request-engine.yml's `merged-note` job on the run of
+the push to main (#1610: no secret in pull-request.yml)."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -88,9 +89,11 @@ def test_c8_the_accepter_is_the_last_person_to_add_accepted():
 
 
 def test_c8_the_push_to_main_posts_it():
-    wf = yaml.safe_load((ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8"))
+    assert "merged-note" not in yaml.safe_load((ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8"))["jobs"]
+    wf = yaml.safe_load((ROOT / ".github/workflows/pull-request-engine.yml").read_text(encoding="utf-8"))
     job = wf["jobs"].get("merged-note")
-    assert job, "pull-request.yml has no merged-note job"
-    assert "github.event_name == 'push'" in job["if"] and "DiluxOne/.github" in job["if"], job["if"]
+    assert job, "pull-request-engine.yml has no merged-note job"
+    assert "workflow_run.event == 'push'" in job["if"] and "head_branch == 'main'" in job["if"] and "DiluxOne/.github" in job["if"], job["if"]
+    assert "workflow_run.head_sha" in job["steps"][-1]["env"]["SHA"]
     run = " ".join(s.get("run", "") for s in job["steps"])
     assert "autopilot.py merged-note" in run, run

@@ -9298,6 +9298,7 @@ def widening_stop_apply(repo, pr, issue, why):
         return False
     gh("issue", "comment", str(issue), "--repo", repo, "--body", widening_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
+    record_stop(repo, pr, "g7")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     return True
 
@@ -19765,7 +19766,7 @@ def main(argv):
                 print(line)
         return 0
     if argv[:1] == ["merged-note"]:
-        # #1421 C8, for pull-request.yml's `merged-note` job on a push to
+        # #1421 C8, for pull-request-engine.yml's `merged-note` job on a push to
         # main (SHA): merged_note_plan on the pull request it merged, then
         # its note, once. Exit 0 when posted or nothing to tell.
         sha = os.environ.get("SHA", "")

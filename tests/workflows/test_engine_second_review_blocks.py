@@ -57,8 +57,11 @@ def test_c3_it_is_a_fix_round_with_what_the_review_found(monkeypatch):
     assert any("autopilot:continue" in a for a in labels), labels
 
 
-def test_c3_a_malformed_answer_blocks():
+def test_c3_a_malformed_answer_does_not_merge():
+    # #1624: a malformed answer is no record (the job fails and a re-run
+    # asks again), so G7 finds no second review at the head.
     for answer in (None, {}, {"blocking": "no"}):
         rec = ap.second_record(answer, HEAD)
+        assert rec is None, answer
         ok, why = decide(rec)
-        assert not ok and "second review blocks" in why, (answer, why)
+        assert not ok and "second review missing" in why, (answer, why)
