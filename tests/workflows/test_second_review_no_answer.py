@@ -78,3 +78,65 @@ def test_c2_the_workflow_asks_second_done():
     wf = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
     step = wf.split("id: second-brief", 1)[1].split("- name:", 1)[0]
     assert "second-done" in step and "DX_BOT_LOGIN" in step, step
+
+
+autonomy = load("autonomy_1624", "autonomy.py")
+THERE = autonomy.merge(autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {}, "DiluxOne/diluxone-users-wordpress")
+CHECK = "Unit tests"
+DECL = {"tests": [{"paths": ["tests/unit/**"], "check": CHECK}]}
+LOOSENED = ["access: a permission check removed or loosened (current_user_can, permission_callback) (includes/screen.php: x)"]
+NO = {"answer": "no", "file": "", "line": 0, "why": ""}
+FIRST = {"sha": HEAD, "reasons": {k: dict(NO) for k in ("security", "access", "rules", "no-way-back")}}
+ASKS = [{"reason": "Critical", "file": "", "why": "the issue is marked Critical", "second": True, "test": None}]
+SPEC = """### Problem
+
+Editors cannot open the users screen.
+
+### Scope
+
+- The users screen.
+
+### Out of scope
+
+- Nothing.
+
+### Acceptance criteria
+
+- C1: Given an editor, when they open the users screen, then they see it.
+
+### Criticality
+
+Normal
+
+### Spec: approach
+
+Ask for edit_users instead of manage_options.
+
+### Spec: files
+
+- includes/screen.php
+
+### Spec: tests
+
+- C1 → tests/unit/ScreenTest.php
+- Access → tests/unit/ScreenTest.php
+"""
+
+
+def decide(second):
+    files = sorted(("includes/screen.php", "tests/unit/ScreenTest.php"))
+    return ap.decide(THERE, SPEC, "low", "low", "false", "true", files, files, "", ap.BOT, "human-issue",
+                     issue_type="Bug", criteria_verdict={"C1": True}, sensitive=LOOSENED, widening=[],
+                     head_checks={CHECK: "success", ap.TEST_FIRST_CHECK: "success"}, required_checks=[CHECK, ap.TEST_FIRST_CHECK],
+                     decl=DECL, pr_type="fix", head_sha=HEAD, review_reasons=autonomy.review_reasons(FIRST), second_review=second)
+
+
+def evidence(second):
+    return ap.evidence_missing(ASKS, "", set(), set(), {}, [], {}, "fix", HEAD, second)
+
+
+def test_c3_a_record_with_no_answer_counts_as_missing_not_blocking():
+    missing = evidence(NO_ANSWER)
+    assert missing and "has not judged it" in missing[0] and not any("blocks" in m for m in missing), missing
+    ok, why = decide(NO_ANSWER)
+    assert not ok and "has not judged it" in why and "blocks it" not in why, why

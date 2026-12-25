@@ -1188,14 +1188,18 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
     proves it (`proves`: {access: true}). A reason's test: named in the
     sealed Spec (reason_tests), else by the second review (`tests`:
     {access: [path]}), added or changed by the pull request, and run green
-    at the head by its required check. Nothing written in the issue, the pull
-    request or the code counts. Pure."""
+    at the head by its required check. A record with no answer
+    (second_unanswered, #1624) counts as none. Nothing written in the issue,
+    the pull request or the code counts. Pure."""
     if not asks:
         return []
     at = f" at {head_sha}" if head_sha else " at the head"
     out = []
     record = second if isinstance(second, dict) else None
     if record is not None and head_sha and record.get("sha") and record.get("sha") != head_sha:
+        record = None
+    if record is not None and second_unanswered(record):
+        # #1624: a record with no answer is no review: missing, never blocking.
         record = None
     if any(a.get("second") for a in asks):
         why = ", ".join(dict.fromkeys(f"{a['reason']}" + (f" ({a['file']})" if a.get("file") else "") for a in asks if a.get("second")))
@@ -12354,6 +12358,11 @@ Clamp the value in Sum::add.
           [second_done(rec(no_answer), "h"), second_done(rec(no_answer) + rec(dict(no_answer, summary="ok")), "h"),
            second_done(rec(dict(no_answer, summary="ok")), "other"), second_done("", "h"), second_done(rec(dict(no_answer, summary="ok")), "")],
           [False, True, False, False, False])
+    critical = [{"reason": "Critical", "file": "", "why": "", "second": True, "test": None}]
+    check("#1624 C3 evidence_missing: a record with no answer has not judged it; one that answered and blocks blocks it",
+          [evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", no_answer)[0][:40],
+           evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", dict(no_answer, summary="a hole"))],
+          ["a second review, by another model, has n", ["the second review blocks it"]])
     if not failed:
         print("all tests passed")
     return failed
