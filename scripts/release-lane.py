@@ -62,9 +62,10 @@ in the test repository; a breaking change waits on a person.
         plan's `sha` (else `none`): the release pull request (CHANGELOG.md
         from scripts/changelog.py build, its commit made through the API
         with GH_TOKEN by scripts/api-commit.py, so GitHub signs it, #780),
-        merged by the lane itself once its required checks pass and every
-        other check finished (`gh pr merge --squash --match-head-commit`,
-        never auto-merge, which never merges a CHANGELOG.md-only pull
+        merged by the lane itself once its required checks pass, every
+        other check finished and GitHub says it can merge, and asked for
+        again when the merge was called off (#1702)
+        (`gh pr merge --squash --match-head-commit`, never auto-merge, which never merges a CHANGELOG.md-only pull
         request, `risk:high`, #798), `vX.Y.Z` tagged at its
         merge commit when its parent is that `sha`, or at that `sha` when
         main moved and the lane brought the pull request up to date
