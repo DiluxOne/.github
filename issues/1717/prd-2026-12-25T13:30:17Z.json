@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1717,
+  "prd_sha256": "ca5284bdbcba625461601a705fcd0d360c7ea583a5b2a2f1ee1816b0aab63ddf",
+  "prd": "### Problem\n\nEvery large issue the bot starts stays without code, and holds the issues that wait for its turn.\n\n### Scope\n\n- The three steps of the split's job in `.github/workflows/autopilot.yml`.\n\n### Out of scope\n\n- The steps of other workflows.\n- How the split is asked, checked and opened.\n- Which tools and token those steps have.\n\n### Acceptance criteria\n\nC1: Given a run started by dilux-bot, when the split's job asks the model, then each of its three tries names dilux-bot's App in `allowed_bots`.\nC2: Given those three steps, when their `allowed_bots` is read, then it names that App alone, never `*`.\nC3: Given a step of `claude-code-action` in `autopilot.yml` without `allowed_bots`, when the tests run, then one fails and names the step.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T13:30:17Z",
+  "policy": "DiluxOne/.github@8a50417fcdf46a7c5daaed0ebdf00951b1611124",
+  "how": "own-bug"
+}
