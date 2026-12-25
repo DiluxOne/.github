@@ -227,6 +227,15 @@ def test_c6_the_merge_group_carries_the_pull_requests_verdict():
     assert carried([dict(runs[0], head_sha="d" * 40)], HEAD, str(APP))[0] == "failure"
 
 
+def test_c6_only_the_autopilots_pull_request_carries_the_engines_rule():
+    """merge-verdict.yml reads nothing more of any other pull request:
+    engine-pr gives nothing for it, and its verdict is the gates' alone."""
+    own = fn(ap, "engine_own_pull")
+    assert own(pr()) is True
+    for p in (pr(files_author="someone"), pr(labels=()), pr(files_author="someone", labels=()), None, {}):
+        assert own(p) is False, p
+
+
 # -- The workflows: the job that writes the verdict is main's -------------
 
 WF = ROOT / ".github" / "workflows"

@@ -7613,7 +7613,7 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
             or (pr.get("head") or {}).get("sha") != head:
         return "skip", f"#{pr.get('number', '?')} is not open on {default} at {head[:7]}: nothing to say"
     labels = [str(l.get("name") or "") for l in pr.get("labels") or [] if isinstance(l, dict)]
-    if (pr.get("user") or {}).get("login") not in BOT_LOGINS or "autopilot" not in labels:
+    if not engine_own_pull(pr):
         return "success", "not the autopilot's pull request: its checks and its reviewers decide it, as today"
     asks = autonomy.engine_asks(policy, list(files or []), None if widening is None else list(widening))
     if not asks:
@@ -7638,6 +7638,16 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
     if refused:
         return "failure", refused
     return "success", f"merges by main's rule: a second review that does not block and finds the issue asks for {shown}"
+
+
+def engine_own_pull(pull):
+    """#1421 C6: whether PULL (REST) is the autopilot's own pull request,
+    opened by the bot and labelled `autopilot`: the only one whose merge
+    verdict carries the engine's rule; any other keeps the gates' verdict
+    alone, and merge-verdict.yml reads nothing more of it. Pure."""
+    pull = pull if isinstance(pull, dict) else {}
+    labels = [str(l.get("name") or "") for l in pull.get("labels") or [] if isinstance(l, dict)]
+    return (pull.get("user") or {}).get("login") in BOT_LOGINS and "autopilot" in labels
 
 
 QUEUE_BRANCH = re.compile(r"^gh-readonly-queue/[^/].*/pr-(\d+)-[0-9a-f]{7,64}$")
@@ -13294,6 +13304,10 @@ Clamp the value in Sum::add.
                           [{"name": "A", "app": {"id": 1}, "status": "completed", "conclusion": "success"}], "h"),
            required_unmet([{"context": "A", "integration_id": 1}], [{"name": "A", "app": {"id": 2}, "conclusion": "success"}], "h")],
           [[], ["A: no run at h"]])
+    check("#1421 C6 engine_own_pull: the bot's pull request labelled autopilot, nobody else's",
+          [engine_own_pull({"user": {"login": BOT}, "labels": [{"name": "autopilot"}]}), engine_own_pull({"user": {"login": BOT}, "labels": []}),
+           engine_own_pull({"user": {"login": "someone"}, "labels": [{"name": "autopilot"}]}), engine_own_pull(None)],
+          [True, False, False, False])
     check("#1421 C6 merge_group_pr and carried_verdict: the pull request's head, by the App",
           [merge_group_pr("gh-readonly-queue/main/pr-12-abcdef1"), merge_group_pr("feat/1-x"),
            carried_verdict([{"name": ENGINE_MERGE_CHECK, "app": {"id": 9}, "head_sha": "h", "conclusion": "success"}], "h", "9")[0],
@@ -13397,7 +13411,8 @@ def engine_cli(mode, repo, pol):
     from the API with the job's tokens, nothing of the pull request's run
     taken as true. Writes `key=value` lines to stdout (GITHUB_OUTPUT).
     engine-pr: the open pull request on DEFAULT whose head is HEAD_SHA
-      (pr, base, head, issue: the one it closes, when one), or nothing.
+      (pr, base, head, issue: the one it closes, when one), or nothing,
+      as for one that is not the autopilot's own (engine_own_pull).
     engine-verdict: engine_verdict on PR at HEAD_SHA, FILES and WIDENING
       (files of lines; WIDENING missing: unknown), SEALED (`match` when
       receipts.py verify-prd said so), ANSWER (the second review's
@@ -13432,8 +13447,8 @@ def engine_cli(mode, repo, pol):
             # A fork's head is not this repository's commit: its open pulls.
             pages = json.loads(gh("api", f"repos/{repo}/pulls?state=open&base={urllib.parse.quote(default)}&per_page=100", "--paginate", "--slurp") or "[]")
             pull = next((p for page in pages for p in page if (p.get("head") or {}).get("sha") == head), None)
-        if pull is None:
-            return 0
+        if pull is None or not engine_own_pull(pull):
+            return 0  # nothing of the engine's: the gates' verdict alone
         issue = gh("pr", "view", str(pull["number"]), "--repo", repo, "--json", "closingIssuesReferences",
                    "--jq", "[.closingIssuesReferences[].number] | select(length == 1) | .[0]").strip()
         out("pr", pull["number"]); out("base", (pull.get("base") or {}).get("sha") or ""); out("head", head); out("issue", issue)
