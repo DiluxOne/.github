@@ -2361,6 +2361,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           github_token: ${{ github.token }}
+          allowed_bots: ${{ vars.DX_BOT_APP }}
           allowed_non_write_users: '*'
           prompt: ${{ steps.inputs.outputs.prompt }}
           claude_args: |
@@ -2404,6 +2405,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           github_token: ${{ github.token }}
+          allowed_bots: ${{ vars.DX_BOT_APP }}
           allowed_non_write_users: '*'
           prompt: ${{ steps.check1.outputs.prompt }}
           claude_args: |
@@ -2447,6 +2449,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           github_token: ${{ github.token }}
+          allowed_bots: ${{ vars.DX_BOT_APP }}
           allowed_non_write_users: '*'
           prompt: ${{ steps.check2.outputs.prompt }}
           claude_args: |
