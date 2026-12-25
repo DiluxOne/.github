@@ -7034,6 +7034,35 @@ def second_record(answer, head):
             "summary": one_line(str(answer.get("summary") or ""), 1500)}
 
 
+def second_unanswered(record):
+    """Whether a second review's RECORD is one with no answer (#1624): not
+    a dict, or blocking with an empty summary, no test under any reason and
+    nothing proved, the shape the engine wrote for a missing answer before
+    #1624. It counts as no review. Pure."""
+    if not isinstance(record, dict):
+        return True
+    tests = record.get("tests") if isinstance(record.get("tests"), dict) else {}
+    proves = record.get("proves") if isinstance(record.get("proves"), dict) else {}
+    return (record.get("blocking") is not False and not str(record.get("summary") or "").strip()
+            and not any(v for v in tests.values()) and not any(v is True for v in proves.values()))
+
+
+def second_done(bodies, head):
+    """Whether the second review of HEAD is already there (#1624), from
+    BODIES, the bot's dx-second-review comments: a record of HEAD that is
+    not second_unanswered. Pure."""
+    if not head:
+        return False
+    for m in SECOND_RECORD.finditer(bodies or ""):
+        try:
+            record = json.loads(m.group(1))
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("sha") == head and not second_unanswered(record):
+            return True
+    return False
+
+
 def second_comment(record, run_url=""):
     """The second review's comment on the pull request (#1391): what it
     found, and its record for G7. Pure."""
@@ -12314,6 +12343,17 @@ Clamp the value in Sum::add.
            (second_record({"blocking": True, "summary": "a hole"}, "h") or {}).get("blocking"),
            (second_record({"blocking": False}, "h") or {}).get("blocking")],
           [None, None, None, True, False])
+    no_answer = {"sha": "h", "blocking": True, "proves": {"access": False}, "tests": {"access": []}, "summary": ""}
+    check("#1624 C2 second_unanswered: today's no-answer record, or not a dict; never one that answered",
+          [second_unanswered(no_answer), second_unanswered(None), second_unanswered(dict(no_answer, summary="a hole")),
+           second_unanswered(dict(no_answer, blocking=False)), second_unanswered(dict(no_answer, tests={"access": ["t/a.py"]})),
+           second_unanswered(dict(no_answer, proves={"access": True}))],
+          [True, True, False, False, False, False])
+    rec = lambda r: f"{SECOND_MARK}\n<!-- dx-second-review-record {json.dumps(r)} -->"
+    check("#1624 C2 second_done: only a record of the head that answered",
+          [second_done(rec(no_answer), "h"), second_done(rec(no_answer) + rec(dict(no_answer, summary="ok")), "h"),
+           second_done(rec(dict(no_answer, summary="ok")), "other"), second_done("", "h"), second_done(rec(dict(no_answer, summary="ok")), "")],
+          [False, True, False, False, False])
     if not failed:
         print("all tests passed")
     return failed
@@ -18719,6 +18759,15 @@ def main(argv):
         asked = second_review_asked(pol, read_lines("FILES"), read_lines("ISSUE_LABELS") + read_lines("PR_LABELS"), read_lines("SENSITIVE"),
                                     review_record(os.environ.get("CRITERIA_VERDICT", "")), body)
         print("true" if asked else "false")
+        return 0
+    if argv[:1] == ["second-done"]:
+        # #1624, for claude-review.yml: whether HEAD's second review is
+        # there (BODIES, a file of the bot's dx-second-review comments).
+        try:
+            bodies = open(os.environ.get("BODIES", ""), encoding="utf-8").read()
+        except OSError:
+            bodies = ""
+        print("true" if second_done(bodies, os.environ.get("HEAD", "")) else "false")
         return 0
     if argv[:1] == ["second-comment"]:
         # #1391: the second review's comment from its structured answer

@@ -46,3 +46,35 @@ def test_c1_the_workflow_fails_the_record_step_on_no_answer():
     wf = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
     step = wf.split("- name: Its record", 1)[1].split("- name:", 1)[0]
     assert "::error::" in step and "exit 1" in step, step
+
+
+# Today's engine wrote this record for a missing answer.
+NO_ANSWER = {"sha": HEAD, "blocking": True, "proves": {"access": False, "no-way-back": False},
+             "tests": {"access": [], "no-way-back": []}, "summary": ""}
+ANSWERED = {"sha": HEAD, "blocking": True, "proves": {"access": False, "no-way-back": False},
+            "tests": {"access": [], "no-way-back": []}, "summary": "a hole"}
+
+
+def body_of(record):
+    return f"{ap.SECOND_MARK}\n### Second review\n<!-- dx-second-review-record {__import__('json').dumps(record)} -->\n"
+
+
+def second_done(tmp_path, *records):
+    bodies = tmp_path / "bodies.txt"
+    bodies.write_text("\n".join(body_of(r) for r in records), encoding="utf-8")
+    run = cli("second-done", BODIES=str(bodies))
+    assert run.returncode == 0, run.stderr
+    return run.stdout.strip()
+
+
+def test_c2_a_head_whose_only_record_has_no_answer_is_asked_again(tmp_path):
+    assert second_done(tmp_path, NO_ANSWER) == "false"
+    assert second_done(tmp_path, NO_ANSWER, ANSWERED) == "true"
+    assert second_done(tmp_path, dict(ANSWERED, sha="4" * 40)) == "false"
+    assert second_done(tmp_path) == "false"
+
+
+def test_c2_the_workflow_asks_second_done():
+    wf = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
+    step = wf.split("id: second-brief", 1)[1].split("- name:", 1)[0]
+    assert "second-done" in step and "DX_BOT_LOGIN" in step, step

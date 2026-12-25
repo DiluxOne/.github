@@ -2100,10 +2100,12 @@ jobs:
           DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
         run: |
           set -euo pipefail
-          # Once per head: a record of this head is already there.
-          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+          # Once per head: a record of this head that answered is already
+          # there (#1624: a record with no answer counts as none).
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
             | jq -r '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith("<!-- dx-second-review -->"))) | .body' \
-            | grep -oP '<!-- dx-second-review-record \K.*(?= -->)' | jq -e --arg head "$HEAD" 'select(.sha == $head)' >/dev/null 2>&1; then
+            > "$RUNNER_TEMP/second-bodies.txt" || true # a read that fails: asked again, as before
+          if [ "$(BODIES="$RUNNER_TEMP/second-bodies.txt" python3 .dx-central/scripts/autopilot.py second-done)" = true ]; then
             echo "done=true" >> "$GITHUB_OUTPUT"; echo "The second review of ${HEAD:0:7} is already there."; exit 0
           fi
           echo "done=false" >> "$GITHUB_OUTPUT"
