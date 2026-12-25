@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1686,
+  "prd_sha256": "cb4807d192bad4c30ac10405c5121ec2d91f467b01e756812541f04c641d38cf",
+  "prd": "### Problem\n\nA green pull request of the engine is blocked for ever, or is never reviewed again after a re-run, and a person has to push to free it.\n\n### Scope\n\n- The re-runs of a pull request's job by the sweep: the merge decision, a job the API rate limit stopped, a red check of the head.\n- What the engine reads of the pull request's run.\n- The re-run of the review once a finding is settled.\n\n### Out of scope\n\n- How the engine publishes its checks.\n- The products, whose pipeline has no copies.\n\n### Acceptance criteria\n\nC1: Given a pull request whose decision is a copy of the engine's, when the sweep decides it again, then the engine's own job runs again and the pull request's run is not touched.\nC2: Given a copy whose engine run has not ended, is another head's, or cannot be read, when the sweep decides it again, then nothing is re-run and the next sweep looks again.\nC3: Given a red check of the head that is a copy, when the sweep re-runs it, then the engine's own job runs again.\nC4: Given a pull request's run that ran again after the engine reviewed it, when the engine reads it, then it acts on it and does not take the copies for a review of the run's own.\nC5: Given a finding a person settled, when the review runs again, then it is the engine's run that does.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T01:02:27Z",
+  "policy": "DiluxOne/.github@44f5da5682a9c1ed9f86d5ad96e3c9b9caa54130",
+  "how": "own-bug"
+}
