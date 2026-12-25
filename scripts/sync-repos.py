@@ -1448,8 +1448,8 @@ def stale_shared_files(full, pr, wanted, conf, block):
     """`keep`, `foreign <why>` or `stale <why>` for the open shared-files
     pull request PR (a row of `gh pr list`, or its `gh pr view`) of FULL
     (#1708). Foreign, judged first, when a commit's author is not
-    dilux-bot (BOT_LOGINS). Stale when the paths it changes are not exactly WANTED's or a
-    file's text at its head is not WANTED's, or when the marker of the
+    dilux-bot (BOT_LOGINS). Stale when the paths it changes are not
+    exactly WANTED's or a file's text at its head is not WANTED's, or when the marker of the
     issue it closes names a commit whose sources (files_sources) differ
     from CONF and BLOCK, by the lane's own test
     (autonomy.files_sources_differ); an issue with no marker is judged on
@@ -1458,9 +1458,8 @@ def stale_shared_files(full, pr, wanted, conf, block):
                                                   "--json", "files,body,headRefName,number").stdout)
     # A person's commit (or a pull request a person opened, which carries
     # theirs): never closed, written again or replaced. The login is
-    # GitHub's, never text of the commit.
-    # REST names an App's commits by its login (dilux-bot[bot]), which
-    # GraphQL's (`gh pr view --json commits`) leaves empty.
+    # GitHub's account, never text of the commit; REST names an App's
+    # commits by its login (dilux-bot[bot]), which GraphQL leaves empty.
     rows = gh("api", "--paginate", f"repos/{full}/pulls/{view['number']}/commits",
               "--jq", '.[] | [(.author.login // ""), (.commit.author.name // "")] | @tsv').stdout
     for row in rows.splitlines():
@@ -1506,14 +1505,14 @@ def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
         return
     why = verdict.split(" ", 1)[1].lstrip(": ") if " " in verdict else verdict
     old = sync_issue(view)
-    if dry:
-        print(f"  would replace #{view['number']} ({why})")
-        return
     # The old one is closed only once the new one exists: with no new one,
     # it stays open and the run says why (C4).
     left = f"  ::warning::{full}: #{view['number']} left open: the new pull request could not be opened"
     if not wanted:
         print(f"{left} (nothing to write: the default branch already holds what a run writes now; {why})")
+        return
+    if dry:
+        print(f"  would replace #{view['number']} ({why})")
         return
     try:
         number, url = open_shared_files(repo, default, wanted, exclude=(old,) if old else ())
