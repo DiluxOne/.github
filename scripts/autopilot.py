@@ -12474,6 +12474,21 @@ Clamp the value in Sum::add.
            dependabot_red_step("o/r", dict(dep, group_issue=dict(grp, prs=[{"state": "OPEN", "url": "https://github.com/o/r/pull/31"}])), dep_fix, None),
            dependabot_red_step("o/r", dict(dep, group_issue=grp), [{"step": "rerun", "why": "x"}], None)[0]],
           [("supersede", grp["url"]), ("supersede", "https://github.com/o/r/pull/31"), "rerun"])
+    dup_body = lambda n, b: f"{DEPENDABOT_MARK.format(number=n)}\nstart from its branch `{b}`"
+    dup_i = [{"number": n, "state": "OPEN", "labels": ["lane:dependabot-red"] + extra, "assignees": who, "url": f"https://github.com/o/r/issues/{n}",
+              "body": dup_body(n - 10, b)} for n, b, extra, who in
+             ((30, "dependabot/composer/composer-c15cba939e", [], []), (34, "dependabot/composer/composer-a9330080aa", [], []),
+              (36, "dependabot/composer/composer-0123456789", ["claimed"], []), (38, "dependabot/composer/composer-abcdef0123", [], []),
+              (40, "dependabot/composer/wordpress-0123456789", [], []), (42, "dependabot/npm_and_yarn/lodash-4.17.21", [], []))]
+    dup_mine = [{"number": 35, "state": "OPEN", "closingIssuesReferences": [{"number": 34}]},
+                {"number": 39, "state": "OPEN", "isInMergeQueue": True, "closingIssuesReferences": [{"number": 38}]}]
+    check("#1718 dependabot_red_duplicates: the lowest of a group kept; the others closed with their open pull request; never a held, "
+          "queued, lone or ungrouped one, nor any under a stopped lowest",
+          [[(g["kept"]["number"], [(i["number"], [p["number"] for p in ps]) for i, ps in g["close"]]) for g in dependabot_red_duplicates(dup_i, dup_mine)],
+           dependabot_red_duplicates([dict(dup_i[0], labels=["needs-human"])] + dup_i[1:], dup_mine),
+           "https://github.com/o/r/issues/30" in dependabot_red_duplicate_comment(dup_i[0]),
+           "#30" in dependabot_red_duplicate_comment(dict(dup_i[0], url="javascript:x"))],
+          [[(30, [(34, [35])])], [], True, True])
     lane_i ={"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
     check("#1429 C1 dependabot_red_accept_step: accept an unsealed one, start a sealed one once; never one taken or unread",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (True, "open"))[0],
@@ -15988,8 +16003,14 @@ def dependabot_red_items(repo, read=None):
         if not m or m.group(1) != DEPENDABOT_LANE:
             continue
         i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
-        by_pr[int(m.group(2))] = i
         key = dependabot_group_key(dependabot_issue_branch(i.get("body")))
+        if (key and key in groups and str(i.get("state") or "").upper() == "CLOSED"
+                and str(i.get("stateReason") or "").upper() == "NOT_PLANNED" and "needs-human" not in _labels(i)):
+            # #1718: a duplicate closed for a lower open issue of its group
+            # does not close its Dependabot pull request as unworkable: that
+            # one takes the group's issue, and is superseded by its work.
+            continue
+        by_pr[int(m.group(2))] = i
         # #1525: the lowest open lane issue of each group, not stopped.
         if key and key not in groups and str(i.get("state") or "").upper() == "OPEN" and "needs-human" not in _labels(i):
             groups[key] = i
@@ -16012,6 +16033,105 @@ def dependabot_red_items(repo, read=None):
         if "needs-human" in _labels(i) and str(i.get("state") or "").upper() == "OPEN":
             out.append(({"number": number, "author": {"login": "app/dependabot"}, "state": "CLOSED"}, i))
     return out
+
+
+def dependabot_red_duplicates(issues, mine):
+    """The duplicate lane issues of each Dependabot group (#1718): ISSUES,
+    the lane's issues (number, state, labels, assignees, url, body), and
+    MINE, the autopilot's pull requests (number, url, state,
+    isInMergeQueue, closingIssuesReferences). Per group of two or more open
+    issues (dependabot_group_key of the branch the body names; none without
+    one, C4): {"key", "kept": the lowest open one (C1), "close": [(issue,
+    its open autopilot pull requests to close, C2)]}. None of a group whose
+    lowest carries `needs-human` (C5); never a duplicate a person holds,
+    or whose autopilot pull request merged or is in the merge queue (C3).
+    Pure."""
+    groups = {}
+    for i in sorted(issues or [], key=lambda i: int(i.get("number") or 0)):
+        m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
+        if not m or m.group(1) != DEPENDABOT_LANE or str(i.get("state") or "").upper() != "OPEN":
+            continue
+        key = dependabot_group_key(dependabot_issue_branch(i.get("body")))
+        if key:
+            groups.setdefault(key, []).append(i)
+    out = []
+    for key, group in groups.items():
+        # C5: a stopped lowest (`needs-human`) holds its whole group; it is
+        # never passed over for the next one.
+        if len(group) < 2 or "needs-human" in _labels(group[0]):
+            continue
+        kept, close = group[0], []
+        for i in group[1:]:
+            prs = [p for p in mine or [] if isinstance(p, dict)
+                   and any(int((r or {}).get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+            # C3: never one a person holds (a claim, a person assigned), nor
+            # one whose autopilot pull request merged or is in the queue.
+            people = [str((a.get("login") if isinstance(a, dict) else a) or "") for a in i.get("assignees") or []]
+            if held_by({"labels": _labels(i), "assignees": people}, []) or any(
+                    str(p.get("state") or "").upper() == "MERGED" or p.get("isInMergeQueue") for p in prs):
+                continue
+            close.append((i, [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]))
+        if close:
+            out.append({"key": key, "kept": kept, "close": close})
+    return out
+
+
+def dependabot_red_duplicate_comment(kept):
+    """The comment on a duplicate lane issue, and on the autopilot's pull
+    request of it, when the sweep closes them (#1718): closed as a
+    duplicate of KEPT (its group's lowest open issue), with its full URL,
+    and the AI line. Pure."""
+    url = str((kept or {}).get("url") or "")
+    link = url if re.fullmatch(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/\d+", url) else f"#{int((kept or {}).get('number') or 0)}"
+    return (f"Closed as a duplicate of {link}: it takes the same Dependabot group's update, and the autopilot works it there "
+            f"(the `{DEPENDABOT_LANE}` lane). Closed by the engine; no branch was deleted or pushed to.\n\n{AI_LINE}")
+
+
+def dependabot_red_dedupe(repo, apply=False, read=None):
+    """Close the duplicate lane issues of each group of REPO (#1718,
+    dependabot_red_duplicates): each one's open autopilot pull request
+    first, never its branch (no --delete-branch), then the issue, as not
+    planned, with a link to the one kept. One line per act on stdout;
+    returns the acts that failed. Raised when a list cannot be read."""
+    read = read or gh
+    failed = []
+    issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
+                             "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
+    mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
+                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+    # `gh pr list` has no isInMergeQueue: it is read from GraphQL for each
+    # open pull request the sweep would close (QUEUED_QUERY), and one that
+    # cannot be read counts as queued, so it is left (C3).
+    owner, _, name = str(repo).partition("/")
+    wanted = {int(p.get("number") or 0) for g in dependabot_red_duplicates(issues, mine) for _, prs in g["close"] for p in prs}
+    for p in mine if isinstance(mine, list) else []:
+        if isinstance(p, dict) and int(p.get("number") or 0) in wanted:
+            try:
+                data = json.loads(read("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}",
+                                       "-F", f"p={p['number']}"))
+                p["isInMergeQueue"] = bool(data["data"]["repository"]["pullRequest"]["isInMergeQueue"])
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::{repo}#{p['number']}: whether it is in the merge queue could not be read ({str(err)[:200]}); it is left open.")
+                p["isInMergeQueue"] = True
+    for g in dependabot_red_duplicates(issues, mine):
+        kept = g["kept"]
+        if not kept.get("url"):
+            kept = dict(kept, url=f"https://github.com/{repo}/issues/{kept.get('number')}")
+        text = dependabot_red_duplicate_comment(kept)
+        for issue, prs in g["close"]:
+            n = issue.get("number")
+            print(f"{repo}#{n}: duplicate of #{kept.get('number')} ({g['key']}): closed with "
+                  + ", ".join([f"#{p.get('number')}" for p in prs] + ["its issue"]))
+            if not apply:
+                continue
+            try:
+                for p in prs:
+                    read("pr", "close", str(p["number"]), "--repo", repo, "--comment", text)
+                read("issue", "close", str(n), "--repo", repo, "--reason", "not planned", "--comment", text)
+            except (RuntimeError, OSError, KeyError) as err:
+                print(f"::warning::{repo}#{n}: closing it as a duplicate failed ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+    return failed
 
 
 def dependabot_red_busy(repo, number, read):
@@ -16318,6 +16438,10 @@ def dependabot_red_apply(repo, apply=False, read=None):
     if repo.split("/", 1)[-1].lower() == DEPENDABOT_CENTRAL.split("/", 1)[-1].lower():
         print(f"{repo}: the organisation's own; no lane takes its Dependabot pull requests.")
         return failed
+    # #1718: the duplicate lane issues of a group close first, whether the
+    # lane is open or not: this starts nothing, it only closes what another
+    # issue of the same group already does.
+    failed += dependabot_red_dedupe(repo, apply, read)
     ok, why_open = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
     if not ok:
         # #1429 C3: no issue opened, no check re-run, none accepted; the
