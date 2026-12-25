@@ -170,6 +170,19 @@ REVIEW_SKIP = ("!(github.event.action == 'ready_for_review' && contains(github.e
 @pytest.mark.parametrize("path", [".github/workflows/pull-request.yml", ".github/workflows/org-pull-request.yml",
                                   "workflow-templates/test-pull-request.yml"])
 def test_c2_the_review_skips_an_autopilot_pull_request_marked_ready(path):
+    if path.endswith("/pull-request.yml"):
+        # #1610: here the review runs in pull-request-engine.yml, whose
+        # `read` (scripts/pr-run.py accept) says it is not due.
+        from engine import read_outputs
+        ctx = {"github.repository": "DiluxOne/.github", "github.event.action": "ready_for_review", "vars.DX_BOT_LOGIN": "dilux-bot[bot]",
+               "github.event.pull_request.labels.*.name": ["autopilot"], "github.event.pull_request.user.login": "dilux-bot[bot]",
+               **{f"needs.{g}.result": "success" for g in ("conventions", "actionlint", "scripts", "security-gate")}}
+        assert read_outputs(ctx)["review"] == "false"
+        assert read_outputs({**ctx, "github.event.action": "synchronize"})["review"] == "true"
+        assert read_outputs({**ctx, "github.event.pull_request.user.login": "alice"})["review"] == "true"
+        engine = yaml.safe_load((ROOT / ".github/workflows/pull-request-engine.yml").read_text(encoding="utf-8"))["jobs"]["review"]
+        assert "needs.read.outputs.review == 'true'" in engine["if"]
+        return
     review = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))["jobs"]["review"]
     assert REVIEW_SKIP in str(review.get("if", ""))
 

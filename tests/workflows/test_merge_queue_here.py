@@ -13,6 +13,7 @@ runner decides them (a job whose `if:` has no status function runs only
 when every job it needs succeeded), and a called workflow's check is
 `<caller job> / <its job's name>`; a skipped caller reports under its own
 name alone."""
+import re
 from pathlib import Path
 
 import yaml
@@ -147,6 +148,11 @@ def test_c2_the_per_pull_request_checks_pass_with_no_checkout_and_no_secret():
         assert "secrets." not in yaml.safe_dump(job), name
 
 
+def names_secret(job):
+    """A `secrets.` expression in JOB; scripts/pr-secrets.py is a file's name."""
+    return bool(re.search(r"(?<![\w./-])secrets\.", yaml.safe_dump(job)))
+
+
 def test_c2_nothing_that_runs_on_a_merge_group_reads_a_secret():
     for path in sorted(FLOWS.glob("*.yml")):
         wf = workflow(path.name)
@@ -159,22 +165,26 @@ def test_c2_nothing_that_runs_on_a_merge_group_reads_a_secret():
             results[name] = "success" if ran else "skipped"
             if not ran:
                 continue
-            assert "secrets" not in job and "secrets." not in yaml.safe_dump(job), (path.name, name)
+            assert "secrets" not in job and not names_secret(job), (path.name, name)
             if "uses" in job:
                 for sub, conclusion, cjob in checks(workflow(Path(job["uses"]).name), ctx):
                     if conclusion == "success":
-                        assert "secrets." not in yaml.safe_dump(cjob), (path.name, name, sub)
+                        assert not names_secret(cjob), (path.name, name, sub)
 
 
 def test_the_pull_requests_pipeline_is_unchanged():
     """On a pull request each required check is reported once, by the job
     that decides it; the jobs that skip a group still run there."""
     jobs = workflow("pull-request.yml")["jobs"]
-    for name in ("assignee", "scripts-macos", "review", "auto-merge"):
+    for name in ("scripts-macos",):
         assert runs(jobs[name], pull_request(), {n: "success" for n in jobs}), name
         assert not runs(jobs[name], merge_group(), {n: "success" for n in jobs}), name
+    # #1610: the review and the merge decision run in pull-request-engine.yml,
+    # on the pull request's runs alone: never on a group's.
+    engine = workflow("pull-request-engine.yml")["jobs"]
+    assert engine["read"]["if"] == "github.event.workflow_run.event == 'pull_request'"
     names = [c[0] for c in checks(workflow("pull-request.yml"), pull_request())]
     for context in ("conventions / Conventions (branch, title, commits)", "conventions / Docs (links and names)",
-                    "actionlint", "review / Claude review", "Scripts (self-tests)", "test-first / Test first",
+                    "actionlint", "Scripts (self-tests)", "test-first / Test first",
                     "security-gate / Security gate"):
         assert names.count(context) == 1, context

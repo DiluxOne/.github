@@ -35,7 +35,10 @@ WITHOUT = {
 }
 
 # Today's permissions (#1631's base), a digest of each file's workflow and
-# job `permissions:` blocks.
+# job `permissions:` blocks. #1610 moved the jobs with a secret out of
+# pull-request.yml and pull-request-edited.yml into pull-request-engine.yml
+# (workflow_run, main's files); its `checks` and `mirror` jobs add
+# `checks: write` on GITHUB_TOKEN, named in the pull request.
 SNAPSHOT = {
     ".github/workflows/auto-merge.yml": "1a5a5c042f82a20f",
     ".github/workflows/claude-review.yml": "6fa828859060b743",
@@ -45,8 +48,9 @@ SNAPSHOT = {
     ".github/workflows/issues.yml": "9acac011943d7932",
     ".github/workflows/org-pull-request.yml": "f36d8f72aab0583e",
     ".github/workflows/pull-request-comments.yml": "dabaa08febbfc7ff",
-    ".github/workflows/pull-request-edited.yml": "b790c1d137edcf00",
-    ".github/workflows/pull-request.yml": "3e148590a57db311",
+    ".github/workflows/pull-request-edited.yml": "1fcaae0f3ba6e1f4",
+    ".github/workflows/pull-request-engine.yml": "3e962a089c0442d2",
+    ".github/workflows/pull-request.yml": "6f939d1ff9a36d48",
     ".github/workflows/review-reply.yml": "ab1783920202459f",
     "workflow-templates/issues-fork.yml": "48cbcbd76f79ea38",
     "workflow-templates/issues.yml": "9acac011943d7932",

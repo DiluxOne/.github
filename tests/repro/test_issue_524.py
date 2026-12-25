@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_the_auto_merge_job_reads_the_engine_from_main_like_the_review_does():
-    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "pull-request.yml").read_text(encoding="utf-8"))
+    # #1610: the review and the decision run in pull-request-engine.yml.
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "pull-request-engine.yml").read_text(encoding="utf-8"))
     jobs = wf["jobs"]
 
     assert jobs["review"]["with"]["central-ref"] == "main"
