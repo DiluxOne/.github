@@ -10,7 +10,7 @@ injected reader); and scripts/split.py's `open_parts`, which labels such a
 part `awaiting-acceptance` and asks that repository's deciders once."""
 import importlib.util
 
-from split_fx import requires, family_prd, github, offer_and_use
+from split_fx import requires, family, family_prd, github, offer_and_use
 from steps import ROOT
 
 
@@ -111,3 +111,20 @@ def test_the_ask_names_the_part_and_who_decides_there():
     requires(split, "acceptance_wait")
     wait = split.acceptance_wait("o/lib", 21, "boss")
     assert "https://github.com/o/lib/issues/21" in wait["what"] and "`accepted`" in wait["what"] and "@​boss" in wait["what"]
+
+
+def test_a_part_a_person_accepts_in_a_family_repository_is_not_split_again():
+    # Review of #1700: the part waits on `awaiting-acceptance` and that
+    # repository's decider accepts it; the lane is theirs, not the
+    # delegated one, so no PARENT is given. Its body still says what it is
+    # a part of, and it is never split again.
+    requires(split, "needs", "family")
+    requires(split, "part_of")
+    fam = family("o/lib", "o/app")
+    body = split.part_body(family_prd(2), offer_and_use(), "P1", "o/app#7", (), "o/app")
+    decide, why = split.needs(body, "Feature", "", {}, split.limits(), fam)
+    assert decide == "skip" and "o/app#7" in why, (decide, why)
+    extra = split.extra_body(family_prd(2), ["C1"], "o/app#7", 3)
+    assert split.needs(extra, "Feature", "", {}, split.limits(), fam)[0] == "skip"
+    # A PRD of its own is still split among the family.
+    assert split.needs(family_prd(2), "Feature", "", {}, split.limits(), fam)[0] == "family"

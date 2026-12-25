@@ -1206,7 +1206,7 @@ jobs:
             grep -q "HTTP 404" "$conf.err" || { echo "::warning::$REPO: its .github/autonomy.yml could not be read; its records' parts are not ordered."; exit 0; }
           fi
           failed=""
-          while read -r n origin <&3; do
+          while read -r n _ <&3; do
             [ -n "$n" ] || continue
             GITHUB_REPOSITORY="$REPO" NUMBER="$n" REPO_AUTONOMY="$conf" python3 .dx-central/scripts/split.py end \
               || { echo "::warning::$REPO#$n: its parts could not be ordered; the next sweep asks again."; failed="$failed $REPO#$n"; }

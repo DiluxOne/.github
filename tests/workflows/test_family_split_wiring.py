@@ -33,15 +33,15 @@ esac
 """
 
 
-def draft(tmp_path, read="yes"):
+def draft(tmp_path, read="yes", body=None, gh=GH):
     central(tmp_path)
-    (tmp_path / "body.md").write_text(family_prd(2) + SPEC, encoding="utf-8")
+    (tmp_path / "body.md").write_text((body or family_prd(2)) + SPEC, encoding="utf-8")
     (tmp_path / "temp").mkdir(parents=True, exist_ok=True)
     (tmp_path / "temp" / "family.json").write_text(json.dumps(FAMILY), encoding="utf-8")
     log = tmp_path / "log.jsonl"
     log.write_text("")
     s = step("autopilot.yml", "draft", job="draft")
-    return run(s, tmp_path, central=False, stubs={"gh": GH, "git": ""},
+    return run(s, tmp_path, central=False, stubs={"gh": gh, "git": ""},
                env={"GH_TOKEN": "t", "NUMBER": "7", "LANE": "human-issue", "STARTED": "2026-01-01T00:00:00Z",
                     "DX_BOT_APP": "dilux-bot", "FAKE_LOG": str(log), "FAKE_BODY": str(tmp_path / "body.md"),
                     "FAKE_BOARD": "{}", "RUN_URL": "u", "FAMILY_READ": read})
@@ -61,6 +61,27 @@ def test_an_accepted_issue_of_a_family_goes_to_the_split_with_no_private_name(tm
     # Neither the private repository's name nor what it offers reaches the
     # output the `split` job's log prints.
     assert "vault" not in ran.output["family"]
+
+
+def test_a_part_a_person_accepted_goes_to_no_split_by_its_body_or_its_parent_link(tmp_path):
+    # Review of #1700: the human lane gives no parent; the part's body,
+    # else its parent link, says it is one, and it is never split again.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("split_wiring", SPLIT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    from split_fx import offer_and_use
+    part = mod.part_body(family_prd(2), offer_and_use(lib="o/lib", app="o/r"), "P2", "o/r#3", (), "o/r")
+    ran = draft(tmp_path / "body", body=part)
+    assert ran.code == 0, ran.stderr
+    assert ran.output.get("split") != "propose", ran.output
+    linked = GH.replace("esac", '  *"parent_issue_url"*) echo https://api.github.com/repos/o/r/issues/3 ;;\nesac')
+    ran = draft(tmp_path / "link", gh=linked)
+    assert ran.code == 0, ran.stderr
+    assert ran.output.get("split") != "propose", ran.output
+    # With no parent, the same PRD goes to the split (the stand-in works).
+    ran = draft(tmp_path / "none")
+    assert ran.output.get("split") == "propose", ran.output
 
 
 def test_a_family_that_could_not_be_read_opens_no_draft_and_splits_nothing(tmp_path):
@@ -126,3 +147,51 @@ def test_the_sweep_orders_a_splits_record_with_the_familys_token():
     w = token("sweep", "famsweep", "autopilot-sweep.yml")
     assert w["repositories"] == "${{ steps.famnames.outputs.names }}"
     assert "among its family" in step("autopilot-sweep.yml", "list", job="repos")["run"]
+
+
+FAKE_FAMILIES = """import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("families_real", {real!r})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+doc = json.loads(os.environ["FAKE_FAMILY"])
+mod.members = lambda *a, **k: (True, doc)
+sys.exit(mod.main(sys.argv[1:]))
+"""
+
+
+def names_step(tmp_path, own_private):
+    """The draft job's read of the family's names, as the runner runs it,
+    the real families.py with its GitHub read stood in."""
+    scripts = tmp_path / "work" / ".dx-central" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "families.py").write_text(FAKE_FAMILIES.format(real=str(ROOT / "scripts" / "families.py")), encoding="utf-8")
+    doc = {"members": family("o/r", "o/vault", "o/lib", private=("o/vault",) + (("o/r",) if own_private else ())), "tickets": ""}
+    return run(step("autopilot.yml", "famnames", job="draft"), tmp_path, central=False, env={"FAKE_FAMILY": json.dumps(doc)})
+
+
+def test_the_draft_job_masks_nothing_so_what_it_hands_on_is_never_dropped(tmp_path):
+    # Review of #1700: GitHub drops a job output that holds a masked
+    # value; the draft job hands on the PRD and the family's view, so it
+    # masks nothing, and its log names no private repository: from a
+    # public repository its token reads the public ones alone.
+    ran = names_step(tmp_path / "public", own_private=False)
+    assert ran.code == 0, ran.stderr
+    assert "add-mask" not in ran.stdout and "vault" not in ran.stdout
+    assert ran.output == {"names": "r,lib"}
+    # From a private repository, whose log is private, every one.
+    ran = names_step(tmp_path / "private", own_private=True)
+    assert ran.code == 0 and ran.output == {"names": "r,vault,lib"}, (ran.stderr, ran.output)
+    # The sections read are those of the repositories its token covers.
+    assert '--sections-of "$NAMES"' in step("autopilot.yml", "family", job="draft")["run"]
+    assert step("autopilot.yml", "famcode", job="draft")["with"]["repositories"] == "${{ steps.famnames.outputs.names }}"
+
+
+def test_no_job_that_masks_a_name_hands_on_what_could_hold_it():
+    # Review of #1700: a job that masks the private names (families.py
+    # names with no --unmasked) has no output but digits.
+    for wf in ("autopilot.yml", "autopilot-sweep.yml"):
+        for name, job in workflow(wf)["jobs"].items():
+            runs = [s.get("run") or "" for s in job.get("steps") or []]
+            masks = any("add-mask" in r or ("families.py names" in r and "--unmasked" not in r) for r in runs)
+            if masks:
+                assert set(job.get("outputs") or {}) <= {"rate-limited"}, (wf, name, job.get("outputs"))

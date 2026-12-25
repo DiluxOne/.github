@@ -29,20 +29,23 @@ change together. This script holds only what the reader does not.
                      which names repositories, goes to FILE alone, for the
                      private repository's issue; stdout says only whether
                      it passed
-  families.py members --out FILE
+  families.py members --out FILE [--sections-of NAMES]
                      the family of GITHUB_REPOSITORY (#1369, trusted runs
                      only; FAMILIES_TOKEN, REPOS_TOKEN read-only, OWNER):
                      each repository's name, visibility and `## Repo
                      family` section, and the family's `tickets`, written
                      to FILE alone, never to the log; exit 1 when any of
                      it could not be read
-  families.py names --out FILE
+  families.py names --out FILE [--unmasked]
                      the same with no section, read with FAMILIES_TOKEN and
                      REPOS_TOKEN (metadata alone): stdout carries only the
                      masks of the family's private repositories (`::add-
                      mask::`, so the rest of the job's log never shows
                      them), FILE the family, FILE.names its repositories by
-                     name, comma separated, for a token's `repositories:`
+                     name, comma separated, for a token's `repositories:`;
+                     with --unmasked, for a job whose outputs carry data,
+                     no mask, and FILE.names only the names its log may
+                     show (shown_names)
   families.py --test
 """
 import hashlib
@@ -261,7 +264,9 @@ def members(list_token, repos_token, owner, repo, opener=None, api=API, sections
     could not be read: the split waits, never splits as if there were no
     family. DOC names repositories: it goes to a file, never to a log.
     SECTIONS false (`names`): no AGENTS.md is read, and each section is
-    "", for a job that needs the names and visibility alone."""
+    "", for a job that needs the names and visibility alone; a set of
+    `owner/name`s, in lower case: only theirs are read (`members
+    --sections-of`, the draft job's token, review of #1700)."""
     kind, text = fetch(list_token, owner, opener=opener, api=api)
     if kind != "found":
         return False, {}
@@ -278,7 +283,7 @@ def members(list_token, repos_token, owner, repo, opener=None, api=API, sections
         if status != 200 or not isinstance(meta, dict) or not isinstance(meta.get("private"), bool):
             return False, {}
         agents = ""
-        if sections:
+        if sections is True or (sections and not isinstance(sections, bool) and r.lower() in sections):
             kind, agents = get_file(repos_token, r, "AGENTS.md", opener=opener, api=api)
             if kind == "failed":
                 return False, {}
@@ -305,6 +310,18 @@ def short_names(doc):
     """DOC's repositories by name alone, comma separated, for a token's
     `repositories:`. Pure."""
     return ",".join(m["repo"].split("/", 1)[-1] for m in (doc or {}).get("members") or [] if isinstance(m, dict) and m.get("repo"))
+
+
+def shown_names(doc, own):
+    """DOC's repositories a log of OWN may show, by name alone, comma
+    separated (review of #1700): every one when OWN is private (its log is
+    private), else the public ones alone. For a job whose outputs carry
+    data, which a mask would drop: it masks nothing and names no private
+    repository. Pure."""
+    rows = [m for m in (doc or {}).get("members") or [] if isinstance(m, dict) and m.get("repo")]
+    mine = next((m for m in rows if m["repo"].lower() == str(own or "").lower()), None)
+    everyone = bool(mine) and mine.get("private") is True
+    return ",".join(m["repo"].split("/", 1)[-1] for m in rows if everyone or m.get("private") is False)
 
 
 def _test():
@@ -384,6 +401,10 @@ def _test():
     check("#1369 names: no AGENTS.md read, no section", (ok_, [m["section"] for m in doc["members"]]), (True, ["", ""]))
     check("#1369 names: the private ones masked, by owner/name and name", masks(doc), ["::add-mask::o/y", "::add-mask::y"])
     check("#1369 names: the token's repositories", short_names(doc), "x,y")
+    check("#1700 shown: from a public repository, the public ones alone", shown_names(doc, "o/x"), "x")
+    check("#1700 shown: from a private one, every one", shown_names(doc, "o/y"), "x,y")
+    ok_, doc = members("t", "t", "o", "o/x", opener=fam_world(), sections={"o/x"})
+    check("#1700 members: only the sections its token reads", (ok_, [m["section"] for m in doc["members"]]), (True, ["Offers dates.", ""]))
     check("#1369 members: a metadata unread is no family", members("t", "t", "o", "o/x", opener=fam_world("/repos/o/y"))[0], False)
     check("C5 a public one fails", daily("t", "t", "o", opener=world(False))[0], False)
     for f in fails:
@@ -428,13 +449,17 @@ def main(argv):
             return 64
         ok, doc = members(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), os.environ.get("OWNER", ""),
                           os.environ.get("GITHUB_REPOSITORY", ""), sections=False)
+        # --unmasked (review of #1700): a job whose outputs carry data,
+        # which GitHub drops when they hold a masked value. Nothing is
+        # masked, and FILE.names holds only the names its log may show.
+        unmasked = "--unmasked" in argv
         if ok:
-            for line in masks(doc):
+            for line in [] if unmasked else masks(doc):
                 print(line)
             with open(out, "w", encoding="utf-8") as fh:
                 json.dump(doc, fh)
             with open(out + ".names", "w", encoding="utf-8") as fh:
-                fh.write(short_names(doc))
+                fh.write(shown_names(doc, os.environ.get("GITHUB_REPOSITORY", "")) if unmasked else short_names(doc))
         print("The family is read." if ok else "The family could not be read: it is asked again on the next start.")
         return 0 if ok else 1
     if argv[:1] == ["members"]:
@@ -444,8 +469,14 @@ def main(argv):
         if not out:
             print("members needs --out FILE", file=sys.stderr)
             return 64
-        ok, doc = members(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), os.environ.get("OWNER", ""),
-                          os.environ.get("GITHUB_REPOSITORY", ""))
+        owner = os.environ.get("OWNER", "")
+        only = True
+        if "--sections-of" in argv[:-1]:
+            # Only the AGENTS.md of these (names alone, comma separated),
+            # the repositories the job's token reads (review of #1700).
+            only = {f"{owner}/{n.strip()}".lower() for n in argv[argv.index("--sections-of") + 1].split(",") if n.strip()}
+        ok, doc = members(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), owner,
+                          os.environ.get("GITHUB_REPOSITORY", ""), sections=only)
         if ok:
             with open(out, "w", encoding="utf-8") as fh:
                 json.dump(doc, fh)

@@ -151,3 +151,58 @@ def test_the_lane_accepts_the_private_part_from_the_public_parents_acceptance():
     assert not autonomy.delegated_accepts("delegated", lane, forged, "o/vault", lambda r, w, n: True, lambda ref: origin)[0]
     # An origin that cannot be read is no yes.
     assert not autonomy.delegated_accepts("delegated", lane, part, "o/vault", lambda r, w, n: True, lambda ref: None)[0]
+
+
+def test_a_private_split_left_half_open_reopens_from_its_record_and_opens_nothing_twice():
+    # Review of #1700: the public board says only `opening` and `private`;
+    # a run that fails half way is reopened from the proposal its record
+    # stores, the record and the parts already open found again.
+    requires(split, "open_parts", "family", "record_repo")
+    requires(split, "held", "earlier", "ref", "found")
+    proposal = offer_and_use(lib="o/vault", app="o/app")
+    parent = {"title": "feat: one date format", "body": BODY}
+    io, calls, boards, made = github()
+    records, rec_boards, under = [], [], {}
+
+    def record_issue(title, body):
+        if not records:
+            records.append({"title": title, "body": body})
+        return ("o/tickets", 90)
+
+    def link_in(repo, n, to=None):
+        under[f"{repo}#{n}"] = to
+
+    def block_in(repo, n, by):
+        raise RuntimeError("HTTP 502")
+
+    io.update(record_issue=record_issue, record_board=lambda s: rec_boards.append(json.loads(json.dumps(s))),
+              link_in=link_in, block_in=block_in,
+              existing=lambda: {m["title"]: (int(k.split("#")[1]) if m["repo"] == "o/app" else k)
+                                for k, m in made.items() if under.get(k) is None},
+              record_existing=lambda: {m["title"]: k for k, m in made.items() if under.get(k)})
+    with pytest.raises(RuntimeError):
+        split.open_parts(io, "o/app", 7, parent, proposal, family=FAMILY, record_repo="o/tickets")
+    opened = dict(made)
+    assert boards[-1] == {"decided": "opening", "private": True} and len(opened) == 2
+    # The rerun: no proposal given, the record's board read.
+    what, earlier = split.held(boards[-1], "o/app#7", rec_boards[-1])
+    assert what == "open"
+    io["block_in"] = lambda repo, n, by: calls.append(("block", f"{repo}#{n}", by))
+    rec = split.open_parts(io, "o/app", 7, parent, None, earlier, FAMILY, "o/tickets")
+    assert made == opened and len(records) == 1
+    assert {r["key"] for r in rec["parts"]} == set(opened)
+    assert boards[-1]["private"] is True and boards[-1]["decided"] == "split"
+    assert rec_boards[-1]["decided"] == "split" and rec_boards[-1]["origin"] == "o/app#7"
+
+
+def test_a_private_split_is_held_only_by_its_own_record():
+    requires(split, "held", "earlier", "ref", "found")
+    pending = {"decided": "opening", "private": True}
+    stored = {"decided": "opening", "proposal": offer_and_use(lib="o/vault", app="o/app"), "origin": "o/app#7"}
+    assert split.held(pending, "o/app#7", stored)[0] == "open"
+    assert split.held(pending, "o/app#7", None)[0] == "none"
+    assert split.held(pending, "o/app#8", stored)[0] == "none"
+    # Every part opened, only the public board's last write lost.
+    done = {"decided": "split", "parts": [{"key": "o/app#21"}], "origin": "o/app#7"}
+    assert split.held(pending, "o/app#7", done) == ("done", done)
+    assert split.held({"decided": "opening"}, "o/app#7", stored)[0] == "none"

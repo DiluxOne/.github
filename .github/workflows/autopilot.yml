@@ -2038,12 +2038,17 @@ jobs:
       # family, for scripts/split.py (FAMILY): each repository's name,
       # visibility and `## Repo family` section, to a file, never to the
       # log. The list with a token that only reads `.families`; the names
-      # and visibility with one that only reads metadata (families.py
-      # names, which first masks the private names for the rest of this
-      # job's log); the sections with one that only reads the contents of
-      # the family's repositories. One with no section reads none and is
-      # split as today. A read that fails opens no draft: the next start
-      # asks again, never splits as if there were no family.
+      # and visibility with one that only reads metadata; the sections
+      # with one that only reads the contents of the repositories this
+      # job's log may name. Nothing is masked here (review of #1700): this
+      # job's outputs carry the PRD and the family's view, and GitHub drops
+      # an output that holds a masked value. So no private name prints:
+      # from a public repository the token reads the public ones alone
+      # (families.py names --unmasked), whose sections are all the `split`
+      # job sees (split.py model_view); from a private one, every one, in
+      # its private log. One with no section reads none and is split as
+      # today. A read that fails opens no draft: the next start asks
+      # again, never splits as if there were no family.
       - name: The family section (#1369)
         id: famsec
         env:
@@ -2067,7 +2072,7 @@ jobs:
           repositories: .families
           permission-contents: read
       # Metadata alone, of every repository: it names none, so no name
-      # prints with the action's inputs before the masks.
+      # prints with the action's inputs.
       - name: App token (metadata, every repository)
         id: fammeta
         if: steps.famsec.outputs.section == 'yes'
@@ -2087,12 +2092,13 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          # Its stdout is the masks; its stderr is dropped: a traceback
-          # could quote the list in this public log.
-          python3 .dx-central/scripts/families.py names --out "$RUNNER_TEMP/family-names.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          # No mask (above), and its stderr is dropped: a traceback could
+          # quote the list in this public log. Its names are those this
+          # log may show.
+          python3 .dx-central/scripts/families.py names --unmasked --out "$RUNNER_TEMP/family-names.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
           names=$(cat "$RUNNER_TEMP/family-names.json.names")
           # A family of one repository is none.
-          case $names in *,*) echo "names=$names" >> "$GITHUB_OUTPUT" ;; *) echo "read=none" >> "$GITHUB_OUTPUT" ;; esac
+          if [ "$(jq '.members | length' "$RUNNER_TEMP/family-names.json")" -gt 1 ] && [ -n "$names" ]; then echo "names=$names" >> "$GITHUB_OUTPUT"; else echo "read=none" >> "$GITHUB_OUTPUT"; fi
       - name: App token (the family's AGENTS.md, read only)
         id: famcode
         if: steps.famnames.outputs.names != ''
@@ -2120,7 +2126,7 @@ jobs:
           case $SECTION in no) echo "read=none" >> "$GITHUB_OUTPUT"; exit 0 ;; yes) ;; *) echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
           if [ -n "$READ" ]; then echo "read=$READ" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ -z "$NAMES" ] || [ -z "$REPOS_TOKEN" ]; then echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; fi
-          python3 .dx-central/scripts/families.py members --out "$RUNNER_TEMP/family.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          python3 .dx-central/scripts/families.py members --sections-of "$NAMES" --out "$RUNNER_TEMP/family.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
           echo "read=yes" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -2232,6 +2238,14 @@ jobs:
               yes) fam="$RUNNER_TEMP/family.json" ;;
               failed) echo "why=#$NUMBER's repository says it is in a family (its AGENTS.md's \`## Repo family\`), and the family could not be read, so whether it is split among it could not be decided; the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0 ;;
             esac
+            # A part is a part whoever accepted it (review of #1700): in a
+            # family, a sub-issue a person accepted is never split again
+            # (its parent link here; split.py needs reads its body too).
+            if [ -n "$fam" ] && [ -z "$parent" ]; then
+              if ! parent=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.parent_issue_url // ""'); then
+                echo "why=#$NUMBER's parent link could not be read, so whether it is split among its family could not be decided; the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
+              fi
+            fi
             decided=$(FAMILY="$fam" BODY="$RUNNER_TEMP/body.md" ISSUE_TYPE="$type" PARENT="$parent" BOARD="$board" python3 .dx-central/scripts/split.py needs)
             echo "Split: $(jq -r '"\(.decide): \(.why)"' <<<"$decided")"
             case $(jq -r .decide <<<"$decided") in
