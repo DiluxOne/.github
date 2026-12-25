@@ -251,6 +251,7 @@ def test_c1_the_round_is_told_the_drop_from_the_board_as_from_the_event(tmp_path
 def test_c4_the_drop_is_answered_only_once_its_round_was_asked_for(monkeypatch, fails):
     sys.path.insert(0, str(steps.ROOT / "scripts"))
     import autopilot
+    assert hasattr(autopilot, "queue_answer"), "the engine answers no drop but the event's"
     wrote = []
 
     def set_board(repo, number, item="issue", body=None, **keys):
