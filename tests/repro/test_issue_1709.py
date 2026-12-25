@@ -158,3 +158,40 @@ def test_c3_an_unreadable_question_refuses_ready(ap, monkeypatch):
     monkeypatch.setattr(ap, "board_state", broken)
     why = ap.mark_ready(REPO, "9", "7", "Tested it.", agent=False)
     assert why and "question" in why, why
+
+
+OLD = "2020-01-01T00:00:00Z"
+CHECKLIST = "<!-- dx-checklist -->\n- [ ] **C1** a\n<!-- /dx-checklist -->\n"
+
+
+@pytest.mark.parametrize("case, want", [
+    ("fix", "continue"),
+    ("idle", "continue"),
+    ("behind", "update"),
+])
+def test_c4_with_no_question_the_sweep_does_what_it_did(ap, monkeypatch, capsys, case, want):
+    """C4: no `asked` on the board: the sweep prints what it printed before,
+    for a red check at the head, an idle draft and a draft behind main, and
+    reads no comment to say so."""
+    log = stub(ap, monkeypatch, {})
+    got = {"pr": pull(ap), "issue_labels": ["accepted"]}
+    if case == "fix":
+        got["head_steps"] = FIX
+    elif case == "idle":
+        got.update(pr=dict(pull(ap, draft=True), body=CHECKLIST), head_at=OLD, board_at=OLD, issue_board_at=OLD)
+    else:
+        got["pr"] = pull(ap, draft=True, merge="BEHIND")
+    out = sweep(ap, monkeypatch, capsys, got)
+    assert out.split("\t")[0] == want, out
+    before = ap.sweep_step(got["pr"], got["issue_labels"], head_steps=got.get("head_steps"),
+                           idle_hours=ap.idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]), pr_board={})
+    assert out.rstrip("\n") == "\t".join(before), (out, before)
+    assert not [c for c in log if c[0] == "gh" and c[1:3] in (("issue", "view"), ("pr", "view"))], log
+
+
+def test_c4_a_pull_request_that_closes_no_issue_reads_no_board(ap, monkeypatch, capsys):
+    """C4: with no closing issue nobody was asked: nothing is read for it."""
+    log = stub(ap, monkeypatch, {"asked": ASKED})
+    out = sweep(ap, monkeypatch, capsys, {"pr": dict(pull(ap), closingIssuesReferences=[]), "issue_labels": ["accepted"], "head_steps": FIX})
+    assert out.split("\t")[0] == "continue", out
+    assert not [c for c in log if c[0] == "board"], log
