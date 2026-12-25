@@ -172,7 +172,17 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    A continue that starts no round says why on the item's board, and what
    the next step is (#1304), and the hourly sweep picks up a draft with no
    round, no commit and no board change for 48 hours: a counted round, or
-   the reason on its board. A change it makes under `.github/workflows/`
+   the reason on its board. While the autopilot's question waits for a
+   maintainer's answer (#1709: `asked` on the issue's board, no `answered`,
+   and no comment by someone who decides after it), the hourly sweep starts
+   nothing on its pull request, whatever it shows (a red check at its head,
+   an idle draft, a draft behind main): no round, no re-run, no update, and
+   the board keeps waiting on the question. One whose question cannot be
+   read is held the same way until the next sweep. Once a maintainer
+   answers in words, the round starts as before. A round's end with the
+   question still open keeps the draft a draft, and names the question
+   again on both boards; marking it ready refuses while the question waits.
+   A change it makes under `.github/workflows/`
    is checked and pushed by the engine itself when it widens nothing
    (`no-widening.py workflow-patch`); one that widens is not pushed, and
    its next round gets the widening to drop. No person is asked for it.
