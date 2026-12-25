@@ -2,6 +2,18 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.56.2](https://github.com/DiluxOne/.github/releases/tag/v7.56.2) · 2026-12-25
+
+### Fixes
+
+- a re-run job is the engine's own, never its copy ([#1687](https://github.com/DiluxOne/.github/pull/1687))
+- **autopilot:** an issue GitHub did not link closes with its merge ([#1682](https://github.com/DiluxOne/.github/pull/1682))
+
+### Maintenance
+
+- release v7.56.1 ([#1688](https://github.com/DiluxOne/.github/pull/1688))
+- **deps:** Bump postcss-selector-parser from 7.1.6 to 7.2.1 in /scripts/stylelint ([#1683](https://github.com/DiluxOne/.github/pull/1683))
+
 ## [7.56.1](https://github.com/DiluxOne/.github/releases/tag/v7.56.1) · 2026-12-25
 
 ### Fixes
