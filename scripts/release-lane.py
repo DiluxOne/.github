@@ -675,14 +675,41 @@ def required_checks(repo, number, run=sh):
     return json.loads(out or "[]")
 
 
+# #1702: what GitHub says of a pull request it can merge now. `BLOCKED` also
+# covers a required check it has not reported yet (the review's, which starts
+# once the pull request's own run ended).
+MERGEABLE = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
+# How many times the lane asks for one merge before it says so and stops.
+MERGE_ASKS = 3
+
+
+def merge_pending(repo, number, run=sh):
+    """Whether the merge asked for pull request NUMBER still stands (#1702):
+    it is in the merge queue, or has auto-merge on. None when it could not
+    be read, which is never taken for a merge called off."""
+    owner, _, name = repo.partition("/")
+    query = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p)"
+             "{isInMergeQueue autoMergeRequest{enabledAt}}}}")
+    try:
+        got = json.loads(run("gh", "api", "graphql", "-f", f"query={query}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"p={number}"))
+        pull = got["data"]["repository"]["pullRequest"]
+        return bool(pull["isInMergeQueue"] or pull["autoMergeRequest"])
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        return None
+
+
 def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expect=""):
     """The release pull request merged by the lane itself, never by
     auto-merge (#798: it changes only CHANGELOG.md, which the review floors
     to `risk:high`, and the auto-merge decision never merges that): once
     its required checks pass at the head first seen and every other check
-    there finished, `gh pr merge --squash --match-head-commit`, once, which
-    merges or queues in the merge queue and never goes past either; then
-    waited for until it merged. One that is BEHIND main (main moved while
+    there finished, and GitHub says it can merge (MERGEABLE, #1702: a required
+    check not reported yet blocks it), `gh pr merge --squash
+    --match-head-commit`, which merges or queues in the merge queue and
+    never goes past either; then waited for until it merged. A merge called
+    off (out of the queue with auto-merge off, on two polls in a row) is
+    asked for again once its checks are read again, MERGE_ASKS times at
+    most. One that is BEHIND main (main moved while
     it waited, #925) is brought up to date first (`gh pr update-branch`,
     once per move of main): the head that update makes is the one it
     follows, its checks waited for again. Returns the merge commit. Raises
@@ -692,6 +719,7 @@ def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expec
     GitHub shows it on the pull request (a reused one may show its old head
     a moment after a force push, #925), it is waited for, not followed."""
     head, waited, queued, why, settled, updating = "", 0, False, "its checks did not finish", None, False
+    asks = off = 0
     while True:
         view = json.loads(run("gh", "pr", "view", number, "--repo", repo, "--json", "mergedAt,mergeCommit,state,headRefOid,mergeStateStatus,statusCheckRollup") or "{}")
         if view.get("mergedAt"):
@@ -709,6 +737,12 @@ def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expec
             # The head the lane's own update made (#925): followed, and its
             # checks waited for again.
             head, updating, settled = seen, False, None
+        if queued:
+            # Two polls in a row: GitHub may show neither for a moment, right
+            # after the merge is asked for or as it lands.
+            off = off + 1 if merge_pending(repo, number, run) is False else 0
+            if off >= 2:
+                queued, off = False, 0
         if not queued and head and not updating and str(view.get("mergeStateStatus") or "").upper() == "BEHIND":
             # Main moved while it waited (#925): GitHub merges main into it
             # (a commit it makes and signs), once per move of main.
@@ -726,12 +760,18 @@ def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expec
             # registered them yet: a finished rollup is trusted then only
             # when the next poll finds the same one, still with none.
             done = sorted(str(c.get("name") or c.get("context")) for c in rollup) if rollup and not pending else None
-            if done is not None and (required or done == settled):
+            state = str(view.get("mergeStateStatus") or "").upper()
+            ready = done is not None and (required or done == settled)
+            if ready and (not state or state in MERGEABLE):
+                if asks >= MERGE_ASKS:
+                    raise RuntimeError(f"the merge of the release pull request #{number} was asked for {asks} times and called off each time: nothing tagged")
+                asks += 1
                 run("gh", "pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
                 queued, why = True, "it did not merge from the merge queue"
             else:
                 settled = done if not required else None
                 why = (f"its check {pending[0]} did not finish" if pending
+                       else f"GitHub did not let it merge ({state})" if ready
                        else "it reported no required check yet" if done is not None else "it reported no check")
         if waited >= minutes * 60:
             raise RuntimeError(f"the release pull request #{number} did not merge in {minutes} minutes: {why}; nothing tagged")
