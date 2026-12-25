@@ -168,7 +168,16 @@
   autopilot.py scrub FILE    redact tokens and keys in a transcript, in place
   autopilot.py decide        whether a pull request the autopilot opened may
                              merge on its own (gate G7); prints why; exit 0
-                             when it may
+                             when it may. ELSEWHERE (#1641): a file of the
+                             states elsewhere-read printed
+  autopilot.py elsewhere-read  the states of the issues the sealed Spec
+                             places in another repository of the
+                             organisation (#1641), as JSON, read with the
+                             token in GH_TOKEN
+  autopilot.py elsewhere-wait  decide's refusal WHY at HEAD that waits on
+                             another repository's issue, written on PR's
+                             board (#1641); exit 1 when WHY is no such wait,
+                             2 when the board cannot be written
   autopilot.py dependabot-decide
                              whether Dependabot's pull request of a product
                              may merge on its evidence (#1467; COMMITS, its
@@ -1277,6 +1286,53 @@ def elsewhere_waits(board, head):
     board = board if isinstance(board, dict) else {}
     wait = board.get("elsewhere_wait") if isinstance(board.get("elsewhere_wait"), dict) else {}
     return bool(head) and wait.get("head") == head and board.get("decision") == "elsewhere"
+
+
+ELSEWHERE_QUERY = """query($o: String!, $n: String!, $i: Int!) {
+  repository(owner: $o, name: $n) { issue(number: $i) { state stateReason
+    timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { merged } } } } } } }
+}"""
+
+
+def elsewhere_state(data):
+    """{"state", "reason", "merged_pr"} of one placed issue from
+    ELSEWHERE_QUERY's answer DATA (#1641): GitHub's structured fields only,
+    never its text; the closer of its last ClosedEvent a merged pull
+    request. None when DATA holds no issue. Pure."""
+    issue = (((data or {}).get("data") or {}).get("repository") or {}).get("issue") if isinstance(data, dict) else None
+    if not isinstance(issue, dict) or not issue.get("state"):
+        return None
+    nodes = ((issue.get("timelineItems") or {}).get("nodes") or [])
+    closer = ((nodes[-1] if nodes else {}) or {}).get("closer") or {}
+    return {"state": str(issue["state"]), "reason": issue.get("stateReason"),
+            "merged_pr": closer.get("__typename") == "PullRequest" and closer.get("merged") is True}
+
+
+def elsewhere_read(placed, org_name, run=None):
+    """The states of the issues PLACED names (#1641, `elsewhere-read`):
+    {id: {"url", "state", "reason", "merged_pr"}}, one GraphQL query per
+    issue of the organisation (ORG_NAME), its owner, name and number
+    checked before the call and passed as variables. A place outside the
+    organisation, with no issue, or malformed is not read (elsewhere_verdict
+    says why); one whose read fails is left out, so it "could not be read".
+    RUN: gh, for the self-test."""
+    run = run or gh
+    out = {}
+    for cid, place in (placed or {}).items():
+        repo, number = str((place or {}).get("repo") or ""), (place or {}).get("issue")
+        if (not OWNER_NAME.match(repo) or ".." in repo or not str(number or "").isdigit()
+                or repo.split("/", 1)[0].lower() != str(org_name or "").lower()):
+            continue
+        owner, name = repo.split("/", 1)
+        try:
+            got = elsewhere_state(json.loads(run("api", "graphql", "-f", f"query={ELSEWHERE_QUERY}", "-f", f"o={owner}", "-f", f"n={name}",
+                                                 "-F", f"i={int(number)}") or "{}"))
+        except (RuntimeError, ValueError, TypeError) as err:
+            print(f"::warning::{cid}'s issue in {repo} could not be read ({str(err)[:200]}).", file=sys.stderr)
+            continue
+        if got is not None:
+            out[cid] = {"url": elsewhere_url(place), **got}
+    return out
 
 
 def elsewhere_states(path):
@@ -12444,6 +12500,22 @@ Clamp the value in Sum::add.
     check("#1641 elsewhere_verdict: met, waits and each reason not met",
           (met1641, waits1641, [i for i, _ in unmet1641]),
           (["C1"], [("C4", "https://github.com/Ox/x/issues/5")], ["C2", "C3", "C5", "C6"]))
+    read1641 = []
+
+    def run1641(*args):
+        read1641.append(args)
+        if "n=down" in args:
+            raise RuntimeError("HTTP 502")
+        return json.dumps({"data": {"repository": {"issue": {"state": "CLOSED", "stateReason": "COMPLETED", "timelineItems": {
+            "nodes": [{"closer": {"__typename": "PullRequest", "merged": True}}]}}}}})
+    check("#1641 elsewhere_read: the organisation's issues only, one query each, a failed read left out",
+          (elsewhere_read({"C1": {"repo": "Ox/x", "issue": 3}, "C2": {"repo": "acme/x", "issue": 4}, "C3": {"repo": "Ox/x", "issue": None},
+                           "C4": {"repo": "Ox/down", "issue": 5}}, "ox", run1641), len(read1641)),
+          ({"C1": {"url": "https://github.com/Ox/x/issues/3", "state": "CLOSED", "reason": "COMPLETED", "merged_pr": True}}, 2))
+    check("#1641 elsewhere_state: an issue closed by a commit is no merged pull request; no issue is none",
+          (elsewhere_state({"data": {"repository": {"issue": {"state": "CLOSED", "stateReason": "COMPLETED", "timelineItems": {
+              "nodes": [{"closer": {"__typename": "Commit"}}]}}}}})["merged_pr"], elsewhere_state({"data": {"repository": None}})),
+          (False, None))
     w1641 = _load("waiting_1641", "waiting.py")
     check("#1641 C4 stop_pairs: the stop waits on a maintainer as waiting.py says of needs-human; the sweep's record keeps the update's waits",
           (stop_pairs("g6", "r", "h", wait=True)["waits"], "waits" in stop_pairs("g6", "r", "h")),
@@ -19396,6 +19468,12 @@ def main(argv):
             update_why=update_why, switch=os.environ.get("SWITCH", ""), trusted=os.environ.get("TRUSTED", ""))
         print(why)
         return 2 if not handled else 0 if ok else 1
+    if argv[:1] == ["elsewhere-read"]:
+        # #1641: the states of the issues the sealed Spec of BODY places in
+        # another repository of the organisation, as JSON, for decide's
+        # ELSEWHERE; the token in GH_TOKEN is used for this read alone.
+        print(json.dumps(elsewhere_read(schema.elsewhere_of(body), org.ORG)))
+        return 0
     if argv[:1] == ["elsewhere-wait"]:
         # #1641, for auto-merge.yml: decide's refusal WHY at HEAD, when it
         # waits on another repository's issue, on PR's board (exit 0); exit
