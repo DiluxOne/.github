@@ -5104,6 +5104,17 @@ def split_end(split, pr):
     return not pr and split in ("propose", "reopen", "parts")
 
 
+_SPLIT = {}
+
+
+def split_has_parts(split):
+    """split.py's has_parts, the one answer to whether a board's SPLIT has
+    parts (its rows, or `parts_elsewhere`: review of #1700). Pure."""
+    if "mod" not in _SPLIT:
+        _SPLIT["mod"] = _load("split_has_parts", "split.py")
+    return _SPLIT["mod"].has_parts(split)
+
+
 def split_candidate(issue, state):
     """#1357: whether next-step asks split.py to decide on the issue: a
     Feature, not a sub-issue (a part, or a decision's, the delegated lane),
@@ -5188,7 +5199,12 @@ def next_step(state):
         # #1357: a parent split into parts opens no pull request of its
         # own: its parts carry the work (split.py), and it waits on them.
         split = state.get("split")
-        if isinstance(split, dict) and split.get("parts"):
+        if split_has_parts(split) and not split.get("parts"):
+            # Review of #1700: a hidden split with no part here; its record,
+            # in a private repository, orders the parts and closes it.
+            return wait("parts", "its parts", "split into parts in other repositories of its family: the parent opens no pull request, "
+                        "and closes once each criterion holds on main")
+        if split_has_parts(split):
             left = [str(r.get("key")) for r in split["parts"] if isinstance(r, dict) and r.get("state") not in ("merged", "dropped")]
             return wait("parts", ", ".join(left) or "its end", "split into parts, each its own sub-issue and pull request: the parent opens none, "
                         + (f"and waits on {', '.join(left)}" if left else "and closes once each criterion holds on main"))
@@ -13090,7 +13106,7 @@ def close_unlinked_step(pr, default, issue, events, board, intact):
         return "", "its merge was reverted"
     if not intact:
         return "", "its board was edited by hand"
-    if ((board or {}).get("split") or {}).get("parts"):
+    if split_has_parts((board or {}).get("split")):
         return "", "it was split into parts, and closes once each criterion holds"
     merged = pr.get("mergedAt") or ""
     if not merged or any(e.get("event") == "reopened" and (e.get("created_at") or "") > merged for e in events or []):

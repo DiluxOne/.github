@@ -1326,7 +1326,9 @@ jobs:
             # from its row's own repository; the parts themselves start in
             # this pass, as any accepted issue whose blockers are merged.
             # Its limits are the repository's own, which may be lower (#1357).
-            if [ -f .dx-central/scripts/split.py ] && [ "$(jq '.split.parts? // [] | length' <<<"$board")" != 0 ]; then
+            # "Has parts" is split.py's has_parts: rows, or `parts_elsewhere`
+            # on a public parent whose hidden split has no part of its own.
+            if [ -f .dx-central/scripts/split.py ] && jq -e '.split | type == "object" and (((.parts // []) | length) > 0 or .parts_elsewhere == true)' <<<"$board" >/dev/null; then
               repo_conf "$repo"
               [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n's parts are not ordered."; continue; }
               # #1369: parts in other repositories of its family are read and

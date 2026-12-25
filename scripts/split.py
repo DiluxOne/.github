@@ -361,6 +361,17 @@ def reopening(earlier):
     return reopen_scope(earlier, {}) is not None
 
 
+def has_parts(split):
+    """Whether a board's SPLIT says the issue was split into parts: its
+    rows, or `parts_elsewhere` (public_view), the marker a public parent's
+    board holds when its hidden split has no part in its own repository
+    (review of #1700). The one answer to "has parts" that every reader
+    asks (needs, may_write_whole, the `next` and `end` commands,
+    autopilot.py's next_step and close_unlinked_step, the sweep's start
+    pass). Pure."""
+    return isinstance(split, dict) and (bool(split.get("parts")) or split.get("parts_elsewhere") is True)
+
+
 def needs(body, issue_type, parent="", board=None, lim=None, family=None):
     """Whether an issue is split, from its PRD and its Spec. Pure. Returns
     (decide, why): `skip` (not one to split: a Bug, Docs or Task, a part or
@@ -373,7 +384,7 @@ def needs(body, issue_type, parent="", board=None, lim=None, family=None):
     today)."""
     lim = lim or limits()
     split = (board or {}).get("split") if isinstance(board, dict) else None
-    if isinstance(split, dict) and split.get("parts"):
+    if has_parts(split):
         return "parts", "its parts are open: the parent opens no pull request of its own"
     if isinstance(split, dict) and split.get("decided") == "opening":
         # A run that failed half way through opening: the proposal stored
@@ -712,7 +723,7 @@ def may_write_whole(split):
     split being opened or open, whose parts carry the work. Pure."""
     if not isinstance(split, dict):
         return True
-    return not split.get("parts") and split.get("decided") != "opening"
+    return not has_parts(split) and split.get("decided") != "opening"
 
 
 def propose(ask, body, lim=None):
@@ -831,8 +842,14 @@ def part_body(parent_body, proposal, pid, parent_ref, private=(), home=""):
 
 # --- the record: the parent's board key and its table -------------------------
 
+class PublicTextRefused(ValueError):
+    """public_text's refusal: a public text names a private repository of
+    the family. Its own type, so that a caller tells it from any other
+    ValueError (a parse, an int()): review of #1700."""
+
+
 def public_text(text, family, what="a public text"):
-    """TEXT, refused (ValueError) when it names any private repository of
+    """TEXT, refused (PublicTextRefused) when it names any private repository of
     the FAMILY: the one door of every text a public repository receives
     (#1369 C4). Fails closed on its `owner/name` (so a URL or a reference
     to it too); its name alone only as code (between backticks) or as a
@@ -854,7 +871,7 @@ def public_text(text, family, what="a public text"):
         elif re.search(rf"(?:(?<=/){name}(?![a-z0-9._-])|{token}(?=/[a-z0-9._-]))", low):
             how = "as a path"
         if how:
-            raise ValueError(f"{what} names a private repository of the family {how}: nothing opens")
+            raise PublicTextRefused(f"{what} names a private repository of the family {how}: nothing opens")
     return text
 
 
@@ -879,7 +896,9 @@ def public_split(split, private):
 def public_view(rec, home, private):
     """What the public parent's board holds of a split whose other parts
     are private (#1369 C4): `private: true` and its own repository's rows,
-    a blocker in a private repository said as such. Pure."""
+    a blocker in a private repository said as such. With no row of its own,
+    `parts_elsewhere: true` (has_parts): that parts exist, never where nor
+    how many (review of #1700). Pure."""
     hidden = {str(x).lower() for x in private or ()}
     rows = []
     for r in rec.get("parts") or []:
@@ -889,6 +908,8 @@ def public_view(rec, home, private):
         rows.append(r)
     mine = {r["key"] for r in rows}
     out = {"decided": "split", "private": True, "parts": rows, "extra_parts": 0}
+    if not rows:
+        out["parts_elsewhere"] = True
     if rec.get("carrier") in mine:
         out.update(carrier=rec["carrier"], flow_test=rec.get("flow_test") or "")
     return out
@@ -1312,8 +1333,8 @@ def finish_extra(split, io):
     home = io.get("home") or (split["parts"][0]["repo"] if split.get("parts") else "")
     base = io.get("board_repo") or home
     have = io["existing"]() if io.get("existing") else {}
-    found = have.get(pend["title"])
-    if found is not None and same_repo(found, home, base):
+    found = found_in(have, pend["title"], home, base)
+    if found is not None:
         n, linked = number_of(found), True
         m = REF.match(str(found))
         home = m.group(1) if m else base
@@ -1527,6 +1548,27 @@ def number_of(found):
     return int(m.group(2)) if m else int(found)
 
 
+def found_in(have, title, prepo, home):
+    """The sub-issue titled TITLE in PREPO among what `existing` found
+    (HAVE: {title: an entry, or a list of entries in different
+    repositories, add_found}), else None: two sub-issues with the same
+    title in different repositories are never taken for one another
+    (review of #1700). Pure."""
+    got = (have or {}).get(title)
+    for f in got if isinstance(got, list) else ([] if got is None else [got]):
+        if same_repo(f, prepo, home):
+            return f
+    return None
+
+
+def add_found(have, title, found):
+    """HAVE with FOUND under TITLE, beside one of the same title already
+    there (a list), never over it. Returns HAVE."""
+    got = have.get(title)
+    have[title] = found if got is None else [*(got if isinstance(got, list) else [got]), found]
+    return have
+
+
 def same_repo(found, prepo, home):
     """Whether a sub-issue `existing` found (a number: the parent's
     repository; else its `owner/repo#n`) is in PREPO. Pure."""
@@ -1590,13 +1632,16 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
     # proposal gives the same titles, so they are found, never opened twice.
     have = io["existing"]() if "existing" in io else {}
     if hidden and "record_existing" in io:
-        have.update(io["record_existing"]())
+        for t, f in io["record_existing"]().items():
+            for x in f if isinstance(f, list) else [f]:
+                add_found(have, t, x)
     for pid in order(proposal):
         p = next(x for x in proposal["parts"] if str(x["id"]) == pid)
         title = part_title(parent.get("title"), p)
         prepo = repos[pid]
-        if title in have and same_repo(have[title], prepo, repo):
-            opened[pid] = number_of(have[title])
+        f = found_in(have, title, prepo, repo)
+        if f is not None:
+            opened[pid] = number_of(f)
             continue
         body = part_body(parent["body"], proposal, pid, ref, private, repo)
         if prepo.lower() == repo.lower():
@@ -1717,7 +1762,11 @@ def _gh_io(repo, number, record_repo=""):
         hrepo, hn = rec_at["at"]
         subs = json.loads(gh("api", f"repos/{hrepo}/issues/{hn}/sub_issues?per_page=100") or "[]")
         dep = _load("depends_split", "depends.py")
-        return {s["title"]: ref_of(dep.repo_of(s, hrepo), s["number"]) for s in subs if isinstance(s, dict) and s.get("title")}
+        out = {}
+        for s in subs:
+            if isinstance(s, dict) and s.get("title"):
+                add_found(out, s["title"], ref_of(dep.repo_of(s, hrepo), s["number"]))
+        return out
 
     def existing():
         subs = json.loads(gh("api", f"repos/{repo}/issues/{number}/sub_issues?per_page=100") or "[]")
@@ -1726,7 +1775,7 @@ def _gh_io(repo, number, record_repo=""):
         for s in subs:
             if isinstance(s, dict) and s.get("title"):
                 where = dep.repo_of(s, repo)
-                out[s["title"]] = int(s["number"]) if where.lower() == repo.lower() else ref_of(where, s["number"])
+                add_found(out, s["title"], int(s["number"]) if where.lower() == repo.lower() else ref_of(where, s["number"]))
         return out
 
     def blocked(n):
@@ -1940,7 +1989,7 @@ def main(argv):
             whole["candidates"] = [c for c in whole.get("candidates") or [] if str(c.get("repo")).lower() not in hidden]
             try:
                 public_text(json.dumps(whole), fam)
-            except ValueError:
+            except PublicTextRefused:
                 whole["why"] = "a repository of its family is private: the reasons stay with it"
                 whole.pop("candidates", None)
         board_set(repo, number, split=whole)
@@ -1991,7 +2040,7 @@ def main(argv):
             # else its last `accepted` read from its events.
             rec = open_parts(io, repo, number, parent, proposal, earlier, doc.get("members"),
                              home, os.environ.get("ACCEPTOR") or io["acceptor"]())
-        except ValueError as exc:
+        except PublicTextRefused as exc:
             # #1369 C4: a public text that names a private repository. Its
             # refusal (which text, and why, never the name) is what the
             # parent's board then says (review of #1700): exit 3.
@@ -2017,7 +2066,7 @@ def main(argv):
         if split.get("private"):
             print(f"{repo}#{number}'s parts are ordered from its record, in a private repository.")
             return 0
-        if not split.get("parts"):
+        if not has_parts(split):
             print(f"{repo}#{number} has no parts.")
             return 0
         split["parent_cost"] = float(board.get("cost_usd") or 0)
