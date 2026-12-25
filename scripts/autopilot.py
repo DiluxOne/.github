@@ -12250,9 +12250,8 @@ def unlinked_pr(repo, number, read=None):
     return min(mine, default=None)
 
 
-# How many of the autopilot's merged pull requests, the latest opened first,
-# close_unlinked reads.
-MERGED_PRS_CAP = 100
+# How many days back close_unlinked reads the autopilot's merged pull requests.
+MERGED_DAYS = 14
 
 
 def close_unlinked_step(pr, default, issue, events, board, intact):
@@ -12283,13 +12282,16 @@ def close_unlinked_step(pr, default, issue, events, board, intact):
 
 def close_unlinked(repo):
     """The sweep's `close-unlinked` (#1680): each open issue of REPO that a
-    merged autopilot pull request closes and GitHub did not link is closed
+    merged autopilot pull request (MERGED_DAYS) closes and GitHub did not link is closed
     as completed, with the pull request's link (close_unlinked_step).
     Returns the issues it could not close; raises when the merged pull
     requests cannot be read."""
     fields = ",".join(dict.fromkeys(("number", "url", "mergedAt", "baseRefName", *CLOSING_FIELDS)))
-    prs = json.loads(gh("pr", "list", "--repo", repo, "--state", "merged", "--label", "autopilot", "--json", fields,
-                        "--limit", str(MERGED_PRS_CAP)) or "[]")
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=MERGED_DAYS)).strftime("%Y-%m-%d")
+    prs = json.loads(gh("pr", "list", "--limit", str(OPEN_PRS_CAP), "--repo", repo, "--state", "merged", "--label", "autopilot",
+                        "--search", f"merged:>={since}", "--json", fields) or "[]")
+    if len(prs) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the autopilot's pull requests merged since {since} reached the cap of {OPEN_PRS_CAP}: the rest are not read.")
     mine = [p for p in prs if not p.get("closingIssuesReferences") and closing_refs(p)]
     if not mine:
         return []

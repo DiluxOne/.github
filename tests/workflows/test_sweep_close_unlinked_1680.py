@@ -92,6 +92,12 @@ def test_c5_unread_merged_pull_requests_close_nothing_and_say_so(monkeypatch, ca
     assert code == 1 and closed == [] and "::error::" in capsys.readouterr().out
 
 
+def test_a_list_that_reaches_the_cap_says_so(monkeypatch, capsys):
+    monkeypatch.setattr(ap, "OPEN_PRS_CAP", 1)
+    assert sweep(monkeypatch, [pull(body="No issue.")]) == (0, [])
+    assert "::warning::o/r: the autopilot's pull requests merged since" in capsys.readouterr().out
+
+
 def test_one_that_cannot_be_closed_fails_the_pass_and_the_next_one_goes_on(monkeypatch, capsys):
     other = pull(number=601, body="Closes #595", headRefName="fix/595-a-store")
     code, closed = sweep(monkeypatch, [pull(), other], refused=("594",))
