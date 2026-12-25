@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1706,
+  "prd_sha256": "c4290aea4702e92b071d727ae480cc6ec612bf42a8736768f038487a30bfae6e",
+  "prd": "### Problem\n\nA finished pull request waits for ever over one failure of the queue, and nobody is told.\n\n### Scope\n\n- What the hourly sweep does with an autopilot pull request the merge queue dropped at its current head.\n- The documentation that says the `dequeued` event starts it in the products.\n\n### Out of scope\n\n- The unstable test of diluxone-fm.\n- Moving the products off the required workflow.\n- The other activity types `org-pull-request.yml` declares and GitHub ignores.\n\n### Acceptance criteria\n\nC1: Given a ready autopilot pull request the merge queue dropped at its current head on a failed check, when the sweep looks at it, then it starts the queue's fix round, with the failed jobs of its last merge group.\nC2: Given one dropped at its current head with no failed check of its own, when the sweep looks at it, then it goes back to the merge queue at that head.\nC3: Given one a person took out of the merge queue, when the sweep looks at it, then it stays out, as today.\nC4: Given a drop the engine already answered, or a pull request whose head moved after the drop, when the sweep looks at it, then it does nothing more for that drop.\nC5: Given a pull request that is in the merge queue or never was, when the sweep looks at it, then it does what it does today.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T07:54:47Z",
+  "policy": "DiluxOne/.github@d8834b2590e43815e92a87e7054155ebc6ec4e6b",
+  "how": "own-bug"
+}
