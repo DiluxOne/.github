@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1729,
+  "prd_sha256": "5c6b8f62092a0121c293c5ce2cb899b19a1282a45668a5684fb8a3c549c18b38",
+  "prd": "### Problem\n\nA finished pull request waits for ever because one start was lost, and nobody is told.\n\n### Scope\n\n- When the hourly sweep takes a merge queue's drop as answered.\n\n### Out of scope\n\n- What the round itself does.\n- Drops answered by GitHub's `dequeued` event.\n\n### Acceptance criteria\n\nC1: Given a drop whose round was asked for more than an hour ago and never took it, when the sweep looks at the pull request at the same head, then it asks for the round again.\nC2: Given a drop whose round was asked for less than an hour ago, when the sweep looks at it, then it does nothing more.\nC3: Given a drop whose round took it, when the sweep looks at it, then it does nothing more, as today.\nC4: Given a drop asked for five times that no round took, when the sweep looks at it, then it does not ask again.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T21:25:56Z",
+  "policy": "DiluxOne/.github@0124719f89f8f688099c212ace007ce47532b0c3",
+  "how": "own-bug"
+}
