@@ -13,7 +13,7 @@ import importlib.util
 import json
 
 import pytest
-from split_fx import family, family_prd, github, offer_and_use
+from split_fx import requires, family, family_prd, github, offer_and_use
 from steps import ROOT
 
 
@@ -33,6 +33,7 @@ SECRETS = ("vault", "fmt_date changes its format", "fmt_date gives ISO dates", "
 
 
 def private_split():
+    requires(split, "open_parts", "family", "record_repo")
     proposal = offer_and_use(lib="o/vault", app="o/app")
     io, calls, boards, made = github()
     records, links = [], []
@@ -67,6 +68,7 @@ def test_no_public_text_names_the_private_repository_or_says_what_its_part_does(
 
 
 def test_public_text_fails_closed():
+    requires(split, "public_text")
     with pytest.raises(ValueError):
         split.public_text("Part P1 in o/vault", FAMILY)
     with pytest.raises(ValueError):
@@ -75,6 +77,7 @@ def test_public_text_fails_closed():
 
 
 def test_a_public_text_naming_it_opens_nothing():
+    requires(split, "open_parts", "family", "record_repo")
     proposal = offer_and_use(lib="o/vault", app="o/app")
     proposal["contracts"][0]["shape"] = "fmt_date(d) -> str, as o/vault keeps it"
     io, calls, boards, made = github()
@@ -86,6 +89,8 @@ def test_a_public_text_naming_it_opens_nothing():
 
 
 def test_the_lane_accepts_the_private_part_from_the_public_parents_acceptance():
+    requires(autonomy, "delegated_accepts", "may_accept", "read_origin")
+    requires(split, "record_body")
     origin = {"number": 7, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/app"},
               "labels": {"nodes": [{"name": "accepted"}]},
               "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "boss"}}]}}

@@ -7,6 +7,7 @@ refuse only an edit by someone other than DX_BOT_LOGIN. Written from the report
 as the reproduction's writer would (#376).
 """
 import importlib.util
+import inspect
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +47,10 @@ def accepts(issue, monkeypatch):
     monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot")
     autonomy = load("autonomy")
     lane = {"origin": {"parent": True, "app": "dilux-bot"}}
-    return autonomy.delegated_accepts("delegated", lane, issue, "DiluxOne/dilux-agentic-workflow", lambda repo, who, n: True)
+    # #1369 C3: in another repository than its parent's, the lane reads whether
+    # the parent's acceptor decides there; here they do.
+    assert "may_accept" in inspect.signature(autonomy.delegated_accepts).parameters, "the lane reads no acceptor's rights in the sub-issue's repository"
+    return autonomy.delegated_accepts("delegated", lane, issue, "DiluxOne/dilux-agentic-workflow", may_accept=lambda repo, who, n: True)
 
 
 def test_the_delegated_lane_accepts_a_sub_issue_edited_after_its_link_only_by_the_bot(monkeypatch):

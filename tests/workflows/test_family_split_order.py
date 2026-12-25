@@ -9,7 +9,7 @@ proposal and refuses one whose user does not wait on the owner, and
 owner's, across repositories."""
 import importlib.util
 
-from split_fx import family, family_prd, github, offer_and_use
+from split_fx import requires, family, family_prd, github, offer_and_use
 from steps import ROOT
 
 spec = importlib.util.spec_from_file_location("split_fam_c1", ROOT / "scripts" / "split.py")
@@ -21,6 +21,7 @@ BODY = family_prd(2)
 
 
 def test_a_small_prd_of_a_family_is_split_among_its_repositories():
+    requires(split, "needs", "family")
     assert split.needs(BODY, "Feature", "", {}, family=FAMILY)[0] == "family"
     # A family of one, or none, is as today: two criteria are coded whole.
     assert split.needs(BODY, "Feature", "", {}, family=family("o/app"))[0] == "whole"
@@ -30,6 +31,7 @@ def test_a_small_prd_of_a_family_is_split_among_its_repositories():
 
 
 def test_both_have_a_part_and_the_one_that_offers_it_blocks_the_other():
+    requires(split, "check", "family", "own")
     proposal = offer_and_use()
     assert split.check(proposal, ["C1", "C2"], family=FAMILY, own="o/app") == []
     io, calls, _, made = github()
@@ -48,6 +50,7 @@ def test_both_have_a_part_and_the_one_that_offers_it_blocks_the_other():
 
 
 def test_a_user_that_does_not_wait_on_the_owner_is_refused():
+    requires(split, "check", "family", "own")
     proposal = offer_and_use()
     proposal["parts"][1]["depends_on"] = []
     reasons = split.check(proposal, ["C1", "C2"], family=FAMILY, own="o/app")

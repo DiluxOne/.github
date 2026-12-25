@@ -1,6 +1,7 @@
 """Fixtures of the split's tests (#1357): the draft job's step run as the
 runner does, the real scripts/split.py and its readers, every other helper
 and `gh` stood in. Not a test file: pytest collects only `test_*.py`."""
+import inspect
 import json
 import os
 
@@ -122,3 +123,17 @@ def github(home="o/app", accepts=None):
 
 
 __all__ += ["family", "family_prd", "offer_and_use", "github"]
+
+
+def requires(mod, name, *params):
+    """MOD's function NAME, asserted to exist and to take PARAMS (#1369): a
+    test of what the change adds fails on this assertion where it is not
+    there, never on a TypeError or an AttributeError."""
+    fn = getattr(mod, name, None)
+    assert callable(fn), f"#1369: {name} is missing"
+    missing = [p for p in params if p not in inspect.signature(fn).parameters]
+    assert not missing, f"#1369: {name} takes no {', '.join(missing)}"
+    return fn
+
+
+__all__ += ["requires"]

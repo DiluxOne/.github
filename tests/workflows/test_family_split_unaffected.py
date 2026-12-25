@@ -10,7 +10,7 @@ record and the parent's board list the two not affected with their reason;
 import importlib.util
 import json
 
-from split_fx import family, family_prd, github, offer_and_use
+from split_fx import requires, family, family_prd, github, offer_and_use
 from steps import ROOT
 
 spec = importlib.util.spec_from_file_location("split_fam_c2", ROOT / "scripts" / "split.py")
@@ -23,6 +23,7 @@ IDS = ["C1", "C2"]
 
 
 def test_the_two_not_affected_are_listed_with_their_reason_and_get_no_issue():
+    requires(split, "check", "family", "own")
     proposal = offer_and_use(others=("o/docs", "o/cli"))
     assert split.check(proposal, IDS, family=FAMILY, own="o/app") == []
     io, calls, boards, made = github()
@@ -41,6 +42,7 @@ def test_the_two_not_affected_are_listed_with_their_reason_and_get_no_issue():
 
 
 def test_a_statement_that_misses_or_repeats_a_repository_or_gives_no_reason_is_refused():
+    requires(split, "check", "family", "own")
     proposal = offer_and_use(others=("o/docs",))
     assert "o/cli is not said affected or not" in split.check(proposal, IDS, family=FAMILY, own="o/app")
     proposal = offer_and_use(others=("o/docs", "o/cli", "o/cli"))
@@ -57,6 +59,7 @@ def test_a_statement_that_misses_or_repeats_a_repository_or_gives_no_reason_is_r
 
 
 def test_only_its_own_repository_affected_and_small_is_coded_whole_with_the_statement():
+    requires(split, "verdict", "family", "own")
     answer = {"repositories": [{"repo": "o/app", "affected": True, "by": "its pages"}]
               + [{"repo": r, "affected": False, "why": f"{r} shows no date"} for r in ("o/lib", "o/docs", "o/cli")],
               "parts": [{"id": "P1", "repo": "o/app", "title": "t", "slice": "s", "criteria": IDS, "depends_on": [], "offers": [], "uses": []}],

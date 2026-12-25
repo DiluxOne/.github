@@ -10,7 +10,7 @@ injected reader); and scripts/split.py's `open_parts`, which labels such a
 part `awaiting-acceptance` and asks that repository's deciders once."""
 import importlib.util
 
-from split_fx import family_prd, github, offer_and_use
+from split_fx import requires, family_prd, github, offer_and_use
 from steps import ROOT
 
 
@@ -39,6 +39,7 @@ def part(repo_of_parent="o/app"):
 
 
 def accepts(issue, repository, decides):
+    requires(autonomy, "delegated_accepts", "may_accept")
     asked = []
 
     def may(repo, who, number):
@@ -68,6 +69,7 @@ def test_a_part_in_its_parents_repository_asks_nothing():
 
 
 def test_the_parts_open_with_no_second_acceptance_where_the_acceptor_decides():
+    requires(split, "open_parts", "acceptor")
     io, calls, _, made = github(accepts=lambda repo: True)
     rec = split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": family_prd(2)}, offer_and_use())
     assert not [c for c in calls if c[0] == "ask"]
@@ -76,6 +78,7 @@ def test_the_parts_open_with_no_second_acceptance_where_the_acceptor_decides():
 
 
 def test_the_part_where_the_acceptor_does_not_decide_asks_its_maintainer_once():
+    requires(split, "open_parts", "acceptor")
     io, calls, _, made = github(accepts=lambda repo: repo == "o/app")
     rec = split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": family_prd(2)}, offer_and_use())
     lib = next(r for r in rec["parts"] if r["repo"] == "o/lib")
@@ -89,5 +92,6 @@ def test_the_part_where_the_acceptor_does_not_decide_asks_its_maintainer_once():
 
 
 def test_the_ask_names_the_part_and_who_decides_there():
+    requires(split, "acceptance_wait")
     wait = split.acceptance_wait("o/lib", 21, "boss")
     assert "https://github.com/o/lib/issues/21" in wait["what"] and "`accepted`" in wait["what"] and "@​boss" in wait["what"]

@@ -81,7 +81,7 @@ def board(tmp_path, monkeypatch, issue, decides=True):
     # #1369 C3: the sub-issue is in another repository than its parent's,
     # so whether its acceptor decides there is read too (deciders.py).
     import autonomy
-    monkeypatch.setattr(autonomy, "may_accept_live", lambda repo, who, number="": decides)
+    monkeypatch.setattr(autonomy, "may_accept_live", lambda repo, who, number="": decides, raising=False)
     puts = []
     waits = waiting.update("DiluxOne/diluxone-slider-wordpress", 70, ["soydiloreto"], read=pull_request, put=lambda *a: puts.append(a))
     return waiting, waits, log
