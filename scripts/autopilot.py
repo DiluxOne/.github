@@ -2849,6 +2849,58 @@ def kept_rereview(repo, n, head, base, board):
     return True
 
 
+def empty_range_verdict(board, record, commit, head):
+    """#1539: whether the verdict at HEAD judged the description against an
+    empty incremental range (before v7.51.2's `empty_range`, #1532), so a
+    whole review of the pull request is asked for again: `rereview` when
+    BOARD (intact) holds `description_mismatch_head` = HEAD (the cheap gate,
+    written by the decision), RECORD (record_at HEAD: dilux-bot's only) has
+    `mode` incremental and `description_matches` false, and COMMIT (HEAD's,
+    `repos/{repo}/commits/{head}`) has one parent and changes no file; not
+    again at a head already asked (`empty_rereview_head`). `unread` past the
+    gate when the commit could not be read (None; comments that cannot be
+    read raise in the caller); "" otherwise, no RECORD (None) included.
+    Pure."""
+    board = board if isinstance(board, dict) else {}
+    head = str(head or "")
+    if not head or board.get("description_mismatch_head") != head or board.get("empty_rereview_head") == head:
+        return ""
+    if commit is None:
+        return "unread"
+    if not isinstance(record, dict) or not isinstance(commit, dict) or record.get("sha") != head:
+        return ""
+    if record.get("mode") != "incremental" or record.get("description_matches") is not False:
+        return ""
+    if len(commit.get("parents") or []) != 1 or commit.get("files") != []:
+        return ""
+    return "rereview"
+
+
+def empty_range_rereview(repo, n, head, board, latest_ref):
+    """#1539: the sweep's ask for pull request N at HEAD when its verdict
+    read an empty range (empty_range_verdict): the record and the commit read
+    only past the board's gate, then a full review asked for (rereview_apply,
+    forced), whose new pipeline run decides it on the latest engine (the sync
+    step's lane-settle, #1532), then `empty_rereview_head` and
+    `decision_rerun_head`/`decision_rerun_ref` written, in that order: a failed
+    ask leaves no mark. True when it asked; False when there is nothing to
+    ask. Raises when GitHub cannot be read or written (`unread` too)."""
+    # The board's gate first: no commit given reads `unread` only past it.
+    if empty_range_verdict(board, None, None, head) != "unread":
+        return False
+    pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100", "--paginate", "--slurp") or "[]")
+    record = record_at([c for page in pages if isinstance(page, list) for c in page], head)
+    commit = json.loads(gh("api", f"repos/{repo}/commits/{head}") or "{}")
+    if empty_range_verdict(board, record, commit, head) != "rereview":
+        return False
+    rereview_apply(repo, n, head, pr_json(repo, n, "body").get("body") or "", board, force=True)
+    print(f"#{n}: its description was judged against an empty range at {head[:7]}: a full review is asked for, and its decision follows on the latest engine.")
+    # Decided again at this head for this release: the old decision job
+    # (decision_rerun's) is not re-run over the new review's decision.
+    set_board(repo, n, "pr", empty_rereview_head=head, decision_rerun_head=head, decision_rerun_ref=latest_ref or None)
+    return True
+
+
 PIPELINE_PATH = ".github/workflows/org-pull-request.yml"
 
 
@@ -2934,7 +2986,10 @@ def sweep_decision_rerun(repo, latest_ref):
     review reuses its verdict at the same head), and the board records the
     head and the latest release: a failed decision, or one that asked a
     person (#1477), under an older engine is decided again once per head
-    and release. A board edited by hand re-runs nothing
+    and release. A verdict that judged the description against an empty
+    range (#1539, empty_range_rereview) asks for a whole review first,
+    whose new run decides it on the latest engine, instead of the job's
+    re-run. A board edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     owner, _, name = repo.partition("/")
     nodes = open_pr_nodes(owner, name)
@@ -2979,6 +3034,15 @@ def sweep_decision_rerun(repo, latest_ref):
                 continue
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
             print(f"::warning::#{n}: whether its verdict still holds could not be read, or its review asked for ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+            continue
+        try:
+            # #1539: a verdict that read an empty range is reviewed again,
+            # whole, before the old decision job is re-run (it would reuse it).
+            if not node.get("isCrossRepository") and empty_range_rereview(repo, n, head, st, latest_ref):
+                continue
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{n}: whether its verdict read an empty range could not be read, or its review asked for ({str(err)[:200]}); the next sweep tries again.")
             failed.append(n)
             continue
         what, why = decision_rerun(node, st, latest_ref)
@@ -12149,6 +12213,18 @@ Clamp the value in Sum::add.
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "P / Auto-merge decision", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
     check("#1282 decision_rerun: a red decision with no failure on the board, once per head and release",
           [decision_rerun(red, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1", "decision_rerun_ref": "r2"})], ["rerun", ""])
+    empty_board, empty_rec = {"description_mismatch_head": "h1"}, {"sha": "h1", "mode": "incremental", "description_matches": False}
+    check("#1539 empty_range_verdict: an empty incremental range judged, once per head, the board's gate first",
+          [empty_range_verdict(b, r, c, "h1") for b, r, c in (
+              (empty_board, empty_rec, {"parents": [{}], "files": []}),
+              (empty_board, empty_rec, None),
+              ({}, empty_rec, None),
+              ({**empty_board, "empty_rereview_head": "h1"}, empty_rec, {"parents": [{}], "files": []}),
+              (empty_board, {**empty_rec, "mode": "full"}, {"parents": [{}], "files": []}),
+              (empty_board, empty_rec, {"parents": [{}, {}], "files": []}),
+              (empty_board, empty_rec, {"parents": [{}], "files": [{"filename": "a"}]}),
+              (empty_board, None, {"parents": [{}], "files": []}))],
+          ["rereview", "unread", "", "", "", "", "", ""])
     check("#1282 not_green: names what is not green",
           not_green({"contexts": {"nodes": [{"name": "T", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"},
                                             {"name": "ok", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}), ["T (failure)", "c (pending)"])
