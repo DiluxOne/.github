@@ -16036,7 +16036,9 @@ def dependabot_red_duplicates(issues, mine):
             continue
         kept, close = group[0], []
         for i in group[1:]:
-            close.append((i, []))
+            prs = [p for p in mine or [] if isinstance(p, dict)
+                   and any(int((r or {}).get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+            close.append((i, [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]))
         if close:
             out.append({"key": key, "kept": kept, "close": close})
     return out

@@ -95,3 +95,24 @@ def test_c1_the_lowest_stays_and_the_others_close_as_not_planned(monkeypatch):
     calls = []
     assert ap.dependabot_red_apply(ap.DEPENDABOT_CENTRAL, True, fake_gh(issues, [], calls)) == []
     assert not closes(calls, "issue")
+
+
+def test_c2_the_duplicates_open_autopilot_pull_request_closes_with_the_same_link(monkeypatch):
+    ap = load("autopilot_1718_c2")
+    offline(ap, monkeypatch)
+    issues = [lane_issue(ap, 30, 20, A1), lane_issue(ap, 34, 22, A2)]
+    # The kept issue's own pull request stays; the duplicate's open one closes, its closed one is left.
+    mine = [mine_pr(31, 30), mine_pr(35, 34), mine_pr(33, 34, state="CLOSED")]
+    got = ap.dependabot_red_duplicates(issues, mine)
+    assert [(d["number"], [p["number"] for p in prs]) for d, prs in got[0]["close"]] == [(34, [35])]
+    calls = []
+    assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, mine, calls)) == []
+    prs, done = closes(calls, "pr"), closes(calls, "issue")
+    assert [c[2] for c in prs] == ["35"] and [c[2] for c in done] == ["34"]
+    # The same link, and its branch left as it is.
+    assert prs[0][prs[0].index("--comment") + 1] == done[0][done[0].index("--comment") + 1]
+    assert f"https://github.com/{PRODUCT}/issues/30" in prs[0][-1]
+    assert not any("--delete-branch" in c or "-d" in c for c in prs)
+    assert not any(c[:2] == ("api", "-X") and "DELETE" in c for c in calls)
+    # The pull request closes before its issue.
+    assert calls.index(prs[0]) < calls.index(done[0])
