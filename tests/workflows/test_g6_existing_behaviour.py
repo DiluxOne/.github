@@ -101,3 +101,12 @@ def test_c2_a_marked_test_whose_check_is_not_required_pending_skipped_or_red_is_
     other = {"tests": [{"paths": ["tests/unit/test_export.py"], "check": "checks / Export"}, *DECL["tests"]], "not-tests": []}
     got = dict(ap.criteria_unmet(MARKED, HEAD_FILES, CHANGED, {CHECK: "success"}, [CHECK, "checks / Export"], other, "fix", HEAD))
     assert set(got) == {"C1"} and "`checks / Export` did not run" in got["C1"], got
+
+
+def test_c3_an_unmarked_criterion_whose_test_is_not_added_or_changed_has_no_test():
+    assert unmet(UNMARKED, {CHECK: "success"}) == {"C1": "no test at the head for C1"}
+    # The mark is one criterion's: C2's line, unmarked, is read as before.
+    both = spec(f"- C1 → {OLD} (existing behaviour)", f"- C2 → {OLD}")
+    assert unmet(both, {CHECK: "success"}) == {"C2": "no test at the head for C2"}
+    # The mark has to follow the test on the criterion's own line.
+    assert unmet(spec(f"- C1 (existing behaviour) → {OLD}"), {CHECK: "success"}) == {"C1": "no test at the head for C1"}
