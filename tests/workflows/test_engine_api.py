@@ -241,3 +241,34 @@ def test_c1_the_check_runs_on_the_engines_pull_requests_with_the_tags_and_untrus
     assert run["env"]["TITLE"] == "${{ github.event.pull_request.title }}"
     assert "github.event.pull_request.labels" in run["env"]["LABELS"]
     assert "${{" not in run["run"]
+
+
+def _break(repo):
+    write(repo, {".github/workflows/gone.yml": None})
+
+
+@pytest.mark.parametrize("title,labels", [
+    ("feat!: drop gone.yml", "[]"),
+    ("refactor(engine)!: drop gone.yml", '["risk:low"]'),
+    ("feat: drop gone.yml", '["type:breaking", "risk:high"]'),
+    ("feat: drop gone.yml", "type:breaking"),
+])
+def test_c2_the_same_change_marked_as_breaking_passes_and_says_major(repo, title, labels):
+    _break(repo)
+    out = check(repo, title, labels)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "gone.yml" in out.stdout
+    assert "the next version is a major" in out.stdout
+
+
+def test_c2_a_bang_after_the_colon_is_not_a_mark(repo):
+    _break(repo)
+    assert check(repo, "feat: drop it!", '["type:feat"]').returncode == 1
+
+
+def test_c2_type_breaking_makes_the_next_version_a_major():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("next_version", ROOT / "scripts/next-version.py")
+    nv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nv)
+    assert nv.decide((7, 58, 0), [(1, ["type:breaking"]), (2, ["type:feat"])], 2)["next"] == "8.0.0"
