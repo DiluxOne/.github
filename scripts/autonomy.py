@@ -715,7 +715,7 @@ def lane_accepts(policy, issue, run, repository, autopilot_var, sync=None):
         return dependabot_accepts(name, lane, issue, repository, read)
     if origin.get("parent"):
         may = (sync or {}).get("may_accept") or may_accept_live
-        return delegated_accepts(name, lane, issue, repository, may)
+        return delegated_accepts(name, lane, issue, repository, may, (sync or {}).get("read_origin") or read_origin_live)
     app = lane_app(origin)
     if not app:
         return False, NO_APP
@@ -771,7 +771,33 @@ def decides_there(may_accept, repository, who, number):
     return got if isinstance(got, bool) else None
 
 
-def delegated_accepts(name, lane, issue, repository, may_accept=None):
+RECORD = re.compile(r"<!-- dx-split-record origin=([A-Za-z0-9-]+/[A-Za-z0-9._-]+#\d+) acceptor=([A-Za-z0-9-]*) -->")
+
+
+def record_origin(parent, lane, read_origin):
+    """A record issue's origin (#1369 C4): when PARENT is the record of a
+    split (split.py record_body's marker), the public parent it names, read
+    live (READ_ORIGIN(ref)), as (origin, None); (None, why) when it is a
+    record that does not hold: not opened by the lane's App, or its origin
+    unread; (PARENT, None) when it is no record. Pure but for READ_ORIGIN."""
+    m = RECORD.search(str(parent.get("body") or ""))
+    if not m:
+        return parent, None
+    app = lane_app(lane.get("origin"))
+    if not app or login((parent.get("author") or {}).get("login")) != login(app):
+        return None, "its parent is a split's record not opened by the lane's App"
+    if parent.get("state") != "OPEN":
+        return None, "its parent, a split's record, is not open"
+    try:
+        origin = read_origin(m.group(1)) if read_origin else None
+    except (RuntimeError, OSError, ValueError):
+        origin = None
+    if not isinstance(origin, dict) or not origin.get("number"):
+        return None, f"the issue whose split its parent records, {m.group(1)}, could not be read"
+    return origin, None
+
+
+def delegated_accepts(name, lane, issue, repository, may_accept=None, read_origin=None):
     """(True, why) when the issue is a sub-issue the delegated lane accepts:
     its parent open, or closed as completed (the decision carried out while
     its sub-issues elsewhere are still open, #572), in the organisation,
@@ -789,6 +815,14 @@ def delegated_accepts(name, lane, issue, repository, may_accept=None):
     parent = issue.get("parent") or {}
     if not parent:
         return False, "the issue is no sub-issue"
+    home = ((parent.get("repository") or {}).get("nameWithOwner") or "")
+    if home.split("/", 1)[0].lower() != repository.split("/", 1)[0].lower():
+        return False, "its parent is outside the organisation"
+    # A part in a private repository is a sub-issue of its split's record,
+    # which stands for the public parent it names (#1369 C4).
+    parent, why = record_origin(parent, lane, read_origin)
+    if parent is None:
+        return False, why
     where = ((parent.get("repository") or {}).get("nameWithOwner") or "")
     if where.split("/", 1)[0].lower() != repository.split("/", 1)[0].lower():
         return False, "its parent is outside the organisation"
@@ -1570,7 +1604,7 @@ ISSUE_QUERY = """query($o: String!, $n: String!, $i: Int!) {
         }
       }
       parent {
-        number state stateReason repository { nameWithOwner }
+        number state stateReason repository { nameWithOwner } body author { login }
         labels(first: 50) { nodes { name } }
         timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
           nodes {
@@ -1590,6 +1624,36 @@ def gh_bytes(*args):
     None when it fails."""
     out = subprocess.run(["gh", *args], capture_output=True)
     return out.stdout.decode("utf-8") if out.returncode == 0 else None
+
+
+ORIGIN_QUERY = """query($o: String!, $n: String!, $i: Int!) {
+  repository(owner: $o, name: $n) {
+    issue(number: $i) {
+      number state stateReason repository { nameWithOwner }
+      labels(first: 50) { nodes { name } }
+      timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
+        nodes {
+          __typename
+          ... on LabeledEvent { label { name } actor { __typename login } }
+          ... on UnlabeledEvent { label { name } actor { __typename login } }
+        }
+      }
+    }
+  }
+}"""
+
+
+def read_origin_live(ref):
+    """The public parent a record issue names (#1369 C4), as ISSUE_QUERY
+    reads a parent; None when it cannot be read."""
+    m = re.fullmatch(r"([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)#(\d+)", str(ref or ""))
+    if not m:
+        return None
+    out = gh_bytes("api", "graphql", "-f", f"query={ORIGIN_QUERY}", "-F", f"o={m.group(1)}", "-F", f"n={m.group(2)}", "-F", f"i={m.group(3)}")
+    try:
+        return json.loads(out)["data"]["repository"]["issue"] if out else None
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def read_issue(repository, number):

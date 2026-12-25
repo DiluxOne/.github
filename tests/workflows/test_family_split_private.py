@@ -1,0 +1,105 @@
+"""#1369 C4: given a PRD written on a public issue that affects a private
+repository, when it is split, then no public text names that repository or
+says what its part does.
+
+scripts/split.py's `open_parts` with stand-ins for GitHub: the whole record
+goes to a record issue in a private repository, the public parent's board
+gets only its own rows and `private: true`, the public part's body says "a
+private repository" for the rest, every public text passes `public_text`,
+which fails closed; and scripts/autonomy.py's delegated lane accepts the
+private part, a sub-issue of the record issue, from the public parent's
+acceptance."""
+import importlib.util
+import json
+
+import pytest
+from split_fx import family, family_prd, github, offer_and_use
+from steps import ROOT
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+split = load("split_fam_c4", "split.py")
+autonomy = load("autonomy_fam_c4", "autonomy.py")
+
+FAMILY = family("o/vault", "o/app", private=("o/vault",))
+BODY = family_prd(2)
+SECRETS = ("vault", "fmt_date changes its format", "fmt_date gives ISO dates", "one date format in the library")
+
+
+def private_split():
+    proposal = offer_and_use(lib="o/vault", app="o/app")
+    io, calls, boards, made = github()
+    records, links = [], []
+    io["record_issue"] = lambda title, body: (records.append({"title": title, "body": body}) or ("o/tickets", 90))
+    io["record_board"] = lambda s: records.append(json.loads(json.dumps(s)))
+    io["link_in"] = lambda repo, n, under=None: links.append((repo, n, under))
+    rec = split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": BODY}, proposal,
+                           family=FAMILY, record_repo="o/tickets")
+    return rec, calls, boards, made, records, links
+
+
+def test_no_public_text_names_the_private_repository_or_says_what_its_part_does():
+    rec, _, boards, made, records, links = private_split()
+    public = [m for m in made.values() if m["repo"] == "o/app"]
+    assert len(public) == 1
+    texts = [public[0]["title"], public[0]["body"]] + [json.dumps(b) for b in boards] + [split.board_section(b) for b in boards]
+    for text in texts:
+        for secret in SECRETS:
+            assert secret not in text, (secret, text[:300])
+    assert "a private repository" in public[0]["body"]
+    # The parent's board says only that the rest is private, and its own row.
+    last = boards[-1]
+    assert last["private"] is True and [r["repo"] for r in last["parts"]] == ["o/app"]
+    assert "a private repository" in split.board_section(last)
+    # The whole record lives on the record issue, in a private repository.
+    full = records[-1]
+    assert {r["repo"] for r in full["parts"]} == {"o/vault", "o/app"} and full["candidates"]
+    # The private part is a sub-issue of the record issue, never of the public parent.
+    vault = next(r for r in rec["parts"] if r["repo"] == "o/vault")
+    assert ("o/vault", vault["number"], ("o/tickets", 90)) in links
+    assert "o/app#7" in records[0]["body"]
+
+
+def test_public_text_fails_closed():
+    with pytest.raises(ValueError):
+        split.public_text("Part P1 in o/vault", FAMILY)
+    with pytest.raises(ValueError):
+        split.public_text("see O/Vault#3", FAMILY)
+    assert split.public_text("Part P1 in a private repository", FAMILY) == "Part P1 in a private repository"
+
+
+def test_a_public_text_naming_it_opens_nothing():
+    proposal = offer_and_use(lib="o/vault", app="o/app")
+    proposal["contracts"][0]["shape"] = "fmt_date(d) -> str, as o/vault keeps it"
+    io, calls, boards, made = github()
+    io["record_issue"] = lambda title, body: ("o/tickets", 90)
+    io["record_board"] = lambda s: None
+    with pytest.raises(ValueError):
+        split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": BODY}, proposal, family=FAMILY, record_repo="o/tickets")
+    assert made == {}
+
+
+def test_the_lane_accepts_the_private_part_from_the_public_parents_acceptance():
+    origin = {"number": 7, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/app"},
+              "labels": {"nodes": [{"name": "accepted"}]},
+              "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "boss"}}]}}
+    record = {"number": 90, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/tickets"},
+              "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"),
+              "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
+    part = {"number": 21, "authorAssociation": "NONE", "author": {"login": "dilux-bot"}, "lastEditedAt": None,
+            "labels": {"nodes": []}, "userContentEdits": {"nodes": []},
+            "timelineItems": {"nodes": [{"__typename": "ParentIssueAddedEvent", "createdAt": "2026-12-01T10:00:00Z"}]}, "parent": record}
+    lane = {"origin": {"parent": True, "app": "dilux-bot"}}
+    ok, why = autonomy.delegated_accepts("delegated", lane, part, "o/vault", lambda r, w, n: True, lambda ref: origin if ref == "o/app#7" else None)
+    assert ok and "boss" in why
+    # Not opened by the lane's App: no record parent.
+    forged = dict(part, parent=dict(record, author={"login": "mallory"}))
+    assert not autonomy.delegated_accepts("delegated", lane, forged, "o/vault", lambda r, w, n: True, lambda ref: origin)[0]
+    # An origin that cannot be read is no yes.
+    assert not autonomy.delegated_accepts("delegated", lane, part, "o/vault", lambda r, w, n: True, lambda ref: None)[0]
