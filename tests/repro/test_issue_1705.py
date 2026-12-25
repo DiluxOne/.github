@@ -82,3 +82,31 @@ def test_c1_a_commit_refused_once_for_its_tree_is_sent_again_and_pushed(tmp_path
     assert git(r.origin, "log", "-1", "--format=%s", head).strip() == "fix: the round's work (C1)"
     assert len(api.bodies) == 2 and api.bodies[0] == api.bodies[1], "the same commit is not sent again"
     assert len(waits) == 1 and waits[0] > 0, "it does not wait before asking again"
+
+
+# --- C2: refused every time: fails after a fixed number, branch not moved ----
+
+def test_c2_a_commit_refused_every_time_fails_after_four_tries_and_the_branch_stays(tmp_path):
+    mod = load("api_commit_1705_c2")
+    r, on_github = a_branch(tmp_path)
+    api = Refusing(r.origin, tmp_path, 99, TREE_GONE)
+    waits = []
+    got = pushed(mod, r, api, waits)
+    commit = r.head()
+    assert got == f"refused: {commit[:12]}: {TREE_GONE} (writing b.txt, c.txt)"
+    assert api.refused == 4, f"asked {api.refused} times, not a fixed 4"
+    assert waits == [2, 4, 8]
+    assert git(r.origin, "rev-parse", "refs/heads/fix/1705-x").strip() == on_github, "the branch moved"
+    assert not [c for c in api.calls if "/git/refs" in c[1] and c[0] in ("POST", "PATCH")], "a ref was written"
+
+
+def test_c2_the_branch_moved_to_a_commit_not_yet_visible_is_asked_again(tmp_path):
+    mod = load("api_commit_1705_c2r")
+    r, on_github = a_branch(tmp_path)
+    api = Refusing(r.origin, tmp_path, 1, "PATCH repos/o/r/git/refs/heads/fix/1705-x: gh: Object does not exist (HTTP 422)",
+                   method="PATCH", suffix="/git/refs/heads/fix/1705-x")
+    waits = []
+    head = pushed(mod, r, api, waits)
+    assert not head.startswith("refused"), head
+    assert git(r.origin, "rev-parse", "refs/heads/fix/1705-x").strip() == head
+    assert waits == [2]
