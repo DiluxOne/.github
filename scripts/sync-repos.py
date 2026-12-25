@@ -1483,7 +1483,9 @@ def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
     kept as it is (its description written again, as open_sync_pr does),
     or, when stale, replaced: a new issue and pull request with WANTED
     first, then the old pull request and its issue closed, each with a
-    comment that links the new one (#1708)."""
+    comment that links the new one (#1708). One with a person's commit is
+    left as it is; one no new pull request could replace (none opened, or
+    nothing to write) stays open, saying why."""
     full = f"{ORG}/{repo['name']}"
     view = json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
                          "--json", "files,body,headRefName,number").stdout)
@@ -1501,9 +1503,20 @@ def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
     if dry:
         print(f"  would replace #{view['number']} ({why})")
         return
-    number, url = open_shared_files(repo, default, wanted, exclude=(old,) if old else ())
+    # The old one is closed only once the new one exists: with no new one,
+    # it stays open and the run says why (C4).
+    left = f"  ::warning::{full}: #{view['number']} left open: the new pull request could not be opened"
+    if not wanted:
+        print(f"{left} (nothing to write: the default branch already holds what a run writes now; {why})")
+        return
+    try:
+        number, url = open_shared_files(repo, default, wanted, exclude=(old,) if old else ())
+    except RuntimeError as exc:
+        # gh's own words close the message, after the command and its body.
+        print(f"{left} (…{str(exc)[-200:]})" if len(str(exc)) > 200 else f"{left} ({exc})")
+        return
     gh("pr", "close", str(view["number"]), "--repo", full, "--delete-branch", "--comment",
-       f"Replaced by {url}: what DiluxOne/.github writes here changed since this pull request was opened ({why}).\n\n{AI_LINE}")
+       f"Replaced by {url}, which holds what DiluxOne/.github's sync writes here now: this one no longer does ({why}).\n\n{AI_LINE}")
     if old:
         gh("issue", "close", old, "--repo", full, "--reason", "not planned", "--comment",
            f"Replaced by #{number}, https://github.com/{full}/issues/{number}, which holds what DiluxOne/.github writes here now.\n\n{AI_LINE}")

@@ -197,3 +197,19 @@ def test_c3_a_commit_with_no_login_is_not_dilux_bots(sync, monkeypatch, capsys):
     sync.sync_files(REPO, CONF, BLOCK, False)
     assert not opened(calls) and not closes(calls)
     assert "left as it is: a commit of A Person, with no GitHub login" in capsys.readouterr().out
+
+
+def test_c4_when_the_new_one_cannot_be_opened_the_stale_one_stays_open(sync, monkeypatch, capsys):
+    calls = stand_in(sync, monkeypatch, {OWNERS: "* @older\n"}, pr_create_fails=True)
+    sync.sync_files(REPO, CONF, BLOCK, False)
+    assert not closes(calls)
+    out = capsys.readouterr().out
+    assert "::warning::" in out and "#6 left open: the new pull request could not be opened" in out and "HTTP 422" in out
+
+
+def test_c4_with_nothing_a_run_writes_now_the_stale_one_stays_open_and_the_run_says_why(sync, monkeypatch, capsys):
+    calls = stand_in(sync, monkeypatch, {OWNERS: "* @older\n"})
+    sync.sync_files(REPO, dict(CONF, files={OWNERS: "* @old\n"}), BLOCK, False)
+    assert not closes(calls) and not opened(calls)
+    out = capsys.readouterr().out
+    assert "#6 left open: the new pull request could not be opened" in out and "nothing to write" in out
