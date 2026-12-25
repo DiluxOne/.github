@@ -233,6 +233,14 @@ def test_c1_a_close_that_fails_does_not_stop_the_other_and_is_named(sync, monkey
     assert "::warning::o/r: pull request #6, replaced by https://github.com/o/r/pull/8, could not be closed: HTTP 502" in out
 
 
+def files_sources(sync):
+    """sync-repos.py's files_sources: its absence fails an assertion, not
+    an AttributeError (#845)."""
+    found = getattr(sync, "files_sources", None)
+    assert callable(found), "sync-repos.py has no files_sources(sha): the sources a run wrote from cannot be read"
+    return found
+
+
 def git(cwd, *args):
     subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *args],
                    check=True, capture_output=True, text=True)
@@ -258,8 +266,9 @@ def origin(tmp_path):
 def test_files_sources_reads_a_commit_the_checkout_has(sync, monkeypatch, origin):
     repo, older, newer = origin
     monkeypatch.setattr(sync, "CENTRAL", str(repo))
-    assert sync.files_sources(newer) == {"files": {OWNERS: NEW}, "agents-block.md": BLOCK}
-    assert sync.files_sources(older) == {"files": {OWNERS: "* @older\n"}, "agents-block.md": BLOCK}
+    read = files_sources(sync)
+    assert read(newer) == {"files": {OWNERS: NEW}, "agents-block.md": BLOCK}
+    assert read(older) == {"files": {OWNERS: "* @older\n"}, "agents-block.md": BLOCK}
 
 
 def test_files_sources_fetches_an_older_commit_into_a_shallow_checkout(sync, monkeypatch, origin, tmp_path):
@@ -269,7 +278,7 @@ def test_files_sources_fetches_an_older_commit_into_a_shallow_checkout(sync, mon
     subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{repo}", str(clone)], check=True, capture_output=True)
     assert subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{older}^{{commit}}"], capture_output=True).returncode != 0
     monkeypatch.setattr(sync, "CENTRAL", str(clone))
-    assert sync.files_sources(older) == {"files": {OWNERS: "* @older\n"}, "agents-block.md": BLOCK}
+    assert files_sources(sync)(older) == {"files": {OWNERS: "* @older\n"}, "agents-block.md": BLOCK}
 
 
 def test_files_sources_is_none_for_a_commit_nowhere(sync, monkeypatch, origin, tmp_path):
@@ -277,5 +286,6 @@ def test_files_sources_is_none_for_a_commit_nowhere(sync, monkeypatch, origin, t
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{repo}", str(clone)], check=True, capture_output=True)
     monkeypatch.setattr(sync, "CENTRAL", str(clone))
-    assert sync.files_sources("d" * 40) is None
-    assert sync.files_sources("not a sha") is None
+    read = files_sources(sync)
+    assert read("d" * 40) is None
+    assert read("not a sha") is None
