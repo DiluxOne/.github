@@ -22,6 +22,16 @@ With --with-pull N the labels of pull request N count as if it had merged:
 the checks of an open pull request (the one that releases, above all) see
 the version it will release once it merges, its own version:* label included.
 
+In the engine (org.yml `central`, with --tag-prefix v, #1732) a major means
+only that a caller must change something (docs/versioning.md), and a pull
+request that closes only Bugs and adds nothing a caller can use is a patch,
+whatever its type:* label (a version:* label still wins): each pull request
+read from GitHub also carries `closes`, the Types of the issues it closes
+(one GraphQL query each), and, when every one is a Bug, `adds`, whether
+scripts/engine-api.py finds an addition between its merge commit's first
+parent and its merge commit in the local git. A read that fails is missing,
+and a pull request missing either counts by its labels, as everywhere else.
+
 With --pulls-from FILE (or DX_PULLS naming a file that exists) the pull
 requests are read from FILE instead of GitHub, which --save-pulls FILE
 wrote: the autopilot's agent works with a token that reads the repository
@@ -75,6 +85,26 @@ def bump_of(labels):
     return max((BUMP_OF_TYPE.get(t, "none") for t in types), key=RANK.__getitem__, default="none")
 
 
+def engine_bump(labels, closes, adds):
+    """The bump one pull request of the engine asks for (#1732): a
+    version:* label wins; else one that closes at least one issue, every one
+    a Bug, and adds nothing a caller can use (`adds` False) is a patch,
+    whatever its type:*; else its labels decide, as bump_of. `closes` or
+    `adds` None (not read) falls back to bump_of."""
+    if any(l.startswith("version:") for l in labels):
+        return bump_of(labels)
+    if closes and adds is False and all(t == "Bug" for t in closes):
+        return "patch"
+    return bump_of(labels)
+
+
+def is_engine(repo, prefix):
+    """Whether `repo` is the engine: org.yml `central`, tagged vX.Y.Z."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import org  # noqa: E402  the organisation's central repository
+    return prefix == "v" and (repo or "").lower() == org.CENTRAL.lower()
+
+
 def apply(version, bump):
     major, minor, patch = version
     if bump == "major":
@@ -87,12 +117,15 @@ def apply(version, bump):
 
 
 def decide(last, pulls, commits_since):
-    """The answer, from data only. `pulls` is [(number, [labels])]."""
+    """The answer, from data only. `pulls` is [(number, [labels])], or
+    [(number, [labels], {"closes": .., "adds": ..})] for the engine's."""
     per_type = {}
     bump = "none"
-    for number, labels in pulls:
+    for pull in pulls:
+        number, labels = pull[0], pull[1]
+        extra = pull[2] if len(pull) > 2 else None
         try:
-            b = bump_of(labels)
+            b = engine_bump(labels, extra.get("closes"), extra.get("adds")) if extra else bump_of(labels)
         except ValueError as e:
             raise ValueError("#%d: %s" % (number, e))
         per_type.setdefault(b, []).append(number)
@@ -115,7 +148,7 @@ def decide(last, pulls, commits_since):
 def with_pull(pulls, number, labels):
     """`pulls` with an open pull request's labels counted as if it had
     merged; a pull request already among them counts once."""
-    if number in {n for n, _ in pulls}:
+    if number in {p[0] for p in pulls}:
         return pulls
     return sorted(pulls + [(number, labels)])
 
@@ -164,11 +197,71 @@ def merged_since(listed, shas, merged_after):
         elif merged_after and not p["merged_at"] > merged_after:
             # Past what compare lists: by date, strictly after the tag's commit.
             continue
-        pulls.append((p["number"], p["labels"]))
-    return sorted(pulls)
+        if "closes" in p or "adds" in p:
+            pulls.append((p["number"], p["labels"], {"closes": p.get("closes"), "adds": p.get("adds")}))
+        else:
+            pulls.append((p["number"], p["labels"]))
+    return sorted(pulls, key=lambda x: x[0])
 
 
-def read_github(repo, base, prefix, exclude=None, listed=None):
+CLOSES = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    closingIssuesReferences(first: 50) { nodes { issueType { name } } } } } }"""
+
+
+def closes_of(repo, number):
+    """The Types of the issues pull request `number` closes (None for an
+    issue with no Type), or None when GitHub could not be read: never an
+    error, the pull request then counts by its labels."""
+    owner, name = repo.split("/", 1)
+    out = subprocess.run(["gh", "api", "graphql", "-f", "query=" + CLOSES, "-f", "owner=" + owner, "-f", "name=" + name,
+                          "-F", "number=%d" % number], capture_output=True, text=True)
+    if out.returncode != 0:
+        return None
+    try:
+        nodes = json.loads(out.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+        return [(n.get("issueType") or {}).get("name") for n in nodes]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def adds_of(root, sha):
+    """Whether merge commit `sha` adds to the engine's surface against its
+    first parent (scripts/engine-api.py), or None when the commit is not in
+    the local git at `root`."""
+    if not sha:
+        return None
+    ok = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "--quiet", "%s^1^{commit}" % sha], capture_output=True, text=True)
+    if ok.returncode != 0:
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("engine_api", os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine-api.py"))
+    api = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(api)
+    return api.adds(root, sha + "^1", sha)
+
+
+def with_engine_fields(listed, closes, adds):
+    """`listed` with `closes` (closes(number)) on each merged pull request,
+    and `adds` (adds(merge sha)) on those whose closed issues are all Bugs:
+    the surface is compared only where it can make a patch. A field read as
+    None is left out, so that pull request counts by its labels."""
+    out = []
+    for p in listed:
+        p = dict(p)
+        if p.get("merged_at"):
+            c = closes(p["number"])
+            if c is not None:
+                p["closes"] = c
+                if c and all(t == "Bug" for t in c):
+                    a = adds(p.get("merge_commit_sha"))
+                    if a is not None:
+                        p["adds"] = a
+        out.append(p)
+    return out
+
+
+def read_github(repo, base, prefix, exclude=None, listed=None, engine=False):
     """The facts from GitHub. `exclude` is a tag to leave out of the search
     for the last release: the one being released right now, when it exists.
     `listed`, when given, are the pull requests (list_pulls), not read here."""
@@ -192,6 +285,11 @@ def read_github(repo, base, prefix, exclude=None, listed=None):
         shas, merged_after = None, None
     if listed is None:
         listed = list_pulls(repo, base)
+        if engine:
+            # Only what merged since the last release is read further.
+            since = {n for n, *_ in merged_since(listed, shas, merged_after)}
+            mine = [p for p in listed if p["number"] in since]
+            listed = with_engine_fields(mine, lambda n: closes_of(repo, n), lambda sha: adds_of(os.getcwd(), sha))
     return last, merged_since(listed, shas, merged_after), commits_since
 
 
@@ -270,6 +368,16 @@ def self_test():
                 finally:
                     del os.environ["DX_PULLS"]
 
+        def test_engine_bump(self):
+            # #1732: only Bugs and nothing added is a patch; a version:* label wins.
+            self.assertEqual(engine_bump(["type:feat"], ["Bug"], False), "patch")
+            self.assertEqual(engine_bump(["type:feat"], ["Bug"], True), "minor")
+            self.assertEqual(engine_bump(["type:feat"], ["Bug", "Task"], False), "minor")
+            self.assertEqual(engine_bump(["type:feat"], None, None), "minor")
+            self.assertEqual(engine_bump(["type:fix", "version:minor"], ["Bug"], False), "minor")
+            d = decide((1, 0, 0), [(1, ["type:feat"], {"closes": ["Bug"], "adds": False})], 1)
+            self.assertEqual(d["next"], "1.0.1")
+
         def test_monotonic(self):
             # A bigger bump only ever raises the coming version.
             last = (1, 4, 2)
@@ -317,8 +425,8 @@ def main():
         except (OSError, ValueError, KeyError) as e:
             sys.stderr.write("error: %s\n" % e)
             sys.exit(1)
-    last, pulls, commits_since = read_github(repo, a.base, a.tag_prefix, a.exclude_tag, listed)
-    if a.with_pull and a.with_pull not in {n for n, _ in pulls}:
+    last, pulls, commits_since = read_github(repo, a.base, a.tag_prefix, a.exclude_tag, listed, is_engine(repo, a.tag_prefix))
+    if a.with_pull and a.with_pull not in {p[0] for p in pulls}:
         if listed is not None:
             found = [p["labels"] for p in listed if p["number"] == a.with_pull]
             if not found:
