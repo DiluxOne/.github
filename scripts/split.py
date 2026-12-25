@@ -47,7 +47,9 @@ it as completed, or opens one more part with what is missing, at most
                       when the proposal does not hold, 2 when GitHub failed
                       half way (the next start proposes again, and finds
                       the parts already open by their title)
-  split.py whole      `split: {decided: whole, why: WHY}` on NUMBER's board
+  split.py whole      `split: {decided: whole, why: WHY}` on NUMBER's board,
+                      with CANDIDATES (JSON, optional), the family's
+                      statement (#1369)
   split.py next       the order of NUMBER's parts: each row's state and
                       cost read from its own repository, the parts whose
                       blockers are merged started (START_WITH=dispatch:
@@ -516,12 +518,41 @@ def verdict(answer, ids, tries, lim=None, family=None, own=""):
     the reasons), `whole` (refused once more than `retries` allows: the
     issue is coded whole, nothing asked of anyone). Pure."""
     lim = lim or limits()
+    whole = own_only(answer, ids, lim, family, own)
+    if whole:
+        return whole
     reasons = check(answer, ids, lim, family, own)
     if not reasons:
         return {"verdict": "open", "reasons": [], "tries": tries}
     if tries >= lim["retries"]:
         return {"verdict": "whole", "reasons": reasons, "tries": tries + 1}
     return {"verdict": "retry", "reasons": reasons, "tries": tries + 1}
+
+
+def own_only(answer, ids, lim, family, own):
+    """#1369: a family's answer whose statement holds and where only the
+    issue's own repository is affected, for a PRD within the criteria's
+    limit: `whole`, coded in one pull request as today, with the statement
+    (`candidates`) for its board. None otherwise. Pure."""
+    fam = family_repos(family)
+    if not fam or len(ids) > lim["max-criteria"]:
+        return None
+    if isinstance(answer, str):
+        try:
+            answer = json.loads(answer) if answer.strip() else None
+        except ValueError:
+            return None
+    if not isinstance(answer, dict):
+        return None
+    hit = {str(e.get("repo") or "").lower() for e in answer.get("repositories") or [] if isinstance(e, dict) and e.get("affected") is True}
+    if hit != {str(own or "").lower()}:
+        return None
+    # The statement alone is checked: its parts are not opened.
+    probe = dict(answer, parts=[{"id": "P1", "repo": own}])
+    if check_family(probe, fam, own):
+        return None
+    return {"verdict": "whole", "reasons": [], "tries": 0, "candidates": candidates(answer),
+            "why": "only its own repository is affected, and the PRD is within the limits"}
 
 
 def after_split(proposal, result, why, lost="", rate_limited=""):
@@ -737,15 +768,32 @@ def contracts_text(split):
     return "\n".join(rows)
 
 
+def candidates_text(split):
+    """The family's statement on the board (#1369): each repository, whether
+    the PRD affects it, and by what or why not. Pure."""
+    rows = [c for c in (split or {}).get("candidates") or [] if isinstance(c, dict)]
+    if not rows:
+        return ""
+    out = ["**The family's repositories** (a repository not affected gets no issue)", "",
+           "| Repository | Affected | By what, or why not |", "| --- | --- | --- |"]
+    for c in rows:
+        hit = c.get("affected") is True
+        out.append(f"| `{plain(c.get('repo'), 140)}` | {'yes' if hit else 'no'} | {plain(c.get('by' if hit else 'why'))} |")
+    return "\n".join(out)
+
+
 def board_section(split):
     """What the parent's board shows of its split (receipts.py board_text),
     rendered from the `split` key alone. Pure."""
     if not isinstance(split, dict) or not split.get("decided"):
         return ""
+    stated = candidates_text(split)
     if split.get("decided") == "whole":
         why = plain(split.get("why")) or "within the limits"
-        return f"**Split**: coded whole, in one pull request ({why})."
+        return f"**Split**: coded whole, in one pull request ({why})." + (f"\n\n{stated}" if stated else "")
     out = ["**Parts** (the parent opens no pull request of its own; each part has its own Spec, pull request, review and merge)", "", table(split)]
+    if stated:
+        out += ["", stated]
     ct = contracts_text(split)
     if ct:
         out += ["", "**Contracts the parts share** (a part builds on them and does not change them)", "", ct]
@@ -1195,6 +1243,8 @@ def open_parts(io, repo, number, parent, proposal, earlier=None):
     ref = ref_of(repo, number)
     pending = {"decided": "opening", "proposal_sha256": sha(proposal), "proposal": proposal,
                "contracts": record(proposal, {str(p["id"]): 0 for p in proposal["parts"]}, repo)["contracts"]}
+    if proposal.get("repositories"):
+        pending["candidates"] = candidates(proposal)
     # The contracts first: no part exists before what they share is written.
     io["board"](pending)
     opened = {}
@@ -1397,7 +1447,15 @@ def main(argv):
         if not may_write_whole(earlier):
             print(f"{repo}#{number}'s split is {earlier.get('decided') or 'open'}: `whole` is not written over it.", file=sys.stderr)
             return 3
-        board_set(repo, number, split={"decided": "whole", "why": os.environ.get("WHY") or "", "tries": int(os.environ.get("TRIES") or 0)})
+        whole = {"decided": "whole", "why": os.environ.get("WHY") or "", "tries": int(os.environ.get("TRIES") or 0)}
+        try:
+            stated = json.loads(os.environ.get("CANDIDATES") or "[]")
+        except ValueError:
+            stated = []
+        if isinstance(stated, list) and stated:
+            # #1369: the family's statement, escaped again (candidates).
+            whole["candidates"] = candidates({"repositories": stated})
+        board_set(repo, number, split=whole)
         return 0
     if cmd == "open":
         # PROPOSAL may be absent: a half-opened split (`split=reopen`)
