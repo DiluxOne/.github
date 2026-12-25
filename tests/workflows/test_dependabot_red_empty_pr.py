@@ -46,3 +46,45 @@ def test_c1_an_empty_pull_request_leaves_dependabots_open():
     # Its issue closed as completed with an empty pull request: still open.
     closed = issue_with(mine_pr(changedFiles=0, state="MERGED"), state="CLOSED", stateReason="COMPLETED")
     assert ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, closed)[0] == ""
+
+
+def sweep(ap, monkeypatch, mine):
+    """Run the lane's sweep offline on one lane issue whose autopilot pull
+    request is MINE (the list's own fields); [the calls made]."""
+    import json
+    monkeypatch.setattr(ap.autonomy, "lane_open", lambda *a: (True, "open"))
+    monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda: {})
+    monkeypatch.setattr(ap, "dependabot_red_script", lambda script, args, env: (1, "not here", ""), raising=False)
+    monkeypatch.setattr(ap, "head_check_steps", lambda *a, **k: FIX, raising=False)
+    body = ap.dependabot_red_issue(PRODUCT, dependabot_pr(), FIX)["body"]
+    issue = {"number": 30, "state": "OPEN", "labels": [{"name": "lane:dependabot-red"}], "url": ISSUE_URL, "body": body}
+    calls = []
+
+    def read(*args):
+        calls.append(args)
+        if args[:2] == ("pr", "list") and "app/dependabot" in args:
+            return json.dumps([dependabot_pr()])
+        if args[:2] == ("issue", "list"):
+            return json.dumps([issue])
+        if args[:2] == ("pr", "list"):
+            fields = args[args.index("--json") + 1].split(",")
+            return json.dumps([{k: v for k, v in dict(mine, closingIssuesReferences=[{"number": 30}]).items() if k in fields}])
+        if args[0] == "api":
+            return "[]"
+        return ""
+    ap.dependabot_red_apply(PRODUCT, True, read)
+    return calls
+
+
+def test_c2_a_pull_request_that_changes_files_supersedes_dependabots(monkeypatch):
+    ap = load("autopilot_1654_c2")
+    calls = sweep(ap, monkeypatch, mine_pr(changedFiles=4))
+    # The sweep reads the files its pull requests change, in the list it already makes.
+    asked = []
+    ap.dependabot_red_items(PRODUCT, lambda *a: asked.append(a) or "[]")
+    listed = [c for c in asked if c[:2] == ("pr", "list") and "autopilot" in c]
+    assert len(listed) == 1 and "changedFiles" in listed[0][listed[0].index("--json") + 1].split(",")
+    closed = [c for c in calls if c[:2] == ("pr", "close")]
+    assert len(closed) == 1 and closed[0][2] == "12" and MINE_URL in closed[0][-1]
+    what, why = ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, issue_with(mine_pr(changedFiles=1)))
+    assert what == "supersede" and why == MINE_URL
