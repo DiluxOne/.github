@@ -1194,8 +1194,17 @@ jobs:
             [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n is not started."; continue; }
             # #1438: the one predicate of acceptance, whatever label, lane or
             # parent made it so; unread, it waits for the next sweep.
-            if ! why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted); then
-              echo "$repo#$n: not started: ${why:-its acceptance could not be read}"; continue
+            accepted() { GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted; }
+            if ! why=$(accepted); then
+              # #1653: a person's acceptance whose sealing failed is sealed
+              # here, when its text did not change since, and read again.
+              if jq -e 'index("accepted")' <<<"$labels" >/dev/null && got=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py seal-recover) \
+                && why=$(accepted); then
+                echo "$repo#$n: $got"
+              else
+                echo "$repo#$n: not started: ${why:-its acceptance could not be read}${got:+ ($got)}"; got=""; continue
+              fi
+              got=""
             fi
             # #1538: whether one a person closed unmerged still holds it. The
             # hold goes on its board, and whom it waits on with it, once; a
