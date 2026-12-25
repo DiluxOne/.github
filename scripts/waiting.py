@@ -327,6 +327,10 @@ QUEUE_SELF = "the autopilot took it out of the merge queue to push a fix"
 # too waits on the issue of that failure (autopilot.py main-red, `main_red`
 # on its board), a role too: nobody is mentioned.
 MAIN_RED, MAIN_ISSUE = "the failure on main", "the issue of the failure on main"
+# #1641: its decision found a criterion the sealed Spec places in another
+# repository whose issue is still open (the board's `elsewhere_wait`, written
+# by autopilot.py elsewhere-wait at the head decided): no fix round, that issue.
+ELSEWHERE, ELSEWHERE_WHO = "a criterion carried out in another repository", "the other repository's issue"
 # #1318: one whose own check fails the same way after the autopilot's
 # round for it (autopilot.py own-fix, `own_fix_same` on its board).
 OWN_SAME = "its own check fails the same way after its round"
@@ -466,6 +470,17 @@ def rate_limit_wait(board, head):
     return int(text) if str(board.get("rate_limited_rerun") or "") != text else 0
 
 
+def elsewhere_wait(board, head):
+    """The board's `elsewhere_wait` at HEAD (#1641), with its issues' full
+    URLs, or None; none once a later decision wrote its own outcome
+    (`decision`, merge-method.py decision_pairs). Pure."""
+    wait = board.get("elsewhere_wait") if isinstance(board, dict) else None
+    if not isinstance(wait, dict) or not head or wait.get("head") != head or board.get("decision") != "elsewhere":
+        return None
+    urls = [u for u in wait.get("urls") or [] if isinstance(u, str) and re.fullmatch(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/issues/\d+", u)]
+    return {**wait, "urls": urls} if urls else None
+
+
 def blocker_of(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
@@ -513,6 +528,10 @@ def blocker_of(pr, rounds=None, deciders=None):
         job = "review" if board.get("rate_limited_job") == "review" else "merge decision"
         when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset))
         return RATE_LIMIT_WAIT.format(when=when, job=job), RATE_LIMIT_WHO
+    # #1641: a criterion whose issue in another repository is still open,
+    # at this head: that issue, never a fix round.
+    if autopilot and elsewhere_wait(board, head):
+        return ELSEWHERE, ELSEWHERE_WHO
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
     state = checks_state(rollup)
@@ -777,6 +796,7 @@ ACTIONS = {
     "an acceptance": "accept it (the `accepted` label) or say why not",
     "a failed check": "fix the failed check",
     QUEUE_BUG: "the check is fixed (its bug says which), then the pull request is re-queued",
+    ELSEWHERE: "the issue in the other repository is carried out and closed by its merged pull request: then the hourly sweep decides this one again; nothing is pushed here meanwhile",
     MAIN_RED: "the checks that fail on the default branch too are fixed there (the issue says which), then they run again here on their own",
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed: the autopilot's next sweep runs it again, or starts a fix round from its output",
@@ -859,6 +879,13 @@ def waits_of(item, maintainers):
         url = str(board_of(item)[0].get("queue_bug") or url)
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
+    wait = {}
+    if what == ELSEWHERE and is_pr(item):
+        # #1641: the first issue it waits on, and every one in what.
+        commits = (item.get("commits") or {}).get("nodes") or []
+        wait = elsewhere_wait(board_of(item)[0], ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or "") or {}
+        if wait:
+            url = wait["urls"][0]
     if what == DEPENDENCY:
         # #1347: the issue it waits on, by its full URL (rule 7).
         # #1363: one of another repository by its own URL; a private one
@@ -869,6 +896,8 @@ def waits_of(item, maintainers):
         if m and (m.group(1) or repo):
             url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if wait:
+        out["what"] = f"{', '.join(wait['urls'])}: {out['what']}"
     if what == CLOSED_HOLD:
         # #1538: which one was closed, and what lifts the hold.
         shut, repo = (closed_hold(board_of(item)[0]) or {}).get("pr"), (item.get("repository") or {}).get("nameWithOwner")
@@ -1653,6 +1682,11 @@ def self_test():
         return failed_checks(rollup), rollup["contexts"]["pageInfo"]["hasNextPage"], checks_idle(rollup)
     check("#1440 the next page of a head's checks is read: its failure counts", paged(True), (["b"], False, True))
     check("#1440 a next page that cannot be read stays unread: nothing judged idle on the first", paged(False), ([], True, False))
+    url1641 = "https://github.com/o/other/issues/12"
+    check("#1641 elsewhere_wait: at its head, with a full URL; another head or a bad URL is none",
+          [bool(elsewhere_wait({"elsewhere_wait": {"head": h, "urls": [u]}, "decision": d}, "h1"))
+           for h, u, d in (("h1", url1641, "elsewhere"), ("h0", url1641, "elsewhere"), ("h1", "javascript:x", "elsewhere"), ("h1", url1641, "person"))],
+          [True, False, False, False])
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 
