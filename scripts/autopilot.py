@@ -2386,6 +2386,12 @@ def not_green(rollup):
 PERSON_RERUN = "its decision asked a person under an engine older than the latest release: it is decided again"
 # #1546: and for a stop on G7 the sweep asks again under the latest release.
 STOP_RERUN = "it stopped on G7 under an engine older than the latest release: it is decided again"
+# A decision that failed under one.
+FAILED_RERUN = "its merge decision failed under an engine older than the latest release: it is decided again"
+# #1663: the ones a newer release decides. A job re-run alone keeps the
+# reusable workflow of its first run, the older release's, so the whole run
+# is asked for.
+RELEASE_RERUNS = (FAILED_RERUN, PERSON_RERUN, STOP_RERUN)
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
@@ -2437,7 +2443,7 @@ def decision_rerun(pr, board, latest_ref, now=None):
     if failed_here and latest and failed_ref != latest:
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its failed decision was already re-run at this head on the latest release"
-        return "rerun", "its merge decision failed under an engine older than the latest release: it is decided again"
+        return "rerun", FAILED_RERUN
     # #1546: a stop on G7 of an older release (`sweep engine-stops`).
     if latest and board.get("stop_kind") == "g7" and board.get("stop_redecide_ref") == latest and board.get("stop_swept_head") == head and checks_done_green(rollup):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
@@ -2884,7 +2890,9 @@ def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
     job of its head's last pipeline run runs again (`actions: write`, the
-    review's outputs reused, nothing paid again) and the board records the
+    review's outputs reused, nothing paid again), or in a product, when a
+    newer release decides it (RELEASE_RERUNS, #1663), that whole run (the
+    review reuses its verdict at the same head), and the board records the
     head and the latest release: a failed decision, or one that asked a
     person (#1477), under an older engine is decided again once per head
     and release. A board edited by hand re-runs nothing
@@ -2935,6 +2943,9 @@ def sweep_decision_rerun(repo, latest_ref):
             failed.append(n)
             continue
         what, why = decision_rerun(node, st, latest_ref)
+        # #1663: this repository's pipeline calls its own files, not a
+        # release's, so there the decision's job alone is enough.
+        whole = why in RELEASE_RERUNS and not engine_repo(repo)
         # #1391 C7: a verdict an older policy gave is decided again, once
         # per digest: a review first when its record lacks the `reasons`.
         # `verdict_rerun_policy` is written only once its action was taken
@@ -2972,8 +2983,8 @@ def sweep_decision_rerun(repo, latest_ref):
         run_id, job_id = found
         done = {}
         try:
-            gh("api", "-X", "POST", f"repos/{repo}/actions/jobs/{job_id}/rerun")
-            print(f"#{n}: the decision of run {run_id} runs again.")
+            gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
+            print(f"#{n}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{n}: the decision of run {run_id} runs again.")
             if stale:
                 done["verdict_rerun_policy"] = digest
         except RuntimeError as err:
@@ -4702,6 +4713,16 @@ def next_step(state):
     if not pr.get("author_is_bot", True):
         return none(f"#{pr.get('number')} is not the bot's: the autopilot stays out")
     pr_labels = pr.get("labels") or []
+    # #1391 C8: its Spec no longer matches the Spec's seal: the engine
+    # checks it against G3 again, with the PRD as sealed, and seals it again
+    # (respec-run). It runs no round and waits on no person, so a pull
+    # request a person has (`needs-human`) gets it too: the edit is that
+    # person's answer (#1670).
+    respec = None
+    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
+        respec = {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
+    if "needs-human" in pr_labels and respec and not pr.get("draft", True):
+        return respec
     if "needs-human" in pr_labels:
         return wait("answer", "a maintainer", "the autopilot stopped and a person has it (`needs-human`): a maintainer answers on the pull request, or takes it over")
     # #1304: a workflow patch on the board waits on no person: the round's
@@ -4799,11 +4820,8 @@ def next_step(state):
         if rnd > rounds:
             return wait("claim", "anyone", f"its last round ended without a result and the autopilot spent its {rounds} rounds")
         return {"action": "fix", "as": "fix", "retry": True, "why": "a silent end: one round from that run's log"}
-    if pr.get("respec_head") and pr.get("respec_head") == pr.get("head"):
-        # #1391 C8: its Spec no longer matches the Spec's seal: the engine
-        # checks it against G3 again, with the PRD as sealed, and seals it
-        # again (respec-run); no round, no person.
-        return {"action": "spec", "as": "respec", "why": "its Spec no longer matches its seal: G3 runs again on it, against the sealed PRD, and it is sealed again"}
+    if respec:
+        return respec
     if pr.get("refusal_fix_head") and pr.get("refusal_fix_head") == pr.get("head"):
         # #1345 C3: G7 refused it at this head for a finding a round can
         # fix (refusal-fix): a counted round that fixes it.
@@ -8151,6 +8169,13 @@ FAILED_CONCLUSIONS = ("failure", "startup_failure")
 ACTIONS_APP = "github-actions"
 
 
+def verdict_identity(conf=None):
+    """(check, app) of the engine's own merge verdict (org.yml
+    `identities.gate`, #1529): ("", "") when org.yml names none."""
+    gate = ((org.load() if conf is None else conf).get("identities") or {}).get("gate") or {}
+    return str(gate.get("check") or ""), str(gate.get("app") or "")
+
+
 def _minutes(start, end):
     """Whole minutes between two of GitHub's ISO times; None unread. Pure."""
     try:
@@ -8192,17 +8217,23 @@ def head_check_steps(required, runs, busy, notes=None):
       and `url`, for the board;
     - `unreadable`: something could not be read, or a check that is not
       GitHub Actions' bears a required name: nothing starts (`why`).
-    `notes`: read_head_checks' lines on a read it could not finish (#1440),
-    which the `unreadable` why carries. Pure."""
+    The engine's own verdict (verdict_identity: its name and its App) is
+    left out, red or absent (#1651): no re-run and no round of the pull
+    request brings it, and the branch may require it. `notes`:
+    read_head_checks' lines on a read it could not finish (#1440), which
+    the `unreadable` why carries. Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
         what = "the base branch's required checks" if required is None else "the head's check runs" if runs is None else "the head's workflow runs"
         return [{"step": "unreadable", "check": "", "why": f"{what} could not be read: nothing starts for it"}]
     by = collections.OrderedDict()
+    verdict, gate_app = verdict_identity()
     for r in runs:
         if not isinstance(r, dict) or not r.get("name"):
             return [{"step": "unreadable", "check": "", "why": "a check run at the head could not be read: nothing starts for it"}]
+        if verdict and (str(r["name"]), str(r.get("app") or "")) == (verdict, gate_app):
+            continue
         by.setdefault(str(r["name"]), []).append(r)
     steps = []
     for name, tries in by.items():
@@ -8255,7 +8286,7 @@ def head_check_steps(required, runs, busy, notes=None):
                                   minutes=_minutes(last.get("started_at"), last.get("completed_at")), output=last.get("log") or "",
                                   why=f"`{name}` failed again at the same head: a fix round with its output"))
     for name in required:
-        if name in by:
+        if name in by or (verdict and name == verdict):
             continue
         # Absent: required, and no check run of it at the head. A run
         # queued or in progress may still bring it; else it counts as a
@@ -8551,13 +8582,15 @@ def respec_apply(repo, pr, head, board, issue, issue_labels):
     `pr` closes no longer matches its seal (receipts.py verify-spec):
     `autopilot:continue` on the issue and `respec_head` = head on the
     board, whose run's next-step answers `spec` (as `respec`); once per
-    head. True when it asked. Raises when a write fails."""
+    head and engine (`respec_ref`, #1670: one an older engine left with no
+    answer is asked again). True when it asked. Raises when a write fails."""
     board = board if isinstance(board, dict) else {}
-    if not head or not issue or board.get("respec_head") == head:
+    ref = _merge_method().engine_ref()
+    if not head or not issue or (board.get("respec_head") == head and (not ref or board.get("respec_ref") == ref)):
         return False
     if "autopilot:continue" not in (issue_labels or []):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
-    set_board(repo, pr, "pr", respec_head=head)
+    set_board(repo, pr, "pr", respec_head=head, respec_ref=ref or None)
     return True
 
 
@@ -11409,11 +11442,12 @@ Clamp the value in Sum::add.
                ran_as("continue", False, [], merge="BLOCKED")), ("fix", "fix", "continue", "continue"))
         check("#556: a merge state GitHub has not worked out yet (UNKNOWN) is read again; one that stays unknown is no conflict",
               (ran_as("continue", False, [], merge="UNKNOWN", later="DIRTY"), ran_as("continue", False, [], merge="UNKNOWN")), ("fix", "continue"))
-        # #504: the fix round runs here from this repository's own pipeline,
-        # with the condition every other repository's has, but the
-        # repository: each runs it once.
-        pipeline = lambda name: yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", name), encoding="utf-8"))["jobs"]["autopilot-fix"]
-        here_fix, org_fix = pipeline("pull-request.yml"), pipeline("org-pull-request.yml")
+        # #504: the fix round runs here once, with the condition every other
+        # repository's has, but the repository. #1610: here it runs in the
+        # pull request engine (workflow_run, main's files), on `read`'s
+        # outputs instead of the event's pull request.
+        wf = lambda name: yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", name), encoding="utf-8"))["jobs"]
+        here_fix, org_fix = wf("pull-request-engine.yml")["autopilot-fix"], wf("org-pull-request.yml")["autopilot-fix"]
         cond = lambda job: " ".join(str(job.get("if", "")).split())
         mine, theirs = "github.repository == 'DiluxOne/.github'", "github.repository != 'DiluxOne/.github'"
         def top_and(c):
@@ -11428,40 +11462,27 @@ Clamp the value in Sum::add.
                     continue
                 i += 1
             return parts + [c[start:]]
-        # #741: what starts the round (the one clause on `needs`), and the
-        # guards around it.
-        trigger = lambda job: next((p for p in top_and(cond(job)) if "needs." in p), "")
-        guards = lambda job: [p for p in top_and(cond(job)) if "needs." not in p]
-        check("#504 C1: this repository's autopilot-fix runs the round here, after its review, with the organisation's guards but the repository",
-              (here_fix.get("uses"), "review" in here_fix.get("needs"), (here_fix.get("with") or {}).get("mode"), (here_fix.get("with") or {}).get("central-ref"),
-               here_fix.get("permissions"), here_fix.get("secrets"), mine in cond(here_fix),
-               guards(here_fix) == [g.replace(theirs, mine) for g in guards(org_fix)] + ["github.event.action != 'edited'"]),
-              ("./.github/workflows/autopilot.yml", True, "fix", "main", {"contents": "read"}, "inherit", True, True))
-        clauses = ["github.event_name == 'pull_request'", "needs.review.outputs.blocking == 'true'", "contains(github.event.pull_request.labels.*.name, 'autopilot')",
-                   "github.event.pull_request.user.login == vars.DX_BOT_LOGIN", "github.event.action != 'edited'"]
-        check("#504 C2: no round here for another author's pull request, one without the label, a review that does not block, or an edit",
-              ([c for c in clauses if c not in cond(here_fix)], [c for c in clauses if c not in cond(org_fix)], " || " in " && ".join(guards(here_fix))), ([], [], False))
-        here_trigger = trigger(here_fix).strip("()").split(" || ")
-        check("#741 C2: this repository's round starts on a review that failed (it died before its verdict) as on one that blocks",
-              ("needs.review.result == 'failure'" in here_trigger, "needs.review.outputs.blocking == 'true'" in here_trigger, here_trigger[:2]),
-              (True, True, ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'"]))
-        check("#741 C1: this repository's round waits for every gate the review waits on and Test first (#972), and starts when one of them failed, on a ready pull request only",
-              (here_fix.get("needs"), "needs.scripts.result == 'failure'" in here_trigger, [f"needs.{g}.result == 'failure'" in here_trigger for g in ("conventions", "actionlint")],
-               "needs.review.outputs.blocking == 'true'" in here_trigger, trigger(here_fix).startswith("("), "!github.event.pull_request.draft" in guards(here_fix),
-               sorted(here_fix.get("needs")) == sorted(yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request.yml"), encoding="utf-8"))["jobs"]["review"]["needs"] + ["review", "test-first", "autopilot-key"])),
-              (["conventions", "actionlint", "scripts", "security-gate", "review", "test-first", "autopilot-key"], True, [True, True], True, True, True, True))
-        # #928 C5: the edited workflow's round, with this repository's
-        # guards but the edit's own (it runs only on `edited`), on a review
-        # that run made (`fresh`), after the jobs that workflow has.
-        edited_wf = yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "pull-request-edited.yml"), encoding="utf-8"))["jobs"]
-        edited_fix = edited_wf.get("autopilot-fix") or {}
-        fresh = "needs.review.outputs.fresh == 'true'"
-        check("#928 C5: pull-request-edited.yml's autopilot-fix keeps pull-request.yml's guards, on a fresh review, after its own jobs",
-              (edited_fix.get("uses"), (edited_fix.get("with") or {}).get("mode"), edited_fix.get("permissions"), edited_fix.get("secrets"),
-               sorted(edited_fix.get("needs") or []) == sorted(edited_wf["review"]["needs"] + ["review", "autopilot-key"]),
-               [g for g in guards(edited_fix) if g != fresh] == [g for g in guards(here_fix) if g != "github.event.action != 'edited'"],
-               fresh in top_and(cond(edited_fix))),
-              ("./.github/workflows/autopilot.yml", "fix", {"contents": "read"}, "inherit", True, True, True))
+        # #741: what starts the round (the one clause on the review or the
+        # gates), and the guards around it.
+        trigger = lambda job: next((p for p in top_and(cond(job)) if p.startswith("(")), "")
+        guards = lambda job: [p for p in top_and(cond(job)) if not p.startswith("(")]
+        check("#504 C1 #1610: this repository's autopilot-fix runs the round in the engine, after its review, from main, with the repository's guard",
+              (here_fix.get("uses"), sorted(here_fix.get("needs")), (here_fix.get("with") or {}).get("mode"), (here_fix.get("with") or {}).get("central-ref"),
+               here_fix.get("permissions"), here_fix.get("secrets"), mine in guards(here_fix), theirs in cond(here_fix)),
+              ("./.github/workflows/autopilot.yml", ["read", "review"], "fix", "main", {"contents": "read"},
+               {k: "${{ secrets.%s }}" % k for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "DILUX_BOT_PRIVATE_KEY")}, True, False))
+        check("#504 C2 #1610: no round here for another author's pull request, one without the label (`autopilot`), a draft, a stale head or a rate-limited review",
+              [g for g in ["always()", "needs.read.outputs.go == 'true'", "needs.read.outputs.autopilot == 'true'", "needs.read.outputs.draft != 'true'",
+                           "needs.review.outputs.current != 'false'", "needs.review.outputs.rate-limited == ''"] if g not in guards(here_fix)], [])
+        here_trigger = [p.strip("()") for p in top_and(trigger(here_fix).strip("()").split(") || (")[0])]
+        here_edit = [p.strip("()") for p in top_and(trigger(here_fix).strip("()").split(") || (")[-1])]
+        reasons = ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", "needs.review.outputs.description-mismatch == 'true'"]
+        check("#741 C1 C2 #1610: a push's round starts on a failed gate of the pull request's run (gate-failed), a blocking review or one that died before its verdict",
+              (here_trigger[0], here_trigger[1].split(" || ")), ("needs.read.outputs.kind == 'push'", ["needs.read.outputs.gate-failed == 'true'"] + reasons))
+        check("#928 C5 #1610: an edit's round starts only on a review it made (`fresh`), never on a gate",
+              (here_edit[:2], here_edit[2].split(" || ")), (["needs.read.outputs.kind == 'edited'", "needs.review.outputs.fresh == 'true'"], reasons))
+        check("#928 C5 #1610: pull-request-edited.yml holds no round of its own any more",
+              "autopilot-fix" in wf("pull-request-edited.yml") or "autopilot-fix" in wf("pull-request.yml"), False)
         # #741 C3: the fix branch of "May it start", run with gh stood in:
         # past the cap, `needs-human` and the comment that says what fails.
         may_run = steps("prep")[sid("prep", "may")]["run"]
@@ -11527,6 +11548,10 @@ Clamp the value in Sum::add.
         rc, calls, out = gate(cap, failing)
         check("#741 C3: within the cap, the round starts", (rc, out, "needs-human" in calls), (0, "go=true\n", False))
         org_trigger = trigger(org_fix).strip("()").split(" || ")
+        # The organisation's guards: its clauses on no job's result.
+        org_guards = [p for p in top_and(cond(org_fix)) if "needs." not in p]
+        clauses = ["github.event_name == 'pull_request'", "needs.review.outputs.blocking == 'true'", "contains(github.event.pull_request.labels.*.name, 'autopilot')",
+                   "github.event.pull_request.user.login == vars.DX_BOT_LOGIN"]
         # #924 C3: a review that says the description does not match starts
         # the round too, in both pipelines.
         DESCRIPTION_FIX = "needs.review.outputs.description-mismatch == 'true'"
@@ -11539,23 +11564,20 @@ Clamp the value in Sum::add.
         check("#504 C3: every other repository's round never runs here, and is called as it was",
               (theirs in cond(org_fix), mine in cond(org_fix), "review" in org_fix.get("needs"), bool(re.fullmatch(r"DiluxOne/\.github/\.github/workflows/autopilot\.yml@v\d+", str(org_fix.get("uses")))),
                org_fix.get("with"), org_fix.get("permissions"), org_fix.get("secrets"),
-               guards(org_fix) == ["always()", clauses[0], theirs, "!github.event.pull_request.draft"] + clauses[2:4],
+               org_guards == ["always()", clauses[0], theirs, "!github.event.pull_request.draft"] + clauses[2:4],
                top_and(cond(org_fix))[-1] == "(github.event.action != 'edited' || needs.review.outputs.fresh == 'true')"),
               (True, False, True, True, {"mode": "fix", "pr": "${{ format('{0}', github.event.pull_request.number) }}",
                                          "round-of": "${{ needs.autopilot-key.outputs.issue }}",
                                          "description-ok": "${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}"}, {"contents": "read"}, "inherit", True, True))
         org_jobs = yaml.safe_load(open(os.path.join(HERE, "..", ".github", "workflows", "org-pull-request.yml"), encoding="utf-8"))["jobs"]
         check("#741 C5: every other repository's round waits for the conventions, the security gate (#956), Test first (#972) and the review, and starts on any failing or a blocking review, on a ready pull request",
-              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first", "autopilot-key"]), "!github.event.pull_request.draft" in guards(org_fix)),
+              (org_fix.get("needs"), org_trigger, sorted(org_fix.get("needs")) == sorted(org_jobs["review"]["needs"] + ["review", "test-first", "autopilot-key"]), "!github.event.pull_request.draft" in org_guards),
               (["conventions", "security-gate", "review", "test-first", "autopilot-key"], ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", gate_clause("conventions"),
                                                              gate_clause("security-gate"), gate_clause("test-first"), DESCRIPTION_FIX]
                                                             + [cancel_clause(g) for g in ("conventions", "security-gate", "test-first")], True, True))
-        check("#741 C5: the two triggers are the same apart from the gate list, which is each pipeline's own",
-              ([c for c in here_trigger if c not in [k(g) for g in here_fix.get("needs") if g != "review" for k in (gate_clause, cancel_clause)]],
-               [c for c in org_trigger if c not in [k(g) for g in org_fix.get("needs") if g != "review" for k in (gate_clause, cancel_clause)]],
-               sorted(here_trigger) == sorted(org_trigger + [k(g) for g in ("actionlint", "scripts") for k in (gate_clause, cancel_clause)])),
-              (["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", DESCRIPTION_FIX],
-               ["needs.review.outputs.blocking == 'true'", "needs.review.result == 'failure'", DESCRIPTION_FIX], True))
+        check("#741 C5 #1610: the engine's push trigger is the organisation's, its gates read as one (gate-failed)",
+              sorted(c for c in org_trigger if c not in [k(g) for g in org_fix.get("needs") if g != "review" for k in (gate_clause, cancel_clause)]),
+              sorted(c for c in here_trigger[1].split(" || ") if c != "needs.read.outputs.gate-failed == 'true'"))
     # #488: a person's claim holds the issue; the autopilot does not start.
     check("C1 held_by: `claimed` holds it; an accepted issue nobody holds does not",
           (held_by({"labels": ["accepted", "claimed"]}, []), held_by({"labels": ["accepted"]}, [])), ("a person claimed it (`claimed`)", ""))
@@ -14013,7 +14035,7 @@ def failed_checks_of(repo, pr):
             own = {}
         ids = {j.get("id") for j in failed}
         return failed + ([j for j in own.get("jobs") or [] if j.get("id") not in ids] if own.get("fix") else [])
-    return checks_failed(run_jobs(repo, run), issue_comments(repo, pr), head)
+    return checks_failed(pipeline_jobs(repo, run), issue_comments(repo, pr), head)
 
 
 def default_head_jobs(repo, workflows=None):
@@ -14076,6 +14098,18 @@ def cancel_said(repo, job):
     return "\n".join(texts)
 
 
+def pipeline_jobs(repo, run):
+    """run_jobs() of the run `run`, and of DX_GATES_RUN when it is another
+    (#1610: the pull request engine's fix round reads the gates of the
+    pull request's run, which holds them, and the review of its own).
+    Raises when the jobs could not be read."""
+    jobs = run_jobs(repo, run)
+    gates = os.environ.get("DX_GATES_RUN", "")
+    if gates and gates != run and gates.isdigit():
+        jobs += run_jobs(repo, gates)
+    return jobs
+
+
 def run_jobs(repo, run):
     """The jobs of the run `run`, every page, its gates that their time
     limit cancelled taken as failed (with_timeouts, #1286). Raises when the
@@ -14131,7 +14165,7 @@ def superseded_of(repo, pr):
     run_head = os.environ.get("RUN_HEAD", "")
     if run_head and head and run_head != head:
         return superseded(run, run_head, head, None, [])
-    jobs = run_jobs(repo, run)
+    jobs = pipeline_jobs(repo, run)
     # #1286: a gate a newer commit's run or a person cancelled, nothing
     # else to fix: no round, as for a superseded run.
     why = cancelled_why(jobs)
@@ -17130,10 +17164,9 @@ def main(argv):
         # when every edit of the issue since the bot last wrote it is by
         # someone who decides (respec_editors, respec_refusal), G3 again
         # on the issue's Spec (BODY, ISSUE_TYPE); when it passes,
-        # the Spec sealed again (receipts.py seal-spec), `respec_head`
-        # cleared and the description's mark toggled, so the edit decides
-        # it again with the review's verdict reused (exit 0); else its
-        # errors (exit 1).
+        # the Spec sealed again (receipts.py seal-spec), a full review
+        # asked for (rereview_apply), whose run decides it again, and
+        # `respec_head` cleared (exit 0); else its errors (exit 1).
         head = os.environ.get("HEAD", "")
         try:
             info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences,body")
@@ -17181,8 +17214,13 @@ def main(argv):
             if r.returncode != 0:
                 print(f"the Spec could not be sealed again ({(r.stderr or r.stdout).strip()[:300]})")
                 return 1
-            set_board(repo, pr, "pr", respec_head=None)
-            set_body(repo, pr, rereview_body(info.get("body") or ""))
+            # #1660: asked for on the board too, since in a product no run
+            # follows the edit: the sweep runs the pipeline (rereview_run).
+            # `respec_head` goes last, so an ask that failed stays visible.
+            if not rereview_apply(repo, pr, info.get("headRefOid") or "", info.get("body") or "", board, force=True):
+                print("the Spec is sealed again, but its head could not be read to ask for the review")
+                return 1
+            set_board(repo, pr, "pr", respec_head=None, respec_ref=None)
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"G3 could not run again ({str(err)[:300]})")
             return 1

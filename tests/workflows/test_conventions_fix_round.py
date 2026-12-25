@@ -39,7 +39,12 @@ def wf(name):
 
 
 def test_the_fix_round_runs_on_a_failed_conventions_check():
-    for name, job in (("org-pull-request.yml", "autopilot-fix"), ("pull-request.yml", "autopilot-fix")):
+    # #1610: this repository's round runs in pull-request-engine.yml, on the
+    # gates of the pull request's run as `read` gives them (gate-failed).
+    j = wf("pull-request-engine.yml")["jobs"]["autopilot-fix"]
+    assert "needs.read.outputs.gate-failed == 'true'" in j["if"] and "needs.read.outputs.kind == 'push'" in j["if"]
+    assert "vars.DX_BOT_LOGIN" not in j["if"] and "needs.read.outputs.autopilot == 'true'" in j["if"] and j["with"]["mode"] == "fix"
+    for name, job in (("org-pull-request.yml", "autopilot-fix"),):
         j = wf(name)["jobs"][job]
         cond = " ".join(str(j["if"]).split())
         assert "conventions" in j["needs"], name

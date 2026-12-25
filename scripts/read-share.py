@@ -15,6 +15,11 @@ and fails the job when more than the set share of them went unread.
         <what> could not be read: <list>` when k/n is more than the share.
     read-share.py --test
 
+When GitHub's API rate limit stopped a call of the job (the reset
+scripts/gh-wait.sh notes in DX_RATE_NOTE, #1676), the unread items say
+nothing of the engine: the check names them and the reset, and never fails,
+since the release watch rolls a release back on that step.
+
 The share is READ_SHARE_MAX (more than half fails). DX_READ_SHARE may set
 it lower, never higher: a caller cannot make the check looser. With none
 tried, nothing fails; one tried and unread is all of them, and fails.
@@ -22,6 +27,7 @@ tried, nothing fails; one tried and unread is all of them, and fails.
 A line that is not `owner/repo#n` (or `owner/repo`, for a loop over
 repositories) is counted as unread, never echoed: the files hold only what
 a search gave, and nothing else is printed."""
+import datetime
 import os
 import re
 import sys
@@ -59,9 +65,19 @@ def items(lines):
     return names, others
 
 
-def verdict(seen, unread, what="items", limit=READ_SHARE_MAX):
+def rate_reset(env=None):
+    """The reset (epoch seconds) scripts/gh-wait.sh noted in DX_RATE_NOTE
+    when the rate limit stopped a call of this job; 0 when there is none,
+    or what it holds is no time."""
+    path = (env if env is not None else os.environ).get("DX_RATE_NOTE", "")
+    text = "".join(read(path)).strip() if path else ""
+    return int(text) if re.fullmatch(r"[0-9]{1,11}", text) else 0
+
+
+def verdict(seen, unread, what="items", limit=READ_SHARE_MAX, reset=0):
     """(failed, lines): the lines to print. SEEN and UNREAD are lists of
-    lines. Pure."""
+    lines; RESET, the rate limit's that stopped the job (rate_reset), or 0.
+    Pure."""
     tried, tried_others = items(seen)
     missed, missed_others = items(unread)
     n = len(set(tried) | set(missed)) + max(tried_others, missed_others)
@@ -71,6 +87,11 @@ def verdict(seen, unread, what="items", limit=READ_SHARE_MAX):
     named = ", ".join(missed) + (f" and {missed_others} unnamed" if missed_others else "")
     out = [f"::warning::{k} of {n} {what} could not be read: {named}."]
     failed = n > 0 and k / n > limit
+    if failed and reset:
+        when = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out.append(f"::warning::GitHub's API rate limit stopped calls of this job (it resets at {when}): what went unread is left "
+                   "to the next run, and says nothing of the engine.")
+        return False, out
     if failed:
         out.append(f"::error::{k} of {n} {what} could not be read: {named}. More than {limit:.0%} of them "
                    "went unread: the engine may be broken (#1437), and the job fails so the release watch sees it.")
@@ -96,7 +117,7 @@ def check(argv):
     if len(argv) != 2:
         print("usage: read-share.py check SEEN UNREAD [--what WHAT]", file=sys.stderr)
         return 64
-    failed, lines = verdict(read(argv[0]), read(argv[1]), what, share())
+    failed, lines = verdict(read(argv[0]), read(argv[1]), what, share(), rate_reset())
     print("\n".join(lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -138,6 +159,9 @@ def self_test():
     ok("DX_READ_SHARE unreadable or out of range: the constant",
        (share({"DX_READ_SHARE": "lots"}), share({"DX_READ_SHARE": "-1"}), share({})), (0.5, 0.5, 0.5))
     ok("a tighter share fails one of five", verdict(five, ["o/r#3"], limit=0.1)[0], True)
+    held = verdict(five, five, reset=1798152800)
+    ok("the rate limit stopped the job: every one unread warns, and passes", (held[0], [x.split("::")[1] for x in held[1]]), (False, ["warning", "warning"]))
+    ok("…and names them and the reset", ("o/r#5" in held[1][0], "2026-12-24T22:53:20Z" in held[1][1]), (True, True))
     ok("what it names", verdict(five, five, "pull requests")[1][0].startswith("::warning::5 of 5 pull requests"), True)
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -147,7 +171,17 @@ def self_test():
         with open(unread, "w") as fh:
             fh.write("o/r#1\no/r#2\n")
         os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        os.environ.pop("DX_RATE_NOTE", None)
         ok("check: every one unread exits 1", check([seen, unread, "--what", "pull requests"]), 1)
+        note = os.path.join(d, "note")
+        os.environ["DX_RATE_NOTE"] = note
+        for text, want in (("1798152800\n", 0), ("", 1), ("soon", 1), ("0", 1)):
+            with open(note, "w") as fh:
+                fh.write(text)
+            ok(f"check: the limit's note holds {text.strip()!r}", check([seen, unread]), want)
+        os.remove(note)
+        ok("check: no note of the limit", check([seen, unread]), 1)
+        os.environ.pop("DX_RATE_NOTE")
         ok("check: missing files pass", check([os.path.join(d, "none"), os.path.join(d, "nope")]), 0)
         ok("check: a bad call is 64", check([seen]), 64)
     if failed:

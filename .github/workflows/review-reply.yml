@@ -57,6 +57,12 @@ name: Claude review reply
 # its PATH as `gh` (`--install` with the job's timeout-minutes), so a call
 # that finds the App's calls spent waits for the reset, within the job's
 # time less 3 minutes (DX_RATE_DEADLINE), and runs again instead of failing.
+#
+# The job's own token (#1631): `answer`, `others`, `credits` and `reply`
+# pass github.token to the waiting gh's `--install` step (DX_JOB_TOKEN), so
+# their reads of this repository's issues, pull requests, checks and runs
+# use the job's token instead of the App's shared budget (scripts/gh-wait.sh,
+# docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:
@@ -166,6 +172,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 5
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -436,6 +443,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 10
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -566,6 +574,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 5
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -648,6 +657,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           REF: ${{ inputs.central-ref || job.workflow_sha }}
           TIMEOUT: 15
         run: |

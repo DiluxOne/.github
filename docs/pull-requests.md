@@ -90,6 +90,27 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    fork, has no cap, #361) and the fast gates of the repository's kind of project, among them
    its review rules: what that kind's reviewers sent back before, as data
    ([`kinds/`](../kinds/)). Deterministic, no AI.
+
+   **Where each job runs from.** In the other repositories, the
+   organisation's ruleset runs `org-pull-request.yml` from this
+   repository's `v7`, never from the pull request. In DiluxOne/.github
+   (#1610), a `pull_request` workflow's YAML is the pull request's own, so
+   it holds no secret: `pull-request.yml` (on a push) and
+   `pull-request-edited.yml` (on an edit of the title or the description)
+   run only the checks that need none (the conventions, "Test first", the
+   security gate, actionlint and the scripts' tests) and a `record` job
+   that leaves the pull request's number and the event's action as an
+   artifact. Every job that holds a secret (the assignee, the review and
+   its second review, the merge decision, the fix round, the waiting view
+   and the screenshots) runs in `pull-request-engine.yml`, which starts on
+   `workflow_run` when that run ends, and so always from `main`'s files and
+   scripts, reading the pull request as data from the API. It puts its
+   jobs' checks on the head under their usual names, and `Merge verdict`
+   reads them. An edited description, or `review:full` added and read when
+   the review is due, is reviewed there once, from `main`'s files. A fork's
+   pull request gets nothing from the engine. `scripts/pr-secrets.py`, in
+   CI, fails a workflow that starts on `pull_request` and names a secret,
+   naming the file and the job.
 2. **Review.** [`scripts/policy.py`](../scripts/policy.py) sets the lowest risk
    the change can have from its paths alone
    ([`policy/review-policy.default.yml`](../policy/review-policy.default.yml) plus
@@ -208,7 +229,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    person's there: `.github/autonomy.yml`, `.github/review-policy.yml`,
    `.github/CODEOWNERS`, `.claude/**`, the `dx:org` block of `AGENTS.md`
    and a workflow that widens a permission, a secret or a trigger. A Spec
-   that no longer matches its seal goes through G3 again (`respec`) and is
+   that no longer matches its seal goes through G3 again (`respec`, also
+   with `needs-human`: the edit is the person's answer) and is
    sealed again only when everyone who edited the issue since the bot
    wrote it decides there (`who-decides`); else the issue says who, and a
    verdict an older policy gave is decided again by the hourly sweep.

@@ -14,9 +14,10 @@ CLEAN = {"isDraft": False, "mergeStateStatus": "CLEAN", "labels": [{"name": "aut
 LAST = "The items it could not read (#1437)"
 
 
-def sweep(tmp_path, numbers, unread):
+def sweep(tmp_path, numbers, unread, note=None):
     """The sweep's loop over NUMBERS of o/r, with every `gh pr view` of a
-    number in UNREAD failing, then its last step, in the same RUNNER_TEMP."""
+    number in UNREAD failing, then its last step, in the same RUNNER_TEMP;
+    NOTE, what scripts/gh-wait.sh wrote in DX_RATE_NOTE."""
     cases = "".join(
         f'  "pr view {n} "*) echo "HTTP 500: Internal Server Error" >&2; exit 1 ;;\n' if n in unread
         else f"  \"pr view {n} \"*) echo '{json.dumps(dict(CLEAN, number=n))}' ;;\n" for n in numbers)
@@ -30,6 +31,9 @@ def sweep(tmp_path, numbers, unread):
           "esac\n")
     stubs = {"gh": gh, "claude": "exit 1", "sleep": ""}
     env = {"REPO": "o/r", "OWNER": "o"}
+    if note is not None:
+        (tmp_path / "rate-limited").write_text(note)
+        env["DX_RATE_NOTE"] = str(tmp_path / "rate-limited")
     loop = steps.run(steps.step("autopilot-sweep.yml", "Bring each one in step", job="sweep"), tmp_path,
                      stubs=stubs, env=env)
     last = steps.step("autopilot-sweep.yml", LAST, job="sweep")
@@ -97,3 +101,16 @@ def test_the_gate_rerun_goes_on_past_one_unread_and_warns(tmp_path):
     check = steps.run(steps.step("issue-accepted.yml", LAST, job="rerun"), tmp_path, stubs={"gh": gh}, env=env)
     assert check.code == 0, check.stdout + check.stderr
     assert "::warning::1 of 3 pull requests could not be read: o/r#2." in check.stdout
+
+
+def test_1676_c1_the_rate_limit_that_stopped_the_job_fails_nothing(tmp_path):
+    # Its step's failure rolls a release back, and the limit is no release's.
+    _, check = sweep(tmp_path, [1, 2, 3], unread={1, 2, 3}, note="1798152800\n")
+    assert check.code == 0, check.stdout + check.stderr
+    assert "::error::" not in check.stdout + check.stderr
+    assert "::warning::3 of 3" in check.stdout and "o/r#2" in check.stdout and "2026-12-24T22:53:20Z" in check.stdout
+
+
+def test_1676_c3_a_note_with_no_reset_is_no_limit(tmp_path):
+    _, check = sweep(tmp_path, [1, 2, 3], unread={1, 2, 3}, note="")
+    assert check.code != 0 and "::error::3 of 3" in check.stdout + check.stderr
