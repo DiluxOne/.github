@@ -46,7 +46,7 @@ def accepts(issue, monkeypatch):
     monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot")
     autonomy = load("autonomy")
     lane = {"origin": {"parent": True, "app": "dilux-bot"}}
-    return autonomy.delegated_accepts("delegated", lane, issue, "DiluxOne/dilux-agentic-workflow")
+    return autonomy.delegated_accepts("delegated", lane, issue, "DiluxOne/dilux-agentic-workflow", lambda repo, who, n: True)
 
 
 def test_the_delegated_lane_accepts_a_sub_issue_edited_after_its_link_only_by_the_bot(monkeypatch):

@@ -714,7 +714,8 @@ def lane_accepts(policy, issue, run, repository, autopilot_var, sync=None):
         read = (sync or {}).get("dependabot_pr") or (lambda n: read_pull(repository, n))
         return dependabot_accepts(name, lane, issue, repository, read)
     if origin.get("parent"):
-        return delegated_accepts(name, lane, issue, repository)
+        may = (sync or {}).get("may_accept") or may_accept_live
+        return delegated_accepts(name, lane, issue, repository, may)
     app = lane_app(origin)
     if not app:
         return False, NO_APP
@@ -749,7 +750,28 @@ DELEGATED = "delegated"
 MEMBERS = {"OWNER", "MEMBER"}
 
 
-def delegated_accepts(name, lane, issue, repository):
+def may_accept_live(repository, who, number=""):
+    """Whether WHO may add `accepted` in REPOSITORY (deciders.py may
+    accepted, read live for the issue NUMBER there): True, False, or None
+    when it could not be told (#1369)."""
+    out = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "may", "accepted", str(who)], capture_output=True, text=True,
+                         env={**os.environ, "GITHUB_REPOSITORY": repository, "NUMBER": str(number or "")})
+    return True if out.returncode == 0 else False if out.returncode == 1 else None
+
+
+def decides_there(may_accept, repository, who, number):
+    """MAY_ACCEPT(repository, who, number) as True, False or None (could not
+    be read: never a yes). Pure but for MAY_ACCEPT."""
+    if not may_accept or not who:
+        return None
+    try:
+        got = may_accept(repository, who, number)
+    except (RuntimeError, OSError, ValueError):
+        return None
+    return got if isinstance(got, bool) else None
+
+
+def delegated_accepts(name, lane, issue, repository, may_accept=None):
     """(True, why) when the issue is a sub-issue the delegated lane accepts:
     its parent open, or closed as completed (the decision carried out while
     its sub-issues elsewhere are still open, #572), in the organisation,
@@ -758,7 +780,11 @@ def delegated_accepts(name, lane, issue, repository):
     opened by a member or the lane's App, and not edited after it was
     linked by anyone but the organisation's bot (DX_BOT_LOGIN, else
     org.BOT; its board, its seal, #598), which its edit history
-    (userContentEdits) must show. Pure: everything comes in `issue`
+    (userContentEdits) must show. In another repository than its parent's
+    (#1369), the person who accepted the parent must decide here too
+    (MAY_ACCEPT(repository, login, number), deciders.py may accepted read
+    live; a read that fails is no): else this repository's own deciders
+    accept it. Pure but for MAY_ACCEPT: everything else comes in `issue`
     (ISSUE_QUERY)."""
     parent = issue.get("parent") or {}
     if not parent:
@@ -786,6 +812,13 @@ def delegated_accepts(name, lane, issue, repository):
     edited = issue.get("lastEditedAt")
     if edited and edited > linked[-1] and not bot_edits_only(issue, linked[-1]):
         return False, "the sub-issue was edited after it was linked to its parent"
+    who = (event.get("actor") or {}).get("login") or ""
+    if where.lower() != repository.lower():
+        here = decides_there(may_accept, repository, who, issue.get("number"))
+        if here is None:
+            return False, f"whether {who}, who accepted its parent {ref}, may accept in {repository} could not be read: it waits, and is asked again"
+        if not here:
+            return False, f"{who}, who accepted its parent {ref}, does not decide in {repository}: whoever decides there adds `accepted`"
     return True, f"accepted by policy: lane {name}, a sub-issue of {ref}, which {(event.get('actor') or {}).get('login')} accepted"
 
 
@@ -1932,9 +1965,16 @@ def self_test():
                 "parent": {"number": 189, "state": state, "stateReason": reason, "repository": {"nameWithOwner": where},
                            "labels": {"nodes": [{"name": n} for n in parent_labels]}, "timelineItems": {"nodes": events}} if parent else None}
     dpol = merge(org, {})
-    acc = lambda i, var="": lane_accepts(dpol, i, None, "DiluxOne/diluxone-mail-wordpress", var)
+    decides = {"DiluxOne/diluxone-mail-wordpress": True}
+    acc = lambda i, var="": lane_accepts(dpol, i, None, "DiluxOne/diluxone-mail-wordpress", var, {"may_accept": lambda r, w, n: decides.get(r)})
     check("#189 C1: a member's sub-issue of a person's accepted issue is accepted by policy", acc(child()), (True, "accepted by policy: lane delegated, a sub-issue of DiluxOne/.github#189, which soydiloreto accepted"))
     check("#189 C1: one the lane's App opened is too", acc(child(assoc="NONE", author="dilux-bot[bot]"))[0], True)
+    decides["DiluxOne/diluxone-mail-wordpress"] = False
+    check("#1369 C3: in another repository, an acceptor who does not decide there is refused", acc(child())[0], False)
+    decides["DiluxOne/diluxone-mail-wordpress"] = None
+    check("#1369 C3: and one that could not be read is no yes", acc(child())[0], False)
+    check("#1369 C3: in its parent's repository, nothing is asked", acc(child(where="DiluxOne/diluxone-mail-wordpress"))[0], True)
+    decides["DiluxOne/diluxone-mail-wordpress"] = True
     check("#189 C2: a parent nobody accepted", acc(child(parent_labels=()))[0], False)
     check("#189 C2: a parent a bot accepted", acc(child(actor="Bot"))[0], False)
     check("#189 C3: a sub-issue from outside the organisation", acc(child(assoc="CONTRIBUTOR"))[0], False)

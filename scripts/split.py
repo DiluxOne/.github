@@ -1216,6 +1216,14 @@ def to_open(earlier, proposal):
     return proposal
 
 
+def acceptance_wait(prepo, n, acceptor):
+    """The part's board's one question (#1369 C3): its repository's
+    deciders add `accepted`, the parent's acceptor not being one. Pure."""
+    url = f"https://github.com/{prepo}/issues/{int(n)}"
+    return {"role": f"whoever decides in {prepo}",
+            "what": f"Add `accepted` to {url}: its parent was accepted by {plain('@' + str(acceptor or 'someone'), 60)}, who does not decide in {prepo}."}
+
+
 def number_of(found):
     """A sub-issue `existing` found: its number in the parent's repository,
     or the number of its `owner/repo#n`. Pure."""
@@ -1269,6 +1277,20 @@ def open_parts(io, repo, number, parent, proposal, earlier=None):
             opened[pid] = io["create_in"](prepo, title, body)
             io["link_in"](prepo, opened[pid])
     rec = record(proposal, opened, repo)
+    if "accepts" in io:
+        # #1369 C3: the parent's acceptance covers a part where its
+        # acceptor decides; elsewhere that repository's deciders are asked
+        # once. A read that fails is not a yes.
+        for row in rec["parts"]:
+            if row["repo"].lower() == repo.lower():
+                continue
+            try:
+                ok = io["accepts"](row["repo"])
+            except Exception:  # noqa: BLE001 - unread is no
+                ok = None
+            if ok is not True:
+                io["ask_accept"](row["repo"], row["number"])
+                row["acceptance"] = "asked"
     for pid, deps in blockers_of(proposal).items():
         # A rerun finds the links a failed run already made and adds only
         # the missing ones: GitHub may refuse a link made twice.
@@ -1330,8 +1352,28 @@ def _gh_io(repo, number):
         return {int(d["ref"].rsplit("#", 1)[-1]) for d in rd.relation(repo, n)
                 if d.get("ref") and d["ref"].lower().startswith(f"{repo.lower()}#")}
 
+    def acceptor():
+        got = json.loads(gh("api", f"repos/{repo}/issues/{number}/events?per_page=100", "--paginate", "--slurp") or "[]")
+        events = [e for page in got for e in (page or []) if isinstance(e, dict)]
+        last = [e for e in events if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == "accepted"]
+        return ((last[-1].get("actor") or {}).get("login") or "") if last else ""
+
+    who = {}
+
+    def accepts(prepo):
+        if "login" not in who:
+            who["login"] = acceptor()
+        if not who["login"]:
+            return None
+        return _load("autonomy_split", "autonomy.py").may_accept_live(prepo, who["login"])
+
+    def ask_accept(prepo, n):
+        gh("issue", "edit", str(n), "--repo", prepo, "--add-label", "awaiting-acceptance")
+        board_set(prepo, n, waits=acceptance_wait(prepo, n, who.get("login")))
+
     rd = reader(repo)
     return {"board": lambda split: board_set(repo, number, split=split), "create": create, "link": link, "existing": existing,
+            "accepts": accepts, "ask_accept": ask_accept,
             "block": lambda n, by: rd.link(repo, n, ref_of(repo, by)), "blocked": blocked,
             "create_in": create_in, "link_in": link_in,
             "block_in": lambda prepo, n, by: rd.link(prepo, n, by),

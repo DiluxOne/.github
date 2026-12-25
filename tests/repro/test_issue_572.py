@@ -38,5 +38,5 @@ def sub_issue(parent_state, state_reason):
 def test_the_delegated_lane_accepts_a_sub_issue_whose_accepted_parent_closed_as_completed():
     autonomy = load("autonomy")
     lane = {"origin": {"parent": True, "app": "dilux-bot"}}
-    ok, why = autonomy.delegated_accepts("delegated", lane, sub_issue("CLOSED", "COMPLETED"), "DiluxOne/dilux-agentic-workflow")
+    ok, why = autonomy.delegated_accepts("delegated", lane, sub_issue("CLOSED", "COMPLETED"), "DiluxOne/dilux-agentic-workflow", lambda repo, who, n: True)
     assert ok, why
