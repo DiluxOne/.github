@@ -281,7 +281,7 @@ def merge(org, repo, where=""):
     return out
 
 
-TOP_KEYS = {"split", "claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes"}
+TOP_KEYS = {"split", "claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
 BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr", "families-proposal")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
 SPLIT = ("max-criteria", "max-modules", "retries", "extra-parts", "budget-usd")
@@ -325,7 +325,7 @@ def problems(policy):
     sp = policy.get("split", {})
     if not isinstance(sp, dict) or set(sp) - set(SPLIT) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1000 for v in sp.values()):
         out.append(f"split: {', '.join(SPLIT)}, each a number above 0 and at most 1000")
-    for key in ("autopilot-rounds", "autopilot-runs"):
+    for key in ("autopilot-rounds", "autopilot-runs", "token-switch-minutes"):
         if key in policy and not (isinstance(policy[key], int) and not isinstance(policy[key], bool) and policy[key] > 0):
             out.append(f"{key}: a whole number above 0")
     constitution = policy.get("constitution")

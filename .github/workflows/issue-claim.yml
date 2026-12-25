@@ -107,6 +107,26 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: false
+      # #1400: up to nine more tokens, each optional, passed on to the
+      # workflow it calls; only the chooser's step names them.
+      CLAUDE_CODE_OAUTH_TOKEN_2:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_3:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_4:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_5:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_6:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_7:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_8:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_9:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_10:
+        required: false
       ANTHROPIC_API_KEY:
         required: false
       DILUX_BOT_PRIVATE_KEY:

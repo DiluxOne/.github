@@ -370,7 +370,8 @@ def test_c4_the_job_runs_beside_the_list_check_on_main_under_the_guard():
     for sub in ("scan", "propose", "accept"):
         assert f"family-proposal.py {sub}" in runs, sub
     for step in j["steps"]:
-        if "uses" in step:
+        # The Claude token's chooser (#1400) is this checkout's own action.
+        if "uses" in step and step["uses"] != "./.github/actions/claude-token":
             assert re.search(r"@[0-9a-f]{40}$", step["uses"]), step["uses"]
 
 
@@ -390,12 +391,18 @@ def test_c4_the_tokens_are_the_maintainers_option_a():
         assert perms[write][k] == "write", perms[write]
 
 
-def test_c4_the_models_secret_is_in_the_answer_step_alone():
+def test_c4_the_models_secret_is_in_the_choosers_step_alone():
+    """#1400: the chooser's step alone names the secrets, right before the
+    answer's step, which gets the one token chosen; both on the same words."""
     steps = job()["steps"]
     holding = [s.get("name") for s in steps if "secrets.CLAUDE_CODE_OAUTH_TOKEN" in json.dumps(s) or "secrets.ANTHROPIC_API_KEY" in json.dumps(s)]
     assert len(holding) == 1, holding
-    model = next(s for s in steps if s.get("name") == holding[0])
-    assert "steps.scan.outputs.ask == 'true'" in model["if"], "no model without a decider's new words"
+    at = next(i for i, s in enumerate(steps) if s.get("name") == holding[0])
+    chooser, model = steps[at], steps[at + 1]
+    assert chooser["uses"] == "./.github/actions/claude-token" and "claude-code-action" in model["uses"]
+    assert model["with"]["claude_code_oauth_token"] == f"${{{{ steps.{chooser['id']}.outputs.token }}}}"
+    for s in (chooser, model):
+        assert "steps.scan.outputs.ask == 'true'" in s["if"], "no model without a decider's new words"
     assert "--max-budget-usd" in model["with"]["claude_args"]
 
 

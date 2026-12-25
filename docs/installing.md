@@ -5,7 +5,7 @@ The engine is DiluxOne's; the configuration is the organisation's ([phase 12](pl
 ## What the organisation needs first
 
 - **Its own App**, made by an administrator of the organisation and installed on every repository. The installer prints GitHub's form to create it, filled in (`scripts/install.py`, `APP_PERMISSIONS`: actions, contents, issues, pull requests, organisation and repository projects write; checks, metadata and organisation administration read; private, no webhook): `https://github.com/organizations/<Org>/settings/apps/new?name=<Org>-bot&...`. Then its private key, its installation on all repositories, the secret `DILUX_BOT_PRIVATE_KEY` and the variables below. DiluxOne's App and its key never leave DiluxOne.
-- **A token for Claude**: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or `ANTHROPIC_API_KEY`.
+- **A token for Claude**: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or `ANTHROPIC_API_KEY`. An organisation that holds more tokens adds them as `CLAUDE_CODE_OAUTH_TOKEN_2` up to `CLAUDE_CODE_OAUTH_TOKEN_10`, each its own organisation secret (#1400): the engine uses them in order, the next when one reaches its usage limit or Claude refuses it, and back to the lowest once its limit resets. To add one, create the secret with the next free number; to replace one, update that secret alone; to remove one, delete it (an empty number is skipped). Dependabot's secrets need the same ones. Tokens of one account share its limits. Anthropic's documentation recommends an API key for a secret shared across an organisation's repositories, so whoever loads several tokens checks the terms that apply to them. The details: [several Claude tokens](workflows.md#several-claude-tokens).
 
 ## Install
 

@@ -12161,7 +12161,7 @@ Clamp the value in Sum::add.
               (here_fix.get("uses"), sorted(here_fix.get("needs")), (here_fix.get("with") or {}).get("mode"), (here_fix.get("with") or {}).get("central-ref"),
                here_fix.get("permissions"), here_fix.get("secrets"), mine in guards(here_fix), theirs in cond(here_fix)),
               ("./.github/workflows/autopilot.yml", ["read", "review"], "fix", "main", {"contents": "read"},
-               {k: "${{ secrets.%s }}" % k for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "DILUX_BOT_PRIVATE_KEY")}, True, False))
+               {k: "${{ secrets.%s }}" % k for k in ("CLAUDE_CODE_OAUTH_TOKEN", *(f"CLAUDE_CODE_OAUTH_TOKEN_{n}" for n in range(2, 11)), "ANTHROPIC_API_KEY", "DILUX_BOT_PRIVATE_KEY")}, True, False))
         check("#504 C2 #1610: no round here for another author's pull request, one without the label (`autopilot`), a draft, a stale head or a rate-limited review",
               [g for g in ["always()", "needs.read.outputs.go == 'true'", "needs.read.outputs.autopilot == 'true'", "needs.read.outputs.draft != 'true'",
                            "needs.review.outputs.current != 'false'", "needs.review.outputs.rate-limited == ''"] if g not in guards(here_fix)], [])
@@ -15521,6 +15521,10 @@ def model_limited_end(repo, number, pr, mode, reset):
     v = end_verdict(mode, pr, True, False, 0, 0, False, 0, 0, model_limited=True)
     said = (f"The model refused this run's agent because its usage limit was reached: the run does not count, and nobody is "
             f"asked. It runs again on its own after {model_when(reset)} (#1330).")
+    if reset <= time.time():
+        # #1400 C3: a wait that has already passed.
+        said = ("The model refused this run's agent because its token's usage limit was reached: the run does not count, "
+                "nobody is asked, and the next sweep continues it with the next token that has room (#1400).")
     print(said)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
@@ -19019,6 +19023,10 @@ def main(argv):
         # #1330: the model refused the agent for its usage limit (the
         # work's log, or the Spec's on a start): a wait, never a failure.
         reset = model_limit_files([os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
+        # #1400 C3: more tokens are loaded: a wait that has already passed,
+        # which the next sweep continues with the first that has room.
+        if reset and os.environ.get("TOKEN_SHORT") == "true":
+            reset = int(time.time())
         if reset:
             ended = model_limited_end(repo, number, pr, mode, reset)
             if ended is not None:
