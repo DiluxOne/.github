@@ -35,6 +35,11 @@ workflows from both is refused, naming them: autopilot.py workflows-split
 makes such a merge again on main's workflows first (#1338), and a workflow
 kept byte for byte as main has it may differ from git's merge. Every other
 merge is refused.
+GitHub can refuse, for a moment, an object the push has just made (a
+commit's tree or parent, the commit a branch is moved to: HTTP 422, "does
+not exist"); that request is sent again, the same, 4 times in all, waiting
+2, 4 and 8 seconds (#1705). Every other refusal ends the push at once, and
+the branch is moved only once every commit is made.
 Run from the checkout.
 """
 import base64
