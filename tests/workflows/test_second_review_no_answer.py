@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from steps import run, step
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 SCRIPT = ROOT / "scripts" / "autopilot.py"
@@ -42,10 +44,22 @@ def test_c1_no_answer_leaves_no_record_and_fails(tmp_path):
         assert "no answer" in run.stderr, run.stderr
 
 
-def test_c1_the_workflow_fails_the_record_step_on_no_answer():
-    wf = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
-    step = wf.split("- name: Its record", 1)[1].split("- name:", 1)[0]
-    assert "::error::" in step and "exit 1" in step, step
+def record_step(tmp_path, out):
+    return run(step("claude-review.yml", "Its record"), tmp_path, stubs={"gh": ":"},
+               env={"PR": "8", "HEAD": HEAD, "OUT": out, "GITHUB_SERVER_URL": "https://github.com"})
+
+
+def test_c1_the_workflow_fails_the_record_step_on_no_answer(tmp_path):
+    for i, out in enumerate(("", "null")):
+        ran = record_step(tmp_path / str(i), out)
+        assert ran.code == 1, ran.stdout + ran.stderr
+        assert "::error::" in ran.stdout and "actions/runs/100" in ran.stdout, ran.stdout
+        assert not any(c[:2] == ["pr", "comment"] for c in ran.of("gh")), ran.calls
+    answer = {"blocking": False, "summary": "fine", "proves": {"access": True, "no-way-back": True},
+              "tests": {"access": [], "no-way-back": []}}
+    ran = record_step(tmp_path / "answered", __import__("json").dumps(answer))
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert any(c[:2] == ["pr", "comment"] for c in ran.of("gh")), ran.calls
 
 
 # Today's engine wrote this record for a missing answer.
@@ -74,10 +88,23 @@ def test_c2_a_head_whose_only_record_has_no_answer_is_asked_again(tmp_path):
     assert second_done(tmp_path) == "false"
 
 
-def test_c2_the_workflow_asks_second_done():
-    wf = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
-    step = wf.split("id: second-brief", 1)[1].split("- name:", 1)[0]
-    assert "second-done" in step and "DX_BOT_LOGIN" in step, step
+def brief_step(tmp_path, comments):
+    listing = tmp_path / "comments.json"
+    listing.parent.mkdir(parents=True, exist_ok=True)
+    listing.write_text(__import__("json").dumps(comments), encoding="utf-8")
+    gh = f'if [ "$1" = api ]; then cat "{listing}"; fi'
+    return run(step("claude-review.yml", "second-brief"), tmp_path, stubs={"gh": gh},
+               env={"PR": "8", "HEAD": HEAD, "BASE": "2" * 40, "DX_BOT_LOGIN": "dilux-bot[bot]"})
+
+
+def test_c2_the_workflow_asks_second_done(tmp_path):
+    bot, other = {"login": "dilux-bot[bot]"}, {"login": "someone"}
+    ran = brief_step(tmp_path / "answered", [{"user": bot, "body": body_of(ANSWERED)}])
+    assert ran.code == 0 and ran.output.get("done") == "true", ran.stdout + ran.stderr
+    ran = brief_step(tmp_path / "no-answer", [{"user": bot, "body": body_of(NO_ANSWER)}])
+    assert ran.output.get("done") == "false", ran.stdout + ran.stderr
+    ran = brief_step(tmp_path / "not-the-bot", [{"user": other, "body": body_of(ANSWERED)}])
+    assert ran.output.get("done") == "false", ran.stdout + ran.stderr
 
 
 autonomy = load("autonomy_1624", "autonomy.py")
