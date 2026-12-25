@@ -258,3 +258,73 @@ def test_a_records_extra_part_opens_in_a_private_part_never_in_a_public_one(monk
     got, _, _ = split.sweep_pass(rec, BODY, io, parent_ref="o/tickets#90")
     assert [m[0] for m in made] == ["o/vault"] and "o/tickets#90" in made[0][2]
     assert got["parts"][-1]["repo"] == "o/vault" and got["parts"][-1]["key"] == "o/vault#31"
+
+
+def test_a_records_extra_part_in_another_repository_is_finished_on_the_next_pass(monkeypatch):
+    # Review of #1700: the record's extra part opens in a private part's
+    # repository (extra_home), not the record's own; a pass that fails
+    # before `pending_extra` is cleared leaves it a sub-issue the record's
+    # `existing` lists as `owner/repo#n`. The next pass finishes it, from
+    # that ref, and opens nothing twice.
+    rec = dict(merged(("o/app#21", ["C1"]), ("o/vault#22", ["C2"])), origin="o/app#7", private_repos=["o/vault"])
+    io, made = pass_io(monkeypatch, "o/tickets", 90, origin=("o/app", 7), part_home="o/vault")
+    saved, calls = [], []
+
+    def board(s):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("the board could not be written")
+        saved.append(json.loads(json.dumps(s)))
+    io["board"] = board
+    with pytest.raises(RuntimeError):
+        split.sweep_pass(rec, BODY, io, parent_ref="o/tickets#90")
+    left = saved[-1]
+    assert left["pending_extra"] and [m[0] for m in made] == ["o/vault"]
+    io["board"] = lambda s: None
+    io["existing"] = lambda: {left["pending_extra"]["title"]: "o/vault#31"}
+    got, _, said = split.sweep_pass(left, BODY, io, parent_ref="o/tickets#90")
+    assert [m[0] for m in made] == ["o/vault"], "opened twice"
+    assert "pending_extra" not in got
+    assert got["parts"][-1]["repo"] == "o/vault" and got["parts"][-1]["key"] == "o/vault#31" and got["carrier"] == "o/vault#31"
+
+
+def test_an_extra_parts_title_found_in_another_repository_is_not_taken_for_it(monkeypatch):
+    # Review of #1700: a sub-issue with the same title in another
+    # repository than the one the part opens in is not that part.
+    rec = dict(merged(("o/app#21", ["C1"]), ("o/vault#22", ["C2"])), origin="o/app#7", private_repos=["o/vault"])
+    rec["extra_parts"] = 1
+    rec["pending_extra"] = {"title": "What is missing on main (extra part 1)", "criteria": ["C1"], "carrier": True, "body": "b"}
+    io, made = pass_io(monkeypatch, "o/tickets", 90, origin=("o/app", 7), part_home="o/vault")
+    io["existing"] = lambda: {"What is missing on main (extra part 1)": "o/lib#5"}
+    got, _, _ = split.sweep_pass(rec, BODY, io, parent_ref="o/tickets#90")
+    assert [m[0] for m in made] == ["o/vault"]
+    assert got["parts"][-1]["key"] == "o/vault#31"
+
+
+def test_public_text_refuses_a_short_name_only_as_code_or_as_a_path():
+    # Review of #1700: a private repository named like a common word
+    # (`core`) does not refuse every text with the word; its `owner/name`,
+    # a URL or a reference to it, and its name as code or as a path, are.
+    fam = family("o/core", "o/app", private=("o/core",))
+    for text in ("The core of the change is one date format.", "core: one format", "Docs and core."):
+        assert split.public_text(text, fam) == text
+    for text in ("in o/core", "https://github.com/o/core/issues/3", "see O/Core#3", "the `core` module",
+                 "the `core.fmt_date` call", "edit core/dates.py", "under lib/core"):
+        with pytest.raises(ValueError) as got:
+            split.public_text(text, fam, "P2's text")
+        assert "P2's text" in str(got.value) and "core" not in str(got.value).replace("P2's text", ""), text
+
+
+def test_a_refused_text_says_which_and_why_with_no_private_name():
+    # Review of #1700: what is refused is said (the parent's board then
+    # says it), never the private repository's name.
+    requires(split, "open_parts", "family", "record_repo")
+    fam = family("o/lib", "o/app", "o/vault", private=("o/vault",))
+    proposal = offer_and_use(lib="o/lib", app="o/app", others=("o/vault",))
+    proposal["parts"][0]["slice"] = "fmt_date gives ISO dates, as `vault` does"
+    io, _, boards, made = github()
+    with pytest.raises(ValueError) as got:
+        split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": BODY}, proposal, family=fam, record_repo="o/tickets")
+    why = str(got.value)
+    assert "vault" not in why and "as code" in why
+    assert why.startswith(("P1's", "P2's", "the parent's board")), why

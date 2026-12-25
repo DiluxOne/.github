@@ -126,8 +126,8 @@ def test_the_parts_token_is_minted_for_the_opening_alone_scoped_and_minimal():
     # The names are masked before the token names them: families.py names
     # runs in an earlier step of the same job.
     names = [s.get("id") for s in wf["jobs"]["parts"]["steps"]]
-    assert names.index("famrepos") < names.index("famparts")
-    assert "families.py names" in step("autopilot.yml", "famrepos", job="parts")["run"]
+    assert names.index("famhome") < names.index("famrecord") < names.index("famrepos") < names.index("famparts")
+    assert "families.py names" in step("autopilot.yml", "famhome", job="parts")["run"]
     # No model in the job that holds it (#287).
     assert not any("claude-code-action" in str(s.get("uses")) for s in wf["jobs"]["parts"]["steps"])
 
@@ -223,3 +223,80 @@ def test_no_job_that_masks_a_name_hands_on_what_could_hold_it():
             masks = any("add-mask" in r or ("families.py names" in r and "--unmasked" not in r) for r in runs)
             if masks:
                 assert set(job.get("outputs") or {}) <= {"rate-limited"}, (wf, name, job.get("outputs"))
+
+
+FAKE_SPLIT = """import json, os, sys
+cmd = sys.argv[1]
+if cmd == "after":
+    print("open")
+elif cmd == "open":
+    print(json.dumps({"refused": "P2's text names a private repository of the family as code: nothing opens"}))
+    sys.exit(3)
+elif cmd == "whole":
+    open(os.environ["FAKE_WHY"], "w").write(os.environ.get("WHY", ""))
+"""
+
+
+def test_a_refused_public_text_is_said_on_the_board_when_coded_whole(tmp_path):
+    # Review of #1700: split.py open refuses a public text (exit 3); the
+    # PRD is not coded whole in silence: the board's reason says which
+    # text and why, never the private name.
+    scripts = central(tmp_path)
+    (scripts / "split.py").unlink()
+    (scripts / "split.py").write_text(FAKE_SPLIT, encoding="utf-8")
+    (tmp_path / "temp").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "temp" / "family.json").write_text(json.dumps(FAMILY), encoding="utf-8")
+    (tmp_path / "log.jsonl").write_text("")
+    s = step("autopilot.yml", "The parts opened, or the issue coded whole", job="parts")
+    ran = run(s, tmp_path, central=False, stubs={"gh": "exit 0"},
+              env={"GH_TOKEN": "t", "SWEEP_TOKEN": "s", "NUMBER": "7", "PROPOSAL_JSON": "{}", "WHY3": "", "LOST": "",
+                   "RATE_LIMITED": "", "SPLIT_RESULT": "success", "SPLIT": "propose", "FAMILY_READ": "yes", "FAMILY_VIEW": "",
+                   "FAKE_LOG": str(tmp_path / "log.jsonl"), "FAKE_WHY": str(tmp_path / "why")})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    why = (tmp_path / "why").read_text()
+    assert why == "coded whole: P2's text names a private repository of the family as code: nothing opens", why
+    assert "vault" not in why
+
+
+def test_a_private_reopen_mints_the_parts_token_over_its_records_parts_alone(tmp_path, monkeypatch, capsys):
+    # Review of #1700: a private split left half open reopens from its
+    # record; the record is read first, with a token that only reads its
+    # home, and the parts' token covers the repositories its parts name,
+    # no wider; only a record that names none falls back to the family.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("split_reopen_scope", SPLIT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    fam = {"members": family("o/r", "o/vault", "o/lib", "o/keys", private=("o/vault", "o/keys")), "tickets": ""}
+    (tmp_path / "family.json").write_text(json.dumps(fam), encoding="utf-8")
+    seen = {}
+    record = {"decided": "opening", "origin": "o/r#7", "proposal": {"parts": [{"id": "P1", "repo": "o/vault"}, {"id": "P2", "repo": "o/r"}]}}
+
+    def gh_io(repo, number, home=""):
+        seen["home"] = home
+        return {"record_split": lambda: (seen.update(token=os.environ.get("GH_TOKEN")), record)[1]}
+    monkeypatch.setattr(mod, "board_get", lambda r, n: {"split": {"decided": "opening", "private": True}})
+    monkeypatch.setattr(mod, "_gh_io", gh_io)
+    monkeypatch.setenv("FAMILY", str(tmp_path / "family.json"))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("NUMBER", "7")
+    monkeypatch.setenv("GH_TOKEN", "bot")
+    monkeypatch.setenv("RECORD_TOKEN", "record")
+    monkeypatch.delenv("PROPOSAL", raising=False)
+    assert mod.main(["record-home"]) == 0
+    assert capsys.readouterr().out.strip() == ".families"
+    assert mod.main(["repos"]) == 0
+    assert capsys.readouterr().out.strip() == ".families,vault"
+    assert seen == {"home": "o/.families", "token": "record"} and os.environ["GH_TOKEN"] == "bot"
+    # A record that names no part: the family, as before.
+    record = {"decided": "opening", "origin": "o/r#7"}
+    assert mod.main(["repos"]) == 0
+    assert capsys.readouterr().out.strip() == ".families,keys,lib,vault"
+    # A record that cannot be read opens nothing (exit 2).
+    monkeypatch.setattr(mod, "_gh_io", lambda *a: {"record_split": lambda: (_ for _ in ()).throw(RuntimeError("gh: 502"))})
+    assert mod.main(["repos"]) == 2
+    # The token that reads it only reads, over the record's home alone.
+    w = token("parts", "famrecord")
+    assert {k: v for k, v in w.items() if k.startswith("permission-")} == {"permission-contents": "read", "permission-issues": "read"}
+    assert w["repositories"] == "${{ steps.famhome.outputs.record }}"
+    assert step("autopilot.yml", "famrepos", job="parts")["env"]["RECORD_TOKEN"] == "${{ steps.famrecord.outputs.token }}"

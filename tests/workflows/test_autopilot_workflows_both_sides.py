@@ -265,8 +265,10 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
     assert jobs["split"] == {"permissions": {"contents": "read"}, "secrets": model, "apps": []}
     # #1369: in a family, the list read, every repository's metadata read,
     # and, for the opening alone, the parts' repositories with the same
-    # two as the job's own token.
+    # two as the job's own token; a private split left half open reads its
+    # record first, with a token that only reads the record's home.
     assert jobs["parts"] == {"permissions": {}, "secrets": ["DILUX_BOT_PRIVATE_KEY"], "apps": [
         {"permission-contents": "read", "permission-issues": "write"}, {"permission-actions": "write", "permission-metadata": "read"},
-        {"permission-contents": "read"}, {"permission-metadata": "read"}, {"permission-contents": "read", "permission-issues": "write"}]}
+        {"permission-contents": "read"}, {"permission-metadata": "read"}, {"permission-contents": "read", "permission-issues": "read"},
+        {"permission-contents": "read", "permission-issues": "write"}]}
     assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "work", "verify", "apply", "workflows", "rate-limited"}

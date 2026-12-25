@@ -45,7 +45,12 @@ it as completed, or opens one more part with what is missing, at most
   split.py repos      the repositories other than GITHUB_REPOSITORY that
                       opening PROPOSAL (else the one stored on the board)
                       writes in, by name, comma separated: the `parts`
-                      job's token is scoped to them
+                      job's token is scoped to them; a private split left
+                      half open, the repositories its record's parts name
+                      (read with RECORD_TOKEN), else the family's
+  split.py record-home
+                      the record's home, by name, when the board is a
+                      private split left half open; nothing otherwise
   split.py check      the model's answer (OUT, its structured output) checked
                       against BODY, with TRIES (the refusals so far): JSON
                       {verdict: open|retry|whole, reasons, proposal}
@@ -56,7 +61,9 @@ it as completed, or opens one more part with what is missing, at most
                       family the model saw); exit 1
                       when the proposal does not hold, 2 when GitHub failed
                       half way (the next start proposes again, and finds
-                      the parts already open by their title)
+                      the parts already open by their title), 3 when a
+                      public text is refused: stdout {refused: which text
+                      and why, never the private name}, the board's reason
   split.py whole      `split: {decided: whole, why: WHY}` on NUMBER's board,
                       with CANDIDATES (JSON, optional), the family's
                       statement (#1369)
@@ -330,15 +337,28 @@ def part_of(body):
     return m.group(1) if m else ""
 
 
-def reopen_scope(earlier, doc):
+def reopen_scope(earlier, doc, found=None):
     """What the `parts` job's token covers to reopen a private split left
-    half open (review of #1700): its proposal is on its record, which the
-    job reads only with that token, so every repository of the family, as
-    a part each (write_repos adds the record's home). None for any other
-    board. Pure."""
+    half open (review of #1700): its proposal is on its record, read with
+    a token that only reads the record's home. FOUND, that record's
+    `split` (None: not read, or no record): the repositories its parts
+    name (its stored proposal's parts and its rows), and no wider; when it
+    names none, every repository of the family, a part each. write_repos
+    adds the record's home. None for any other board. Pure."""
     if not (isinstance(earlier, dict) and earlier.get("private") and earlier.get("decided") == "opening"):
         return None
+    found = found if isinstance(found, dict) else {}
+    prop = found.get("proposal") if isinstance(found.get("proposal"), dict) else {}
+    named = [p for p in (prop.get("parts") or []) + (found.get("parts") or []) if isinstance(p, dict) and p.get("repo")]
+    if named:
+        return {"parts": [{"id": f"P{i}", "repo": str(p["repo"])} for i, p in enumerate(named, 1)]}
     return {"parts": [{"id": f"P{i}", "repo": f["repo"]} for i, f in enumerate(family_repos((doc or {}).get("members")), 1)]}
+
+
+def reopening(earlier):
+    """Whether EARLIER, a public board's `split`, is a private split left
+    half open, whose record the `parts` job reads first. Pure."""
+    return reopen_scope(earlier, {}) is not None
 
 
 def needs(body, issue_type, parent="", board=None, lim=None, family=None):
@@ -811,18 +831,30 @@ def part_body(parent_body, proposal, pid, parent_ref, private=(), home=""):
 
 # --- the record: the parent's board key and its table -------------------------
 
-def public_text(text, family):
+def public_text(text, family, what="a public text"):
     """TEXT, refused (ValueError) when it names any private repository of
-    the FAMILY, by its `owner/name` or its name alone: the one door of every
-    text a public repository receives (#1369 C4). Fails closed. Pure."""
+    the FAMILY: the one door of every text a public repository receives
+    (#1369 C4). Fails closed on its `owner/name` (so a URL or a reference
+    to it too); its name alone only as code (between backticks) or as a
+    path, since a short name may be a common word (`core`, `docs`: review
+    of #1700). The refusal says WHAT was refused and why, never the name.
+    Pure."""
     low = str(text or "").lower()
     for f in family_repos(family):
         if not f["private"]:
             continue
         full = f["repo"].lower()
-        name = full.split("/", 1)[1]
-        if full in low or re.search(rf"(?<![a-z0-9._-]){re.escape(name)}(?![a-z0-9_-])", low):
-            raise ValueError("a public text names a private repository of the family: nothing opens")
+        name = re.escape(full.split("/", 1)[1])
+        token = rf"(?<![a-z0-9._-]){name}(?![a-z0-9_-]|\.[a-z0-9])"
+        how = ""
+        if full in low:
+            how = "by its owner and name"
+        elif any(re.search(rf"(?<![a-z0-9_-]){name}(?![a-z0-9_-])", span) for span in re.findall(r"`([^`\n]+)`", low)):
+            how = "as code"
+        elif re.search(rf"(?:(?<=/){name}(?![a-z0-9._-])|{token}(?=/[a-z0-9._-]))", low):
+            how = "as a path"
+        if how:
+            raise ValueError(f"{what} names a private repository of the family {how}: nothing opens")
     return text
 
 
@@ -1271,11 +1303,22 @@ def finish_extra(split, io):
     already a sub-issue with its title, or a number already recorded, is
     used, never opened twice. IO: create, link, home (the repository
     create opens it in, which its row names: review of #1700), and,
-    optional, board(split) and existing() -> {title: number}. Returns the
-    new part's ref."""
+    optional, board(split), existing() -> {title: number, or `owner/repo#n`
+    for a sub-issue of another repository than `board_repo`'s} and
+    board_repo (the repository a bare number of existing is in; HOME when
+    absent). A title found in another repository than HOME counts as not
+    found (review of #1700). Returns the new part's ref."""
     pend = split["pending_extra"]
+    home = io.get("home") or (split["parts"][0]["repo"] if split.get("parts") else "")
+    base = io.get("board_repo") or home
     have = io["existing"]() if io.get("existing") else {}
-    n, linked = (have[pend["title"]], True) if pend["title"] in have else (pend.get("number"), False)
+    found = have.get(pend["title"])
+    if found is not None and same_repo(found, home, base):
+        n, linked = number_of(found), True
+        m = REF.match(str(found))
+        home = m.group(1) if m else base
+    else:
+        n, linked = pend.get("number"), False
     if not n:
         n = io["create"](pend["title"], pend["body"])
         pend["number"] = n
@@ -1288,7 +1331,7 @@ def finish_extra(split, io):
             io["link"](n)
     elif not linked:
         io["link"](n)
-    repo = io.get("home") or (split["parts"][0]["repo"] if split.get("parts") else "")
+    repo = home
     split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
                            "criteria": pend["criteria"], "depends_on": [], "state": "open", "cost": 0})
     if pend.get("carrier"):
@@ -1334,7 +1377,7 @@ def _pass_io(repo, number, start_with, workflow_ref, flow_test, origin=None, par
         link = lambda n: gio["link_in"](part_home, n, (repo, number))  # noqa: E731
     return {"read": read_part(rd), "busy": busy, "cost": lambda prepo, n: board_get(prepo, n).get("cost_usd") or 0, "start": start,
             "validate": _validate(rd, flow_test), "close": close,
-            "create": create, "link": link, "home": home, "existing": gio["existing"], "board": gio["board"]}
+            "create": create, "link": link, "home": home, "board_repo": repo, "existing": gio["existing"], "board": gio["board"]}
 
 
 def objection(split, part, name, why):
@@ -1525,15 +1568,15 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
         # (a private parent's part there would carry its name: refused).
         draft = record(proposal, {pid: 0 for pid in repos}, repo)
         if hidden:
-            public_text(json.dumps(public_view(draft, repo, private)), fam)
+            public_text(json.dumps(public_view(draft, repo, private)), fam, "the parent's board")
         elif repo.lower() not in private:
-            public_text(json.dumps(shown(pending)), fam)
-            public_text(json.dumps(shown(draft)), fam)
+            public_text(json.dumps(shown(pending)), fam, "the parent's board")
+            public_text(json.dumps(shown(draft)), fam, "the parent's board")
         for pid, prepo in repos.items():
             if prepo.lower() not in private:
                 p = next(x for x in proposal["parts"] if str(x["id"]) == pid)
-                public_text(part_title(parent.get("title"), p), fam)
-                public_text(part_body(parent["body"], proposal, pid, ref, private, repo), fam)
+                public_text(part_title(parent.get("title"), p), fam, f"{pid}'s title")
+                public_text(part_body(parent["body"], proposal, pid, ref, private, repo), fam, f"{pid}'s text")
     under = None
     if hidden:
         under = io["record_issue"](record_title(ref), record_body(ref, acceptor))
@@ -1820,8 +1863,38 @@ def main(argv):
             except RuntimeError as exc:
                 print(f"{exc}", file=sys.stderr)
                 return 2
-            proposal = reopen_scope(earlier, doc) or to_open(earlier, None, doc.get("members"))
+            found = None
+            if reopening(earlier) and os.environ.get("RECORD_TOKEN"):
+                # Review of #1700: the record's parts name the repositories
+                # the reopen writes in, read with a token that only reads
+                # the record's home; a read that fails opens nothing.
+                saved = os.environ.get("GH_TOKEN")
+                os.environ["GH_TOKEN"] = os.environ["RECORD_TOKEN"]
+                try:
+                    found = _gh_io(repo, number, record_home(doc, repo.split("/", 1)[0]))["record_split"]()
+                except (RuntimeError, ValueError) as exc:
+                    print(f"the record could not be read: {exc}", file=sys.stderr)
+                    return 2
+                finally:
+                    if saved is None:
+                        os.environ.pop("GH_TOKEN", None)
+                    else:
+                        os.environ["GH_TOKEN"] = saved
+            proposal = reopen_scope(earlier, doc, found) or to_open(earlier, None, doc.get("members"))
         print(",".join(write_repos(proposal if isinstance(proposal, dict) else {}, doc, repo)))
+        return 0
+    if cmd == "record-home":
+        # Review of #1700: the record's home, by name, when the board is a
+        # private split left half open (its record is read before the
+        # `parts` token is minted); nothing otherwise.
+        doc = load_family_doc()
+        try:
+            earlier = board_get(repo, number).get("split")
+        except RuntimeError as exc:
+            print(f"{exc}", file=sys.stderr)
+            return 2
+        if reopening(earlier):
+            print(record_home(doc, repo.split("/", 1)[0]).split("/", 1)[1])
         return 0
     if cmd == "check":
         out = os.environ.get("OUT") or ""
@@ -1919,9 +1992,12 @@ def main(argv):
             rec = open_parts(io, repo, number, parent, proposal, earlier, doc.get("members"),
                              home, os.environ.get("ACCEPTOR") or io["acceptor"]())
         except ValueError as exc:
-            # #1369 C4: a public text that names a private repository.
+            # #1369 C4: a public text that names a private repository. Its
+            # refusal (which text, and why, never the name) is what the
+            # parent's board then says (review of #1700): exit 3.
             print(f"Nothing opens: {exc}", file=sys.stderr)
-            return 1
+            print(json.dumps({"refused": str(exc)}))
+            return 3
         except RuntimeError as exc:
             # Half way: the next start proposes again and finds what opened.
             print(f"The parts could not all be opened: {exc}", file=sys.stderr)
@@ -2109,6 +2185,10 @@ def self_test():
     ok("reopen scope: a private split half open, the family and the record's home",
        write_repos(reopen_scope({"decided": "opening", "private": True}, doc), doc, "o/app"), [".families", "lib", "vault"])
     ok("reopen scope: none for a public board", reopen_scope({"decided": "opening", "proposal": {}}, doc), None)
+    ok("reopen scope: the record's parts alone, when it names them",
+       write_repos(reopen_scope({"decided": "opening", "private": True}, doc,
+                                {"proposal": {"parts": [{"id": "P1", "repo": "o/vault"}, {"id": "P2", "repo": "o/app"}]}}), doc, "o/app"),
+       [".families", "vault"])
     ok("part of: a part's body names its parent", part_of(part_body(body, sample_proposal(), "P2", "o/r#1")), "o/r#1")
     ok("part of: a PRD of its own, none", part_of(body), "")
     ok("needs: a part in a family, never split again", needs(part_body(body, sample_proposal(), "P2", "o/r#1"), "Feature", family=fam)[0], "skip")
