@@ -1151,8 +1151,12 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     is met only when a required check that runs it concluded `success`
     ("Test first", which runs only the changed files, never proves it:
     kept_problem); the mark is read from BODY, the issue's sealed Spec, never from the
-    pull request."""
-    ids = schema.held(body)
+    pull request. A criterion the sealed Spec places in another repository
+    (#1641, issue-schema.py elsewhere_of) is not one of them."""
+    # #1641: a criterion the sealed Spec places in another repository asks
+    # no test here: G6 judges it from that issue (elsewhere_verdict).
+    placed = schema.elsewhere_of(body)
+    ids = [i for i in schema.held(body) if i not in placed]
     sections, _ = schema.parse(body)
     tests = next((t for h, t in sections if h == "Spec: tests"), "")
     at = f" at {head_sha}" if head_sha else " at the head"
@@ -1186,6 +1190,67 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
         if why:
             unmet.append((i, why[0]))
     return unmet
+
+
+# #1641: how decide starts its refusal for a criterion whose issue in another
+# repository is still open: no fix round (fixable_refusal), a wait on the
+# board (elsewhere-wait).
+ELSEWHERE_WAIT = "waits on another repository's issue: "
+OWNER_NAME = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+
+
+def elsewhere_url(place):
+    """The full URL of the issue PLACE names (#1641), "" for none. Pure."""
+    return f"https://github.com/{place['repo']}/issues/{place['issue']}" if place.get("issue") else ""
+
+
+def elsewhere_verdict(placed, states, org_name):
+    """G6 on the criteria the sealed Spec places in another repository
+    (#1641): (met, waits, unmet). PLACED: issue-schema.py elsewhere_of;
+    STATES: {id: {"state", "reason", "merged_pr"}}, GitHub's structured
+    fields of each placed issue (elsewhere_read), never its text; ORG_NAME:
+    the organisation's. Met (C1): the issue CLOSED as COMPLETED by a merged
+    pull request. Waits (C2), [(id, url)]: the issue still OPEN. Unmet (C3),
+    [(id, why)]: no issue named, an owner outside the organisation, a
+    malformed place, an issue closed otherwise, or a state not read. Pure."""
+    met, waits, unmet = [], [], []
+    states = states if isinstance(states, dict) else {}
+    for cid, place in sorted((placed or {}).items(), key=lambda kv: int(kv[0][1:]) if kv[0][1:].isdigit() else 0):
+        repo = str((place or {}).get("repo") or "")
+        number = (place or {}).get("issue")
+        if not OWNER_NAME.match(repo) or ".." in repo or (number is not None and not str(number).isdigit()):
+            unmet.append((cid, f"is placed in a repository that is not owner/name ({repo[:100]})"))
+            continue
+        if repo.split("/", 1)[0].lower() != str(org_name or "").lower():
+            unmet.append((cid, f"is placed in {repo}, outside the organisation"))
+            continue
+        if number is None:
+            unmet.append((cid, f"is placed in {repo} with no issue that carries it"))
+            continue
+        url = elsewhere_url(place)
+        st = states.get(cid)
+        state = str(st.get("state") or "").upper() if isinstance(st, dict) else ""
+        if state == "OPEN":
+            waits.append((cid, url))
+        elif state == "CLOSED" and str(st.get("reason") or "").upper() == "COMPLETED" and st.get("merged_pr") is True:
+            met.append(cid)
+        elif state == "CLOSED":
+            unmet.append((cid, f"{url} was closed without a merged pull request"))
+        else:
+            unmet.append((cid, f"{url} could not be read"))
+    return met, waits, unmet
+
+
+def elsewhere_states(path):
+    """The placed issues' states elsewhere-read wrote to the file at PATH
+    (#1641), {} when there is none or it cannot be read: each placed
+    criterion is then one whose issue could not be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 REASON_LINE = re.compile(r"^\s*[-*]\s*(Access|Security|No way back)\s*(?:→|->)\s*(.+)$", re.M)
@@ -7205,7 +7270,7 @@ def second_comment(record, run_url=""):
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False, second_review=False):
+           review_reasons=False, second_review=False, elsewhere=None):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -7255,7 +7320,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     at the head (None: none; False: not asked, the old callers), and the
     reason's test, run green by a required check (evidence_missing).
     What is missing is refused as "evidence missing: …", which
-    fixable_refusal sends back to the autopilot as a round."""
+    fixable_refusal sends back to the autopilot as a round.
+    #1641: a criterion the sealed Spec places in another repository
+    (issue-schema.py elsewhere_of) asks neither a test here nor the
+    review's verdict: ELSEWHERE, the state of each placed issue
+    (elsewhere_read; None: none read), judges it (elsewhere_verdict). One
+    still open is refused with ELSEWHERE_WAIT, which starts no round."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -7361,12 +7431,14 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # (as #887 for its description): its markers, one per criterion, are what it writes, so its
     # criteria are met by construction (the tests at the head still count).
     verdict_bypassed = False
+    placed = schema.elsewhere_of(body)
     if criteria_verdict is not False and by_construction:
-        ids = schema.held(body)
+        ids = [i for i in schema.held(body) if i not in placed]
         verdict_bypassed = bool(ids) and any(not (criteria_verdict or {}).get(i) for i in ids)
     elif criteria_verdict is not False:
-        # #1548: not a red main's old after-merge criterion (held).
-        ids = schema.held(body)
+        # #1548: not a red main's old after-merge criterion (held); #1641:
+        # nor one placed in another repository.
+        ids = [i for i in schema.held(body) if i not in placed]
         if ids and criteria_verdict is None:
             return False, UNJUDGED
         unmet = [i for i in ids if not (criteria_verdict or {}).get(i)]
@@ -7394,6 +7466,14 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             missing.insert(0, f"`{TEST_FIRST_CHECK}` {said}{at}: each criterion's test must fail at the base and pass at the head")
         if missing:
             return False, EVIDENCE_MISSING + "; ".join(missing)
+    # #1641: the criteria placed in another repository, judged from their issues.
+    met_elsewhere = []
+    if placed:
+        met_elsewhere, waits, unmet_elsewhere = elsewhere_verdict(placed, elsewhere, org.ORG)
+        if unmet_elsewhere:
+            return False, "; ".join(f"{i}: {why}" for i, why in unmet_elsewhere) + " (G6)"
+        if waits:
+            return False, ELSEWHERE_WAIT + ", ".join(f"{i} {url}" for i, url in waits) + " (G6)"
     passed = ", its required check green at the head" if head_checks is not None else ""
     if asks:
         passed += ", its evidence for " + ", ".join(dict.fromkeys(a["reason"] for a in asks)) + " (a second review and the reasons' tests)"
@@ -7405,6 +7485,8 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         passed += ", its description matching by construction (the fixed change, written with no model)"
     if verdict_bypassed:
         passed += ", its criteria met by construction (the fixed change, written with no model)"
+    if met_elsewhere:
+        passed += ", " + ", ".join(met_elsewhere) + " met by their issues in another repository, closed by a merged pull request"
     return True, f"merges by policy: lane {lane_name}, risk {risk}, complexity {complexity}, every criterion with its test{passed}"
 
 
@@ -19231,7 +19313,8 @@ def main(argv):
                          threats=g3_threats(body, read_lines("FILES"), os.environ.get("KIND", ""), read_lines("THREATS")),
                          pr_labels=read_lines("PR_LABELS"),
                          review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))),
-                         second_review=review_record(os.environ.get("SECOND_REVIEW", "")))
+                         second_review=review_record(os.environ.get("SECOND_REVIEW", "")),
+                         elsewhere=elsewhere_states(os.environ.get("ELSEWHERE", "")))
         print(why)
         return 0 if ok else 1
     print(__doc__, file=sys.stderr)

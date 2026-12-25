@@ -1,0 +1,95 @@
+"""#1641: work finished in its own repository is sent back for work that
+belongs to another. A criterion the sealed Spec places in another repository
+(`- C2 → DiluxOne/other#12` on its tests) is judged by G6 from that issue:
+met once it is closed as completed by a merged pull request (C1), waited on
+with no fix round while it is open (C2), not met with a reason when no
+issue carries it or it is outside the organisation (C3). A stopped pull
+request's board never says it waits on a fix round (C4).
+"""
+import importlib.util
+import inspect
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+AP = load("autopilot_1641", "autopilot.py")
+ORG = AP.org.ORG
+OTHER = f"{ORG}/other"
+URL = f"https://github.com/{OTHER}/issues/12"
+TEST = "tests/unit/test_here.py"
+
+PRD = """### Problem
+
+Two repositories share a change.
+
+### Scope
+
+- Both halves.
+
+### Out of scope
+
+- Anything else.
+
+### Acceptance criteria
+
+C1: Given a page, when it is opened here, then it shows the list.
+C2: Given the list, when it is read in the other repository, then it is the same.
+
+### Criticality
+
+Normal
+"""
+
+
+def body(placed=f"{OTHER}#12"):
+    return PRD + f"""
+### Spec: approach
+
+Two halves.
+
+### Spec: files
+
+- src/here.py
+
+### Spec: tests
+
+- C1 → {TEST}
+- C2 → {placed}
+"""
+
+
+def decide(text, elsewhere, verdict=None):
+    assert "elsewhere" in inspect.signature(AP.decide).parameters, "decide reads no state of another repository's issue"
+    policy = AP.autonomy.merge(AP.autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {})
+    return AP.decide(policy, text, "low", "low", "false", "true", [TEST], [TEST], "", AP.BOT, AP.LANE,
+                     issue_type="Bug", criteria_verdict=verdict if verdict is not None else {"C1": True, "C2": False},
+                     elsewhere=elsewhere)
+
+
+def state(**kw):
+    return {"C2": {"url": URL, "state": "CLOSED", "reason": "COMPLETED", "merged_pr": True, **kw}}
+
+
+def test_c1_a_criterion_placed_in_another_repository_is_met_by_its_issue_closed_by_a_merged_pull_request():
+    assert hasattr(AP.schema, "elsewhere_of"), "issue-schema.py reads no placement from the Spec"
+    assert AP.schema.elsewhere_of(body()) == {"C2": {"repo": OTHER, "issue": 12}}
+    # A test line stays a test line.
+    assert "C1" not in AP.schema.elsewhere_of(body())
+    merges, why = decide(body(), state())
+    assert merges, why
+    # The review's stale `met: false` on the placed criterion refuses nothing,
+    # and no test is asked for it here.
+    assert "C2 met by their issues in another repository" in why, why
+    # The review reads that G6 judges it from that issue.
+    note = AP.schema.placed_note(AP.schema.elsewhere_of(body())["C2"])
+    assert URL in note and "not this pull request" in note
