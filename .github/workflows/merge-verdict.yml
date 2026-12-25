@@ -189,6 +189,26 @@ jobs:
           REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" OUT="$RUNNER_TEMP/brief/second-brief.md" bash scripts/second-review-brief.sh
           cp "$RUNNER_TEMP/brief/second-brief.md" second-brief.md
 
+      # #1400: the first loaded Claude token that answers, from main's
+      # action; only this step names the tokens.
+      - name: The Claude token
+        id: token
+        if: steps.brief.outputs.model != ''
+        uses: ./.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: ${{ steps.brief.outputs.model }}
+
       - name: Second review
         id: second
         if: steps.brief.outputs.model != ''
@@ -196,8 +216,8 @@ jobs:
         timeout-minutes: 25
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           prompt: |
             You are the second reviewer for ${{ github.repository }}, pull request #${{ steps.pr.outputs.pr }}.
