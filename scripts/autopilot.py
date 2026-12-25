@@ -5168,8 +5168,13 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
     return "", ""
 
 
+# #1709: why the sweep starts nothing while the autopilot's question waits.
+QUESTION_WAITS = "the autopilot asked a question and waits for the answer"
+QUESTION_UNREAD = "whether its question was answered could not be read: nothing starts for it"
+
+
 def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False, idle_hours=None, own_failed=False,
-               pr_board=None, head_steps=None):
+               pr_board=None, head_steps=None, asked=False):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -5195,11 +5200,18 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     unless next-step answers `fix`, so the entry would be marked and no
     round run; its next fix round's apply finds the patch pending. `pr` is
     `gh pr view --json number,isDraft,mergeStateStatus,labels,headRefOid,
-    author,body` as GitHub gives it. Returns (what, why)."""
+    author,body` as GitHub gives it. While the autopilot's question waits
+    for its answer (`asked`, question_open: True, or None when unread),
+    nothing starts (#1709): no round, no re-run, no update; the next step
+    is the maintainer's. Returns (what, why)."""
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]
     author = (pr.get("author") or {}).get("login", "") if isinstance(pr.get("author"), dict) else str(pr.get("author") or "")
     if "autopilot" not in labels or author not in BOT_LOGINS:
         return "", "not an autopilot pull request"
+    if asked is None:
+        return "", QUESTION_UNREAD
+    if asked:
+        return "", QUESTION_WAITS
     # #1392: the checks at its head (head_check_steps), draft or ready: a
     # read that failed starts nothing; a fix round is a `continue` whatever
     # main did; a re-run, `rerun` (never in the merge queue, which retries
@@ -10725,7 +10737,14 @@ A class on html.
            sweep_step(dict(idle_pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}]), idle_hours=99)[0],
            idle_hours(["2026-12-15T12:00:00Z", None], datetime.datetime(2026, 12, 17, 12, 0, tzinfo=datetime.timezone.utc))),
           ("continue", "", "note", 48))
-    legacy_wf = {"sha256": "a" * 64, "id": 1, "comment": "u", "head": "h"}
+    check("#1709 C1: while the question waits (or cannot be read) the sweep starts nothing: no round, re-run or update; answered, as before",
+          (sweep_step(idle_pr, idle_hours=48, asked=True), sweep_step(idle_pr, idle_hours=48, asked=None)[0],
+           sweep_step(dict(idle_pr, mergeStateStatus="BEHIND"), asked=True)[0],
+           sweep_step(dict(idle_pr, isDraft=False), head_steps=[{"step": "rerun", "check": "t"}], asked=True)[0],
+           sweep_step(idle_pr, idle_hours=48, asked=False)[0],
+           question_of({"closingIssuesReferences": [{"number": 7, "url": "https://github.com/a/b/issues/7"}]}, "o/r"), question_of({}, "o/r")),
+          (("", QUESTION_WAITS), "", "", "", "continue", ("a/b", "7"), ("o/r", "")))
+    legacy_wf ={"sha256": "a" * 64, "id": 1, "comment": "u", "head": "h"}
     check("#1323 C1: a pre-#1305 workflows entry gets one continue from the sweep on a draft; a ready one, a new entry, a swept one or needs-human none",
           (workflows_legacy(legacy_wf), workflows_legacy(dict(legacy_wf, patch_b64="eA==")), workflows_legacy(None),
            sweep_step(idle_pr, idle_hours=1, pr_board={"workflows": legacy_wf})[0],
@@ -14882,6 +14901,48 @@ def main_red_retry_apply(repo, pr, issue, read=None):
     return what, why
 
 
+def question_open(repo, number, pr=None, labels=None):
+    """Whether the autopilot's question on issue NUMBER still waits for an
+    answer (#1709): its board's `asked` (or the label of one not migrated
+    yet), with no `answered` and no comment by someone who decides
+    (org.yml's maintainers, as ask_waits names them) on the issue or on
+    its pull request PR after it, waiting.py's `asked`, the rule the boards
+    use. The comments are read only when the board holds an `asked` date;
+    `labels`, the issue's when the caller already has them. True or False;
+    None when it cannot be read (a board edited by hand, a failed read):
+    the callers hold, never start."""
+    if not str(number or "").isdigit():
+        return False
+    try:
+        state, intact = board_state(repo, number)
+        if not intact:
+            return None
+        when = state.get("asked")
+        dated = isinstance(when, str) and bool(when) and not state.get("answered")
+        item, also = {"labels": {"nodes": [{"name": str(n)} for n in labels or ()]}}, []
+        if dated or labels is None:
+            issue = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments,labels"))
+            item = {"labels": {"nodes": issue.get("labels") or []}, "comments": {"nodes": issue.get("comments") or []}}
+        if dated and str(pr or "").isdigit():
+            got = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "comments"))
+            also.append({"comments": {"nodes": got.get("comments") or []}})
+        waiting = _load("waiting_question", "waiting.py")
+        return bool(waiting.asked(item, state, org.MAINTAINERS, also))
+    except Exception as err:  # noqa: BLE001  unread holds: it fails closed
+        print(f"::warning::{repo}#{number}: whether its question was answered could not be read ({str(err)[:200]})", file=sys.stderr)
+        return None
+
+
+def question_of(pr, repo):
+    """(repository, issue number) of the issue an autopilot pull request
+    closes (`closingIssuesReferences`, as red_closed_of reads it), or
+    (repo, "") when it closes none. Pure."""
+    closes = ((pr or {}).get("closingIssuesReferences") or [{}])[0] or {}
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)$", str(closes.get("url") or ""))
+    n = str(closes.get("number") or (m.group(2) if m else "") or "")
+    return (m.group(1) if m else repo), (n if n.isdigit() else "")
+
+
 def red_closed_of(pr, repo, issue_labels=()):
     """Whether a draft the agent stopped on a failure main had too (#1196:
     `main_red_stop` on its board) waits on an issue that closed: then the
@@ -17409,7 +17470,13 @@ def main(argv):
         # main_moved (main has commits its head lacks), read by the sweep.
         # #1304 C6: head_at, board_at, issue_board_at, the dates its idle
         # time is read from. #1323 C1: pr_board, the pull request's board.
+        # #1709: the question still waiting on the issue it closes holds
+        # it; with no closing issue, nobody was asked.
+        there, issue_n = question_of(got.get("pr") or {}, repo)
+        asked = question_open(there, issue_n, (got.get("pr") or {}).get("number"),
+                              [str(n) for n in got.get("issue_labels") or []]) if issue_n else False
         what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []),
+                               asked=asked,
                                checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True,
                                own_failed=got.get("own_failed") is True,
                                idle_hours=idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]),
