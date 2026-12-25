@@ -61,6 +61,8 @@ def test_no_public_text_names_the_private_repository_or_says_what_its_part_does(
     # The whole record lives on the record issue, in a private repository.
     full = records[-1]
     assert {r["repo"] for r in full["parts"]} == {"o/vault", "o/app"} and full["candidates"]
+    # It names its private parts' repositories, where one more part opens.
+    assert full.get("private_repos") == ["o/vault"]
     # The private part is a sub-issue of the record issue, never of the public parent.
     vault = next(r for r in rec["parts"] if r["repo"] == "o/vault")
     assert ("o/vault", vault["number"], ("o/tickets", 90)) in links
@@ -206,3 +208,50 @@ def test_a_private_split_is_held_only_by_its_own_record():
     done = {"decided": "split", "parts": [{"key": "o/app#21"}], "origin": "o/app#7"}
     assert split.held(pending, "o/app#7", done) == ("done", done)
     assert split.held({"decided": "opening"}, "o/app#7", stored)[0] == "none"
+
+
+def pass_io(monkeypatch, repo, number, origin=None, part_home=""):
+    """split.py's real `_pass_io`, its GitHub calls stood in: what it
+    creates, where, and the row it then records."""
+    made = []
+    gio = {"create": lambda t, b: (made.append((repo, t, b)), 31)[1],
+           "link": lambda n: None,
+           "create_in": lambda prepo, t, b: (made.append((prepo, t, b)), 31)[1],
+           "link_in": lambda prepo, n, under=None: None,
+           "existing": lambda: {}, "board": lambda s: None}
+    monkeypatch.setattr(split, "_gh_io", lambda *a, **k: gio)
+    monkeypatch.setattr(split, "reader", lambda r: None)
+    io = split._pass_io(repo, number, "none", "", "", origin, part_home)
+    io.update(read=lambda r, n: "merged", cost=lambda r, n: 0, busy=lambda r, n: False,
+              validate=lambda row, c: c != "C1")
+    return io, made
+
+
+def merged(*rows):
+    return {"decided": "split", "extra_parts": 0, "carrier": rows[-1][0], "parts": [
+        {"part": f"P{i}", "key": k, "repo": k.split("#")[0], "number": int(k.split("#")[1]), "criteria": c,
+         "depends_on": [], "state": "merged", "cost": 0} for i, (k, c) in enumerate(rows, 1)]}
+
+
+def test_an_extra_part_of_a_split_across_repositories_is_recorded_where_it_opens(monkeypatch):
+    # Review of #1700: a family split whose first part is in another
+    # repository opens one more part in the parent's, and records it there.
+    io, made = pass_io(monkeypatch, "o/app", 7)
+    got, _, _ = split.sweep_pass(merged(("o/lib#21", ["C1"]), ("o/app#22", ["C2"])), BODY, io, parent_ref="o/app#7")
+    assert [m[0] for m in made] == ["o/app"]
+    assert got["parts"][-1]["repo"] == "o/app" and got["parts"][-1]["key"] == "o/app#31" and got["carrier"] == "o/app#31"
+
+
+def test_a_records_extra_part_opens_in_a_private_part_never_in_a_public_one(monkeypatch):
+    # Review of #1700: the record holds every part, a public one first
+    # among them; one more part names the record, so it opens in a
+    # private part's repository (or the record's own), never a public one.
+    requires(split, "extra_home", "split", "repo")
+    rec = dict(merged(("o/app#21", ["C1"]), ("o/vault#22", ["C2"])), origin="o/app#7", private_repos=["o/vault"])
+    home = split.extra_home(rec, "o/tickets")
+    assert home == "o/vault"
+    assert split.extra_home(dict(rec, private_repos=[]), "o/tickets") == "o/tickets"
+    io, made = pass_io(monkeypatch, "o/tickets", 90, origin=("o/app", 7), part_home=home)
+    got, _, _ = split.sweep_pass(rec, BODY, io, parent_ref="o/tickets#90")
+    assert [m[0] for m in made] == ["o/vault"] and "o/tickets#90" in made[0][2]
+    assert got["parts"][-1]["repo"] == "o/vault" and got["parts"][-1]["key"] == "o/vault#31"

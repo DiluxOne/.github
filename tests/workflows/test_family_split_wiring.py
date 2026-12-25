@@ -186,6 +186,34 @@ def test_the_draft_job_masks_nothing_so_what_it_hands_on_is_never_dropped(tmp_pa
     assert step("autopilot.yml", "famcode", job="draft")["with"]["repositories"] == "${{ steps.famnames.outputs.names }}"
 
 
+SCOPED_FAMILIES = """import importlib.util, sys
+spec = importlib.util.spec_from_file_location("families_real", {real!r})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+# The contents token is scoped to the public names: a private member's
+# metadata answers 404, and the AGENTS.md of the public ones is read.
+mod.members = lambda *a, **k: (False, {{}})
+mod.get_file = lambda token, repo, path, **k: ("failed", "") if repo == "o/vault" else ("found", "## Repo family\\nOffers dates.\\n")
+sys.exit(mod.main(sys.argv[1:]))
+"""
+
+
+def test_the_family_read_of_a_public_repository_with_a_private_member_holds(tmp_path):
+    # Review of #1700: the draft job's contents token is scoped to the
+    # public names, so it cannot read a private member's metadata. The
+    # visibility is the one the metadata token read (famnames), and that
+    # token reads the public members' AGENTS.md alone.
+    assert names_step(tmp_path, own_private=False).output == {"names": "r,lib"}
+    scripts = tmp_path / "work" / ".dx-central" / "scripts"
+    (scripts / "families.py").write_text(SCOPED_FAMILIES.format(real=str(ROOT / "scripts" / "families.py")), encoding="utf-8")
+    ran = run(step("autopilot.yml", "family", job="draft"), tmp_path, central=False,
+              env={"SECTION": "yes", "READ": "", "NAMES": "r,lib", "REPOS_TOKEN": "t", "FAMILIES_TOKEN": "t", "OWNER": "o"})
+    assert ran.code == 0 and ran.output == {"read": "yes"}, (ran.stderr, ran.output)
+    got = json.loads((tmp_path / "temp" / "family.json").read_text(encoding="utf-8"))
+    assert [(m["repo"], m["private"], m["section"]) for m in got["members"]] == [
+        ("o/r", False, "Offers dates."), ("o/vault", True, ""), ("o/lib", False, "Offers dates.")]
+
+
 def test_no_job_that_masks_a_name_hands_on_what_could_hold_it():
     # Review of #1700: a job that masks the private names (families.py
     # names with no --unmasked) has no output but digits.

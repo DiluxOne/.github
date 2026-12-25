@@ -2165,7 +2165,10 @@ jobs:
           case $SECTION in no) echo "read=none" >> "$GITHUB_OUTPUT"; exit 0 ;; yes) ;; *) echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
           if [ -n "$READ" ]; then echo "read=$READ" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ -z "$NAMES" ] || [ -z "$REPOS_TOKEN" ]; then echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; fi
-          python3 .dx-central/scripts/families.py members --sections-of "$NAMES" --out "$RUNNER_TEMP/family.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          # The visibility is the one the metadata token read (famnames): this
+          # token is scoped to the public names, so a private member's
+          # metadata answers 404 to it (review of #1700).
+          python3 .dx-central/scripts/families.py members --sections-of "$NAMES" --from "$RUNNER_TEMP/family-names.json" --out "$RUNNER_TEMP/family.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
           echo "read=yes" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

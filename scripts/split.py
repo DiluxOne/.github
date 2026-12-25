@@ -1255,13 +1255,24 @@ def sweep_pass(split, parent_body, io, lim=None, with_end=True, parent_ref="the 
     return split, waits, said
 
 
+def extra_home(split, repo):
+    """Where one more part of a split's record (REPO, a private
+    repository) opens (#1369 C4, review of #1700): the repository of its
+    first private part, else REPO itself, never a public part's, since its
+    PRD names the record. Pure."""
+    private = {str(r).lower() for r in (split or {}).get("private_repos") or []}
+    return next((r["repo"] for r in (split or {}).get("parts") or [] if str(r.get("repo")).lower() in private), repo)
+
+
 def finish_extra(split, io):
     """Open the part the board's `pending_extra` records (its title, body
     and criteria), linked under the parent, and add its row: the one a
     sweep or a `/split new` recorded before opening it. Rerun-safe: one
     already a sub-issue with its title, or a number already recorded, is
-    used, never opened twice. IO: create, link, and, optional, board(split)
-    and existing() -> {title: number}. Returns the new part's ref."""
+    used, never opened twice. IO: create, link, home (the repository
+    create opens it in, which its row names: review of #1700), and,
+    optional, board(split) and existing() -> {title: number}. Returns the
+    new part's ref."""
     pend = split["pending_extra"]
     have = io["existing"]() if io.get("existing") else {}
     n, linked = (have[pend["title"]], True) if pend["title"] in have else (pend.get("number"), False)
@@ -1277,7 +1288,7 @@ def finish_extra(split, io):
             io["link"](n)
     elif not linked:
         io["link"](n)
-    repo = split["parts"][0]["repo"] if split.get("parts") else ""
+    repo = io.get("home") or (split["parts"][0]["repo"] if split.get("parts") else "")
     split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
                            "criteria": pend["criteria"], "depends_on": [], "state": "open", "cost": 0})
     if pend.get("carrier"):
@@ -1290,7 +1301,9 @@ def _pass_io(repo, number, start_with, workflow_ref, flow_test, origin=None, par
     """sweep_pass's IO on GitHub: every read of a part in the row's own
     repository, through depends.py's reader. For a split's record (#1369
     C4), ORIGIN (owner/repo, number) is the public parent, closed with it,
-    and one more part opens in PART_HOME, a sub-issue of the record."""
+    and one more part opens in PART_HOME, a sub-issue of the record;
+    otherwise in REPO, the parent's. Its row names the repository it opens
+    in (`home`, review of #1700)."""
     rd = reader(repo)
     busy_ids = {}
 
@@ -1314,13 +1327,14 @@ def _pass_io(repo, number, start_with, workflow_ref, flow_test, origin=None, par
         gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment", done)
         if origin:
             gh("issue", "close", str(origin[1]), "--repo", origin[0], "--reason", "completed", "--comment", done)
-    create, link = gio["create"], gio["link"]
+    create, link, home = gio["create"], gio["link"], repo
     if origin and part_home:
+        home = part_home
         create = lambda t, b: gio["create_in"](part_home, t, b)  # noqa: E731
         link = lambda n: gio["link_in"](part_home, n, (repo, number))  # noqa: E731
     return {"read": read_part(rd), "busy": busy, "cost": lambda prepo, n: board_get(prepo, n).get("cost_usd") or 0, "start": start,
             "validate": _validate(rd, flow_test), "close": close,
-            "create": create, "link": link, "existing": gio["existing"], "board": gio["board"]}
+            "create": create, "link": link, "home": home, "existing": gio["existing"], "board": gio["board"]}
 
 
 def objection(split, part, name, why):
@@ -1591,7 +1605,9 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
                 io["block_in"](repos[pid], opened[pid], by)
     # The owners in the contracts are now the parts' own refs.
     if hidden:
-        io["record_board"](dict(rec, origin=ref))
+        # The private parts' repositories, where one more part of the
+        # record opens (extra_home): the record holds the public ones too.
+        io["record_board"](dict(rec, origin=ref, private_repos=sorted({r for r in repos.values() if r.lower() in private})))
         io["board"](public_view(rec, repo, private))
     else:
         io["board"](shown(rec))
@@ -1935,7 +1951,7 @@ def main(argv):
         prepo, pnum = (origin.group(1), origin.group(2)) if origin else (repo, number)
         parent = json.loads(gh("issue", "view", str(pnum), "--repo", prepo, "--json", "title,body"))
         io = _pass_io(repo, number, os.environ.get("START_WITH", "none"), os.environ.get("WORKFLOW_REF", ""), split.get("flow_test") or "",
-                      (prepo, pnum) if origin else None, (split.get("parts") or [{}])[0].get("repo") or "")
+                      (prepo, pnum) if origin else None, extra_home(split, repo) if origin else "")
         split, waits, said = sweep_pass(split, parent["body"], io, load_limits(), with_end=cmd == "end", parent_ref=ref_of(repo, number))
         changes = {"split": split}
         if waits:

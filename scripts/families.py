@@ -29,13 +29,17 @@ change together. This script holds only what the reader does not.
                      which names repositories, goes to FILE alone, for the
                      private repository's issue; stdout says only whether
                      it passed
-  families.py members --out FILE [--sections-of NAMES]
+  families.py members --out FILE [--sections-of NAMES [--from NAMES_FILE]]
                      the family of GITHUB_REPOSITORY (#1369, trusted runs
                      only; FAMILIES_TOKEN, REPOS_TOKEN read-only, OWNER):
                      each repository's name, visibility and `## Repo
                      family` section, and the family's `tickets`, written
                      to FILE alone, never to the log; exit 1 when any of
-                     it could not be read
+                     it could not be read; with --from, the list and each
+                     repository's visibility are the ones `names` wrote to
+                     NAMES_FILE, and REPOS_TOKEN reads only the AGENTS.md
+                     of NAMES (a token scoped to them cannot read a private
+                     repository's metadata, review of #1700)
   families.py names --out FILE [--unmasked]
                      the same with no section, read with FAMILIES_TOKEN and
                      REPOS_TOKEN (metadata alone): stdout carries only the
@@ -291,6 +295,29 @@ def members(list_token, repos_token, owner, repo, opener=None, api=API, sections
     return True, {"members": out, "tickets": fam.get("tickets") or ""}
 
 
+def with_sections(doc, repos_token, only, opener=None, api=API):
+    """(ok, doc): DOC (what `names` wrote: the members, their visibility,
+    no section) with the `## Repo family` section of each repository in
+    ONLY (`owner/name`s, lower case) read with REPOS_TOKEN, the others'
+    "". No metadata is read again: a token scoped to ONLY answers 404 for
+    a private repository outside it (review of #1700). Not ok when DOC is
+    not a family or an AGENTS.md could not be read."""
+    rows = (doc or {}).get("members") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return False, {}
+    out = []
+    for m in rows:
+        if not isinstance(m, dict) or not m.get("repo") or not isinstance(m.get("private"), bool):
+            return False, {}
+        agents = ""
+        if m["repo"].lower() in only:
+            kind, agents = get_file(repos_token, m["repo"], "AGENTS.md", opener=opener, api=api)
+            if kind == "failed":
+                return False, {}
+        out.append({"repo": m["repo"], "private": m["private"], "section": section_text(agents)})
+    return True, {"members": out, "tickets": doc.get("tickets") or ""}
+
+
 def masks(doc):
     """The workflow commands that hide DOC's private repositories from the
     rest of the job's log (#1369 C4), each by its `owner/name` and its name:
@@ -405,6 +432,18 @@ def _test():
     check("#1700 shown: from a private one, every one", shown_names(doc, "o/y"), "x,y")
     ok_, doc = members("t", "t", "o", "o/x", opener=fam_world(), sections={"o/x"})
     check("#1700 members: only the sections its token reads", (ok_, [m["section"] for m in doc["members"]]), (True, ["Offers dates.", ""]))
+    def scoped(req, timeout=30):
+        # A token scoped to o/x alone: o/y (private) answers 404.
+        url = req.full_url
+        if "/repos/o/y" in url:
+            raise urllib.error.HTTPError(url, 404, "x", {}, io.BytesIO())
+        return fam_world()(req, timeout)
+    base = {"members": [{"repo": "o/x", "private": False, "section": ""}, {"repo": "o/y", "private": True, "section": ""}], "tickets": ""}
+    check("#1700 members --from: a token that cannot see the private one still reads the family",
+          with_sections(base, "t", {"o/x"}, opener=scoped), (True, {"members": [{"repo": "o/x", "private": False, "section": "Offers dates."},
+                                                                               {"repo": "o/y", "private": True, "section": ""}], "tickets": ""}))
+    check("#1700 members: without --from, the same token fails", members("t", "t", "o", "o/x", opener=scoped, sections={"o/x"})[0], False)
+    check("#1700 members --from: a file that is no family fails", with_sections({}, "t", {"o/x"}, opener=scoped)[0], False)
     check("#1369 members: a metadata unread is no family", members("t", "t", "o", "o/x", opener=fam_world("/repos/o/y"))[0], False)
     check("C5 a public one fails", daily("t", "t", "o", opener=world(False))[0], False)
     for f in fails:
@@ -475,8 +514,18 @@ def main(argv):
             # Only the AGENTS.md of these (names alone, comma separated),
             # the repositories the job's token reads (review of #1700).
             only = {f"{owner}/{n.strip()}".lower() for n in argv[argv.index("--sections-of") + 1].split(",") if n.strip()}
-        ok, doc = members(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), owner,
-                          os.environ.get("GITHUB_REPOSITORY", ""), sections=only)
+        if "--from" in argv[:-1] and only is not True:
+            # The visibility `names` read with the metadata token: this
+            # job's token reads the AGENTS.md of ONLY alone.
+            try:
+                with open(argv[argv.index("--from") + 1], encoding="utf-8") as fh:
+                    base = json.load(fh)
+            except (OSError, ValueError):
+                base = None
+            ok, doc = with_sections(base, os.environ.get("REPOS_TOKEN", ""), only)
+        else:
+            ok, doc = members(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), owner,
+                              os.environ.get("GITHUB_REPOSITORY", ""), sections=only)
         if ok:
             with open(out, "w", encoding="utf-8") as fh:
                 json.dump(doc, fh)
