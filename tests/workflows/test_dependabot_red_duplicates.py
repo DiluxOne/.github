@@ -141,3 +141,18 @@ def test_c3_a_held_merged_or_queued_duplicate_is_left(monkeypatch):
     calls = []
     assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, [mine_pr(35, 34)], calls)) == []
     assert [c[2] for c in closes(calls, "issue")] == ["38"] and not closes(calls, "pr")
+
+
+def test_c4_different_groups_or_no_group_close_nothing(monkeypatch):
+    ap = load("autopilot_1718_c4")
+    offline(ap, monkeypatch)
+    lane = {"name": "lane:dependabot-red"}
+    for issues in ([lane_issue(ap, 30, 20, A1), lane_issue(ap, 34, 22, OTHER)],
+                   [lane_issue(ap, 30, 20, SINGLE), lane_issue(ap, 34, 22, SINGLE)],
+                   [lane_issue(ap, 30, 20, A1), {"number": 34, "state": "OPEN", "labels": [lane], "assignees": [],
+                                                 "body": "start from its branch `dependabot/composer/composer-a9330080aa`"}],
+                   [lane_issue(ap, 30, 20, A1, state="CLOSED", stateReason="NOT_PLANNED"), lane_issue(ap, 34, 22, A2)]):
+        assert ap.dependabot_red_duplicates(issues, [mine_pr(35, 34)]) == []
+        calls = []
+        assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, [mine_pr(35, 34)], calls)) == []
+        assert not closes(calls, "issue") and not closes(calls, "pr")
