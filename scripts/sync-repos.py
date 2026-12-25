@@ -1413,8 +1413,9 @@ def open_shared_files(repo, default, wanted, exclude=()):
 
 
 SHARED_TITLE = "Keep the organisation's shared files in step"
-# The logins of dilux-bot's commits, as GitHub's REST API names them.
-BOT_LOGINS = ("dilux-bot[bot]", "dilux-bot")
+# The logins of the organisation's App's commits, as GitHub's REST API
+# names them (org.yml `bot`, read by org.py).
+BOT_LOGINS = (org.BOT, org.APP)
 
 
 def files_sources(sha):
