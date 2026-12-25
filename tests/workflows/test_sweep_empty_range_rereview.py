@@ -75,7 +75,9 @@ def sweep(monkeypatch, *, st=None, rec=None, commit=None, fail=None, passes=2):
             return json.dumps([{"workflow_runs": [{"id": 9, "status": "completed"}], "total_count": 1}])
         if "/actions/runs/9/jobs" in path:
             return json.dumps({"jobs": [{"id": 77, "name": f"Pipeline / {ap.DECISION_JOB}"}]})
-        if "/actions/jobs/77/rerun" in path:
+        if "/actions/jobs/77/rerun" in path or "/actions/runs/9/rerun" in path:
+            # The decision's job alone, or its whole run outside the engine
+            # repository (#1663): either reuses the old verdict.
             return ""
         raise AssertionError(args)
 
@@ -97,7 +99,7 @@ def edited_body(calls):
 
 
 def job_reruns(calls):
-    return [c for c in calls if any("/actions/jobs/" in str(a) and str(a).endswith("/rerun") for a in c)]
+    return [c for c in calls if any(("/actions/jobs/" in str(a) or "/actions/runs/" in str(a)) and str(a).endswith("/rerun") for a in c)]
 
 
 # --- C1 -----------------------------------------------------------------
