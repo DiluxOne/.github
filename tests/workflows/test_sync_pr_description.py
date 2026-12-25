@@ -315,7 +315,8 @@ def test_c2_lines_that_look_like_diff_headers_are_counted(sync):
 
 def test_c3_the_next_run_finds_it_and_opens_nothing_new(sync, stand_in, monkeypatch):
     pr = open_pr()
-    calls = stand_in({"AGENTS.md": agents(TWO)}, {"AGENTS.md": agents(THREE)}, pr)
+    # It holds what a run writes now (#1708: a stale one is replaced instead).
+    calls = stand_in({"AGENTS.md": agents(TWO), "CLAUDE.md": "@AGENTS.md\n"}, {"AGENTS.md": agents(THREE)}, pr)
     monkeypatch.setattr(sync, "repo_kind", lambda full, default: None)
     sync.sync_files({"name": "r", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"}, {}, block(THREE), False)
     assert len(edited(calls)) == 1 and "rule 3" in bullet(edited(calls)[0], "AGENTS.md")
