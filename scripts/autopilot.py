@@ -12459,10 +12459,15 @@ Clamp the value in Sum::add.
     dep_fix = [{"step": "fix", "check": "unit", "why": "`unit` failed twice"}]
     check("#1392 C8 dependabot_red_step: re-run, then open its issue, then supersede or close; never here, never a person's",
           [dependabot_red_step("o/r", dep, [{"step": "rerun", "why": "x"}], None)[0], dependabot_red_step("o/r", dep, dep_fix, None)[0],
-           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u"}]})[0],
+           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u", "changedFiles": 2}]})[0],
            dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
            dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
           ["rerun", "open", "supersede", "close", "", ""])
+    check("#1654 dependabot_red_step: only a pull request that changes files supersedes; an empty or unread one leaves it open",
+          [dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u", "changedFiles": n}]})[0]
+           for n in (1, 0, None, True, -1, "2")]
+          + [dependabot_red_step("o/r", dep, dep_fix, {"state": "CLOSED", "stateReason": "COMPLETED", "prs": [{"state": "MERGED", "url": "u", "changedFiles": 0}]})[0]],
+          ["supersede", "", "", "", "", "", ""])
     check("#1525 dependabot_group_key: a group's branch less its digest; none without it",
           [dependabot_group_key("dependabot/composer/composer-c15cba939e"), dependabot_group_key("dependabot/composer/composer-a9330080aa"),
            dependabot_group_key("dependabot/composer/wordpress-0123456789"), dependabot_group_key("dependabot/npm_and_yarn/lodash-4.17.21"),
@@ -15825,8 +15830,10 @@ def _too_old_apply(repo, pr, head, old, state, call, board, renew):
 # branch; its pull request supersedes Dependabot's, which the sweep closes
 # with a link to it. When it cannot (its run stops, or the issue closes
 # unfinished), the sweep closes Dependabot's, the issue and the autopilot's
-# own with the reason and what would let the version in. Dependabot's
-# branch is never pushed to.
+# own with the reason and what would let the version in. Only a pull
+# request that changes files supersedes Dependabot's (#1654): the empty
+# draft opened from the Spec, or one whose files could not be read, does
+# not. Dependabot's branch is never pushed to.
 DEPENDABOT_LANE = "dependabot-red"
 DEPENDABOT_CENTRAL = org.CENTRAL
 DEPENDABOT_MARK = "<!-- dx-lane: dependabot-red pr: {number} -->"
@@ -15871,6 +15878,14 @@ def dependabot_group_link(issue):
     return (mine[0].get("url") if mine else "") or (issue or {}).get("url") or f"#{(issue or {}).get('number')}"
 
 
+def dependabot_red_files(pr):
+    """The number of files the autopilot's pull request PR changes (its
+    `changedFiles`, #1654), or -1 when it could not be read: missing, not
+    an int (a bool is not one) or negative. Pure."""
+    n = (pr or {}).get("changedFiles")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else -1
+
+
 def dependabot_red_step(repo, pr, head_steps, issue):
     """(what, why) for a Dependabot pull request PR of REPO (#1392 C8):
     `rerun` while its red checks have re-runs left (HEAD_STEPS,
@@ -15880,7 +15895,9 @@ def dependabot_red_step(repo, pr, head_steps, issue):
     `supersede` it (closed with a link) once the
     autopilot's own pull request of that issue (ISSUE, the open or closed
     one that names it: number, url, state, stateReason, labels, prs, stop)
-    is open or merged; `close` it with the issue when the autopilot cannot
+    is open or merged and changes files (its `changedFiles`, #1654): while
+    it changes none, or they could not be read, "" and the next sweep looks
+    again; `close` it with the issue when the autopilot cannot
     (its stop, `needs-human`, or the issue closed unfinished); "" for
     nothing, with why. Never in the organisation's own repository, never a
     pull request Dependabot did not open. Pure."""
@@ -15898,7 +15915,16 @@ def dependabot_red_step(repo, pr, head_steps, issue):
             why = " ".join(str(issue.get("stop") or "").split())[:600] or f"its issue {where} was closed unfinished"
             return "close", why
         if mine:
-            return "supersede", mine[0].get("url") or where
+            # #1654: only a pull request that changes files carries the
+            # update; an empty draft, or one whose files could not be read,
+            # leaves Dependabot's open, and the next sweep looks again.
+            carries = [p for p in mine if dependabot_red_files(p) > 0]
+            if carries:
+                return "supersede", carries[0].get("url") or where
+            empty = [p for p in mine if dependabot_red_files(p) == 0]
+            if empty:
+                return "", f"its pull request {empty[0].get('url') or where} changes no files yet"
+            return "", f"the files of its pull request {mine[0].get('url') or where} could not be read"
         if closed:
             return "supersede", where
         return "", f"the autopilot works it on {where}"
@@ -15996,7 +16022,7 @@ def dependabot_red_items(repo, read=None):
     issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
-                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+                           "--json", "number,url,state,closingIssuesReferences,changedFiles") or "[]")
     by_pr, groups = {}, {}
     for i in sorted(issues, key=lambda i: int(i.get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
