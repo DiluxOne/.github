@@ -2,6 +2,25 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.56.0](https://github.com/DiluxOne/.github/releases/tag/v7.56.0) · 2026-12-24
+
+### Features
+
+- a shared-files pull request does not say what changes and asks a p… ([#1645](https://github.com/DiluxOne/.github/pull/1645))
+
+### Fixes
+
+- release scenario sweep-in-step fails ([#1667](https://github.com/DiluxOne/.github/pull/1667))
+- **autopilot:** a release decides again with its own workflow ([#1664](https://github.com/DiluxOne/.github/pull/1664))
+
+### CI
+
+- the pull request engine is on main before its jobs move there ([#1665](https://github.com/DiluxOne/.github/pull/1665))
+
+### Maintenance
+
+- release v7.55.1 ([#1668](https://github.com/DiluxOne/.github/pull/1668))
+
 ## [7.55.1](https://github.com/DiluxOne/.github/releases/tag/v7.55.1) · 2026-12-24
 
 ### Fixes
