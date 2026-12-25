@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1718,
+  "prd_sha256": "cdd19a9962577906167a0d9737fed0e7be4babcb84f855fe1968b48f85f55260",
+  "prd": "### Problem\n\nEach duplicate is a pull request that asks a person for a decision about work another one already does, and that spends rounds and reviews.\n\n### Scope\n\n- Open issues of the `dependabot-red` lane that share a group with another open one, and the autopilot's open pull request of each.\n\n### Out of scope\n\n- A new Dependabot update of a group with an open issue (#1525).\n- An issue whose Dependabot pull request merged (#1684).\n- An issue whose branch has no group.\n\n### Acceptance criteria\n\nC1: Given several open issues of the lane in the same group, when the sweep runs, then the lowest stays open and each of the others is closed as not planned with a comment that links the one kept.\nC2: Given one of those closed has an open pull request of the autopilot's, when the sweep runs, then that pull request is closed with the same link and its branch is left as it is.\nC3: Given a duplicate that a person claimed, or whose autopilot pull request merged or is in the merge queue, when the sweep runs, then this rule closes neither it nor its pull request.\nC4: Given two open issues of the lane in different groups, or with no group, when the sweep runs, then this rule closes nothing.\nC5: Given the lowest issue of the group carries `needs-human`, when the sweep runs, then this rule closes nothing in that group.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T14:13:51Z",
+  "policy": "DiluxOne/.github@7be85210b8180fd3224cb2fd175ef886246f345f",
+  "how": "own-bug"
+}
