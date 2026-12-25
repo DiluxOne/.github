@@ -227,7 +227,7 @@ def test_c6_the_verdict_job_runs_from_main_only():
     on = wf.get(True) or wf.get("on")
     assert list(on) == ["workflow_run"], on
     assert on["workflow_run"]["workflows"][0] == "Pull request"
-    assert set(on["workflow_run"]["workflows"]) <= {"Pull request", "Pull request edited"}
+    assert set(on["workflow_run"]["workflows"]) <= {"Pull request", "Pull request edited", "Pull request engine"}
     assert on["workflow_run"]["types"] == ["completed"]
     for name, job in wf["jobs"].items():
         assert job["runs-on"] == "ubuntu-latest", name
@@ -245,8 +245,33 @@ def test_c6_the_verdict_job_runs_from_main_only():
     for bad in ("workflow_run.head_sha }}", "artifacts", "outputs.", "head_branch }}"):
         for line in text.splitlines():
             if bad in line and "run:" not in line and not line.strip().startswith("#"):
-                assert line.strip().startswith(("HEAD_SHA:", "RUN_EVENT:", "HEAD_BRANCH:", "if:", "group:")) or "steps." in line, line
+                assert line.strip().startswith(("HEAD_SHA:", "RUN_HEAD:", "RUN_EVENT:", "HEAD_BRANCH:", "if:", "group:")) or "steps." in line, line
     assert "engine-verdict" in text and "second-review-brief.sh" in text
+
+
+def test_c6_the_verdict_is_decided_once_the_engine_has_reviewed():
+    """#1610 moved the review into "Pull request engine", which runs after
+    "Pull request" ends: the verdict of a pull request is decided at the
+    engine's end, on the head its title names (pr-run.py head), never at
+    the pipeline's end, before the review exists; the pipeline's end
+    decides a merge group only."""
+    wf = yaml.safe_load((WF / "engine-merge.yml").read_text())
+    on = wf.get(True) or wf.get("on")
+    assert "Pull request engine" in on["workflow_run"]["workflows"]
+    assert "workflow.name == 'Pull request engine'" in wf["concurrency"]["group"]
+    assert "workflow_run.display_title" in wf["concurrency"]["group"]
+    job = wf["jobs"]["verdict"]
+    cond = " ".join(str(job["if"]).split())
+    assert "github.event.workflow_run.event == 'pull_request'" not in cond, cond
+    assert "github.event.workflow_run.event == 'merge_group'" in cond, cond
+    assert "github.event.workflow_run.event == 'workflow_run' && github.event.workflow.name == 'Pull request engine'" in cond, cond
+    steps = {s.get("id"): s for s in job["steps"] if s.get("id")}
+    assert "pr-run.py head" in steps["head"]["run"]
+    assert steps["head"]["env"]["TITLE"] == "${{ github.event.workflow_run.display_title }}"
+    assert steps["pr"]["env"]["HEAD_SHA"] == "${{ steps.head.outputs.sha }}"
+    assert "steps.head.outputs.sha != ''" in steps["pr"]["if"] and "merge_group" not in steps["pr"]["if"]
+    last = job["steps"][-1]
+    assert last["env"]["HEAD_SHA"] == "${{ steps.head.outputs.sha }}", last
 
 
 def test_c6_the_pull_requests_own_run_cannot_turn_the_guard_on_by_itself():
