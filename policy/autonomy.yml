@@ -68,6 +68,13 @@ autopilot-rounds: 5
 # (#856, issue-claim.yml): each adds this number again to that pull
 # request's cap, at most twice; every other one keeps this cap.
 autopilot-runs: 5
+# Several Claude tokens (#1400): a token refused for its usage limit in the
+# middle of a job (the autopilot's work or Spec, the review) is passed over,
+# and the job runs its model's step again with the next token that has room
+# when at least these minutes are left before its timeout-minutes; with less
+# it ends as a wait that has already passed, which the next sweep continues
+# (scripts/claude-token.py `switch`). No round or run is counted.
+token-switch-minutes: 20
 # The most one agent's run may cost, in US dollars (#287): Claude stops
 # there (--max-budget-usd), and the run is handed to a person, never
 # continued. A repository may lower each one, never raise it.
