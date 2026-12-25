@@ -6,7 +6,9 @@ round, back to the queue, or nothing. The steps run as written, with a fake
 gh and the receipts' fixture for the boards."""
 import json
 import re
+import shlex
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -147,6 +149,37 @@ def test_c4_a_drop_is_answered_once(tmp_path):
     assert len(continues(sweep(tmp_path, where, groups))) == 1
     again = sweep(tmp_path, where, groups)
     assert not continues(again) and not merges(again), again.stdout
+
+
+def asked(tmp_path, minutes, **fix):
+    """The board of #5 as a round asked for MINUTES ago left it."""
+    at = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st = board(tmp_path, 5)
+    sets = {"queue_answered": dict(st["queue_answered"], at=at), "queue_fix": st["queue_fix"], **fix}
+    words = " ".join(shlex.quote(f"{k}={json.dumps(v) if v else ''}") for k, v in sets.items())
+    ran = steps.run({"run": f"ITEM=pr NUMBER=5 python3 .dx-central/scripts/receipts.py state set {words}"}, tmp_path,
+                    env={"RECEIPTS_FIXTURE": str(tmp_path / "fx"), "DX_BOT_APP": "dilux-bot", "DX_BOT_LOGIN": "dilux-bot[bot]"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+
+
+def test_1729_a_drop_no_round_took_is_asked_for_again_five_times_at_most(tmp_path):
+    where, groups = node(JOINED, left()), [group()]
+    assert len(continues(sweep(tmp_path, where, groups))) == 1
+    asked(tmp_path, 50)
+    assert not continues(sweep(tmp_path, where, groups)), "its round may still be about to start"
+    for n in range(2, 6):
+        asked(tmp_path, 70)
+        again = sweep(tmp_path, where, groups)
+        assert len(continues(again)) == 1, (n, again.stdout + again.stderr)
+    asked(tmp_path, 70)
+    assert not continues(sweep(tmp_path, where, groups)), "five times at most"
+
+
+def test_1729_a_drop_its_round_took_is_not_asked_for_again(tmp_path):
+    where, groups = node(JOINED, left()), [group()]
+    assert len(continues(sweep(tmp_path, where, groups))) == 1
+    asked(tmp_path, 70, queue_fix=None)  # the round clears it as it starts
+    assert not continues(sweep(tmp_path, where, groups))
 
 
 def test_c4_a_head_that_moved_since_is_left_alone(tmp_path):
