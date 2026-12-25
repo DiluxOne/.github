@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1689,
+  "prd_sha256": "f31b7b2f14580f4564ad9e8dc9f62df2e1df7c86279620864450062ca33d31c0",
+  "prd": "### Problem\n\nThe busier a product is, the less the sweep does in it: accepted issues do not start, drafts are not brought in step and stopped pull requests are not decided again.\n\n### Scope\n\n- Reading whether an issue has an autopilot run queued or in progress.\n- Running again the failed runs of a pull request that waited on a failure on main.\n\n### Out of scope\n\n- What the sweep does once it knows.\n\n### Acceptance criteria\n\nC1: Given a run of a workflow the organisation requires in progress in a repository, when the sweep asks whether an issue has an autopilot run, then it gets the answer and no error.\nC2: Given an autopilot run of that issue queued or in progress, when the sweep asks, then its id is given, wherever its job is in the run's list.\nC3: Given that GitHub refuses the read, when the sweep asks, then it counts as a run in progress, as today.\nC4: Given a pull request that waited on a failure on main, now fixed, whose branch cannot be updated, when its failed run is of a required workflow, then its failed jobs run again.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T01:41:53Z",
+  "policy": "DiluxOne/.github@7240281c97ceb46ad69bc4dabe60c27a0c609f8b",
+  "how": "own-bug"
+}
