@@ -45,7 +45,7 @@ def mine_pr(number, closes, state="OPEN", queued=False):
             "isInMergeQueue": queued, "closingIssuesReferences": [{"number": closes}]}
 
 
-def fake_gh(issues, mine, calls, dependabot=()):
+def fake_gh(issues, mine, calls, dependabot=(), unreadable=False):
     def read(*args):
         calls.append(args)
         if args[:2] == ("pr", "list") and "app/dependabot" in args:
@@ -53,7 +53,15 @@ def fake_gh(issues, mine, calls, dependabot=()):
         if args[:2] == ("issue", "list"):
             return json.dumps(issues)
         if args[:2] == ("pr", "list"):
-            return json.dumps(mine)
+            # gh pr list has no isInMergeQueue (gh-fields check): it is never asked for there.
+            assert "isInMergeQueue" not in args[args.index("--json") + 1]
+            return json.dumps([{k: v for k, v in p.items() if k != "isInMergeQueue"} for p in mine])
+        if args[:2] == ("api", "graphql"):
+            number = int(next(a for a in args if a.startswith("p="))[2:])
+            if unreadable:
+                raise RuntimeError("HTTP 502")
+            queued = any(p["number"] == number and p.get("isInMergeQueue") for p in mine)
+            return json.dumps({"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "h", "isInMergeQueue": queued}}}})
         return ""
     return read
 
@@ -193,3 +201,16 @@ def test_c1_a_closed_duplicates_dependabot_pull_request_takes_its_groups_issue(m
                                      labels=[{"name": "lane:dependabot-red"}, {"name": "needs-human"}])]):
         pairs = ap.dependabot_red_items(PRODUCT, fake_gh(issues, [], [], [dep]))
         assert [(p["number"], i and i["number"]) for p, i in pairs if p["number"] == 22] == [(22, 34)]
+
+
+def test_c3_queue_is_read_from_graphql_and_an_unread_one_is_left(monkeypatch):
+    ap = load("autopilot_1718_queue")
+    offline(ap, monkeypatch)
+    issues = [lane_issue(ap, 30, 20, A1), lane_issue(ap, 34, 22, A2)]
+    calls = []
+    assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, [mine_pr(35, 34, queued=True)], calls)) == []
+    assert any(c[:2] == ("api", "graphql") and "p=35" in c for c in calls)
+    assert not closes(calls, "issue") and not closes(calls, "pr")
+    calls = []
+    assert ap.dependabot_red_dedupe(PRODUCT, True, fake_gh(issues, [mine_pr(35, 34)], calls, unreadable=True)) == []
+    assert not closes(calls, "issue") and not closes(calls, "pr")

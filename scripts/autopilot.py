@@ -16098,7 +16098,21 @@ def dependabot_red_dedupe(repo, apply=False, read=None):
     issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
-                           "--json", "number,url,state,isInMergeQueue,closingIssuesReferences") or "[]")
+                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+    # `gh pr list` has no isInMergeQueue: it is read from GraphQL for each
+    # open pull request the sweep would close (QUEUED_QUERY), and one that
+    # cannot be read counts as queued, so it is left (C3).
+    owner, _, name = str(repo).partition("/")
+    wanted = {int(p.get("number") or 0) for g in dependabot_red_duplicates(issues, mine) for _, prs in g["close"] for p in prs}
+    for p in mine if isinstance(mine, list) else []:
+        if isinstance(p, dict) and int(p.get("number") or 0) in wanted:
+            try:
+                data = json.loads(read("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}",
+                                       "-F", f"p={p['number']}"))
+                p["isInMergeQueue"] = bool(data["data"]["repository"]["pullRequest"]["isInMergeQueue"])
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::{repo}#{p['number']}: whether it is in the merge queue could not be read ({str(err)[:200]}); it is left open.")
+                p["isInMergeQueue"] = True
     for g in dependabot_red_duplicates(issues, mine):
         kept = g["kept"]
         if not kept.get("url"):
