@@ -175,6 +175,15 @@ def test_1729_a_drop_no_round_took_is_asked_for_again_five_times_at_most(tmp_pat
     assert not continues(sweep(tmp_path, where, groups)), "five times at most"
 
 
+def test_1729_asking_again_that_fails_is_tried_by_the_next_pass(tmp_path):
+    where, groups = node(JOINED, left()), [group()]
+    assert len(continues(sweep(tmp_path, where, groups))) == 1
+    asked(tmp_path, 70)
+    failed = sweep(tmp_path, where, groups, no_label=True)
+    assert "could not be answered" in failed.stdout + failed.stderr
+    assert len(continues(sweep(tmp_path, where, groups))) == 1
+
+
 def test_1729_a_drop_its_round_took_is_not_asked_for_again(tmp_path):
     where, groups = node(JOINED, left()), [group()]
     assert len(continues(sweep(tmp_path, where, groups))) == 1

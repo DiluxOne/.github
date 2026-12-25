@@ -8423,7 +8423,8 @@ def queue_answer(repo, pr, issue, bot):
     rc, step = queue_back(repo, pr, drop["reason"], drop["sender"], drop["head"], bot, later=True)
     if rc != 1:
         return rc == 0, step.get("why") or step.get("next") or step["action"]
-    done = board_state(repo, pr, "pr")[0].get("queue_answered")
+    st = board_state(repo, pr, "pr")[0]
+    done = st.get("queue_answered")
     again = isinstance(done, dict) and done.get("head") == drop["head"] and str(done.get("at") or "") >= drop["at"]
     with contextlib.redirect_stdout(sys.stderr):
         # The step is decided: the run reads it as the failed check it is,
@@ -8437,7 +8438,9 @@ def queue_answer(repo, pr, issue, bot):
                 gh("issue", "edit", str(issue), "--repo", repo, "--remove-label", "autopilot:continue")
             gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
         except RuntimeError:
-            set_board(repo, pr, "pr", queue_fix=None)
+            # A drop asked for again keeps the drop its lost round left, so
+            # the next sweep tries once more (#1729).
+            set_board(repo, pr, "pr", queue_fix=st.get("queue_fix") if again else None)
             set_board(repo, issue, swept=None)
             raise
         set_board(repo, pr, "pr", queue_answered={"head": drop["head"], "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
