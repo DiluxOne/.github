@@ -16334,7 +16334,7 @@ def main(argv):
         # pull requests whose last dx-main-red mark names it get the default
         # branch merged in (update-branch, so every check runs on the fix),
         # or, when that cannot be done, their failed runs at their head run
-        # again (`gh run rerun --failed`); the autopilot resumes from the new
+        # again (`rerun-failed-jobs`); the autopilot resumes from the new
         # result. Exit 0; 2 when the pull requests could not be read.
         closed = os.environ.get("ISSUE", "")
         if not closed.isdigit():
