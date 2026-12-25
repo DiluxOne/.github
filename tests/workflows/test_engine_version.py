@@ -50,17 +50,26 @@ def test_c4_the_review_profile_says_the_same():
 
 
 # C5: a pull request of the engine that closes only Bugs and adds nothing a
-# caller can use is a patch, whatever its type:* label; a version:* label a
-# person set still wins, and anything else is counted as today.
+# caller can use is a patch, whatever its type:* label but type:breaking
+# (C2: a breaking change is always a major); a version:* label a person set
+# still wins, and anything else is counted as today.
 def nv():
     return module("next_version", "next-version.py")
 
 
 def test_c5_only_bugs_and_no_addition_is_a_patch_whatever_the_type():
     m = nv()
-    for labels in (["type:feat"], ["type:breaking"], ["type:fix"], ["type:refactor"], []):
+    for labels in (["type:feat"], ["type:fix"], ["type:refactor"], []):
         assert m.engine_bump(labels, ["Bug"], False) == "patch", labels
         assert m.engine_bump(labels, ["Bug", "Bug"], False) == "patch", labels
+
+
+def test_c2_a_bug_only_pull_marked_breaking_stays_a_major():
+    m = nv()
+    assert m.engine_bump(["type:breaking"], ["Bug"], False) == "major"
+    assert m.engine_bump(["type:breaking", "risk:high"], ["Bug", "Bug"], False) == "major"
+    d = m.decide((7, 58, 0), [(1, ["type:breaking"], {"closes": ["Bug"], "adds": False})], 1)
+    assert (d["bump"], d["next"]) == ("major", "8.0.0")
 
 
 def test_c5_a_version_label_a_person_set_wins():

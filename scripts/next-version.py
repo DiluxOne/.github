@@ -25,7 +25,8 @@ the version it will release once it merges, its own version:* label included.
 In the engine (org.yml `central`, with --tag-prefix v, #1732) a major means
 only that a caller must change something (docs/versioning.md), and a pull
 request that closes only Bugs and adds nothing a caller can use is a patch,
-whatever its type:* label (a version:* label still wins): each pull request
+whatever its type:* label but type:breaking, which stays a major (a version:*
+label still wins): each pull request
 read from GitHub also carries `closes`, the Types of the issues it closes
 (one GraphQL query each), and, when every one is a Bug, `adds`, whether
 scripts/engine-api.py finds an addition between its merge commit's first
@@ -89,9 +90,11 @@ def engine_bump(labels, closes, adds):
     """The bump one pull request of the engine asks for (#1732): a
     version:* label wins; else one that closes at least one issue, every one
     a Bug, and adds nothing a caller can use (`adds` False) is a patch,
-    whatever its type:*; else its labels decide, as bump_of. `closes` or
-    `adds` None (not read) falls back to bump_of."""
-    if any(l.startswith("version:") for l in labels):
+    whatever its type:* but type:breaking: a change marked breaking asks a
+    caller to change something, so it stays a major; else its labels
+    decide, as bump_of. `closes` or `adds` None (not read) falls back to
+    bump_of."""
+    if any(l.startswith("version:") for l in labels) or "type:breaking" in labels:
         return bump_of(labels)
     if closes and adds is False and all(t == "Bug" for t in closes):
         return "patch"
@@ -375,6 +378,9 @@ def self_test():
             self.assertEqual(engine_bump(["type:feat"], ["Bug", "Task"], False), "minor")
             self.assertEqual(engine_bump(["type:feat"], None, None), "minor")
             self.assertEqual(engine_bump(["type:fix", "version:minor"], ["Bug"], False), "minor")
+            # A change marked breaking is never lowered to a patch.
+            self.assertEqual(engine_bump(["type:breaking"], ["Bug"], False), "major")
+            self.assertEqual(engine_bump(["type:breaking", "version:patch"], ["Bug"], False), "patch")
             d = decide((1, 0, 0), [(1, ["type:feat"], {"closes": ["Bug"], "adds": False})], 1)
             self.assertEqual(d["next"], "1.0.1")
 
