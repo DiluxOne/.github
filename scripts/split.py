@@ -728,6 +728,21 @@ def public_text(text, family):
 PRIVATE = "a private repository"
 
 
+def public_split(split, private):
+    """What a public board holds of a split whose parts are all public
+    (#1369 C4, review of #1700): the PRIVATE repositories, affected by
+    none of its parts, dropped from its candidates and from its stored
+    proposal's repositories. Pure."""
+    hidden = {str(x).lower() for x in private or ()}
+    out = json.loads(json.dumps(split))
+    if "candidates" in out:
+        out["candidates"] = [c for c in out["candidates"] or [] if str((c or {}).get("repo")).lower() not in hidden]
+    prop = out.get("proposal")
+    if isinstance(prop, dict) and prop.get("repositories"):
+        prop["repositories"] = [e for e in prop["repositories"] if not (isinstance(e, dict) and str(e.get("repo")).lower() in hidden)]
+    return out
+
+
 def public_view(rec, home, private):
     """What the public parent's board holds of a split whose other parts
     are private (#1369 C4): `private: true` and its own repository's rows,
@@ -1295,12 +1310,20 @@ def read_part(rd):
     return read
 
 
-def to_open(earlier, proposal):
+def to_open(earlier, proposal, family=None):
     """The proposal a run opens: the one a run that failed half way stored
     on the board (EARLIER, the board's `split`), never a new one, whose
-    parts would open beside the ones already open; else PROPOSAL. Pure."""
+    parts would open beside the ones already open; else PROPOSAL. A public
+    board stores it without the FAMILY's private repositories (public_split),
+    none of them affected: each comes back as one, unaffected, so the
+    family's check holds again. Pure."""
     if isinstance(earlier, dict) and earlier.get("decided") == "opening" and isinstance(earlier.get("proposal"), dict):
-        return earlier["proposal"]
+        got = json.loads(json.dumps(earlier["proposal"]))
+        if got.get("repositories"):
+            named = {str(e.get("repo")).lower() for e in got["repositories"] if isinstance(e, dict)}
+            got["repositories"] += [{"repo": f["repo"], "affected": False, "why": PRIVATE + ", not affected"}
+                                    for f in family_repos(family) if f["private"] and f["repo"].lower() not in named]
+        return got
     return proposal
 
 
@@ -1335,7 +1358,7 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
     blocked(number) -> {numbers it is blocked by now}.
     EARLIER, the board's `split`: a half-opened one's stored proposal is
     opened again (to_open). Returns the record."""
-    proposal = to_open(earlier, proposal)
+    proposal = to_open(earlier, proposal, family)
     ref = ref_of(repo, number)
     fam = family_repos(family)
     private = {f["repo"].lower() for f in fam if f["private"]}
@@ -1344,20 +1367,31 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
     # the whole record in a private one, and every public text is checked
     # before anything opens.
     hidden = bool(private) and repo.lower() not in private and any(r.lower() in private for r in repos.values())
-    if hidden:
-        if not record_repo or "record_issue" not in io:
-            raise RuntimeError("a part is in a private repository and no private repository holds the record: nothing opens")
+    # A public parent's board, whatever its parts (review of #1700): never
+    # a private repository's name, nor its reason for being unaffected.
+    shown = (lambda s: s) if not private or repo.lower() in private else (lambda s: public_split(s, private))
+    pending = {"decided": "opening", "proposal_sha256": sha(proposal), "proposal": proposal,
+               "contracts": record(proposal, {str(p["id"]): 0 for p in proposal["parts"]}, repo)["contracts"]}
+    if proposal.get("repositories"):
+        pending["candidates"] = candidates(proposal)
+    if hidden and (not record_repo or "record_issue" not in io):
+        raise RuntimeError("a part is in a private repository and no private repository holds the record: nothing opens")
+    if private:
+        # Every text a public repository receives passes public_text before
+        # anything opens, whether or not a part is private: the parent's
+        # board when it is public, and every part in a public repository
+        # (a private parent's part there would carry its name: refused).
         draft = record(proposal, {pid: 0 for pid in repos}, repo)
-        public_text(json.dumps(public_view(draft, repo, private)), fam)
+        if hidden:
+            public_text(json.dumps(public_view(draft, repo, private)), fam)
+        elif repo.lower() not in private:
+            public_text(json.dumps(shown(pending)), fam)
+            public_text(json.dumps(shown(draft)), fam)
         for pid, prepo in repos.items():
             if prepo.lower() not in private:
                 p = next(x for x in proposal["parts"] if str(x["id"]) == pid)
                 public_text(part_title(parent.get("title"), p), fam)
                 public_text(part_body(parent["body"], proposal, pid, ref, private, repo), fam)
-    pending = {"decided": "opening", "proposal_sha256": sha(proposal), "proposal": proposal,
-               "contracts": record(proposal, {str(p["id"]): 0 for p in proposal["parts"]}, repo)["contracts"]}
-    if proposal.get("repositories"):
-        pending["candidates"] = candidates(proposal)
     under = None
     if hidden:
         under = io["record_issue"](f"The split of {ref} among its family", record_body(ref, acceptor))
@@ -1365,7 +1399,7 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
         io["board"]({"decided": "opening", "private": True})
     else:
         # The contracts first: no part exists before what they share is written.
-        io["board"](pending)
+        io["board"](shown(pending))
     opened = {}
     # A run that failed half way left some open and linked: the same stored
     # proposal gives the same titles, so they are found, never opened twice.
@@ -1402,7 +1436,9 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
             if row["repo"].lower() == repo.lower():
                 continue
             try:
-                ok = io["accepts"](row["repo"])
+                # With the part's number, as the lane reads it
+                # (delegated_accepts): deciders.py decides from its files.
+                ok = io["accepts"](row["repo"], row["number"])
             except Exception:  # noqa: BLE001 - unread is no
                 ok = None
             if ok is not True:
@@ -1430,7 +1466,7 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
         io["record_board"](dict(rec, origin=ref))
         io["board"](public_view(rec, repo, private))
     else:
-        io["board"](rec)
+        io["board"](shown(rec))
     return rec
 
 
@@ -1504,12 +1540,12 @@ def _gh_io(repo, number, record_repo=""):
 
     who = {}
 
-    def accepts(prepo):
+    def accepts(prepo, n):
         if "login" not in who:
             who["login"] = acceptor()
         if not who["login"]:
             return None
-        return _load("autonomy_split", "autonomy.py").may_accept_live(prepo, who["login"])
+        return _load("autonomy_split", "autonomy.py").may_accept_live(prepo, who["login"], n)
 
     def ask_accept(prepo, n):
         gh("issue", "edit", str(n), "--repo", prepo, "--add-label", "awaiting-acceptance")
@@ -1663,7 +1699,7 @@ def main(argv):
             print(f"The parts could not all be opened: {exc}", file=sys.stderr)
             return 2
         given = os.environ.get("PROPOSAL") or ""
-        proposal = to_open(earlier, json.load(open(given, encoding="utf-8")) if given and os.path.isfile(given) else None)
+        proposal = to_open(earlier, json.load(open(given, encoding="utf-8")) if given and os.path.isfile(given) else None, load_family())
         if isinstance(earlier, dict) and earlier.get("private") and not given:
             print(f"{repo}#{number}'s split is recorded in a private repository: its record reopens it.", file=sys.stderr)
             return 2
@@ -1843,6 +1879,11 @@ def self_test():
     ok("record: each row in its own repository", [r["repo"] for r in record(fp, {"P1": 1, "P2": 2}, "o/app")["parts"]], ["o/lib", "o/app"])
     ok("public text: a private name refused", _raises(lambda: public_text("in o/vault", fam)), True)
     ok("public text: a public name passes", public_text("in o/lib", fam), "in o/lib")
+    shown = public_split({"candidates": [{"repo": "o/vault"}, {"repo": "o/lib"}],
+                          "proposal": {"repositories": [{"repo": "O/Vault"}, {"repo": "o/lib"}]}}, {"o/vault"})
+    ok("public split: a private repository dropped", ([c["repo"] for c in shown["candidates"]], [e["repo"] for e in shown["proposal"]["repositories"]]), (["o/lib"], ["o/lib"]))
+    back = to_open({"decided": "opening", "proposal": shown["proposal"]}, None, [{"repo": "o/vault"}, {"repo": "o/lib", "private": False}])
+    ok("to open: the private repository back, unaffected", [(e["repo"], e.get("affected")) for e in back["repositories"]], [("o/lib", None), ("o/vault", False)])
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
 

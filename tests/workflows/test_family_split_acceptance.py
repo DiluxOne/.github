@@ -70,7 +70,7 @@ def test_a_part_in_its_parents_repository_asks_nothing():
 
 def test_the_parts_open_with_no_second_acceptance_where_the_acceptor_decides():
     requires(split, "open_parts", "acceptor")
-    io, calls, _, made = github(accepts=lambda repo: True)
+    io, calls, _, made = github(accepts=lambda repo, n: True)
     rec = split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": family_prd(2)}, offer_and_use())
     assert not [c for c in calls if c[0] == "ask"]
     assert all(not m["labels"] for m in made.values())
@@ -79,16 +79,32 @@ def test_the_parts_open_with_no_second_acceptance_where_the_acceptor_decides():
 
 def test_the_part_where_the_acceptor_does_not_decide_asks_its_maintainer_once():
     requires(split, "open_parts", "acceptor")
-    io, calls, _, made = github(accepts=lambda repo: repo == "o/app")
+    io, calls, _, made = github(accepts=lambda repo, n: repo == "o/app")
     rec = split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": family_prd(2)}, offer_and_use())
     lib = next(r for r in rec["parts"] if r["repo"] == "o/lib")
     assert [c for c in calls if c[0] == "ask"] == [("ask", "o/lib", lib["number"])]
     assert made[lib["key"]]["labels"] == ["awaiting-acceptance"]
     assert lib["acceptance"] == "asked"
     # A read that fails is not a yes: that part waits too.
-    io, calls, _, _ = github(accepts=lambda repo: None if repo == "o/lib" else True)
+    io, calls, _, _ = github(accepts=lambda repo, n: None if repo == "o/lib" else True)
     split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": family_prd(2)}, offer_and_use())
     assert [c[1] for c in calls if c[0] == "ask"] == ["o/lib"]
+
+
+def test_the_parts_acceptance_is_read_with_its_number_as_the_lane_reads_it():
+    # Review of #1700: deciders.py decides from the issue's files, so the
+    # open-time read takes the part's number, as the lane's does.
+    requires(split, "open_parts", "acceptor")
+    asked = []
+
+    def accepts(repo, n):
+        asked.append((repo, n))
+        return n != 21  # who decides depends on the part read
+    io, calls, _, made = github(accepts=accepts)
+    rec = split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": family_prd(2)}, offer_and_use())
+    lib = next(r for r in rec["parts"] if r["repo"] == "o/lib")
+    assert asked == [("o/lib", lib["number"])] and lib["number"] == 21
+    assert [c for c in calls if c[0] == "ask"] == [("ask", "o/lib", 21)]
 
 
 def test_the_ask_names_the_part_and_who_decides_there():

@@ -67,6 +67,49 @@ def test_no_public_text_names_the_private_repository_or_says_what_its_part_does(
     assert "o/app#7" in records[0]["body"]
 
 
+def test_a_public_parent_never_names_a_private_repository_it_does_not_affect():
+    # Review of #1700: no part is private, yet the family has a private
+    # repository the PRD does not affect; neither its name nor its reason
+    # reaches the public board or a public part, and a half-opened split
+    # still reopens from what the public board stored.
+    requires(split, "open_parts", "family", "record_repo")
+    requires(split, "to_open", "family")
+    fam = family("o/lib", "o/app", "o/vault", private=("o/vault",))
+    proposal = offer_and_use(lib="o/lib", app="o/app", others=("o/vault",))
+    io, _, boards, made = github()
+    split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": BODY}, proposal, family=fam, record_repo="o/tickets")
+    texts = [json.dumps(b) for b in boards] + [split.board_section(b) for b in boards]
+    texts += [m["title"] for m in made.values()] + [m["body"] for m in made.values()]
+    for text in texts:
+        assert "vault" not in text, text[:300]
+    assert [c["repo"] for c in boards[-1]["candidates"]] == ["o/lib", "o/app"]
+    again = split.to_open(boards[0], None, fam)
+    assert not split.check(again, ["C1", "C2"], split.limits(), fam, "o/app")
+
+
+def test_a_public_text_of_a_split_with_no_private_part_is_still_checked():
+    requires(split, "open_parts", "family", "record_repo")
+    fam = family("o/lib", "o/app", "o/vault", private=("o/vault",))
+    proposal = offer_and_use(lib="o/lib", app="o/app", others=("o/vault",))
+    proposal["parts"][0]["slice"] = "fmt_date gives ISO dates, as o/vault does"
+    io, _, boards, made = github()
+    with pytest.raises(ValueError):
+        split.open_parts(io, "o/app", 7, {"title": "feat: one date format", "body": BODY}, proposal, family=fam, record_repo="o/tickets")
+    assert made == {} and boards == []
+
+
+def test_a_private_parents_part_in_a_public_repository_opens_nothing():
+    # Review of #1700: the part's body would name the private parent and
+    # carry its PRD to a public repository; it fails closed.
+    requires(split, "open_parts", "family", "record_repo")
+    fam = family("o/lib", "o/vault", private=("o/vault",))
+    proposal = offer_and_use(lib="o/lib", app="o/vault")
+    io, _, boards, made = github(home="o/vault")
+    with pytest.raises(ValueError):
+        split.open_parts(io, "o/vault", 7, {"title": "feat: one date format", "body": BODY}, proposal, family=fam, record_repo="o/tickets")
+    assert made == {} and boards == []
+
+
 def test_public_text_fails_closed():
     requires(split, "public_text")
     with pytest.raises(ValueError):
