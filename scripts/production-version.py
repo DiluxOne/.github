@@ -29,9 +29,11 @@ import re
 import subprocess
 import sys
 import urllib.error
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import http_retry  # noqa: E402  GitHub's 5xx, retried (#1437)
+
 TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -78,7 +80,7 @@ def pack_stable(kind):
         return ((yaml.safe_load(fh) or {}).get("release") or {}).get("stable")
 
 
-def fetch_stable(spec, slug, opener=urllib.request.urlopen):
+def fetch_stable(spec, slug, opener=http_retry.urlopen):
     """The version the pack's place publishes: None when it has no such
     project (a 404, or an error answer saying it is not found: the
     repository publishes nowhere else, #315); "" when it has one with no

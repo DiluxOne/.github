@@ -36,6 +36,59 @@ on:
         description: The ref of DiluxOne/.github whose scripts and policy run. Empty (the default) means the very commit this workflow runs from, job.workflow_sha, so a caller that pins a SHA or a tag runs that commit's scripts too (#287).
         type: string
         default: ''
+      # #1610: the pull request as data, for a caller that runs on
+      # `workflow_run` (this repository's pull-request-engine.yml), where
+      # `github.event.pull_request` is empty. Empty (the default), the event's
+      # own pull request is read, as before: org-pull-request.yml and every
+      # other caller pass none of them.
+      pr:
+        description: The pull request's number (#1610); empty reads the event's pull request.
+        type: string
+        default: ''
+      head-sha:
+        description: The pull request's head commit, with `pr` (#1610).
+        type: string
+        default: ''
+      action:
+        description: The pull request event's action (opened, synchronize, edited, …), with `pr` (#1610).
+        type: string
+        default: ''
+      base-sha:
+        description: The pull request's base commit, with `pr` (#1610).
+        type: string
+        default: ''
+      base-ref:
+        description: The pull request's base branch, with `pr` (#1610).
+        type: string
+        default: ''
+      head-ref:
+        description: The pull request's head branch, with `pr` (#1610).
+        type: string
+        default: ''
+      author:
+        description: The pull request's author's login, with `pr` (#1610).
+        type: string
+        default: ''
+      author-type:
+        description: The pull request's author's type (User, Bot), with `pr` (#1610).
+        type: string
+        default: ''
+      author-association:
+        description: The pull request's author's association, with `pr` (#1610).
+        type: string
+        default: ''
+      labels:
+        description: The pull request's labels, joined by commas, with `pr` (#1610).
+        type: string
+        default: ''
+      draft:
+        description: "`true` when the pull request is a draft, with `pr` (#1610)."
+        type: string
+        default: ''
+      title:
+        description: The pull request's title, with `pr` (#1610).
+        type: string
+        default: ''
     secrets:
       DILUX_BOT_PRIVATE_KEY:
         required: false
@@ -47,16 +100,16 @@ permissions: {}
 jobs:
   assignee:
     name: Issue assignee
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # A branch of the repository only: a fork's pull request gets no secret,
     # and one from a member's fork is rare enough to leave to a person.
     if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.type != 'Bot' &&
-      contains(fromJSON('["opened","reopened","ready_for_review","edited"]'), github.event.action) &&
-      (github.event.action != 'edited' || github.event.changes.body != null)
+      (github.event_name == 'pull_request' || inputs.pr != '') &&
+      (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (inputs.author-type || github.event.pull_request.user.type) != 'Bot' &&
+      contains(fromJSON('["opened","reopened","ready_for_review","edited"]'), (inputs.action || github.event.action)) &&
+      ((inputs.action || github.event.action) != 'edited' || (inputs.pr != '' || github.event.changes.body != null))
     permissions: {}
     steps:
       - name: The script
@@ -78,7 +131,7 @@ jobs:
         id: bot
         if: steps.central.outputs.ok == 'true'
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -92,8 +145,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
-          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          PR_AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
+          PR_AUTHOR_TYPE: ${{ (inputs.author-type || github.event.pull_request.user.type) }}
+          AUTHOR_ASSOCIATION: ${{ (inputs.author-association || github.event.pull_request.author_association) }}
         run: bash .dx-central/scripts/issue-assignee.sh pr

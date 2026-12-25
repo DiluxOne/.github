@@ -284,7 +284,7 @@ jobs:
     # fails for it. It runs when a suite does.
     needs: changes
     if: ${{ !cancelled() && inputs.requires-plugins-from != '' && (inputs.integration || inputs.e2e) && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -310,7 +310,7 @@ jobs:
           echo "list=$list" >> "$GITHUB_OUTPUT"
       - name: App token (read those repositories)
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -378,7 +378,7 @@ jobs:
         if: env.GO == 'true'
         with:
           node-version: '24'
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: env.GO == 'true'
         with:
           php-version: ${{ needs.changes.outputs.php }}
@@ -546,7 +546,7 @@ jobs:
       # runners: the organisation's runner image carries neither by design
       # (#140), so they are set up here when the repository has a
       # composer.json; a repository without one gets no PHP and loses no time.
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: env.GO == 'true' && hashFiles('composer.json') != ''
         with:
           php-version: ${{ needs.changes.outputs.php }}

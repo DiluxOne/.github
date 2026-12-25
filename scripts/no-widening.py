@@ -125,7 +125,7 @@ def autonomy_widens(base, head, where):
     base, head = base if isinstance(base, dict) else {}, head if isinstance(head, dict) else {}
     out = []
     say = lambda what: out.append(f"{where}: {what}")
-    known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "constitution", "person-only", "person-merges",
+    known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "split", "constitution", "person-only", "person-merges",
              "autopilot-mode", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
     if head.get("autopilot") is True and base.get("autopilot") is not True:
         say("the autopilot switched on")
@@ -138,6 +138,12 @@ def autonomy_widens(base, head, where):
         if key not in bb or not isinstance(value, (int, float)) or value > bb[key]:
             if value != bb.get(key):
                 say(f"budgets-usd.{key} raised")
+    # #1357: a split's limits; raising any of them widens.
+    hsp, bsp = head.get("split") or {}, base.get("split") or {}
+    for key, value in (hsp.items() if isinstance(hsp, dict) else []):
+        if key not in bsp or not isinstance(value, (int, float)) or value > bsp[key]:
+            if value != bsp.get(key):
+                say(f"split.{key} raised")
     for key in ("constitution", "person-only", "person-merges"):
         gone = [p for p in as_list(base.get(key)) if p not in as_list(head.get(key))]
         if gone:

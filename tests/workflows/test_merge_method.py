@@ -104,7 +104,7 @@ def test_every_auto_merge_of_the_workflow_goes_through_the_script():
     lines = [l for l in text.splitlines() if "gh pr merge" in l and "--disable-auto" not in l and not l.strip().startswith("#")]
     assert lines == []
     calls_ = [l for l in text.splitlines() if "merge-method.py\" merge" in l]
-    assert len(calls_) == 5
+    assert len(calls_) == 6
     assert all(re.search(r'\bHEAD="\$HEAD(_SHA)?"', l) for l in calls_)
     assert "METHOD:" not in text
 
@@ -148,7 +148,7 @@ def test_a_method_that_cannot_be_read_merges_nothing_and_waits_on_a_person(tmp_p
 
 def test_the_waiting_board_is_written_after_the_merge_decision():
     import yaml
-    for name in ("org-pull-request.yml", "pull-request.yml"):
+    for name in ("org-pull-request.yml", "pull-request-engine.yml"):
         job = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))["jobs"]["waiting"]
         assert "auto-merge" in job["needs"] and "review" in job["needs"], name
         assert job["if"].startswith("always()"), name

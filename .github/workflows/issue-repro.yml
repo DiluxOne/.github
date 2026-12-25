@@ -168,6 +168,12 @@ name: Issue reproduction
 #         trigger: triage
 #         triage-bug: ${{ needs.triage.outputs.bug }}
 #       secrets: inherit
+#
+# The job's own token (#1631): `write` and `report` (which install the
+# waiting gh for it) pass github.token to the waiting gh's `--install` step
+# (DX_JOB_TOKEN), so their reads of this repository's issues, pull requests,
+# checks and runs use the job's token instead of the App's shared budget
+# (scripts/gh-wait.sh, docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:
@@ -295,7 +301,7 @@ jobs:
     steps:
       - name: The bot's name
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -316,6 +322,15 @@ jobs:
 
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      # GitHub's API rate limit (#925): gh waits for its reset, within this
+      # job's time (scripts/gh-wait.sh), and reads its own repository with
+      # the job's own token (#1631).
+      - name: The waiting gh (#1631)
+        env:
+          TIMEOUT: 25
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - name: Who asked, by label
         id: who
@@ -380,7 +395,7 @@ jobs:
       - name: App token (the issue's comment)
         id: say
         if: steps.start.outputs.go == 'yes' && steps.way.outputs.ready != 'yes'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -706,7 +721,7 @@ jobs:
       - name: App token (the broken run's comment)
         id: broke
         if: failure() && steps.cap.outputs.run == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -743,6 +758,19 @@ jobs:
           for l in repro:run repro:again repro:retry repro:unblocked; do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '<!-- dx-repro-broke -->\nThe reproduction broke before it could write a test: a step of its own failed (%s), not the report. It is not confirmed, and a person takes it from here (%s); %s tries again once it is fixed.\n\n<sub>🤖 Issue reproduction</sub>' "$RUN_URL" "${BT}needs-human${BT}" "${BT}repro:again${BT}")" >/dev/null
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   run:
     name: Run the test (no secrets)
     needs: write
@@ -765,7 +793,7 @@ jobs:
         with:
           name: repro-test-${{ github.event.issue.number }}
           path: ${{ runner.temp }}/handover
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: hashFiles('composer.json') != ''
         with:
           php-version: ${{ inputs.php-version }}
@@ -950,7 +978,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -970,6 +998,15 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      # GitHub's API rate limit (#925): gh waits for its reset, within this
+      # job's time (scripts/gh-wait.sh), and reads its own repository with
+      # the job's own token (#1631).
+      - name: The waiting gh (#1631)
+        env:
+          TIMEOUT: 10
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
       # Whether a reproduced bug goes to the `bugfix-reproduced` lane: the
       # autopilot on (the policy, this repository's .github/autonomy.yml,
       # DX_AUTOPILOT) and the lane on here (scripts/autonomy.py). If not, the
@@ -1398,6 +1435,19 @@ jobs:
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\nThe failing test is on the branch %s. Handing the fix to the autopilot failed part-way (%s), so a maintainer takes it from here.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$(cat "$RUNNER_TEMP/reproduced.md" 2>/dev/null || echo Reproduced.)" "$BRANCH" "$RUN_URL")" >/dev/null
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   # A bug reproduced by its run: one the release lane opens (#699 C6), or a
   # failing nightly run's `ci:weekly` issue (#1328, weekly-failure.yml,
   # scripts/main-red.py). dilux-bot's, its mark first (`dx-release-lane`,
@@ -1426,7 +1476,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}

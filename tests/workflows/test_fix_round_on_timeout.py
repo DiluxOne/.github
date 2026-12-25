@@ -88,9 +88,16 @@ def triggers(path):
 def test_c1_a_timed_out_gate_starts_the_round(monkeypatch):
     # The pipelines let a cancelled gate through to the round: here the
     # scripts, everywhere the gates every repository runs.
-    here = triggers(".github/workflows/pull-request.yml")
+    # #1610: here the round runs in pull-request-engine.yml, whose `read`
+    # (scripts/pr-run.py accept) says a gate of the run failed or was
+    # cancelled (`gate-failed`).
+    here = triggers(".github/workflows/pull-request-engine.yml")
+    assert "needs.read.outputs.gate-failed == 'true'" in here
+    from engine import read_outputs
+    ok = {f"needs.{g}.result": "success" for g in ("conventions", "actionlint", "scripts", "security-gate", "test-first")}
     for gate in ("conventions", "actionlint", "scripts", "security-gate", "test-first"):
-        assert f"needs.{gate}.result == 'cancelled'" in here, gate
+        assert read_outputs({**ok, f"needs.{gate}.result": "cancelled"})["gate-failed"] == "true", gate
+    assert read_outputs(ok)["gate-failed"] == "false"
     for path in (".github/workflows/org-pull-request.yml", "workflow-templates/test-pull-request.yml"):
         cond = triggers(path)
         for gate in ("conventions", "security-gate", "test-first"):

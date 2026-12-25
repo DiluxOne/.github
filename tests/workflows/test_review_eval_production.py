@@ -121,7 +121,7 @@ def test_a_case_is_played_with_production_review_then_verified(scratch):
     prompt = flag(review, "-p")
     assert prompt.startswith("You are the code reviewer for o/r, pull request #7."), prompt[:120]
     assert "${{" not in prompt
-    assert prompt.strip() == want["claude"]["prompt"].replace("${{ github.repository }}", "o/r").replace("${{ github.event.pull_request.number }}", "7").strip()
+    assert prompt.strip() == want["claude"]["prompt"].replace("${{ github.repository }}", "o/r").replace("${{ (inputs.pr || github.event.pull_request.number) }}", "7").strip()
     assert flag(review, "--allowedTools") == "Read,Glob,Grep"
     assert flag(review, "--json-schema") == shlex.split(want["claude"]["claude_args"])[shlex.split(want["claude"]["claude_args"]).index("--json-schema") + 1]
     assert flag(review, "--max-turns") == "60"

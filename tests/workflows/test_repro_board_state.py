@@ -310,7 +310,7 @@ exit 0
 
 
 def stale(tmp_path, comments, events):
-    the_step = steps("issue-triage.yml", "stale")[-1]
+    the_step = next(s for s in steps("issue-triage.yml", "stale") if "--label needs-info" in s.get("run", ""))
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True)
     (bindir / "gh").write_text(FAKE_STALE_GH)
@@ -318,7 +318,7 @@ def stale(tmp_path, comments, events):
     calls = tmp_path / "calls"
     calls.write_text("")
     env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path), "CALLS": str(calls),
-           "GITHUB_REPOSITORY": "o/r", "DAYS": "14", "BOT": "dilux-bot[bot]",
+           "GITHUB_REPOSITORY": "o/r", "DAYS": "14", "BOT": "dilux-bot[bot]", "RUNNER_TEMP": str(tmp_path),
            "COMMENTS": json.dumps(comments), "EVENTS": json.dumps(events)}
     out = subprocess.run(["bash", "-c", the_step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr

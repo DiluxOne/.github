@@ -21,11 +21,13 @@ PR = {"number": 5, "isDraft": True, "mergeStateStatus": "BEHIND", "labels": [{"n
 
 def sweep(tmp_path, runs):
     """The sweep's step on #5 (a draft only behind main, closing #7), with gh
-    stood in: RUNS is the body of `gh run list` / `gh run view`."""
+    stood in: RUNS is the body of `gh run list` / the run's jobs."""
     gh = ('case "$*" in\n'
           '  "search prs"*) echo "o/r 5" ;;\n'
           f"  \"pr view 5\"*) echo '{json.dumps(PR)}' ;;\n"
           "  \"issue view 7\"*) echo '[\"accepted\"]' ;;\n"
+          # #1438: autopilot.py candidates' search finds no issue.
+          '  "api -X GET search/issues"*"-f page="*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
           f"{runs}"
           "esac\n")
@@ -41,7 +43,7 @@ def updated(ran):
 
 BUSY = ('  "run list --repo o/r --status in_progress"*) echo 4242 ;;\n'
         '  "run list"*) ;;\n'
-        "  \"run view 4242\"*) printf '%s\\n' 'Autopilot (continue) · may it run · #7' 'Autopilot (continue) · the agent' ;;\n")
+        "  \"api repos/o/r/actions/runs/4242/jobs\"*) printf '%s\\n' 'Autopilot (continue) · may it run · #7' 'Autopilot (continue) · the agent' ;;\n")
 
 
 def test_a_draft_whose_issue_has_a_run_in_progress_is_left(tmp_path):
@@ -53,7 +55,7 @@ def test_a_draft_whose_issue_has_a_run_in_progress_is_left(tmp_path):
 def test_a_queued_run_counts_too(tmp_path):
     queued = ('  "run list --repo o/r --status queued"*) echo 77 ;;\n'
               '  "run list"*) ;;\n'
-              "  \"run view 77\"*) echo 'Autopilot (start) · may it run · #7' ;;\n")
+              "  \"api repos/o/r/actions/runs/77/jobs\"*) echo 'Autopilot (start) · may it run · #7' ;;\n")
     ran = sweep(tmp_path, queued)
     assert not updated(ran), ran.stdout
     assert "autopilot run 77 is in progress" in ran.stdout
@@ -62,7 +64,7 @@ def test_a_queued_run_counts_too(tmp_path):
 def test_another_issue_s_run_does_not_hold_it(tmp_path):
     other = ('  "run list --repo o/r --status in_progress"*) echo 9 ;;\n'
              '  "run list"*) ;;\n'
-             "  \"run view 9\"*) echo 'Autopilot (continue) · may it run · #70' ;;\n")
+             "  \"api repos/o/r/actions/runs/9/jobs\"*) echo 'Autopilot (continue) · may it run · #70' ;;\n")
     ran = sweep(tmp_path, other)
     assert ["api", "-X", "PUT", "repos/o/r/pulls/5/update-branch", "-f", "expected_head_sha=abc123"] in ran.of("gh")
 
@@ -86,6 +88,8 @@ def test_the_runs_are_read_only_on_an_update(tmp_path):
           '  "search prs"*) echo "o/r 5" ;;\n'
           f"  \"pr view 5\"*) echo '{json.dumps(clean)}' ;;\n"
           "  \"issue view 7\"*) echo '[\"accepted\"]' ;;\n"
+          # #1438: autopilot.py candidates' search finds no issue.
+          '  "api -X GET search/issues"*"-f page="*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
           "esac\n")
     ran = steps.run(s, tmp_path, stubs={"gh": gh, "sleep": ""}, env={"REPO": "o/r", "OWNER": "o"})

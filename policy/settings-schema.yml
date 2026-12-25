@@ -147,9 +147,31 @@ files:
       org: any
       repo: never
       limit: globs of the engine's files
-      read-by: [scripts/org.py]
-      issue: "#563, #568"
-      says: The engine's core files; while an open autopilot pull request touches one, no other issue whose Spec touches one starts.
+      read-by: [scripts/org.py, scripts/autopilot.py]
+      issue: "#563, #568, #1512"
+      says: "The engine's core files; while an open autopilot pull request touches one, no other issue whose Spec touches one starts. In a core Python file it is by function (#1512): a Spec names each top-level function it changes as `path::function`, and two pull requests wait for each other only when they change a common function, or both touch one file that either takes whole: the path alone, a line outside any function, or a file that is not Python. Changes to different core files never wait for each other (#1553)."
+    - key: core-starts
+      default: 1
+      org: any
+      repo: never
+      limit: a whole number of 1 or more
+      read-by: [scripts/org.py, scripts/autopilot.py]
+      issue: "#1540"
+      says: "The most issues waiting on the engine's core that may be starting at once in one repository, the ones already started counted. Only those whose Specs share no part of the core start together; one whose parts cannot be read counts as the whole core."
+    - key: identities
+      org: any
+      repo: never
+      limit: "per role (`gate`, `release`): the App (`app`), its id (`id`, optional), the check it publishes (`check`) and its environment (`environment`)"
+      read-by: [scripts/sync-repos.py]
+      issue: "#1529"
+      says: "One identity per role: the bot (`bot`) writes, `gate` decides (the merge verdict, which the central repository's \"own checks\" requires by `gate.id` alone, `sync-repos.py own-checks`), `release` publishes (the engine's tags and releases), each key in an environment of the central repository."
+    - key: environments
+      org: any
+      repo: never
+      limit: "per environment of the central repository: the `branches` it may be deployed from; one that names none, names `tags` (a tag's run takes its workflows from the tag's commit), or `admin-bypass: true`, is refused"
+      read-by: [scripts/sync-repos.py]
+      issue: "#1529"
+      says: "The environments of the central repository that hold a key, each deployable only from the branches it names, never from a tag, never bypassed by an admin (`sync-repos.py environments`)."
     - key: adopted-property
       org: any
       repo: never
@@ -164,6 +186,14 @@ files:
       read-by: [scripts/org.py, scripts/sync-repos.py]
       issue: "#748"
       says: The custom property, true on the test repository alone, that the required workflow's ruleset excludes, so the test repository runs the candidate's pipeline from its own caller.
+    - key: release.canary-watch-minutes
+      default: 30
+      org: any
+      repo: never
+      limit: a whole number of minutes, 1 to 40
+      read-by: [scripts/org.py, scripts/release-lane.py]
+      issue: "#1445"
+      says: "How long the release watch reads every run of the canaries (repos.yml `canary: true`) that calls the engine at `@v7-canary` before it moves `v7` for every other repository; a run there that fails, is cancelled or never starts in that time puts `v7-canary` back and stops the release."
     - key: pipeline-gates
       default: conventions, review and auto-merge
       org: any
@@ -232,6 +262,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/agent-instructions.py]
       issue: "#1303"
       says: Whether agents work in a repository, so the coherence check asks it for an AGENTS.md carrying the organisation's block and a CLAUDE.md that points to it.
+    - key: repos.*.canary
+      default: false
+      org: any
+      repo: never
+      limit: "`true` on one or two repositories at most, never the test repository, the central one or one `no-workflows` names"
+      read-by: [scripts/repos_conf.py, scripts/sync-repos.py, scripts/release-lane.py]
+      issue: "#1445"
+      says: "A repository that gets a release first: its callers call the engine at `@v7-canary`, which a release moves before `v7`, and `v7` moves for every other repository only once the canaries' runs stayed green for org.yml `release.canary-watch-minutes`."
 
   # The autonomy policy (#78): a repository's .github/autonomy.yml only makes
   # it stricter, but a lane's `merge` up to its `ceiling` (scripts/autonomy.py
@@ -286,6 +324,13 @@ files:
       read-by: [scripts/autonomy.py, scripts/claim.py]
       issue: "#488"
       says: A person's claim on an issue, its days and its limits.
+    - key: split.*
+      org: any
+      repo: lower-only
+      limit: a number above 0 and at most 1000
+      read-by: [scripts/autonomy.py, scripts/split.py]
+      issue: "#1357"
+      says: When a large Feature is split into parts, its retries, its extra parts and the cost cap of the parent and its parts together.
     - key: constitution
       merge: add-only
       org: add-only

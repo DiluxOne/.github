@@ -35,6 +35,8 @@ def sweep(tmp_path, draft=True):
           '  "search prs"*) echo "o/r 5" ;;\n'
           f"  \"pr view 5\"*) echo '{json.dumps(pr)}' ;;\n"
           "  \"issue view 7\"*) echo '[\"accepted\"]' ;;\n"
+          # #1438: autopilot.py candidates' search finds no issue.
+          '  "api -X GET search/issues"*"-f page="*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "api -X GET search/issues"*) echo 0 ;;\n'
           "esac\n")
     s = steps.step("autopilot-sweep.yml", "Bring each one in step", job="sweep")
@@ -52,7 +54,9 @@ def test_update_is_github_s_update_branch_with_no_model_and_no_run(tmp_path, dra
     # run, the issue's board is not touched.
     assert not ran.of("claude")
     assert not [c for c in calls if c[:2] in (["issue", "edit"], ["pr", "edit"], ["label", "create"])]
+    # (#1438: a search of the candidates may name `autopilot:continue`; it
+    # adds nothing.)
     for word in ("autopilot:continue", "autopilot:run-", "autopilot:free-", "claude", "anthropic"):
-        assert not [c for c in calls if word in " ".join(c).lower()], word
+        assert not [c for c in calls if word in " ".join(c).lower() and "search/issues" not in c], word
     assert "catchup" not in json.dumps(ran.calls)
     assert "o/r#5: update:" in ran.stdout

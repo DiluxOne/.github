@@ -64,12 +64,13 @@ def test_c2_g7_runs_another_ways_test_again_with_no_secret():
     text = json.dumps(job)
     assert "secrets." not in text and "DILUX_BOT" not in text
     # Only the lane's branch by dilux-bot, for which the route is GitHub's runner.
-    assert job["runs-on"] == load("auto-merge.yml")["jobs"]["decide"]["runs-on"] and "-the-bug-reproduced-from-" in job["runs-on"]
+    # (`decide` holds dilux-bot's key, so it runs on GitHub's runner alone, #1529.)
+    assert job["runs-on"] == "ubuntu-latest"
     assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
     assert "-the-bug-reproduced-from-" in job["if"] and "head.repo.full_name == github.repository" in job["if"]
     checkouts = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
     assert checkouts and all(s["with"]["persist-credentials"] is False for s in checkouts)
-    assert checkouts[0]["with"]["ref"] == "${{ github.event.pull_request.head.sha }}"
+    assert checkouts[0]["with"]["ref"] == "${{ (inputs.head-sha || github.event.pull_request.head.sha) }}"
     run = step(job["steps"], "run")
     assert run["run"].startswith("bash .dx-central/scripts/repro-run.sh run-ref HEAD ")
     assert run["if"] == "steps.way.outputs.spec != ''"
@@ -112,14 +113,14 @@ def test_c4_the_decision_measures_what_a_reproduced_fix_widens():
 
 
 def test_every_caller_grants_what_the_repro_job_asks():
-    for name in ("org-pull-request.yml", "pull-request.yml", "pull-request-edited.yml"):
+    for name in ("org-pull-request.yml", "pull-request-engine.yml"):
         job = load(name)["jobs"]["auto-merge"]
         # checks: the head's check runs, which G7 reads (#842).
         assert job["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read", "checks": "read"}, name
 
 
 def test_ci_runs_the_no_widening_self_test():
-    runs = [s.get("run", "") for s in load("pull-request.yml")["jobs"]["scripts"]["steps"]]
+    runs = [s.get("run", "") for s in load("pull-request.yml")["jobs"]["scripts-1"]["steps"]]
     assert "python3 scripts/no-widening.py --test" in runs
 
 

@@ -546,16 +546,42 @@ def graphql_board(item, bots, read_all=None):
 # merge-method.py), and `decision_rerun_head` / `decision_rerun_ref` (#1274:
 # the head and the latest release the hourly sweep last re-ran the merge
 # decision for, autopilot.py sweep decision-rerun, so each runs once), and
+# `kept_rereview_head` (#1559: the head whose review the sweep asked for
+# because no commit since the last verdict changed the pull request), and
 # `person_merges` / `person_merges_head` (#1282: why the merge decision left
 # the merge to a person, at which head, merge-method.py person), and
+# `decision` / `decision_ref` (#1477: how the merge decision ended, person,
+# failed or merge, and the engine commit it ended under, merge-method.py,
+# so the sweep decides again a person's merge an older engine asked for), and
 # `passed_second` / `passed_second_head` (#1392 C3: the checks that failed,
 # then passed when the sweep ran them again at that head, with both runs'
-# links), and on an issue's, `red_checks` / `red_checks_head` /
+# links), and `reran_runs` / `reran_runs_head` (#1448 C4: the runs whose
+# failed jobs the sweep re-ran whole at that head, as a job their red jobs
+# need did not succeed, {run, url, jobs}), and `rerun_too_old` (#1549:
+# the run GitHub refused to re-run for its age, {head, ids, how, url,
+# checks, why}: the head, the refused `jobs/<id>` / `runs/<id>` the sweep
+# never asks for again at that head, how its checks got a new run,
+# update-branch, empty-commit or none), and on an issue's, `red_checks` / `red_checks_head` /
 # `red_checks_log` (#1392 C2, C4, C5: the checks still red at its pull
-# request's head after their re-runs, for the fix round to read first).
+# request's head after their re-runs, for the fix round to read first),
+# and `red_checks_elsewhere` (#1462 C1: those another open accepted issue
+# fixes, {check, issue, pr, files}, which the round leaves red and whose
+# pull request's files push_branch keeps it from changing).
 # And on a pull request's board, `round_started` (#1373: when the
 # autopilot's last round on it started, so the round that waited behind it
 # knows which deciders' comments it could have read, autopilot.py pending).
+# And on a pull request's board (#1377): `round_running` ({run, url, at,
+# since}: a round of the autopilot works on it, from its count to its end),
+# `lost_round` ({run, url, artifact, mode, since, count}: a round whose
+# commits did not build on the branch, until a round makes it up) and
+# `merge_held_head` (the head whose merge merge-method.py merge_hold held, which the hourly
+# sweep decides again once the hold is over).
+# And on a pull request's board (#1546): `stop_kind`, `stop_ref` and
+# `stop_head` (why the autopilot stopped on it, under which engine commit, at
+# which head, autopilot.py record_stop), `stop_swept_ref` / `stop_swept_head`
+# (the release and the head the hourly sweep last decided its stop for), and
+# what came of it: `stop_confirmed_ref`, it still holds under that release, or
+# `stop_redecide_ref`, its gate was asked again (stop_row).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
@@ -577,6 +603,13 @@ def set_keys(state, changes):
 COUNTER_KEYS = ("rounds", "description_fix_rounds", "refusal_fix_rounds")
 BOARD_ATTEMPTS = 5
 BOARD_BACKOFF_MAX = 5
+
+
+ADDED_KEYS = ("cost_usd",)
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
 def _count(v):
@@ -604,6 +637,12 @@ def merge_changes(fresh, first, changes):
             if was is not None and now_ is not None and v > was:
                 out[k] = now_ + (v - was)
                 continue
+        # #1357: a run's cost adds too, as a counter of dollars.
+        if k in ADDED_KEYS and _num(v) is not None:
+            was, now_ = _num(first.get(k, 0)), _num(fresh.get(k, 0))
+            if was is not None and now_ is not None and v > was:
+                out[k] = round(now_ + (v - was), 4)
+                continue
         if k == "runs" and _runs(v) is not None and _runs(fresh.get(k)) is not None:
             before = {r["n"]: r for r in _runs(first.get(k)) or []}
             mine = {r["n"]: r for r in _runs(v) if before.get(r["n"]) != r}
@@ -619,7 +658,10 @@ def _holds(back, want, changes):
     """Whether the board read back holds what the job wrote of its keys: a
     counter at least as high (another job may have added since)."""
     for k in changes:
-        if k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
+        if k in ADDED_KEYS and _num(want.get(k)) is not None and _num(back.get(k)) is not None:
+            if back[k] < want[k]:
+                return False
+        elif k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
             if back[k] < want[k]:
                 return False
         elif k == "runs" and _runs(want.get(k)) is not None:
@@ -791,6 +833,18 @@ def waits_row(waits):
     parts = [p for p in waits.get("parts") or [] if isinstance(p, str) and PART_URL.fullmatch(p)]
     listed = "".join(f"<br>{p}" for p in parts)
     return f"| Waits on | {whom}: {clean(waits.get('what'))}{link}{listed} |"
+
+
+def stop_row(state):
+    """The board's "Stopped" row (#1546): the release that decided an
+    engine's stop again, or a merge decision that asks a person or failed
+    (#1477, run again under it). None when no release did. Pure."""
+    asked = state.get("decision_ref") if state.get("decision") in ("person", "failed") else None
+    for said, ref in (("confirmed under", state.get("stop_confirmed_ref")), ("decided again under", state.get("stop_redecide_ref")),
+                      ("confirmed under", asked if asked == state.get("decision_rerun_ref") else None)):
+        if re.fullmatch(r"[0-9a-f]{40}", str(ref or "")):
+            return f"| Stopped | {said} release `{ref[:7]}` |"
+    return None
 
 
 PART_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+")
@@ -975,6 +1029,23 @@ def rule_named(rule, policy):
     return f"{name} ({rule_link(policy)})" if (rule or "").startswith("policy/autonomy.yml") else name
 
 
+def elsewhere_row(found):
+    """The Red checks fixed elsewhere row (#1462 C1): each red check the
+    round leaves to the open accepted issue that fixes it, with that
+    issue and its pull request, from the state's `red_checks_elsewhere`
+    (autopilot.py red_checks_elsewhere_load), cleaned; none when there are
+    none."""
+    if not isinstance(found, list):
+        return None
+    cells = []
+    for m in found[:10]:
+        if not isinstance(m, dict) or not str(m.get("issue") or "").isdigit():
+            continue
+        pr = f", pull request #{m['pr']}" if str(m.get("pr") or "").isdigit() else ""
+        cells.append(f"`{clean(m.get('check')).replace('`', '')}`: #{m['issue']}{pr}")
+    return f"| Red checks fixed elsewhere | {'; '.join(cells)} |" if cells else None
+
+
 def nightly_row(n):
     """The Also failing row (#1328): the tests a later nightly run failed
     that the issue's PRD does not name, from the state's `nightly`
@@ -1046,6 +1117,9 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         rows.append(f"| G7 Merged | ✓ #{merged.get('pull_request')} by {by} at {merged.get('at')}; receipt in `receipts/issues/{number}/merged-{merged.get('at')}.json` |")
     if not intact:
         rows.append("| State | ✗ the board's state was edited by hand: the bot sets nothing on it and mentions nobody; a maintainer restores it |")
+    row = elsewhere_row((state or {}).get("red_checks_elsewhere")) if intact else None
+    if row:
+        rows.append(row)
     row = waits_row((state or {}).get("waits")) if intact else None
     if row:
         rows.append(row)
@@ -1053,7 +1127,25 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
     # by hand, so a person's edit is never given a valid hash.
     block = raw_state if not intact else (state_block(state) if state else "")
     mark = f"{SEAL_MARK}\n" if last_seal else ""
-    return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + f"\n\n{AI}" + (f"\n{block}" if block else "")
+    # #1357: a split parent's parts and their contracts, rendered by code
+    # from its `split` key (split.py board_section), never from a state
+    # edited by hand.
+    parts = split_section((state or {}).get("split")) if intact else ""
+    parts = f"\n\n{parts}" if parts else ""
+    return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + parts + f"\n\n{AI}" + (f"\n{block}" if block else "")
+
+
+def split_section(split):
+    """The board's section of a split (#1357), from scripts/split.py."""
+    if not isinstance(split, dict) or not split:
+        return ""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("split_board", os.path.join(HERE, "split.py"))
+    if not os.path.exists(spec.origin):
+        return ""
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.board_section(split)
 
 
 def pr_board_text(state=None, intact=True, raw_state=""):
@@ -1064,6 +1156,9 @@ def pr_board_text(state=None, intact=True, raw_state=""):
         rows.append("| State | ✗ the board's state was edited by hand: the bot sets nothing on it and mentions nobody; a maintainer restores it |")
     row = waits_row((state or {}).get("waits")) if intact else None
     rows.append(row or "| Waits on | nobody |")
+    row = stop_row(state or {}) if intact else None
+    if row:
+        rows.append(row)
     block = raw_state if not intact else (state_block(state) if state else "")
     return f"{BOARD}\n**The pull request's board**\n\n" + "\n".join(rows) + f"\n\n{AI}" + (f"\n{block}" if block else "")
 

@@ -1,4 +1,7 @@
 name: Organisation VM
+# #1533: the action in the run's title, so runner-wake.yml asks no start
+# while one is pending (scripts/pending-run.py).
+run-name: ${{ format('Organisation VM · {0}', inputs.action || 'auto') }}
 
 # Not reusable. The private repositories run the shared workflows on the
 # organisation's own runners (all but the release, the credentials check and
@@ -37,7 +40,9 @@ name: Organisation VM
 # with their links, closed when none waits that long (#154), and first
 # cancels the runs of pull requests closed without merging, which nothing
 # reads and which would hold the VM (#341). The decisions are
-# scripts/runner-demand.sh, with its self-test.
+# scripts/runner-demand.sh, with its self-test. The run's title carries its
+# action (`run-name`, #1533): runner-wake.yml sends no `start` while a run
+# that starts the VM is pending (scripts/pending-run.py).
 #
 # What runs there, and with what: the private repositories' jobs, the review
 # and the issue triage among them, with the Claude token and dilux-bot's key.
@@ -94,7 +99,7 @@ jobs:
       - name: App token (read the private repositories' runs)
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -105,7 +110,7 @@ jobs:
       - name: App token (cancel the runs of closed pull requests)
         id: cancel
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -145,7 +150,7 @@ jobs:
           echo "waiting=$waiting" >> "$GITHUB_OUTPUT"
 
       - name: Azure login (OIDC)
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}

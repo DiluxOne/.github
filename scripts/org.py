@@ -45,6 +45,9 @@
                        line: while an open autopilot pull request touches
                        one, the autopilot starts no other issue whose Spec
                        touches the core
+  core_starts(conf)    how many issues that wait on the core may start at
+                       once in one repository (#1540): org.yml
+                       `core-starts`, 1 when it is absent
   org.py --test        self-test
 """
 import os
@@ -138,6 +141,26 @@ def test_repo(conf):
 
 TEST_KIND = "engine-test"
 
+# The minutes the release watch reads the canaries' runs before `vN` moves
+# (#1445), when org.yml sets none.
+CANARY_WATCH_MINUTES = 30
+# At most: the canaries' watch runs on App tokens minted at its start, which
+# last one hour, and release-watch.yml's job (release-lane.py WATCH_TIMEOUT)
+# must hold it and every repository's 30 minutes after it.
+CANARY_WATCH_MAX = 40
+
+
+def canary_watch_minutes(conf):
+    """org.yml `release.canary-watch-minutes` (#1445): how long the release
+    watch reads every run of the canaries (repos.yml `canary: true`) that
+    calls the engine at `@vN-canary` before it moves `vN`; absent,
+    CANARY_WATCH_MINUTES. A whole number of 1 to CANARY_WATCH_MAX, else an
+    error."""
+    value = ((conf or {}).get("release") or {}).get("canary-watch-minutes", CANARY_WATCH_MINUTES)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= CANARY_WATCH_MAX:
+        raise ValueError(f"org.yml `release.canary-watch-minutes` is `{value}`: a whole number of minutes, 1 to {CANARY_WATCH_MAX}")
+    return value
+
 
 def test_property(conf):
     """org.yml `test-property` (#748): the custom property of the
@@ -221,6 +244,16 @@ def core(conf):
     return [str(g) for g in (conf.get("core") or [])]
 
 
+def core_starts(conf):
+    """org.yml `core-starts` (#1540): the most issues waiting on the core
+    that may be starting at once in one repository; absent, 1. Anything but
+    a whole number of 1 or more raises ValueError: never a guessed limit."""
+    value = conf.get("core-starts", 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"org.yml `core-starts` must be a whole number of 1 or more, not {value!r}")
+    return value
+
+
 def core_of(conf, repo, pack=None):
     """The core globs of `repo` (OWNER/NAME): the test repository's are its
     pack's `core` (#563: so the scenario of one change to the core at a time
@@ -273,6 +306,15 @@ def hardwired_bot(root=os.path.join(HERE, "..", ".github", "workflows")):
     return found
 
 
+def _refused(fn):
+    """Whether `fn()` raises a ValueError."""
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
 def self_test():
     failed = 0
 
@@ -284,6 +326,10 @@ def self_test():
     check("the central repository is the organisation's", CENTRAL.split("/", 1)[0], ORG)
     check("the bot's login is the App's", BOT, f"{APP}[bot]")
     check("a numeric bot id", BOT_ID > 0, True)
+    check("#1445: the canaries' watch time, 30 by default, a whole number of minutes",
+          (canary_watch_minutes({}), canary_watch_minutes({"release": {"canary-watch-minutes": 40}}),
+           _refused(lambda: canary_watch_minutes({"release": {"canary-watch-minutes": "soon"}})),
+           _refused(lambda: canary_watch_minutes({"release": {"canary-watch-minutes": CANARY_WATCH_MAX + 1}}))), (30, 40, True, True))
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
         fh.write("org: X\ncentral: X/.github\nbot: {app: x-bot, id: 7}\n")
@@ -355,6 +401,7 @@ def self_test():
     check("#563: the test repository calls no model, is cleaned up and publishes nothing", (pack["autopilot"], pack["cleanup"], pack["publishes"]), ("fixed-change", "after-run", "never"))
     check("#563: no core is none", core({}), [])
     check("#563: org.yml names the engine's core", "scripts/autopilot.py" in core(_conf), True)
+    check("#1540: one start on the core at a time unless `core-starts` says more", (core_starts({}), core_starts({"core-starts": 3})), (1, 3))
     check("#563: the test repository's core is its pack's, so its fixed change touches it",
           (core_of({"org": "Acme", "core": ["scripts/autopilot.py"]}, "Acme/acme-test", {"core": ["scenarios/*"]}), test_pack({"org": "Acme"})["core"] != []), (["scenarios/*"], True))
     check("#694: under a glob of one directory each, the core a path touches is its directory; under any other, the whole core",

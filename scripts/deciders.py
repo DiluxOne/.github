@@ -184,7 +184,20 @@ def by_autopilot(author):
 
 def spec_files(body):
     """The paths the Spec's `Spec: files` names, one per line: the first
-    word of each, or what its backticks hold."""
+    word of each, or what its backticks hold; a function it names
+    (`path::function`, #1512) gives its path, once."""
+    out = []
+    for entry in spec_entries(body):
+        path = entry.split("::", 1)[0]
+        if path and path not in out:
+            out.append(path)
+    return out
+
+
+def spec_entries(body):
+    """The Spec's `Spec: files` lines as they are (#1512): a path, or a
+    function of a Python file as `path::function`, the first word of each
+    line or what its backticks hold."""
     out = []
     m = re.search(r"^### Spec: files\s*$(.*?)(?=^### |\Z)", body or "", re.M | re.S)
     for line in (m.group(1) if m else "").splitlines():

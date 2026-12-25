@@ -68,7 +68,13 @@ name: Issue accepted
 # the repository opens one. It never publishes: the release workflow does, once that pull request
 # merges, after checking the issue again (scripts/release-issue.py). It does
 # nothing while DX_AUTOPILOT is off. No receipt is written for it: the tag
-# and the GitHub release are the record.
+# and the GitHub release are the record. #1442: while an issue it is blocked
+# by is not done, or another issue of its milestone is open, it waits
+# (`release-issue.py waits`; its board's `release_wait` and `dependency`,
+# each blocker by its URL in the comment), and autopilot-sweep.yml starts
+# it again with dilux-bot's `autopilot:continue` once nothing is left. A
+# title `Release next` takes the version of what merged, and dilux-bot
+# renames the issue `Release X.Y.Z` when its pull request opens.
 #
 # A reproduced bug's issue, which the `bugfix-reproduced` lane accepted
 # (its lane decision on the receipts, #804, and its PRD sealed by
@@ -99,6 +105,13 @@ name: Issue accepted
 #       uses: DiluxOne/.github/.github/workflows/issue-accepted.yml@v7
 #       secrets:
 #         DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}   # for the Project
+#
+# The job's own token (#1631): `rerun` pass github.token to the waiting gh's
+# `--install` step (DX_JOB_TOKEN), so their reads of this repository's
+# issues, pull requests, checks and runs use the job's token instead of the
+# App's shared budget (scripts/gh-wait.sh, docs/workflows.md); no permission
+# is wider. `ready`, `unseal`, `answer`, `receipt`, `release` and
+# `decision`, granted nothing, stay on the App's token.
 
 on:
   workflow_call:
@@ -180,7 +193,29 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      - env:
+      # Only for the read check and the waiting gh: a fetch that fails
+      # leaves the job as it was before #1437 (both are skipped then).
+      - name: The organisation's scripts (#1437)
+        continue-on-error: true
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::warning::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); the job goes on without the read check and the waiting gh."; exit 1; }
+
+      # GitHub's API rate limit and its 5xx answers (#925, #1437).
+      - name: The waiting gh (#925)
+        env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+          TIMEOUT: 5
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      - name: Re-run the failed gate of each pull request
+        env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number }}
           WORKFLOW: ${{ inputs.workflow }}
@@ -194,12 +229,15 @@ jobs:
             -F o="$owner" -F n="$name" -F i="$NUMBER" \
             --jq "[.data.repository.issue.timelineItems.nodes[] | (.subject // (select(.willCloseTarget) | .source)) | select(. != null and .state == \"OPEN\" and .repository.nameWithOwner == \"$GITHUB_REPOSITORY\") | \"\(.number) \(.headRefOid)\"] | unique | .[]")
           if [ -z "$prs" ]; then echo "No open pull request closes #$NUMBER."; exit 0; fi
+          # #1437: each one tried, and each one whose runs could not be read.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
           while read -r pr sha; do
+            echo "$GITHUB_REPOSITORY#$pr" >> "$RUNNER_TEMP/read-seen.txt"
             # By name through the API: `gh run list --workflow` cannot find a
             # workflow the organisation requires, which no file here holds.
             if ! last=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=100" \
               --jq "[.workflow_runs[] | select(.name == \"$WORKFLOW\")] | sort_by(.created_at) | last | \"\(.id // \"\") \(.status // \"\") \(.conclusion // \"\")\""); then
-              echo "::warning::#$pr: could not list its runs."; continue
+              echo "::warning::#$pr: could not list its runs."; echo "$GITHUB_REPOSITORY#$pr" >> "$RUNNER_TEMP/read-unread.txt"; continue
             fi
             read -r run status conclusion <<< "$last"
             if [ -z "$run" ]; then
@@ -220,9 +258,19 @@ jobs:
             fi
           done <<< "$prs"
 
+      # #1437: more than half of what its loop tried unread fails the job,
+      # with their names (scripts/read-share.py); the release watch rolls
+      # v7 back on this step's name. One unread warns and the loop goes on.
+      - name: The items it could not read (#1437)
+        if: always()
+        run: |
+          test -f .dx-central/scripts/read-share.py || exit 0
+          test -f "$RUNNER_TEMP/read-seen.txt" || test -f "$RUNNER_TEMP/read-unread.txt" || exit 0
+          python3 .dx-central/scripts/read-share.py check "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt" --what "pull requests"
+
   ready:
     name: Issue ready (G1)
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     # Five minutes, but a read of who may accept that met GitHub's API rate
     # limit waits for its reset, 75 minutes at most (#1200).
     timeout-minutes: 85
@@ -283,7 +331,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -319,7 +367,7 @@ jobs:
         id: bot-after
         if: steps.guard.outputs.reset != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -506,7 +554,7 @@ jobs:
         id: deptoken
         if: steps.deprepos.outputs.names != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -580,7 +628,7 @@ jobs:
   # autopilot appends, a report above it) changes nothing.
   unseal:
     name: Edited after its acceptance
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     if: >-
       github.event_name == 'issues' && github.event.action == 'edited' &&
@@ -602,7 +650,7 @@ jobs:
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -723,7 +771,7 @@ jobs:
           if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then echo "ref=${REF:0:12}" >> "$GITHUB_OUTPUT"; else echo "ref=$(git ls-remote https://github.com/DiluxOne/.github "$REF" "$REF^{}" | tail -1 | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -970,7 +1018,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1088,7 +1136,7 @@ jobs:
         id: deptoken
         if: steps.deprepos.outputs.names != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1193,7 +1241,7 @@ jobs:
   # its answers are G1's, never written here twice.
   answer:
     name: An answer written into the accepted PRD
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
@@ -1219,7 +1267,7 @@ jobs:
           if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then echo "ref=${REF:0:12}" >> "$GITHUB_OUTPUT"; else echo "ref=$(git ls-remote https://github.com/DiluxOne/.github "$REF" "$REF^{}" | tail -1 | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1249,7 +1297,7 @@ jobs:
         id: deptoken
         if: steps.deprepos.outputs.names != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1350,7 +1398,7 @@ jobs:
 
   receipt:
     name: The merge's receipt
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # When an accepted issue closes as completed by a merged pull request: the
     # receipt (#81), committed to the receipts branch, and the board updated.
@@ -1380,7 +1428,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1474,7 +1522,7 @@ jobs:
 
   release:
     name: The release pull request
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 10
     # A person accepts a release issue (#82): the release pull request, as
     # the header says. Or the plan accepted it (#247): dilux-bot opened it on
@@ -1483,13 +1531,18 @@ jobs:
     # `planned-release: auto`, #804); the step waits for that decision and
     # reads it, and stops without a word on a bot's release issue the plan
     # did not accept; publishing checks the planner's role again
-    # (scripts/release-issue.py verify). Everything goes
+    # (scripts/release-issue.py verify). Or the hourly sweep starts one
+    # that waited for what it depends on (#1442): dilux-bot's
+    # `autopilot:continue` on an accepted release issue, and the person is
+    # the one whose acceptance stands on the timeline (`release-issue.py
+    # accepter`), never the sender. Everything goes
     # through dilux-bot's token, so the caller's grants are not touched; no
     # code of the repository runs, only the organisation's scripts on its files.
     if: >-
       github.event_name == 'issues' && github.event.action == 'labeled' && contains(github.event.issue.labels.*.name, 'lane:release') &&
       ((github.event.label.name == inputs.label && github.event.sender.type != 'Bot') ||
-       (github.event.label.name == 'lane:release' && github.event.sender.login == vars.DX_BOT_LOGIN && github.event.issue.user.login == vars.DX_BOT_LOGIN && github.event.issue.milestone != null))
+       (github.event.label.name == 'lane:release' && github.event.sender.login == vars.DX_BOT_LOGIN && github.event.issue.user.login == vars.DX_BOT_LOGIN && github.event.issue.milestone != null) ||
+       (github.event.label.name == 'autopilot:continue' && github.event.sender.login == vars.DX_BOT_LOGIN && contains(github.event.issue.labels.*.name, inputs.label)))
     permissions: {}
     concurrency:
       group: release-pr-${{ github.repository }}
@@ -1500,7 +1553,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1544,6 +1597,10 @@ jobs:
           # On the planned path (#247) the decision is the milestone's planner's.
           PLANNED: ${{ github.event.label.name == 'lane:release' }}
           PLANNER: ${{ github.event.issue.milestone.creator.login }}
+          # #1442: the sweep's start of a release that waited (dilux-bot's
+          # `autopilot:continue`); the person is read from the timeline.
+          CONTINUED: ${{ github.event.label.name == 'autopilot:continue' }}
+          LABEL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           echo ".dx-central/" >> .git/info/exclude
@@ -1574,6 +1631,23 @@ jobs:
             done
             [ -n "$found" ] || { echo "#$NUMBER: not accepted by the plan; a person accepts it."; exit 0; }
           fi
+          # #1442: the sweep's continue comes off first, so the next one is
+          # a new event; who decides is the person whose acceptance stands
+          # on the timeline (a person, no rename since), never the sender.
+          if [ "$CONTINUED" = true ]; then
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
+            rc=0; accepter=$(python3 .dx-central/scripts/release-issue.py accepter) || rc=$?
+            if [ "$rc" -eq 2 ]; then
+              # Unread: it waits again, and the next sweep starts it again.
+              python3 .dx-central/scripts/receipts.py state set release_wait=true >/dev/null || true
+              echo "::warning::#$NUMBER: who accepted it could not be read; the next sweep starts it again."; exit 0
+            fi
+            if [ "$rc" -ne 0 ] || ! [[ "$accepter" =~ ^[A-Za-z0-9-]+$ ]]; then
+              say "**No release pull request:** nothing is left to wait for, but no person's acceptance of this issue stands ($accepter). A person with the admin or maintain role accepts it again (remove and add \`$LABEL\`)."
+              exit 0
+            fi
+            SENDER=$accepter
+          fi
           if [ "$(tr '[:upper:]' '[:lower:]' <<<"${DX_AUTOPILOT:-}")" = off ]; then
             say "**No release pull request:** the organisation's \`DX_AUTOPILOT\` is off, which stops every autonomous action. A maintainer prepares it by hand (the kind's command, \`scripts/release-markers.sh prepare\` for a plugin) in a pull request that closes this issue."
             exit 0
@@ -1587,6 +1661,21 @@ jobs:
             admin|maintain) ;;
             *) say "**No release pull request:** $who $([ "$PLANNED" = true ] && echo "planned this version" || echo "accepted this issue") with the role ${role:-unknown (it could not be read)} on the repository, and only a person with the admin or maintain role approves a release. One of them accepts it (add \`accepted\`)."; exit 0 ;;
           esac
+          # #1442: what it waits for, before anything is prepared: its
+          # blockers not done. Anything left (or a read that fails, which
+          # waits) goes on its board (`release_wait`, the refs; `dependency`,
+          # the first) and in the comment, each by its full URL; no branch,
+          # no pull request. The hourly sweep starts it once nothing is left.
+          rc=0; waits=$(python3 .dx-central/scripts/release-issue.py waits) || rc=$?
+          jq -e 'type == "array"' <<<"$waits" >/dev/null 2>&1 || { rc=2; waits='[{"ref": "", "why": "unreadable", "name": "its dependencies"}]'; }
+          if [ "$rc" -ne 0 ] || [ "$(jq -c . <<<"$waits")" != "[]" ]; then
+            refs=$(jq -c '[.[] | .ref | select(. != "")] | if length == 0 then true else . end' <<<"$waits")
+            first=$(jq -c '.[0].name // "its dependencies"' <<<"$waits")
+            python3 .dx-central/scripts/receipts.py state set "release_wait=$refs" "dependency=$first" >/dev/null \
+              || echo "::warning::#$NUMBER's board: its wait could not be written; the comment says it."
+            say "$(WAITS="$waits" python3 .dx-central/scripts/release-issue.py wait-words)"
+            exit 0
+          fi
           python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$BASE" --json > "$RUNNER_TEMP/next.json"
           rc=0
           TITLE="$TITLE" NUMBER="$NUMBER" NEXT_JSON="$RUNNER_TEMP/next.json" ROOT=. CENTRAL=.dx-central \
@@ -1600,6 +1689,16 @@ jobs:
           fi
           version=$(jq -r .version "$RUNNER_TEMP/plan.json"); branch=$(jq -r .branch "$RUNNER_TEMP/plan.json")
           title=$(jq -r .title "$RUNNER_TEMP/plan.json"); where=$(jq -r .publishes_to "$RUNNER_TEMP/plan.json")
+          # #1442: `Release next` is renamed `Release X.Y.Z` by dilux-bot once
+          # its pull request is there, the one rename after the acceptance
+          # judge() lets through, so the publishing run finds it by its version.
+          rename=$(jq -r '.rename // ""' "$RUNNER_TEMP/plan.json"); computed=""
+          [ -z "$rename" ] || computed=" ($version is the version the labels of what merged since the last one give; this issue is titled \`$rename\` now)"
+          retitle() {
+            [ -n "$rename" ] || return 0
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --title "$rename" >/dev/null \
+              || { computed=" ($version is the version the labels of what merged give, but this issue could not be renamed \`$rename\`: a person renames it and accepts it again, or the release finds no issue for $version)"; echo "::warning::#$NUMBER could not be renamed $rename."; }
+          }
           if git rev-parse -q --verify "refs/tags/$version^{commit}" >/dev/null; then
             say "**No release pull request:** $version is already released (its tag exists)."; exit 0
           fi
@@ -1612,7 +1711,8 @@ jobs:
             elif [ "${state:-}" = CLOSED ]; then
               say "**No release pull request:** the one for $version, $pr, was closed without merging and its branch \`$branch\` is still there. Delete that branch, then accept this issue again (remove and add \`accepted\`) for a new one."
             else
-              say "**The release pull request** for $version is already there: ${pr:-the branch \`$branch\`}. Merging it publishes $version to $where."
+              retitle
+              say "**The release pull request** for $version is already there: ${pr:-the branch \`$branch\`}. Merging it publishes $version to $where.$computed"
             fi
             exit 0
           fi
@@ -1637,11 +1737,12 @@ jobs:
           # Through the API, so GitHub signs the commit (#190).
           python3 .dx-central/scripts/api-commit.py push "$branch" --onto HEAD~1
           pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body "$(jq -r .body "$RUNNER_TEMP/plan.json")")
-          say "**The release pull request:** $pr. It goes through the checks and the review like any other; merging it publishes $version to $where, after the release workflow checks that a person accepted this issue and that its title still names $version."
+          retitle
+          say "**The release pull request:** $pr. It goes through the checks and the review like any other; merging it publishes $version to $where, after the release workflow checks that a person accepted this issue and that its title still names $version.$computed"
 
   lane:
     name: Accepted by policy
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # A lane's label added to an issue: whether its lane accepts it, as the
     # header says. Reads with the caller's token (the issue, and the run
@@ -1675,7 +1776,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1731,7 +1832,7 @@ jobs:
     # After the seal: what is carried out is the PRD a person accepted.
     # order: after the ready job's seal of the accepted PRD.
     needs: ready
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 15
     # When a person accepts an issue of DiluxOne/.github whose PRD names
     # Repositories (#189): a sub-issue in each repository its rules select,
@@ -1749,7 +1850,7 @@ jobs:
           persist-credentials: false
       - name: App token (issues, every repository)
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1765,7 +1866,7 @@ jobs:
 
   project:
     name: The product's Project
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # The Projects go through the bot's own token; DiluxOne/.github is public,
     # so its checkout needs nothing from the workflow's.
@@ -1809,7 +1910,7 @@ jobs:
       - name: App token (organisation Projects)
         id: bot
         if: steps.which.outputs.number != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}

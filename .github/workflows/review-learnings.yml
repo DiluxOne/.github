@@ -56,7 +56,7 @@ jobs:
     steps:
       - name: App token (whole organisation)
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -67,6 +67,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # GitHub's API rate limit and its 5xx answers (#925, #1437).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 30
+        run: test ! -f scripts/gh-wait.sh || bash scripts/gh-wait.sh --install "$TIMEOUT"
 
       - name: Collect the reviews (7 days of lessons, 90 days of evidence)
         id: collect
@@ -91,6 +97,8 @@ jobs:
           [ "$found" -lt 1000 ] || echo "::warning::The search returned its maximum of 1000 pull requests; older ones may be missing."
           echo '[]' > learnings.json
           repos=""
+          # #1437: each pull request tried, and each one it could not read.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
           for repo in $(jq -r '.[].repository.name' found.json | sort -u); do
             # Reverts, once per repository from the commits API (no search rate
             # limit). When this fails, "reverted" is unknown, and unknown never
@@ -101,9 +109,12 @@ jobs:
               reverts_known=false; : > commits.txt
             fi
             for n in $(jq -r --arg r "$repo" '.[] | select(.repository.name == $r) | .number' found.json); do
+              echo "$ORG/$repo#$n" >> "$RUNNER_TEMP/read-seen.txt"
+              if ! gh api "repos/$ORG/$repo/issues/$n/comments" --paginate > comments.json; then
+                echo "::warning::$ORG/$repo#$n: its comments could not be read."; echo "$ORG/$repo#$n" >> "$RUNNER_TEMP/read-unread.txt"; continue
+              fi
               # shellcheck disable=SC2016 # jq variable, not a shell one.
-              record=$(gh api "repos/$ORG/$repo/issues/$n/comments" --paginate \
-                | jq -r --arg bot "$BOT" '.[] | select(.user.login == $bot and (.body | startswith("<!-- dx-review -->"))) | .body' \
+              record=$(jq -r --arg bot "$BOT" '.[] | select(.user.login == $bot and (.body | startswith("<!-- dx-review -->"))) | .body' comments.json \
                 | grep -oP '<!-- dx-review-record \K.*(?= -->)' | tail -1 || true)
               [ -n "$record" ] || continue
               if [ "$reverts_known" = true ]; then
@@ -112,7 +123,9 @@ jobs:
               else
                 reverted=null
               fi
-              gh api "repos/$ORG/$repo/pulls/$n" --jq '{title, url: .html_url, mergedAt: .merged_at, mergedBy: (.merged_by.login // ""), author: .user.login}' > pr.json
+              if ! gh api "repos/$ORG/$repo/pulls/$n" --jq '{title, url: .html_url, mergedAt: .merged_at, mergedBy: (.merged_by.login // ""), author: .user.login}' > pr.json; then
+                echo "::warning::$ORG/$repo#$n could not be read."; echo "$ORG/$repo#$n" >> "$RUNNER_TEMP/read-unread.txt"; continue
+              fi
               jq --arg repo "$repo" --argjson n "$n" --arg rec "$record" --argjson rev "$reverted" --arg recent "$recent" --slurpfile pr pr.json \
                 '. + [($pr[0] + {repo:$repo, number:$n, recent:($pr[0].mergedAt >= $recent), reverted:$rev, record:($rec|fromjson? // null)})]' learnings.json > tmp.json
               mv tmp.json learnings.json
@@ -123,7 +136,7 @@ jobs:
               repos="$repos $repo"
             fi
           done
-          rm -f found.json pr.json commits.txt
+          rm -f found.json pr.json commits.txt comments.json
           # What a person already turned down (#196): the learnings' pull
           # requests closed without merging, every one of them, never proposed
           # again. A list that cannot be read stops the run: proposing again
@@ -297,3 +310,26 @@ jobs:
           done
           echo "$opened pull request(s) opened, $failed failed."
           [ "$failed" -eq 0 ]
+
+      # #1437: more than half of what its loop tried unread fails the job,
+      # with their names (scripts/read-share.py); the release watch rolls
+      # v7 back on this step's name. One unread warns and the loop goes on.
+      - name: The items it could not read (#1437)
+        if: always()
+        run: |
+          test -f scripts/read-share.py || exit 0
+          test -f "$RUNNER_TEMP/read-seen.txt" || test -f "$RUNNER_TEMP/read-unread.txt" || exit 0
+          python3 scripts/read-share.py check "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt" --what "reviewed pull requests"
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi

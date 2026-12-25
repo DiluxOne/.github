@@ -16,6 +16,11 @@
   autonomy.py lane-announce what a lane's label on an issue means, as JSON
                             for issue-accepted.yml: {"act": "skip", "accept"
                             or "refuse", "comment": what to say on the issue}
+  autonomy.py lane-settle   the sync lane's verdict on the issue NUMBER
+                            names, read again when its pull request is
+                            decided (auto-merge.yml, #1532), as JSON:
+                            {"act": "accept", "unread" (the compare could
+                            not be read), "refuse" or "skip", "why"}
   autonomy.py lane-merge    whether a sync lane's pull request (org-sync), or
                             a security patch's carry (security-carry, #287),
                             merges on its own: exit 0 when it does, 1 when a
@@ -261,20 +266,31 @@ def merge(org, repo, where=""):
             warn(f"claims.{key}: a repository can only lower it; kept {claims[key]}.")
     if claims:
         out["claims"] = claims
+    # #1357: a split's limits; a repository only lowers them.
+    mine = repo.get("split") if isinstance(repo.get("split"), dict) else {}
+    split = dict(org.get("split") or {})
+    for key, value in mine.items():
+        if key in split and isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < split[key]:
+            split[key] = value
+        elif key in split and value != split[key]:
+            warn(f"split.{key}: a repository can only lower it; kept {split[key]}.")
+    if split:
+        out["split"] = split
     for name, lane in out["lanes"].items():
         lane.setdefault("enabled", True)
     return out
 
 
-TOP_KEYS = {"claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
-BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr")
+TOP_KEYS = {"split", "claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
+BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr", "families-proposal")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
+SPLIT = ("max-criteria", "max-modules", "retries", "extra-parts", "budget-usd")
 MODES = ("guided", "decide", "full")  # in order, the strictest first
 # What merge() lets a repository's own file do with each key, as
 # policy/settings-schema.yml says it (#568, its `repo:`); any other key is
 # never a repository's. The self-test holds the two together.
 REPO_RULES = {"autopilot": "stricter", "autopilot-mode": "up-to-ceiling", "budgets-usd.*": "lower-only",
-              "claims.*": "lower-only", "constitution": "add-only", "person-only": "add-only", "person-merges": "add-only",
+              "claims.*": "lower-only", "split.*": "lower-only", "constitution": "add-only", "person-only": "add-only", "person-merges": "add-only",
               "lanes.*.enabled": "stricter", "lanes.*.accept": "stricter", "lanes.*.repositories": "stricter",
               "lanes.*.merge": "up-to-ceiling"}
 LANE_KEYS = {"description", "accept", "type", "origin", "repositories", "evidence", "merge", "ceiling", "constitution-merge", "enabled"}
@@ -306,6 +322,9 @@ def problems(policy):
     c = policy.get("claims", {})
     if not isinstance(c, dict) or set(c) - set(CLAIMS) or not all(isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 365 for v in c.values()):
         out.append(f"claims: {', '.join(CLAIMS)}, each a whole number from 1 to 365")
+    sp = policy.get("split", {})
+    if not isinstance(sp, dict) or set(sp) - set(SPLIT) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1000 for v in sp.values()):
+        out.append(f"split: {', '.join(SPLIT)}, each a number above 0 and at most 1000")
     for key in ("autopilot-rounds", "autopilot-runs", "token-switch-minutes"):
         if key in policy and not (isinstance(policy[key], int) and not isinstance(policy[key], bool) and policy[key] > 0):
             out.append(f"{key}: a whole number above 0")
@@ -1019,8 +1038,10 @@ def sync_accepts(name, lane, issue, repository, sync):
     if mode not in runs:
         return False, f"a {mode} run is not one of the lane's ({', '.join(sorted(runs))})"
     facts = sync["org"](org) if sync.get("org") else None
-    if not facts or facts.get("merged") is not True:
-        return False, f"{CENTRAL}@{org[:12]}, the change it names, is not merged into main (or could not be read)"
+    if not facts or facts.get("merged") is None:
+        return False, f"{CENTRAL}@{org[:12]}, the change it names, could not be read (GitHub's compare failed); the next check tries again"
+    if facts.get("merged") is not True:
+        return False, f"{CENTRAL}@{org[:12]}, the change it names, is not merged into main"
     what = f"lane {name}, a {mode} run of sync-repos.py by {author} bringing it in line with {CENTRAL}@{org[:12]}"
     if sync.get("issue_only"):
         return True, f"accepted by policy: {what}"
@@ -1186,6 +1207,14 @@ def new_caller_ok(path, head_text, texts, owned, values):
     return re.fullmatch(pattern, head_text) is not None
 
 
+def files_sources_differ(conf, block, conf_now, block_now):
+    """Whether a files run written from CONF (repos.yml as data) and BLOCK
+    (agents-block.md's text) writes from other sources than one from
+    CONF_NOW and BLOCK_NOW: the test of a stale files run, the one
+    sync_merge() refuses and scripts/sync-repos.py replaces (#1708)."""
+    return (conf or {}).get("files") != (conf_now or {}).get("files") or block != block_now
+
+
 def sync_merge(policy, issue, repository, autopilot_var, sync, review):
     """(True, why) when a sync lane's pull request merges on its own; (False,
     why) when a person merges it. Pure: `sync` as sync_accepts() reads it,
@@ -1224,7 +1253,7 @@ def sync_merge(policy, issue, repository, autopilot_var, sync, review):
     short = repository.split("/")[-1]
     kind = entry_kind(conf, short)
     if mode == "files":
-        stale = conf.get("files") != conf_now.get("files") or facts.get("agents-block.md") != now.get("agents-block.md")
+        stale = files_sources_differ(conf, facts.get("agents-block.md"), conf_now, now.get("agents-block.md"))
     elif mode in ("pre-pr", "dependabot"):
         # That run's sources: the kind's pack and templates, the default
         # template and the repository's entry (#562).
@@ -1469,6 +1498,28 @@ def announce(policy, issue, run, repository, autopilot_var, label, policy_sha, s
                       "so it waits for a maintainer, who accepts it by hand (`accepted`) or closes it.")
 
 
+def settle(policy, issue, run, repository, autopilot_var, sync):
+    """(act, why) for a sync lane's issue when its pull request is decided
+    (#1532): "accept" when the lane accepts it in issue scope (its commit's
+    compare `ahead` or `identical`), "unread" when the compare of the
+    commit it names could not be read (read_org's tries spent), never said
+    "not merged", and "refuse" otherwise. Pure: `sync` as sync_accepts()
+    reads it."""
+    read = {}
+
+    def org(sha, *more):
+        read["facts"] = (sync.get("org") or (lambda *_: None))(sha, *more)
+        return read["facts"]
+    ok, why = lane_accepts(policy, issue, run, repository, autopilot_var, dict(sync, issue_only=True, org=org))
+    if ok:
+        return "accept", why
+    # In issue scope the compare is the last thing read: a refusal once it
+    # was read and gave no answer is the compare's.
+    if "facts" in read and (not read["facts"] or read["facts"].get("merged") is None):
+        return "unread", why
+    return "refuse", why
+
+
 def sync_module():
     """scripts/sync-repos.py, for its with_block()."""
     spec = importlib.util.spec_from_file_location("sync_repos", os.path.join(HERE, "sync-repos.py"))
@@ -1568,12 +1619,31 @@ def org_sources(ref):
     return out
 
 
-def read_org(sha, contents=False):
+# #1521: the most times read_org reads the compare, and the pause between
+# two tries, in seconds.
+ORG_COMPARE_TRIES = 3
+ORG_COMPARE_PAUSE = 5
+
+
+def read_org(sha, contents=False, sleep=None):
     """Whether a commit of DiluxOne/.github is merged into main, and with
     `contents`, the files a sync run writes from at that commit, and at
-    main now (`main`): what a stale run would roll back shows there."""
-    status = gh_bytes("api", f"repos/{CENTRAL}/compare/{sha}...main", "--jq", ".status")
-    facts = {"merged": (status or "").strip() in ("ahead", "identical")}
+    main now (`main`): what a stale run would roll back shows there. The
+    compare is read up to ORG_COMPARE_TRIES times, with a pause of
+    ORG_COMPARE_PAUSE seconds (`sleep`, time.sleep by default) between
+    tries, when gh fails or gives no status (#1521); `merged` is None
+    when no try could read it."""
+    sleep = sleep or time.sleep
+    status = ""
+    for attempt in range(ORG_COMPARE_TRIES):
+        if attempt:
+            sleep(ORG_COMPARE_PAUSE)
+        status = (gh_bytes("api", f"repos/{CENTRAL}/compare/{sha}...main?per_page=1", "--jq", ".status") or "").strip()
+        if status:
+            break
+    # True for ahead or identical, False for any other status read, None
+    # when no try could read it (#1521 C3).
+    facts = {"merged": status in ("ahead", "identical") if status else None}
     if contents:
         facts.update(org_sources(sha))
         facts["main"] = org_sources("main")
@@ -2184,6 +2254,14 @@ def self_test():
         i, s = case
         return sync_merge(p, i, sr, "", s, review or green)
 
+    def settles(case, p=pol):
+        i, s = case
+        return settle(p, i, None, sr, "", s)[0]
+    check("#1532 C2: settle accepts a sync issue whose commit is merged", settles(sync_case()), "accept")
+    check("#1532 C3: settle says unread when the compare could not be read, refuse when not merged",
+          (settles(sync_case(merged=None)), settles(sync_case(merged=False)), settles(sync_case(author="someone", merged=None))),
+          ("unread", "refuse", "refuse"))
+
     import org as org_conf  # the module: `org` is the policy here
     check("#568: who may run the sync is org.yml's maintainers, unless the lane names them", (lane_people(org["lanes"]["org-sync"]["origin"]), lane_people({"people": ["x"]}), lane_people({"people": []})), (org_conf.MAINTAINERS, ["x"], []))
     m = merge(org, {"lanes": {"org-sync": {"origin": {"people": ["someone"]}}}})
@@ -2228,6 +2306,20 @@ def self_test():
     del no_history[0]["lastEditedAt"]
     check("C2: an edit history that was not read", sync_ok(no_history, scope="issue"), False)
     check("C2: a commit that is not merged here", sync_ok(sync_case(merged=False), scope="issue"), False)
+    why_of = lambda case: lane_accepts(pol, case[0], None, sr, "", dict(case[1], issue_only=True))[1]
+    check("#1521 C3: a compare no try could read says so, distinct from not merged",
+          ("could not be read" in why_of(sync_case(merged=None)), "could not be read" in why_of(sync_case(merged=False)),
+           "not merged" in why_of(sync_case(merged=False))), (True, False, True))
+    _reads = []
+    _real_gh_bytes = gh_bytes
+    try:
+        globals()["gh_bytes"] = lambda *a: _reads.append(a) or ([None, "ahead\n"][len(_reads) - 1] if len(_reads) <= 2 else None)
+        check("#1521 C2: a failed compare read is tried again", (read_org(sha, sleep=lambda s: None)["merged"], len(_reads)), (True, 2))
+        _reads.clear()
+        globals()["gh_bytes"] = lambda *a: _reads.append(a) and None
+        check("#1521 C3: three failed reads are unread, not unmerged", (read_org(sha, sleep=lambda s: None)["merged"], len(_reads)), (None, 3))
+    finally:
+        globals()["gh_bytes"] = _real_gh_bytes
     check("C2: a kind of run the lane does not know", sync_ok(sync_case(body=sync_marker("org-sync", sr, "labels", sha, {})), scope="issue"), False)
     check("C2: a Type other than Task", sync_ok(sync_case(typ="Feature"), scope="issue"), False)
     check("C2: the marker copied into another issue: its pull request's files are not the run's", sync_ok(sync_case(marker_files={".github/CODEOWNERS": "* @other\n", "AGENTS.md": agents_head})), False)
@@ -2463,7 +2555,7 @@ def self_test():
     # The sync lane's step in auto-merge.yml reads the repository's policy
     # as the revert's does: only a missing file reads as none.
     am = open(os.path.join(HERE, "..", ".github", "workflows", "auto-merge.yml"), encoding="utf-8").read()
-    step = am[am.index("name: A sync run's pull request"):am.index("name: Enable or disable")]
+    step = am[am.index("name: A sync run's pull request"):am.index("name: A Dependabot pull request")]
     check("auto-merge.yml: the sync lane reads only a missing .github/autonomy.yml as none",
           ("|| : >" not in step, "grep -qE '404|Not Found'" in step, "autonomy.py\" lane-merge" in step), (True, True, True))
     # #283: a release pull request is decided by its own proof, before the
@@ -2557,6 +2649,22 @@ def main():
         act, comment = announce(policy_in_force(), issue, read_run(issue, repository), repository, var,
                                 os.environ.get("LANE", ""), sha, sync_from_env(repository, True))
         print(json.dumps({"act": act, "comment": comment}))
+        return 0
+    if mode == "lane-settle":
+        # #1532: the lane's verdict on a sync issue, read again when its
+        # pull request is decided: {"act": accept|unread|refuse|skip, "why"}.
+        repository = os.environ["GITHUB_REPOSITORY"]
+        try:
+            issue = issue_from_env(repository)
+            policy = policy_in_force()
+        except (RuntimeError, OSError, ValueError, KeyError) as exc:
+            print(json.dumps({"act": "unread", "why": f"the issue could not be read ({exc})"}))
+            return 0
+        if not issue or not sync_lane_of(policy, issue):
+            print(json.dumps({"act": "skip", "why": "no sync lane's issue"}))
+            return 0
+        act, why = settle(policy, issue, read_run(issue, repository), repository, var, sync_from_env(repository, True))
+        print(json.dumps({"act": act, "why": why}))
         return 0
     if mode == "lane-merge":
         repository = os.environ["GITHUB_REPOSITORY"]

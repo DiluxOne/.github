@@ -62,6 +62,7 @@ REASONS = {
     "review-blocker": "review blocker",
     "rounds-exhausted": "autopilot rounds exhausted",
     "failed-gate": "failed gate",
+    "checks-unread": "more checks than were read",
     "size-cap": "size cap",
     "outside-author": "outside author",
     "risk-cap": "over the risk cap",
@@ -191,6 +192,15 @@ def four_reasons(pr, pol, labels, rec):
     return isinstance(answers, dict) and bool(autonomy.review_reasons(rec))
 
 
+def checks_short(pr):
+    """Whether PR's head lists more checks than were read (#1440). Pure."""
+    for commit in nodes(pr.get("commits")):
+        contexts = ((commit.get("commit") or {}).get("statusCheckRollup") or {}).get("contexts")
+        if isinstance(contexts, dict) and (contexts.get("pageInfo") or {}).get("hasNextPage"):
+            return True
+    return False
+
+
 def classify(pr, pol):
     """The reasons a person had to decide this pull request, or ["unknown"]."""
     labels = {lab.get("name") for lab in nodes(pr.get("labels"))}
@@ -259,6 +269,9 @@ def classify(pr, pol):
             failing.append(name)
     if failing:
         reasons.append("failed-gate")
+    elif checks_short(pr):
+        # #1440: more checks than were read; said, never judged on part.
+        reasons.append("checks-unread")
     if size:
         reasons.append("size-cap")
     if outside:
@@ -501,7 +514,7 @@ query($q: String!, $endCursor: String) {
       closingIssuesReferences(first: 5) { nodes { number body labels(first: 20) { nodes { name } } } }
       early: comments(first: 50) { nodes { author { __typename login } body } }
       comments(last: 50) { nodes { author { __typename login } body } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
         __typename
         ... on CheckRun { name conclusion }
       } } } } } }
@@ -509,6 +522,58 @@ query($q: String!, $endCursor: String) {
   }
 }
 """
+# #1440: the next pages of one pull request's head checks, after QUERY's
+# first; at most CHECKS_CAP of them.
+CHECKS_REST = """
+query($o: String!, $n: String!, $pr: Int!, $after: String) {
+  repository(owner: $o, name: $n) { pullRequest(number: $pr) { commits(last: 1) { nodes { commit { statusCheckRollup {
+    contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { name conclusion } } }
+  } } } } } }
+}
+"""
+CHECKS_CAP = 1000
+
+
+def gh_read(*args):
+    return subprocess.run(["gh"] + list(args), check=True, capture_output=True, text=True).stdout
+
+
+def follow_checks(pr, read=None):
+    """Every page of PR's head checks (#1440): while its `contexts` has a
+    next page, CHECKS_REST reads it through READ (gh's stand-in) and its
+    nodes are added, up to CHECKS_CAP. One that cannot be read leaves
+    `hasNextPage` true, which classify says (`checks-unread`) instead of
+    judging on the first page; the reason is returned ("" when all were
+    read) and said on stderr."""
+    read = read or gh_read
+    why = ""
+    for commit in nodes(pr.get("commits")):
+        contexts = ((commit.get("commit") or {}).get("statusCheckRollup") or {}).get("contexts")
+        if not isinstance(contexts, dict):
+            continue
+        got, page = list(contexts.get("nodes") or []), contexts.get("pageInfo") or {}
+        while page.get("hasNextPage"):
+            if not page.get("endCursor") or len(got) >= CHECKS_CAP:
+                why = f"read {len(got)}, the cap" if page.get("endCursor") else "its next page has no cursor"
+                break
+            owner, _, name = str((pr.get("repository") or {}).get("nameWithOwner") or "").partition("/")
+            try:
+                data = json.loads(read("api", "graphql", "-f", f"query={CHECKS_REST}", "-f", f"o={owner}", "-f", f"n={name}",
+                                       "-F", f"pr={int(pr.get('number'))}", "-f", f"after={page['endCursor']}") or "{}")
+                more = data["data"]["repository"]["pullRequest"]["commits"]["nodes"][-1]["commit"]["statusCheckRollup"]["contexts"]
+            except (subprocess.CalledProcessError, RuntimeError, ValueError, TypeError, KeyError, IndexError) as err:
+                why = f"its next page could not be read ({str(err)[:200]})"
+                break
+            if not more.get("nodes") and (more.get("pageInfo") or {}).get("hasNextPage"):
+                why = "a page of it was empty and said more follow"
+                break
+            got += list(more.get("nodes") or [])
+            page = more.get("pageInfo") or {}
+        contexts["nodes"] = got
+        contexts["pageInfo"] = dict(page, hasNextPage=bool(why) or bool(page.get("hasNextPage")))
+    if why:
+        print(f"{pr.get('url') or pr.get('number')}: more checks than were read: {why}.", file=sys.stderr)
+    return why
 
 
 def search(q):
@@ -548,6 +613,8 @@ def fetch(owner, now):
     read (#804: merged by policy is what the receipts say, never a label)."""
     since = (now - datetime.timedelta(days=7 * WEEKS)).strftime("%Y-%m-%d")
     prs = search(f"org:{owner} is:pr is:merged merged:>={since}") + search(f"org:{owner} is:pr is:open draft:false")
+    for pr in prs:
+        follow_checks(pr)
     return prs, from_receipts(prs, since, receipt_rows, issue_lane)
 
 
@@ -684,6 +751,31 @@ def self_test():
     check("C3: no proposal says so", "None: no reason stopped 5" in digest([mine], pol, now), True)
     check("#188: the digest counts its proposals for the week's issue", ("<!-- dx-proposals: 0 -->" in digest([mine], pol, now), re.search(r"<!-- dx-proposals: [1-9]\d* -->", out) is not None), (True, True))
     check("C3: the per-repository totals", "| DiluxOne/diluxone-offload-wordpress | 9 |" in out, True)
+
+    # #1440: a head's checks past the first page are followed, and a failure
+    # there is a failed gate; a page that cannot be read is said.
+    def paged(more_ok=True):
+        p = pr(cases["no reason recorded"], number=9)
+        p["commits"] = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+            "pageInfo": {"hasNextPage": True, "endCursor": "k1"},
+            "nodes": [{"__typename": "CheckRun", "name": "Claude review", "conclusion": "SUCCESS"}]}}}}]}
+        asked = []
+
+        def read(*args):
+            asked.append(args)
+            if not more_ok:
+                raise RuntimeError("HTTP 502")
+            return json.dumps({"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"__typename": "CheckRun", "name": "tests / unit", "conclusion": "FAILURE"}]}}}}]}}}}})
+        why = follow_checks(p, read)
+        return why, classify(p, pol), asked
+    why, got, asked = paged()
+    check("#1440: the next page of checks is read, and its failure is a failed gate",
+          (why, "failed-gate" in got, any("after=k1" in a for a in asked[0])), ("", True, True))
+    why, got, asked = paged(False)
+    check("#1440: a next page that cannot be read is said, never judged on the first",
+          ("could not be read" in why, "checks-unread" in got, "failed-gate" in got), (True, True, False))
 
     if not failed:
         print("all tests passed")

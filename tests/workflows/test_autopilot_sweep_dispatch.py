@@ -93,7 +93,9 @@ def test_c1_the_dispatch_asks_autopilot_sweep_yml_for_that_repo_and_number(tmp_p
                     env={"REPO": "o/r", "NUMBER": "12", "GH_TOKEN": "t",
                          "WORKFLOW_REF": "o/.github/.github/workflows/autopilot-sweep.yml@refs/tags/v7"})
     assert ran.code == 0, ran.stdout + ran.stderr
-    assert ran.of("gh") == [["workflow", "run", "autopilot-sweep.yml", "--repo", "o/.github", "--ref", "v7",
+    # #1533: first the pending sweeps (none read here: it asks all the same).
+    assert ran.of("gh") == [["api", "repos/o/.github/actions/workflows/autopilot-sweep.yml/runs?per_page=50"],
+                            ["workflow", "run", "autopilot-sweep.yml", "--repo", "o/.github", "--ref", "v7",
                              "-f", "repo=o/r", "-f", "number=12"]], ran.calls
 
 
@@ -162,7 +164,10 @@ def test_c4_one_concurrency_group_per_repository_for_the_hourly_and_the_dispatch
 def test_c4_the_hourly_list_is_the_repositories_with_something_to_sweep(tmp_path):
     gh = ('case "$*" in\n'
           '  "search prs --owner o --state open --label autopilot "*) printf "o/a\\no/b\\n" ;;\n'
-          '  "search issues --owner o --state open --label accepted "*) printf "o/b\\no/c\\n" ;;\n'
+          # #1438: the candidates of acceptance (autopilot.py candidates).
+          '  *search/issues*\'label:"accepted"\'*"-f page="*) echo \'{"total_count": 2, "items": ['
+          '{"number": 1, "repository_url": "https://api.github.com/repos/o/b"}, {"number": 2, "repository_url": "https://api.github.com/repos/o/c"}]}\' ;;\n'
+          '  *search/issues*) echo \'{"total_count": 0, "items": []}\' ;;\n'
           '  "search issues --owner o --state open --label autopilot:core-wait "*) echo "o/d" ;;\n'
           "esac\n")
     ran = steps.run(job_step("repos", "list"), tmp_path, stubs={"gh": gh}, env={"REPO": "", "OWNER": "o", "GH_TOKEN": "t"})

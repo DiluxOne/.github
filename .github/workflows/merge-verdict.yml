@@ -1,0 +1,110 @@
+name: Merge verdict
+
+# Not reusable: this repository's merge verdict (#1529). One identity per
+# role: dilux-bot writes, dilux-gate decides, dilux-release publishes. The
+# check `Merge verdict` is dilux-gate's: main's rulesets require it by
+# dilux-gate's integration_id (6345823), so a check run of the same name a
+# pull request's own YAML creates (GitHub Actions' App) does not count.
+#
+# It runs on workflow_run, so always from main's own copy of this file and
+# of scripts/merge-verdict.py, never a pull request's; its job takes the
+# environment `engine-merge`, which only main may deploy to and no admin
+# bypasses, the only place dilux-gate's key (DX_GATE_PRIVATE_KEY,
+# DX_GATE_APP_ID) lives; on GitHub's fresh runner, never a shared
+# self-hosted one. It reads the gates' results of the head with the run's
+# GITHUB_TOKEN, read only: the checks main's rulesets require, as they ended
+# on that commit (merge-verdict.py decide). It checks out nothing of the
+# pull request: main's scripts only. Each completed run of the pipeline
+# decides again, so the last one to end publishes the verdict that counts.
+# So does each completed run of "Pull request engine" (#1610), where the
+# review and the auto-merge decision run and whose `mirror` puts their checks
+# on the head: its own head_sha is main's, so the head is its title, the
+# pull request's head SHA (scripts/pr-run.py head), and the verdict waits
+# in the same group as the pipeline's for that head.
+# The engine's run is known by its workflow's name
+# (`github.event.workflow.name`, #1672): GitHub gives a run's own name,
+# `workflow_run.name`, as its run-name, there the head's SHA.
+# In the merge queue (#1529 C5) it decides the same way on the group's
+# commit, the run's head, once the pipeline and "Merge queue" end there, and
+# the queue waits for that verdict before it merges the group.
+
+on:
+  workflow_run:
+    # The merge group runs both (#1529 C5): the pipeline, and the queue's
+    # own, which passes the checks decided on each pull request. "Pull
+    # request edited" (#1626) publishes the same required checks on the same
+    # head when the title or the description changes, so its end decides
+    # again too: a conventions check it turns green unblocks the merge.
+    workflows: ["Pull request", "Merge queue", "Pull request edited", "Pull request engine"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: merge-verdict-${{ github.event.workflow.name == 'Pull request engine' && github.event.workflow_run.display_title || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  verdict:
+    name: Merge verdict · publish
+    # A pull request's head, or a merge group's commit, which the queue
+    # waits on (main's ruleset requires the verdict there too); never a push.
+    # And the engine's run (#1610), which runs on workflow_run of a pull
+    # request's.
+    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group' || (github.event.workflow_run.event == 'workflow_run' && github.event.workflow.name == 'Pull request engine')
+    runs-on: ubuntu-latest # fresh: it holds dilux-gate's key
+    environment: engine-merge
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read # the head's check runs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      # The run's head, or the engine's title (#1610): empty when the
+      # engine's run was not a pull request's, and nothing is published.
+      - name: The head
+        id: head
+        env:
+          WORKFLOW: ${{ github.event.workflow.name }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: python3 scripts/pr-run.py head
+      - name: The gates' results of the head
+        id: decide
+        if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.head.outputs.sha }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/rules/branches/$BRANCH?per_page=100" | jq -s 'add // []' > "$RUNNER_TEMP/rules.json"
+          gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" --jq '.check_runs' | jq -s 'add // []' > "$RUNNER_TEMP/checks.json"
+          python3 scripts/merge-verdict.py decide "$RUNNER_TEMP/rules.json" "$RUNNER_TEMP/checks.json" > "$RUNNER_TEMP/verdict.json"
+          cat "$RUNNER_TEMP/verdict.json"
+      - name: dilux-gate's token
+        id: app
+        if: steps.head.outputs.sha != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.DX_GATE_APP_ID || secrets.DX_GATE_APP_ID }}
+          private-key: ${{ secrets.DX_GATE_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write # the verdict
+      - name: The verdict, on the head
+        if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.head.outputs.sha }}
+          NAME: "Merge verdict"
+        run: |
+          set -euo pipefail
+          jq --arg name "$NAME" --arg sha "$SHA" \
+            '{name: $name, head_sha: $sha, status: .status, output: {title: .title, summary: .summary}}
+             + (if .status == "completed" then {conclusion: .conclusion} else {} end)' \
+            "$RUNNER_TEMP/verdict.json" | gh api -X POST "repos/$REPO/check-runs" --input - --jq '"\(.name): \(.status) \(.conclusion // "")"'

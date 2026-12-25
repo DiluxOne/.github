@@ -192,11 +192,13 @@ def test_g7_reads_the_heads_checks_and_the_bases_required_ones():
     assert "HEAD_CHECKS=" in run and "REQUIRED_CHECKS=" in run
 
 
-@pytest.mark.parametrize("name", ["pull-request.yml", "org-pull-request.yml", "pull-request-edited.yml"])
+@pytest.mark.parametrize("name", ["pull-request-engine.yml", "org-pull-request.yml"])
 def test_the_decision_waits_for_test_first_and_may_read_the_checks(name):
     job = yaml.safe_load((FLOWS / name).read_text(encoding="utf-8"))["jobs"]["auto-merge"]
     needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
-    assert "test-first" in needs and "review" in needs
+    # #1610: the engine runs once the pull request's run, "Test first" with
+    # it, has ended.
+    assert ("test-first" in needs or name == "pull-request-engine.yml") and "review" in needs
     assert job["permissions"]["checks"] == "read"
 
 

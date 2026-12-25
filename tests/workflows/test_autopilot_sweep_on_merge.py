@@ -10,6 +10,8 @@ from unittest import mock
 
 import yaml
 
+from accepted_fx import graphql_case, person_issue, seal, write_issues
+
 try:
     import steps  # tests/workflows/steps.py: it runs a workflow's step with stubs
 except ModuleNotFoundError:  # Test first's base has no steps.py (#845): there each call to it fails an assertion
@@ -79,10 +81,12 @@ def test_one_repositorys_sweep_gets_a_token_for_it_alone():
 GH = r"""case "$*" in
   "search prs "*) echo "o/r 5" ;;
   "pr view 5 "*) cat "$DX_PR" ;;
-  "issue view 7 --repo o/r --json labels "*) echo '[]' ;;
+  "issue view 7 --repo o/r --json labels "*) echo '["accepted"]' ;;
   "issue edit "*) cp "$RECEIPTS_FIXTURE/comments/7/board.md" "$RUNNER_TEMP/board-at-edit.md"; exit "${EDIT_RC:-0}" ;;
   "search issues "*) ;;
+  "api -X GET search/issues "*"-f page="*) echo '{"total_count": 0, "items": []}' ;;
   "api -X GET search/issues "*) echo 0 ;;
+  "api repos/o/r/contents/.github/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac"""
 
 
@@ -94,7 +98,11 @@ def swept(tmp_path, pr, **env):
     (tmp_path / "pr.json").write_text(json.dumps(pr))
     fx = tmp_path / "fx"
     fx.mkdir()
-    ran = run(steps.step("autopilot-sweep.yml", "Bring each one in step"), tmp_path, stubs={"gh": GH, "sleep": ""},
+    # #1547: #7 is accepted (a person's `accepted`, its PRD sealed): the
+    # sweep holds the pull request of an issue that is not.
+    seal(fx, 7)
+    issue = graphql_case(write_issues(tmp_path, {7: person_issue(7)}))
+    ran = run(steps.step("autopilot-sweep.yml", "Bring each one in step"), tmp_path, stubs={"gh": GH.replace('case "$*" in\n', 'case "$*" in\n' + issue, 1), "sleep": ""},
               env={"REPO": "o/r", "OWNER": "o", "DX_PR": str(tmp_path / "pr.json"), "RECEIPTS_FIXTURE": str(fx),
                    "DX_BOT_APP": "dilux-bot", "DX_BOT_LOGIN": "dilux-bot[bot]", **env})
     board = fx / "comments" / "7" / "board.md"

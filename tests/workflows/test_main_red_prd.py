@@ -142,8 +142,9 @@ def test_c1_the_issue_opened_is_a_prd_naming_the_failing_test_and_its_error(tmp_
     assert TEST in body and ERROR in body
     # The run, the commit, the job and step that failed.
     assert RUN in body and SHA[:7] in body and "E2E" in body and "Run Playwright" in body
-    # One criterion per failing test, and the next nightly run green.
-    assert result["criteria"] == ["C1", "C2"]
+    # One criterion per failing test; the next nightly run checks it after
+    # the merge, no criterion (#1548).
+    assert result["criteria"] == ["C1"]
     assert f"when `{TEST}` runs, then it passes" in body
     # Only failure-level annotations of a file: not the runner's own nor a warning.
     assert "Process completed" not in body and "other.spec.ts" not in body

@@ -21,6 +21,12 @@
 #                                     shipped tree (its .distignore) to
 #                                     <dir>/<slug>; the must-use plugin goes
 #                                     to <dir>/mu-plugins.
+#   required-plugins.sh beside <dir>  #1506: the same shipped tree, each
+#                                     repository once, in <dir>/<repo> (a
+#                                     Pro plugin's .wp-env.json names
+#                                     `../<repo>`): "Test first" and `make
+#                                     pre-pr`. A folder already there is
+#                                     kept untouched, and said so.
 #   required-plugins.sh wp-env <dir>  Merge into ./.wp-env.override.json
 #                                     (which wp-env merges into .wp-env.json;
 #                                     what it already says is kept) each
@@ -29,10 +35,12 @@
 #   required-plugins.sh mount <dir>   The same without the must-use plugins
 #                                     (the suites).
 #
-# repos, slugs and fetch expect REQUIRES (one `<slug>=<owner>/<repo>@<ref>` per line or comma),
+# repos, slugs, fetch and beside expect REQUIRES (one `<slug>=<owner>/<repo>@<ref>` per line or comma),
 # and OWNER (the organisation: no other owner is accepted); fetch also
-# GH_TOKEN (contents read on those repositories); GIT_BASE overrides https://github.com for the
-# tests. fetch writes nothing outside <dir>; wp-env and mount, nothing but
+# GH_TOKEN (contents read on those repositories), which beside uses only
+# when the environment has one (else it reads public repositories
+# anonymously: no token is ever added for it); GIT_BASE overrides https://github.com for the
+# tests. fetch and beside write nothing outside <dir>; wp-env and mount, nothing but
 # ./.wp-env.override.json.
 #
 # `required-plugins.sh --test` checks them against scratch repositories.
@@ -90,6 +98,16 @@ a=Org/one@main,b=Org/two@v1" OWNER=Org bash "$here/required-plugins.sh" slugs 2>
   ok "C1 (#148) slugs: another owner is refused" '! REQUIRES="a=Other/one@main" OWNER=Org bash "$here/required-plugins.sh" slugs >/dev/null 2>&1'
   # C3 (#148): a repository that cannot be read stops the job, naming it.
   ok "C3 (#148) an unreadable repository fails, naming it" '! out=$(cd "$dir" && REQUIRES="gone=Org/no-such-repo@main" OWNER=Org GH_TOKEN=t GIT_BASE=file://$dir/git bash "$here/required-plugins.sh" fetch "$dir/out3" 2>&1) && grep -q "::error::.*Org/no-such-repo@main" <<<"$out"'
+  # #1506: beside, each repository in <dir>/<repo>, anonymous, a folder
+  # already there kept.
+  beside() { ( cd "$dir" && env -u GH_TOKEN REQUIRES=$1 OWNER=Org GIT_BASE=file://$dir/git bash "$here/required-plugins.sh" beside "$2" 2>&1 ); }
+  beside "base=Org/base-repo@main,other=Org/base-repo@main" "$dir/side" >/dev/null || { echo "FAIL #1506 beside failed"; fail=1; }
+  ok "#1506 beside: the shipped tree in <dir>/<repo>, no token" '[ -f "$dir/side/base-repo/base.php" ] && [ ! -e "$dir/side/base-repo/README.md" ] && [ ! -e "$dir/side/base-repo/.git" ]'
+  ok "#1506 beside: nothing else, no must-use plugin"        '[ "$(ls -A "$dir/side")" = base-repo ]'
+  rm -f "$dir/side/base-repo/base.php"; printf 'mine\n' > "$dir/side/base-repo/own.txt"
+  ok "#1506 beside: a folder already there is kept, and said" 'beside "base=Org/base-repo@main" "$dir/side" | grep -q "already there" && [ ! -e "$dir/side/base-repo/base.php" ] && [ -f "$dir/side/base-repo/own.txt" ]'
+  ok "#1506 beside: another owner is refused"                '! beside "base=Other/base-repo@main" "$dir/side2" >/dev/null && [ ! -e "$dir/side2/base-repo" ]'
+  ok "#1506 beside: an unreadable repository fails, naming it" '! out=$(beside "gone=Org/no-such-repo@main" "$dir/side3") && grep -q "::error::.*Org/no-such-repo@main" <<<"$out"'
   rm -rf "$dir"
   [ "$fail" -eq 0 ] && echo "all tests passed"
   exit "$fail"
@@ -112,6 +130,28 @@ parse() {
   [ "$n" -gt 0 ] || { echo "::error::requires-plugins-from names no plugin." >&2; return 1; }
 }
 
+# The shipped tree (its .distignore, no .git) of OWNER/REPO at REF, copied
+# into DEST. The token, only when the environment has one, goes in a header
+# for this fetch alone, never in a URL or a config file; else the fetch is
+# anonymous (the organisation's public plugins).
+shipped() {
+  local owner=$1 repo=$2 ref=$3 dest=$4 src auth excludes=() header=()
+  src=$(mktemp -d)
+  git -C "$src" init -q
+  if [ -n "${GH_TOKEN:-}" ]; then
+    auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+    echo "::add-mask::$auth"
+    header=(-c "http.extraheader=AUTHORIZATION: basic $auth")
+  fi
+  git -C "$src" "${header[@]}" fetch -q --depth 1 "${GIT_BASE:-https://github.com}/$owner/$repo" "$ref" \
+    || { echo "::error::requires-plugins-from: $owner/$repo@$ref could not be fetched (does the ref exist, and can it be read: a private repository needs a token?)." >&2; rm -rf "$src"; return 1; }
+  git -C "$src" checkout -q FETCH_HEAD
+  mkdir -p "$dest"
+  [ -f "$src/.distignore" ] && excludes=(--exclude-from="$src/.distignore")
+  rsync -a --exclude=.git "${excludes[@]}" "$src/" "$dest/"
+  rm -rf "$src"
+}
+
 mode=${1:-}; out=${2:-}
 if [ "$mode" = repos ]; then
   # For the token: the repository names, comma-separated.
@@ -125,29 +165,16 @@ if [ "$mode" = slugs ]; then
   printf '%s\n' "$list" | awk '!seen[$1]++ {print $1}' | paste -sd' ' -
   exit 0
 fi
-usage="usage: required-plugins.sh repos | slugs | fetch|wp-env|mount <dir> | --test"
+usage="usage: required-plugins.sh repos | slugs | fetch|beside|wp-env|mount <dir> | --test"
 [ -n "$out" ] || { echo "$usage" >&2; exit 2; }
 
 case "$mode" in
   fetch)
-    base=${GIT_BASE:-https://github.com}
     mkdir -p "$out/mu-plugins"
     slugs=()
     list=$(parse) || exit 1
     while read -r slug owner repo ref; do
-      src=$(mktemp -d)
-      git -C "$src" init -q
-      # The token goes in a header for this fetch alone, never in a URL or a config file.
-      auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-      echo "::add-mask::$auth"
-      git -C "$src" -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth 1 "$base/$owner/$repo" "$ref" \
-        || { echo "::error::requires-plugins-from: $owner/$repo@$ref could not be fetched (does the ref exist, and can the App read the repository?)." >&2; exit 1; }
-      git -C "$src" checkout -q FETCH_HEAD
-      mkdir -p "$out/$slug"
-      excludes=()
-      [ -f "$src/.distignore" ] && excludes=(--exclude-from="$src/.distignore")
-      rsync -a --exclude=.git "${excludes[@]}" "$src/" "$out/$slug/"
-      rm -rf "$src"
+      shipped "$owner" "$repo" "$ref" "$out/$slug" || exit 1
       echo "$slug: $owner/$repo@$ref ($(find "$out/$slug" -type f | wc -l) files)"
       slugs+=("$slug")
     done <<<"$list"
@@ -177,6 +204,21 @@ add_filter(
 	3
 );
 PHP
+    ;;
+  beside)
+    # #1506: each repository once, in <dir>/<repo>, where a plugin's own
+    # .wp-env.json points (`../<repo>`); a folder already there (a person's
+    # own clone) is kept untouched.
+    list=$(parse) || exit 1
+    mkdir -p "$out"
+    while read -r owner repo ref; do
+      if [ -e "$out/$repo" ]; then
+        echo "$repo: $out/$repo is already there, kept as it is"
+        continue
+      fi
+      shipped "$owner" "$repo" "$ref" "$out/$repo" || exit 1
+      echo "$repo: $owner/$repo@$ref in $out/$repo ($(find "$out/$repo" -type f | wc -l) files)"
+    done < <(printf '%s\n' "$list" | awk '!seen[$3]++ {print $2, $3, $4}')
     ;;
   wp-env|mount)
     out=$(cd "$out" && pwd)

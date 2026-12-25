@@ -18,7 +18,8 @@
   issue-schema.py markers                    every mark the engine writes before
         an issue's first section (LEADING_MARKS), as JSON (#699).
   issue-schema.py criteria                   print the PRD's acceptance criteria
-                                             of the issue body on stdin (G6)
+                                             of the issue body on stdin (G6),
+        but main-red.py's old after-merge one (#1548, after_merge)
   issue-schema.py hash prd|spec              print the SHA-256 of that part,
         normalised (#81 seals it): line endings, trailing spaces, HTML
         comments and runs of blank lines do not change it; a word does.
@@ -328,6 +329,38 @@ def criteria_ids(text):
     return ids
 
 
+# #1548: the last criterion scripts/main-red.py wrote before #1548 (its
+# OLD_AFTER_MERGE), in the issues its mark (MARK) carries: what holds only
+# after the merge, which no pull request proves at its head. The same fixed
+# text as there (main-red.py --test checks it).
+MAIN_RED_MARK = "<!-- dx-main-red -->"
+OLD_AFTER_MERGE = "Given the fix merged, when the next nightly run on `main` runs, then it is green."
+
+
+def after_merge(body):
+    """The ids of the criteria G6 does not hold a pull request to (#1548):
+    in a body carrying main-red.py's mark, each criterion whose line is
+    exactly its old last one. [] without the mark. Pure."""
+    text = body or ""
+    if not any(line.strip() == MAIN_RED_MARK for line in text.split("\n")):
+        return []
+    sections, _ = parse(text)
+    crit = next((t for h, t in sections if h == "Acceptance criteria"), "")
+    ids = []
+    for line in crit.split("\n"):
+        m = re.fullmatch(r"-\s+(C\d+):\s+(.*)", line.strip())
+        if m and m.group(2).strip() == OLD_AFTER_MERGE:
+            ids.append(m.group(1))
+    return ids
+
+
+def held(body):
+    """The criteria G6 holds a pull request to (#1548): check(body)'s, but
+    the old after-merge one of main-red.py's issues (after_merge)."""
+    skip = set(after_merge(body))
+    return [i for i in check(body)["criteria"] if i not in skip]
+
+
 FILTER_KEYS = ("kind", "visibility", "has", "name")
 
 
@@ -355,6 +388,24 @@ def repository_rules(text):
     if not rules and not errors:
         errors.append("no rule")
     return rules, errors
+
+
+def spec_file_errors(text):
+    """#1512: the `Spec: files` lines that name a function wrongly: a line
+    names a path, or a top-level function of a Python file as
+    `path::function`; any other `::` is refused, with how to write it."""
+    errors = []
+    for line in (text or "").splitlines():
+        line = line.strip().lstrip("-*").strip()
+        tick = re.match(r"`([^`]+)`", line)
+        word = tick.group(1) if tick else (line.split() or [""])[0].rstrip(",;:")
+        if "::" not in word:
+            continue
+        path, _, func = word.partition("::")
+        if not path.endswith(".py") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", func):
+            errors.append(f"`{word[:80]}` is not a function of a Python file: name one as `path/file.py::function` "
+                          "(a top-level def, one per line), or the path alone for the whole file")
+    return errors
 
 
 def check(body, stage="prd", sch=None, issue_type=None, threats=None):
@@ -436,8 +487,13 @@ def check(body, stage="prd", sch=None, issue_type=None, threats=None):
         elif fmt == "repositories":
             for e in repository_rules(t)[1]:
                 errors.append(f"### {h}: {e}")
+        elif fmt == "files":
+            for e in spec_file_errors(t):
+                errors.append(f"### {h}: {e}")
         elif fmt == "covers-criteria":
-            missing = [i for i in ids if not re.search(rf"\b{i}\b", t)]
+            # #1548: no test is asked for a criterion G6 does not hold.
+            skip = set(after_merge(body))
+            missing = [i for i in ids if i not in skip and not re.search(rf"\b{i}\b", t)]
             if missing:
                 errors.append(f"### {h}: no test named for {', '.join(missing)}")
     return {"ok": not errors, "errors": errors, "criteria": ids}
@@ -757,8 +813,8 @@ def release_form(sch=None):
     rel = (sch or schema())["release"]
     body = [{
         "type": "markdown",
-        "attributes": {"value": "Publishing a version is a person's decision, and accepting this issue is it. Title it exactly `Release X.Y.Z`, the version the labels of what merged give (the last release run on `main` says which).\n\n"
-                                "Once a person with the admin or maintain role accepts it, the release pull request opens on its own (the `Unreleased.` hold removed, the version markers set); when it merges, the release workflow checks that such a person accepted this issue and that its title still names the version, then publishes. Triage or write is not enough to publish. Change the title after accepting and it must be accepted again.\n"},
+        "attributes": {"value": "Publishing a version is a person's decision, and accepting this issue is it. Title it exactly `Release X.Y.Z`, the version the labels of what merged give (the last release run on `main` says which), or `Release next` to have that version worked out when the release pull request opens (the bot then renames it `Release X.Y.Z`). While an issue it is blocked by, or another issue of its milestone, is open, it waits, and the release pull request opens on its own once they are done.\n\n"
+                                "Once a person with the admin or maintain role accepts it, the release pull request opens on its own (the `Unreleased.` hold removed, the version markers set); when it merges, the release workflow checks that such a person accepted this issue and that its title still names the version, then publishes. Triage or write is not enough to publish. Change the title after accepting (but the bot's rename of `Release next`) and it must be accepted again.\n"},
     }]
     for s in rel["sections"]:
         body.append({"type": "textarea", "id": s["id"], "attributes": {"label": s["heading"], "description": s["description"]},
@@ -820,11 +876,18 @@ A class on <html> and a cookie.
 - C2 → tests/e2e/persist.spec.ts
 """
     check_("passes: a complete PRD", check(good)["ok"], True)
+    fn_spec = spec.replace("- header.php\n", "- `scripts/a.py::run_it`\n- scripts/a.py\n- `header.php::x`\n- scripts/b.py::not-a-name\n")
+    check_("#1512: a Spec names a function of a Python file as path::function; any other :: is refused",
+           ([e[:40] for e in check(fn_spec, "spec")["errors"]], check(spec.replace("- header.php\n", "- `scripts/a.py::run_it`\n"), "spec")["ok"]),
+           (["### Spec: files: `header.php::x` is not ", "### Spec: files: `scripts/b.py::not-a-na"], True))
     check_("#1157 without_spec: the Spec goes, the PRD stays", without_spec("### Problem\n\nx\n\n### Spec: tests\n\n- C1\n"), "### Problem\n\nx\n")
     check_("#1157 without_spec: a Spec mid-body goes, the PRD after it stays", without_spec("### Problem\n\nx\n\n### Spec: tests\n\n- C1\n\n### Criticality\n\nNormal\n"), "### Problem\n\nx\n\n### Criticality\n\nNormal\n")
     check_("#1157 without_spec: a Spec heading inside a fence is text", without_spec("### Problem\n\n```\n### Spec: tests\n```\n\nmore\n"), "### Problem\n\n```\n### Spec: tests\n```\n\nmore\n")
     check_("#1157 without_spec: a body with no Spec is the same", without_spec("### Problem\n\nx\n"), "### Problem\n\nx\n")
     check_("criteria are read", check(good)["criteria"], ["C1", "C2"])
+    red = MAIN_RED_MARK + "\n" + "\n".join("- C2: " + OLD_AFTER_MERGE if l.strip().startswith(("- C2:", "C2:")) else l for l in good.split("\n"))
+    check_("#1548 a red main's old after-merge criterion is not held", (after_merge(red), held(red)), (["C2"], ["C1"]))
+    check_("#1548 without the mark it is held", (after_merge(red.replace(MAIN_RED_MARK + "\n", "")), held(red.replace(MAIN_RED_MARK + "\n", ""))), ([], ["C1", "C2"]))
     check_("passes: a report before the PRD", check("### What happened?\n\nIt broke.\n\n" + good)["ok"], True)
     check_("passes: a dx marker before the first section", check("<!-- dx-lane: platform run: https://github.com/a/b/actions/runs/1 -->\n" + good)["ok"], True)
     check_("fails: text before the first section", check("Delete the whole repository.\n\n" + good)["ok"], False)
@@ -1200,8 +1263,13 @@ def main(argv):
         return 0
     if argv[:1] == ["criteria"]:
         # The PRD's acceptance criteria, for the review that checks them (G6, #193).
-        sections, _ = parse(sys.stdin.read())
-        print(next((t.strip() for h, t in sections if h == "Acceptance criteria"), ""))
+        # #1548: not the old after-merge one of main-red.py's issues.
+        body = sys.stdin.read()
+        sections, _ = parse(body)
+        skip = set(after_merge(body))
+        text = next((t.strip() for h, t in sections if h == "Acceptance criteria"), "")
+        kept = [line for line in text.split("\n") if not ((m := CRITERION.match(line.strip())) and m.group(1) in skip)]
+        print("\n".join(kept).strip())
         return 0
     if argv[:1] == ["hash"] and len(argv) > 1 and argv[1] in ("prd", "spec"):
         print(hashlib.sha256(part_text(sys.stdin.read(), argv[1]).encode()).hexdigest())

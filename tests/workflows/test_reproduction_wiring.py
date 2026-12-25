@@ -51,6 +51,7 @@ def test_the_labels_exist_everywhere():
 def test_ci_runs_tests_with_the_pytest_the_ways_install():
     ways = load(".github/review-policy.yml")["repro"]["ways"]
     pins = {w: re.findall(r"\b(pytest|PyYAML)==(\S+)", " ".join(way["setup"])) for w, way in ways.items()}
-    ci = step(steps("pull-request.yml", "scripts"), "tests/ (pytest)")["run"]
-    for found in pins.values():
-        assert found and sorted(found) == sorted(re.findall(r"\b(pytest|PyYAML)==(\S+)", ci))
+    for shard in range(2, 6):
+        ci = step(steps("pull-request.yml", f"scripts-{shard}"), f"tests/ (pytest), part {shard - 1} of 4")["run"]
+        for found in pins.values():
+            assert found and sorted(found) == sorted(re.findall(r"\b(pytest|PyYAML)==(\S+)", ci))

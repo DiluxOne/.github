@@ -28,6 +28,12 @@ name: Issue claims
 #                   changes.
 #                   A maintainer is read from GitHub (write access), never
 #                   from author_association alone.
+#                   `/split more|move|new|drop` (#1357, the `split` job):
+#                   on a parent split into parts, someone `who-decides`
+#                   allows raises its cost cap once more, moves a dropped
+#                   part's criteria to an open part, opens one more part
+#                   with them, or drops one with a written reason
+#                   (scripts/split.py command); anyone else's is data.
 #                   `/autopilot more [hint]` (#856, the `more` job, not
 #                   the claim's) gives the issue's autopilot pull request,
 #                   at its cap, `autopilot-runs` more runs, at most twice,
@@ -143,7 +149,7 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_run' && inputs.pull-request != '') ||
       (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot' &&
-        !startsWith(github.event.comment.body, '/autopilot more'))
+        !startsWith(github.event.comment.body, '/autopilot more') && !startsWith(github.event.comment.body, '/split '))
     runs-on: ubuntu-latest # fresh: it holds the key
     timeout-minutes: 10
     permissions: {}
@@ -156,7 +162,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -179,6 +185,12 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
+      # A short API limit is waited out, not a red check (#925, #1588).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 10
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       - name: The claim
         id: claim
         env:
@@ -194,6 +206,18 @@ jobs:
             export DX_EVENT_PATH="$RUNNER_TEMP/event.json" DX_EVENT_NAME=pull_request
           fi
           REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/claim.py event
+
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # `/autopilot more [hint]` on an issue (#856): someone `who-decides`
   # allows gives its autopilot pull request, at its cap, `autopilot-runs`
@@ -214,7 +238,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -236,6 +260,12 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
+      # A short API limit is waited out, not a red check (#925, #1588).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 10
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       # Who commented, the comment and its link from the event's file. Who
       # decides is read live (`deciders.py may continue`, as for adding
       # `autopilot:continue`); exit 2, "could not tell", is never a yes.
@@ -254,6 +284,88 @@ jobs:
           LOGIN="$LOGIN" COMMENT_URL="$COMMENT_URL" COMMENT="$RUNNER_TEMP/comment.md" ALLOWED="$rc" \
             REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autopilot.py more
 
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
+  # `/split more|move|new|drop` on a parent split into parts (#1357,
+  # scripts/split.py command): someone `who-decides` allows raises the cost
+  # cap once more, moves a dropped part's criteria to an open part, opens
+  # one more part with them, or drops one with a written reason. Anyone
+  # else gets one reply that someone who decides does, and nothing changes.
+  split:
+    name: Claims · /split
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' && startsWith(github.event.comment.body, '/split ')
+    runs-on: ubuntu-latest # fresh: it holds the key
+    timeout-minutes: 10
+    permissions: {}
+    concurrency:
+      group: split-command-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # CODEOWNERS, for who decides; the receipts
+          permission-issues: write
+
+      - name: The organisation's scripts and policy
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 10
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      # Who decides is read live; exit 2, "could not tell", is never a yes.
+      - name: The split's command
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" --jq .content 2>/dev/null | base64 -d > "$RUNNER_TEMP/repo-autonomy.yml" || : > "$RUNNER_TEMP/repo-autonomy.yml"
+          LOGIN=$(jq -r '.comment.user.login' "$GITHUB_EVENT_PATH")
+          jq -r '.comment.body' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/comment.md"
+          rc=0; python3 .dx-central/scripts/deciders.py may continue "$LOGIN" || rc=$?
+          COMMENT="$RUNNER_TEMP/comment.md" ALLOWED="$rc" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" \
+            python3 .dx-central/scripts/split.py command || echo "::notice::The command changed nothing; the reply on the issue says why."
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   daily:
     name: Claims · the daily run
     if: github.event_name == 'schedule'
@@ -265,7 +377,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -293,6 +405,12 @@ jobs:
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
 
+      # A short API limit is waited out, not a red check (#925, #1588).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 30
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       - name: Reminders, releases, stalled pull requests and the daily list
         id: daily
         env:
@@ -304,6 +422,18 @@ jobs:
           POLICY_REF=$(git -C .dx-central rev-parse --short=12 HEAD)
           export POLICY_REF
           REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/claim.py daily
+
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # Every release ends here: the autopilot starts on what nobody holds now,
   # so no accepted issue is left without someone working it. autopilot.yml

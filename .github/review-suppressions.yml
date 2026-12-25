@@ -2,6 +2,16 @@
 # rules this repository accepts, each with its reason: {rule, file,
 # fingerprint, reason}. An entry with no reason suppresses nothing.
 suppressions:
+  # #1368: the families the engine proposes, org-drift.yml's family-proposal
+  # job, with the tokens the maintainer chose on the issue (option A).
+  - rule: zizmor.github-app
+    file: .github/workflows/org-drift.yml
+    fingerprint: 8e2816791b61
+    reason: "The code token spans the installation on purpose (option A, chosen by the maintainer on #1368): it asks for contents and metadata read alone, names no repository so none prints in this public log, and is minted on main alone; the job's only write token is narrowed to .families. The drift job's tokens of the same file span it for the sync and the check, as before."
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/family-proposal.py
+    fingerprint: ca7b519c1894
+    reason: "It runs this repository's own scripts/deciders.py with sys.executable, a fixed path and an argument list (no shell); the action is one of two literals and the logins go on stdin, never into the command."
   # #1178: the release lane's watch, moved out of release-lane.yml into a
   # workflow of its own with the same tokens and checkout it had there.
   - rule: zizmor.dangerous-triggers
@@ -16,6 +26,16 @@ suppressions:
     file: .github/workflows/release-watch.yml
     fingerprint: 35358f83c086
     reason: "The watch's checkout keeps its token because a rollback pushes the vN tag with it; the job uploads no artifact, so the persisted credentials never leave the runner."
+  # #1529: dilux-gate's merge verdict, decided after the pipeline ends.
+  - rule: zizmor.dangerous-triggers
+    file: .github/workflows/merge-verdict.yml
+    fingerprint: 09103dea8ecd
+    reason: "workflow_run runs main's own copy of the workflow and of scripts/merge-verdict.py; it checks out main's scripts only, never the pull request's code, passes the run's data through env:, reads with a read-only GITHUB_TOKEN, and takes dilux-gate's key from the environment engine-merge, which only main deploys to and no admin bypasses."
+  # #1662: the pull request engine, which reviews and decides from main's files.
+  - rule: zizmor.dangerous-triggers
+    file: .github/workflows/pull-request-engine.yml
+    fingerprint: 09103dea8ecd
+    reason: "workflow_run runs main's own copy of the workflow, of the reusable workflows it calls and of scripts/pr-run.py, which takes the run's record as a number and an action of a fixed list and checks the pull request's head against the API; a fork's run starts no job that holds a secret, and each call is handed only the secrets its workflow names (tests/workflows/test_pull_request_engine_first_1662.py)."
   # #1043: a fork's pull request reaches the claim and the board through
   # GitHub's two-step pattern. issues-fork.yml runs on workflow_run from the
   # default branch, checks out nothing of the pull request, and reads its

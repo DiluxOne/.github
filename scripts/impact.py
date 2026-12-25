@@ -133,8 +133,10 @@ def path_tokens(text):
 
 def spec_files(text):
     """The paths the Spec's `Spec: files` section names (the whole text when
-    it has no such section). Pure."""
-    return path_tokens(spec_section(text, "files") or ("" if SPEC_HEAD.search(text or "") else text))
+    it has no such section); a function it names (`path::function`, #1512)
+    gives its path. Pure."""
+    section = spec_section(text, "files") or ("" if SPEC_HEAD.search(text or "") else text)
+    return path_tokens(re.sub(r"(\S)::[A-Za-z_][A-Za-z0-9_]*", r"\1", section or ""))
 
 
 def spec_symbols(text):
@@ -557,6 +559,7 @@ def self_test():
     ok("a Spec's files section, its backticked and bare paths",
        spec_files("### Spec: approach\n\n`x/y.py`\n\n### Spec: files\n\n- `a/b.py` (new)\n- c.md, docs/d.md\n- `$(rm -rf /)`\n") == ["a/b.py", "c.md", "docs/d.md"])
     ok("no path that climbs out", spec_files("### Spec: files\n\n- `../etc/passwd`\n") == [])
+    ok("#1512: a function of a file gives its path, once", spec_files("### Spec: files\n\n- `a/b.py::run`\n- a/b.py::stop\n- `c.md`\n") == ["a/b.py", "c.md"])
     ok("a Spec's symbols: a call, a snake or camel name; never a plain word",
        spec_symbols("`prompt_work`, `check(..., threats=...)`, `kindProfile`, `accepted`, `make pre-pr`") == ["prompt_work", "check", "kindProfile"])
     ok("a diff's symbols: hunk headers and defs added or removed",

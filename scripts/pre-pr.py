@@ -49,6 +49,12 @@ What it must cover is data: a kind's pack says it (kinds/<kind>/pack.yml
                                checkout's caller of plugin-tests-wp.yml
                                says (#1203): "single", "network" or both,
                                single first; nothing when it is off
+  pre-pr.py required-plugins [DIR]
+                               the plugins DIR's plugin needs beside it
+                               (#1506): its caller of plugin-tests-wp.yml's
+                               `requires-plugins-from`, else its caller of
+                               plugin-checks-wp.yml's; nothing when neither
+                               names one
   pre-pr.py --test             self-test
 """
 import json
@@ -367,6 +373,49 @@ def write_wp_env(directory=WP_ENV_DIR):
 TESTS_WORKFLOW = "plugin-tests-wp.yml"
 
 
+def caller_inputs(directory, workflow):
+    """The `with:` of the checkout's first job that calls WORKFLOW (a
+    reusable workflow of the organisation) and gives it inputs; {} when
+    none does."""
+    folder = os.path.join(directory, ".github", "workflows")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith((".yml", ".yaml")):
+            continue
+        data = policy.load_yaml(os.path.join(folder, name)) or {}
+        for job in (data.get("jobs") or {}).values() if isinstance(data, dict) else []:
+            if isinstance(job, dict) and str(job.get("uses") or "").split("@")[0].endswith("/" + workflow):
+                given = job.get("with") if isinstance(job.get("with"), dict) else {}
+                if given:
+                    return given
+                break
+    return {}
+
+
+def input_value(given, key):
+    """GIVEN[KEY] as text, as CI would pass it; "" when absent or given as
+    an expression (which counts as left out)."""
+    v = given.get(key)
+    if v is None or "${{" in str(v):
+        return ""
+    return json.dumps(v) if isinstance(v, list) else str(v).lower() if isinstance(v, bool) else str(v)
+
+
+# The reusable workflows whose `requires-plugins-from` names the plugins a
+# plugin needs beside it (#1506), the suites' first.
+REQUIRES_FROM = (TESTS_WORKFLOW, "plugin-checks-wp.yml")
+
+
+def required_plugins(directory="."):
+    """The checkout's `requires-plugins-from` (#1506): its caller of
+    plugin-tests-wp.yml says it, or else its caller of plugin-checks-wp.yml;
+    "" when neither does (or gives it as an expression)."""
+    for workflow in REQUIRES_FROM:
+        value = input_value(caller_inputs(directory, workflow), "requires-plugins-from").strip()
+        if value:
+            return value
+    return ""
+
+
 def integration_targets(directory="."):
     """Where the integration suite runs (#1203), as the checkout's caller of
     plugin-tests-wp.yml says, read with the plan CI reads
@@ -375,35 +424,40 @@ def integration_targets(directory="."):
     false. Single first, the network converting the tests site for good.
     A caller with no such job: the workflow's defaults (the network). An
     input given as an expression counts as left out."""
+    sites = {t["site"] for t in integration_plan(caller_inputs(directory, TESTS_WORKFLOW)) if t.get("enabled")}
+    return [site for site in ("single", "network") if site in sites]
+
+
+def integration_plan(given):
+    """The integration targets CI plans (scripts/test-targets.py
+    integration) for a caller of plugin-tests-wp.yml whose `with:` is
+    GIVEN: [{check, site, timeout, enabled}]. Raises ValueError for inputs
+    CI refuses. Pure."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("test_targets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-targets.py"))
     targets = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(targets)
-    given = {}
-    folder = os.path.join(directory, ".github", "workflows")
-    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        if not name.endswith((".yml", ".yaml")):
-            continue
-        data = policy.load_yaml(os.path.join(folder, name)) or {}
-        for job in (data.get("jobs") or {}).values() if isinstance(data, dict) else []:
-            if isinstance(job, dict) and str(job.get("uses") or "").split("@")[0].endswith("/" + TESTS_WORKFLOW):
-                given = job.get("with") if isinstance(job.get("with"), dict) else {}
-                break
-        if given:
-            break
 
     def value(key):
-        v = given.get(key)
-        if v is None or "${{" in str(v):
-            return ""
-        return json.dumps(v) if isinstance(v, list) else str(v).lower() if isinstance(v, bool) else str(v)
+        return input_value(given or {}, key)
     env = {"INTEGRATION": value("integration"), "MULTISITE": value("multisite"), "INTEGRATION_TARGETS": value("integration-targets")}
     try:
-        plan = targets.integration(env)
+        return targets.integration(env)
     except targets.InputError as e:
         raise ValueError(f"its caller of {TESTS_WORKFLOW}: {e}") from None
-    sites = {t["site"] for t in plan if t.get("enabled")}
-    return [site for site in ("single", "network") if site in sites]
+
+
+def integration_checks(given, job):
+    """The check names of the integration jobs a caller of
+    plugin-tests-wp.yml runs (#1517), as GitHub names them: its job id JOB,
+    then the plan's job name ("tests / Integration (single site)", "tests /
+    Integration (network)", or the one legacy "tests / Integration tests
+    (wp-env)" for a caller that leaves `integration-targets` out). GIVEN:
+    the caller's `with:`. None when `integration` is false: its jobs run no
+    test. Single first. Raises ValueError for inputs CI refuses. Pure."""
+    order = {"single": 0, "network": 1}
+    plan = sorted((t for t in integration_plan(given) if t.get("enabled")), key=lambda t: order.get(t.get("site"), 2))
+    return [f"{job} / {t['check']}" for t in plan]
 
 
 def render_kind(kind, own=(), gate=True):
@@ -805,6 +859,18 @@ def self_test():
             with open(os.path.join(d, ".github", "workflows", "t.yml"), "w") as fh:
                 json.dump({"jobs": {"t": {"uses": "DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7", "with": given}}}, fh)
             check(f"#1203 C3 the caller's {given} runs it on {want}", integration_targets(d), want)
+    with tempfile.TemporaryDirectory() as d:
+        check("#1506 no caller: no required plugin", required_plugins(d), "")
+        os.makedirs(os.path.join(d, ".github", "workflows"))
+        for jobs, want in (({"t": {"uses": "DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7", "with": {"requires-plugins-from": "a=O/a@main"}}}, "a=O/a@main"),
+                           ({"c": {"uses": "DiluxOne/.github/.github/workflows/plugin-checks-wp.yml@v7", "with": {"requires-plugins-from": "b=O/b@v1"}}}, "b=O/b@v1"),
+                           ({"t": {"uses": "DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7", "with": {"requires-plugins-from": "a=O/a@main"}},
+                             "c": {"uses": "DiluxOne/.github/.github/workflows/plugin-checks-wp.yml@v7", "with": {"requires-plugins-from": "b=O/b@v1"}}}, "a=O/a@main"),
+                           ({"t": {"uses": "DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7", "with": {"requires-plugins-from": "${{ inputs.r }}"}}}, ""),
+                           ({"t": {"uses": "DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7", "with": {"integration": True}}}, "")):
+            with open(os.path.join(d, ".github", "workflows", "t.yml"), "w") as fh:
+                json.dump({"jobs": jobs}, fh)
+            check(f"#1506 the callers {sorted(jobs)} require {want!r}", required_plugins(d), want)
     try:
         own_steps("pre-pr-own: [lint\n")
         check("#1203 C4 a policy that is not YAML is refused as a ValueError", "passed", "raised")
@@ -883,6 +949,11 @@ def main(argv):
         except (ValueError, OSError) as e:
             print(f"pre-pr: {e}", file=sys.stderr)
             return 1
+        return 0
+    if argv[:1] == ["required-plugins"] and len(argv) <= 2:
+        value = required_plugins(argv[1] if len(argv) == 2 else ".")
+        if value:
+            print(value)
         return 0
     if argv[:1] == ["integration-targets"] and len(argv) <= 2:
         try:

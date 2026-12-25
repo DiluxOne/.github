@@ -10,7 +10,9 @@ name: Wake the organisation's VM
 # the pull request: one call that dispatches runner-vm.yml with `start`,
 # with a dilux-bot token limited to this repository and to `actions: write`.
 # A VM already on answers "Already on." in runner-vm.yml; dispatches close
-# together collapse there (one run at a time, one pending). Without the key,
+# together collapse there (one run at a time, one pending), and none is sent
+# while a run that starts it is pending (#1533: scripts/pending-run.py, from
+# the engine's scripts at job.workflow_sha; unread, it is sent). Without the key,
 # or without the App's permission, it warns and the schedule still starts the
 # VM within ten minutes. A failure is a warning, never a red check.
 #
@@ -47,7 +49,7 @@ jobs:
       - name: App token (dispatch runner-vm.yml)
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -55,12 +57,30 @@ jobs:
           repositories: .github
           permission-actions: write
 
+      # #1533: the engine's scripts at this workflow's own commit, for
+      # pending-run.py alone; none fetched, the VM is asked to start as before.
+      - name: The organisation's scripts
+        continue-on-error: true
+        env:
+          REF: ${{ job.workflow_sha }}
+        run: |
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD \
+            || echo "::warning::The engine's scripts could not be fetched: the start is asked without reading the pending runs."
+
       - name: Start the VM
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           CENTRAL: ${{ github.repository_owner }}/.github
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "::warning::No App token with actions: write on $CENTRAL: the VM waits for runner-vm.yml's schedule."; exit 0; fi
+          # #1533: a run that starts the VM already pending (a `start`, or
+          # the schedule's) sees this job's wait when it runs: none is asked
+          # again. Unread (exit 2), or older scripts, it asks.
+          rc=1
+          if test -f .dx-central/scripts/pending-run.py; then rc=0; python3 .dx-central/scripts/pending-run.py covers runner-vm.yml start || rc=$?; fi
+          if [ "$rc" -eq 0 ]; then exit 0; fi
           if gh workflow run runner-vm.yml --repo "$CENTRAL" --ref main -f action=start; then
             echo "Asked runner-vm.yml to start the VM."
           else
