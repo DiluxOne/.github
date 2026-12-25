@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1705,
+  "prd_sha256": "720e4e4ff2a049c02f0a0b5dca4bda50bee3bfa38dcf54acafd141e45f43b01d",
+  "prd": "### Problem\n\nA passing refusal costs a whole round: its time, its money and one of the two silent ends the pull request has before it stops for a person.\n\n### Scope\n\n- How `scripts/api-commit.py` pushes commits through GitHub's API.\n\n### Out of scope\n\n- Any other refusal of GitHub's (permissions, the rate limit, a branch that moved): they end the push at once, as today.\n- What the autopilot does with a round that could not push.\n\n### Acceptance criteria\n\nC1: Given that GitHub refuses a commit once with `Tree SHA does not exist (HTTP 422)`, when the push runs, then it waits, sends the same commit again and the branch ends with it.\nC2: Given that GitHub keeps refusing it, when the push has asked a fixed number of times, then it fails with GitHub's message, naming the commit and its files as today, and the branch is not moved.\nC3: Given any other refusal, such as an HTTP 403, when the push gets it, then it fails at the first one, without waiting.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T07:49:52Z",
+  "policy": "DiluxOne/.github@d8834b2590e43815e92a87e7054155ebc6ec4e6b",
+  "how": "own-bug"
+}
