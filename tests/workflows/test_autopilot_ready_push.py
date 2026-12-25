@@ -109,6 +109,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(ap, "gh", fake_gh)
     monkeypatch.setattr(ap, "api_push", fake_push, raising=False)
     monkeypatch.setattr(ap, "refresh_board", lambda *a, **k: None)
+    # #1709: no question waits on #7 (its board is not stood in here).
+    monkeypatch.setattr(ap, "question_open", lambda *a, **k: False)
     monkeypatch.setattr(ap.time, "sleep", lambda *_: None)
     # receipts.py, run by `finish ready`, finds no gh to call.
     bin_dir = tmp_path / "bin"

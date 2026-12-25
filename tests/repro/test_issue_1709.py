@@ -124,3 +124,37 @@ def test_c2_a_comment_that_does_not_answer_holds(ap, monkeypatch, capsys):
     stub(ap, monkeypatch, {"asked": ASKED}, issue_comments=early)
     out = sweep(ap, monkeypatch, capsys, {"pr": pull(ap), "issue_labels": ["accepted"], "head_steps": FIX})
     assert out.split("\t")[0] == "", out
+
+
+def test_c3_the_round_s_end_keeps_the_draft_and_names_the_question(ap, monkeypatch):
+    """C3: a round ends while the question has no answer: mark_ready (the
+    end's path, agent false) refuses before anything else, no `gh pr
+    ready`, and the question is named again for the pull request and the
+    issue; the end's verdict is `asked`, never ready, continue or retry."""
+    log = stub(ap, monkeypatch, {"asked": ASKED})
+    waits = []
+    monkeypatch.setattr(ap, "ask_waits", lambda repo, numbers: waits.append((repo, tuple(str(n) for n in numbers))))
+    why = ap.mark_ready(REPO, "9", "7", "Tested it.", agent=False)
+    assert why and "question" in why, why
+    assert not [c for c in log if c[0] == "gh" and c[1:3] == ("pr", "ready")], log
+    assert not [c for c in log if c[0] == "set_board"], log
+    assert waits == [(REPO, ("9", "7"))], waits
+    assert [ap.question_verdict(v, True) for v in ("ready", "continue", "retry")] == ["asked"] * 3
+    # The run's own stop or question keeps its verdict; answered, nothing changes.
+    assert ap.question_verdict("stopped", True, stopped=True) == "stopped"
+    assert ap.question_verdict("ready", True, asked=True) == "ready"
+    assert ap.question_verdict("ready", False) == "ready"
+    assert ap.question_verdict("ready", None) == "ready"
+
+
+def test_c3_an_unreadable_question_refuses_ready(ap, monkeypatch):
+    """C3, failing closed: whether it was answered cannot be read: still a draft."""
+    stub(ap, monkeypatch, {})
+    monkeypatch.setattr(ap, "ask_waits", lambda repo, numbers: None)
+
+    def broken(repo, number, item="issue"):
+        raise RuntimeError("#7's board could not be read")
+
+    monkeypatch.setattr(ap, "board_state", broken)
+    why = ap.mark_ready(REPO, "9", "7", "Tested it.", agent=False)
+    assert why and "question" in why, why

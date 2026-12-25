@@ -4171,6 +4171,15 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
     return bool(mode != "fix" and pr and draft_ and not stopped and not asked and total and done == total and prepr_passed)
 
 
+def question_verdict(v, open_, stopped=False, asked=False):
+    """The end's verdict while the autopilot's question still waits for its
+    answer (#1709, `open_`: question_open's True): `asked` instead of
+    ready, continue or retry, so the draft is not marked ready and no round
+    follows, unless the run itself stopped or asked. Unread (None) keeps
+    the verdict: mark_ready refuses on it, so it stays a draft. Pure."""
+    return "asked" if open_ is True and not stopped and not asked and v in ("ready", "continue", "retry") else v
+
+
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
                 prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False,
                 silent_streak=None, rounds_left=True, lost_round=0, green=False):
@@ -14580,7 +14589,13 @@ def mark_ready(repo, pr, number, text, agent=True):
     starts the review, the board refreshed. "" once ready, else why not
     (it stays, or is again, a draft). The end (`agent` false) never
     readies a reproduced bug: its test's proof in the sandbox is the
-    agent's `finish ready` (agent_helper), which the end did not run."""
+    agent's `finish ready` (agent_helper), which the end did not run.
+    While the autopilot's question waits for its answer, or whether it does
+    cannot be read (#1709, question_open), it refuses first, before any
+    other read or write, and names the question again on both boards."""
+    if question_open(repo, number, pr) is not False:
+        ask_waits(repo, (pr, number))
+        return f"Not ready: the autopilot's question on #{number} waits for a maintainer's answer."
     body = pr_json(repo, pr, "body")["body"]
     done, total = progress(body)
     if total == 0 or done < total:
@@ -18513,6 +18528,15 @@ def main(argv):
             # #1377: the pull request merged while the round worked: no
             # round follows; the issue says what was left out.
             v = "stopped"
+        if pr and number and question_verdict(v, True, stopped, asked) != v:
+            # #1709: a round that started while the question waited (or one
+            # asked meanwhile) ends on it: the draft stays one, no round
+            # follows, and both boards name the question again.
+            open_ = question_open(repo, number, pr)
+            if question_verdict(v, open_, stopped, asked) != v:
+                v = "asked"
+                print(f"The autopilot's question on #{number} still waits for a maintainer's answer: #{pr} stays as it is (#1709).")
+                ask_waits(repo, (pr, number))
         refused_ready = ""
         # #1304: a workflow patch is on the board: the draft stays one, and
         # the `workflows` job after this checks the patch, pushes it or
