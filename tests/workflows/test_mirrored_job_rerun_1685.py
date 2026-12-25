@@ -102,6 +102,24 @@ def test_c3_a_red_copy_runs_the_engines_job_again(capsys):
     assert api.posted == [] and "left to the next sweep" in capsys.readouterr().out
 
 
+def test_c3_two_red_copies_of_one_run_run_the_engines_failed_jobs_again():
+    ap, api = load("autopilot"), GitHub()
+    steps = [{"step": "rerun", "target": "job", "id": COPY, "run_id": RUN, "check": c, "why": "it failed"} for c in ("a", "b")]
+    steps[1]["id"] = COPY - 1
+    assert hasattr(ap, "mirrored_job"), "nothing tells a copy from a job"
+    ap.mirrored_job = lambda repo, head, run, job, read=None: (ENGINE, REAL if job == COPY else REAL + 1)
+    ap.head_checks_apply(REPO, 8, "", HEAD, steps, call=api, board=lambda *a, **k: None)
+    assert api.posted == [f"repos/{REPO}/actions/runs/{ENGINE}/rerun-failed-jobs"], "the pull request's own run is never asked"
+
+
+def test_c3_a_copy_that_cannot_be_read_fails_alone(capsys):
+    ap = load("autopilot")
+    step = {"step": "rerun", "target": "job", "id": COPY, "run_id": None, "check": "a", "why": "it failed"}
+    api = GitHub(dead=True)
+    assert ap.head_checks_apply(REPO, 8, "", HEAD, [step], call=api, board=lambda *a, **k: None) == ["a"]
+    assert api.posted == [] and "::warning::" in capsys.readouterr().out
+
+
 def test_c4_the_engine_does_not_read_its_copies_as_the_runs_review(monkeypatch):
     run = load("pr-run")
     page = f"https://github.com/{REPO}"

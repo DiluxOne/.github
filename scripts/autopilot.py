@@ -15106,7 +15106,24 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     call = call or gh
     board = board or set_board
     failed, reran = [], []
-    reruns = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")]
+    reruns = []
+    for s in steps or []:
+        if not (isinstance(s, dict) and s.get("step") == "rerun" and s.get("id")):
+            continue
+        if s.get("target") == "job":
+            # #1610: a copy of the engine's job gives way to that job, and
+            # to its run, before any re-run is grouped by run.
+            try:
+                real = mirrored_job(repo, head, s.get("run_id"), s["id"], call)
+            except (RuntimeError, ValueError, AttributeError) as err:
+                print(f"::warning::{repo}#{pr}: `{s.get('check')}` could not be read ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(s.get("check"))
+                continue
+            if real is None:
+                print(f"{repo}#{pr}: `{s.get('check')}`: no completed run of the pull request engine holds it: left to the next sweep.")
+                continue
+            s = dict(s, run_id=real[0], id=real[1])
+        reruns.append(s)
     whole = {s["id"] for s in reruns if s.get("target") not in ("job", "failed")}
     # #1448: a run whose failed jobs a step asks for, every job of it with them.
     through = {s["id"] for s in reruns if s.get("target") == "failed"}
@@ -15130,13 +15147,6 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None):
     for path, of in asks.items():
         names = ", ".join(dict.fromkeys(f"`{s.get('check')}`" for s in of))
         try:
-            if path.startswith("jobs/"):
-                # #1610: a copy of the engine's job gives way to that job.
-                real = mirrored_job(repo, head, of[0].get("run_id"), of[0]["id"], call)
-                if real is None:
-                    print(f"{repo}#{pr}: {names}: no completed run of the pull request engine holds it: left to the next sweep.")
-                    continue
-                path = f"jobs/{real[1]}/rerun"
             while True:
                 try:
                     call("api", "-X", "POST", f"repos/{repo}/actions/{path}")
