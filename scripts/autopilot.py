@@ -10753,7 +10753,7 @@ A class on html.
            sweep_step(idle_pr, idle_hours=48, asked=False)[0],
            question_of({"closingIssuesReferences": [{"number": 7, "url": "https://github.com/a/b/issues/7"}]}, "o/r"), question_of({}, "o/r")),
           (("", QUESTION_WAITS), "", "", "", "continue", ("a/b", "7"), ("o/r", "")))
-    legacy_wf ={"sha256": "a" * 64, "id": 1, "comment": "u", "head": "h"}
+    legacy_wf = {"sha256": "a" * 64, "id": 1, "comment": "u", "head": "h"}
     check("#1323 C1: a pre-#1305 workflows entry gets one continue from the sweep on a draft; a ready one, a new entry, a swept one or needs-human none",
           (workflows_legacy(legacy_wf), workflows_legacy(dict(legacy_wf, patch_b64="eA==")), workflows_legacy(None),
            sweep_step(idle_pr, idle_hours=1, pr_board={"workflows": legacy_wf})[0],
