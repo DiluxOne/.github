@@ -131,6 +131,8 @@ def test_c4_the_review_goes_on_with_the_next_token(tmp_path):
         ids = assert_repeat(ss, m, f"{m}-switch", f"{m}-token", f"{m}-next")
         assert ids[f"{m}-next"].get("continue-on-error") is True, m
         assert "steps.token.outputs.verdict != 'wait'" in ids[f"{m}-switch"]["if"]
+    # A reused review still leaves the verifier to run: the token is chosen then too.
+    assert "reuse" not in by_id(ss)["token"]["if"] and "steps.token.outputs.token" in by_id(ss)["verify"]["with"]["claude_code_oauth_token"]
     second = job_steps("claude-review.yml", "second-review")
     assert_repeat(second, "second-model", "second-model-switch", "second-model-token", "second-model-next")
     review = steps.workflow("claude-review.yml")["jobs"]["review"]

@@ -1976,7 +1976,7 @@ jobs:
         if: needs.prep.outputs.fixed != 'true'
         timeout-minutes: 20
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        env: 
+        env:
           DX_IO: ${{ github.workspace }}/.dx-io
           NUMBER: ${{ needs.prep.outputs.issue }}
           # Another way's test (#397): how scripts/repro-run.sh runs it.
@@ -2953,7 +2953,7 @@ jobs:
         # Under the job's timeout: what it committed still goes on.
         timeout-minutes: 120
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        env: 
+        env:
           DX_IO: ${{ github.workspace }}/.dx-io
           DX_BASE: ${{ steps.task.outputs.base }}
           # #1374: the `main` the round fetched; once the head holds it (the
