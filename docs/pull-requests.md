@@ -35,7 +35,9 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    issue its PRD is sealed (its SHA-256 on the repository's `receipts`
    branch, [`scripts/receipts.py`](../scripts/receipts.py)); a PRD edited
    after that fails the gate until a maintainer accepts it again, and so does
-   a seal that cannot be read. An issue a lane accepted has its
+   a seal that cannot be read. An acceptance whose sealing failed is sealed
+   by the engine when it takes the issue up, in the name of whoever accepted
+   it, if neither its text nor its title changed since (#1653). An issue a lane accepted has its
    lane decision on the receipts (#804); its gate checks its origin instead
    of a person's label. A reproduced bug is the first lane that reaches the autopilot
    (#84): when the reproduction's test fails, dilux-bot opens an issue of

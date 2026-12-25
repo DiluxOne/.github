@@ -1210,6 +1210,13 @@ jobs:
             && [ "$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | index("accepted") == null')" = true ]; then
             no_round "The acceptance was taken back (not ready): the autopilot does not start." "the issue is completed, then a maintainer accepts it again"
           fi
+          # A person's acceptance whose sealing failed or was cut (#1653):
+          # sealed here in their name when the text did not change since
+          # (autopilot.py seal-recover), so nobody accepts it twice.
+          if [ "$v" = unsealed ] && [ "$LANE" = human-issue ] && grep -q '^def seal_recover(' .dx-central/scripts/autopilot.py \
+            && NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py seal-recover; then
+            v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true)
+          fi
           # A delegated lane's sub-issue (#575): dilux-bot opened it and the
           # policy accepted it, so no person's label ran issue-accepted.yml
           # and nothing sealed it. The lane, read above, already checked that

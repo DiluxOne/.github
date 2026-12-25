@@ -3335,6 +3335,107 @@ def accepted_now(repo, number, pol, var):
     return ok, why, issue
 
 
+# #1653: an accepted issue whose acceptance was never sealed, the job that
+# seals it (issue-accepted.yml) having failed or been cut. Its history says
+# whether the engine may seal it now, in the name of whoever accepted it.
+SEAL_HISTORY = """query($o: String!, $n: String!, $i: Int!) {
+  repository(owner: $o, name: $n) { issue(number: $i) {
+    state body lastEditedAt labels(first: 100) { nodes { name } }
+    timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes { __typename
+      ... on LabeledEvent { createdAt actor { __typename login } label { name } }
+      ... on UnlabeledEvent { createdAt label { name } }
+      ... on RenamedTitleEvent { createdAt } } } } } }"""
+
+
+def seal_recovery(issue, may, ready):
+    """(ok, login, why): whether the engine may seal ISSUE (as SEAL_HISTORY
+    reads it) as it stands, for the acceptance of LOGIN (#1653): it is open
+    and carries `accepted`; the last event of that label is a person's
+    adding it; neither its text nor its title changed at that second or
+    after; READY(body), it passes G1; and MAY(login) -> (ok, why), that
+    person decides. Whatever is missing or cannot be read is no. Pure but
+    for MAY and READY."""
+    issue = issue if isinstance(issue, dict) else {}
+    if issue.get("state") != "OPEN" or "accepted" not in _labels(issue):
+        return False, "", "it is not an open issue with `accepted`"
+    events = [e for e in (issue.get("timelineItems") or {}).get("nodes") or [] if isinstance(e, dict)]
+    last = next((e for e in reversed(events) if (e.get("label") or {}).get("name") == "accepted"), None)
+    actor = (last or {}).get("actor") or {}
+    login, at = str(actor.get("login") or ""), _when((last or {}).get("createdAt"))
+    if not last or last.get("__typename") != "LabeledEvent" or actor.get("__typename") != "User" or not login or not at:
+        return False, "", "its history names no person who added `accepted`"
+    if "lastEditedAt" not in issue or not isinstance(issue.get("body"), str):
+        return False, "", "when its text was last edited could not be read"
+    changes = [issue["lastEditedAt"]] if issue["lastEditedAt"] is not None else []
+    changes += [e.get("createdAt") for e in events if e.get("__typename") == "RenamedTitleEvent"]
+    for when in map(_when, changes):
+        if when is None or when >= at:
+            return False, "", "its text or its title changed after it was accepted"
+    if not ready(issue["body"]):
+        return False, "", "its PRD does not pass G1"
+    ok, why = may(login)
+    return (True, login, f"accepted by {login} at {last['createdAt']}, its text not edited since") if ok else (False, "", f"{login} does not decide here: {why}")
+
+
+def _when(text):
+    """An ISO time as a datetime; None when it is none."""
+    try:
+        when = datetime.datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else None
+
+
+def seal_recover(repo, number, read=None, script=None, may=None):
+    """`seal-recover` (#1653): the acceptance of issue NUMBER of REPO that
+    was never sealed, sealed now when seal_recovery says so, and said once
+    on the issue. (sealed, why). The text sealed is the one read with the
+    history. Raises when GitHub cannot be read or written."""
+    read, script = read or gh, script or dependabot_red_script
+    owner, _, name = repo.partition("/")
+    got = json.loads(read("api", "graphql", "-f", f"query={SEAL_HISTORY}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"i={number}") or "{}")
+    issue = ((got.get("data") or {}).get("repository") or {}).get("issue")
+    if not issue:
+        raise RuntimeError("the issue could not be read")
+    with tempfile.TemporaryDirectory() as tmp:
+        body = os.path.join(tmp, "body.md")
+        with open(body, "w", encoding="utf-8", newline="") as fh:
+            fh.write(issue.get("body") or "")
+        env = {"GITHUB_REPOSITORY": repo, "NUMBER": str(number), "BODY": body}
+        rc, out, err = script("receipts.py", ["verify-prd"], env)
+        word = (out.strip().splitlines() or [""])[-1]
+        if rc != 0 or word not in ("unsealed", "match"):
+            if word == "changed":
+                return False, "its PRD changed after its seal"
+            raise RuntimeError(f"its seal could not be read: {(err or out).strip()[:200]}")
+        if word == "match":
+            return False, "its PRD is sealed already"
+        ok, login, why = seal_recovery(issue, may or (lambda who: _may_accept(repo, number, who)), _passes_g1)
+        if not ok:
+            return False, why
+        policy_ref = dependabot_red_policy_ref()
+        if not policy_ref:
+            raise RuntimeError("the policy's commit could not be read")
+        rc, out, err = script("receipts.py", ["seal-prd"], dict(env, ACCEPTED_BY=login, ACCEPTED_HOW="", ANSWER_URL="", BLOCKED_BY="", KIND="", POLICY_REF=policy_ref))
+        if rc == 3:
+            return False, "its Spec does not pass G3"
+        if rc != 0:
+            raise RuntimeError(f"its seal could not be written: {(err or out).strip()[:200]}")
+    try:
+        read("issue", "comment", str(number), "--repo", repo, "--body",
+             f"The acceptance of this issue by `{login}` had no seal: the job that writes it did not finish. The engine wrote it now, as the text has not "
+             "changed since, so nobody accepts it again.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
+        refresh_board(repo, number)
+    except RuntimeError as err:
+        print(f"::warning::#{number}: its seal was written, and could not be said on the issue ({str(err)[:200]}).", file=sys.stderr)
+    return True, why
+
+
+def _passes_g1(body):
+    r = subprocess.run([sys.executable, os.path.join(HERE, "issue-schema.py"), "g1"], input=body, capture_output=True, text=True)
+    return r.returncode == 0
+
+
 # #1500: a required workflow that GitHub did not start at a head.
 STARTUP_FAILURE = "startup_failure"
 REQUIRED_START_COMMIT = "chore: start the required workflow again"
@@ -18274,6 +18375,17 @@ def main(argv):
             print(f"#{number} could not be read ({str(err)[:200]})")
             return 2
         print(f"#{number}: {why}")
+        return 0 if ok else 1
+    if argv[:1] == ["seal-recover"]:
+        # #1653: issue NUMBER's acceptance sealed now when the job that
+        # seals it never did (seal_recover): exit 0 when it sealed it, 1
+        # when it must not, 2 when it could not; prints why.
+        try:
+            ok, why = seal_recover(repo, number)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
+            print(f"#{number}'s acceptance could not be sealed ({str(err)[:200]})")
+            return 2
+        print(f"#{number}: {'sealed: ' if ok else ''}{why}")
         return 0 if ok else 1
     if argv[:1] == ["accept-queries"]:
         # #1438: the search qualifiers of the candidates, one per line.
