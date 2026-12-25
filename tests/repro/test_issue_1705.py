@@ -110,3 +110,32 @@ def test_c2_the_branch_moved_to_a_commit_not_yet_visible_is_asked_again(tmp_path
     assert not head.startswith("refused"), head
     assert git(r.origin, "rev-parse", "refs/heads/fix/1705-x").strip() == head
     assert waits == [2]
+
+
+# --- C3: any other refusal: at the first one, without waiting ----------------
+
+def test_c3_a_403_ends_the_push_at_the_first_refusal_without_waiting(tmp_path):
+    mod = load("api_commit_1705_c3")
+    assert "sleep" in inspect.signature(mod.push).parameters, "push's wait cannot be watched: no `sleep` to tell it did not wait"
+    r, on_github = a_branch(tmp_path)
+    api = Refusing(r.origin, tmp_path, 99, FORBIDDEN)
+    waits = []
+    got = pushed(mod, r, api, waits)
+    assert got == f"refused: {r.head()[:12]}: {FORBIDDEN} (writing b.txt, c.txt)"
+    assert (api.refused, waits) == (1, [])
+    assert git(r.origin, "rev-parse", "refs/heads/fix/1705-x").strip() == on_github
+
+
+def test_c3_other_422s_and_a_missing_reference_are_not_asked_again(tmp_path):
+    for i, message in enumerate(("POST repos/o/r/git/commits: gh: Validation Failed (HTTP 422)",
+                                 "POST repos/o/r/git/commits: gh: API rate limit exceeded (HTTP 403)",
+                                 "PATCH repos/o/r/git/refs/heads/fix/1705-x: gh: Reference does not exist (HTTP 422)")):
+        mod = load(f"api_commit_1705_c3_{i}")
+        (tmp_path / str(i)).mkdir()
+        r, on_github = a_branch(tmp_path / str(i))
+        suffix = "/git/refs/heads/fix/1705-x" if message.startswith("PATCH") else "/git/commits"
+        api = Refusing(r.origin, tmp_path, 99, message, method=message.split()[0], suffix=suffix)
+        waits = []
+        got = pushed(mod, r, api, waits)
+        assert got.startswith("refused") and message in got, got
+        assert (api.refused, waits) == (1, []), message
