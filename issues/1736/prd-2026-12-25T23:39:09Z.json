@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1736,
+  "prd_sha256": "56c5d8de3cbf5941f01d7ea4e6b63c822c9fc42a1eeb7428632d9b6ccb51d192",
+  "prd": "### Problem\n\nA change that was finished and approved waits for a person only because `main` moved while it was in the queue, which is what the engine exists to avoid.\n\n### Scope\n\n- Which rounds that answer a drop of the merge queue count against the cap of fix rounds.\n- How many of them a pull request gets, kept as a setting beside `autopilot-rounds`, 2 by default.\n- What the board says when they are spent.\n\n### Out of scope\n\n- The number of fix rounds and of runs a pull request starts with, and the cap of runs.\n- What `/autopilot more` gives (https://github.com/DiluxOne/.github/issues/1642).\n- A check that drops the same pull request again and again for a cause that is not the change, which already becomes a Bug of its own.\n\n### Acceptance criteria\n\nC1: Given a ready autopilot pull request with its fix rounds spent and no blocking review, when the merge queue drops it on a failed check of its merge group, then one round starts that reads that failure, and `needs-human` is not added.\nC2: Given a pull request with fix rounds left, when the merge queue drops it on a failed check, then the round that answers the drop leaves the count of fix rounds as it was.\nC3: Given a pull request that already had its two rounds for drops of the queue and has its fix rounds spent, when the queue drops it again, then no round starts, and it stops as today with a text that says so.\nC4: Given a pull request with its fix rounds spent, when what fails is its review or a check at its own head and not a drop of the queue, then no round starts, as today.\nC5: Given the hourly sweep asks for the round of a drop that got none, when the round starts, then it counts the same way as one started by the drop itself.\nC6: Given a round that answered a drop, when it runs, then it still counts against the cap of runs.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T23:39:09Z",
+  "policy": "DiluxOne/.github@c3461fe07a17d264734f794a6d10d10a87a3ae69",
+  "how": "own-bug"
+}
