@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1708,
+  "prd_sha256": "032df55a0115c80127917026cc9766be11f8b7153b8e311d0d3528ad01567c60",
+  "prd": "### Problem\n\nA mechanical change that no person needs to read waits for one, and the repository falls behind the organisation's rules.\n\n### Scope\n\n- What the daily shared-files run of `scripts/sync-repos.py` does with its own open pull request.\n\n### Out of scope\n\n- The refusal of a stale run, which stays.\n- The syncs of `make pre-pr`, Dependabot, translations and workflow callers.\n- Pull requests a person opened or pushed to.\n\n### Acceptance criteria\n\nC1: Given an open shared-files pull request of the sync whose files are not what a run would write now, when the daily run finds it, then it and its issue are closed, each with a comment that links the new one, and a new pull request is opened with what a run writes now.\nC2: Given an open one whose files are what a run would write now, and written from the same sources, when the daily run finds it, then it is left open, as today.\nC3: Given an open one with a commit of someone other than dilux-bot, when the daily run finds it, then it is left as it is and the run says so.\nC4: Given that the new pull request cannot be opened, when the daily run replaces a stale one, then the stale one stays open and the run says why.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T09:42:52Z",
+  "policy": "DiluxOne/.github@f894561aa81e1366e5203c43ee593ced6d03466d",
+  "how": "own-bug"
+}
