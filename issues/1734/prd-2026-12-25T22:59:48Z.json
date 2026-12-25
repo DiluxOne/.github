@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1734,
+  "prd_sha256": "589b2b9159a4b31f7913ab51760ac95d5837a62400573c83612f802e00d4f0a9",
+  "prd": "### Problem\n\nThe automatic change of Claude token is written and cannot be released, and tomorrow's sync would break the issues workflow of every repository.\n\n### Scope\n\n- The secrets the workflow templates pass by name.\n- The page that says which callers take the numbered tokens.\n\n### Out of scope\n\n- The reusable workflows, which keep declaring the ten.\n- A check that compares the templates with the released engine.\n\n### Acceptance criteria\n\nC1: Given the workflow templates, when a job names its secrets one by one for a reusable workflow at `@v7`, then it names no numbered Claude token.\nC2: Given the callers that use `secrets: inherit`, and this repository's own callers, when they call the engine, then they still give it the ten tokens.\nC3: Given the page about several Claude tokens, when a person reads it, then it says which callers pass only the first one, and why.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T22:59:48Z",
+  "policy": "DiluxOne/.github@138986b5c48023d244e2fe2195d30710e77d51eb",
+  "how": "own-bug"
+}
