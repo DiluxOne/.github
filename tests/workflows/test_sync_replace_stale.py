@@ -36,8 +36,9 @@ class Out:
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
 
 
-def bot(login="dilux-bot[bot]"):
-    return {"authors": [{"login": login, "name": login}], "messageHeadline": "chore: keep a file in step"}
+def bot(login="dilux-bot[bot]", name=None):
+    """A commit as GitHub's REST API lists it: LOGIN None has no account."""
+    return {"author": {"login": login} if login is not None else None, "commit": {"author": {"name": name or login}}}
 
 
 def stand_in(sync, monkeypatch, head, sources=SHA, commits=None, pr_create_fails=False):
@@ -51,7 +52,8 @@ def stand_in(sync, monkeypatch, head, sources=SHA, commits=None, pr_create_fails
     issue_body = f"{marker}\n### Problem\n\nOld.\n"
     base = {OWNERS: "* @old\n", "AGENTS.md": sync_mod.with_block("# AGENTS.md\n", BLOCK), "CLAUDE.md": "@AGENTS.md\n"}
     view = {"number": 6, "headRefName": BRANCH, "body": "## What\n\nCloses #5\n",
-            "files": [{"path": p} for p in head], "commits": commits if commits is not None else [bot()]}
+            "files": [{"path": p} for p in head]}
+    commits = commits if commits is not None else [bot()]
 
     def gh(*args, check=True, input_text=None):
         calls.append(args if input_text is None else args + ("<input>", input_text))
@@ -64,6 +66,9 @@ def stand_in(sync, monkeypatch, head, sources=SHA, commits=None, pr_create_fails
         joined = " ".join(args)
         if args[:2] == ("pr", "list"):
             return Out(json.dumps([{"headRefName": BRANCH, "number": 6}]))
+        if args[:2] == ("api", "--paginate") and args[2] == "repos/o/r/pulls/6/commits":
+            # What the --jq filter gives: login and name, a tab between.
+            return Out("".join(f"{(c['author'] or {}).get('login') or ''}\t{c['commit']['author']['name']}\n" for c in commits))
         if args[:2] == ("pr", "view"):
             return Out(json.dumps(view))
         if args[:2] == ("issue", "view"):
@@ -168,3 +173,27 @@ def test_c2_one_whose_issue_has_no_marker_is_judged_on_its_files(sync, monkeypat
     sync.sync_files(REPO, CONF, BLOCK, True)
     assert not opened(calls) and not closes(calls)
     assert "already open, with what a run writes now; skipped" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("head", [{OWNERS: "* @older\n"}, {OWNERS: NEW}])
+def test_c3_one_with_a_persons_commit_is_left_as_it_is(sync, monkeypatch, capsys, head):
+    calls = stand_in(sync, monkeypatch, head, sources=OLD_SHA, commits=[bot(), bot("someone")])
+    refreshed = []
+    monkeypatch.setattr(sync, "refresh_description", lambda full, pr: refreshed.append(pr) or False)
+    sync.sync_files(REPO, CONF, BLOCK, False)
+    assert not opened(calls) and not closes(calls) and not refreshed
+    assert not any(c[:2] in (("pr", "edit"), ("issue", "edit")) for c in calls)
+    assert "left as it is: a commit of @someone" in capsys.readouterr().out
+
+
+def test_c3_dilux_bot_under_either_login_is_not_a_person(sync, monkeypatch):
+    calls = stand_in(sync, monkeypatch, {OWNERS: "* @older\n"}, sources=OLD_SHA, commits=[bot("dilux-bot"), bot()])
+    sync.sync_files(REPO, CONF, BLOCK, False)
+    assert {c[:2] for c in closes(calls)} == {("pr", "close"), ("issue", "close")}
+
+
+def test_c3_a_commit_with_no_login_is_not_dilux_bots(sync, monkeypatch, capsys):
+    calls = stand_in(sync, monkeypatch, {OWNERS: "* @older\n"}, sources=OLD_SHA, commits=[bot(None, "A Person")])
+    sync.sync_files(REPO, CONF, BLOCK, False)
+    assert not opened(calls) and not closes(calls)
+    assert "left as it is: a commit of A Person, with no GitHub login" in capsys.readouterr().out

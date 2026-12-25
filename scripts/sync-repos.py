@@ -1407,6 +1407,8 @@ def open_shared_files(repo, default, wanted, exclude=()):
 
 
 SHARED_TITLE = "Keep the organisation's shared files in step"
+# The logins of dilux-bot's commits, as GitHub's REST API names them.
+BOT_LOGINS = ("dilux-bot[bot]", "dilux-bot")
 
 
 def files_sources(sha):
@@ -1439,14 +1441,26 @@ def sync_issue(view):
 def stale_shared_files(full, pr, wanted, conf, block):
     """`keep`, `foreign <why>` or `stale <why>` for the open shared-files
     pull request PR (a row of `gh pr list`, or its `gh pr view`) of FULL
-    (#1708). Stale when the paths it changes are not exactly WANTED's or a
+    (#1708). Foreign, judged first, when a commit's author is not
+    dilux-bot (BOT_LOGINS). Stale when the paths it changes are not exactly WANTED's or a
     file's text at its head is not WANTED's, or when the marker of the
     issue it closes names a commit whose sources (files_sources) differ
     from CONF and BLOCK, by the lane's own test
     (autonomy.files_sources_differ); an issue with no marker is judged on
     its files alone. A read that fails raises."""
     view = pr if "files" in pr else json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
-                                                  "--json", "commits,files,body,headRefName,number").stdout)
+                                                  "--json", "files,body,headRefName,number").stdout)
+    # A person's commit (or a pull request a person opened, which carries
+    # theirs): never closed, written again or replaced. The login is
+    # GitHub's, never text of the commit.
+    # REST names an App's commits by its login (dilux-bot[bot]), which
+    # GraphQL's (`gh pr view --json commits`) leaves empty.
+    rows = gh("api", "--paginate", f"repos/{full}/pulls/{view['number']}/commits",
+              "--jq", '.[] | [(.author.login // ""), (.commit.author.name // "")] | @tsv').stdout
+    for row in rows.splitlines():
+        login, _, name = row.partition("\t")
+        if login not in BOT_LOGINS:
+            return f"foreign: a commit of @{login}" if login else f"foreign: a commit of {name or 'someone'}, with no GitHub login"
     paths = sorted({f.get("path") for f in view.get("files") or []})
     if paths != sorted(wanted):
         return f"stale: it changes {', '.join(paths) or 'nothing'}, and a run writes {', '.join(wanted) or 'nothing'} now"
@@ -1472,8 +1486,11 @@ def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
     comment that links the new one (#1708)."""
     full = f"{ORG}/{repo['name']}"
     view = json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
-                         "--json", "commits,files,body,headRefName,number").stdout)
+                         "--json", "files,body,headRefName,number").stdout)
     verdict = stale_shared_files(full, view, wanted, conf, block)
+    if verdict.startswith("foreign"):
+        print(f"  #{view['number']}, the open pull request for the shared files, left as it is: {verdict.split(': ', 1)[1]}")
+        return
     if verdict == "keep":
         if not dry and not by_git():
             refresh_description(full, pr)

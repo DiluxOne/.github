@@ -62,6 +62,9 @@ def fake_gh(calls, base, head=None, pr=None):
             return Out("https://github.com/o/r/pull/8\n")
         if args[:2] == ("pr", "view"):
             return Out(json.dumps(pr))
+        if args[:2] == ("api", "--paginate") and args[2].endswith("/commits"):
+            # dilux-bot's commits, as the --jq filter of #1708 lists them.
+            return Out("dilux-bot[bot]\tdilux-bot[bot]\n")
         if args[:2] == ("pr", "list"):
             return Out(json.dumps([{"headRefName": pr["headRefName"], "number": pr["number"]}] if pr else []))
         if args[0] == "api" and "/contents/" in joined and "Accept: application/vnd.github.raw" in args:
