@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1692,
+  "prd_sha256": "45b91a97cb7e692b5ce99821d145f8fcec5ca86062e70030e1031de82b7fc9ab",
+  "prd": "### Problem\n\nA person answers and the engine throws the answer away. On a Dependabot update it also loses the update.\n\n### Scope\n\n- The job that takes a person's answer, on any issue or pull request of the autopilot.\n- The sweep's closing of a `dependabot-red` issue whose autopilot stopped.\n\n### Out of scope\n\n- Reopening what was closed already.\n- How the calls to GitHub's API are spent.\n\n### Acceptance criteria\n\nC1: Given an answer of someone who decides while GitHub's API rate limit is spent, when the limit resets within the hour, then the job waits for it and the autopilot goes on.\nC2: Given that who decides cannot be read, when an answer is taken, then the job fails and says that the answer was not taken; it is never read as an answer of someone who does not decide.\nC3: Given an issue of the `dependabot-red` lane whose autopilot stopped, when someone who decides answered after the stop, then the sweep closes neither it nor Dependabot's pull request, and the autopilot goes on with the answer.\nC4: Given the same issue with no answer after the stop, or one of someone who does not decide, when the sweep runs, then it closes both, as today.\nC5: Given that the comments or who decides cannot be read, when the sweep looks at that issue, then it closes nothing and the next sweep looks again.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T02:24:33Z",
+  "policy": "DiluxOne/.github@04b7daa969e8fcbbbcd2351a89ebfa80cf3679b5",
+  "how": "own-bug"
+}
