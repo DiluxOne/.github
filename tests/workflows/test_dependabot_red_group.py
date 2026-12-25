@@ -31,6 +31,11 @@ def load(name):
     return mod
 
 
+def group_key(ap, branch):
+    assert hasattr(ap, "dependabot_group_key"), "the lane reads no group from a Dependabot branch"
+    return ap.dependabot_group_key(branch)
+
+
 def dependabot_pr(number, branch, **kw):
     pr = {"number": number, "title": f"Bump the composer group with {number} updates", "author": {"login": "dependabot[bot]"},
           "state": "OPEN", "headRefName": branch, "headRefOid": "b" * 40, "baseRefName": "main",
@@ -87,12 +92,12 @@ def offline(ap, monkeypatch):
 
 def test_c1_the_group_key_drops_only_dependabots_digest():
     ap = load("autopilot_1525_key")
-    assert ap.dependabot_group_key(OLD) == ap.dependabot_group_key(NEW) == "dependabot/composer/composer"
-    assert ap.dependabot_group_key("dependabot/npm_and_yarn/web/app-deps-0a1b2c3d4e") == "dependabot/npm_and_yarn/web/app-deps"
+    assert group_key(ap, OLD) == group_key(ap, NEW) == "dependabot/composer/composer"
+    assert group_key(ap, "dependabot/npm_and_yarn/web/app-deps-0a1b2c3d4e") == "dependabot/npm_and_yarn/web/app-deps"
     # No digest (a single dependency's update), or not Dependabot's: no group.
-    assert ap.dependabot_group_key("dependabot/npm_and_yarn/lodash-4.17.21") == ""
-    assert ap.dependabot_group_key("feat/12-composer-c15cba939e") == ""
-    assert ap.dependabot_group_key("") == "" and ap.dependabot_group_key(None) == ""
+    assert group_key(ap, "dependabot/npm_and_yarn/lodash-4.17.21") == ""
+    assert group_key(ap, "feat/12-composer-c15cba939e") == ""
+    assert group_key(ap, "") == "" and group_key(ap, None) == ""
 
 
 def test_c1_a_new_red_pull_request_of_an_open_group_is_superseded(monkeypatch):
@@ -166,7 +171,7 @@ def test_c2_with_no_open_issue_of_its_group_the_lane_opens_its_issue(monkeypatch
 def test_c3_two_groups_of_one_ecosystem_each_get_their_own_issue(monkeypatch):
     ap = load("autopilot_1525_c3")
     offline(ap, monkeypatch)
-    assert ap.dependabot_group_key(OTHER) != ap.dependabot_group_key(NEW)
+    assert group_key(ap, OTHER) != group_key(ap, NEW)
     # The composer group's issue open: the wordpress group's red pull request is not superseded by it.
     issue = lane_issue(ap, 102, dependabot_pr(100, OLD))
     other = dependabot_pr(120, OTHER)
