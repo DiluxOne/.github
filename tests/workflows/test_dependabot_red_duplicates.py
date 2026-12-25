@@ -186,9 +186,10 @@ def test_c1_a_closed_duplicates_dependabot_pull_request_takes_its_groups_issue(m
     # Not paired with its closed duplicate (which would close it as unworkable): it takes the kept issue, superseded by its work.
     assert [(p["number"], i) for p, i in pairs] == [(22, None)] and pairs[0][0]["group_issue"]["number"] == 30
     assert ap.dependabot_red_step(PRODUCT, pairs[0][0], FIX, None) == ("supersede", kept["url"])
-    # A duplicate closed unfinished with no lower open one, or stopped, keeps its own pairing, as today.
+    # A duplicate closed unfinished with no lower open one (or only a stopped one), or stopped, keeps its own pairing, as today.
     for issues in ([lane_issue(ap, 34, 22, A2, state="CLOSED", stateReason="NOT_PLANNED")],
+                   [dict(kept, labels=[{"name": "lane:dependabot-red"}, {"name": "needs-human"}]), dup],
                    [kept, lane_issue(ap, 34, 22, A2, state="CLOSED", stateReason="NOT_PLANNED",
                                      labels=[{"name": "lane:dependabot-red"}, {"name": "needs-human"}])]):
         pairs = ap.dependabot_red_items(PRODUCT, fake_gh(issues, [], [], [dep]))
-        assert [(p["number"], i and i["number"]) for p, i in pairs] == [(22, 34)]
+        assert [(p["number"], i and i["number"]) for p, i in pairs if p["number"] == 22] == [(22, 34)]

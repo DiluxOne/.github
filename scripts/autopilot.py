@@ -15997,16 +15997,14 @@ def dependabot_red_items(repo, read=None):
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
                            "--json", "number,url,state,closingIssuesReferences") or "[]")
-    by_pr, groups, lowest = {}, {}, {}
+    by_pr, groups = {}, {}
     for i in sorted(issues, key=lambda i: int(i.get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
         if not m or m.group(1) != DEPENDABOT_LANE:
             continue
         i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
         key = dependabot_group_key(dependabot_issue_branch(i.get("body")))
-        if key and str(i.get("state") or "").upper() == "OPEN":
-            lowest.setdefault(key, i)
-        if (key and key in lowest and lowest[key] is not i and str(i.get("state") or "").upper() == "CLOSED"
+        if (key and key in groups and str(i.get("state") or "").upper() == "CLOSED"
                 and str(i.get("stateReason") or "").upper() == "NOT_PLANNED" and "needs-human" not in _labels(i)):
             # #1718: a duplicate closed for a lower open issue of its group
             # does not close its Dependabot pull request as unworkable: that
