@@ -2,6 +2,17 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.56.5](https://github.com/DiluxOne/.github/releases/tag/v7.56.5) · 2026-12-25
+
+### Fixes
+
+- the release lane asks again for a merge called off ([#1703](https://github.com/DiluxOne/.github/pull/1703))
+- a second review that never ran is recorded as one that blocks ([#1698](https://github.com/DiluxOne/.github/pull/1698))
+
+### Maintenance
+
+- release v7.56.4 ([#1699](https://github.com/DiluxOne/.github/pull/1699))
+
 ## [7.56.4](https://github.com/DiluxOne/.github/releases/tag/v7.56.4) · 2026-12-25
 
 ### Fixes
