@@ -522,8 +522,10 @@ jobs:
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
         run: |
           set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
           dir="$RUNNER_TEMP/placed-central"
-          git init -q "$dir" && git -C "$dir" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$dir" checkout -q FETCH_HEAD || exit 0
+          { git init -q "$dir" && dx_retry git -C "$dir" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$dir" checkout -q FETCH_HEAD && { test ! -f "$dir"/scripts/config-overlay.sh || bash "$dir"/scripts/config-overlay.sh "$dir"; }; } || exit 0
           issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")') || exit 0
           [ -n "$issues" ] || issues=$(python3 "$dir/scripts/autopilot.py" closing-issue) || exit 0
           [ "$(wc -w <<<"$issues")" -eq 1 ] || exit 0
