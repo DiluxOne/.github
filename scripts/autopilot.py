@@ -1111,6 +1111,28 @@ def is_fixed(pattern, path):
     return re.fullmatch(rx, path or "") is not None
 
 
+# #1639: the mark of a criterion of existing behaviour, on its own line of
+# the sealed Spec's tests, after its test: `- C1 → <test> (existing behaviour)`.
+EXISTING_MARK = re.compile(r"\(existing behaviou?r\)\s*$", re.I)
+
+
+def kept_problem(decl, path, pr_type, required, checks, at):
+    """check_problem for a test the pull request keeps unchanged (#1639):
+    "Test first" runs only the files the pull request changes, so it never
+    ran the kept test at PATH and its success proves nothing of it; an
+    entry with no `check:` (which resolves to it) or a check that resolves
+    to it is no proof. Pure."""
+    why = (f"`{TEST_FIRST_CHECK}` runs only the files the pull request changes, not the kept test `{path}`: "
+           "its `test-first:` entry must name the check that runs it (`check:`)")
+    entry = entry_of(decl, path)
+    if entry is not None and not check_alternatives(entry):
+        return why
+    names = check_names(decl, path, pr_type, required)
+    if names and TEST_FIRST_CHECK in names:
+        return why
+    return check_problem(decl, path, pr_type, required, checks, at)
+
+
 def criteria_unmet(body, head_files, changed=None, checks=None, required=None, decl=None, pr_type="", head_sha="", fixed=""):
     """[(id, why)] of the criteria not met (G6). Each criterion's test, named
     in the Spec, must exist at the head and be one of the files the pull
@@ -1123,7 +1145,13 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     file of the fixed change (FIXED, the test repository's pattern, #860)
     is met by being there and changed: it is what the fixed change writes,
     and no check runs it. A red main's old after-merge criterion holds
-    nothing (#1548, issue-schema.py held)."""
+    nothing (#1548, issue-schema.py held). A criterion BODY's own tests
+    line marks as existing behaviour (EXISTING_MARK, #1639) may keep its
+    test unchanged: with CHANGED and CHECKS given, that test, at the head,
+    is met only when a required check that runs it concluded `success`
+    ("Test first", which runs only the changed files, never proves it:
+    kept_problem); the mark is read from BODY, the issue's sealed Spec, never from the
+    pull request."""
     ids = schema.held(body)
     sections, _ = schema.parse(body)
     tests = next((t for h, t in sections if h == "Spec: tests"), "")
@@ -1133,6 +1161,16 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
         line = next((l for l in tests.split("\n") if re.search(rf"\b{i}\b", l)), "")
         paths = [p for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", line) if TESTISH.search(p)]
         present = [p for p in paths if p in head_files and (changed is None or p in changed)]
+        if not present and checks is not None and changed is not None and EXISTING_MARK.search(line):
+            # #1639: the sealed Spec marks the criterion as existing
+            # behaviour; its test, kept unchanged, is met only by a required
+            # check that runs it green at the head.
+            kept = [p for p in paths if p in head_files and p not in changed]
+            problems = [kept_problem(decl, p, pr_type, required, checks, at) for p in kept]
+            if kept and not all(problems):
+                continue
+            unmet.append((i, f"{i}: {problems[0]}" if problems else f"no test at the head for {i}"))
+            continue
         if not present:
             unmet.append((i, f"no test at the head for {i}"))
             continue
@@ -4171,6 +4209,15 @@ def end_ready(mode, pr, draft_, stopped, asked, done, total, prepr_passed):
     return bool(mode != "fix" and pr and draft_ and not stopped and not asked and total and done == total and prepr_passed)
 
 
+def question_verdict(v, open_, stopped=False, asked=False):
+    """The end's verdict while the autopilot's question still waits for its
+    answer (#1709, `open_`: question_open's True): `asked` instead of
+    ready, continue or retry, so the draft is not marked ready and no round
+    follows, unless the run itself stopped or asked. Unread (None) keeps
+    the verdict: mark_ready refuses on it, so it stays a draft. Pure."""
+    return "asked" if open_ is True and not stopped and not asked and v in ("ready", "continue", "retry") else v
+
+
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
                 prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False,
                 silent_streak=None, rounds_left=True, lost_round=0, green=False):
@@ -5168,8 +5215,13 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
     return "", ""
 
 
+# #1709: why the sweep starts nothing while the autopilot's question waits.
+QUESTION_WAITS = "the autopilot asked a question and waits for the answer"
+QUESTION_UNREAD = "whether its question was answered could not be read: nothing starts for it"
+
+
 def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_failed=False, main_moved=False, idle_hours=None, own_failed=False,
-               pr_board=None, head_steps=None):
+               pr_board=None, head_steps=None, asked=False):
     """What a merge into main does for one open autopilot pull request
     (#561 C2, autopilot-sweep.yml): `update` (the bot merges main into one
     that is only behind, ready or a draft (#563), GitHub's update-branch), `continue` (one
@@ -5195,11 +5247,18 @@ def sweep_step(pr, issue_labels=(), runs=0, cap=5, red_closed=False, checks_fail
     unless next-step answers `fix`, so the entry would be marked and no
     round run; its next fix round's apply finds the patch pending. `pr` is
     `gh pr view --json number,isDraft,mergeStateStatus,labels,headRefOid,
-    author,body` as GitHub gives it. Returns (what, why)."""
+    author,body` as GitHub gives it. While the autopilot's question waits
+    for its answer (`asked`, question_open: True, or None when unread),
+    nothing starts (#1709): no round, no re-run, no update; the next step
+    is the maintainer's. Returns (what, why)."""
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in pr.get("labels") or []]
     author = (pr.get("author") or {}).get("login", "") if isinstance(pr.get("author"), dict) else str(pr.get("author") or "")
     if "autopilot" not in labels or author not in BOT_LOGINS:
         return "", "not an autopilot pull request"
+    if asked is None:
+        return "", QUESTION_UNREAD
+    if asked:
+        return "", QUESTION_WAITS
     # #1392: the checks at its head (head_check_steps), draft or ready: a
     # read that failed starts nothing; a fix round is a `continue` whatever
     # main did; a re-run, `rerun` (never in the merge queue, which retries
@@ -7784,7 +7843,10 @@ def notes_text(kind, notes):
 # enforces (scripts/test-first.py) and the review checks too.
 TESTS_LINE = ('one line per criterion: "- C1 → path/to/test-file", a test under the paths the repository declares as tests '
               '(`test-first:` in its .github/review-policy.yml or its kind\'s pack), never a release scenario, a fixture or an expected output: '
-              'the "Test first" check runs it at the base, where it must fail, and at the head')
+              'the "Test first" check runs it at the base, where it must fail, and at the head. A criterion of behaviour that already '
+              'exists and that the change must keep may name its unchanged test as "- C1 → path/to/test-file (existing behaviour)" (#1639): '
+              'G6 then takes it as met when a required check that runs it (its `test-first:` entry\'s `check:`, never "Test first", which runs only the changed files) concluded success at the head; a criterion of new or changed '
+              'behaviour never carries the mark, and its test is added or changed')
 TEST_FIRST_STEP = ("Write its test first, at the path the Spec names, and run it to see it fail on the code as it is: the \"Test first\" check "
                    "runs it at the base, where a fix's test must fail on an assertion and a feature's must fail, and at the head, where it must pass. "
                    "Then implement it.")
@@ -10725,6 +10787,13 @@ A class on html.
            sweep_step(dict(idle_pr, labels=[{"name": "autopilot"}, {"name": "needs-human"}]), idle_hours=99)[0],
            idle_hours(["2026-12-15T12:00:00Z", None], datetime.datetime(2026, 12, 17, 12, 0, tzinfo=datetime.timezone.utc))),
           ("continue", "", "note", 48))
+    check("#1709 C1: while the question waits (or cannot be read) the sweep starts nothing: no round, re-run or update; answered, as before",
+          (sweep_step(idle_pr, idle_hours=48, asked=True), sweep_step(idle_pr, idle_hours=48, asked=None)[0],
+           sweep_step(dict(idle_pr, mergeStateStatus="BEHIND"), asked=True)[0],
+           sweep_step(dict(idle_pr, isDraft=False), head_steps=[{"step": "rerun", "check": "t"}], asked=True)[0],
+           sweep_step(idle_pr, idle_hours=48, asked=False)[0],
+           question_of({"closingIssuesReferences": [{"number": 7, "url": "https://github.com/a/b/issues/7"}]}, "o/r"), question_of({}, "o/r")),
+          (("", QUESTION_WAITS), "", "", "", "continue", ("a/b", "7"), ("o/r", "")))
     legacy_wf = {"sha256": "a" * 64, "id": 1, "comment": "u", "head": "h"}
     check("#1323 C1: a pre-#1305 workflows entry gets one continue from the sweep on a draft; a ready one, a new entry, a swept one or needs-human none",
           (workflows_legacy(legacy_wf), workflows_legacy(dict(legacy_wf, patch_b64="eA==")), workflows_legacy(None),
@@ -12390,11 +12459,42 @@ Clamp the value in Sum::add.
     dep_fix = [{"step": "fix", "check": "unit", "why": "`unit` failed twice"}]
     check("#1392 C8 dependabot_red_step: re-run, then open its issue, then supersede or close; never here, never a person's",
           [dependabot_red_step("o/r", dep, [{"step": "rerun", "why": "x"}], None)[0], dependabot_red_step("o/r", dep, dep_fix, None)[0],
-           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u"}]})[0],
+           dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u", "changedFiles": 2}]})[0],
            dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
            dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
           ["rerun", "open", "supersede", "close", "", ""])
-    lane_i = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
+    check("#1654 dependabot_red_step: only a pull request that changes files supersedes; an empty or unread one leaves it open",
+          [dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u", "changedFiles": n}]})[0]
+           for n in (1, 0, None, True, -1, "2")]
+          + [dependabot_red_step("o/r", dep, dep_fix, {"state": "CLOSED", "stateReason": "COMPLETED", "prs": [{"state": "MERGED", "url": "u", "changedFiles": 0}]})[0]],
+          ["supersede", "", "", "", "", "", ""])
+    check("#1525 dependabot_group_key: a group's branch less its digest; none without it",
+          [dependabot_group_key("dependabot/composer/composer-c15cba939e"), dependabot_group_key("dependabot/composer/composer-a9330080aa"),
+           dependabot_group_key("dependabot/composer/wordpress-0123456789"), dependabot_group_key("dependabot/npm_and_yarn/lodash-4.17.21"),
+           dependabot_group_key(None)],
+          ["dependabot/composer/composer", "dependabot/composer/composer", "dependabot/composer/wordpress", "", ""])
+    grp = {"number": 30, "url": "https://github.com/o/r/issues/30", "prs": []}
+    check("#1525 dependabot_red_step: still red with its group's issue open, superseded by its work; re-runs first",
+          [dependabot_red_step("o/r", dict(dep, group_issue=grp), dep_fix, None),
+           dependabot_red_step("o/r", dict(dep, group_issue=dict(grp, prs=[{"state": "OPEN", "url": "https://github.com/o/r/pull/31"}])), dep_fix, None),
+           dependabot_red_step("o/r", dict(dep, group_issue=grp), [{"step": "rerun", "why": "x"}], None)[0]],
+          [("supersede", grp["url"]), ("supersede", "https://github.com/o/r/pull/31"), "rerun"])
+    dup_body = lambda n, b: f"{DEPENDABOT_MARK.format(number=n)}\nstart from its branch `{b}`"
+    dup_i = [{"number": n, "state": "OPEN", "labels": ["lane:dependabot-red"] + extra, "assignees": who, "url": f"https://github.com/o/r/issues/{n}",
+              "body": dup_body(n - 10, b)} for n, b, extra, who in
+             ((30, "dependabot/composer/composer-c15cba939e", [], []), (34, "dependabot/composer/composer-a9330080aa", [], []),
+              (36, "dependabot/composer/composer-0123456789", ["claimed"], []), (38, "dependabot/composer/composer-abcdef0123", [], []),
+              (40, "dependabot/composer/wordpress-0123456789", [], []), (42, "dependabot/npm_and_yarn/lodash-4.17.21", [], []))]
+    dup_mine = [{"number": 35, "state": "OPEN", "closingIssuesReferences": [{"number": 34}]},
+                {"number": 39, "state": "OPEN", "isInMergeQueue": True, "closingIssuesReferences": [{"number": 38}]}]
+    check("#1718 dependabot_red_duplicates: the lowest of a group kept; the others closed with their open pull request; never a held, "
+          "queued, lone or ungrouped one, nor any under a stopped lowest",
+          [[(g["kept"]["number"], [(i["number"], [p["number"] for p in ps]) for i, ps in g["close"]]) for g in dependabot_red_duplicates(dup_i, dup_mine)],
+           dependabot_red_duplicates([dict(dup_i[0], labels=["needs-human"])] + dup_i[1:], dup_mine),
+           "https://github.com/o/r/issues/30" in dependabot_red_duplicate_comment(dup_i[0]),
+           "#30" in dependabot_red_duplicate_comment(dict(dup_i[0], url="javascript:x"))],
+          [[(30, [(34, [35])])], [], True, True])
+    lane_i ={"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
     check("#1429 C1 dependabot_red_accept_step: accept an unsealed one, start a sealed one once; never one taken or unread",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (True, "open"))[0],
            dependabot_red_accept_step(dict(lane_i, seal="match"), (True, "open"))[0],
@@ -14561,7 +14661,13 @@ def mark_ready(repo, pr, number, text, agent=True):
     starts the review, the board refreshed. "" once ready, else why not
     (it stays, or is again, a draft). The end (`agent` false) never
     readies a reproduced bug: its test's proof in the sandbox is the
-    agent's `finish ready` (agent_helper), which the end did not run."""
+    agent's `finish ready` (agent_helper), which the end did not run.
+    While the autopilot's question waits for its answer, or whether it does
+    cannot be read (#1709, question_open), it refuses first, before any
+    other read or write, and names the question again on both boards."""
+    if question_open(repo, number, pr) is not False:
+        ask_waits(repo, (pr, number))
+        return f"Not ready: the autopilot's question on #{number} waits for a maintainer's answer."
     body = pr_json(repo, pr, "body")["body"]
     done, total = progress(body)
     if total == 0 or done < total:
@@ -14880,6 +14986,48 @@ def main_red_retry_apply(repo, pr, issue, read=None):
     if "needs-human" in labels:
         read("pr", "edit", str(pr), "--repo", repo, "--remove-label", "needs-human")
     return what, why
+
+
+def question_open(repo, number, pr=None, labels=None):
+    """Whether the autopilot's question on issue NUMBER still waits for an
+    answer (#1709): its board's `asked` (or the label of one not migrated
+    yet), with no `answered` and no comment by someone who decides
+    (org.yml's maintainers, as ask_waits names them) on the issue or on
+    its pull request PR after it, waiting.py's `asked`, the rule the boards
+    use. The comments are read only when the board holds an `asked` date;
+    `labels`, the issue's when the caller already has them. True or False;
+    None when it cannot be read (a board edited by hand, a failed read):
+    the callers hold, never start."""
+    if not str(number or "").isdigit():
+        return False
+    try:
+        state, intact = board_state(repo, number)
+        if not intact:
+            return None
+        when = state.get("asked")
+        dated = isinstance(when, str) and bool(when) and not state.get("answered")
+        item, also = {"labels": {"nodes": [{"name": str(n)} for n in labels or ()]}}, []
+        if dated or labels is None:
+            issue = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments,labels"))
+            item = {"labels": {"nodes": issue.get("labels") or []}, "comments": {"nodes": issue.get("comments") or []}}
+        if dated and str(pr or "").isdigit():
+            got = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "comments"))
+            also.append({"comments": {"nodes": got.get("comments") or []}})
+        waiting = _load("waiting_question", "waiting.py")
+        return bool(waiting.asked(item, state, org.MAINTAINERS, also))
+    except Exception as err:  # noqa: BLE001  unread holds: it fails closed
+        print(f"::warning::{repo}#{number}: whether its question was answered could not be read ({str(err)[:200]})", file=sys.stderr)
+        return None
+
+
+def question_of(pr, repo):
+    """(repository, issue number) of the issue an autopilot pull request
+    closes (`closingIssuesReferences`, as red_closed_of reads it), or
+    (repo, "") when it closes none. Pure."""
+    closes = ((pr or {}).get("closingIssuesReferences") or [{}])[0] or {}
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)$", str(closes.get("url") or ""))
+    n = str(closes.get("number") or (m.group(2) if m else "") or "")
+    return (m.group(1) if m else repo), (n if n.isdigit() else "")
 
 
 def red_closed_of(pr, repo, issue_labels=()):
@@ -15682,8 +15830,10 @@ def _too_old_apply(repo, pr, head, old, state, call, board, renew):
 # branch; its pull request supersedes Dependabot's, which the sweep closes
 # with a link to it. When it cannot (its run stops, or the issue closes
 # unfinished), the sweep closes Dependabot's, the issue and the autopilot's
-# own with the reason and what would let the version in. Dependabot's
-# branch is never pushed to.
+# own with the reason and what would let the version in. Only a pull
+# request that changes files supersedes Dependabot's (#1654): the empty
+# draft opened from the Spec, or one whose files could not be read, does
+# not. Dependabot's branch is never pushed to.
 DEPENDABOT_LANE = "dependabot-red"
 DEPENDABOT_CENTRAL = org.CENTRAL
 DEPENDABOT_MARK = "<!-- dx-lane: dependabot-red pr: {number} -->"
@@ -15705,14 +15855,49 @@ def is_dependabot(pr):
     return who in ("dependabot", "dependabot[bot]", "app/dependabot")
 
 
+def dependabot_group_key(branch):
+    """The group of a Dependabot pull request's BRANCH (#1525): its name
+    less the `-<10 hex>` digest Dependabot ends a grouped update's branch
+    with (`dependabot/<ecosystem>/[<directory>/]<group>-<digest>`), which
+    changes with every new version set; "" for a branch without it. Pure."""
+    m = re.fullmatch(r"(dependabot/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+?)-[0-9a-f]{10}", str(branch or ""))
+    return m.group(1) if m else ""
+
+
+def dependabot_issue_branch(body):
+    """The Dependabot branch a lane issue's BODY names (dependabot_red_issue's
+    "start from its branch `<branch>`"), or "" (#1525). Pure."""
+    m = re.search(r"start from its branch `(dependabot/[^`\s]+)`", str(body or ""))
+    return m.group(1) if m else ""
+
+
+def dependabot_group_link(issue):
+    """The link to a group's lane issue's work (#1525): the autopilot's open
+    or merged pull request of it, else the issue's URL. Pure."""
+    mine = [p for p in (issue or {}).get("prs") or [] if isinstance(p, dict) and str(p.get("state") or "").upper() in ("OPEN", "MERGED")]
+    return (mine[0].get("url") if mine else "") or (issue or {}).get("url") or f"#{(issue or {}).get('number')}"
+
+
+def dependabot_red_files(pr):
+    """The number of files the autopilot's pull request PR changes (its
+    `changedFiles`, #1654), or -1 when it could not be read: missing, not
+    an int (a bool is not one) or negative. Pure."""
+    n = (pr or {}).get("changedFiles")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else -1
+
+
 def dependabot_red_step(repo, pr, head_steps, issue):
     """(what, why) for a Dependabot pull request PR of REPO (#1392 C8):
     `rerun` while its red checks have re-runs left (HEAD_STEPS,
     head_check_steps' answer at its head); `open` the lane's issue once one
-    is still red after them; `supersede` it (closed with a link) once the
+    is still red after them, or `supersede` it then with the link to the
+    work of its group's open lane issue (PR's `group_issue`, #1525);
+    `supersede` it (closed with a link) once the
     autopilot's own pull request of that issue (ISSUE, the open or closed
     one that names it: number, url, state, stateReason, labels, prs, stop)
-    is open or merged; `close` it with the issue when the autopilot cannot
+    is open or merged and changes files (its `changedFiles`, #1654): while
+    it changes none, or they could not be read, "" and the next sweep looks
+    again; `close` it with the issue when the autopilot cannot
     (its stop, `needs-human`, or the issue closed unfinished); "" for
     nothing, with why. Never in the organisation's own repository, never a
     pull request Dependabot did not open. Pure."""
@@ -15730,7 +15915,16 @@ def dependabot_red_step(repo, pr, head_steps, issue):
             why = " ".join(str(issue.get("stop") or "").split())[:600] or f"its issue {where} was closed unfinished"
             return "close", why
         if mine:
-            return "supersede", mine[0].get("url") or where
+            # #1654: only a pull request that changes files carries the
+            # update; an empty draft, or one whose files could not be read,
+            # leaves Dependabot's open, and the next sweep looks again.
+            carries = [p for p in mine if dependabot_red_files(p) > 0]
+            if carries:
+                return "supersede", carries[0].get("url") or where
+            empty = [p for p in mine if dependabot_red_files(p) == 0]
+            if empty:
+                return "", f"its pull request {empty[0].get('url') or where} changes no files yet"
+            return "", f"the files of its pull request {mine[0].get('url') or where} could not be read"
         if closed:
             return "supersede", where
         return "", f"the autopilot works it on {where}"
@@ -15742,6 +15936,10 @@ def dependabot_red_step(repo, pr, head_steps, issue):
         return "", f"its checks could not be read ({bad[0].get('why')}): nothing starts"
     fix = [s for s in steps if s.get("step") == "fix"]
     if fix:
+        group = (pr or {}).get("group_issue")
+        if group:
+            # #1525: its group's lane issue is open already; its work takes this update's place.
+            return "supersede", dependabot_group_link(group)
         return "open", "; ".join(str(s.get("why") or f"`{s.get('check')}` is red") for s in fix) + ", after its re-runs"
     if any(s.get("step") == "rerun" for s in steps):
         return "rerun", "; ".join(str(s.get("why")) for s in steps if s.get("step") == "rerun")
@@ -15814,8 +16012,9 @@ def stop_reason_of(comments):
 
 def dependabot_red_items(repo, read=None):
     """What `dependabot-red` acts on (#1392 C8): [(pr, issue)], each open
-    Dependabot pull request with the lane's issue that names it (or None),
-    and each lane issue stopped or closed unfinished whose Dependabot pull
+    Dependabot pull request with the lane's issue that names it (or None;
+    then its `group_issue`, the open lane issue of its group, when there is
+    one, #1525), and each lane issue stopped or closed unfinished whose Dependabot pull
     request is no longer open (the autopilot's own to close). Raised when a
     list cannot be read."""
     read = read or gh
@@ -15823,15 +16022,29 @@ def dependabot_red_items(repo, read=None):
     issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
                              "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
     mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
-                           "--json", "number,url,state,closingIssuesReferences") or "[]")
-    by_pr = {}
+                           "--json", "number,url,state,closingIssuesReferences,changedFiles") or "[]")
+    by_pr, groups = {}, {}
     for i in sorted(issues, key=lambda i: int(i.get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
         if not m or m.group(1) != DEPENDABOT_LANE:
             continue
         i["prs"] = [p for p in mine if any(int(r.get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+        key = dependabot_group_key(dependabot_issue_branch(i.get("body")))
+        if (key and key in groups and str(i.get("state") or "").upper() == "CLOSED"
+                and str(i.get("stateReason") or "").upper() == "NOT_PLANNED" and "needs-human" not in _labels(i)):
+            # #1718: a duplicate closed for a lower open issue of its group
+            # does not close its Dependabot pull request as unworkable: that
+            # one takes the group's issue, and is superseded by its work.
+            continue
         by_pr[int(m.group(2))] = i
+        # #1525: the lowest open lane issue of each group, not stopped.
+        if key and key not in groups and str(i.get("state") or "").upper() == "OPEN" and "needs-human" not in _labels(i):
+            groups[key] = i
     out = [(p, by_pr.pop(int(p["number"]), None)) for p in prs]
+    for p, i in out:
+        group = groups.get(dependabot_group_key(p.get("headRefName"))) if i is None else None
+        if group:
+            p["group_issue"] = group
     for _, i in out:
         # #1429: the open lane issue the autopilot has not taken yet, with
         # its seal and board, for its hand-off (dependabot_red_accept_step).
@@ -15846,6 +16059,105 @@ def dependabot_red_items(repo, read=None):
         if "needs-human" in _labels(i) and str(i.get("state") or "").upper() == "OPEN":
             out.append(({"number": number, "author": {"login": "app/dependabot"}, "state": "CLOSED"}, i))
     return out
+
+
+def dependabot_red_duplicates(issues, mine):
+    """The duplicate lane issues of each Dependabot group (#1718): ISSUES,
+    the lane's issues (number, state, labels, assignees, url, body), and
+    MINE, the autopilot's pull requests (number, url, state,
+    isInMergeQueue, closingIssuesReferences). Per group of two or more open
+    issues (dependabot_group_key of the branch the body names; none without
+    one, C4): {"key", "kept": the lowest open one (C1), "close": [(issue,
+    its open autopilot pull requests to close, C2)]}. None of a group whose
+    lowest carries `needs-human` (C5); never a duplicate a person holds,
+    or whose autopilot pull request merged or is in the merge queue (C3).
+    Pure."""
+    groups = {}
+    for i in sorted(issues or [], key=lambda i: int(i.get("number") or 0)):
+        m = autonomy.DEPENDABOT_MARKER.search(i.get("body") or "")
+        if not m or m.group(1) != DEPENDABOT_LANE or str(i.get("state") or "").upper() != "OPEN":
+            continue
+        key = dependabot_group_key(dependabot_issue_branch(i.get("body")))
+        if key:
+            groups.setdefault(key, []).append(i)
+    out = []
+    for key, group in groups.items():
+        # C5: a stopped lowest (`needs-human`) holds its whole group; it is
+        # never passed over for the next one.
+        if len(group) < 2 or "needs-human" in _labels(group[0]):
+            continue
+        kept, close = group[0], []
+        for i in group[1:]:
+            prs = [p for p in mine or [] if isinstance(p, dict)
+                   and any(int((r or {}).get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+            # C3: never one a person holds (a claim, a person assigned), nor
+            # one whose autopilot pull request merged or is in the queue.
+            people = [str((a.get("login") if isinstance(a, dict) else a) or "") for a in i.get("assignees") or []]
+            if held_by({"labels": _labels(i), "assignees": people}, []) or any(
+                    str(p.get("state") or "").upper() == "MERGED" or p.get("isInMergeQueue") for p in prs):
+                continue
+            close.append((i, [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]))
+        if close:
+            out.append({"key": key, "kept": kept, "close": close})
+    return out
+
+
+def dependabot_red_duplicate_comment(kept):
+    """The comment on a duplicate lane issue, and on the autopilot's pull
+    request of it, when the sweep closes them (#1718): closed as a
+    duplicate of KEPT (its group's lowest open issue), with its full URL,
+    and the AI line. Pure."""
+    url = str((kept or {}).get("url") or "")
+    link = url if re.fullmatch(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/\d+", url) else f"#{int((kept or {}).get('number') or 0)}"
+    return (f"Closed as a duplicate of {link}: it takes the same Dependabot group's update, and the autopilot works it there "
+            f"(the `{DEPENDABOT_LANE}` lane). Closed by the engine; no branch was deleted or pushed to.\n\n{AI_LINE}")
+
+
+def dependabot_red_dedupe(repo, apply=False, read=None):
+    """Close the duplicate lane issues of each group of REPO (#1718,
+    dependabot_red_duplicates): each one's open autopilot pull request
+    first, never its branch (no --delete-branch), then the issue, as not
+    planned, with a link to the one kept. One line per act on stdout;
+    returns the acts that failed. Raised when a list cannot be read."""
+    read = read or gh
+    failed = []
+    issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
+                             "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
+    mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
+                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+    # `gh pr list` has no isInMergeQueue: it is read from GraphQL for each
+    # open pull request the sweep would close (QUEUED_QUERY), and one that
+    # cannot be read counts as queued, so it is left (C3).
+    owner, _, name = str(repo).partition("/")
+    wanted = {int(p.get("number") or 0) for g in dependabot_red_duplicates(issues, mine) for _, prs in g["close"] for p in prs}
+    for p in mine if isinstance(mine, list) else []:
+        if isinstance(p, dict) and int(p.get("number") or 0) in wanted:
+            try:
+                data = json.loads(read("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}",
+                                       "-F", f"p={p['number']}"))
+                p["isInMergeQueue"] = bool(data["data"]["repository"]["pullRequest"]["isInMergeQueue"])
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::{repo}#{p['number']}: whether it is in the merge queue could not be read ({str(err)[:200]}); it is left open.")
+                p["isInMergeQueue"] = True
+    for g in dependabot_red_duplicates(issues, mine):
+        kept = g["kept"]
+        if not kept.get("url"):
+            kept = dict(kept, url=f"https://github.com/{repo}/issues/{kept.get('number')}")
+        text = dependabot_red_duplicate_comment(kept)
+        for issue, prs in g["close"]:
+            n = issue.get("number")
+            print(f"{repo}#{n}: duplicate of #{kept.get('number')} ({g['key']}): closed with "
+                  + ", ".join([f"#{p.get('number')}" for p in prs] + ["its issue"]))
+            if not apply:
+                continue
+            try:
+                for p in prs:
+                    read("pr", "close", str(p["number"]), "--repo", repo, "--comment", text)
+                read("issue", "close", str(n), "--repo", repo, "--reason", "not planned", "--comment", text)
+            except (RuntimeError, OSError, KeyError) as err:
+                print(f"::warning::{repo}#{n}: closing it as a duplicate failed ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+    return failed
 
 
 def dependabot_red_busy(repo, number, read):
@@ -16152,14 +16464,23 @@ def dependabot_red_apply(repo, apply=False, read=None):
     if repo.split("/", 1)[-1].lower() == DEPENDABOT_CENTRAL.split("/", 1)[-1].lower():
         print(f"{repo}: the organisation's own; no lane takes its Dependabot pull requests.")
         return failed
+    # #1718: the duplicate lane issues of a group close first, whether the
+    # lane is open or not: this starts nothing, it only closes what another
+    # issue of the same group already does.
+    failed += dependabot_red_dedupe(repo, apply, read)
     ok, why_open = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
     if not ok:
         # #1429 C3: no issue opened, no check re-run, none accepted; the
         # lane's open issues still say why, once.
         print(f"{repo}: {why_open}: no red Dependabot pull request is taken.")
+    opened = {}
     for pr, issue in dependabot_red_items(repo, read):
         n = pr.get("number")
         steps = []
+        key = dependabot_group_key(pr.get("headRefName"))
+        if issue is None and not pr.get("group_issue") and key in opened:
+            # #1525: a second of a group whose issue this pass opened.
+            pr["group_issue"] = opened[key]
         if not ok and not (issue and "seal" in issue):
             continue
         if issue is None:
@@ -16218,6 +16539,8 @@ def dependabot_red_apply(repo, apply=False, read=None):
                     raise RuntimeError(f"the issue opened could not be read back ({inline_text(made, 120)})")
                 fresh = {"number": int(got_n.group(1)), "state": "OPEN", "labels": [f"lane:{DEPENDABOT_LANE}"], "prs": [],
                          "seal": "unsealed", "board": {}}
+                if key:
+                    opened[key] = {"number": fresh["number"], "url": made.strip(), "prs": []}
                 act, act_why = dependabot_red_accept_step(fresh, (ok, why_open))
                 print(f"{repo}#{fresh['number']}: {act or 'nothing'}: {act_why}")
                 dependabot_red_hand_off(repo, fresh, act, act_why, n, read)
@@ -17409,7 +17732,13 @@ def main(argv):
         # main_moved (main has commits its head lacks), read by the sweep.
         # #1304 C6: head_at, board_at, issue_board_at, the dates its idle
         # time is read from. #1323 C1: pr_board, the pull request's board.
+        # #1709: the question still waiting on the issue it closes holds
+        # it; with no closing issue, nobody was asked.
+        there, issue_n = question_of(got.get("pr") or {}, repo)
+        asked = question_open(there, issue_n, (got.get("pr") or {}).get("number"),
+                              [str(n) for n in got.get("issue_labels") or []]) if issue_n else False
         what, why = sweep_step(got.get("pr") or {}, got.get("issue_labels") or [], red_closed=red_closed_of(got.get("pr") or {}, repo, got.get("issue_labels") or []),
+                               asked=asked,
                                checks_failed=got.get("checks_failed") is True, main_moved=got.get("main_moved") is True,
                                own_failed=got.get("own_failed") is True,
                                idle_hours=idle_hours([got.get("head_at"), got.get("board_at"), got.get("issue_board_at")]),
@@ -18446,6 +18775,15 @@ def main(argv):
             # #1377: the pull request merged while the round worked: no
             # round follows; the issue says what was left out.
             v = "stopped"
+        if pr and number and question_verdict(v, True, stopped, asked) != v:
+            # #1709: a round that started while the question waited (or one
+            # asked meanwhile) ends on it: the draft stays one, no round
+            # follows, and both boards name the question again.
+            open_ = question_open(repo, number, pr)
+            if question_verdict(v, open_, stopped, asked) != v:
+                v = "asked"
+                print(f"The autopilot's question on #{number} still waits for a maintainer's answer: #{pr} stays as it is (#1709).")
+                ask_waits(repo, (pr, number))
         refused_ready = ""
         # #1304: a workflow patch is on the board: the draft stays one, and
         # the `workflows` job after this checks the patch, pushes it or

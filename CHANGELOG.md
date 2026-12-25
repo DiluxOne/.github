@@ -2,6 +2,54 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.57.2](https://github.com/DiluxOne/.github/releases/tag/v7.57.2) · 2026-12-25
+
+### Fixes
+
+- a Dependabot update is closed for a pull request with no change ([#1721](https://github.com/DiluxOne/.github/pull/1721))
+
+### Maintenance
+
+- release v7.57.1 ([#1722](https://github.com/DiluxOne/.github/pull/1722))
+
+## [7.57.1](https://github.com/DiluxOne/.github/releases/tag/v7.57.1) · 2026-12-25
+
+### Fixes
+
+- duplicate Dependabot issues of one group stay open ([#1719](https://github.com/DiluxOne/.github/pull/1719))
+
+## [7.57.0](https://github.com/DiluxOne/.github/releases/tag/v7.57.0) · 2026-12-25
+
+### Features
+
+- a test that proves what worked still works counts as no test ([#1715](https://github.com/DiluxOne/.github/pull/1715))
+
+### Fixes
+
+- a stale shared-files pull request is never brought up to date ([#1712](https://github.com/DiluxOne/.github/pull/1712))
+
+### Maintenance
+
+- release v7.57.0 ([#1720](https://github.com/DiluxOne/.github/pull/1720))
+- release v7.56.7 ([#1716](https://github.com/DiluxOne/.github/pull/1716))
+
+## [7.56.7](https://github.com/DiluxOne/.github/releases/tag/v7.56.7) · 2026-12-25
+
+### Fixes
+
+- a Dependabot update reopened under a new pull request is worked tw… ([#1713](https://github.com/DiluxOne/.github/pull/1713))
+- a push is lost when GitHub does not see yet the tree it just made ([#1711](https://github.com/DiluxOne/.github/pull/1711))
+
+### Maintenance
+
+- release v7.56.6 ([#1714](https://github.com/DiluxOne/.github/pull/1714))
+
+## [7.56.6](https://github.com/DiluxOne/.github/releases/tag/v7.56.6) · 2026-12-25
+
+### Fixes
+
+- the sweep goes on past a question nobody answered ([#1710](https://github.com/DiluxOne/.github/pull/1710))
+
 ## [7.56.5](https://github.com/DiluxOne/.github/releases/tag/v7.56.5) · 2026-12-25
 
 ### Fixes
@@ -11,6 +59,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.56.5 ([#1707](https://github.com/DiluxOne/.github/pull/1707))
 - release v7.56.4 ([#1699](https://github.com/DiluxOne/.github/pull/1699))
 
 ## [7.56.4](https://github.com/DiluxOne/.github/releases/tag/v7.56.4) · 2026-12-25

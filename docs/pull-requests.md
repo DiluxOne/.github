@@ -172,7 +172,17 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    A continue that starts no round says why on the item's board, and what
    the next step is (#1304), and the hourly sweep picks up a draft with no
    round, no commit and no board change for 48 hours: a counted round, or
-   the reason on its board. A change it makes under `.github/workflows/`
+   the reason on its board. While the autopilot's question waits for a
+   maintainer's answer (#1709: `asked` on the issue's board, no `answered`,
+   and no comment by someone who decides after it), the hourly sweep starts
+   nothing on its pull request, whatever it shows (a red check at its head,
+   an idle draft, a draft behind main): no round, no re-run, no update, and
+   the board keeps waiting on the question. One whose question cannot be
+   read is held the same way until the next sweep. Once a maintainer
+   answers in words, the round starts as before. A round's end with the
+   question still open keeps the draft a draft, and names the question
+   again on both boards; marking it ready refuses while the question waits.
+   A change it makes under `.github/workflows/`
    is checked and pushed by the engine itself when it widens nothing
    (`no-widening.py workflow-patch`); one that widens is not pushed, and
    its next round gets the widening to drop. No person is asked for it.
@@ -249,7 +259,15 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    did not write the code, found every acceptance criterion of the issue met
    at this head (G6, #193: the brief carries them, its record keeps the
    verdict), the Spec is complete and every criterion's test is a test
-   file the pull request adds or changes; for a reproduced bug, the
+   file the pull request adds or changes (but for a criterion the sealed
+   Spec marks as existing behaviour on its own tests line, `- C1 → <test>
+   (existing behaviour)`, #1639: its test, kept unchanged at the head, is
+   met when a required check that runs it concluded success there, the
+   check its `test-first:` entry names in `check:`, never "Test first",
+   which runs only the files the pull request changes; the
+   mark is read from the issue's Spec alone, never from the pull request,
+   and a criterion of new or changed behaviour never carries it); for a
+   reproduced bug, the
    reproduction test is in it with the SHA-256 the PRD sealed (the test that
    failed before; the autopilot ran it only in the sandbox, where it must
    pass before the pull request is ready, and the pull request's own checks

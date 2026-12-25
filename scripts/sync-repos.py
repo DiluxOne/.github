@@ -68,7 +68,14 @@ archived and not excluded in repos.yml:
             and `lane:org-sync`, and the autonomy policy accepts it (and may
             merge its pull request) with no person (policy/autonomy.yml,
             lane org-sync, #155); otherwise the maintainer accepts the issue
-            and merges, like any other change.
+            and merges, like any other change. Its own open pull request is
+            judged first (#1708): one with a commit not of dilux-bot is left
+            as it is, saying whose; one whose files are what a run writes
+            now, from the sources its issue's marker names, stays open, as
+            does one whose sources cannot be read (a warning); any
+            other is replaced, a new issue and pull request first, then the
+            old pull request and its issue closed with a comment that links
+            the new one (none closed when the new one cannot be opened).
   dependabot  .github/dependabot.yml, written from the template of the
             repository's kind (kinds/<kind>/dependabot.yml, else
             policy/dependabot.default.yml) with only the ecosystems it has
@@ -1288,8 +1295,11 @@ def sync_files(repo, conf, block, dry, part="files"):
         return
     suffix = {"files": "-org-shared-files", "dependabot": "-org-dependabot", "pre-pr": "-org-pre-pr"}[part]
     what = {"files": "shared files", "dependabot": "Dependabot file", "pre-pr": "make pre-pr"}[part]
-    # One open: its description written again when it is an older run's (#1643).
-    if open_sync_pr(full, suffix, dry) is not None:
+    # One open: its description written again when it is an older run's
+    # (#1643). The shared files' one is judged first against what a run
+    # writes now, and replaced when it is stale (#1708).
+    pending = open_sync_pr(full, suffix, dry, refresh=part != "files")
+    if pending is not None and part != "files":
         print(f"  a pull request for the {what} is already open; skipped")
         return
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
@@ -1355,6 +1365,9 @@ def sync_files(repo, conf, block, dry, part="files"):
                 got = with_block(have, readme, README_START, README_END, "README.md", "dx:dev-build", at_end=True)
                 if got != have:
                     wanted["README.md"] = got
+    if pending is not None:
+        replace_shared_files(repo, default, pending, wanted, conf, block, dry)
+        return
     if not wanted:
         print(f"  {'files' if part == 'files' else what} in step")
         return
@@ -1387,12 +1400,156 @@ def sync_files(repo, conf, block, dry, part="files"):
                     "chore/{}-org-dependabot", "chore: keep the organisation's Dependabot configuration in step", pr_body,
                     "chore: keep {} in step with the organisation", mode="dependabot")
         return
+    open_shared_files(repo, default, wanted)
+
+
+def open_shared_files(repo, default, wanted, exclude=()):
+    """The shared files' issue and pull request (open_change), reusing no
+    open issue numbered in EXCLUDE: (issue number, pull request URL)."""
     body = prd("The organisation keeps some files the same in every repository, because GitHub reads them only from "
-               f"the repository: {changed} differ here from DiluxOne/.github (repos.yml, agents-block.md).", wanted)
-    pr_body = ""
-    open_change(repo, default, wanted, "Keep the organisation's shared files in step", body,
-                "chore/{}-org-shared-files", "chore: keep the organisation's shared files in step", pr_body,
-                "chore: keep {} in step with the organisation", mode="files")
+               f"the repository: {', '.join(wanted)} differ here from DiluxOne/.github (repos.yml, agents-block.md).", wanted)
+    return open_change(repo, default, wanted, SHARED_TITLE, body,
+                       "chore/{}-org-shared-files", "chore: keep the organisation's shared files in step", "",
+                       "chore: keep {} in step with the organisation", mode="files", exclude=exclude)
+
+
+SHARED_TITLE = "Keep the organisation's shared files in step"
+# The logins of the organisation's App's commits, as GitHub's REST API
+# names them (org.yml `bot`, read by org.py).
+BOT_LOGINS = (org.BOT, org.APP)
+
+
+def files_sources(sha):
+    """What a files run writes from at DiluxOne/.github's commit SHA:
+    {"files": repos.yml's `files`, "agents-block.md": its text}. A commit
+    this checkout lacks (org-drift.yml's is shallow: HEAD alone) is fetched
+    from its origin first (#1708). None when they still do not read: the
+    caller cannot tell, and leaves the pull request as it is."""
+    def git(*args):
+        return subprocess.run(["git", "-C", CENTRAL, *args], capture_output=True, text=True)
+
+    def show(path):
+        out = git("show", f"{sha}:{path}")
+        return out.stdout if out.returncode == 0 else None
+    if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        return None
+    if git("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", sha)
+    conf, block = show("repos.yml"), show("agents-block.md")
+    if conf is None or block is None:
+        return None
+    try:
+        data = autonomy.parse_text(conf)
+    except ValueError:
+        return None
+    return {"files": data.get("files"), "agents-block.md": block} if isinstance(data, dict) else None
+
+
+def sync_issue(view):
+    """The number of the issue a sync pull request (VIEW, `gh pr view`)
+    closes: its `Closes #<n>` line, else its branch's; None when neither."""
+    m = re.search(r"^Closes #([0-9]+)$", (view.get("body") or "").replace("\r", ""), re.M) \
+        or re.match(r"^[a-z]+/([0-9]+)-org-", view.get("headRefName") or "")
+    return m.group(1) if m else None
+
+
+def stale_shared_files(full, pr, wanted, conf, block):
+    """`keep`, `foreign <why>`, `unsure <why>` or `stale <why>` for the open shared-files
+    pull request PR (a row of `gh pr list`, or its `gh pr view`) of FULL
+    (#1708). Foreign, judged first, when a commit's author is not
+    dilux-bot (BOT_LOGINS). Stale when the paths it changes are not
+    exactly WANTED's or a file's text at its head is not WANTED's, or when the marker of the
+    issue it closes names a commit whose sources (files_sources) differ
+    from CONF and BLOCK, by the lane's own test
+    (autonomy.files_sources_differ); an issue with no marker is judged on
+    its files alone; unsure when that commit's sources cannot be read
+    (left open). A read of GitHub that fails raises."""
+    view = pr if "files" in pr else json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
+                                                  "--json", "files,body,headRefName,number").stdout)
+    # A person's commit (or a pull request a person opened, which carries
+    # theirs): never closed, written again or replaced. The login is
+    # GitHub's account, never text of the commit; REST names an App's
+    # commits by its login (dilux-bot[bot]), which GraphQL leaves empty.
+    rows = gh("api", "--paginate", f"repos/{full}/pulls/{view['number']}/commits",
+              "--jq", '.[] | [(.author.login // ""), (.commit.author.name // "")] | @tsv').stdout
+    for row in rows.splitlines():
+        login, _, name = row.partition("\t")
+        if login not in BOT_LOGINS:
+            return f"foreign: a commit of @{login}" if login else f"foreign: a commit of {name or 'someone'}, with no GitHub login"
+    paths = sorted({f.get("path") for f in view.get("files") or []})
+    if paths != sorted(wanted):
+        return f"stale: it changes {', '.join(paths) or 'nothing'}, and a run writes {', '.join(wanted) or 'nothing'} now"
+    for path in paths:
+        if read_at(full, view["headRefName"], path) != wanted[path]:
+            return f"stale: its {path} is not what a run writes now"
+    number = sync_issue(view)
+    if number is not None:
+        issue = json.loads(gh("issue", "view", number, "--repo", full, "--json", "body").stdout)
+        m = autonomy.SYNC_MARKER.search(issue.get("body") or "")
+        if m and m.group(2) == "files":
+            then = files_sources(m.group(3))
+            if then is None:
+                # A read that fails is no verdict: closing a current pull
+                # request on it would replace it on every run (#1708).
+                return f"unsure: the sources at {m.group(3)[:12]}, which its issue's marker names, could not be read"
+            if autonomy.files_sources_differ({"files": then["files"]}, then["agents-block.md"], conf, block):
+                return f"stale: written from {m.group(3)[:12]}, whose sources (repos.yml `files`, agents-block.md) differ from now"
+    return "keep"
+
+
+def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
+    """The open shared-files pull request PR, judged by stale_shared_files:
+    kept as it is (its description written again, as open_sync_pr does),
+    or, when stale, replaced: a new issue and pull request with WANTED
+    first, then the old pull request and its issue closed, each with a
+    comment that links the new one (#1708). One with a person's commit is
+    left as it is; one no new pull request could replace (none opened, or
+    nothing to write) stays open, saying why."""
+    full = f"{ORG}/{repo['name']}"
+    view = json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
+                         "--json", "files,body,headRefName,number").stdout)
+    verdict = stale_shared_files(full, view, wanted, conf, block)
+    if verdict.startswith("foreign"):
+        print(f"  #{view['number']}, the open pull request for the shared files, left as it is: {verdict.split(': ', 1)[1]}")
+        return
+    if verdict.startswith("unsure"):
+        print(f"  ::warning::{full}: #{view['number']}, the open pull request for the shared files, left open: {verdict.split(': ', 1)[1]}")
+        return
+    if verdict == "keep":
+        if not dry and not by_git():
+            refresh_description(full, pr)
+        print("  a pull request for the shared files is already open, with what a run writes now; skipped")
+        return
+    why = verdict.split(" ", 1)[1].lstrip(": ") if " " in verdict else verdict
+    old = sync_issue(view)
+    # The old one is closed only once the new one exists: with no new one,
+    # it stays open and the run says why (C4).
+    left = f"  ::warning::{full}: #{view['number']} left open: the new pull request could not be opened"
+    if not wanted:
+        print(f"{left} (nothing to write: the default branch already holds what a run writes now; {why})")
+        return
+    if dry:
+        print(f"  would replace #{view['number']} ({why})")
+        return
+    try:
+        number, url = open_shared_files(repo, default, wanted, exclude=(old,) if old else ())
+    except RuntimeError as exc:
+        # gh's own words close the message, after the command and its body.
+        print(f"{left} (…{str(exc)[-200:]})" if len(str(exc)) > 200 else f"{left} ({exc})")
+        return
+    # Each close on its own: one that fails does not stop the other, and
+    # the run names it, so a person closes what is left.
+    shut = [gh("pr", "close", str(view["number"]), "--repo", full, "--delete-branch", "--comment",
+               f"Replaced by {url}, which holds what DiluxOne/.github's sync writes here now: this one no longer does ({why}).\n\n{AI_LINE}",
+               check=False)]
+    if old:
+        shut.append(gh("issue", "close", old, "--repo", full, "--reason", "not planned", "--comment",
+                       f"Replaced by #{number}, https://github.com/{full}/issues/{number}, which holds what DiluxOne/.github writes here now.\n\n{AI_LINE}",
+                       check=False))
+    print(f"  replaced #{view['number']} ({why}) by {url}")
+    for what, out in zip((f"pull request #{view['number']}", f"issue #{old}"), shut):
+        if out.returncode != 0:
+            print(f"  ::warning::{full}: {what}, replaced by {url}, could not be closed: {(out.stderr or '').strip()[-200:]}")
 
 
 ORG_COMMIT = None
@@ -1815,22 +1972,22 @@ def refresh_description(full, pr):
     return True
 
 
-def open_sync_pr(full, suffix, dry):
+def open_sync_pr(full, suffix, dry, refresh=True):
     """The open pull request of a sync run whose branch ends with SUFFIX,
     its description written again when it is an older one's
-    (refresh_description, not on a dry run nor a person's); None when there
-    is none."""
+    (refresh_description, not on a dry run nor a person's, nor with
+    REFRESH false); None when there is none."""
     open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName,number").stdout)
     pr = next((p for p in open_prs if p["headRefName"].endswith(suffix)), None)
     # Only dilux-bot's run (by_git() false) writes it again: a person's
     # empty commit through the API is not signed, the ruleset refuses it,
     # and the description would then never be reviewed.
-    if pr is not None and not dry and not by_git():
+    if pr is not None and refresh and not dry and not by_git():
         refresh_description(full, pr)
     return pr
 
 
-def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_body, message_form, mode=None):
+def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_body, message_form, mode=None, exclude=()):
     """An issue (Type Task) and a pull request that closes it, writing
     `wanted` ({path: content}) on the branch branch_form.format(<issue>),
     one commit per file (commit_message(message_form, <path>)). A run that failed
@@ -1842,12 +1999,13 @@ def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_bo
     PR_BODY is the run's own sentence, which goes before each file's
     change; a PR_BODY that starts with a `## ` heading is a caller's whole
     description (scripts/family-proposal.py), used as it is with the issue
-    it closes and the AI line."""
+    it closes and the AI line. An open issue numbered in EXCLUDE is never
+    reused: the one of a pull request this one replaces (#1708)."""
     full = f"{ORG}/{repo['name']}"
     # Read before anything is opened: a read that fails opens nothing.
     base = {path: read_at(full, default, path) for path, content in wanted.items() if content is not None}
     found = json.loads(gh("issue", "list", "--repo", full, "--state", "open", "--search", f"in:title \"{title}\"", "--json", "number,title,body").stdout)
-    found = [i for i in found if i["title"] == title]
+    found = [i for i in found if i["title"] == title and str(i["number"]) not in {str(e) for e in exclude}]
     text, marker = lane_text(full, mode, wanted)
     lane = False
     if found:
