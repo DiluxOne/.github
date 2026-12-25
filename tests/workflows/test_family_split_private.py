@@ -228,9 +228,12 @@ def pass_io(monkeypatch, repo, number, origin=None, part_home=""):
 
 
 def merged(*rows):
-    return {"decided": "split", "extra_parts": 0, "carrier": rows[-1][0], "parts": [
-        {"part": f"P{i}", "key": k, "repo": k.split("#")[0], "number": int(k.split("#")[1]), "criteria": c,
-         "depends_on": [], "state": "merged", "cost": 0} for i, (k, c) in enumerate(rows, 1)]}
+    parts = []
+    for i, (k, c) in enumerate(rows, 1):
+        repo, number = k.split("#")
+        parts.append({"part": f"P{i}", "key": k, "repo": repo, "number": int(number), "criteria": c,
+                      "depends_on": [], "state": "merged", "cost": 0})
+    return {"decided": "split", "extra_parts": 0, "carrier": rows[-1][0], "parts": parts}
 
 
 def test_an_extra_part_of_a_split_across_repositories_is_recorded_where_it_opens(monkeypatch):
