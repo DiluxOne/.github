@@ -3,6 +3,7 @@ engine when it takes it up again, in that person's name, and starts with no
 second acceptance; one whose text or title changed since, or accepted by
 someone who does not decide, is not. The recovery runs with GitHub and the
 receipts stood in; the sweep's and the start's steps run their own scripts."""
+import datetime
 import importlib.util
 import json
 from pathlib import Path
@@ -36,7 +37,7 @@ def issue(events=None, **over):
             "timelineItems": {"nodes": [label()] if events is None else events}, **over}
 
 
-def recover(monkeypatch, item, seal="unsealed", decides=("boss",), sealing=0):
+def recover(monkeypatch, item, seal="unsealed", decides=("boss",), sealing=0, refused=None, minutes=None):
     """seal_recover on #9 as ITEM; the seals written and the comments made."""
     ap, seals, said = autopilot(), [], []
 
@@ -48,14 +49,21 @@ def recover(monkeypatch, item, seal="unsealed", decides=("boss",), sealing=0):
         return ""
 
     def script(name, args, env):
-        assert name == "receipts.py"
+        if name == "depends.py" and args == ["check"]:
+            return (0, "{}", "") if refused is None else (1, refused, "")
+        if name == "depends.py":
+            assert args == ["live"]
+            return 0, '["o/r#3"]\n', ""
         if args == ["verify-prd"]:
             return (1 if seal == "changed" else 0), seal + "\n", ""
         assert args == ["seal-prd"]
+        assert env["BLOCKED_BY"] == '["o/r#3"]', "sealed with no relation for the sweep's guard"
         seals.append((env["ACCEPTED_BY"], Path(env["BODY"]).read_text(encoding="utf-8")))
         return sealing, "{}", ""
 
     monkeypatch.setattr(ap, "refresh_board", lambda *a: None)
+    if minutes is not None:
+        item["timelineItems"]["nodes"][0]["createdAt"] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)).isoformat()
     got = ap.seal_recover(REPO, 9, gh, script, lambda who: (who in decides, "a code owner decides"))
     return got, seals, said
 
@@ -108,6 +116,26 @@ def test_c1_a_seal_that_cannot_be_written_is_not_said(monkeypatch):
         recover(monkeypatch, issue(), sealing=1)
     (ok, why), _, said = recover(monkeypatch, issue(), sealing=3)
     assert not ok and "G3" in why and said == []
+
+
+def test_c1_its_own_job_is_given_the_time_to_seal_it(monkeypatch):
+    with pytest.raises(RuntimeError, match="may still seal it"):
+        recover(monkeypatch, issue(), minutes=80)
+    assert recover(monkeypatch, issue(), minutes=100)[0][0]
+
+
+def test_c3_dependencies_refused_or_unread_seal_nothing(monkeypatch):
+    (ok, why), seals, _ = recover(monkeypatch, issue(), refused='{"refused": ["o/r#3 depends on it"]}')
+    assert not ok and "o/r#3 depends on it" in why and seals == []
+    with pytest.raises(RuntimeError):
+        recover(monkeypatch, issue(), refused="HTTP 502")
+
+
+@pytest.mark.parametrize("who,sealed", [("boss", True), ("eve", False), ("", False)])
+def test_c3_what_blocks_it_changed_since_only_by_who_decides(monkeypatch, who, sealed):
+    change = {"__typename": "BlockedByRemovedEvent", "createdAt": AFTER, "actor": {"login": who}}
+    (ok, _), seals, _ = recover(monkeypatch, issue([label(), change]))
+    assert ok is sealed and bool(seals) is sealed
 
 
 # The sweep's step: `accepted` refuses the unsealed issue until the recovery

@@ -1212,10 +1212,17 @@ jobs:
           fi
           # A person's acceptance whose sealing failed or was cut (#1653):
           # sealed here in their name when the text did not change since
-          # (autopilot.py seal-recover), so nobody accepts it twice.
-          if [ "$v" = unsealed ] && [ "$LANE" = human-issue ] && grep -q '^def seal_recover(' .dx-central/scripts/autopilot.py \
-            && NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py seal-recover; then
-            v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true)
+          # (autopilot.py seal-recover), so nobody accepts it twice. One
+          # whose own job may still seal it, or that could not be read or
+          # written, waits for the sweep, which asks again and starts it.
+          if [ "$v" = unsealed ] && [ "$LANE" = human-issue ] && grep -q '^def seal_recover(' .dx-central/scripts/autopilot.py; then
+            rc=0; why=$(NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py seal-recover) || rc=$?
+            echo "$why"
+            case $rc in
+              0) v=$(NUMBER="$ISSUE" python3 .dx-central/scripts/receipts.py verify-prd --wait 12 || true) ;;
+              2|3) no_round "The acceptance is not sealed yet: $why" "the sweep seals it, then the autopilot starts on its own" ;;
+              *) v="$v: ${why#*: }" ;;
+            esac
           fi
           # A delegated lane's sub-issue (#575): dilux-bot opened it and the
           # policy accepted it, so no person's label ran issue-accepted.yml

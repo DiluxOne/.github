@@ -3341,20 +3341,31 @@ def accepted_now(repo, number, pol, var):
 SEAL_HISTORY = """query($o: String!, $n: String!, $i: Int!) {
   repository(owner: $o, name: $n) { issue(number: $i) {
     state body lastEditedAt labels(first: 100) { nodes { name } }
-    timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes { __typename
+    timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT, BLOCKED_BY_ADDED_EVENT, BLOCKED_BY_REMOVED_EVENT]) { nodes { __typename
       ... on LabeledEvent { createdAt actor { __typename login } label { name } }
       ... on UnlabeledEvent { createdAt label { name } }
-      ... on RenamedTitleEvent { createdAt } } } } } }"""
+      ... on RenamedTitleEvent { createdAt }
+      ... on BlockedByAddedEvent { createdAt actor { login } }
+      ... on BlockedByRemovedEvent { createdAt actor { login } } } } } } }"""
+# How long after the acceptance its own job may still write the seal (its
+# time limit, and the wait for GitHub's API rate limit to reset).
+SEAL_RECOVERY_MINUTES = 90
 
 
-def seal_recovery(issue, may, ready):
+class SealPending(RuntimeError):
+    """The seal may still come: nothing is decided, and the next sweep looks."""
+
+
+def seal_recovery(issue, may, ready, now=None):
     """(ok, login, why): whether the engine may seal ISSUE (as SEAL_HISTORY
     reads it) as it stands, for the acceptance of LOGIN (#1653): it is open
     and carries `accepted`; the last event of that label is a person's
     adding it; neither its text nor its title changed at that second or
-    after; READY(body), it passes G1; and MAY(login) -> (ok, why), that
-    person decides. Whatever is missing or cannot be read is no. Pure but
-    for MAY and READY."""
+    after, nor its "blocked by" but by someone who decides; READY(body), it
+    passes G1; and MAY(login) -> (ok, why), that person decides. Whatever is
+    missing or cannot be read is no. Raises SealPending less than
+    SEAL_RECOVERY_MINUTES after the acceptance: its own job may still seal
+    it. Pure but for MAY, READY and the clock (NOW)."""
     issue = issue if isinstance(issue, dict) else {}
     if issue.get("state") != "OPEN" or "accepted" not in _labels(issue):
         return False, "", "it is not an open issue with `accepted`"
@@ -3363,7 +3374,7 @@ def seal_recovery(issue, may, ready):
     actor = (last or {}).get("actor") or {}
     login, at = str(actor.get("login") or ""), _when((last or {}).get("createdAt"))
     if not last or last.get("__typename") != "LabeledEvent" or actor.get("__typename") != "User" or not login or not at:
-        return False, "", "its history names no person who added `accepted`"
+        return False, "", "the last 100 changes of its labels, title and relation name no person who added `accepted`"
     if "lastEditedAt" not in issue or not isinstance(issue.get("body"), str):
         return False, "", "when its text was last edited could not be read"
     changes = [issue["lastEditedAt"]] if issue["lastEditedAt"] is not None else []
@@ -3371,9 +3382,16 @@ def seal_recovery(issue, may, ready):
     for when in map(_when, changes):
         if when is None or when >= at:
             return False, "", "its text or its title changed after it was accepted"
+    for e in events:
+        if str(e.get("__typename")).startswith("BlockedBy"):
+            who, when = str((e.get("actor") or {}).get("login") or ""), _when(e.get("createdAt"))
+            if when is None or (when >= at and not (who and may(who)[0])):
+                return False, "", "what blocks it was changed after it was accepted by someone who does not decide"
     if not ready(issue["body"]):
         return False, "", "its PRD does not pass G1"
     ok, why = may(login)
+    if ok and (now or datetime.datetime.now(datetime.timezone.utc)) - at < datetime.timedelta(minutes=SEAL_RECOVERY_MINUTES):
+        raise SealPending(f"accepted less than {SEAL_RECOVERY_MINUTES} minutes ago: its own job may still seal it")
     return (True, login, f"accepted by {login} at {last['createdAt']}, its text not edited since") if ok else (False, "", f"{login} does not decide here: {why}")
 
 
@@ -3390,7 +3408,9 @@ def seal_recover(repo, number, read=None, script=None, may=None):
     """`seal-recover` (#1653): the acceptance of issue NUMBER of REPO that
     was never sealed, sealed now when seal_recovery says so, and said once
     on the issue. (sealed, why). The text sealed is the one read with the
-    history. Raises when GitHub cannot be read or written."""
+    history; its dependencies are checked and sealed with it, as
+    issue-accepted.yml does (#1363). Raises when GitHub cannot be read or
+    written, and SealPending."""
     read, script = read or gh, script or dependabot_red_script
     owner, _, name = repo.partition("/")
     got = json.loads(read("api", "graphql", "-f", f"query={SEAL_HISTORY}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"i={number}") or "{}")
@@ -3416,7 +3436,19 @@ def seal_recover(repo, number, read=None, script=None, may=None):
         policy_ref = dependabot_red_policy_ref()
         if not policy_ref:
             raise RuntimeError("the policy's commit could not be read")
-        rc, out, err = script("receipts.py", ["seal-prd"], dict(env, ACCEPTED_BY=login, ACCEPTED_HOW="", ANSWER_URL="", BLOCKED_BY="", KIND="", POLICY_REF=policy_ref))
+        rc, out, err = script("depends.py", ["check"], env)
+        if rc != 0:
+            try:
+                refused = [str(r) for r in json.loads(out)["refused"]]
+            except (ValueError, KeyError, TypeError):
+                refused = []
+            if not refused:
+                raise RuntimeError(f"its dependencies could not be checked: {(err or out).strip()[:200]}")
+            return False, f"its dependencies are refused: {'; '.join(refused)[:300]}"
+        rc, blocked, err = script("depends.py", ["live"], env)
+        if rc != 0:
+            raise RuntimeError(f"what blocks it could not be read: {(err or blocked).strip()[:200]}")
+        rc, out, err = script("receipts.py", ["seal-prd"], dict(env, ACCEPTED_BY=login, ACCEPTED_HOW="", ANSWER_URL="", BLOCKED_BY=blocked.strip(), KIND="", POLICY_REF=policy_ref))
         if rc == 3:
             return False, "its Spec does not pass G3"
         if rc != 0:
@@ -18379,9 +18411,13 @@ def main(argv):
     if argv[:1] == ["seal-recover"]:
         # #1653: issue NUMBER's acceptance sealed now when the job that
         # seals it never did (seal_recover): exit 0 when it sealed it, 1
-        # when it must not, 2 when it could not; prints why.
+        # when it must not, 2 when it could not, 3 when its own job may
+        # still seal it; prints why.
         try:
             ok, why = seal_recover(repo, number)
+        except SealPending as wait:
+            print(f"#{number}: {wait}")
+            return 3
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
             print(f"#{number}'s acceptance could not be sealed ({str(err)[:200]})")
             return 2
