@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1684,
+  "prd_sha256": "514f722f71d5716e8cafb526021e85b29a86471aa472896d01574c8e24287522",
+  "prd": "### Problem\n\nThe autopilot goes on spending rounds on an update that is already on the default branch, and its pull request waits for ever or asks for a person.\n\n### Scope\n\n- An open issue of the `dependabot-red` lane whose Dependabot pull request merged, and the autopilot's open pull request for it.\n\n### Out of scope\n\n- When the lane opens an issue for a check the API rate limit cut (#1640).\n- When Dependabot's pull request is closed as superseded (#1654).\n- A Dependabot pull request closed without a merge.\n\n### Acceptance criteria\n\nC1: Given an open issue of the lane whose Dependabot pull request merged, when the sweep runs, then the issue is closed as completed with a comment that links the merged pull request.\nC2: Given that issue has an open pull request of the autopilot's, when the sweep runs, then that pull request is closed with the same link and its branch is left as it is.\nC3: Given an issue of the lane a person claimed, or whose autopilot pull request merged, when the sweep runs, then this rule closes nothing.\nC4: Given that the state of Dependabot's pull request cannot be read, when the sweep runs, then nothing is closed and the run says so.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-25T19:09:03Z",
+  "policy": "DiluxOne/.github@6b9d01e49640",
+  "blocked_by": []
+}
