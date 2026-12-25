@@ -1241,6 +1241,44 @@ def elsewhere_verdict(placed, states, org_name):
     return met, waits, unmet
 
 
+WAIT_PART = re.compile(r"(C\d+) (https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/issues/\d+)")
+
+
+def elsewhere_wait_of(why, head):
+    """The board's `elsewhere_wait` for decide's refusal WHY at HEAD
+    (#1641): {"head", "ids", "urls"} of each criterion whose issue in
+    another repository is still open, or None when WHY is no such wait.
+    Pure."""
+    why = str(why or "")
+    if not why.startswith(ELSEWHERE_WAIT) or not why.endswith("(G6)") or not head:
+        return None
+    parts = WAIT_PART.findall(why[len(ELSEWHERE_WAIT):])
+    if not parts:
+        return None
+    return {"head": head, "ids": [i for i, _ in parts], "urls": [u for _, u in parts]}
+
+
+def elsewhere_wait_apply(repo, pr, why, head):
+    """What `elsewhere-wait` writes (#1641): the wait of WHY at HEAD on
+    pull request PR's board, with the decision's outcome `elsewhere`, which
+    any later decision's (merge-method.py decision_pairs) replaces, ending
+    the wait. Returns the wait written, or None when WHY is no such wait.
+    Raises when the board cannot be written."""
+    wait = elsewhere_wait_of(why, head)
+    if wait is not None:
+        set_board(repo, pr, "pr", elsewhere_wait=wait, decision="elsewhere")
+    return wait
+
+
+def elsewhere_waits(board, head):
+    """Whether the board's decision at HEAD waits on another repository's
+    issue (#1641): its `elsewhere_wait` at that head, and no later
+    decision since. Pure."""
+    board = board if isinstance(board, dict) else {}
+    wait = board.get("elsewhere_wait") if isinstance(board.get("elsewhere_wait"), dict) else {}
+    return bool(head) and wait.get("head") == head and board.get("decision") == "elsewhere"
+
+
 def elsewhere_states(path):
     """The placed issues' states elsewhere-read wrote to the file at PATH
     (#1641), {} when there is none or it cannot be read: each placed
@@ -2499,6 +2537,17 @@ FAILED_RERUN = "its merge decision failed under an engine older than the latest 
 # reusable workflow of its first run, the older release's, so the whole run
 # is asked for.
 RELEASE_RERUNS = (FAILED_RERUN, PERSON_RERUN, STOP_RERUN)
+# #1641: a decision that waits on another repository's issue, taken again by
+# each hourly sweep at most once (`elsewhere_rerun_at`), so it merges once
+# that issue closes.
+ELSEWHERE_RERUN = "it waits on another repository's issue: it is decided again"
+
+
+def elsewhere_rerun_key(now=None):
+    """The sweep's hour (#1641), which `elsewhere_rerun_at` records: one
+    re-run of a waiting decision per sweep and head. Pure but for the clock."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return now.strftime("%Y-%m-%dT%HZ")
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
@@ -2526,7 +2575,10 @@ def decision_rerun(pr, board, latest_ref, now=None):
     `board`: its board, intact. A head whose merge merge-method.py held
     (#1377, `merge_held_head`) is decided again once the hold is over
     (merge-method.py merge_hold at `now`, a datetime, the current time when None),
-    once at that head. Returns (what, why). Pure but for the clock."""
+    once at that head. A decision that waits on another repository's issue
+    at this head (#1641, `elsewhere_wait`) is taken again once per sweep
+    (`elsewhere_rerun_at`, elsewhere_rerun_key). Returns (what, why). Pure
+    but for the clock."""
     pr = pr if isinstance(pr, dict) else {}
     board = board if isinstance(board, dict) else {}
     head = str(pr.get("headRefOid") or "")
@@ -2563,6 +2615,12 @@ def decision_rerun(pr, board, latest_ref, now=None):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its decision that asked a person was already re-run at this head on the latest release"
         return "rerun", PERSON_RERUN
+    # #1641: a decision that waits on another repository's issue at this
+    # head, once per sweep (`elsewhere_rerun_at`).
+    if elsewhere_waits(board, head) and checks_done_green(rollup):
+        if board.get("elsewhere_rerun_at") == elsewhere_rerun_key(now):
+            return "", "its decision that waits on another repository's issue was already taken again in this sweep"
+        return "rerun", ELSEWHERE_RERUN
     if str(rollup.get("state") or "").upper() in ("PENDING", "EXPECTED"):
         if board.get("decision_rerun_head") == head:
             return "", "its decision was already re-run at this head"
@@ -3188,7 +3246,8 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
             continue
         run_id, job_id = found
-        done = {}
+        # #1641: the sweep's hour, for the once-per-sweep re-run.
+        done = {"elsewhere_rerun_at": elsewhere_rerun_key()} if why == ELSEWHERE_RERUN else {}
         try:
             gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
             print(f"#{n}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{n}: the decision of run {run_id} runs again.")
@@ -8886,6 +8945,9 @@ def fixable_refusal(why):
     `evidence` (#1391: a product's reason lacks its evidence, decide), or
     "" for anything else, which stays a person's. Pure."""
     why = str(why or "").strip()
+    if why.startswith(ELSEWHERE_WAIT):
+        # #1641: nothing pushed here closes another repository's issue.
+        return ""
     if why.startswith(EVIDENCE_MISSING):
         return "evidence"
     if why == "the description does not match the code":
@@ -12358,6 +12420,18 @@ Clamp the value in Sum::add.
           ([True, True, False], ["rerun", "stop", "rerun"], ""))
     green = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING", "contexts": {
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+    placed1641 = {"C1": {"repo": "Ox/x", "issue": 3}, "C2": {"repo": "Ox/x", "issue": None}, "C3": {"repo": "acme/x", "issue": 4},
+                  "C4": {"repo": "Ox/x", "issue": 5}, "C5": {"repo": "Ox/x", "issue": 6}, "C6": {"repo": "Ox/x", "issue": 7}}
+    states1641 = {"C1": {"state": "CLOSED", "reason": "COMPLETED", "merged_pr": True}, "C4": {"state": "OPEN"},
+                  "C5": {"state": "CLOSED", "reason": "NOT_PLANNED", "merged_pr": False}}
+    met1641, waits1641, unmet1641 = elsewhere_verdict(placed1641, states1641, "ox")
+    check("#1641 elsewhere_verdict: met, waits and each reason not met",
+          (met1641, waits1641, [i for i, _ in unmet1641]),
+          (["C1"], [("C4", "https://github.com/Ox/x/issues/5")], ["C2", "C3", "C5", "C6"]))
+    check("#1641 elsewhere_wait_of: the ids and URLs of the refusal, at its head; any other none",
+          (elsewhere_wait_of(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)", "h1"), elsewhere_wait_of("the review is blocking", "h1"),
+           fixable_refusal(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)")),
+          ({"head": "h1", "ids": ["C4"], "urls": ["https://github.com/o/x/issues/5"]}, None, ""))
     check("#1274 decision_rerun: green, a check expected, once per head",
           [decision_rerun(green, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1"})], ["rerun", ""])
     red = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
@@ -19302,6 +19376,19 @@ def main(argv):
             update_why=update_why, switch=os.environ.get("SWITCH", ""), trusted=os.environ.get("TRUSTED", ""))
         print(why)
         return 2 if not handled else 0 if ok else 1
+    if argv[:1] == ["elsewhere-wait"]:
+        # #1641, for auto-merge.yml: decide's refusal WHY at HEAD, when it
+        # waits on another repository's issue, on PR's board (exit 0); exit
+        # 1 when WHY is no such wait, 2 when the board cannot be written.
+        try:
+            wait = elsewhere_wait_apply(repo, pr, os.environ.get("WHY", ""), os.environ.get("HEAD", ""))
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}'s board could not record its wait on another repository ({str(err)[:200]}).", file=sys.stderr)
+            return 2
+        if wait is None:
+            return 1
+        print(f"It waits on another repository's issue: {', '.join(wait['urls'])}. No fix round starts; the hourly sweep decides it again.")
+        return 0
     if argv[:1] == ["decide"]:
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
         ok, why = decide(pol, body, os.environ.get("RISK", ""), os.environ.get("COMPLEXITY", ""), os.environ.get("BLOCKING", ""),

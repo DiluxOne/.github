@@ -93,3 +93,53 @@ def test_c1_a_criterion_placed_in_another_repository_is_met_by_its_issue_closed_
     # The review reads that G6 judges it from that issue.
     note = AP.schema.placed_note(AP.schema.elsewhere_of(body())["C2"])
     assert URL in note and "not this pull request" in note
+
+
+WAITING = load("waiting_1641", "waiting.py")
+
+
+def pr_item(head="h1", draft=False, state="SUCCESS"):
+    return {"__typename": "PullRequest", "number": 9, "url": f"https://github.com/{ORG}/here/pull/9", "state": "OPEN", "isDraft": draft,
+            "author": {"login": AP.BOT}, "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
+            "repository": {"nameWithOwner": f"{ORG}/here"},
+            "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": state, "contexts": {
+                "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "x", "status": "COMPLETED",
+                                                              "conclusion": state}]}}}}]}}
+
+
+def test_c2_an_open_issue_elsewhere_starts_no_fix_round_and_the_board_names_it(monkeypatch):
+    merges, why = decide(body(), {"C2": {"url": URL, "state": "OPEN", "reason": None, "merged_pr": False}})
+    assert not merges
+    assert hasattr(AP, "ELSEWHERE_WAIT"), "decide has no refusal that waits on another repository's issue"
+    assert why.startswith(AP.ELSEWHERE_WAIT) and URL in why and why.endswith("(G6)"), why
+    # No fix round: nothing the autopilot could push here closes that issue.
+    assert AP.fixable_refusal(why) == ""
+    # What elsewhere-wait writes on the board, at the head decided.
+    wait = AP.elsewhere_wait_of(why, "h1")
+    assert wait == {"head": "h1", "ids": ["C2"], "urls": [URL]}
+    assert AP.elsewhere_wait_of("the review is blocking", "h1") is None
+    written = []
+    monkeypatch.setattr(AP, "set_board", lambda repo, n, item, **kw: written.append(kw))
+    assert AP.elsewhere_wait_apply(f"{ORG}/here", "9", why, "h1") == wait
+    assert written == [{"elsewhere_wait": wait, "decision": "elsewhere"}]
+    # The board names the issue it waits on, with its link, not a fix round.
+    board = {"elsewhere_wait": wait, "decision": "elsewhere"}
+    monkeypatch.setattr(WAITING, "board_of", lambda item, read_all=None: (dict(board), True))
+    assert WAITING.blocker_of(pr_item()) == (WAITING.ELSEWHERE, WAITING.ELSEWHERE_WHO)
+    got = WAITING.waits_of(pr_item(), ["boss"])
+    assert got["url"] == URL and URL in got["what"] and got["role"] == WAITING.ELSEWHERE_WHO and "who" not in got, got
+    assert "fix round" not in got["what"]
+    # A new head is decided again: the wait is of the head it was written at.
+    assert WAITING.blocker_of(pr_item(head="h2"))[0] != WAITING.ELSEWHERE
+    # A later decision at the head (a merge, a person's) ends the wait.
+    board["decision"] = "person"
+    assert WAITING.blocker_of(pr_item())[0] != WAITING.ELSEWHERE
+    board["decision"] = "elsewhere"
+    # The hourly sweep decides it again, once per sweep, so it merges once
+    # the issue closes.
+    green = pr_item(state="SUCCESS")
+    green["headRefOid"] = "h1"
+    what, reason = AP.decision_rerun(green, board, "r1")
+    assert what == "rerun" and reason == AP.ELSEWHERE_RERUN
+    done = {**board, "elsewhere_rerun_at": AP.elsewhere_rerun_key()}
+    assert AP.decision_rerun(green, done, "r1")[0] == ""

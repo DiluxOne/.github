@@ -41,7 +41,10 @@ name: Auto-merge
 # hidden mark toggled, so `pull_request: edited` brings a review that reads
 # it, and its decision). Both use an App token of their own, for those
 # calls alone (issues and pull requests: write); the rounds spent, or
-# anything else, is a person's merge. The repository's .github/autonomy.yml and a reproduction
+# anything else, is a person's merge. A criterion the sealed Spec places in
+# another repository whose issue is still open (#1641) is no round and no
+# person: autopilot.py elsewhere-wait writes that wait on the board, and the
+# hourly sweep decides it again. The repository's .github/autonomy.yml and a reproduction
 # test are read as raw files (never a decode of the API's base64), and only
 # a 404 reads as no file.
 #
@@ -745,6 +748,15 @@ jobs:
             # A description the review has not read (edited after it) is
             # not a wrong one: a person's merge, as before (#1318).
             [ "$why" != "the description does not match the code" ] || [ "$DESCRIPTION_MISMATCH" = true ] || why="the description changed after the review"
+            # #1641: a criterion the sealed Spec places in another repository
+            # whose issue is still open waits on that issue, on the board
+            # (elsewhere-wait), with no fix round and no person asked; the
+            # hourly sweep decides it again; any later decision's outcome on
+            # the board ends that wait. A board that cannot be written: a person.
+            case $why in
+              "waits on another repository's issue: "*)
+                if WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" elsewhere-wait; then exit 0; fi ;;
+            esac
             # #1345 C3, C4: a finding a round can fix (a criterion the review
             # does not find met, a description that does not match, a test
             # no required check runs) starts the autopilot's fix round, once
