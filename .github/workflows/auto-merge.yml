@@ -41,7 +41,13 @@ name: Auto-merge
 # hidden mark toggled, so `pull_request: edited` brings a review that reads
 # it, and its decision). Both use an App token of their own, for those
 # calls alone (issues and pull requests: write); the rounds spent, or
-# anything else, is a person's merge. The repository's .github/autonomy.yml and a reproduction
+# anything else, is a person's merge. A criterion the sealed Spec places in
+# another repository whose issue is still open (#1641) is no round and no
+# person: autopilot.py elsewhere-wait writes that wait on the board, and the
+# hourly sweep decides it again. That issue's state is read with a token of
+# its own (issues and pull requests: read, across the organisation), minted
+# only when the Spec places such a criterion and given to elsewhere-read
+# alone. The repository's .github/autonomy.yml and a reproduction
 # test are read as raw files (never a decode of the API's base64), and only
 # a 404 reads as no file.
 #
@@ -501,6 +507,49 @@ jobs:
           if test -f "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh"; then bash "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh" --install "$TIMEOUT"
           else echo "::warning::The engine's scripts could not be fetched: this job's calls do not wait on the API's rate limit."; fi
 
+      # #1641: whether the Spec of the issue this autopilot pull request
+      # closes places a criterion in another repository (issue-schema.py
+      # placed, from the engine's scripts at its commit); only then is the
+      # token below minted. The decide step checks the Spec is the sealed
+      # one. Anything unread: no token, and G6 finds that issue unread.
+      - name: A criterion placed in another repository (#1641)
+        id: placed
+        if: (contains(github.event.pull_request.labels.*.name, 'autopilot') || contains(format(',{0},', inputs.labels), ',autopilot,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          dir="$RUNNER_TEMP/placed-central"
+          { git init -q "$dir" && dx_retry git -C "$dir" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$dir" checkout -q FETCH_HEAD && { test ! -f "$dir"/scripts/config-overlay.sh || bash "$dir"/scripts/config-overlay.sh "$dir"; }; } || exit 0
+          issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")') || exit 0
+          [ -n "$issues" ] || issues=$(python3 "$dir/scripts/autopilot.py" closing-issue) || exit 0
+          [ "$(wc -w <<<"$issues")" -eq 1 ] || exit 0
+          gh issue view "$issues" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/placed-body.md" || exit 0
+          if python3 "$dir/scripts/issue-schema.py" placed < "$RUNNER_TEMP/placed-body.md"; then echo "placed=true" >> "$GITHUB_OUTPUT"; fi
+
+      # #1641: the token that reads the issues the sealed Spec places in
+      # another repository of the organisation (autopilot.py elsewhere-read,
+      # one GraphQL query per issue, its state and its closer alone), minted
+      # only when it places one. It reads (issues and pull requests) and
+      # writes nothing, across the organisation's repositories, as the
+      # sweep's own read token; it is never given to decide or to any write.
+      - name: App token (another repository's issue, #1641)
+        id: elsewhere-bot
+        if: steps.placed.outputs.placed == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: read
+          permission-pull-requests: read
+
       # The JUnit report of the repro job's run (#397): data, read below.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.repro.outputs.ran == 'yes'
@@ -536,6 +585,8 @@ jobs:
           DESCRIPTION_MISMATCH: ${{ inputs.description-mismatch }}
           # #1345: refusal-fix's and rereview's token, used for them alone.
           ROUND_TOKEN: ${{ steps.round-bot.outputs.token }}
+          # #1641: elsewhere-read's token, used for it alone (unset below).
+          ELSEWHERE_TOKEN: ${{ steps.elsewhere-bot.outputs.token }}
           # #397: what the repro job's run of another way's test said, and
           # for which issue; its report is read again below.
           REPRO_RUN: ${{ needs.repro.outputs.outcome }}
@@ -552,6 +603,9 @@ jobs:
           set -euo pipefail
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          # #1641: the read token of another repository's issue leaves the
+          # environment at once: only elsewhere-read, below, is given it.
+          elsewhere_token=${ELSEWHERE_TOKEN:-}; unset ELSEWHERE_TOKEN
           # Only a pull request dilux-bot opened and labelled autopilot;
           # anyone else's goes through the usual decision below.
           case ",$LABELS," in *,autopilot,*) ;; *) echo "handled=false" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
@@ -738,6 +792,14 @@ jobs:
             || : > "$RUNNER_TEMP/test-first-policy.yml"
           export HEAD_CHECKS="$RUNNER_TEMP/head-checks" REQUIRED_CHECKS="$RUNNER_TEMP/required-checks" HEAD_RUNS="$RUNNER_TEMP/head-runs" \
             TEST_FIRST_POLICY="$RUNNER_TEMP/test-first-policy.yml" TITLE HEAD
+          # #1641: the state of each issue the sealed Spec places in another
+          # repository of the organisation, read with its own token alone;
+          # none read (no token, a read that fails): G6 says it could not be.
+          : > "$RUNNER_TEMP/elsewhere.json"
+          if [ -n "$elsewhere_token" ]; then
+            GH_TOKEN="$elsewhere_token" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" elsewhere-read > "$RUNNER_TEMP/elsewhere.json" || : > "$RUNNER_TEMP/elsewhere.json"
+          fi
+          export ELSEWHERE="$RUNNER_TEMP/elsewhere.json"
           # #1421 C6: the change never judges itself. The engine's change that
           # touches a control or widens merges only on the verdict from main
           # (engine-merge.yml): `decide` turns its merge on only once these
@@ -755,6 +817,15 @@ jobs:
             # A description the review has not read (edited after it) is
             # not a wrong one: a person's merge, as before (#1318).
             [ "$why" != "the description does not match the code" ] || [ "$DESCRIPTION_MISMATCH" = true ] || why="the description changed after the review"
+            # #1641: a criterion the sealed Spec places in another repository
+            # whose issue is still open waits on that issue, on the board
+            # (elsewhere-wait), with no fix round and no person asked; the
+            # hourly sweep decides it again; any later decision's outcome on
+            # the board ends that wait. A board that cannot be written: a person.
+            case $why in
+              "waits on another repository's issue: "*)
+                if WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" elsewhere-wait; then exit 0; fi ;;
+            esac
             # #1345 C3, C4: a finding a round can fix (a criterion the review
             # does not find met, a description that does not match, a test
             # no required check runs) starts the autopilot's fix round, once

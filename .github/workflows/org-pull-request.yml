@@ -55,7 +55,9 @@ name: Pull request (organisation)
 on:
   pull_request:
     # `dequeued` (#479): the merge queue dropped it; only autopilot-queue
-    # runs then.
+    # runs then. GitHub ignores these types where a ruleset requires this
+    # workflow (only opened, synchronize and reopened start it), so in the
+    # products the hourly sweep answers the drop (#1706, autopilot-sweep.yml).
     types: [opened, synchronize, reopened, ready_for_review, edited, dequeued]
   # In a repository with a merge queue (#451), the group the queue builds
   # runs this workflow too, which its ruleset requires there as well: the
@@ -269,7 +271,8 @@ jobs:
   # its own, at an unchanged head, it puts back in the queue (#1348,
   # `autopilot.py queue-back`, from the event's reason, sender and head);
   # one that conflicts gets the round that merges main; one a person took
-  # out stays out.
+  # out stays out. Where a ruleset requires this workflow GitHub never sends
+  # it `dequeued`: the hourly sweep takes the same step there (#1706).
   autopilot-queue:
     needs: [autopilot-key]
     if: always() && github.event_name == 'pull_request' && github.event.action == 'dequeued' && github.repository != 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN

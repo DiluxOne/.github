@@ -168,7 +168,16 @@
   autopilot.py scrub FILE    redact tokens and keys in a transcript, in place
   autopilot.py decide        whether a pull request the autopilot opened may
                              merge on its own (gate G7); prints why; exit 0
-                             when it may
+                             when it may. ELSEWHERE (#1641): a file of the
+                             states elsewhere-read printed
+  autopilot.py elsewhere-read  the states of the issues the sealed Spec
+                             places in another repository of the
+                             organisation (#1641), as JSON, read with the
+                             token in GH_TOKEN
+  autopilot.py elsewhere-wait  decide's refusal WHY at HEAD that waits on
+                             another repository's issue, written on PR's
+                             board (#1641); exit 1 when WHY is no such wait,
+                             2 when the board cannot be written
   autopilot.py dependabot-decide
                              whether Dependabot's pull request of a product
                              may merge on its evidence (#1467; COMMITS, its
@@ -213,7 +222,8 @@
                              mentioned); exit 2 when a read or write failed
   autopilot.py queue-back    what the merge queue's drop was (#1348,
                              queue_out, from QUEUE_REASON, QUEUE_SENDER and
-                             QUEUE_HEAD, the `dequeued` event's), then
+                             QUEUE_HEAD, the `dequeued` event's, or the
+                             drop the hourly sweep read, #1706), then
                              next_step's answer for it (JSON): `requeue`
                              puts the same head back in the queue
                              (merge-method.py merge, credits.py body);
@@ -222,6 +232,17 @@
                              when a check of its own failed (the queue's
                              round), 3 when it conflicts with main (a
                              continue merges main), 2 when unread
+  autopilot.py queue-dropped whether the merge queue dropped PR at its
+                             head and nothing answered it (#1706, from its
+                             timeline): exit 0 with what, 1 with why not, 2
+                             when unread
+  autopilot.py queue-answer  that drop answered (#1706), for the hourly
+                             sweep: queue-back's step, or, when a check of
+                             its own failed, `queue_fix` on its board and
+                             `autopilot:continue` on issue NUMBER, whose
+                             run is the queue's round; exit 0 answered, 1
+                             nothing to answer, 2 when a read or a write
+                             failed (the next sweep tries again)
   autopilot.py model-limit FILE...
                              the reset (epoch seconds) of the first execution
                              file whose answer is the model's refusal for
@@ -1151,8 +1172,12 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     is met only when a required check that runs it concluded `success`
     ("Test first", which runs only the changed files, never proves it:
     kept_problem); the mark is read from BODY, the issue's sealed Spec, never from the
-    pull request."""
-    ids = schema.held(body)
+    pull request. A criterion the sealed Spec places in another repository
+    (#1641, issue-schema.py elsewhere_of) is not one of them."""
+    # #1641: a criterion the sealed Spec places in another repository asks
+    # no test here: G6 judges it from that issue (elsewhere_verdict).
+    placed = schema.elsewhere_of(body)
+    ids = [i for i in schema.held(body) if i not in placed]
     sections, _ = schema.parse(body)
     tests = next((t for h, t in sections if h == "Spec: tests"), "")
     at = f" at {head_sha}" if head_sha else " at the head"
@@ -1186,6 +1211,152 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
         if why:
             unmet.append((i, why[0]))
     return unmet
+
+
+# #1641: how decide starts its refusal for a criterion whose issue in another
+# repository is still open: no fix round (fixable_refusal), a wait on the
+# board (elsewhere-wait).
+ELSEWHERE_WAIT = "waits on another repository's issue: "
+OWNER_NAME = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+
+
+def elsewhere_url(place):
+    """The full URL of the issue PLACE names (#1641), "" for none. Pure."""
+    return f"https://github.com/{place['repo']}/issues/{place['issue']}" if place.get("issue") else ""
+
+
+def elsewhere_verdict(placed, states, org_name):
+    """G6 on the criteria the sealed Spec places in another repository
+    (#1641): (met, waits, unmet). PLACED: issue-schema.py elsewhere_of;
+    STATES: {id: {"state", "reason", "merged_pr"}}, GitHub's structured
+    fields of each placed issue (elsewhere_read), never its text; ORG_NAME:
+    the organisation's. Met (C1): the issue CLOSED as COMPLETED by a merged
+    pull request. Waits (C2), [(id, url)]: the issue still OPEN. Unmet (C3),
+    [(id, why)]: no issue named, an owner outside the organisation, a
+    malformed place, an issue closed otherwise, or a state not read. Pure."""
+    met, waits, unmet = [], [], []
+    states = states if isinstance(states, dict) else {}
+    for cid, place in sorted((placed or {}).items(), key=lambda kv: int(kv[0][1:]) if kv[0][1:].isdigit() else 0):
+        repo = str((place or {}).get("repo") or "")
+        number = (place or {}).get("issue")
+        if not OWNER_NAME.match(repo) or ".." in repo or (number is not None and not str(number).isdigit()):
+            unmet.append((cid, f"is placed in a repository that is not owner/name ({repo[:100]})"))
+            continue
+        if repo.split("/", 1)[0].lower() != str(org_name or "").lower():
+            unmet.append((cid, f"is placed in {repo}, outside the organisation"))
+            continue
+        if number is None:
+            unmet.append((cid, f"is placed in {repo} with no issue that carries it"))
+            continue
+        url = elsewhere_url(place)
+        st = states.get(cid)
+        state = str(st.get("state") or "").upper() if isinstance(st, dict) else ""
+        if state == "OPEN":
+            waits.append((cid, url))
+        elif state == "CLOSED" and str(st.get("reason") or "").upper() == "COMPLETED" and st.get("merged_pr") is True:
+            met.append(cid)
+        elif state == "CLOSED":
+            unmet.append((cid, f"{url} was closed without a merged pull request"))
+        else:
+            unmet.append((cid, f"{url} could not be read"))
+    return met, waits, unmet
+
+
+WAIT_PART = re.compile(r"(C\d+) (https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/issues/\d+)")
+
+
+def elsewhere_wait_of(why, head):
+    """The board's `elsewhere_wait` for decide's refusal WHY at HEAD
+    (#1641): {"head", "ids", "urls"} of each criterion whose issue in
+    another repository is still open, or None when WHY is no such wait.
+    Pure."""
+    why = str(why or "")
+    if not why.startswith(ELSEWHERE_WAIT) or not why.endswith("(G6)") or not head:
+        return None
+    parts = WAIT_PART.findall(why[len(ELSEWHERE_WAIT):])
+    if not parts:
+        return None
+    return {"head": head, "ids": [i for i, _ in parts], "urls": [u for _, u in parts]}
+
+
+def elsewhere_wait_apply(repo, pr, why, head):
+    """What `elsewhere-wait` writes (#1641): the wait of WHY at HEAD on
+    pull request PR's board, with the decision's outcome `elsewhere`, which
+    any later decision's (merge-method.py decision_pairs) replaces, ending
+    the wait. Returns the wait written, or None when WHY is no such wait.
+    Raises when the board cannot be written."""
+    wait = elsewhere_wait_of(why, head)
+    if wait is not None:
+        set_board(repo, pr, "pr", elsewhere_wait=wait, decision="elsewhere")
+    return wait
+
+
+def elsewhere_waits(board, head):
+    """Whether the board's decision at HEAD waits on another repository's
+    issue (#1641): its `elsewhere_wait` at that head, and no later
+    decision since. Pure."""
+    board = board if isinstance(board, dict) else {}
+    wait = board.get("elsewhere_wait") if isinstance(board.get("elsewhere_wait"), dict) else {}
+    return bool(head) and wait.get("head") == head and board.get("decision") == "elsewhere"
+
+
+ELSEWHERE_QUERY = """query($o: String!, $n: String!, $i: Int!) {
+  repository(owner: $o, name: $n) { issue(number: $i) { state stateReason
+    timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { merged } } } } } } }
+}"""
+
+
+def elsewhere_state(data):
+    """{"state", "reason", "merged_pr"} of one placed issue from
+    ELSEWHERE_QUERY's answer DATA (#1641): GitHub's structured fields only,
+    never its text; the closer of its last ClosedEvent a merged pull
+    request. None when DATA holds no issue. Pure."""
+    issue = (((data or {}).get("data") or {}).get("repository") or {}).get("issue") if isinstance(data, dict) else None
+    if not isinstance(issue, dict) or not issue.get("state"):
+        return None
+    nodes = ((issue.get("timelineItems") or {}).get("nodes") or [])
+    closer = ((nodes[-1] if nodes else {}) or {}).get("closer") or {}
+    return {"state": str(issue["state"]), "reason": issue.get("stateReason"),
+            "merged_pr": closer.get("__typename") == "PullRequest" and closer.get("merged") is True}
+
+
+def elsewhere_read(placed, org_name, run=None):
+    """The states of the issues PLACED names (#1641, `elsewhere-read`):
+    {id: {"url", "state", "reason", "merged_pr"}}, one GraphQL query per
+    issue of the organisation (ORG_NAME), its owner, name and number
+    checked before the call and passed as variables. A place outside the
+    organisation, with no issue, or malformed is not read (elsewhere_verdict
+    says why); one whose read fails is left out, so it "could not be read".
+    RUN: gh, for the self-test."""
+    run = run or gh
+    out = {}
+    for cid, place in (placed or {}).items():
+        repo, number = str((place or {}).get("repo") or ""), (place or {}).get("issue")
+        if (not OWNER_NAME.match(repo) or ".." in repo or not str(number or "").isdigit()
+                or repo.split("/", 1)[0].lower() != str(org_name or "").lower()):
+            continue
+        owner, name = repo.split("/", 1)
+        try:
+            got = elsewhere_state(json.loads(run("api", "graphql", "-f", f"query={ELSEWHERE_QUERY}", "-f", f"o={owner}", "-f", f"n={name}",
+                                                 "-F", f"i={int(number)}") or "{}"))
+        except (RuntimeError, ValueError, TypeError) as err:
+            print(f"::warning::{cid}'s issue in {repo} could not be read ({str(err)[:200]}).", file=sys.stderr)
+            continue
+        if got is not None:
+            out[cid] = {"url": elsewhere_url(place), **got}
+    return out
+
+
+def elsewhere_states(path):
+    """The placed issues' states elsewhere-read wrote to the file at PATH
+    (#1641), {} when there is none or it cannot be read: each placed
+    criterion is then one whose issue could not be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 REASON_LINE = re.compile(r"^\s*[-*]\s*(Access|Security|No way back)\s*(?:→|->)\s*(.+)$", re.M)
@@ -2434,6 +2605,17 @@ FAILED_RERUN = "its merge decision failed under an engine older than the latest 
 # reusable workflow of its first run, the older release's, so the whole run
 # is asked for.
 RELEASE_RERUNS = (FAILED_RERUN, PERSON_RERUN, STOP_RERUN)
+# #1641: a decision that waits on another repository's issue, taken again by
+# each hourly sweep at most once (`elsewhere_rerun_at`), so it merges once
+# that issue closes.
+ELSEWHERE_RERUN = "it waits on another repository's issue: it is decided again"
+
+
+def elsewhere_rerun_key(now=None):
+    """The sweep's hour (#1641), which `elsewhere_rerun_at` records: one
+    re-run of a waiting decision per sweep and head. Pure but for the clock."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    return now.strftime("%Y-%m-%dT%HZ")
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
@@ -2461,7 +2643,10 @@ def decision_rerun(pr, board, latest_ref, now=None):
     `board`: its board, intact. A head whose merge merge-method.py held
     (#1377, `merge_held_head`) is decided again once the hold is over
     (merge-method.py merge_hold at `now`, a datetime, the current time when None),
-    once at that head. Returns (what, why). Pure but for the clock."""
+    once at that head. A decision that waits on another repository's issue
+    at this head (#1641, `elsewhere_wait`) is taken again once per sweep
+    (`elsewhere_rerun_at`, elsewhere_rerun_key). Returns (what, why). Pure
+    but for the clock."""
     pr = pr if isinstance(pr, dict) else {}
     board = board if isinstance(board, dict) else {}
     head = str(pr.get("headRefOid") or "")
@@ -2498,6 +2683,12 @@ def decision_rerun(pr, board, latest_ref, now=None):
         if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
             return "", "its decision that asked a person was already re-run at this head on the latest release"
         return "rerun", PERSON_RERUN
+    # #1641: a decision that waits on another repository's issue at this
+    # head, once per sweep (`elsewhere_rerun_at`).
+    if elsewhere_waits(board, head) and checks_done_green(rollup):
+        if board.get("elsewhere_rerun_at") == elsewhere_rerun_key(now):
+            return "", "its decision that waits on another repository's issue was already taken again in this sweep"
+        return "rerun", ELSEWHERE_RERUN
     if str(rollup.get("state") or "").upper() in ("PENDING", "EXPECTED"):
         if board.get("decision_rerun_head") == head:
             return "", "its decision was already re-run at this head"
@@ -3123,7 +3314,8 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
             continue
         run_id, job_id = found
-        done = {}
+        # #1641: the sweep's hour, for the once-per-sweep re-run.
+        done = {"elsewhere_rerun_at": elsewhere_rerun_key()} if why == ELSEWHERE_RERUN else {}
         try:
             gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
             print(f"#{n}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{n}: the decision of run {run_id} runs again.")
@@ -3169,9 +3361,23 @@ STOP_ELSEWHERE = ("rate_limited", "model_limited", "main_red_stop")
 STOP_ELSEWHERE_AT = ("required_unstarted_head", "merge_held_head")
 
 
-def stop_pairs(kind, ref, head):
-    """The board's record of a stop (#1546), its answers cleared. Pure."""
-    return {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None}
+# #1641 C4: what a stopped pull request's board waits on, as waiting.py says
+# of `needs-human` (its ACTIONS, whose self-test checks they match).
+STOP_WAIT_ROLE = "the maintainer"
+STOP_WAIT_WHAT = "a person takes it from here (`needs-human`): read why and decide"
+
+
+def stop_pairs(kind, ref, head, wait=False):
+    """The board's record of a stop (#1546), its answers cleared. With WAIT
+    (#1641 C4, the stop itself, record_stop), its `waits` replaced by the
+    needs-human wait, so a fix round written before it is never shown on
+    a stopped pull request; with no `step` and no `who`, the next update
+    still mentions the maintainer once. The sweep's record of a stop it
+    looks at again passes none: its waits stay the update's. Pure."""
+    pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None}
+    if wait:
+        pairs["waits"] = {"role": STOP_WAIT_ROLE, "what": STOP_WAIT_WHAT}
+    return pairs
 
 
 def stop_over():
@@ -3212,7 +3418,7 @@ def record_stop(repo, pr, kind, head=""):
         if kind == "agent" and g7_refused(board_state(repo, pr, "pr")[0], head):
             kind = "g7"
         with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head))
+            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True))
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
         print(f"::warning::#{pr}'s board could not record its stop ({kind}): {str(err)[:200]}", file=sys.stderr)
 
@@ -7512,7 +7718,7 @@ def merged_note_plan(pulls, comments, issue, sha, bots=None):
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False, second_review=False, main_guard=None):
+           review_reasons=False, second_review=False, main_guard=None, elsewhere=None):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -7568,7 +7774,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     without it, the engine's change that touches a control or widens is
     refused "decided from main: …" once everything else holds: it waits on
     main's verdict, never on a person and never on a round. None: not
-    asked (the old callers)."""
+    asked (the old callers).
+    #1641: a criterion the sealed Spec places in another repository
+    (issue-schema.py elsewhere_of) asks neither a test here nor the
+    review's verdict: ELSEWHERE, the state of each placed issue
+    (elsewhere_read; None: none read), judges it (elsewhere_verdict). One
+    still open is refused with ELSEWHERE_WAIT, which starts no round."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -7695,12 +7906,14 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # (as #887 for its description): its markers, one per criterion, are what it writes, so its
     # criteria are met by construction (the tests at the head still count).
     verdict_bypassed = False
+    placed = schema.elsewhere_of(body)
     if criteria_verdict is not False and by_construction:
-        ids = schema.held(body)
+        ids = [i for i in schema.held(body) if i not in placed]
         verdict_bypassed = bool(ids) and any(not (criteria_verdict or {}).get(i) for i in ids)
     elif criteria_verdict is not False:
-        # #1548: not a red main's old after-merge criterion (held).
-        ids = schema.held(body)
+        # #1548: not a red main's old after-merge criterion (held); #1641:
+        # nor one placed in another repository.
+        ids = [i for i in schema.held(body) if i not in placed]
         if ids and criteria_verdict is None:
             return False, UNJUDGED
         unmet = [i for i in ids if not (criteria_verdict or {}).get(i)]
@@ -7732,9 +7945,17 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
         if refused:
             return False, refused
-        if main_guard is False:
-            return False, (f"{DECIDED_FROM_MAIN}it changes {'; '.join(engine)[:300]}, which only the verdict from main "
-                           f"(engine-merge.yml, the check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
+    # #1641: the criteria placed in another repository, judged from their issues.
+    met_elsewhere = []
+    if placed:
+        met_elsewhere, waits, unmet_elsewhere = elsewhere_verdict(placed, elsewhere, org.ORG)
+        if unmet_elsewhere:
+            return False, "; ".join(f"{i}: {why}" for i, why in unmet_elsewhere) + " (G6)"
+        if waits:
+            return False, ELSEWHERE_WAIT + ", ".join(f"{i} {url}" for i, url in waits) + " (G6)"
+    if engine and main_guard is False:
+        return False, (f"{DECIDED_FROM_MAIN}it changes {'; '.join(engine)[:300]}, which only the verdict from main "
+                       f"(engine-merge.yml, the check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
     passed = ", its required check green at the head" if head_checks is not None else ""
     if engine:
         passed += ", a second review that does not block and finds the issue asks for " + "; ".join(engine)[:300]
@@ -7748,6 +7969,8 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         passed += ", its description matching by construction (the fixed change, written with no model)"
     if verdict_bypassed:
         passed += ", its criteria met by construction (the fixed change, written with no model)"
+    if met_elsewhere:
+        passed += ", " + ", ".join(met_elsewhere) + " met by their issues in another repository, closed by a merged pull request"
     return True, f"merges by policy: lane {lane_name}, risk {risk}, complexity {complexity}, every criterion with its test{passed}"
 
 
@@ -8189,7 +8412,9 @@ TESTS_LINE = ('one line per criterion: "- C1 → path/to/test-file", a test unde
               'the "Test first" check runs it at the base, where it must fail, and at the head. A criterion of behaviour that already '
               'exists and that the change must keep may name its unchanged test as "- C1 → path/to/test-file (existing behaviour)" (#1639): '
               'G6 then takes it as met when a required check that runs it (its `test-first:` entry\'s `check:`, never "Test first", which runs only the changed files) concluded success at the head; a criterion of new or changed '
-              'behaviour never carries the mark, and its test is added or changed')
+              'behaviour never carries the mark, and its test is added or changed. A criterion carried out in another repository of the '
+              'organisation names, instead of a test, the issue there that carries it, "- C2 → owner/name#12" (#1641): G6 takes it as met once '
+              'that issue is closed as completed by a merged pull request, and waits on it, with no fix round, while it is open')
 TEST_FIRST_STEP = ("Write its test first, at the path the Spec names, and run it to see it fail on the code as it is: the \"Test first\" check "
                    "runs it at the base, where a fix's test must fail on an assertion and a feature's must fail, and at the head, where it must pass. "
                    "Then implement it.")
@@ -8322,14 +8547,19 @@ def queue_failed(runs, pr):
 QUEUE_OUTS = ("self", "moved", "person", "conflict", "failed", "back")
 
 
-def queue_out(reason, sender, bot, head, now_head, board, failed=False, dirty=False):
+def queue_out(reason, sender, bot, head, now_head, board, failed=False, dirty=False, later=False):
     """One of QUEUE_OUTS: `self`, the autopilot took it out itself to push
     (`queue_out_self` it wrote on the board at that head, leave_queue);
     `moved`, its head is no longer the one dropped; `person`, a person took
     it out (MANUAL by anyone but the bot); `conflict`, it conflicts with
     main (MERGE_CONFLICT, or `dirty`); `failed`, a check of its own failed
     in its last group (queue_failed); `back`, anything else (another pull
-    request's failure, the queue cleared, a timeout). Pure."""
+    request's failure, the queue cleared, a timeout). The timeline's
+    reasons (`manual`, `merge_conflict`, `failed_checks`,
+    `checks_timed_out`) read as the event's. LATER: the hourly sweep reads
+    the drop after the fact (#1706), so a conflict is one only while GitHub
+    still says so (`dirty`): one with a pull request ahead of it in the
+    queue may be over. Pure."""
     reason = str(reason or "").upper()
     if head and (board or {}).get("queue_out_self") == head:
         return "self"
@@ -8337,7 +8567,7 @@ def queue_out(reason, sender, bot, head, now_head, board, failed=False, dirty=Fa
         return "moved"
     if reason == "MANUAL" and sender not in {bot, *BOT_LOGINS} - {""}:
         return "person"
-    if reason == "MERGE_CONFLICT" or dirty:
+    if (reason == "MERGE_CONFLICT" and not later) or dirty:
         return "conflict"
     if failed:
         return "failed"
@@ -8351,13 +8581,15 @@ def queue_out_why(by):
     return f"{'@' + who if who else 'A person'} took it out of the merge queue: it stays out until a person queues it again"
 
 
-def queue_back(repo, pr, reason, sender, head, bot):
+def queue_back(repo, pr, reason, sender, head, bot, later=False):
     """`queue-back` (#1348): (exit code, next_step's answer) for the drop
     of PR at HEAD. `requeue` puts that head back in the queue the way
     auto-merge.yml does (credits.py body, merge-method.py merge, tied to
     the head with --match-head-commit), whoever had queued it; never for a
     draft, one with `needs-human`, one no longer open or whose head moved.
-    The drop is written on the board with its head and reason."""
+    The drop is written on the board with its head and reason, and, once
+    it has its step, as answered (`queue_answered`, #1706), so the hourly
+    sweep (LATER, queue_answer) answers no drop twice."""
     view = pr_json(repo, pr, "state,isDraft,labels,headRefOid,mergeStateStatus,baseRefName")
     labels = [l.get("name", "") if isinstance(l, dict) else str(l) for l in view.get("labels") or []]
     now_head = view.get("headRefOid") or ""
@@ -8369,7 +8601,7 @@ def queue_back(repo, pr, reason, sender, head, bot):
     board = st if intact else {}
     runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
     failed = bool(queue_failed(runs, pr))
-    out = queue_out(reason, sender, bot, head or now_head, now_head, board, failed, str(view.get("mergeStateStatus") or "").upper() == "DIRTY")
+    out = queue_out(reason, sender, bot, head or now_head, now_head, board, failed, str(view.get("mergeStateStatus") or "").upper() == "DIRTY", later)
     step = next_step({"issue": {"state": "OPEN"}, "lane": "queue",
                       "pr": {"number": pr, "author_is_bot": True, "draft": bool(view.get("isDraft")), "labels": labels, "merge": "clean",
                              "body": "", "head": now_head, "dequeued": True, "queue_failed": failed, "queue_out": out,
@@ -8378,11 +8610,12 @@ def queue_back(repo, pr, reason, sender, head, bot):
     step["next"] = {"requeue": "the merge queue runs it again", "wait": "a person queues it again",
                     "merge-main": "a continue merges main into it and resolves the conflict"}.get(step["action"], "nothing: its head is decided on its own")
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    answered = {"head": now_head, "at": at}
     if out == "person" and step["action"] == "wait":
         # Kept on the board at this head, so the hourly sweep answers the
         # same and never puts it back.
         with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, pr, "pr", queue_out_by=sender, queue_out_head=now_head, queue_out_at=at)
+            set_board(repo, pr, "pr", queue_out_by=sender, queue_out_head=now_head, queue_out_at=at, queue_answered=answered)
         return 0, step
     if board.get("queue_out_by"):
         # Queued again by a person since, and dropped for something else:
@@ -8402,14 +8635,124 @@ def queue_back(repo, pr, reason, sender, head, bot):
             step["why"] = "the merge queue dropped it, and it could not be put back: the board's merge failure says why"
             return 0, step
         with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, pr, "pr", queue_back={"head": now_head, "reason": inline_text(scrub(reason), 40), "at": at}, queue_out_self=None)
+            set_board(repo, pr, "pr", queue_back={"head": now_head, "reason": inline_text(scrub(reason), 40), "at": at}, queue_out_self=None,
+                      queue_answered=answered, queue_fix=None)
         step["why"] = f"the merge queue dropped it ({inline_text(scrub(reason), 40) or 'no reason given'}) with no failed check of its own: it is back in the queue at {now_head[:12]}"
         return 0, step
     if out == "failed" or step["action"] in ("queue", "queue-bug"):
+        # LATER: answered only once queue_answer has asked for its round.
+        if not later:
+            with contextlib.redirect_stdout(sys.stderr):
+                set_board(repo, pr, "pr", queue_answered=answered)
         return 1, step
     if out == "conflict" and step["action"] == "merge-main":
         return 3, step
     return 0, step
+
+
+# #1706: GitHub never runs a workflow a ruleset requires on `dequeued` (it
+# ignores the `types` such a workflow declares), so in the products nothing
+# answered a drop. The hourly sweep reads it from the pull request's
+# timeline instead: its last leave of the merge queue, with GitHub's reason
+# and who made it, unless it joined the queue again or its head moved since.
+DROP_QUERY = """query($o: String!, $n: String!, $p: Int!) {
+  repository(owner: $o, name: $n) { pullRequest(number: $p) {
+    state isDraft isInMergeQueue headRefOid mergeStateStatus
+    commits(last: 1) { nodes { commit { oid committedDate } } }
+    timelineItems(last: 50, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+      nodes { __typename ... on RemovedFromMergeQueueEvent { createdAt reason actor { login } } } } } }
+}"""
+# The merge states a drop is answered in: GitHub would take it in the queue.
+DROP_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
+
+
+def queue_drop_read(node, board):
+    """(the drop, why): the merge queue's drop of a pull request (DROP_QUERY's
+    node) that nothing answered yet, as {at, reason, sender, head}, or None
+    with why there is none to answer (#1706). Pure."""
+    node, board = node or {}, board or {}
+    if node.get("state") != "OPEN" or node.get("isDraft") is not False:
+        return None, "not an open, ready pull request"
+    if node.get("isInMergeQueue") is not False:
+        return None, "it is in the merge queue"
+    head, items = node.get("headRefOid") or "", (node.get("timelineItems") or {}).get("nodes") or []
+    at = max((i for i, e in enumerate(items) if e.get("__typename") == "RemovedFromMergeQueueEvent"), default=None)
+    if at is None:
+        return None, "the merge queue never dropped it"
+    if any(e.get("__typename") == "AddedToMergeQueueEvent" for e in items[at + 1:]):
+        return None, "it joined the merge queue again since"
+    left = items[at]
+    when = str(left.get("createdAt") or "")
+    last = ((((node.get("commits") or {}).get("nodes") or [{}])[-1] or {}).get("commit") or {})
+    if len(items) > at + 1 or str(last.get("committedDate") or "") > when:
+        return None, "its head moved since the merge queue dropped it: the new head is decided on its own"
+    done = board.get("queue_answered")
+    if isinstance(done, dict) and done.get("head") == head and str(done.get("at") or "") >= when:
+        return None, "the merge queue's drop at this head was already answered"
+    state = str(node.get("mergeStateStatus") or "UNKNOWN").upper()
+    if state not in DROP_STATES:
+        return None, f"the merge queue dropped it, and its merge state is {state.lower()}: another step has it first"
+    return {"at": when, "reason": str(left.get("reason") or ""), "sender": (left.get("actor") or {}).get("login") or "", "head": head}, \
+        f"the merge queue dropped it at {when} ({inline_text(scrub(left.get('reason')), 40) or 'no reason given'}), and nothing answered it"
+
+
+def queue_group_busy(runs, pr):
+    """Whether a run of the last merge group the pull request was in still
+    goes on: which check failed is not known until it ends. Pure."""
+    rx = re.compile(rf"^gh-readonly-queue/.+/pr-{re.escape(str(pr))}-([0-9a-f]+)$")
+    mine = [r for r in runs if rx.match(str(r.get("head_branch") or ""))]
+    last = max(mine, key=lambda r: str(r.get("created_at") or ""))["head_branch"] if mine else ""
+    return any(r.get("head_branch") == last and r.get("status", "completed") != "completed" for r in mine)
+
+
+def queue_dropped(repo, pr):
+    """(the drop, why) of pull request PR of REPO (queue_drop_read), from
+    GitHub. Raises RuntimeError when it could not be read."""
+    owner, name = str(repo).split("/", 1)
+    try:
+        node = json.loads(gh("api", "graphql", "-f", f"query={DROP_QUERY}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"))["data"]["repository"]["pullRequest"]
+    except (ValueError, KeyError, TypeError) as err:
+        raise RuntimeError(f"{repo}#{pr}'s timeline could not be read ({str(err)[:200]})") from err
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        raise RuntimeError(f"#{pr}'s board was edited by hand")
+    drop, why = queue_drop_read(node, board)
+    if drop and queue_group_busy(json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"], pr):
+        return None, "the merge queue dropped it, and a run of its group still goes on: the next sweep answers it"
+    return drop, why
+
+
+def queue_answer(repo, pr, issue, bot):
+    """(whether it was answered, what was done) for the merge queue's drop
+    of PR nothing answered (#1706): queue_back's step, as the `dequeued`
+    event gives it; a failed check of its own is a continue on its issue,
+    whose run reads the drop from the board (`queue_fix`) and is the queue's
+    round. The drop is marked answered last, so whatever fails before
+    leaves it for the next sweep. Raises RuntimeError when a read or a
+    write failed."""
+    drop, why = queue_dropped(repo, pr)
+    if not drop:
+        return False, why
+    rc, step = queue_back(repo, pr, drop["reason"], drop["sender"], drop["head"], bot, later=True)
+    if rc != 1:
+        return rc == 0, step.get("why") or step.get("next") or step["action"]
+    with contextlib.redirect_stdout(sys.stderr):
+        # The step is decided: the run reads it as the failed check it is,
+        # never as a conflict that is over, which would ask for another run.
+        set_board(repo, pr, "pr", queue_fix=dict(drop, reason="failed_checks"))
+        try:
+            # #1519: the engine's own reason: it counts only when it changes
+            # the pull request.
+            set_board(repo, issue, swept=True)
+            with contextlib.suppress(RuntimeError):
+                gh("issue", "edit", str(issue), "--repo", repo, "--remove-label", "autopilot:continue")
+            gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
+        except RuntimeError:
+            set_board(repo, pr, "pr", queue_fix=None)
+            set_board(repo, issue, swept=None)
+            raise
+        set_board(repo, pr, "pr", queue_answered={"head": drop["head"], "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    return True, f"{step['why']}: asked for on #{issue}"
 
 
 # A job's log as the jobs/{id}/logs API gives it (#1056): each line after
@@ -9148,6 +9491,9 @@ def fixable_refusal(why):
     `widening` (#1421: the engine's change widens what its issue does not
     ask for, each named), or "" for anything else, which stays a person's. Pure."""
     why = str(why or "").strip()
+    if why.startswith(ELSEWHERE_WAIT):
+        # #1641: nothing pushed here closes another repository's issue.
+        return ""
     if why.startswith(EVIDENCE_MISSING):
         return "evidence"
     if why.startswith(WIDENING_NOT_ASKED):
@@ -10564,6 +10910,14 @@ A class on html.
                                    ("MERGE_CONFLICT", "x", "b", "h", "h", {}), ("QUEUE_CLEARED", "x", "b", "h", "h2", {}),
                                    ("QUEUE_CLEARED", "x", "b", "h", "h", {}, False, True))],
           ["back", "back", "failed", "person", "back", "self", "conflict", "moved", "conflict"])
+    dnode = {"state": "OPEN", "isDraft": False, "isInMergeQueue": False, "headRefOid": "h", "mergeStateStatus": "CLEAN",
+             "timelineItems": {"nodes": [{"__typename": "AddedToMergeQueueEvent"},
+                                         {"__typename": "RemovedFromMergeQueueEvent", "createdAt": "2026-12-25T07:08:31Z", "reason": "failed_checks", "actor": {"login": "q"}}]}}
+    check("#1706: the drop nothing answered, from the timeline; none once answered, queued again, moved or in another state",
+          (queue_drop_read(dnode, {})[0], [queue_drop_read(dict(dnode, **n), b)[0] for n, b in (
+              ({}, {"queue_answered": {"head": "h", "at": "2026-12-25T08:00:00Z"}}), ({"isInMergeQueue": True}, {}), ({"mergeStateStatus": "BLOCKED"}, {}),
+              ({"timelineItems": {"nodes": dnode["timelineItems"]["nodes"] + [{"__typename": "PullRequestCommit"}]}}, {}), ({"timelineItems": {"nodes": []}}, {}))]),
+          ({"at": "2026-12-25T07:08:31Z", "reason": "failed_checks", "sender": "q", "head": "h"}, [None] * 5))
     qlog = queue_log_text(8, [(qruns[1], "\n".join(f"line {i}" for i in range(1000)) + "\nghp_" + "a" * 30 + "\n```")])
     check("#479 C6: the agent reads the failed jobs' log: the run, its link, the end of the log, scrubbed, no fence broken",
           ("## Plugin tests (u2)" in qlog, "line 999" in qlog, "line 1\n" in qlog, "ghp_" in qlog, qlog.count("```"), len(qlog) < QUEUE_CHARS + 2000), (True, True, False, False, 2, True))
@@ -12231,7 +12585,7 @@ Clamp the value in Sum::add.
         may_run = steps("prep")[sid("prep", "may")]["run"]
         # #1304 C5: its exits go through no_round, defined at the step's top.
         no_round_fn = (re.search(r"^[ \t]*no_round\(\) \{\n.*?^[ \t]*\}\n", may_run, re.S | re.M) or re.search("", "")).group(0)
-        fix_gate = "set -euo pipefail\n" + no_round_fn + may_run[may_run.index('if [ "$MODE" = fix ]; then'):]
+        fix_gate = "set -euo pipefail\n" + no_round_fn + may_run[may_run.index('if [ "$MODE" = fix ] || [ "${QUEUE:-}" = true ]; then'):]
         def gate(rnd, jobs, queue="false"):
             with tempfile.TemporaryDirectory() as d:
                 with open(os.path.join(d, "gh"), "w", encoding="utf-8") as fh:
@@ -12682,6 +13036,38 @@ Clamp the value in Sum::add.
           ([True, True, False], ["rerun", "stop", "rerun"], ""))
     green = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING", "contexts": {
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+    placed1641 = {"C1": {"repo": "Ox/x", "issue": 3}, "C2": {"repo": "Ox/x", "issue": None}, "C3": {"repo": "acme/x", "issue": 4},
+                  "C4": {"repo": "Ox/x", "issue": 5}, "C5": {"repo": "Ox/x", "issue": 6}, "C6": {"repo": "Ox/x", "issue": 7}}
+    states1641 = {"C1": {"state": "CLOSED", "reason": "COMPLETED", "merged_pr": True}, "C4": {"state": "OPEN"},
+                  "C5": {"state": "CLOSED", "reason": "NOT_PLANNED", "merged_pr": False}}
+    met1641, waits1641, unmet1641 = elsewhere_verdict(placed1641, states1641, "ox")
+    check("#1641 elsewhere_verdict: met, waits and each reason not met",
+          (met1641, waits1641, [i for i, _ in unmet1641]),
+          (["C1"], [("C4", "https://github.com/Ox/x/issues/5")], ["C2", "C3", "C5", "C6"]))
+    read1641 = []
+
+    def run1641(*args):
+        read1641.append(args)
+        if "n=down" in args:
+            raise RuntimeError("HTTP 502")
+        return json.dumps({"data": {"repository": {"issue": {"state": "CLOSED", "stateReason": "COMPLETED", "timelineItems": {
+            "nodes": [{"closer": {"__typename": "PullRequest", "merged": True}}]}}}}})
+    check("#1641 elsewhere_read: the organisation's issues only, one query each, a failed read left out",
+          (elsewhere_read({"C1": {"repo": "Ox/x", "issue": 3}, "C2": {"repo": "acme/x", "issue": 4}, "C3": {"repo": "Ox/x", "issue": None},
+                           "C4": {"repo": "Ox/down", "issue": 5}}, "ox", run1641), len(read1641)),
+          ({"C1": {"url": "https://github.com/Ox/x/issues/3", "state": "CLOSED", "reason": "COMPLETED", "merged_pr": True}}, 2))
+    check("#1641 elsewhere_state: an issue closed by a commit is no merged pull request; no issue is none",
+          (elsewhere_state({"data": {"repository": {"issue": {"state": "CLOSED", "stateReason": "COMPLETED", "timelineItems": {
+              "nodes": [{"closer": {"__typename": "Commit"}}]}}}}})["merged_pr"], elsewhere_state({"data": {"repository": None}})),
+          (False, None))
+    w1641 = _load("waiting_1641", "waiting.py")
+    check("#1641 C4 stop_pairs: the stop waits on a maintainer as waiting.py says of needs-human; the sweep's record keeps the update's waits",
+          (stop_pairs("g6", "r", "h", wait=True)["waits"], "waits" in stop_pairs("g6", "r", "h")),
+          ({"role": w1641.MAINTAINER, "what": w1641.ACTIONS["needs-human"]}, False))
+    check("#1641 elsewhere_wait_of: the ids and URLs of the refusal, at its head; any other none",
+          (elsewhere_wait_of(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)", "h1"), elsewhere_wait_of("the review is blocking", "h1"),
+           fixable_refusal(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)")),
+          ({"head": "h1", "ids": ["C4"], "urls": ["https://github.com/o/x/issues/5"]}, None, ""))
     check("#1274 decision_rerun: green, a check expected, once per head",
           [decision_rerun(green, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1"})], ["rerun", ""])
     red = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
@@ -17529,6 +17915,23 @@ def main(argv):
             return 2
         print(json.dumps(step))
         return rc
+    if argv[:1] == ["queue-dropped"]:
+        # #1706: exit codes as the usage says.
+        try:
+            drop, why = queue_dropped(repo, pr)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"whether the merge queue dropped it could not be read ({str(err)[:200]})")
+            return 2
+        print(why)
+        return 0 if drop else 1
+    if argv[:1] == ["queue-answer"]:
+        try:
+            done, why = queue_answer(repo, pr, number, org.BOT)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"the merge queue's drop could not be answered ({str(err)[:200]})")
+            return 2
+        print(why)
+        return 0 if done else 1
     if argv[:1] == ["queue-bug"]:
         # #1179: the Bug for CHECK, which dropped PR more than
         # QUEUE_REQUEUE_CAP times (RUNS, its runs' links, JSON): a comment
@@ -19825,6 +20228,25 @@ def main(argv):
             update_why=update_why, switch=os.environ.get("SWITCH", ""), trusted=os.environ.get("TRUSTED", ""))
         print(why)
         return 2 if not handled else 0 if ok else 1
+    if argv[:1] == ["elsewhere-read"]:
+        # #1641: the states of the issues the sealed Spec of BODY places in
+        # another repository of the organisation, as JSON, for decide's
+        # ELSEWHERE; the token in GH_TOKEN is used for this read alone.
+        print(json.dumps(elsewhere_read(schema.elsewhere_of(body), org.ORG)))
+        return 0
+    if argv[:1] == ["elsewhere-wait"]:
+        # #1641, for auto-merge.yml: decide's refusal WHY at HEAD, when it
+        # waits on another repository's issue, on PR's board (exit 0); exit
+        # 1 when WHY is no such wait, 2 when the board cannot be written.
+        try:
+            wait = elsewhere_wait_apply(repo, pr, os.environ.get("WHY", ""), os.environ.get("HEAD", ""))
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}'s board could not record its wait on another repository ({str(err)[:200]}).", file=sys.stderr)
+            return 2
+        if wait is None:
+            return 1
+        print(f"It waits on another repository's issue: {', '.join(wait['urls'])}. No fix round starts; the hourly sweep decides it again.")
+        return 0
     if argv[:1] == ["decide"]:
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
         ok, why = decide(pol, body, os.environ.get("RISK", ""), os.environ.get("COMPLEXITY", ""), os.environ.get("BLOCKING", ""),
@@ -19837,7 +20259,8 @@ def main(argv):
                          pr_labels=read_lines("PR_LABELS"),
                          review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))),
                          second_review=review_record(os.environ.get("SECOND_REVIEW", "")),
-                         main_guard=engine_guard(os.environ))
+                         main_guard=engine_guard(os.environ),
+                         elsewhere=elsewhere_states(os.environ.get("ELSEWHERE", "")))
         print(why)
         return 0 if ok else 1
     print(__doc__, file=sys.stderr)
