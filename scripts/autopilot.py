@@ -1111,6 +1111,11 @@ def is_fixed(pattern, path):
     return re.fullmatch(rx, path or "") is not None
 
 
+# #1639: the mark of a criterion of existing behaviour, on its own line of
+# the sealed Spec's tests, after its test: `- C1 → <test> (existing behaviour)`.
+EXISTING_MARK = re.compile(r"\(existing behaviou?r\)\s*$", re.I)
+
+
 def criteria_unmet(body, head_files, changed=None, checks=None, required=None, decl=None, pr_type="", head_sha="", fixed=""):
     """[(id, why)] of the criteria not met (G6). Each criterion's test, named
     in the Spec, must exist at the head and be one of the files the pull
@@ -1123,7 +1128,12 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
     file of the fixed change (FIXED, the test repository's pattern, #860)
     is met by being there and changed: it is what the fixed change writes,
     and no check runs it. A red main's old after-merge criterion holds
-    nothing (#1548, issue-schema.py held)."""
+    nothing (#1548, issue-schema.py held). A criterion BODY's own tests
+    line marks as existing behaviour (EXISTING_MARK, #1639) may keep its
+    test unchanged: with CHANGED and CHECKS given, that test, at the head,
+    is met only when a required check that runs it concluded `success`;
+    the mark is read from BODY, the issue's sealed Spec, never from the
+    pull request."""
     ids = schema.held(body)
     sections, _ = schema.parse(body)
     tests = next((t for h, t in sections if h == "Spec: tests"), "")
@@ -1133,6 +1143,16 @@ def criteria_unmet(body, head_files, changed=None, checks=None, required=None, d
         line = next((l for l in tests.split("\n") if re.search(rf"\b{i}\b", l)), "")
         paths = [p for p in re.findall(r"[\w./-]+\.[A-Za-z0-9]+", line) if TESTISH.search(p)]
         present = [p for p in paths if p in head_files and (changed is None or p in changed)]
+        if not present and checks is not None and changed is not None and EXISTING_MARK.search(line):
+            # #1639: the sealed Spec marks the criterion as existing
+            # behaviour; its test, kept unchanged, is met only by a required
+            # check that runs it green at the head.
+            kept = [p for p in paths if p in head_files and p not in changed]
+            problems = [check_problem(decl, p, pr_type, required, checks, at) for p in kept]
+            if kept and not all(problems):
+                continue
+            unmet.append((i, f"{i}: {problems[0]}" if problems else f"no test at the head for {i}"))
+            continue
         if not present:
             unmet.append((i, f"no test at the head for {i}"))
             continue
