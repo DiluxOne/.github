@@ -243,7 +243,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/stage-plugin.sh
           sparse-checkout-cone-mode: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: env.DX_SKIP != 'true'
         with:
           php-version: ${{ matrix.php }}
@@ -302,7 +302,7 @@ jobs:
       - name: The organisation's scripts, out of the tree
         if: env.DX_SKIP != 'true'
         run: mv .dx-central "$RUNNER_TEMP/dx-central"
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: env.DX_SKIP != 'true'
         with:
           php-version: ${{ matrix.php }}
@@ -414,7 +414,7 @@ jobs:
           MINIMUM: ${{ needs.php.outputs.minimum }}
           PHPSTAN: ${{ needs.php.outputs.phpstan }}
         run: python3 "$RUNNER_TEMP/dx-central/scripts/php-versions.py" gate "$SCRIPT"
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ steps.before.outputs.php }}
           coverage: none
@@ -436,7 +436,7 @@ jobs:
           MINIMUM: ${{ needs.php.outputs.minimum }}
           PHPSTAN: ${{ needs.php.outputs.phpstan }}
         run: python3 "$RUNNER_TEMP/dx-central/scripts/php-versions.py" gate "$SCRIPT"
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.after.outputs.php != steps.before.outputs.php
         with:
           php-version: ${{ steps.after.outputs.php }}
@@ -488,7 +488,7 @@ jobs:
             scripts/tool.sh
             tools/versions.yml
           sparse-checkout-cone-mode: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ needs.php.outputs.tools }}
           coverage: none
@@ -586,7 +586,7 @@ jobs:
     # Plugin Check does.
     needs: changes
     if: ${{ !cancelled() && inputs.requires-plugins-from != '' && (needs.changes.outputs.code != 'false' || needs.changes.outputs.plugin_check != 'false') }}
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -612,7 +612,7 @@ jobs:
           echo "list=$list" >> "$GITHUB_OUTPUT"
       - name: App token (read those repositories)
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -740,7 +740,7 @@ jobs:
         run: bash .dx-central/scripts/kind.sh
       # The engine's PHP, set up like every other PHP job's: GitHub's runners
       # carry one, the organisation's runner image does not, by design.
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ fromJSON(steps.kind.outputs.settings).php.tools }}
           coverage: none
@@ -838,7 +838,7 @@ jobs:
             scripts/tool.sh
             tools/versions.yml
           sparse-checkout-cone-mode: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ needs.php.outputs.tools }}
           coverage: none

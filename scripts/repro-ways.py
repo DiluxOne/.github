@@ -1327,7 +1327,12 @@ def self_test():
         kinds_dir = os.path.join(central, "kinds")
         check("#377 declares: repos.yml's way, the pack's (by repos.yml's kind, else the policy's), none for one that says nothing",
               (declares(org_conf, "api", {}, kinds_dir), declares(org_conf, "plugin", {}, kinds_dir), declares(org_conf, "site", {}, kinds_dir),
-               declares(org_conf, "site", {"kind": "wordpress-plugin"}, kinds_dir)), (["pytest"], ["unit"], [], ["unit"]))
+               declares(org_conf, "site", {"kind": "wordpress-plugin"}, kinds_dir)), (["pytest"], ["unit", "integration"], [], ["unit", "integration"]))
+        # #1517: the plugin pack's integration way covers logic too, after
+        # `unit`, so a reproduction (the first way of its layer) still
+        # writes a unit test.
+        check("#1517 a plugin's first logic way is still the unit one",
+              declares(org_conf, "plugin", {}, kinds_dir)[0], "unit")
         check("#377 `false` in repos.yml: no way, by design", (by_design({"repro": {"x": False}}, "x"), by_design(org_conf, "api"),
                                                                declares({"repro": {"x": False}}, "x", {}, kinds_dir)), (True, False, []))
         check("#377 a way only for the browser is no way for a logic bug",

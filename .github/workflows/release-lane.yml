@@ -78,7 +78,12 @@ name: Release lane
 # major, moved_at}) for release-watch.yml, a workflow of its own (#1178),
 # which watches every adopted repository's runs for 30 minutes and moves
 # `v7` back on the first engine failure (docs/versioning.md): the next lane
-# does not wait for it. A fork's `pull_request` run, which runs the fork's
+# does not wait for it. With canaries named in repos.yml (#1445), `act`
+# moves `v7-canary`, never `v7`, to the candidate's canary commit, and
+# `lane-release` also carries `stage: canary`, `canaries`,
+# `canary_previous`, `canary_commit` and `lease`: the watch first watches
+# the canaries for org.yml `release.canary-watch-minutes`, moves `v7` when
+# they stayed green, or puts `v7-canary` back and stops the release. A fork's `pull_request` run, which runs the fork's
 # own files, never counts (#1172).
 #
 # A lane on a candidate already tried replays only what did not pass on it
@@ -100,7 +105,11 @@ name: Release lane
 # dispatch; its run-name says which run of "Pull request" and its commit. The jobs that push tags and hold the test
 # identity's tokens (DX_TEST_TOKEN, and DX_TEST_FORK_TOKEN, which may fork
 # the test repository, #694) run in the `release` environment, which only
-# main may use.
+# main (and the engine's release tags) may use. The tags (`v7-next`,
+# `vX.Y.Z`, `v7`) and the GitHub Release are dilux-release's (#1529: its
+# key, DILUX_RELEASE_PRIVATE_KEY, in that environment alone); dilux-bot
+# keeps the release pull request, the issues and the test repository's
+# callers, and the central repository's tag rulesets refuse its token.
 #
 # GitHub's API rate limit (#925): each job first puts scripts/gh-wait.sh on
 # its PATH as `gh` (`--install` with the job's timeout-minutes), so a call
@@ -188,10 +197,12 @@ jobs:
     outputs:
       # The sha `v7-next` points at: with main's, the candidate's key (#929).
       next: ${{ steps.candidate.outputs.next }}
+      # #1445: the canaries' commit (empty when repos.yml names none).
+      canary: ${{ steps.canary.outputs.canary }}
     steps:
       - name: App token (contents and workflows, this repository)
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -202,11 +213,26 @@ jobs:
           # calls at @v7-next): GitHub refuses that push without it.
           permission-workflows: write
 
+      # dilux-release's token (#1529): the engine's tags (`v7-next` here) are its
+      # alone, from the `release` environment, which only main and the
+      # engine's release tags open; the central repository's tag rulesets
+      # refuse dilux-bot's (scripts/sync-repos.py tag-bypass).
+      - name: dilux-release's token (contents, this repository)
+        id: release
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # git pushes `v7-next` with the checkout's credentials: dilux-release's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
+          token: ${{ steps.release.outputs.token }}
 
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
@@ -234,6 +260,23 @@ jobs:
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
           next=$(python3 scripts/release-lane.py candidate --plan "$RUNNER_TEMP/plan.json")
           echo "next=$next" >> "$GITHUB_OUTPUT"
+
+      # #1445: when repos.yml names canaries (`canary: true`), their commit:
+      # the planned commit with the inner calls at @v7-canary, on the
+      # release-canary branch, signed through the API with this job's
+      # workflows token, and untagged; the release moves v7-canary to it
+      # before v7. None named: none, and v7 moves as before.
+      - name: The canaries' commit, when repos.yml names canaries
+        id: canary
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          canary=$(python3 scripts/release-lane.py candidate --suffix canary --base "$SHA" --plan "$RUNNER_TEMP/plan.json")
+          echo "canary=$canary" >> "$GITHUB_OUTPUT"
 
       # The job's spend of the App's shared budget, in its summary (#1200).
       - name: The API calls it spent
@@ -268,7 +311,7 @@ jobs:
     steps:
       - name: App token (every repository's workflow files and pull requests, read only)
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -410,7 +453,7 @@ jobs:
       # (#627) and the workflow runs behind them (#644).
       - name: App token (contents, pull requests, workflows, checks, statuses and actions, the test repository)
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -494,8 +537,16 @@ jobs:
     permissions:
       contents: read
     strategy:
-      # One group's failure never cancels another's results.
+      # One group's failure never cancels another's results, playing or
+      # queued.
       fail-fast: false
+      # Eight groups at a time at most (#1632): at their peak the scenarios
+      # shared the API budget with the hourly sweep, and the calls refused
+      # failed scenarios for a reason that was not the candidate's. Every
+      # group still plays: GitHub queues those past the eighth and starts
+      # each when a slot frees, and a job's timeout-minutes counts from its
+      # start, so a group that waits keeps its 60, 50 and 47 minutes.
+      max-parallel: 8
       matrix:
         group: ${{ fromJSON(needs.move.outputs.groups) }}
     steps:
@@ -523,7 +574,7 @@ jobs:
       - name: App token (on a re-run, the callers to v7-next again, the test repository)
         id: callers
         if: github.run_attempt != '1'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -628,7 +679,7 @@ jobs:
       # callers are put back with one minted after them.
       - name: App token (the same, to put the callers back)
         id: back
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -711,7 +762,7 @@ jobs:
       # token, as the move job does in the test repository (#627, #644).
       - name: App token (contents, pull requests, issues, checks, statuses and actions, this repository)
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -724,11 +775,26 @@ jobs:
           permission-statuses: read
           permission-actions: read
 
+      # dilux-release's token (#1529): the engine's tags (`vX.Y.Z`, `v7`) and its GitHub Release are its
+      # alone, from the `release` environment, which only main and the
+      # engine's release tags open; the central repository's tag rulesets
+      # refuse dilux-bot's (scripts/sync-repos.py tag-bypass).
+      - name: dilux-release's token (contents, this repository)
+        id: release
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # git pushes the tags with the checkout's credentials: dilux-release's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
+          token: ${{ steps.release.outputs.token }}
 
       # GitHub's API rate limit (#925): gh waits for its reset, within this
       # job's time (scripts/gh-wait.sh), before the job's first gh.
@@ -753,6 +819,8 @@ jobs:
           # through the API, which GitHub signs (the ruleset refuses an
           # unsigned one, #780); CHANGELOG.md needs no `workflows`.
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The GitHub Release, with dilux-release's (release-lane.py as_release).
+          DX_RELEASE_TOKEN: ${{ steps.release.outputs.token }}
           PLAN: ${{ needs.plan.outputs.plan }}
           SCENARIO_GROUPS: ${{ needs.move.outputs.groups }}
           # What passed on this candidate in an earlier lane (#929), and the
@@ -760,6 +828,8 @@ jobs:
           PASSED: ${{ needs.move.outputs.passed }}
           SHA: ${{ needs.plan.outputs.sha }}
           NEXT: ${{ needs.candidate.outputs.next }}
+          # #1445: the canaries' commit, which v7-canary moves to first.
+          CANARY: ${{ needs.candidate.outputs.canary }}
           MOVE: ${{ needs.move.result }}
           PLAY: ${{ needs.play.result }}
           BACK: ${{ needs.back.result }}
@@ -792,14 +862,15 @@ jobs:
           # watch still runs.
           status=0
           out=$(python3 scripts/release-lane.py act --plan "$RUNNER_TEMP/plan.json" --results "$results" --repo "$GITHUB_REPOSITORY" --run "$RUN_URL" \
-            --callers "$CALLERS" --callers-behind "$CALLERS_BEHIND") || status=$?
+            --callers "$CALLERS" --callers-behind "$CALLERS_BEHIND" --canary-commit "$CANARY") || status=$?
           echo "$out"
           if [ -n "$out" ]; then
             for key in "do" version previous moved_at; do echo "$key=$(jq -r --arg k "$key" '.[$k] // ""' <<<"$out")" >> "$GITHUB_OUTPUT"; done
-            # What release-watch.yml watches (#1178), only once vN moved.
+            # What release-watch.yml watches (#1178), only once vN moved, or
+            # (#1445) vN-canary: then with the canaries' stage.
             if [ -n "$(jq -r '.moved_at // ""' <<<"$out")" ]; then
               mkdir -p "$RUNNER_TEMP/lane-release"
-              jq '{version, previous, major, moved_at}' <<<"$out" > "$RUNNER_TEMP/lane-release/release.json"
+              jq '{version, previous, major, moved_at, stage, canaries, canary_previous, canary_commit, lease} | with_entries(select(.value != null))' <<<"$out" > "$RUNNER_TEMP/lane-release/release.json"
             fi
           fi
           exit "$status"

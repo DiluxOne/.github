@@ -1,5 +1,6 @@
 """#832 C1: two issues waiting on the core (`core_wait` on their boards) when
-the core is freed: only the oldest starts, and the other starts when that one
+the core is freed: with no part of it named by their Specs (#1540), only the
+oldest starts, and the other starts when that one
 ends. autopilot-sweep.yml's step, run with gh stood in and scripts/
 receipts.py's fixture boards, and scripts/autopilot.py's pure core_next."""
 import datetime
@@ -12,7 +13,19 @@ from pathlib import Path
 
 import yaml
 
+from accepted_fx import graphql_case, person_issue, search_arm, seal, write_issues
+
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def accepted_arms(tmp_path, fx):
+    """#1438: #9 and #7, accepted by a person and sealed, are what the
+    candidates' search of `accepted` gives (autopilot.py candidates, then
+    autopilot.py accepted)."""
+    for n in (7, 9):
+        seal(fx, n)
+    return (graphql_case(write_issues(tmp_path, {7: person_issue(7), 9: person_issue(9)}))
+            + search_arm([9, 7], when="'label:\"accepted\"'") + search_arm())
 
 
 def autopilot():
@@ -88,8 +101,7 @@ class World:
             f'echo "gh $*" >> "{self.log}"\n'
             'case "$*" in\n'
             "  'search prs'*) ;;\n"
-            "  'search issues'*) printf 'o/r 9\\no/r 7\\n' ;;\n"
-            "  *'search/issues'*) echo 2 ;;\n"
+            + accepted_arms(tmp_path, self.fx) +
             "  *'--json body'*) echo body ;;\n"
             "esac\n")
         (self.bin / "gh").chmod(0o755)

@@ -57,6 +57,12 @@ name: Claude review reply
 # its PATH as `gh` (`--install` with the job's timeout-minutes), so a call
 # that finds the App's calls spent waits for the reset, within the job's
 # time less 3 minutes (DX_RATE_DEADLINE), and runs again instead of failing.
+#
+# The job's own token (#1631): `answer`, `others`, `credits` and `reply`
+# pass github.token to the waiting gh's `--install` step (DX_JOB_TOKEN), so
+# their reads of this repository's issues, pull requests, checks and runs
+# use the job's token instead of the App's shared budget (scripts/gh-wait.sh,
+# docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:
@@ -127,13 +133,15 @@ jobs:
   # in words is a hint like any other.
   answer:
     name: The autopilot's answer
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     if: >-
       (github.event_name == 'issue_comment' ||
        (github.event_name == 'pull_request_review_comment' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       github.event.action == 'created' && github.event.sender.type == 'User' &&
       !startsWith(github.event.comment.body, '/coauthor') && !startsWith(github.event.comment.body, '/uncoauthor')
-    timeout-minutes: 5
+    # An hour at most to the reset of GitHub's API rate limit, then the
+    # job's own work: an answer is waited for, never dropped (#1692).
+    timeout-minutes: 75
     outputs:
       others: ${{ steps.back.outputs.others }}
       issue: ${{ steps.back.outputs.issue }}
@@ -141,7 +149,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -166,7 +174,8 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 5
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+          TIMEOUT: 75
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - name: Bring the autopilot back
@@ -196,6 +205,8 @@ jobs:
             state=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
             case $state in CLOSED|MERGED) echo "#$NUMBER is ${state,,}: a comment on it is no answer, and the autopilot stays out."; exit 0 ;; esac
             issue=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty')
+            # #1605: the one GitHub did not link the autopilot's own to.
+            [ -n "$issue" ] || issue=$(PR="$NUMBER" python3 .dx-central/scripts/autopilot.py closing-issue)
           fi
           [ -n "$issue" ] || exit 0
           # The question waits on the issue's board (#802); one that cannot
@@ -287,9 +298,16 @@ jobs:
           # Only those `who-decides` allows answer (#588,
           # scripts/deciders.py); anyone else, the issue's author included,
           # gives an opinion (#287): summarised for the maintainers next to
-          # the question, never an answer. Who could not be read is no answer.
+          # the question, never an answer.
           if [ -z "$pr" ] && [ "$IS_PR" = true ]; then pr=$NUMBER; fi
-          if ! why=$(NUMBER="$issue" PR="$pr" python3 .dx-central/scripts/deciders.py may answer "$LOGIN"); then
+          rc=0; why=$(NUMBER="$issue" PR="$pr" python3 .dx-central/scripts/deciders.py may answer "$LOGIN") || rc=$?
+          # #1692: only a definite no (exit 1) is someone who does not decide.
+          if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then
+            echo "::error::Who decides could not be read, so the answer on #$issue was not taken. Answer again once GitHub answers."
+            printf '%s\n' "$why" | sed 's/::/: :/g'
+            exit 1
+          fi
+          if [ "$rc" = 1 ]; then
             echo "$why"
             # A stop asked nothing: no answer, and nothing to summarise.
             [ -z "$stopped" ] || exit 0
@@ -366,7 +384,7 @@ jobs:
         id: central
         if: steps.back.outputs.sweep == 'true'
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -411,7 +429,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -434,6 +452,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 10
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -530,7 +549,7 @@ jobs:
   # description runs auto-merge again, which writes the body anew.
   credits:
     name: Credits (/coauthor, /uncoauthor)
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' &&
@@ -539,7 +558,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -564,6 +583,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           TIMEOUT: 5
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
@@ -579,6 +599,8 @@ jobs:
         run: |
           set -euo pipefail
           issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty' || true)
+          # #1605: the one GitHub did not link the autopilot's own to.
+          [ -n "$issue" ] || issue=$(python3 .dx-central/scripts/autopilot.py closing-issue) || issue=""
           if why=$(NUMBER="$issue" python3 .dx-central/scripts/deciders.py may credits "$LOGIN"); then
             echo "ok=true" >> "$GITHUB_OUTPUT"; echo "$why"
           else
@@ -620,7 +642,7 @@ jobs:
 
   reply:
     name: Claude reply
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 15
     if: >-
       contains(github.event.comment.body, format('@{0}', vars.DX_BOT_APP)) &&
@@ -631,7 +653,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -644,6 +666,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
           REF: ${{ inputs.central-ref || job.workflow_sha }}
           TIMEOUT: 15
         run: |
@@ -763,7 +786,9 @@ jobs:
           LOGIN: ${{ github.event.comment.user.login }}
         run: |
           set -euo pipefail
-          if ! issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty'); then
+          # #1605: GitHub's link, or the issue it did not link the autopilot's own to.
+          if ! issue=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '.closingIssuesReferences[0].number // empty') \
+             || { [ -z "$issue" ] && ! issue=$(python3 .dx-central/scripts/autopilot.py closing-issue); }; then
             echo "::warning::The pull request's closing issue could not be read: $LOGIN is not taken to decide here."
             echo "decides=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -961,7 +986,7 @@ jobs:
         # token is minted after the model has run and used only here.
         if: steps.post.outputs.resolve == 'true'
         id: resolver
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -985,7 +1010,7 @@ jobs:
       - name: Token for the review's re-run
         if: steps.post.outputs.settled == 'true'
         id: rerunner
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1019,10 +1044,12 @@ jobs:
           if [ "$(jq -r --arg h "$HEAD" 'if .sha == $h and .blocking == true then "yes" else "no" end' <<<"${record:-null}" 2>/dev/null || echo no)" != yes ]; then
             echo "The review did not block at ${HEAD:0:7}: nothing to run again."; exit 0
           fi
-          # The newest run whose review checked the head, by its check run.
+          # The newest run whose review checked the head, by its check run;
+          # a copy of the pull request engine's (#1610, this repository's)
+          # names its run in `external_id`.
           # shellcheck disable=SC2016 # jq, not shell.
           run=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs" --paginate \
-            --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | select(.status == "completed") | ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id)' \
+            --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | select(.status == "completed") | if ((.output.summary // "") | startswith("Mirrored from the pull request engine")) then .external_id else ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id) end' \
             | sort -n | tail -1)
           [ -n "$run" ] || { echo "No finished review of ${HEAD:0:7} to run again."; exit 0; }
           # The API, not `gh run rerun`: an organisation's required workflow

@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 
+from accepted_fx import graphql_case, person_issue, seal, write_issues
 from steps import ROOT, run, step, workflow
 
 TRIAGE = "issue-triage.yml"
@@ -17,10 +18,11 @@ AUTOPILOT = ROOT / "scripts" / "autopilot.py"
 
 # #7 just closed; it blocked #5, accepted, which nothing else blocks now
 # (#1363: the relation alone, read by depends.py from DX_API_FIXTURE).
+# #1438: whether #5 is accepted is `autopilot.py accepted`, read from
+# GitHub's GraphQL (a person's `accepted`) and its seal.
 GH = r"""
 case "$*" in
-  *"issues/7/dependencies/blocking"*) echo 'o/r#5' ;;
-  "api repos/o/r/issues/5 --jq [.labels[].name] | join(\",\")") echo "accepted,type:feature" ;;
+{graphql}  *"issues/7/dependencies/blocking"*) echo 'o/r#5' ;;
 esac
 """
 API = {"repos/o/r": {"private": False},
@@ -49,7 +51,9 @@ def test_the_dependency_closing_asks_for_the_sweep(tmp_path):
     s = step(TRIAGE, "unblocked", job="unblock")
     fx = tmp_path / "api.json"
     fx.write_text(json.dumps(API), encoding="utf-8")
-    ran = run(s, tmp_path, stubs={"gh": GH}, env={"GH_TOKEN": "t", "NUMBER": "7", "DX_BOT_APP": "dilux-bot", "GITHUB_REPOSITORY": "o/r",
+    seal(tmp_path / "receipts", 5)
+    gh = GH.replace("{graphql}", graphql_case(write_issues(tmp_path / "gql", {5: person_issue(5)})))
+    ran = run(s, tmp_path, stubs={"gh": gh}, env={"GH_TOKEN": "t", "NUMBER": "7", "DX_BOT_APP": "dilux-bot", "GITHUB_REPOSITORY": "o/r",
                                                   "DX_API_FIXTURE": str(fx), "RECEIPTS_FIXTURE": str(tmp_path / "receipts")})
     assert ran.code == 0, ran.stdout + ran.stderr
     assert ran.output.get("start", "").split() == ["o/r#5"], ran.stdout

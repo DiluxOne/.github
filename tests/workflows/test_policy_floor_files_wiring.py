@@ -25,7 +25,7 @@ def test_an_unlistable_change_is_a_high_floor_not_a_failed_job(tmp_path):
     step = policy_step()
     run = step["run"]
     assert run.rstrip().endswith("python3 .dx-central/scripts/policy.py")
-    assert step["env"]["HEAD"] == "${{ github.event.pull_request.head.sha }}"
+    assert step["env"]["HEAD"] == "${{ (inputs.head-sha || github.event.pull_request.head.sha) }}"
     assert "no changed files could be listed" in (ROOT / "scripts/policy.py").read_text(encoding="utf-8")
     summary = [s for s in review_steps() if "Policy floor: $FLOOR ($REASONS)" in s.get("run", "")]
     assert summary, "no step prints the floor's reasons"

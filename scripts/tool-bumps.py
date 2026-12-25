@@ -36,9 +36,11 @@ import os
 import re
 import subprocess
 import sys
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import http_retry  # noqa: E402  GitHub's 5xx, retried (#1437)
+
 VERSIONS = os.path.join(HERE, "..", "tools", "versions.yml")
 PATH = "tools/versions.yml"
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -196,7 +198,7 @@ def latest_release(releases):
 
 
 def fetch(url):
-    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310  https only, checked in plan()
+    with http_retry.urlopen(url, timeout=120) as response:  # noqa: S310  https only, checked in plan()
         return response.read()
 
 

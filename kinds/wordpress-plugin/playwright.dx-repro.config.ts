@@ -9,10 +9,14 @@
  * the repository's own configuration sets (its address, sign-in, setup
  * projects) stays as it is.
  */
+import { existsSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 import base from './playwright.config';
 
 const E2E = './tests/e2e';
+// #1545: a repository whose specs are under tests/E2E/, and that has no
+// tests/e2e/, runs them from there.
+const DIR = !existsSync(E2E) && existsSync('./tests/E2E') ? './tests/E2E' : E2E;
 // The repository's setup and teardown projects, where they were: a project
 // without a testDir of its own keeps the repository's, not the one below.
 const own = (base.projects ?? [])
@@ -22,7 +26,7 @@ const chromium = (base.projects ?? []).find((p) => p.name === 'chromium');
 
 export default defineConfig({
 	...base,
-	testDir: E2E,
+	testDir: DIR,
 	retries: 0,
 	// build/ is the one folder the reproduction's user can write.
 	outputDir: 'build/dx-repro-results',
@@ -32,7 +36,7 @@ export default defineConfig({
 		{
 			...(chromium ?? {}),
 			name: 'chromium',
-			testDir: E2E,
+			testDir: DIR,
 			testMatch: /\.spec\.ts$/,
 			testIgnore: [],
 			use: { ...devices['Desktop Chrome'], ...(chromium?.use ?? {}) },

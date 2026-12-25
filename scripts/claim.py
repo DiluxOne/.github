@@ -65,6 +65,8 @@ def _load(name, file):
 
 CLAIMED, LONG, FIRST, LIST = "claimed", "claim:long", "good first issue", "run:claims"
 MARK = "dx-claim"
+# #1440: the most open pull requests one list reads (autopilot.py's own).
+OPEN_PRS_CAP = 1000
 TEST_MARK = "dx-claim-test"
 ADOPT_MARK = "dx-adopt"
 LINK_MARK = "dx-claim-link"
@@ -611,11 +613,13 @@ def search_count(*query):
 
 def autopilot_runs(repo, number):
     """The autopilot's runs in progress for the issue: their prep job is
-    named for it (autopilot.yml)."""
+    named for it (autopilot.yml). The jobs come from the API: `gh run view`
+    looks the run's workflow up in the repository, and gets a 404 for the
+    organisation's required one (#1689)."""
     runs = []
     for status in ("in_progress", "queued"):
         for rid in gh("run", "list", "--repo", repo, "--status", status, "--limit", "50", "--json", "databaseId", "--jq", ".[].databaseId", check=False).split():
-            jobs = gh("run", "view", rid, "--repo", repo, "--json", "jobs", "--jq", ".jobs[].name", check=False)
+            jobs = gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", "--paginate", "--jq", ".jobs[].name", check=False)
             if re.search(r"Autopilot \((start|continue|fix)\) · may it run · #" + str(number) + r"$", jobs, re.M):
                 runs.append(rid)
     return runs
@@ -944,9 +948,16 @@ def daily(repo, cfg, when):
     for n in gh("issue", "list", "--repo", repo, "--state", "open", "--label", FIRST, "--json", "number,labels", "--jq",
                 f'.[] | select([.labels[].name] | index("{CLAIMED}") == null) | .number').split():
         given_up.append((n, "kept for a newcomer (`good first issue`)"))
-    for line in gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--label", "needs-human", "--json", "closingIssuesReferences",
-                   "--jq", ".[].closingIssuesReferences[].number").split():
-        given_up.append((line, "the autopilot reached its cap"))
+    # #1440: every one up to the cap, never gh's default of 30; one that
+    # reaches the cap is said, and the rest wait for the next day.
+    stopped = json.loads(gh("pr", "list", "--repo", repo, "--state", "open", "--label", "autopilot", "--label", "needs-human", "--json", "closingIssuesReferences", "--limit", str(OPEN_PRS_CAP))
+                         or "[]")
+    if len(stopped) >= OPEN_PRS_CAP:
+        print(f"::warning::{repo}: the open autopilot pull requests labelled needs-human reached the cap of {OPEN_PRS_CAP}: the rest wait for the next day.")
+    for p in stopped:
+        for ref in (p or {}).get("closingIssuesReferences") or []:
+            if (ref or {}).get("number"):
+                given_up.append((str(ref["number"]), "the autopilot reached its cap"))
     write_list(repo, daily_list(repo, claims, waiting, given_up))
     return start, failed
 

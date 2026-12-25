@@ -68,7 +68,13 @@ name: Issue accepted
 # the repository opens one. It never publishes: the release workflow does, once that pull request
 # merges, after checking the issue again (scripts/release-issue.py). It does
 # nothing while DX_AUTOPILOT is off. No receipt is written for it: the tag
-# and the GitHub release are the record.
+# and the GitHub release are the record. #1442: while an issue it is blocked
+# by is not done, or another issue of its milestone is open, it waits
+# (`release-issue.py waits`; its board's `release_wait` and `dependency`,
+# each blocker by its URL in the comment), and autopilot-sweep.yml starts
+# it again with dilux-bot's `autopilot:continue` once nothing is left. A
+# title `Release next` takes the version of what merged, and dilux-bot
+# renames the issue `Release X.Y.Z` when its pull request opens.
 #
 # A reproduced bug's issue, which the `bugfix-reproduced` lane accepted
 # (its lane decision on the receipts, #804, and its PRD sealed by
@@ -99,6 +105,13 @@ name: Issue accepted
 #       uses: DiluxOne/.github/.github/workflows/issue-accepted.yml@v7
 #       secrets:
 #         DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}   # for the Project
+#
+# The job's own token (#1631): `rerun` pass github.token to the waiting gh's
+# `--install` step (DX_JOB_TOKEN), so their reads of this repository's
+# issues, pull requests, checks and runs use the job's token instead of the
+# App's shared budget (scripts/gh-wait.sh, docs/workflows.md); no permission
+# is wider. `ready`, `unseal`, `answer`, `receipt`, `release` and
+# `decision`, granted nothing, stay on the App's token.
 
 on:
   workflow_call:
@@ -160,7 +173,29 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      - env:
+      # Only for the read check and the waiting gh: a fetch that fails
+      # leaves the job as it was before #1437 (both are skipped then).
+      - name: The organisation's scripts (#1437)
+        continue-on-error: true
+        env:
+          REF: ${{ inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central
+          test -d .dx-central/scripts || { echo "::warning::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); the job goes on without the read check and the waiting gh."; exit 1; }
+
+      # GitHub's API rate limit and its 5xx answers (#925, #1437).
+      - name: The waiting gh (#925)
+        env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+          TIMEOUT: 5
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      - name: Re-run the failed gate of each pull request
+        env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number }}
           WORKFLOW: ${{ inputs.workflow }}
@@ -174,12 +209,15 @@ jobs:
             -F o="$owner" -F n="$name" -F i="$NUMBER" \
             --jq "[.data.repository.issue.timelineItems.nodes[] | (.subject // (select(.willCloseTarget) | .source)) | select(. != null and .state == \"OPEN\" and .repository.nameWithOwner == \"$GITHUB_REPOSITORY\") | \"\(.number) \(.headRefOid)\"] | unique | .[]")
           if [ -z "$prs" ]; then echo "No open pull request closes #$NUMBER."; exit 0; fi
+          # #1437: each one tried, and each one whose runs could not be read.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
           while read -r pr sha; do
+            echo "$GITHUB_REPOSITORY#$pr" >> "$RUNNER_TEMP/read-seen.txt"
             # By name through the API: `gh run list --workflow` cannot find a
             # workflow the organisation requires, which no file here holds.
             if ! last=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=100" \
               --jq "[.workflow_runs[] | select(.name == \"$WORKFLOW\")] | sort_by(.created_at) | last | \"\(.id // \"\") \(.status // \"\") \(.conclusion // \"\")\""); then
-              echo "::warning::#$pr: could not list its runs."; continue
+              echo "::warning::#$pr: could not list its runs."; echo "$GITHUB_REPOSITORY#$pr" >> "$RUNNER_TEMP/read-unread.txt"; continue
             fi
             read -r run status conclusion <<< "$last"
             if [ -z "$run" ]; then
@@ -200,9 +238,19 @@ jobs:
             fi
           done <<< "$prs"
 
+      # #1437: more than half of what its loop tried unread fails the job,
+      # with their names (scripts/read-share.py); the release watch rolls
+      # v7 back on this step's name. One unread warns and the loop goes on.
+      - name: The items it could not read (#1437)
+        if: always()
+        run: |
+          test -f .dx-central/scripts/read-share.py || exit 0
+          test -f "$RUNNER_TEMP/read-seen.txt" || test -f "$RUNNER_TEMP/read-unread.txt" || exit 0
+          python3 .dx-central/scripts/read-share.py check "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt" --what "pull requests"
+
   ready:
     name: Issue ready (G1)
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     # Five minutes, but a read of who may accept that met GitHub's API rate
     # limit waits for its reset, 75 minutes at most (#1200).
     timeout-minutes: 85
@@ -263,7 +311,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -299,7 +347,7 @@ jobs:
         id: bot-after
         if: steps.guard.outputs.reset != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -486,7 +534,7 @@ jobs:
         id: deptoken
         if: steps.deprepos.outputs.names != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -560,7 +608,7 @@ jobs:
   # autopilot appends, a report above it) changes nothing.
   unseal:
     name: Edited after its acceptance
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     if: >-
       github.event_name == 'issues' && github.event.action == 'edited' &&
@@ -582,7 +630,7 @@ jobs:
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -659,10 +707,18 @@ jobs:
   # from the body and those answers only. The rewrite is taken only when
   # issue-schema.py shape-check lets it (no text outside the sections, no
   # comment nor marker, no Spec, every section that was valid kept word for
-  # word); the bot edits the body, comments what changed, and labels it
-  # `awaiting-acceptance` once it passes. Anyone else's comment never
+  # word, and the whole schema passed: a rewrite that does not pass it is
+  # not saved, the body is left as it was and the comment says so, #1453);
+  # the bot edits the body, comments what changed, and the fit check labels
+  # it `awaiting-acceptance` once nothing is missing. Anyone else's comment never
   # reaches the rewrite: it is summarised apart, as data (#287). Nothing is
   # coded from it: a person reads the text before accepting it.
+  # An accepted issue the fit check found `incomplete` (#1459) is shaped
+  # too, from the answers of those `who-decides` allows only (the author's
+  # only if they decide here): the rewrite is sealed again (receipts.py
+  # seal-prd, `how: answer`, the comment's URL) before the body is edited,
+  # as the `answer` job does, so the acceptance stays; the fit check then
+  # takes `incomplete` off and starts the autopilot.
   shape:
     name: Shape the issue (G1)
     runs-on: ubuntu-latest # fresh: it holds the key beside a model's work (#287)
@@ -670,8 +726,7 @@ jobs:
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' && !startsWith(github.event.comment.body, '/') &&
-      contains(github.event.issue.labels.*.name, 'incomplete') && !contains(github.event.issue.labels.*.name, inputs.label) &&
-      !contains(github.event.issue.labels.*.name, 'lane:release')
+      contains(github.event.issue.labels.*.name, 'incomplete') && !contains(github.event.issue.labels.*.name, 'lane:release')
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
@@ -683,6 +738,7 @@ jobs:
       issues: read
     steps:
       - name: The scripts
+        id: central
         env:
           REF: ${{ inputs.central-ref || job.workflow_sha }}
         run: |
@@ -692,18 +748,24 @@ jobs:
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+          if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then echo "ref=${REF:0:12}" >> "$GITHUB_OUTPUT"; else echo "ref=$(git ls-remote https://github.com/DiluxOne/.github "$REF" "$REF^{}" | tail -1 | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
-          permission-contents: read # CODEOWNERS and the seal, for who decides
+          # CODEOWNERS and the seal, for who decides; write for the receipts
+          # branch alone: an accepted issue's rewrite is sealed again (#1459).
+          permission-contents: write
           permission-pull-requests: read
       # Whose words reach the rewrite: the author's and those who decide,
-      # by the logins GitHub gives, never by what a comment says.
+      # by the logins GitHub gives, never by what a comment says. On an
+      # accepted issue (#1459) only those who decide: what is rewritten
+      # there is sealed as accepted, so the author is one only if they
+      # decide here.
       - name: The answers, and the others
         id: who
         env:
@@ -711,12 +773,13 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           LOGIN: ${{ github.event.comment.user.login }}
           AUTHOR: ${{ github.event.issue.user.login }}
+          ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate \
             --jq '[.[] | select(.user.type != "Bot" and (.body | startswith("/") | not)) | {login: .user.login, body, url: .html_url}]' | jq -s 'add // []' > "$RUNNER_TEMP/comments.json"
-          { echo "$AUTHOR"; jq -r '.[].login' "$RUNNER_TEMP/comments.json" | sort -u | python3 .dx-central/scripts/deciders.py list answer || true; } | sort -u > "$RUNNER_TEMP/answerers.txt"
+          { [ "$ACCEPTED" = true ] || echo "$AUTHOR"; jq -r '.[].login' "$RUNNER_TEMP/comments.json" | sort -u | python3 .dx-central/scripts/deciders.py list answer || true; } | sort -u > "$RUNNER_TEMP/answerers.txt"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)))] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/answers.json"
           jq --rawfile a "$RUNNER_TEMP/answerers.txt" '[.[] | select(.login as $l | ($a | split("\n") | index($l)) | not)] | .[-20:]' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/others.json"
           # The fit check's questions (#1347), from the bot's G1 comment
@@ -730,7 +793,8 @@ jobs:
             echo "$LOGIN answers: the body is rewritten with the answers."
             { echo "rewrite<<$eof"; BODY="$RUNNER_TEMP/body.md" ANSWERS="$RUNNER_TEMP/answers.json" FIT="$RUNNER_TEMP/fit.md" python3 .dx-central/scripts/issue-schema.py shape-prompt; echo "$eof"; } >> "$GITHUB_OUTPUT"
           else
-            echo "$LOGIN neither wrote the issue nor decides here: their comment is summarised apart, as data."
+            if [ "$ACCEPTED" = true ]; then echo "$LOGIN does not decide here: on an accepted issue their comment is summarised apart, as data."
+            else echo "$LOGIN neither wrote the issue nor decides here: their comment is summarised apart, as data."; fi
             { echo "others<<$eof"; BODY="$RUNNER_TEMP/body.md" OTHERS="$RUNNER_TEMP/others.json" python3 .dx-central/scripts/issue-schema.py shape-others; echo "$eof"; } >> "$GITHUB_OUTPUT"
           fi
       - name: A model with no tools rewrites the body
@@ -782,10 +846,26 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           LOGIN: ${{ github.event.comment.user.login }}
           OUT: ${{ steps.rewrite.outputs.structured_output }}
+          ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          POLICY_REF: ${{ steps.central.outputs.ref }}
+          LABEL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           jq -r '.body // ""' <<<"$OUT" > "$RUNNER_TEMP/new.md"
           [ -s "$RUNNER_TEMP/new.md" ] || { echo "The model wrote no body."; exit 0; }
+          # #1459: what is sealed in a decider's name is the sealed PRD with
+          # their answers, never someone's edit after the seal: the issue
+          # still carries the label when read again (the event's labels are
+          # a snapshot; an `unseal` run queued before may have taken it
+          # off), and the body rewritten is still the sealed one, as the
+          # `answer` job's step (a) asks. Else nothing is written.
+          if [ "$ACCEPTED" = true ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --paginate --jq '.[].name' > "$RUNNER_TEMP/labels.txt" || : > "$RUNNER_TEMP/labels.txt"
+            grep -qxF "$LABEL" "$RUNNER_TEMP/labels.txt" || { echo "::warning::#$NUMBER no longer carries \`$LABEL\`: the answers are not sealed into it."; exit 0; }
+            v=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py verify-prd) || true
+            [ "$v" = match ] || { echo "::warning::#$NUMBER's PRD is not the sealed one ($v): the answers are not written into it."; exit 0; }
+          fi
           # Written with a model's help: the AI line closes it (CONTRIBUTING.md).
           ai="🤖 AI-assisted · Claude Sonnet 5.5 (Anthropic)"
           if ! tail -n 1 "$RUNNER_TEMP/new.md" | grep -q '^🤖 AI-'; then printf '\n%s\n' "$ai" >> "$RUNNER_TEMP/new.md"; fi
@@ -794,33 +874,48 @@ jobs:
           rc=0; verdict=$(python3 .dx-central/scripts/issue-schema.py shape-check "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/new.md" "${fit[@]}") || rc=$?
           if [ "$rc" != 0 ]; then
             why=$(jq -r '.why // "the check failed"' <<<"$verdict" 2>/dev/null || echo "the check failed")
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers were not written into the issue:** the rewrite was refused (%s). The issue stays as it is; edit it by hand, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null
+            # #1453: a rewrite that does not pass the schema is never saved.
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers could not be written into the issue:** the rewrite did not pass the check made before it is saved, the schema'"'"'s included (%s), so it was not saved and the issue body is left as it was. Edit the issue to answer, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null
             exit 0
           fi
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/body.md" < "$RUNNER_TEMP/new.md")
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null
+          # #1459: on an accepted issue, the rewrite is a decider's answers:
+          # sealed first (how `answer`, the comment's URL), as the `answer`
+          # job does, so the `unseal` run of this edit reads it as sealed and
+          # the acceptance stays; the seal it replaces is kept, to put back
+          # if the body is not edited. A maintainer's own Bug keeps `own-bug`
+          # (receipts.py answer_seal_who).
+          if [ "$ACCEPTED" = true ]; then
+            rc=0; BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py last-seal > "$RUNNER_TEMP/prev-seal.json" || rc=$?
+            [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's last seal could not be read (exit $rc): the answers are not written into it."; exit 0; }
+            rc=0; sealed=$(BODY="$RUNNER_TEMP/new.md" ACCEPTED_BY="$LOGIN" ACCEPTED_HOW=answer ANSWER_URL="$COMMENT_URL" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
+            [ "$rc" = 0 ] || { echo "::warning::#$NUMBER's PRD with the answers could not be sealed (exit $rc): the body stays as it was. $sealed"; exit 0; }
+          fi
+          if ! gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/new.md" >/dev/null; then
+            [ "$ACCEPTED" = true ] || exit 1
+            rc=0; back=$(SEAL="$RUNNER_TEMP/prev-seal.json" python3 .dx-central/scripts/receipts.py reseal-prd 2>&1) || rc=$?
+            if [ "$rc" = 0 ]; then why="the PRD is sealed again as it was, so the acceptance stays as it was, and the answers are not in it"
+            else why="and the seal it replaced could not be written again ($back): the PRD's newest seal holds the answers, the body does not"; fi
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers were not written into the accepted PRD (G1):** GitHub refused to edit the issue'"'"'s body after @%s'"'"'s answers (%s) were sealed; %s. Answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
+            echo "::error::#$NUMBER's body could not be edited with the answers: $why."
+            exit 1
+          fi
           add=$(jq -r '.add | join(",")' <<<"$verdict")
           for l in $(jq -r '.remove[]' <<<"$verdict"); do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
           [ -z "$add" ] || gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
-          g1=""
-          if [ "$(jq -r .ready <<<"$verdict")" = true ]; then
-            # #1347: the fit check, next, reads it against the repository
-            # and labels it; it stays `incomplete` until then.
-            echo "fit=true" >> "$GITHUB_OUTPUT"
-            state="It now follows the schema: the fit check reads it against the repository next, and it is \`awaiting-acceptance\` once nothing is missing; a maintainer reads it and decides; nothing is coded before."
+          # #1347, #1453: shape-check took it, so it passes the schema; the
+          # fit check, next, reads it against the repository and labels it.
+          echo "fit=true" >> "$GITHUB_OUTPUT"
+          if [ "$ACCEPTED" = true ]; then
+            state="It now follows the schema and is sealed again with the answers, so the acceptance stays: the fit check reads it against the repository next, and the autopilot starts once nothing is missing."
           else
-            asked=$(python3 .dx-central/scripts/issue-schema.py questions < "$RUNNER_TEMP/new.md")
-            state="It is still \`incomplete\`. What it still needs:"$'\n\n'"$asked"
-            g1="**Issue incomplete (G1):** what is missing before a maintainer can accept it:"$'\n\n'"$asked"$'\n\n'"It is checked again every time the issue is edited or answered."
+            state="It now follows the schema: the fit check reads it against the repository next, and it is \`awaiting-acceptance\` once nothing is missing; a maintainer reads it and decides; nothing is coded before."
           fi
           {
             printf '**The issue, rewritten with the answers (G1):** after @%s'"'"'s comment, a model with no tools wrote the answers of the author and the maintainers into the schema'"'"'s sections, checked before it was saved. Anyone else'"'"'s comment was left out.\n\n' "$LOGIN"
             printf '**What changed:**\n\n%s\n\n%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$changed" "$state"
           } > "$RUNNER_TEMP/shaped.md"
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/shaped.md" >/dev/null
-          # The G1 comment, kept up to date: the bot's own edit runs no check.
-          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
-          if [ -n "$id" ] && [ -n "$g1" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="<!-- dx-g1 -->"$'\n'"$g1"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null; fi
       - name: The others' summary, on the issue
         if: steps.summary.outputs.structured_output != ''
         env:
@@ -863,6 +958,11 @@ jobs:
   # size. The test repository (#1386, autopilot.py `fixed`) calls no model:
   # its release scenarios try the flow, never a model, so its fit check
   # takes prd-fit.py's fixed answer (enough, no gap, no dependency).
+  # On an accepted issue (#1459: its answers just sealed by the `shape`
+  # job) it is never `awaiting-acceptance`: with nothing missing,
+  # `incomplete` comes off, `accepted` stays and the bot's
+  # `autopilot:continue` starts it; with a gap, the G1 comment asks someone
+  # who decides to answer in one comment.
   fit:
     name: Can it be built as written (G1)
     needs: [ready, shape]
@@ -879,7 +979,7 @@ jobs:
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -978,7 +1078,7 @@ jobs:
         id: deptoken
         if: steps.deprepos.outputs.names != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -995,6 +1095,8 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           OUT: ${{ steps.model.outputs.structured_output }}
           FIXED: ${{ steps.inputs.outputs.fixed }}
+          ACCEPTED: ${{ contains(github.event.issue.labels.*.name, inputs.label) }}
+          LABEL: ${{ inputs.label }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -1036,12 +1138,27 @@ jobs:
           done
           for l in $(jq -r '.remove[]' <<<"$verdict"); do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
           add=$(jq -r '.add | join(",")' <<<"$verdict")
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
+          [ -z "$add" ] || gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null
           text=$(jq -r .comment <<<"$verdict")
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$text" >/dev/null
           else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$text" >/dev/null; fi
           jq -r '"#\(env.NUMBER): ran \(.ran), enough \(.enough), +\(.add | join(",")) -\(.remove | join(",")), depends on \(.dependencies | map("#\(.)") | join(" "))"' <<<"$verdict"
+          # #1459: an accepted issue whose answers made it complete starts as
+          # an accepted issue does: the bot's own `autopilot:continue`
+          # starts the triage's `autopilot` job, and with no open pull
+          # request of the autopilot's a continue is a start (#535).
+          # The event's labels are a snapshot: the live ones must still
+          # carry the label, else nothing starts.
+          live=""; [ "$ACCEPTED" != true ] || live=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --paginate --jq '.[].name' 2>/dev/null) || live=""
+          if [ "$ACCEPTED" = true ] && ! grep -qxF "$LABEL" <<<"$live"; then
+            echo "#$NUMBER no longer carries \`$LABEL\`: the autopilot does not start."; ACCEPTED=false
+          fi
+          if [ "$ACCEPTED" = true ] && [ "$(jq -r '.enough and (.add | index("incomplete") | not)' <<<"$verdict")" = true ]; then
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label autopilot:continue >/dev/null 2>&1 || true
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label autopilot:continue >/dev/null
+            echo "#$NUMBER: accepted and complete: the autopilot starts."
+          fi
 
   # A maintainer's answer written into the accepted PRD (#1347): when the
   # engine asked on an accepted issue (its `dx-autopilot-stop` comment) and
@@ -1062,15 +1179,17 @@ jobs:
   # reads the PRD as the one sealed. It refuses when the body's PRD is not
   # the sealed one already. Anyone else's comment is data, and changes
   # nothing; any other edit no longer matches the new seal and is withdrawn
-  # as before.
+  # as before. An `incomplete` accepted issue is the `shape` job's (#1459):
+  # its answers are G1's, never written here twice.
   answer:
     name: An answer written into the accepted PRD
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     if: >-
       github.event_name == 'issue_comment' && github.event.action == 'created' && !github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' && !startsWith(github.event.comment.body, '/') &&
-      contains(github.event.issue.labels.*.name, inputs.label) && !contains(github.event.issue.labels.*.name, 'lane:release')
+      contains(github.event.issue.labels.*.name, inputs.label) && !contains(github.event.issue.labels.*.name, 'incomplete') &&
+      !contains(github.event.issue.labels.*.name, 'lane:release')
     concurrency:
       group: issue-g1-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
@@ -1090,7 +1209,7 @@ jobs:
           if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then echo "ref=${REF:0:12}" >> "$GITHUB_OUTPUT"; else echo "ref=$(git ls-remote https://github.com/DiluxOne/.github "$REF" "$REF^{}" | tail -1 | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1120,7 +1239,7 @@ jobs:
         id: deptoken
         if: steps.deprepos.outputs.names != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1221,7 +1340,7 @@ jobs:
 
   receipt:
     name: The merge's receipt
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # When an accepted issue closes as completed by a merged pull request: the
     # receipt (#81), committed to the receipts branch, and the board updated.
@@ -1251,7 +1370,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1345,7 +1464,7 @@ jobs:
 
   release:
     name: The release pull request
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 10
     # A person accepts a release issue (#82): the release pull request, as
     # the header says. Or the plan accepted it (#247): dilux-bot opened it on
@@ -1354,13 +1473,18 @@ jobs:
     # `planned-release: auto`, #804); the step waits for that decision and
     # reads it, and stops without a word on a bot's release issue the plan
     # did not accept; publishing checks the planner's role again
-    # (scripts/release-issue.py verify). Everything goes
+    # (scripts/release-issue.py verify). Or the hourly sweep starts one
+    # that waited for what it depends on (#1442): dilux-bot's
+    # `autopilot:continue` on an accepted release issue, and the person is
+    # the one whose acceptance stands on the timeline (`release-issue.py
+    # accepter`), never the sender. Everything goes
     # through dilux-bot's token, so the caller's grants are not touched; no
     # code of the repository runs, only the organisation's scripts on its files.
     if: >-
       github.event_name == 'issues' && github.event.action == 'labeled' && contains(github.event.issue.labels.*.name, 'lane:release') &&
       ((github.event.label.name == inputs.label && github.event.sender.type != 'Bot') ||
-       (github.event.label.name == 'lane:release' && github.event.sender.login == vars.DX_BOT_LOGIN && github.event.issue.user.login == vars.DX_BOT_LOGIN && github.event.issue.milestone != null))
+       (github.event.label.name == 'lane:release' && github.event.sender.login == vars.DX_BOT_LOGIN && github.event.issue.user.login == vars.DX_BOT_LOGIN && github.event.issue.milestone != null) ||
+       (github.event.label.name == 'autopilot:continue' && github.event.sender.login == vars.DX_BOT_LOGIN && contains(github.event.issue.labels.*.name, inputs.label)))
     permissions: {}
     concurrency:
       group: release-pr-${{ github.repository }}
@@ -1371,7 +1495,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1415,6 +1539,10 @@ jobs:
           # On the planned path (#247) the decision is the milestone's planner's.
           PLANNED: ${{ github.event.label.name == 'lane:release' }}
           PLANNER: ${{ github.event.issue.milestone.creator.login }}
+          # #1442: the sweep's start of a release that waited (dilux-bot's
+          # `autopilot:continue`); the person is read from the timeline.
+          CONTINUED: ${{ github.event.label.name == 'autopilot:continue' }}
+          LABEL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           echo ".dx-central/" >> .git/info/exclude
@@ -1445,6 +1573,23 @@ jobs:
             done
             [ -n "$found" ] || { echo "#$NUMBER: not accepted by the plan; a person accepts it."; exit 0; }
           fi
+          # #1442: the sweep's continue comes off first, so the next one is
+          # a new event; who decides is the person whose acceptance stands
+          # on the timeline (a person, no rename since), never the sender.
+          if [ "$CONTINUED" = true ]; then
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
+            rc=0; accepter=$(python3 .dx-central/scripts/release-issue.py accepter) || rc=$?
+            if [ "$rc" -eq 2 ]; then
+              # Unread: it waits again, and the next sweep starts it again.
+              python3 .dx-central/scripts/receipts.py state set release_wait=true >/dev/null || true
+              echo "::warning::#$NUMBER: who accepted it could not be read; the next sweep starts it again."; exit 0
+            fi
+            if [ "$rc" -ne 0 ] || ! [[ "$accepter" =~ ^[A-Za-z0-9-]+$ ]]; then
+              say "**No release pull request:** nothing is left to wait for, but no person's acceptance of this issue stands ($accepter). A person with the admin or maintain role accepts it again (remove and add \`$LABEL\`)."
+              exit 0
+            fi
+            SENDER=$accepter
+          fi
           if [ "$(tr '[:upper:]' '[:lower:]' <<<"${DX_AUTOPILOT:-}")" = off ]; then
             say "**No release pull request:** the organisation's \`DX_AUTOPILOT\` is off, which stops every autonomous action. A maintainer prepares it by hand (the kind's command, \`scripts/release-markers.sh prepare\` for a plugin) in a pull request that closes this issue."
             exit 0
@@ -1458,6 +1603,21 @@ jobs:
             admin|maintain) ;;
             *) say "**No release pull request:** $who $([ "$PLANNED" = true ] && echo "planned this version" || echo "accepted this issue") with the role ${role:-unknown (it could not be read)} on the repository, and only a person with the admin or maintain role approves a release. One of them accepts it (add \`accepted\`)."; exit 0 ;;
           esac
+          # #1442: what it waits for, before anything is prepared: its
+          # blockers not done. Anything left (or a read that fails, which
+          # waits) goes on its board (`release_wait`, the refs; `dependency`,
+          # the first) and in the comment, each by its full URL; no branch,
+          # no pull request. The hourly sweep starts it once nothing is left.
+          rc=0; waits=$(python3 .dx-central/scripts/release-issue.py waits) || rc=$?
+          jq -e 'type == "array"' <<<"$waits" >/dev/null 2>&1 || { rc=2; waits='[{"ref": "", "why": "unreadable", "name": "its dependencies"}]'; }
+          if [ "$rc" -ne 0 ] || [ "$(jq -c . <<<"$waits")" != "[]" ]; then
+            refs=$(jq -c '[.[] | .ref | select(. != "")] | if length == 0 then true else . end' <<<"$waits")
+            first=$(jq -c '.[0].name // "its dependencies"' <<<"$waits")
+            python3 .dx-central/scripts/receipts.py state set "release_wait=$refs" "dependency=$first" >/dev/null \
+              || echo "::warning::#$NUMBER's board: its wait could not be written; the comment says it."
+            say "$(WAITS="$waits" python3 .dx-central/scripts/release-issue.py wait-words)"
+            exit 0
+          fi
           python3 .dx-central/scripts/next-version.py --repo "$GITHUB_REPOSITORY" --base "$BASE" --json > "$RUNNER_TEMP/next.json"
           rc=0
           TITLE="$TITLE" NUMBER="$NUMBER" NEXT_JSON="$RUNNER_TEMP/next.json" ROOT=. CENTRAL=.dx-central \
@@ -1471,6 +1631,16 @@ jobs:
           fi
           version=$(jq -r .version "$RUNNER_TEMP/plan.json"); branch=$(jq -r .branch "$RUNNER_TEMP/plan.json")
           title=$(jq -r .title "$RUNNER_TEMP/plan.json"); where=$(jq -r .publishes_to "$RUNNER_TEMP/plan.json")
+          # #1442: `Release next` is renamed `Release X.Y.Z` by dilux-bot once
+          # its pull request is there, the one rename after the acceptance
+          # judge() lets through, so the publishing run finds it by its version.
+          rename=$(jq -r '.rename // ""' "$RUNNER_TEMP/plan.json"); computed=""
+          [ -z "$rename" ] || computed=" ($version is the version the labels of what merged since the last one give; this issue is titled \`$rename\` now)"
+          retitle() {
+            [ -n "$rename" ] || return 0
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --title "$rename" >/dev/null \
+              || { computed=" ($version is the version the labels of what merged give, but this issue could not be renamed \`$rename\`: a person renames it and accepts it again, or the release finds no issue for $version)"; echo "::warning::#$NUMBER could not be renamed $rename."; }
+          }
           if git rev-parse -q --verify "refs/tags/$version^{commit}" >/dev/null; then
             say "**No release pull request:** $version is already released (its tag exists)."; exit 0
           fi
@@ -1483,7 +1653,8 @@ jobs:
             elif [ "${state:-}" = CLOSED ]; then
               say "**No release pull request:** the one for $version, $pr, was closed without merging and its branch \`$branch\` is still there. Delete that branch, then accept this issue again (remove and add \`accepted\`) for a new one."
             else
-              say "**The release pull request** for $version is already there: ${pr:-the branch \`$branch\`}. Merging it publishes $version to $where."
+              retitle
+              say "**The release pull request** for $version is already there: ${pr:-the branch \`$branch\`}. Merging it publishes $version to $where.$computed"
             fi
             exit 0
           fi
@@ -1508,11 +1679,12 @@ jobs:
           # Through the API, so GitHub signs the commit (#190).
           python3 .dx-central/scripts/api-commit.py push "$branch" --onto HEAD~1
           pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body "$(jq -r .body "$RUNNER_TEMP/plan.json")")
-          say "**The release pull request:** $pr. It goes through the checks and the review like any other; merging it publishes $version to $where, after the release workflow checks that a person accepted this issue and that its title still names $version."
+          retitle
+          say "**The release pull request:** $pr. It goes through the checks and the review like any other; merging it publishes $version to $where, after the release workflow checks that a person accepted this issue and that its title still names $version.$computed"
 
   lane:
     name: Accepted by policy
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # A lane's label added to an issue: whether its lane accepts it, as the
     # header says. Reads with the caller's token (the issue, and the run
@@ -1546,7 +1718,7 @@ jobs:
       - name: App token
         id: bot
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1602,7 +1774,7 @@ jobs:
     # After the seal: what is carried out is the PRD a person accepted.
     # order: after the ready job's seal of the accepted PRD.
     needs: ready
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 15
     # When a person accepts an issue of DiluxOne/.github whose PRD names
     # Repositories (#189): a sub-issue in each repository its rules select,
@@ -1620,7 +1792,7 @@ jobs:
           persist-credentials: false
       - name: App token (issues, every repository)
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -1636,7 +1808,7 @@ jobs:
 
   project:
     name: The product's Project
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
     # The Projects go through the bot's own token; DiluxOne/.github is public,
     # so its checkout needs nothing from the workflow's.
@@ -1680,7 +1852,7 @@ jobs:
       - name: App token (organisation Projects)
         id: bot
         if: steps.which.outputs.number != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}

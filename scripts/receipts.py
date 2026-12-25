@@ -103,6 +103,13 @@ signed by GitHub and show as Verified.
                            block edited by hand. ITEM=pr for a pull
                            request's board; with no BODY, an issue's body is
                            read from GitHub
+                           The write is a compare-and-swap (#1441,
+                           write_board): the comment read again just before
+                           the PATCH, written only when its updated_at and
+                           body did not change, else the job's keys applied
+                           anew on the fresh state (counters add), and read
+                           back; after 5 attempts, exit 1 with an ::error::
+                           naming the item and the keys not written
   receipts.py migrate      the flow's old labels on the item (#802:
                            autopilot:run-N, free-N, round-N, waiting,
                            answered, catchup, core-wait; ITEM=pr for a pull
@@ -539,16 +546,42 @@ def graphql_board(item, bots, read_all=None):
 # merge-method.py), and `decision_rerun_head` / `decision_rerun_ref` (#1274:
 # the head and the latest release the hourly sweep last re-ran the merge
 # decision for, autopilot.py sweep decision-rerun, so each runs once), and
+# `kept_rereview_head` (#1559: the head whose review the sweep asked for
+# because no commit since the last verdict changed the pull request), and
 # `person_merges` / `person_merges_head` (#1282: why the merge decision left
 # the merge to a person, at which head, merge-method.py person), and
+# `decision` / `decision_ref` (#1477: how the merge decision ended, person,
+# failed or merge, and the engine commit it ended under, merge-method.py,
+# so the sweep decides again a person's merge an older engine asked for), and
 # `passed_second` / `passed_second_head` (#1392 C3: the checks that failed,
 # then passed when the sweep ran them again at that head, with both runs'
-# links), and on an issue's, `red_checks` / `red_checks_head` /
+# links), and `reran_runs` / `reran_runs_head` (#1448 C4: the runs whose
+# failed jobs the sweep re-ran whole at that head, as a job their red jobs
+# need did not succeed, {run, url, jobs}), and `rerun_too_old` (#1549:
+# the run GitHub refused to re-run for its age, {head, ids, how, url,
+# checks, why}: the head, the refused `jobs/<id>` / `runs/<id>` the sweep
+# never asks for again at that head, how its checks got a new run,
+# update-branch, empty-commit or none), and on an issue's, `red_checks` / `red_checks_head` /
 # `red_checks_log` (#1392 C2, C4, C5: the checks still red at its pull
-# request's head after their re-runs, for the fix round to read first).
+# request's head after their re-runs, for the fix round to read first),
+# and `red_checks_elsewhere` (#1462 C1: those another open accepted issue
+# fixes, {check, issue, pr, files}, which the round leaves red and whose
+# pull request's files push_branch keeps it from changing).
 # And on a pull request's board, `round_started` (#1373: when the
 # autopilot's last round on it started, so the round that waited behind it
 # knows which deciders' comments it could have read, autopilot.py pending).
+# And on a pull request's board (#1377): `round_running` ({run, url, at,
+# since}: a round of the autopilot works on it, from its count to its end),
+# `lost_round` ({run, url, artifact, mode, since, count}: a round whose
+# commits did not build on the branch, until a round makes it up) and
+# `merge_held_head` (the head whose merge merge-method.py merge_hold held, which the hourly
+# sweep decides again once the hold is over).
+# And on a pull request's board (#1546): `stop_kind`, `stop_ref` and
+# `stop_head` (why the autopilot stopped on it, under which engine commit, at
+# which head, autopilot.py record_stop), `stop_swept_ref` / `stop_swept_head`
+# (the release and the head the hourly sweep last decided its stop for), and
+# what came of it: `stop_confirmed_ref`, it still holds under that release, or
+# `stop_redecide_ref`, its gate was asked again (stop_row).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
@@ -561,6 +594,139 @@ def set_keys(state, changes):
         else:
             out[k] = v
     return out
+
+
+# The compare-and-swap on a board's write (#1441): two jobs that write one
+# board at once (the triage, the autopilot, the sweep, review-reply) each
+# keep their own keys. The keys that count (integers) add on a retry, `runs`
+# is a union by its `n`; on any other key the later write wins.
+COUNTER_KEYS = ("rounds", "description_fix_rounds", "refusal_fix_rounds")
+BOARD_ATTEMPTS = 5
+BOARD_BACKOFF_MAX = 5
+
+
+ADDED_KEYS = ("cost_usd",)
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _count(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _runs(v):
+    return [r for r in v if isinstance(r, dict) and isinstance(r.get("n"), int)] if isinstance(v, list) else None
+
+
+def merge_changes(fresh, first, changes):
+    """The job's `changes` applied onto `fresh`, the state read anew, when
+    the job first read `first`: a counter the job raised is raised by the
+    same increment over `fresh` (one lowered, a reset, is set as written),
+    `runs` is `fresh`'s entries with the job's new or changed ones by `n`,
+    a None removes the key, and any other key is set as written. On the
+    first attempt (fresh is first) it is set_keys. Pure."""
+    out = dict(fresh)
+    for k, v in changes.items():
+        if v is None:
+            out.pop(k, None)
+            continue
+        if k in COUNTER_KEYS and _count(v) is not None:
+            was, now_ = _count(first.get(k, 0)), _count(fresh.get(k, 0))
+            if was is not None and now_ is not None and v > was:
+                out[k] = now_ + (v - was)
+                continue
+        # #1357: a run's cost adds too, as a counter of dollars.
+        if k in ADDED_KEYS and _num(v) is not None:
+            was, now_ = _num(first.get(k, 0)), _num(fresh.get(k, 0))
+            if was is not None and now_ is not None and v > was:
+                out[k] = round(now_ + (v - was), 4)
+                continue
+        if k == "runs" and _runs(v) is not None and _runs(fresh.get(k)) is not None:
+            before = {r["n"]: r for r in _runs(first.get(k)) or []}
+            mine = {r["n"]: r for r in _runs(v) if before.get(r["n"]) != r}
+            merged = {r["n"]: r for r in _runs(fresh.get(k))}
+            merged.update(mine)
+            out[k] = [merged[n] for n in sorted(merged)]
+            continue
+        out[k] = v
+    return out
+
+
+def _holds(back, want, changes):
+    """Whether the board read back holds what the job wrote of its keys: a
+    counter at least as high (another job may have added since)."""
+    for k in changes:
+        if k in ADDED_KEYS and _num(want.get(k)) is not None and _num(back.get(k)) is not None:
+            if back[k] < want[k]:
+                return False
+        elif k in COUNTER_KEYS and _count(want.get(k)) is not None and _count(back.get(k)) is not None:
+            if back[k] < want[k]:
+                return False
+        elif k == "runs" and _runs(want.get(k)) is not None:
+            have = {r["n"]: r for r in _runs(back.get(k)) or []}
+            if any(have.get(r["n"]) != r for r in _runs(want[k])):
+                return False
+        elif back.get(k) != want.get(k):
+            return False
+    return True
+
+
+class HandEdited(RuntimeError):
+    """The board's state was edited by hand: nothing is written on it."""
+
+
+class NotWritten(RuntimeError):
+    """The board kept changing: the job's keys were not written."""
+
+    def __init__(self, keys, attempts):
+        self.keys, self.attempts = sorted(keys), attempts
+        super().__init__(f"{', '.join(self.keys)} not written after {attempts} attempts, the comment kept changing")
+
+
+def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=None, rand=None):
+    """Write the job's `changes` on a board with a compare-and-swap (#1441).
+    read(check) gives (comment id, body, updated_at), None as the id when
+    there is no board (check: the read just before or after the write); patch(id, text) writes it (creates it when the id is None);
+    render(state) is the comment's text. One attempt reads the board, applies
+    the changes (merge_changes, over the state the first attempt read),
+    reads it again and writes only when the id, `updated_at` and the body's
+    hash are those of the first read; then reads it back, and a key another
+    writer wrote over (a lost update) is written again. `changes` may be a
+    callable of the fresh state (the migration's), applied as set_keys; an
+    empty result writes nothing. A state edited by hand raises HandEdited;
+    after `attempts`, NotWritten. Returns the state written. Pure but for
+    read, patch, nap and rand."""
+    nap = nap or time.sleep
+    rand = rand or random.random
+    first = None
+    keys = set() if callable(changes) else set(changes)
+    for n in range(1, attempts + 1):
+        cid, body, at = read(False)
+        st, ok = parse_state(body)
+        if not ok:
+            raise HandEdited("the board's state was edited by hand while it was being written")
+        if callable(changes):
+            ch = changes(st)
+            if not ch:
+                return st
+            keys |= set(ch)
+            want = set_keys(st, ch)
+        else:
+            ch = changes
+            first = st if first is None else first
+            want = merge_changes(st, first, ch)
+        text = render(want)
+        cid2, body2, at2 = read(True)
+        if (cid2, at2, sha(body2 or "")) == (cid, at, sha(body or "")):
+            patch(cid, text)
+            back, ok = parse_state(read(True)[1])
+            if ok and _holds(back, want, ch):
+                return want
+        if n < attempts:
+            nap(min(BOARD_BACKOFF_MAX, backoff(n, rand)))
+    raise NotWritten(keys, attempts)
 
 
 # The labels that held them before (#802), which `migrate` moves onto the
@@ -667,6 +833,18 @@ def waits_row(waits):
     parts = [p for p in waits.get("parts") or [] if isinstance(p, str) and PART_URL.fullmatch(p)]
     listed = "".join(f"<br>{p}" for p in parts)
     return f"| Waits on | {whom}: {clean(waits.get('what'))}{link}{listed} |"
+
+
+def stop_row(state):
+    """The board's "Stopped" row (#1546): the release that decided an
+    engine's stop again, or a merge decision that asks a person or failed
+    (#1477, run again under it). None when no release did. Pure."""
+    asked = state.get("decision_ref") if state.get("decision") in ("person", "failed") else None
+    for said, ref in (("confirmed under", state.get("stop_confirmed_ref")), ("decided again under", state.get("stop_redecide_ref")),
+                      ("confirmed under", asked if asked == state.get("decision_rerun_ref") else None)):
+        if re.fullmatch(r"[0-9a-f]{40}", str(ref or "")):
+            return f"| Stopped | {said} release `{ref[:7]}` |"
+    return None
 
 
 PART_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+")
@@ -851,6 +1029,23 @@ def rule_named(rule, policy):
     return f"{name} ({rule_link(policy)})" if (rule or "").startswith("policy/autonomy.yml") else name
 
 
+def elsewhere_row(found):
+    """The Red checks fixed elsewhere row (#1462 C1): each red check the
+    round leaves to the open accepted issue that fixes it, with that
+    issue and its pull request, from the state's `red_checks_elsewhere`
+    (autopilot.py red_checks_elsewhere_load), cleaned; none when there are
+    none."""
+    if not isinstance(found, list):
+        return None
+    cells = []
+    for m in found[:10]:
+        if not isinstance(m, dict) or not str(m.get("issue") or "").isdigit():
+            continue
+        pr = f", pull request #{m['pr']}" if str(m.get("pr") or "").isdigit() else ""
+        cells.append(f"`{clean(m.get('check')).replace('`', '')}`: #{m['issue']}{pr}")
+    return f"| Red checks fixed elsewhere | {'; '.join(cells)} |" if cells else None
+
+
 def nightly_row(n):
     """The Also failing row (#1328): the tests a later nightly run failed
     that the issue's PRD does not name, from the state's `nightly`
@@ -922,6 +1117,9 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         rows.append(f"| G7 Merged | ✓ #{merged.get('pull_request')} by {by} at {merged.get('at')}; receipt in `receipts/issues/{number}/merged-{merged.get('at')}.json` |")
     if not intact:
         rows.append("| State | ✗ the board's state was edited by hand: the bot sets nothing on it and mentions nobody; a maintainer restores it |")
+    row = elsewhere_row((state or {}).get("red_checks_elsewhere")) if intact else None
+    if row:
+        rows.append(row)
     row = waits_row((state or {}).get("waits")) if intact else None
     if row:
         rows.append(row)
@@ -929,7 +1127,25 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
     # by hand, so a person's edit is never given a valid hash.
     block = raw_state if not intact else (state_block(state) if state else "")
     mark = f"{SEAL_MARK}\n" if last_seal else ""
-    return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + f"\n\n{AI}" + (f"\n{block}" if block else "")
+    # #1357: a split parent's parts and their contracts, rendered by code
+    # from its `split` key (split.py board_section), never from a state
+    # edited by hand.
+    parts = split_section((state or {}).get("split")) if intact else ""
+    parts = f"\n\n{parts}" if parts else ""
+    return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + parts + f"\n\n{AI}" + (f"\n{block}" if block else "")
+
+
+def split_section(split):
+    """The board's section of a split (#1357), from scripts/split.py."""
+    if not isinstance(split, dict) or not split:
+        return ""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("split_board", os.path.join(HERE, "split.py"))
+    if not os.path.exists(spec.origin):
+        return ""
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.board_section(split)
 
 
 def pr_board_text(state=None, intact=True, raw_state=""):
@@ -940,6 +1156,9 @@ def pr_board_text(state=None, intact=True, raw_state=""):
         rows.append("| State | ✗ the board's state was edited by hand: the bot sets nothing on it and mentions nobody; a maintainer restores it |")
     row = waits_row((state or {}).get("waits")) if intact else None
     rows.append(row or "| Waits on | nobody |")
+    row = stop_row(state or {}) if intact else None
+    if row:
+        rows.append(row)
     block = raw_state if not intact else (state_block(state) if state else "")
     return f"{BOARD}\n**The pull request's board**\n\n" + "\n".join(rows) + f"\n\n{AI}" + (f"\n{block}" if block else "")
 
@@ -1028,6 +1247,40 @@ def board_comment(repo, number, comments=None):
     """(id, body) of dilux-bot's board comment, or (None, "")."""
     found = [c for c in (bot_comments(repo, number) if comments is None else comments) if c[1].startswith(BOARD)]
     return found[-1] if found else (None, "")
+
+
+def board_read(repo, number, cid=None, tag="read"):
+    """(comment id, body, updated_at) of the board, for write_board (#1441):
+    the id from dilux-bot's comments when `cid` is None (a fresh read),
+    then the comment itself, its body and `updated_at`, in one read; (None,
+    "", None) when there is no board. Under RECEIPTS_FIXTURE, board.md and
+    its st_mtime_ns, logged as `tag` (a check before or after a write is
+    `check`, so the reads and writes logged before stay as they were)."""
+    if os.environ.get("RECEIPTS_FIXTURE"):
+        fixture_log(f"{tag} {number}")
+        path = os.path.join(os.environ["RECEIPTS_FIXTURE"], "comments", str(number), "board.md")
+        if not os.path.exists(path):
+            return None, "", None
+        return path, open(path, encoding="utf-8").read(), os.stat(path).st_mtime_ns
+    if cid is None:
+        cid = board_comment(repo, number)[0]
+        if cid is None:
+            return None, "", None
+    c = gh(f"repos/{repo}/issues/comments/{cid}")
+    return cid, c.get("body") or "", c.get("updated_at")
+
+
+def board_reader(repo, number):
+    """read(check=False) for write_board: a fresh read finds the board
+    anew; a check reads the comment the last read found (or looks again
+    when there was none, so a board that appeared meanwhile is seen)."""
+    last = [None]
+
+    def read(check=False):
+        got = board_read(repo, number, last[0] if check else None, "check" if check else "read")
+        last[0] = got[0]
+        return got
+    return read
 
 
 def put_board(repo, number, cid, text):
@@ -1863,12 +2116,58 @@ Normal
         check("#1347 cli: last-seal exits 1 when never sealed, prints the last; reseal-prd writes it again as the newest",
               (none.returncode, none.stdout, json.loads(got.stdout) == prev1347, rs.returncode,
                (last["how"], last["accepted_by"], last["restored"])), (1, "", True, 0, (OWN_BUG, "policy (bugfix)", "2026-01-01T00:00:00Z")))
+    # #1441: the compare-and-swap on a board's write.
+    check("#1441 merge: a counter adds the job's increment over the fresh state",
+          merge_changes({"rounds": 3}, {"rounds": 2}, {"rounds": 3}), {"rounds": 4})
+    check("#1441 merge: runs is a union by n; a None removes; other keys as written",
+          merge_changes({"runs": [{"n": 1}, {"n": 2}], "a": 1}, {"runs": [{"n": 1}]}, {"runs": [{"n": 1}, {"n": 3}], "a": None, "b": 2}),
+          {"runs": [{"n": 1}, {"n": 2}, {"n": 3}], "b": 2})
+    board_ = {"body": BOARD + state_block({"asked": True}), "at": 0, "n": 0, "patches": 0}
+
+    def cas_read(check=False):
+        board_["n"] += 1
+        if board_["n"] == 2:
+            board_["body"], board_["at"] = BOARD + state_block({"asked": True, "catchup": True}), 1
+        return 1, board_["body"], board_["at"]
+
+    def cas_patch(c, text):
+        board_["body"], board_["at"], board_["patches"] = text, board_["at"] + 1, board_["patches"] + 1
+    write_board(cas_read, cas_patch, lambda st: BOARD + state_block(st), {"swept_start": "x"}, nap=lambda s: None)
+    check("#1441 write_board: a change before the PATCH reads again; both keys stay, one PATCH",
+          (parse_state(board_["body"])[0], board_["patches"]), ({"asked": True, "catchup": True, "swept_start": "x"}, 1))
+    moving = {"at": 0}
+
+    def moving_read(check=False):
+        moving["at"] += 1
+        return 1, BOARD, moving["at"]
+    try:
+        write_board(moving_read, lambda c, t: 1 / 0, lambda st: BOARD, {"b": 1, "a": 2}, nap=lambda s: None)
+        check("#1441 write_board: a board that keeps changing is not written", "written", "not written")
+    except NotWritten as e:
+        check("#1441 write_board: 5 attempts, then NotWritten naming the keys", (e.attempts, e.keys, moving["at"]), (5, ["a", "b"], 10))
     if not failed:
         print("all tests passed")
     return failed
 
 
 def main(argv):
+    """The command, and how a board's write that could not happen ends
+    (#1441): a state edited by hand meanwhile, exit 3 as before; one that
+    kept changing, an `::error::` naming the repository, the number and the
+    keys (never their values) on stdout and stderr, exit 1."""
+    try:
+        return _main(argv)
+    except HandEdited:
+        print("The board's state was edited by hand while it was being written: nothing is set on it.", file=sys.stderr)
+        return 3
+    except NotWritten as e:
+        line = f"::error::{os.environ.get('GITHUB_REPOSITORY', '')}#{os.environ.get('NUMBER', '')}'s board: {e}"
+        print(line)
+        print(line, file=sys.stderr)
+        return 1
+
+
+def _main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
     mode = argv[0] if argv else ""
@@ -2103,18 +2402,17 @@ def main(argv):
         def render(st):
             if is_pr:
                 return pr_board_text(st, intact, raw)
+            if not ctx:
+                ctx.append(gather())
             ready, seal_, merged, auto, labels, held, lane = ctx[0]
             return board_text(number, ready, seal_, merged, auto, labels, held, st, intact, raw, lane)
         if not is_pr and mode != "migrate":
             ctx.append(gather())
 
-        def fresh():
-            """(comment id, state) read again, just before a write."""
-            c, text = board_comment(repo, number)
-            st, ok = parse_state(text)
-            if not ok:
-                raise RuntimeError("the board's state was edited by hand while it was being written")
-            return c, st
+        def put(changes):
+            """The job's changes written with the compare-and-swap (#1441);
+            HandEdited and NotWritten end in main."""
+            return write_board(board_reader(repo, number), lambda c, text: put_board(repo, number, c, text), render, changes)
         if mode == "board":
             print(render(state))
             return 0
@@ -2133,9 +2431,7 @@ def main(argv):
             for pair in argv[2:]:
                 key, _, value = pair.partition("=")
                 changes[key] = json.loads(value) if value else None
-            cid, state = fresh()
-            state = set_keys(state, changes)
-            put_board(repo, number, cid, render(state))
+            put(changes)
             print(f"#{number}'s board: " + json.dumps(changes, sort_keys=True))
             return 0
         if mode == "migrate":
@@ -2143,12 +2439,7 @@ def main(argv):
             # back and compared, and only then taken off. Once more, it
             # finds none and does nothing (above).
             core = core_of(comments) if "autopilot:core-wait" in old else None
-            cid, st = fresh()
-            want = state_from_labels(old, st, core)
-            if want != st:
-                if not is_pr:
-                    ctx.append(gather())
-                put_board(repo, number, cid, render(want))
+            want = put(lambda st: {k: v for k, v in state_from_labels(old, st, core).items() if st.get(k) != v})
             back, ok = parse_state(board_comment(repo, number)[1])
             if not ok or any(back.get(k) != want.get(k) for k in FLOW_KEYS):
                 print(f"#{number}'s board does not hold what its labels said: they stay on it.", file=sys.stderr)
@@ -2161,8 +2452,7 @@ def main(argv):
             waits = json.loads(os.environ.get("WAITS_JSON") or "null")
 
             def put_waits(st):
-                c, now_ = fresh()
-                put_board(repo, number, c, render(set_keys(now_, {"waits": st.get("waits"), "mentioned": st.get("mentioned")})))
+                put({"waits": st.get("waits"), "mentioned": st.get("mentioned")})
             text = announce(state, waits, [b for _, b in comments], put_waits,
                             lambda t: post_comment(repo, number, t))
             print(f"#{number} waits on {(waits or {}).get('who') or (waits or {}).get('role') or 'nobody'}" + ("; mentioned" if text else ""))

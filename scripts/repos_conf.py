@@ -3,7 +3,10 @@
 Each repository of `repos:` holds everything the organisation says of it:
 `kinds`, `project` (its public Project's number), `design-system`, `repro`,
 `merge-queue`, `pre-pr`, `who-decides` (#588), `dependabot`, `callers` (the values of its
-callers' inputs, over `callers: defaults`), `required-checks` (#842) and `agents` (#1303). `entry(conf, name)` is that
+callers' inputs, over `callers: defaults`), `required-checks` (#842), `agents` (#1303) and
+`canary` (#1445: `true` on one or two repositories that get a release first,
+`canaries(conf)`; `canary_problems` refuses more, or the test repository,
+the central one or one with no workflows). `entry(conf, name)` is that
 entry; `value(conf, name, key)` one attribute of it. A repos.yml of the
 older shape, with a top-level map per attribute keyed by repository (an
 organisation's own repos.yml laid over this one, scripts/config-overlay.sh,
@@ -13,7 +16,10 @@ refuses that shape here.
 
 # The attributes an entry holds, beside `kinds`; each was a top-level map
 # keyed by repository before #562 (`project` was `projects`).
-ATTRIBUTES = ("project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks", "agents", "instruction-coherence")
+ATTRIBUTES = ("project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks", "agents", "instruction-coherence",
+              "canary")
+# The most canaries a release goes to first (#1445).
+MAX_CANARIES = 2
 LEGACY = {"project": "projects", "design-system": "design-system", "repro": "repro",
           "merge-queue": "merge-queue", "pre-pr": "pre-pr", "dependabot": "dependabot"}
 
@@ -50,6 +56,36 @@ def names_with(conf, key):
     return out
 
 
+def canaries(conf):
+    """The repositories a release reaches first (#1445): those whose entry
+    says `canary: true`, sorted. Their callers call the engine at
+    `@vN-canary` (scripts/sync-repos.py), which the release lane moves
+    before `vN`."""
+    return sorted(n for n, v in names_with(conf if isinstance(conf, dict) else {}, "canary").items() if v is True)
+
+
+def canary_problems(conf, test_repo, central=".github"):
+    """What is wrong with the canaries (#1445): a `canary` that is not true
+    or false, more than MAX_CANARIES, or one that is the test repository
+    (whose callers sit at `@vN-next` while the lane plays), the central
+    repository (whose callers change by hand) or one repos.yml
+    `no-workflows` names. Pure."""
+    conf = conf if isinstance(conf, dict) else {}
+    out = [f"repos.{n}.canary: {v!r} is not true or false" for n, v in sorted(names_with(conf, "canary").items()) if not isinstance(v, bool)]
+    named = canaries(conf)
+    if len(named) > MAX_CANARIES:
+        out.append(f"repos.yml names {len(named)} canaries ({', '.join(named)}): one or two at most")
+    none = set(conf.get("no-workflows") or [])
+    for n in named:
+        if n == test_repo:
+            out.append(f"repos.{n}.canary: the test repository is never a canary: its callers sit at the candidate while the lane plays")
+        elif n == central:
+            out.append(f"repos.{n}.canary: the central repository is never a canary: its callers change by hand")
+        elif n in none:
+            out.append(f"repos.{n}.canary: `no-workflows` names it: it calls no engine to get a release first")
+    return out
+
+
 def slug_of(name):
     """A repository's slug: its name without the `-wordpress` ending."""
     return name[:-len("-wordpress")] if name.endswith("-wordpress") else name
@@ -81,3 +117,9 @@ def self_test(check):
               "repos": {"diluxone-mail-wordpress": {"kinds": [], "callers": {"dry-run": True}}}}
     check("caller_values: the defaults, the slug from the name, the entry winning",
           caller_values(values, "diluxone-mail-wordpress"), {"slug": "diluxone-mail", "version-constant": "DILUXONE_MAIL_VERSION", "dry-run": True})
+    two = {"repos": {"a": {"kinds": [], "canary": True}, "b": {"kinds": []}}}
+    check("#1445 canaries: those with canary: true", (canaries(two), canary_problems(two, "t")), (["a"], []))
+    three = {"repos": {n: {"kinds": [], "canary": True} for n in ("a", "b", "c")}, "no-workflows": ["c"]}
+    check("#1445 canary_problems: more than two, the test repository, one with no workflows",
+          [p.split(":")[0] for p in canary_problems(dict(three, repos=dict(three["repos"], t={"kinds": [], "canary": True})), "t")],
+          ["repos.yml names 4 canaries (a, b, c, t)", "repos.c.canary", "repos.t.canary"])

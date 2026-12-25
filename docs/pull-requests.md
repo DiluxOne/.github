@@ -35,7 +35,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    issue its PRD is sealed (its SHA-256 on the repository's `receipts`
    branch, [`scripts/receipts.py`](../scripts/receipts.py)); a PRD edited
    after that fails the gate until a maintainer accepts it again, and so does
-   a seal that cannot be read. An issue a lane accepted has its
+   a seal that cannot be read. An acceptance whose sealing failed is sealed
+   by the engine when it takes the issue up, in the name of whoever accepted
+   it, two hours after the acceptance at the earliest, if neither its text
+   nor its title changed since, nor what blocks it but by someone who
+   decides, and its dependencies pass the same check (#1653). An issue a lane accepted has its
    lane decision on the receipts (#804); its gate checks its origin instead
    of a person's label. A reproduced bug is the first lane that reaches the autopilot
    (#84): when the reproduction's test fails, dilux-bot opens an issue of
@@ -90,6 +94,27 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    fork, has no cap, #361) and the fast gates of the repository's kind of project, among them
    its review rules: what that kind's reviewers sent back before, as data
    ([`kinds/`](../kinds/)). Deterministic, no AI.
+
+   **Where each job runs from.** In the other repositories, the
+   organisation's ruleset runs `org-pull-request.yml` from this
+   repository's `v7`, never from the pull request. In DiluxOne/.github
+   (#1610), a `pull_request` workflow's YAML is the pull request's own, so
+   it holds no secret: `pull-request.yml` (on a push) and
+   `pull-request-edited.yml` (on an edit of the title or the description)
+   run only the checks that need none (the conventions, "Test first", the
+   security gate, actionlint and the scripts' tests) and a `record` job
+   that leaves the pull request's number and the event's action as an
+   artifact. Every job that holds a secret (the assignee, the review and
+   its second review, the merge decision, the fix round, the waiting view
+   and the screenshots) runs in `pull-request-engine.yml`, which starts on
+   `workflow_run` when that run ends, and so always from `main`'s files and
+   scripts, reading the pull request as data from the API. It puts its
+   jobs' checks on the head under their usual names, and `Merge verdict`
+   reads them. An edited description, or `review:full` added and read when
+   the review is due, is reviewed there once, from `main`'s files. A fork's
+   pull request gets nothing from the engine. `scripts/pr-secrets.py`, in
+   CI, fails a workflow that starts on `pull_request` and names a secret,
+   naming the file and the job.
 2. **Review.** [`scripts/policy.py`](../scripts/policy.py) sets the lowest risk
    the change can have from its paths alone
    ([`policy/review-policy.default.yml`](../policy/review-policy.default.yml) plus
@@ -114,6 +139,24 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    base branch, so a change cannot pick its own reviewer), skips the
    repository's code rules for text-only changes, and after `max-auto-reviews`
    (5) keeps the last verdict until the `review:full` label asks for more.
+   A head that moved only by clean merges of the default branch (git
+   recomputes each merge and gets its very tree, no conflict resolved)
+   keeps the last verdict, stamped with the new head, when it answers every
+   reason, so the merge main brought in does not hand it to a person (#1457).
+   Commits that change no file keep it too, when it is not blocking and
+   found that the description matches (#1559, `review-count.py kept`). The
+   hourly sweep asks once per head (`kept_rereview_head` on the board) for
+   the full review of a pull request that waits on a person only because
+   its verdict stayed behind such commits; of the autopilot's own with every
+   criterion met, behind commits that change files too (#1593), within what
+   a pull request's reviews may cost (`budgets-usd.review-per-pr`).
+   A verdict from before #1532 that judged the description against an
+   empty range (the review incremental, its head an empty commit that is
+   no merge, the description found not to match) gets one full review at
+   its head from the sweep too (#1539, `empty_rereview_head`), whose new
+   run decides it on the latest engine: a sync pull request's issue is then
+   accepted on the receipts when its named commit compares `ahead` or
+   `identical`, so no maintainer is asked to accept it.
    The autopilot's own pull request whose last review blocked is reviewed
    past that cap, so its fix round's push is read (#1062); a review there
    that finds again exactly what the previous one found stops it with
@@ -129,7 +172,17 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    A continue that starts no round says why on the item's board, and what
    the next step is (#1304), and the hourly sweep picks up a draft with no
    round, no commit and no board change for 48 hours: a counted round, or
-   the reason on its board. A change it makes under `.github/workflows/`
+   the reason on its board. While the autopilot's question waits for a
+   maintainer's answer (#1709: `asked` on the issue's board, no `answered`,
+   and no comment by someone who decides after it), the hourly sweep starts
+   nothing on its pull request, whatever it shows (a red check at its head,
+   an idle draft, a draft behind main): no round, no re-run, no update, and
+   the board keeps waiting on the question. One whose question cannot be
+   read is held the same way until the next sweep. Once a maintainer
+   answers in words, the round starts as before. A round's end with the
+   question still open keeps the draft a draft, and names the question
+   again on both boards; marking it ready refuses while the question waits.
+   A change it makes under `.github/workflows/`
    is checked and pushed by the engine itself when it widens nothing
    (`no-widening.py workflow-patch`); one that widens is not pushed, and
    its next round gets the widening to drop. No person is asked for it.
@@ -191,7 +244,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    rest. In a product (every adopted repository but DiluxOne/.github,
    #1391) a reason asks for evidence instead of a person: a **second
    review**, by another model that does not see the first one's answer
-   (claude-review.yml's `second-review` job, paid for only when a reason
+   (claude-review.yml's `second-review` job, which Dependabot's pull
+   requests there get too, #1467, paid for only when a reason
    holds or the review is unsure), that does not block, and for Access
    and Security a test that an unauthorised user is refused, for No way
    back a test that runs the change on data and shows what is kept or
@@ -206,7 +260,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    person's there: `.github/autonomy.yml`, `.github/review-policy.yml`,
    `.github/CODEOWNERS`, `.claude/**`, the `dx:org` block of `AGENTS.md`
    and a workflow that widens a permission, a secret or a trigger. A Spec
-   that no longer matches its seal goes through G3 again (`respec`) and is
+   that no longer matches its seal goes through G3 again (`respec`, also
+   with `needs-human`: the edit is the person's answer) and is
    sealed again only when everyone who edited the issue since the bot
    wrote it decides there (`who-decides`); else the issue says who, and a
    verdict an older policy gave is decided again by the hourly sweep.
@@ -214,7 +269,15 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    did not write the code, found every acceptance criterion of the issue met
    at this head (G6, #193: the brief carries them, its record keeps the
    verdict), the Spec is complete and every criterion's test is a test
-   file the pull request adds or changes; for a reproduced bug, the
+   file the pull request adds or changes (but for a criterion the sealed
+   Spec marks as existing behaviour on its own tests line, `- C1 → <test>
+   (existing behaviour)`, #1639: its test, kept unchanged at the head, is
+   met when a required check that runs it concluded success there, the
+   check its `test-first:` entry names in `check:`, never "Test first",
+   which runs only the files the pull request changes; the
+   mark is read from the issue's Spec alone, never from the pull request,
+   and a criterion of new or changed behaviour never carries it); for a
+   reproduced bug, the
    reproduction test is in it with the SHA-256 the PRD sealed (the test that
    failed before; the autopilot ran it only in the sandbox, where it must
    pass before the pull request is ready, and the pull request's own checks
@@ -253,7 +316,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    through, with a pointer to the new line), never `Closes`, the criteria,
    their ticks or the Credits; the new body is set before the round's commits are pushed,
    and a round with no commit adds `review:full`, so the review reads the
-   new description in full. When no pipeline round runs for it, the merge
+   new description in full. In a product no pipeline run follows an edited
+   description, so the hourly sweep runs the head's last one again, once
+   per review asked for (`rereview_ran` on the board, #1595; never before the latest release's
+   review reads the description live), and the
+   review reads the description as it is then. When no pipeline round runs for it, the merge
    decision writes the mismatch on the board (`description_mismatch_head`,
    #1318), which waits on the autopilot's round instead of a person's
    merge, and a continue runs it (`autopilot.py describe-fix`), under the
@@ -274,7 +341,25 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    caller job a template's but the repository's own inputs), the review
    does not block and its description is true, within the lane's caps; a
    job that changes its permissions or the secrets it passes, a new one
-   too, is high risk and waits for a person. Any other pull request: a human, with [`scripts/squash-merge.sh`](../scripts/squash-merge.sh)
+   too, is high risk and waits for a person. Before that decision the lane's
+   verdict on its issue is read again (`autonomy.py lane-settle`, #1532): an
+   issue the lane accepts now is accepted on the receipts, so no maintainer
+   is asked for it, and a compare that cannot be read writes nothing and is
+   never said "not merged". Dependabot's pull request of a product (#1467,
+   any repository but DiluxOne/.github) is decided on evidence as well
+   (`autopilot.py dependabot-decide`), whatever the policy floor and the
+   risk: a minor or patch update merges once its required checks are green,
+   when the review does not block and its description is true, and when
+   each reason that holds (Security, Access, Rules, No way back) has the
+   evidence a product asks, the second review first. The update type is read
+   from Dependabot's own commits, each signed by GitHub, on a branch only
+   Dependabot pushed to, never from the title or the description. A person merges a major version (one in a
+   group is enough), a type that cannot be read, a commit or a push
+   that is not Dependabot's, a change to a workflow, `.github/autonomy.yml`,
+   `.github/review-policy.yml` or the `dx:org` block of `AGENTS.md`, and
+   one whose evidence is missing, since nothing is pushed to its branch;
+   the board says which. A red one is still the `dependabot-red` lane's.
+   Any other pull request: a human, with [`scripts/squash-merge.sh`](../scripts/squash-merge.sh)
    `<owner/repo> <number>` (description verbatim, then the credits' trailers: the Credits block's people and the commits' human co-authors, never a model or a bot, `scripts/credits.py`), or
    GitHub's auto-merge when the floor is low, the verdict is low risk and low
    complexity, nothing blocks, the author is trusted and the policy says

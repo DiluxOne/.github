@@ -68,7 +68,14 @@ archived and not excluded in repos.yml:
             and `lane:org-sync`, and the autonomy policy accepts it (and may
             merge its pull request) with no person (policy/autonomy.yml,
             lane org-sync, #155); otherwise the maintainer accepts the issue
-            and merges, like any other change.
+            and merges, like any other change. Its own open pull request is
+            judged first (#1708): one with a commit not of dilux-bot is left
+            as it is, saying whose; one whose files are what a run writes
+            now, from the sources its issue's marker names, stays open, as
+            does one whose sources cannot be read (a warning); any
+            other is replaced, a new issue and pull request first, then the
+            old pull request and its issue closed with a comment that links
+            the new one (none closed when the new one cannot be opened).
   dependabot  .github/dependabot.yml, written from the template of the
             repository's kind (kinds/<kind>/dependabot.yml, else
             policy/dependabot.default.yml) with only the ecosystems it has
@@ -89,8 +96,10 @@ archived and not excluded in repos.yml:
             `all`.
   own-checks  a repository whose kind asks for it (kinds/<kind>/pack.yml,
             `own-checks`) gets a ruleset named "own checks" requiring its own
-            jobs' checks, from its last merged pull request; one that exists
-            is left as it is. Then its rulesets the organisation's cover
+            jobs' checks, from its last merged pull request, and the
+            integration checks its caller of plugin-tests-wp.yml runs
+            (#1517); one that exists only gains those it lacks (and the PHP
+            floor's, #1118). Then its rulesets the organisation's cover
             (another one on the default branch, a tag ruleset the same as the
             organisation's) are deleted. A repository whose repos.yml entry
             names its `required-checks` (#842; DiluxOne/.github: "Scripts
@@ -169,6 +178,17 @@ archived and not excluded in repos.yml:
             workflow can be found for, keeps it off, and the drift check
             names the check and the workflow; else the queue would wait for
             checks that never run.
+  environments  the environments of this repository that hold a key
+            (#1529, org.yml `environments`: `engine-merge`, dilux-gate's,
+            and `release`, dilux-release's): each limited to its branches
+            and tags by custom deployment policies, any other policy
+            deleted, and never bypassed by an admin. Once, not per
+            repository; not in `all`. `check` lists what differs.
+  tag-bypass  the rulesets on the engine's moving tags (`vN`, `vN-next`,
+            #1529) that apply to this repository: its own let no App but
+            dilux-release (org.yml `identities.release`) bypass them, so
+            dilux-bot's token cannot move `v7`; an organisation's lets
+            dilux-release too and keeps its other Apps. Once; not in `all`.
   all       labels, settings, files, own-checks and merge-queue, in that order.
   adopt     one repository repos.yml lists, brought in the flow with no step
             by hand (#562): labels, settings, security, rulesets (its
@@ -244,6 +264,7 @@ archived and not excluded in repos.yml:
             run's end. It calls no API.
 
   sync-repos.py <labels|settings|security|rulesets|files|dependabot|pre-pr|own-checks|merge-queue|callers|project|i18n|all> [--repo NAME ...] [--dry-run]
+  sync-repos.py environments|tag-bypass [--dry-run]
   sync-repos.py retire-labels [--repo NAME ...] [--dry-run]
   sync-repos.py adopt --repo NAME [--dry-run]
   sync-repos.py pending
@@ -1274,8 +1295,11 @@ def sync_files(repo, conf, block, dry, part="files"):
         return
     suffix = {"files": "-org-shared-files", "dependabot": "-org-dependabot", "pre-pr": "-org-pre-pr"}[part]
     what = {"files": "shared files", "dependabot": "Dependabot file", "pre-pr": "make pre-pr"}[part]
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith(suffix) for p in open_prs):
+    # One open: its description written again when it is an older run's
+    # (#1643). The shared files' one is judged first against what a run
+    # writes now, and replaced when it is stale (#1708).
+    pending = open_sync_pr(full, suffix, dry, refresh=part != "files")
+    if pending is not None and part != "files":
         print(f"  a pull request for the {what} is already open; skipped")
         return
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
@@ -1341,6 +1365,9 @@ def sync_files(repo, conf, block, dry, part="files"):
                 got = with_block(have, readme, README_START, README_END, "README.md", "dx:dev-build", at_end=True)
                 if got != have:
                     wanted["README.md"] = got
+    if pending is not None:
+        replace_shared_files(repo, default, pending, wanted, conf, block, dry)
+        return
     if not wanted:
         print(f"  {'files' if part == 'files' else what} in step")
         return
@@ -1359,9 +1386,8 @@ def sync_files(repo, conf, block, dry, part="files"):
         body = prd("`make pre-pr` is the one check before a pull request in every repository (DiluxOne/.github#479): the "
                    "organisation writes it from the pack of the repository's kind (`pre-pr-make`) into dx.mk, which its "
                    f"Makefile includes, so the person, the agents and the autopilot run the same checks. {changed} differ here.{own}", wanted)
-        pr_body = (f"## 📝 What changes\n\n{changed} as DiluxOne/.github keeps them for a repository of this kind: dx.mk is the "
-                   f"`pre-pr` target, from the kind's pack; the Makefile includes it.{own}\n\n"
-                   "## 💡 Why\n\n`make pre-pr` runs, before a pull request, the checks its pull request and its merge queue run (DiluxOne/.github#479).")
+        # The run's own sentence; pr_description() writes the rest (#1643).
+        pr_body = own
         open_change(repo, default, wanted, "Keep the organisation's make pre-pr in step", body,
                     "chore/{}-org-pre-pr", "chore: keep the organisation's make pre-pr in step", pr_body,
                     "chore: keep {} in step with the organisation", mode="pre-pr")
@@ -1369,19 +1395,161 @@ def sync_files(repo, conf, block, dry, part="files"):
     if part == "dependabot":
         body = prd("The organisation keeps each repository's Dependabot configuration in step with the template of its kind, "
                    f"because GitHub reads it only from the repository: {DEPENDABOT} differs here from it.", wanted)
-        pr_body = (f"## 📝 What changes\n\n{DEPENDABOT} as DiluxOne/.github keeps it for a repository of this kind.\n\n"
-                   "## 💡 Why\n\nGitHub reads it only from the repository, so the organisation keeps it in step from one place.")
+        pr_body = ""
         open_change(repo, default, wanted, "Keep the organisation's Dependabot configuration in step", body,
                     "chore/{}-org-dependabot", "chore: keep the organisation's Dependabot configuration in step", pr_body,
                     "chore: keep {} in step with the organisation", mode="dependabot")
         return
+    open_shared_files(repo, default, wanted)
+
+
+def open_shared_files(repo, default, wanted, exclude=()):
+    """The shared files' issue and pull request (open_change), reusing no
+    open issue numbered in EXCLUDE: (issue number, pull request URL)."""
     body = prd("The organisation keeps some files the same in every repository, because GitHub reads them only from "
-               f"the repository: {changed} differ here from DiluxOne/.github (repos.yml, agents-block.md).", wanted)
-    pr_body = (f"## 📝 What changes\n\n{changed} as DiluxOne/.github keeps them for every repository.\n\n"
-               "## 💡 Why\n\nGitHub reads these only from the repository, so the organisation keeps them in step from one place.")
-    open_change(repo, default, wanted, "Keep the organisation's shared files in step", body,
-                "chore/{}-org-shared-files", "chore: keep the organisation's shared files in step", pr_body,
-                "chore: keep {} in step with the organisation", mode="files")
+               f"the repository: {', '.join(wanted)} differ here from DiluxOne/.github (repos.yml, agents-block.md).", wanted)
+    return open_change(repo, default, wanted, SHARED_TITLE, body,
+                       "chore/{}-org-shared-files", "chore: keep the organisation's shared files in step", "",
+                       "chore: keep {} in step with the organisation", mode="files", exclude=exclude)
+
+
+SHARED_TITLE = "Keep the organisation's shared files in step"
+# The logins of the organisation's App's commits, as GitHub's REST API
+# names them (org.yml `bot`, read by org.py).
+BOT_LOGINS = (org.BOT, org.APP)
+
+
+def files_sources(sha):
+    """What a files run writes from at DiluxOne/.github's commit SHA:
+    {"files": repos.yml's `files`, "agents-block.md": its text}. A commit
+    this checkout lacks (org-drift.yml's is shallow: HEAD alone) is fetched
+    from its origin first (#1708). None when they still do not read: the
+    caller cannot tell, and leaves the pull request as it is."""
+    def git(*args):
+        return subprocess.run(["git", "-C", CENTRAL, *args], capture_output=True, text=True)
+
+    def show(path):
+        out = git("show", f"{sha}:{path}")
+        return out.stdout if out.returncode == 0 else None
+    if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        return None
+    if git("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", sha)
+    conf, block = show("repos.yml"), show("agents-block.md")
+    if conf is None or block is None:
+        return None
+    try:
+        data = autonomy.parse_text(conf)
+    except ValueError:
+        return None
+    return {"files": data.get("files"), "agents-block.md": block} if isinstance(data, dict) else None
+
+
+def sync_issue(view):
+    """The number of the issue a sync pull request (VIEW, `gh pr view`)
+    closes: its `Closes #<n>` line, else its branch's; None when neither."""
+    m = re.search(r"^Closes #([0-9]+)$", (view.get("body") or "").replace("\r", ""), re.M) \
+        or re.match(r"^[a-z]+/([0-9]+)-org-", view.get("headRefName") or "")
+    return m.group(1) if m else None
+
+
+def stale_shared_files(full, pr, wanted, conf, block):
+    """`keep`, `foreign <why>`, `unsure <why>` or `stale <why>` for the open shared-files
+    pull request PR (a row of `gh pr list`, or its `gh pr view`) of FULL
+    (#1708). Foreign, judged first, when a commit's author is not
+    dilux-bot (BOT_LOGINS). Stale when the paths it changes are not
+    exactly WANTED's or a file's text at its head is not WANTED's, or when the marker of the
+    issue it closes names a commit whose sources (files_sources) differ
+    from CONF and BLOCK, by the lane's own test
+    (autonomy.files_sources_differ); an issue with no marker is judged on
+    its files alone; unsure when that commit's sources cannot be read
+    (left open). A read of GitHub that fails raises."""
+    view = pr if "files" in pr else json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
+                                                  "--json", "files,body,headRefName,number").stdout)
+    # A person's commit (or a pull request a person opened, which carries
+    # theirs): never closed, written again or replaced. The login is
+    # GitHub's account, never text of the commit; REST names an App's
+    # commits by its login (dilux-bot[bot]), which GraphQL leaves empty.
+    rows = gh("api", "--paginate", f"repos/{full}/pulls/{view['number']}/commits",
+              "--jq", '.[] | [(.author.login // ""), (.commit.author.name // "")] | @tsv').stdout
+    for row in rows.splitlines():
+        login, _, name = row.partition("\t")
+        if login not in BOT_LOGINS:
+            return f"foreign: a commit of @{login}" if login else f"foreign: a commit of {name or 'someone'}, with no GitHub login"
+    paths = sorted({f.get("path") for f in view.get("files") or []})
+    if paths != sorted(wanted):
+        return f"stale: it changes {', '.join(paths) or 'nothing'}, and a run writes {', '.join(wanted) or 'nothing'} now"
+    for path in paths:
+        if read_at(full, view["headRefName"], path) != wanted[path]:
+            return f"stale: its {path} is not what a run writes now"
+    number = sync_issue(view)
+    if number is not None:
+        issue = json.loads(gh("issue", "view", number, "--repo", full, "--json", "body").stdout)
+        m = autonomy.SYNC_MARKER.search(issue.get("body") or "")
+        if m and m.group(2) == "files":
+            then = files_sources(m.group(3))
+            if then is None:
+                # A read that fails is no verdict: closing a current pull
+                # request on it would replace it on every run (#1708).
+                return f"unsure: the sources at {m.group(3)[:12]}, which its issue's marker names, could not be read"
+            if autonomy.files_sources_differ({"files": then["files"]}, then["agents-block.md"], conf, block):
+                return f"stale: written from {m.group(3)[:12]}, whose sources (repos.yml `files`, agents-block.md) differ from now"
+    return "keep"
+
+
+def replace_shared_files(repo, default, pr, wanted, conf, block, dry):
+    """The open shared-files pull request PR, judged by stale_shared_files:
+    kept as it is (its description written again, as open_sync_pr does),
+    or, when stale, replaced: a new issue and pull request with WANTED
+    first, then the old pull request and its issue closed, each with a
+    comment that links the new one (#1708). One with a person's commit is
+    left as it is; one no new pull request could replace (none opened, or
+    nothing to write) stays open, saying why."""
+    full = f"{ORG}/{repo['name']}"
+    view = json.loads(gh("pr", "view", str(pr["number"]), "--repo", full,
+                         "--json", "files,body,headRefName,number").stdout)
+    verdict = stale_shared_files(full, view, wanted, conf, block)
+    if verdict.startswith("foreign"):
+        print(f"  #{view['number']}, the open pull request for the shared files, left as it is: {verdict.split(': ', 1)[1]}")
+        return
+    if verdict.startswith("unsure"):
+        print(f"  ::warning::{full}: #{view['number']}, the open pull request for the shared files, left open: {verdict.split(': ', 1)[1]}")
+        return
+    if verdict == "keep":
+        if not dry and not by_git():
+            refresh_description(full, pr)
+        print("  a pull request for the shared files is already open, with what a run writes now; skipped")
+        return
+    why = verdict.split(" ", 1)[1].lstrip(": ") if " " in verdict else verdict
+    old = sync_issue(view)
+    # The old one is closed only once the new one exists: with no new one,
+    # it stays open and the run says why (C4).
+    left = f"  ::warning::{full}: #{view['number']} left open: the new pull request could not be opened"
+    if not wanted:
+        print(f"{left} (nothing to write: the default branch already holds what a run writes now; {why})")
+        return
+    if dry:
+        print(f"  would replace #{view['number']} ({why})")
+        return
+    try:
+        number, url = open_shared_files(repo, default, wanted, exclude=(old,) if old else ())
+    except RuntimeError as exc:
+        # gh's own words close the message, after the command and its body.
+        print(f"{left} (…{str(exc)[-200:]})" if len(str(exc)) > 200 else f"{left} ({exc})")
+        return
+    # Each close on its own: one that fails does not stop the other, and
+    # the run names it, so a person closes what is left.
+    shut = [gh("pr", "close", str(view["number"]), "--repo", full, "--delete-branch", "--comment",
+               f"Replaced by {url}, which holds what DiluxOne/.github's sync writes here now: this one no longer does ({why}).\n\n{AI_LINE}",
+               check=False)]
+    if old:
+        shut.append(gh("issue", "close", old, "--repo", full, "--reason", "not planned", "--comment",
+                       f"Replaced by #{number}, https://github.com/{full}/issues/{number}, which holds what DiluxOne/.github writes here now.\n\n{AI_LINE}",
+                       check=False))
+    print(f"  replaced #{view['number']} ({why}) by {url}")
+    for what, out in zip((f"pull request #{view['number']}", f"issue #{old}"), shut):
+        if out.returncode != 0:
+            print(f"  ::warning::{full}: {what}, replaced by {url}, could not be closed: {(out.stderr or '').strip()[-200:]}")
 
 
 ORG_COMMIT = None
@@ -1550,17 +1718,294 @@ def withdraw_lane(full, number):
         print(f"::warning::{full}#{number}: its lane decision could not be withdrawn on the receipts ({(out.stderr or out.stdout).strip()[:200]})")
 
 
-def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_body, message_form, mode=None):
+# The description of what a sync run opens (#1643): each kind's sentence
+# and reason, keyed by its branch's suffix, so that a rewrite of an open
+# pull request (refresh_description) reads them too.
+SYNC_KINDS = {
+    "-org-shared-files": ("The files below as DiluxOne/.github keeps them for every repository (repos.yml, agents-block.md).",
+                          "GitHub reads these only from the repository, so the organisation keeps them in step from one place."),
+    "-org-pre-pr": ("The files below as DiluxOne/.github keeps them for a repository of this kind: dx.mk is the `pre-pr` target, "
+                    "from the kind's pack; the Makefile includes it.",
+                    "`make pre-pr` runs, before a pull request, the checks its pull request and its merge queue run (DiluxOne/.github#479)."),
+    "-org-dependabot": ("The Dependabot configuration as DiluxOne/.github keeps it for a repository of this kind.",
+                        "GitHub reads it only from the repository, so the organisation keeps it in step from one place."),
+    "-org-i18n": ("The translations in the form that merges: the catalogues with no source references and sorted by message, the "
+                  "committed .mo removed, and languages/*.mo in .gitignore (scripts/plugin-i18n.sh normalise; the release and the "
+                  "suites compile the .mo).",
+                  "Two pull requests that add strings then change different lines, and none conflicts on a binary (DiluxOne/.github#452)."),
+    "-org-workflow-callers": ("The workflow callers as the organisation's templates (workflow-templates/ in DiluxOne/.github) have "
+                              "them, with this repository's own values and jobs kept.",
+                              "A job a template gains reaches every repository only through its callers; the daily drift check "
+                              "(DiluxOne/.github, scripts/sync-repos.py check) found these out of step."),
+}
+# Says the description was written from its difference: a body without it
+# is an older one, written again once (refresh_description).
+DESCRIBED = "<!-- dx:sync-description -->"
+# Says the description was written again by refresh_description: with it,
+# a pull request whose commits hold no REFRESH_COMMIT still waits on its
+# empty commit (a run that failed after the edit), and the next run makes it.
+REFRESHED = "<!-- dx:sync-description refreshed -->"
+RULE_RE = re.compile(r"^([0-9]+)\. \*\*(.+?)\*\*", re.M)
+# The list stays well under GitHub's 65536 characters.
+DESCRIBE_MAX_FILES = 50
+DESCRIBE_MAX_CHARS = 30000
+
+
+def quote(text):
+    """A repository's text quoted in a description: one line, no backticks,
+    cut to 120 characters, in inline code, so a mention, a closing keyword
+    or a link in it does nothing on GitHub. Pure."""
+    one = " ".join(str(text).replace("`", "").split())
+    if len(one) > 120:
+        one = one[:119] + "…"
+    return f"`{one}`" if one else "(a blank line)"
+
+
+def org_rules(text):
+    """The organisation's block of an AGENTS.md as ({number: (title,
+    text)}, the text outside its rules), or None when it has none. Pure."""
+    if not text or START not in text or END not in text or text.index(END) < text.index(START):
+        return None
+    inner = text[text.index(START):text.index(END)]
+    found = list(RULE_RE.finditer(inner))
+    rules = {}
+    for i, m in enumerate(found):
+        end = found[i + 1].start() if i + 1 < len(found) else len(inner)
+        rules[int(m.group(1))] = (m.group(2).strip().rstrip("."), inner[m.start():end].strip())
+    return rules, inner[:found[0].start()] if found else inner
+
+
+def span(numbers):
+    numbers = sorted(numbers)
+    return f"rules {numbers[0]} to {numbers[-1]}" if len(numbers) > 1 else f"rule {numbers[0]}" if numbers else "no numbered rule"
+
+
+def describe_agents(base, wanted):
+    """What changes in AGENTS.md's organisation's block, or None when the
+    block says nothing of it. Pure."""
+    have, want = org_rules(base), org_rules(wanted)
+    if want is None:
+        return None
+    if have is None:
+        return f"the organisation's block added, with {span(want[0])}" if base is not None else f"created, with the organisation's block ({span(want[0])})"
+    parts = []
+    for verb, numbers in (("adds", sorted(set(want[0]) - set(have[0]))),
+                          ("changes", sorted(n for n in set(want[0]) & set(have[0]) if want[0][n] != have[0][n])),
+                          ("removes", sorted(set(have[0]) - set(want[0])))):
+        rules = want[0] if verb != "removes" else have[0]
+        parts += [f"{verb} rule {n}, {quote(rules[n][0])}" for n in numbers]
+    if want[1] != have[1]:
+        parts.append("changes its text outside the numbered rules")
+    return f"in the organisation's block, {'; '.join(parts)}" if parts else None
+
+
+def describe_readme(base, wanted):
+    """What changes in README.md's development build's block (#1128), or
+    None when that block does not change. Pure."""
+    def block_of(text):
+        if not text or README_START not in text or README_END not in text:
+            return None
+        return text[text.index(README_START):text.index(README_END)]
+    have, want = block_of(base), block_of(wanted)
+    if want is None or have == want:
+        return None
+    return "the development build's block added" if have is None else "the development build's block changed"
+
+
+def describe_workflow(base, wanted):
+    """What changes in a workflow: its jobs added, changed or removed, and
+    its other keys that change; None when it cannot be read. Pure."""
+    try:
+        have = parse_yaml(base) if base is not None else {}
+        want = parse_yaml(wanted)
+    except ValueError:
+        return None
+    if not isinstance(have, dict) or not isinstance(want, dict):
+        return None
+    hj, wj = jobs_of(have), jobs_of(want)
+    names = lambda jobs: ", ".join(quote(j) for j in jobs)  # noqa: E731
+    parts = []
+    for what, jobs in (("jobs added", sorted(set(wj) - set(hj))), ("jobs changed", sorted(j for j in set(wj) & set(hj) if wj[j] != hj[j])),
+                       ("jobs removed", sorted(set(hj) - set(wj)))):
+        if jobs:
+            parts.append(f"{what}: {names(jobs)}")
+    keys = sorted(("on" if k is True else str(k)) for k in set(have) | set(want) if k != "jobs" and have.get(k) != want.get(k))
+    if keys:
+        parts.append(f"also changes {names(keys)}")
+    if base is None:
+        return f"created, with the jobs {names(sorted(wj))}" if wj else "created"
+    return "; ".join(parts) or None
+
+
+def describe_lines(base, wanted):
+    """How many lines are added and removed, with up to three of them. Pure."""
+    import difflib
+    diff = list(difflib.unified_diff((base or "").splitlines(), (wanted or "").splitlines(), lineterm="", n=0))
+    # The two header lines go by position, the hunks' by their "@@": a
+    # content line that begins with "--" or "++" is still counted.
+    body = [l for l in diff[2:] if not l.startswith("@@")]
+    added = [l[1:] for l in body if l.startswith("+")]
+    removed = [l[1:] for l in body if l.startswith("-")]
+    shown = [f"+ {quote(l)}" for l in added[:3]]
+    shown += [f"− {quote(l)}" for l in removed[:3 - len(shown)]]
+    said = f"{len(added)} line{'s' if len(added) != 1 else ''} added and {len(removed)} removed"
+    return f"{said}: {'; '.join(shown)}" if shown else said
+
+
+def describe_files(base, wanted):
+    """One bullet per file of WANTED ({path: text, or None for a file
+    removed}) saying what changes in it from BASE ({path: text or None}, the
+    default branch's): the rules of AGENTS.md's organisation's block, the
+    development build's block of README.md, a workflow's jobs, a file
+    created or removed, else its lines (#1643). Capped. Pure."""
+    items = []
+    paths = list(wanted)
+    for i, path in enumerate(paths):
+        have, want = base.get(path), wanted[path]
+        name = quote(path)
+        if want is None:
+            said = "removed"
+        elif path == "AGENTS.md":
+            said = describe_agents(have, want)
+        elif path == "README.md":
+            said = describe_readme(have, want)
+        elif path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")):
+            said = describe_workflow(have, want)
+        else:
+            said = None
+        if said is None:
+            if have is None:
+                count = len(want.splitlines())
+                said = f"created ({count} line{'s' if count != 1 else ''})"
+            else:
+                said = describe_lines(have, want)
+        item = f"- {name}: {said}"
+        if i >= DESCRIBE_MAX_FILES or sum(len(x) + 1 for x in items) + len(item) > DESCRIBE_MAX_CHARS:
+            items.append(f"- … and {len(paths) - i} more file{'s' if len(paths) - i != 1 else ''}")
+            break
+        items.append(item)
+    return items
+
+
+def pr_description(kind, base, wanted, number, extra=""):
+    """The description of a sync run's pull request (#1643): what changes,
+    the kind's sentence (SYNC_KINDS, by its branch's suffix) with the run's
+    EXTRA and then each file's change (describe_files), why, the marker that
+    says it was written from its difference, the issue it closes and the AI
+    line. Pure."""
+    what, why = SYNC_KINDS.get(kind, ("The files below as DiluxOne/.github keeps them.", "The organisation keeps them in step from one place."))
+    items = "\n".join(describe_files(base, wanted))
+    return (f"## 📝 What changes\n\n{what}{extra}\n\n{items}\n\n## 💡 Why\n\n{why}\n\n{DESCRIBED}\n\n"
+            f"Closes #{number}\n\n🤖 AI-generated · scripts/sync-repos.py")
+
+
+def read_at(full, ref, path):
+    """PATH's text in FULL at REF, None when it is not there; any other
+    failure (a rate limit, a server error) raises: it is not a missing file."""
+    out = gh("api", f"repos/{full}/contents/{path}?ref={ref}", "-H", "Accept: application/vnd.github.raw", check=False)
+    if out.returncode == 0:
+        return out.stdout
+    if "404" in out.stderr or "Not Found" in out.stderr:
+        return None
+    raise RuntimeError(f"could not read {path}: {out.stderr.strip()[:200]}")
+
+
+REFRESH_COMMIT = "chore: review the description written from its difference"
+
+
+def review_commit(full, branch):
+    """One empty commit on BRANCH of FULL through the API (GitHub signs
+    it), so the required workflow reviews the description (#1643). A call
+    that fails raises."""
+    sha = json.loads(gh("api", f"repos/{full}/git/ref/heads/{branch}").stdout)["object"]["sha"]
+    tree = gh("api", f"repos/{full}/git/commits/{sha}", "--jq", ".tree.sha").stdout.strip()
+    new = gh("api", "-X", "POST", f"repos/{full}/git/commits", "-f", f"message={REFRESH_COMMIT}", "-f", f"tree={tree}",
+             "-f", f"parents[]={sha}", "--jq", ".sha").stdout.strip()
+    gh("api", "-X", "PATCH", f"repos/{full}/git/refs/heads/{branch}", "-f", f"sha={new}")
+
+
+def refresh_description(full, pr):
+    """An open sync pull request (PR, a row of `gh pr list`) whose
+    description is an older run's fixed text, with no DESCRIBED marker,
+    gets its description written again from its difference (#1643): its
+    files at its base and at its head, the issue it closes kept from its
+    old body (a `Closes #<n>` line) or else its branch's. Then one empty
+    commit through the API (GitHub signs it), on the sync run's own branch:
+    the organisation's required workflow reviews on a push, and an edit of a
+    head already reviewed reuses that verdict with the description
+    unchecked, so the push is what gets the new description reviewed. A
+    body with the marker is left as it is, so no run pays for a second
+    review. The body written again carries REFRESHED too: one with it whose
+    commits hold no REFRESH_COMMIT (the commit failed after the edit) gets
+    only its empty commit on the next run. True when it wrote it; a read or
+    a write that fails is said and changes nothing more, and the next run
+    tries again."""
+    try:
+        view = json.loads(gh("pr", "view", str(pr.get("number") or pr["headRefName"]), "--repo", full,
+                             "--json", "files,baseRefName,headRefName,body,number,commits").stdout)
+        body = view.get("body") or ""
+        branch, default = view["headRefName"], view["baseRefName"]
+        if DESCRIBED in body:
+            committed = any((c or {}).get("messageHeadline") == REFRESH_COMMIT for c in view.get("commits") or [])
+            if REFRESHED not in body or committed:
+                return False
+            review_commit(full, branch)
+            print(f"  the empty commit for its description's review, made again: {full}#{view['number']}")
+            return True
+        kind = next((k for k in SYNC_KINDS if branch.endswith(k)), None)
+        closes = re.search(r"^Closes #([0-9]+)$", body.replace("\r", ""), re.M) or re.match(r"^[a-z]+/([0-9]+)-org-", branch)
+        if kind is None or closes is None:
+            print(f"  ::warning::{full}#{view.get('number')}: not a sync pull request this script can describe; its description is left as it is")
+            return False
+        paths = [f["path"] for f in view.get("files") or []]
+        head = {p: read_at(full, branch, p) for p in paths}
+        # A file removed is described as removed: its base is not read (a
+        # binary .mo, #452, is no text).
+        base = {p: read_at(full, default, p) for p in paths if head[p] is not None}
+        text = pr_description(kind, base, head, closes.group(1)).replace(DESCRIBED, f"{DESCRIBED}\n{REFRESHED}", 1)
+        gh("pr", "edit", str(view["number"]), "--repo", full, "--body", text)
+        review_commit(full, branch)
+    except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f"  ::warning::{full}: the open sync pull request's description could not be written again ({str(exc)[:200]}); the next run tries again")
+        return False
+    print(f"  its description written again from its difference, and one empty commit for its review: {full}#{view['number']}")
+    return True
+
+
+def open_sync_pr(full, suffix, dry, refresh=True):
+    """The open pull request of a sync run whose branch ends with SUFFIX,
+    its description written again when it is an older one's
+    (refresh_description, not on a dry run nor a person's, nor with
+    REFRESH false); None when there is none."""
+    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName,number").stdout)
+    pr = next((p for p in open_prs if p["headRefName"].endswith(suffix)), None)
+    # Only dilux-bot's run (by_git() false) writes it again: a person's
+    # empty commit through the API is not signed, the ruleset refuses it,
+    # and the description would then never be reviewed.
+    if pr is not None and refresh and not dry and not by_git():
+        refresh_description(full, pr)
+    return pr
+
+
+def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_body, message_form, mode=None, exclude=()):
     """An issue (Type Task) and a pull request that closes it, writing
     `wanted` ({path: content}) on the branch branch_form.format(<issue>),
     one commit per file (commit_message(message_form, <path>)). A run that failed
     half way left its issue (and maybe its branch): they are reused instead
     of opening a second one. With `mode` (a kind of run of the org-sync
     lane: files, callers), a new issue carries the run's marker and, once
-    its Type is Task, the lane's label (lane_text())."""
+    its Type is Task, the lane's label (lane_text()). The pull request's
+    description is written from its difference (pr_description(), #1643):
+    PR_BODY is the run's own sentence, which goes before each file's
+    change; a PR_BODY that starts with a `## ` heading is a caller's whole
+    description (scripts/family-proposal.py), used as it is with the issue
+    it closes and the AI line. An open issue numbered in EXCLUDE is never
+    reused: the one of a pull request this one replaces (#1708)."""
     full = f"{ORG}/{repo['name']}"
+    # Read before anything is opened: a read that fails opens nothing.
+    base = {path: read_at(full, default, path) for path, content in wanted.items() if content is not None}
     found = json.loads(gh("issue", "list", "--repo", full, "--state", "open", "--search", f"in:title \"{title}\"", "--json", "number,title,body").stdout)
-    found = [i for i in found if i["title"] == title]
+    found = [i for i in found if i["title"] == title and str(i["number"]) not in {str(e) for e in exclude}]
     text, marker = lane_text(full, mode, wanted)
     lane = False
     if found:
@@ -1590,7 +2035,12 @@ def open_change(repo, default, wanted, title, body, branch_form, pr_title, pr_bo
         git_branch(full, default, branch, wanted, message_form)
     else:
         api_branch(full, default, branch, wanted, message_form)
-    pr_body = f"{pr_body}\n\nCloses #{number}\n\n🤖 AI-generated · scripts/sync-repos.py"
+    if pr_body.startswith("## "):
+        # A caller's whole body (scripts/family-proposal.py: its own
+        # sections, a branch no SYNC_KINDS names) is used as it was.
+        pr_body = f"{pr_body}\n\nCloses #{number}\n\n🤖 AI-generated · scripts/sync-repos.py"
+    else:
+        pr_body = pr_description(branch_form.split("{}", 1)[1], base, wanted, number, pr_body)
     pr = gh("pr", "create", "--repo", full, "--base", default, "--head", branch,
             "--title", pr_title, "--body", pr_body).stdout.strip()
     print(f"  issue #{number} ({f'lane {LANE}: the policy accepts it' if lane else 'accept it'}) and {pr}")
@@ -1651,8 +2101,7 @@ def sync_i18n(repo, dry):
     if repo_kind(full, default) != "wordpress-plugin":
         print("  not a WordPress plugin: no translations to bring in step")
         return
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith("-org-i18n") for p in open_prs):
+    if open_sync_pr(full, "-org-i18n", dry) is not None:
         print("  a pull request for the translations is already open; skipped")
         return
 
@@ -1682,10 +2131,7 @@ def sync_i18n(repo, dry):
     body = prd("A plugin's pull requests conflict on its translations: every one regenerates the whole languages/*.pot and *.po, "
                "whose source references move with any code, and the binary .mo. In the form that merges (DiluxOne/.github#452) "
                "they carry no references, are sorted by message, and no .mo is committed: it is built when the plugin is packaged.", wanted)
-    pr_body = (f"## 📝 What changes\n\n{changed}: the catalogues with no source references and sorted by message, the committed "
-               ".mo removed, and languages/*.mo in .gitignore (scripts/plugin-i18n.sh normalise; the release and the suites compile "
-               "the .mo).\n\n## 💡 Why\n\nTwo pull requests that add strings then change different lines, and none conflicts on a "
-               "binary (DiluxOne/.github#452).")
+    pr_body = ""
     open_change(repo, default, wanted, "Keep the translations in the form that merges", body,
                 "chore/{}-org-i18n", "chore: keep the translations in the form that merges", pr_body,
                 "chore: {} in the form that merges")
@@ -1726,7 +2172,10 @@ def sync_callers(repo, conf, dry, diffs=True):
     # adopted gets its callers with its adoption ("Adopt <repository>", #562).
     if listed(repo["name"]) is None:
         return callers_verdict(repo, "skipped", "repos.yml does not list it: its callers come with its adoption (docs/adopting.md); skipped")
-    files = workflow_files(full)
+    # #1445: compared and rewritten at `@vN`, as the templates are; a
+    # canary's go out at `@vN-canary` (`raw`: as they are there).
+    raw = workflow_files(full)
+    files = {p: from_canary(t) for p, t in raw.items()}
     branch = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     # The callers it lacks, written whole from their templates (#552): those
     # every repository has, and those of its kind's battery.
@@ -1753,8 +2202,7 @@ def sync_callers(repo, conf, dry, diffs=True):
     added = {p: to_major(t, behind, current) for p, t in added.items()} if behind else added
     parsed_moved = {p: (t, parse_yaml(t)) for p, t in moved.items()}
     shared = shared_callers([(n, d, caller_for(dict(d, _name=n), parsed_moved, False)) for n, (_, d) in templates_for(kind, conf, major).items()])
-    open_prs = json.loads(gh("pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "headRefName").stdout)
-    if any(p["headRefName"].endswith("-org-workflow-callers") for p in open_prs):
+    if open_sync_pr(full, "-org-workflow-callers", dry) is not None:
         return callers_verdict(repo, "behind", "a pull request for the workflow callers is already open; skipped")
     owned = (conf.get("callers") or {}).get("repository-owned") or {}
     wanted, notes, stuck = {}, list(held), set()
@@ -1825,6 +2273,19 @@ def sync_callers(repo, conf, dry, diffs=True):
     # Nothing still holding a template's placeholder is written (#671): that
     # file stays out, the others go in.
     refused = refuse_placeholders(full, wanted, added, parsed_moved, owned, values, major, kind, conf)
+    # #1445: a canary's callers call the engine at `@vN-canary`, once a
+    # release made that tag; any other repository's at `@vN`. A file only
+    # that differs goes in too.
+    ref = (lambda t: t)
+    if repo["name"] in repos_conf.canaries(conf):
+        if canary_tag_ready(current):
+            ref = to_canary
+        else:
+            print(f"  a canary (repos.yml): its callers move to @v{current}-canary once a release made that tag")
+    wanted = {p: ref(t) for p, t in wanted.items()}
+    for path, text in files.items():
+        if path not in wanted and path not in refused and ref(text) != raw[path] and CALLS_RE.search(text):
+            wanted[path] = ref(text)
     if old and refused:
         return callers_verdict(repo, "behind", f"the move to @v{current} waits: {', '.join(refused)} must be brought in step first")
     if not wanted:
@@ -1843,7 +2304,7 @@ def sync_callers(repo, conf, dry, diffs=True):
         import difflib
         verdict = callers_verdict(repo, "behind", f"would open an issue and a pull request for: {changed}")
         for path, new in (wanted.items() if diffs else ()):
-            sys.stdout.writelines("    " + l for l in difflib.unified_diff(files.get(path, "").splitlines(True), new.splitlines(True), path, path))
+            sys.stdout.writelines("    " + l for l in difflib.unified_diff(raw.get(path, "").splitlines(True), new.splitlines(True), path, path))
         return verdict
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     templates_named = ", ".join(sorted({f"workflow-templates/{n}" for n, p, _ in callers_drift(moved, conf, major=major, default=branch, kind=kind) if p in wanted})) or "the templates"
@@ -1853,9 +2314,8 @@ def sync_callers(repo, conf, dry, diffs=True):
     body = prd(f"The organisation's workflow templates ({templates_named} in DiluxOne/.github) have jobs or settings "
                f"that {changed} here lack. Each caller is brought in step job by job, keeping the values that are "
                f"this repository's (its support URL, slug, version constant, profile) and its own jobs and inputs.{move}", wanted)
-    pr_body = (f"## 📝 What changes\n\n{changed} as {templates_named} has them, with this repository's own values and jobs kept.{move}\n\n"
-               "## 💡 Why\n\nA job a template gains reaches every repository only through its callers; the daily drift check "
-               "(DiluxOne/.github, scripts/sync-repos.py check) found these out of step.")
+    # The run's own sentence; pr_description() writes the rest (#1643).
+    pr_body = f" Their templates: {templates_named}.{move}"
     if old:
         open_change(repo, default, wanted, f"Move the workflow callers to {to} of the shared workflows", body,
                     "ci/{}-org-workflow-callers", f"ci: move the workflow callers to {to}", pr_body,
@@ -1920,8 +2380,57 @@ def old_versions(texts, current):
 # branch, a tag of another shape. Nothing is pinned in any repository (#136).
 # `v5-foo` is not a version tag; a comment (`# …@<sha>` in an example) is
 # not a call.
-PINNED_RE = re.compile(r"DiluxOne/\.github/\.github/workflows/([\w.-]+)@(?!v\d+(?:[\s\"'#]|$))([^\s\"']+)")
+PINNED_RE = re.compile(r"DiluxOne/\.github/\.github/workflows/([\w.-]+)@(?!v\d+(?:-canary)?(?:[\s\"'#]|$))([^\s\"']+)")
 COMMENT_RE = re.compile(r"(^|\s)#.*$", re.M)
+
+
+# #1445: the canaries' callers (repos.yml `canary: true`) call the engine
+# at `@vN-canary`, the tag a release moves before `vN`; every other
+# repository's at `@vN`. `vN-canary` is no pin (PINNED_RE).
+CANARY_CALL_RE = re.compile(r"(DiluxOne/\.github/\.github/workflows/[\w.-]+@v\d+)-canary(?=[\s\"'#]|$)", re.M)
+PLAIN_CALL_RE = re.compile(r"(DiluxOne/\.github/\.github/workflows/[\w.-]+@v\d+)(?=[\s\"'#]|$)", re.M)
+
+
+def from_canary(text):
+    """`text` with every call of the engine at `@vN-canary` back at `@vN`,
+    as the templates have it (#1445). Pure."""
+    return CANARY_CALL_RE.sub(r"\1", text)
+
+
+def to_canary(text):
+    """`text` with every call of the engine at `@vN` at `@vN-canary`, as a
+    canary's callers have it (#1445). Pure."""
+    return PLAIN_CALL_RE.sub(r"\1-canary", from_canary(text))
+
+
+def canary_lines(files, canary):
+    """The drift check's lines for the engine's ref in a repository's
+    workflow files `files` ({path: text}, #1445): a canary's file that
+    calls it at `@vN`, or another's at `@vN-canary`. Pure."""
+    out = []
+    for path, text in sorted(files.items()):
+        code = COMMENT_RE.sub("", text)
+        if canary and PLAIN_CALL_RE.search(code):
+            out.append(f"`{path}` calls the engine at `@vN`, not `@vN-canary`: repos.yml names this repository a canary (#1445; `sync-repos.py callers`)")
+        elif not canary and CANARY_CALL_RE.search(code):
+            out.append(f"`{path}` calls the engine at `@vN-canary`, but repos.yml names it no canary (#1445; `sync-repos.py callers`)")
+    return out
+
+
+def canary_tag_ready(major, run=None):
+    """Whether the central repository has `v<major>-canary` yet (#1445): a
+    canary's callers move to it only once a release made it, never before,
+    when every run there would fail to find it. Only a 404 is "not yet":
+    any other failed read (a 5xx, a rate limit, a token refused) raises a
+    RuntimeError, never taken for an absent tag, which would move a
+    canary's callers back to `@vN`."""
+    got = (run or gh)("api", f"repos/{org.CENTRAL}/git/ref/tags/v{major}-canary", check=False)
+    if getattr(got, "returncode", 1) == 0:
+        return True
+    err = str(getattr(got, "stderr", "") or "")
+    if "HTTP 404" in err or "Not Found" in err:
+        return False
+    raise RuntimeError(f"v{major}-canary could not be read, so whether a canary's callers call it is not known: {err.strip()[:200]}")
 
 
 def pinned_calls(texts):
@@ -2156,6 +2665,9 @@ def callers_drift(files, conf, central=False, major=None, default="main", kind=N
     kinds_only())."""
     spec = conf.get("callers") or {}
     every, owned = set(spec.get("every-repository") or []), spec.get("repository-owned") or {}
+    # #1445: a canary's calls at `@vN-canary` compare as the templates' `@vN`
+    # (canary_lines says which ref each repository's should be at).
+    files = {p: from_canary(t) for p, t in files.items()}
     parsed = {p: (t, parse_yaml(t)) for p, t in files.items()}
     out = []
     found_for = [(name, data, caller_for(dict(data, _name=name), parsed, central)) for name, (_, data) in templates_for(kind, conf, major).items()]
@@ -3078,85 +3590,173 @@ def required_checks_of(name):
     return list(got) if got else None
 
 
-def required_status_rule(contexts):
+def required_verdict(name, conf=None):
+    """The merge verdict repository NAME's "own checks" requires (#1529 C6),
+    as {"context", "integration_id"}: dilux-gate's check, by its App's id
+    (org.yml `identities.gate`), so a check of the same name another App
+    creates (a pull request's own YAML, GitHub Actions) does not count. The
+    central repository alone for now (the maintainer's answer on #1529: the
+    other repositories wait for their own issue, which first publishes the
+    verdict there); None elsewhere, or when org.yml names no gate."""
+    gate = identity("gate", conf)
+    if name != org.CENTRAL.split("/", 1)[1] or not gate.get("check") or not gate.get("id"):
+        return None
+    return {"context": str(gate["check"]), "integration_id": int(gate["id"])}
+
+
+def required_status_rule(contexts, verdict=None):
     """The rule requiring exactly these checks (#842), not strict: the merge
-    queue is off where repos.yml names them."""
+    queue is off where repos.yml names them; and VERDICT (#1529), the merge
+    verdict pinned to its App's integration id, when given."""
     return {"type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": False, "do_not_enforce_on_create": False,
-        "required_status_checks": [{"context": c} for c in contexts]}}
+        "required_status_checks": [{"context": c} for c in contexts] + ([dict(verdict)] if verdict else [])}}
 
 
-def own_checks_body(contexts):
-    """The body of a new "own checks" requiring exactly CONTEXTS (#842), on
-    the default branch, its conditions complete. Pure."""
+def own_checks_body(contexts, verdict=None):
+    """The body of a new "own checks" requiring exactly CONTEXTS (#842), and
+    VERDICT when given (#1529), on the default branch, its conditions
+    complete. Pure."""
     return complete({"name": OWN, "target": "branch", "enforcement": "active", "bypass_actors": [],
                      "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-                     "rules": [required_status_rule(contexts)]}, keys=("ref_name",))
+                     "rules": [required_status_rule(contexts, verdict)]}, keys=("ref_name",))
 
 
-def with_required_checks(ruleset, contexts):
+def with_required_checks(ruleset, contexts, verdict=None):
     """The existing "own checks" as the PUT takes it (#842): every field as
     the GET gave it, its conditions whole, but its `required_status_checks`
-    rule, now requiring exactly CONTEXTS. Raises rather than send a ruleset
-    with no `ref_name`. Pure."""
+    rule, now requiring exactly CONTEXTS (and VERDICT, #1529). Raises rather
+    than send a ruleset with no `ref_name`. Pure."""
     body = writable(ruleset)
     rules = [r for r in ruleset.get("rules") or [] if r.get("type") != "required_status_checks"]
-    body["rules"] = rules + [required_status_rule(contexts)]
+    body["rules"] = rules + [required_status_rule(contexts, verdict)]
     return complete(body, keys=("ref_name",))
 
 
-def required_checks_drift(ruleset, contexts):
+def required_checks_drift(ruleset, contexts, verdict=None):
     """Whether "own checks" (None: there is none) requires other than
-    exactly CONTEXTS, or strictly, or not on the default branch."""
+    exactly CONTEXTS (and VERDICT, from its App alone, #1529), or strictly,
+    or not on the default branch."""
     if ruleset is None:
         return True
     rules = [r for r in ruleset.get("rules") or [] if r.get("type") == "required_status_checks"]
     params = (rules[0].get("parameters") or {}) if len(rules) == 1 else {}
     refs = ((ruleset.get("conditions") or {}).get("ref_name") or {}).get("include") or []
-    # The contexts alone: GitHub may give each its `integration_id`.
-    return (len(rules) != 1 or sorted(required_checks(ruleset)) != sorted(contexts)
+    wanted = list(contexts) + ([verdict["context"]] if verdict else [])
+    # The contexts alone: GitHub may give each its `integration_id`; the
+    # verdict's must be its App's (#1529 C1), never any App's.
+    pinned = not verdict or any(c.get("context") == verdict["context"] and c.get("integration_id") == verdict["integration_id"]
+                                for c in params.get("required_status_checks") or [])
+    return (len(rules) != 1 or sorted(required_checks(ruleset)) != sorted(wanted) or not pinned
             or params.get("strict_required_status_checks_policy") is not False
             or ruleset.get("enforcement") != "active" or not set(refs) & MAIN_REFS)
 
 
-def sync_required_checks(full, contexts, mine, dry):
+def sync_required_checks(full, contexts, mine, dry, verdict=None):
     """Writes "own checks" for a repository whose repos.yml entry names its
-    `required-checks` (#842): a POST when it has none, else a PUT of the
+    `required-checks` (#842), with VERDICT, the merge verdict by its App's
+    id, when given (#1529): a POST when it has none, else a PUT of the
     whole ruleset with only its required checks replaced; nothing when in
     step. The body is complete before anything is written."""
     own = next((r for r in mine if r.get("name") == OWN), None)
-    if not required_checks_drift(own, contexts):
-        print(f"  \"{OWN}\" requires {', '.join(contexts)}: in step")
+    names = ", ".join(list(contexts) + ([f"{verdict['context']} (App {verdict['integration_id']})"] if verdict else []))
+    if not required_checks_drift(own, contexts, verdict):
+        print(f"  \"{OWN}\" requires {names}: in step")
         return
     if own is None:
-        body, call = own_checks_body(contexts), ("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-")
+        body, call = own_checks_body(contexts, verdict), ("api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-")
     else:
-        body, call = with_required_checks(own, contexts), ("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-")
+        body, call = with_required_checks(own, contexts, verdict), ("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-")
     if dry:
-        print(f"  would {'create' if own is None else 'update'} \"{OWN}\" to require {', '.join(contexts)}")
+        print(f"  would {'create' if own is None else 'update'} \"{OWN}\" to require {names}")
         return
     gh(*call, input_text=json.dumps(body))
-    print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {', '.join(contexts)}")
+    print(f"  \"{OWN}\" {'created' if own is None else 'updated'}: it requires {names}")
+
+
+_AUTOPILOT = []
+
+
+def autopilot_mod():
+    """scripts/autopilot.py, loaded once: its `test-first:` declaration and
+    its resolution of a `check:` against the required checks (#1545)."""
+    if not _AUTOPILOT:
+        here = os.path.dirname(os.path.abspath(__file__))
+        sys.path.insert(0, here)
+        ap = importlib.util.module_from_spec(importlib.util.spec_from_file_location("autopilot_checks", os.path.join(here, "autopilot.py")))
+        ap.__spec__.loader.exec_module(ap)
+        _AUTOPILOT.append(ap)
+    return _AUTOPILOT[0]
 
 
 def pack_checks_unrequired(decl, required):
     """The `check:` names of a `test-first:` declaration DECL (its pack's,
     repos.yml's and the repository's) that are not one of REQUIRED, the
     repository's required checks (#1391 C9): a test such a check runs
-    cannot meet G7. Sorted, each once. Pure."""
-    want = {str(e["check"]).strip() for e in (decl or {}).get("tests") or []
-            if isinstance(e, dict) and isinstance(e.get("check"), str) and e["check"].strip()}
-    return sorted(want - set(required or []))
+    cannot meet G7. An entry whose `check:` lists alternatives (#1545) is
+    reported, by its first name, only when none of them is required, as
+    autopilot.py's check_names resolves it. Sorted, each once. Pure."""
+    ap = autopilot_mod()
+    required = sorted(set(required or []))
+    want = set()
+    for e in (decl or {}).get("tests") or []:
+        alts = ap.check_alternatives(e) if isinstance(e, dict) else []
+        if alts and not any(ap.check_matches(a, n) for a in alts for n in required):
+            want.add(alts[0])
+    return sorted(want)
+
+
+def caller_of(texts, workflow):
+    """(job id, its `with:`) of the first job of these workflow TEXTS that
+    calls WORKFLOW, a reusable workflow of the organisation (#1517); None
+    when none does. A text that does not parse is passed over. Pure."""
+    for text in texts or []:
+        try:
+            data = parse_yaml(text)
+        except ValueError:
+            continue
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        for job_id, job in (jobs or {}).items() if isinstance(jobs, dict) else []:
+            uses = str((job or {}).get("uses") or "") if isinstance(job, dict) else ""
+            if re.match(r"DiluxOne/\.github/\.github/workflows/" + re.escape(workflow) + r"@", uses):
+                given = job.get("with")
+                return str(job_id), (given if isinstance(given, dict) else {})
+    return None
+
+
+def integration_checks_of(texts):
+    """The integration checks the repository's caller of plugin-tests-wp.yml
+    runs (#1517, scripts/pre-pr.py integration_checks, from the plan CI
+    reads), single site first; [] when no workflow calls it, its
+    `integration` is false, or its inputs are ones CI refuses (CI then
+    fails them itself, and nothing would report the names)."""
+    pre_pr = _script("pre_pr", "pre-pr.py")
+    found = caller_of(texts, pre_pr.TESTS_WORKFLOW)
+    if found is None:
+        return []
+    try:
+        return pre_pr.integration_checks(found[1], found[0])
+    except ValueError:
+        return []
+
+
+def integration_checks_missing(mine, texts):
+    """The integration checks (integration_checks_of) the repository's "own
+    checks" (in MINE, its rulesets) does not require (#1517); [] when it
+    has no "own checks", which the sync creates with them."""
+    own = next((r for r in mine or [] if r.get("name") == OWN), None)
+    if own is None:
+        return []
+    have = set(required_checks(own))
+    return [c for c in integration_checks_of(texts) if c not in have]
 
 
 def report_pack_checks(full, name, mine):
     """Prints the pack's `check:` names that are not a required check of
-    the repository (#1391 C9): it fails nothing and changes no ruleset."""
+    the repository under any of their names (#1391 C9, #1545): it fails
+    nothing and changes no ruleset."""
     try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        ap = importlib.util.module_from_spec(importlib.util.spec_from_file_location("autopilot_checks", os.path.join(os.path.dirname(os.path.abspath(__file__)), "autopilot.py")))
-        ap.__spec__.loader.exec_module(ap)
-        decl = ap.test_declaration(full, {})
+        decl = autopilot_mod().test_declaration(full, {})
     except Exception as err:  # noqa: BLE001  a report, never a failure
         print(f"  the pack's test checks could not be read ({str(err)[:200]})")
         return
@@ -3169,17 +3769,31 @@ def sync_own_checks(repo, dry):
     """Creates "own checks" where the kind asks for it and there is none: the
     pack's jobs' checks on the last merged pull requests, plus every check
     the repository's old default-branch rulesets required that is not the
-    organisation pipeline's, so none is lost. Then deletes what superseded()
-    finds; a ruleset with a rule or a check nothing else carries stays."""
+    organisation pipeline's, so none is lost, and the integration checks its
+    caller of plugin-tests-wp.yml runs (#1517), which one that exists gains
+    too. Then deletes what superseded() finds; a ruleset with a rule or a
+    check nothing else carries stays."""
     full = f"{ORG}/{repo['name']}"
     default = (repo.get("defaultBranchRef") or {}).get("name") or "main"
     contexts = required_checks_of(repo["name"])
     if contexts:
         # #842: repos.yml says exactly what it requires; the pack's pick
-        # and its deletions are not this repository's.
-        sync_required_checks(full, contexts, rulesets(full), dry)
+        # and its deletions are not this repository's. Its integration
+        # checks it leaves out (#1517) are said, never added: a report,
+        # so workflows that cannot be read hold nothing up.
+        try:
+            texts = workflow_texts(full)
+        except RuntimeError as err:
+            print(f"  its integration checks could not be read ({str(err)[:200]})")
+            texts = []
+        for check in integration_checks_of(texts):
+            if check not in contexts:
+                print(f"  \"{check}\" runs its integration tests and is not in its repos.yml `required-checks`: "
+                      "add it there for G7 to count them")
+        sync_required_checks(full, contexts, rulesets(full), dry, required_verdict(repo["name"]))
         return
-    spec = own_checks_spec(full, default, workflow_texts(full))
+    texts = workflow_texts(full)
+    spec = own_checks_spec(full, default, texts)
     mine = rulesets(full)
     pipeline = pipeline_jobs()
     own = next((r for r in mine if r.get("name") == OWN), None)
@@ -3191,20 +3805,25 @@ def sync_own_checks(repo, dry):
         jobs = set(spec.get("jobs") or [])
         stale = set(below_php_floor(have, floor, jobs))
         back = below_floor_restored(have, floor, pack_php_minimum(full, default), jobs)
-        if stale or back:
+        # #1517: the integration jobs it runs, which G7 counts, are
+        # required too; added in the same PUT, never removed.
+        added = integration_checks_missing([own], texts)
+        if stale or back or added:
+            said = f"; requires {', '.join(added)}" if added else ""
             if dry:
-                print(f"  would set \"{OWN}\": drop {', '.join(sorted(stale)) or 'nothing'}; require again {', '.join(back) or 'nothing'}")
+                print(f"  would set \"{OWN}\": drop {', '.join(sorted(stale)) or 'nothing'}; require again {', '.join(back) or 'nothing'}"
+                      + (f"; require {', '.join(added)}" if added else ""))
             else:
                 gh("api", "-X", "PUT", f"repos/{full}/rulesets/{own['id']}", "--input", "-",
-                   input_text=json.dumps(with_contexts_back(without_contexts(own, stale), back)))
-                print(f"  \"{OWN}\": dropped {', '.join(sorted(stale)) or 'nothing'}; requires again {', '.join(back) or 'nothing'}")
+                   input_text=json.dumps(with_contexts_back(without_contexts(own, stale), back + added)))
+                print(f"  \"{OWN}\": dropped {', '.join(sorted(stale)) or 'nothing'}; requires again {', '.join(back) or 'nothing'}{said}")
     if spec and not any(r.get("name") == OWN for r in mine):
         # Only what an active ruleset required on the default branch: a
         # release branch's checks, or a disabled ruleset's, may never run there.
         old = {c for r in mine if r.get("target") == "branch" and r.get("enforcement") == "active"
                and set(((r.get("conditions") or {}).get("ref_name") or {}).get("include") or ["none"]) <= MAIN_REFS
                for c in required_checks(r) if c.split(" / ", 1)[0] not in pipeline}
-        contexts = sorted(set(own_contexts(recent_check_names(full), spec)) | old)
+        contexts = sorted(set(own_contexts(recent_check_names(full), spec)) | old | set(integration_checks_of(texts)))
         # Checks the last pull requests ran before the PHP floor rose.
         stale = set(below_php_floor(contexts, php_floor_of(full, default), set(spec.get("jobs") or [])))
         contexts = [c for c in contexts if c not in stale]
@@ -3677,7 +4296,215 @@ def org_drift(conf):
     names = sorted(((conf or {}).get("repos") or {}))
     found += test_repo_drift(conf, org.CATALOGS, packs, login, test_identity_permissions(names, login) if login else {})
     found += org_drift_security(conf)
+    found += environments_drift(environments_conf(org.load()))
+    found += tag_bypass_drift(central_rulesets(), release_app_id())
     return found
+
+
+# The environments of the central repository that hold a key (#1529):
+# org.yml `environments`, each limited to its branches and tags by custom
+# deployment policies and never bypassed by an admin. A key lives only
+# where main opens it, so a pull request's code, or a run from any other
+# branch or from a tag, never reaches it: a tag's run takes its workflows
+# from the tag's commit, which whoever may create the tag chose.
+def _raises(fn):
+    try:
+        fn()
+    except (ValueError, TypeError):
+        return True
+    return False
+
+
+def environments_conf(conf):
+    """org.yml `environments` as {name: {branches, tags}}. Raises on one
+    that names no branch (any branch could deploy), opens to a tag (a tag's
+    run takes its workflows from the tag's commit) or asks for an admin
+    bypass: the sync never writes any of them."""
+    out = {}
+    for name, spec in sorted(((conf or {}).get("environments") or {}).items()):
+        spec = spec or {}
+        if spec.get("admin-bypass"):
+            raise ValueError(f"org.yml environments.{name}: an admin may never bypass it (#1529)")
+        branches = [str(b) for b in spec.get("branches") or []]
+        tags = [str(t) for t in spec.get("tags") or []]
+        if tags:
+            raise ValueError(f"org.yml environments.{name}: a tag's run takes its workflows from the tag's commit, so no tag may open a key's environment (#1529)")
+        if not branches:
+            raise ValueError(f"org.yml environments.{name}: no branch, so any branch could deploy to it (#1529)")
+        out[str(name)] = {"branches": branches, "tags": tags}
+    return out
+
+
+def environment_body(spec):
+    """The environment's PUT body: custom policies alone, no admin bypass."""
+    return {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+
+def wanted_policies(spec):
+    return {(b, "branch") for b in spec.get("branches") or []} | {(t, "tag") for t in spec.get("tags") or []}
+
+
+def environment_drift(name, spec, got, policies):
+    """What differs between the environment GitHub holds (`got`, its GET, None
+    when it has none; `policies`, its deployment branch policies) and the
+    data, as lines. Pure."""
+    fix = "(`sync-repos.py environments`)"
+    if got is None:
+        return [f"the environment `{name}` of {org.CENTRAL} does not exist {fix}"]
+    found = []
+    if got.get("can_admins_bypass", True):
+        found.append(f"the environment `{name}` lets an admin bypass it {fix}")
+    policy = got.get("deployment_branch_policy") or {}
+    if not policy.get("custom_branch_policies") or policy.get("protected_branches"):
+        found.append(f"the environment `{name}` is not limited to its branches and tags, {', '.join(sorted(p for p, _ in wanted_policies(spec)))} {fix}")
+        return found
+    have = {(p.get("name"), p.get("type") or "branch") for p in policies or []}
+    want = wanted_policies(spec)
+    for pat, kind in sorted(have - want):
+        found.append(f"the environment `{name}` may be deployed to from the {kind} `{pat}`, which org.yml does not name {fix}")
+    for pat, kind in sorted(want - have):
+        found.append(f"the environment `{name}` lacks its {kind} `{pat}` {fix}")
+    return found
+
+
+def environment_policies(full, name, run=None):
+    run = run or gh
+    out = run("api", f"repos/{full}/environments/{name}/deployment-branch-policies?per_page=100", check=False)
+    if out.returncode != 0:
+        return []
+    return (json.loads(out.stdout or "{}") or {}).get("branch_policies") or []
+
+
+def sync_environments(envs, dry, run=None, repo=None):
+    """Each environment of org.yml `environments` in the central repository,
+    as the data says (#1529): no admin bypass, custom policies alone, its
+    branches and tags added and any other policy deleted."""
+    run = run or gh
+    full = repo or org.CENTRAL
+    for name, spec in sorted(envs.items()):
+        if dry:
+            print(f"  would set the environment `{name}` of {full}: no admin bypass, {', '.join(sorted(p for p, _ in wanted_policies(spec)))} alone")
+            continue
+        run("api", "-X", "PUT", f"repos/{full}/environments/{name}", "--input", "-", input_text=json.dumps(environment_body(spec)))
+        have = environment_policies(full, name, run)
+        want = wanted_policies(spec)
+        for p in have:
+            if (p.get("name"), p.get("type") or "branch") not in want:
+                run("api", "-X", "DELETE", f"repos/{full}/environments/{name}/deployment-branch-policies/{p['id']}")
+        known = {(p.get("name"), p.get("type") or "branch") for p in have}
+        for pat, kind in sorted(want - known):
+            run("api", "-X", "POST", f"repos/{full}/environments/{name}/deployment-branch-policies", "--input", "-",
+                input_text=json.dumps({"name": pat, "type": kind}))
+        print(f"  the environment `{name}`: no admin bypass, {', '.join(sorted(p for p, _ in want))} alone")
+
+
+def environments_drift(envs, run=None):
+    """environment_drift of each, read from GitHub."""
+    run = run or gh
+    found = []
+    for name, spec in sorted(envs.items()):
+        out = run("api", f"repos/{org.CENTRAL}/environments/{name}", check=False)
+        got = json.loads(out.stdout or "{}") if out.returncode == 0 else None
+        found += environment_drift(name, spec, got, environment_policies(org.CENTRAL, name, run) if got else [])
+    return found
+
+
+def identity(role, conf=None):
+    """org.yml `identities.<role>` (#1529): the App of the role and its
+    environment; {} when org.yml names none."""
+    return dict(((conf if conf is not None else org.load()).get("identities") or {}).get(role) or {})
+
+
+# The engine's moving tags (#1529): `vN` and `vN-next`, whichever the major.
+ENGINE_TAG_PROBES = [f"refs/tags/v{n}{s}" for n in range(1, 100) for s in ("", "-next")]
+
+
+def _ref_matches(pattern, ref):
+    return pattern in ("~ALL",) or fnmatch.fnmatchcase(ref, pattern)
+
+
+def covers_engine_tags(ruleset):
+    """Whether a tag ruleset covers the engine's moving tags. Pure."""
+    if ruleset.get("target") != "tag":
+        return False
+    cond = (ruleset.get("conditions") or {}).get("ref_name") or {}
+    inc, exc = cond.get("include") or [], cond.get("exclude") or []
+    return any(any(_ref_matches(p, ref) for p in inc) and not any(_ref_matches(p, ref) for p in exc) for ref in ENGINE_TAG_PROBES)
+
+
+def engine_tag_bypass(ruleset, release_id):
+    """The bypass list a ruleset on the engine's tags should hold (#1529):
+    dilux-release's App in it; in the central repository's own ruleset, no
+    other App (dilux-bot leaves). An organisation's keeps its other Apps,
+    the products' releases (a follow-up). Pure."""
+    own = ruleset.get("source_type") != "Organization"
+    kept = [a for a in ruleset.get("bypass_actors") or []
+            if not (a.get("actor_type") == "Integration" and (own or a.get("actor_id") == release_id))]
+    return kept + [{"actor_id": release_id, "actor_type": "Integration", "bypass_mode": "always"}]
+
+
+def _bypass_key(actors):
+    return sorted((a.get("actor_type"), a.get("actor_id"), a.get("bypass_mode")) for a in actors or [])
+
+
+def tag_bypass_drift(rulesets, release_id):
+    """Of the rulesets that apply to the central repository, those on the
+    engine's moving tags whose bypass differs from engine_tag_bypass, as
+    lines; and none of the repository's own on them. Pure."""
+    app = identity("release").get("app") or "the release App"
+    fix = "(`sync-repos.py tag-bypass`)"
+    found, own = [], False
+    for r in rulesets:
+        if not covers_engine_tags(r):
+            continue
+        own = own or r.get("source_type") != "Organization"
+        actors = r.get("bypass_actors") or []
+        if _bypass_key(actors) == _bypass_key(engine_tag_bypass(r, release_id)):
+            continue
+        others = [str(a.get("actor_id")) for a in actors if a.get("actor_type") == "Integration" and a.get("actor_id") != release_id]
+        if r.get("source_type") != "Organization" and others:
+            found.append(f"the ruleset \"{r.get('name')}\" on the engine's tags lets the App {', '.join(others)} bypass it: only {app} moves them {fix}")
+        if not any(a.get("actor_type") == "Integration" and a.get("actor_id") == release_id for a in actors):
+            found.append(f"the ruleset \"{r.get('name')}\" on the engine's tags does not let {app} bypass it, so the release cannot move them {fix}")
+    if not own:
+        found.append(f"{org.CENTRAL} has no tag ruleset of its own on the engine's tags (`vN`, `vN-next`): the writing App (org.yml `bot`) is not refused there; create one, which `sync-repos.py tag-bypass` then keeps")
+    return found
+
+
+def release_app_id(run=None):
+    """dilux-release's App id, from org.yml `identities.release.id`, else GitHub."""
+    rel = identity("release")
+    if rel.get("id"):
+        return int(rel["id"])
+    if not rel.get("app"):
+        raise ValueError("org.yml names no `identities.release.app` (#1529)")
+    out = (run or gh)("api", f"apps/{rel['app']}", "--jq", ".id")
+    return int(out.stdout.strip())
+
+
+def central_rulesets():
+    """Every ruleset that applies to the central repository: its own and
+    the organisation's."""
+    return rulesets(org.CENTRAL) + [r for r in (org_rulesets() or []) if r.get("target") == "tag"]
+
+
+def sync_tag_bypass(dry, run=None, every=None, release_id=None):
+    """Each ruleset on the engine's moving tags written with
+    engine_tag_bypass (#1529)."""
+    run = run or gh
+    release_id = release_id or release_app_id(run)
+    for r in every if every is not None else central_rulesets():
+        if not covers_engine_tags(r):
+            continue
+        want = engine_tag_bypass(r, release_id)
+        if _bypass_key(want) == _bypass_key(r.get("bypass_actors")):
+            continue
+        where = f"orgs/{ORG}" if r.get("source_type") == "Organization" else f"repos/{org.CENTRAL}"
+        if dry:
+            print(f"  would let only dilux-release's App ({release_id}) bypass \"{r['name']}\" among Apps")
+            continue
+        run("api", "-X", "PUT", f"{where}/rulesets/{r['id']}", "--input", "-", input_text=json.dumps(dict(writable(r), bypass_actors=want)))
+        print(f"  \"{r['name']}\": dilux-release's App ({release_id}) bypasses it")
 
 
 def org_drift_security(conf):
@@ -3869,6 +4696,14 @@ def drift(repo, conf, labels, block, current=0):
                               for p in new_callers(files, conf, kind, default or "main", name=repo["name"],
                                                    root=root_of(full, default or "main") if kind_battery(kind) else None)]
                 found += caller_lines(drifted, central)
+                if not central:
+                    # #1445: a canary's callers at `@vN-canary` (once a
+                    # release made it), any other's at `@vN`.
+                    canary = repo["name"] in repos_conf.canaries(conf)
+                    try:
+                        found += canary_lines(files, canary and canary_tag_ready(current))
+                    except RuntimeError as exc:
+                        found.append(f"its callers' engine ref could not be checked: {exc}")
                 found += placeholder_lines(files, conf, repo["name"], central, kind=kind)
             except ValueError as exc:  # a workflow that does not parse is reported, not skipped
                 found.append(f"its workflow callers could not be compared: {str(exc)[:200]}")
@@ -3882,11 +4717,18 @@ def drift(repo, conf, labels, block, current=0):
         except RuntimeError as exc:
             found.append(f"its rulesets could not be checked: {exc}")
             mine, org = None, []
-        wanted = required_checks_of(repo["name"])
-        if mine is not None and wanted and required_checks_drift(next((r for r in mine if r.get("name") == OWN), None), wanted):
-            found.append(f"its \"{OWN}\" ruleset does not require exactly {', '.join(wanted)} (repos.yml `required-checks`, `sync-repos.py own-checks`)")
+        wanted, verdict = required_checks_of(repo["name"]), required_verdict(repo["name"])
+        if mine is not None and wanted and required_checks_drift(next((r for r in mine if r.get("name") == OWN), None), wanted, verdict):
+            also = f", and {verdict['context']} from the App {verdict['integration_id']} alone (org.yml `identities.gate`, #1529)" if verdict else ""
+            found.append(f"its \"{OWN}\" ruleset does not require exactly {', '.join(wanted)}{also} (repos.yml `required-checks`, `sync-repos.py own-checks`)")
         elif mine is not None and own_checks_spec(full, default, texts) and not any(r.get("name") == OWN for r in mine):
             found.append(f"no \"{OWN}\" ruleset: nothing requires its own jobs' checks (`sync-repos.py own-checks`)")
+        elif mine is not None and not wanted and own_checks_spec(full, default, texts):
+            # #1517: its integration jobs, which G7 counts, required on main.
+            lacking = integration_checks_missing(mine, texts)
+            if lacking:
+                found.append(f"its \"{OWN}\" ruleset does not require {', '.join(lacking)}: a criterion its integration tests prove "
+                             "cannot meet G7 (`sync-repos.py own-checks` adds them)")
         for _, rname in superseded(repo["name"], mine or [], org, pipeline_jobs()):
             found.append(f"the ruleset \"{rname}\" is covered by the organisation's (`sync-repos.py own-checks` deletes it)")
         # #562 C3: a merge queue it is to have waits for every check its
@@ -4098,6 +4940,15 @@ def callers_test(check, conf):
     spec = conf.get("callers") or {}
     owned = spec.get("repository-owned") or {}
     tpl = {name: text for name, (text, _) in templates().items()}
+    # #1445: a canary's callers at @vN-canary, compared as the templates' @vN.
+    issues = tpl["issues.yml"]
+    canary = to_canary(issues)
+    check("#1445: a canary's callers call the engine at @vN-canary, and compare as the template's",
+          ("@v7-canary" in canary, from_canary(canary) == issues, callers_drift({".github/workflows/issues.yml": canary}, conf)
+           == callers_drift({".github/workflows/issues.yml": issues}, conf), pinned_calls([canary])), (True, True, True, []))
+    check("#1445: the drift check names a canary at @vN and another at @vN-canary",
+          (len(canary_lines({"a.yml": issues}, True)), canary_lines({"a.yml": canary}, True), len(canary_lines({"a.yml": canary}, False)),
+           canary_lines({"a.yml": issues}, False)), (1, [], 1, []))
     for name in spec.get("every-repository") or []:
         check(f"callers: every-repository names a template ({name})", name in tpl, sorted(tpl))
     for name, keys in owned.items():
@@ -5066,6 +5917,164 @@ def adopt_test(check, conf, labels, block):
           "no Project" in _said(lambda: sync_project({"name": "x"}, {"repos": {"x": {"kinds": []}}}, False)))
 
 
+def environments_test(check):
+    """#1529 C3: the environments of the central repository that hold a key
+    (`engine-merge`, `release`) are data, org.yml `environments`: each limited
+    to its branches (`main`) and tags, by custom policies, never protected
+    branches, and never bypassed by an admin. What GitHub holds otherwise is
+    drift, and `sync-repos.py environments` writes it back, against a
+    stand-in for gh."""
+    data = environments_conf(org.load())
+    check("#1529 C3: org.yml names engine-merge and release", {"engine-merge", "release"} <= set(data), sorted(data))
+    check("#1529 C3: each is limited to main", all(spec["branches"] == ["main"] for spec in data.values()), data)
+    check("#1529 C3: no environment that holds a key opens to a tag", all(spec["tags"] == [] for spec in data.values()), data)
+    check("#1529 C3: an environment open to a tag is refused, never written",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": ["main"], "tags": ["v*.*.*"]}}})), "")
+    body = environment_body(data["release"])
+    check("#1529 C3: no admin bypasses it, and custom policies alone deploy",
+          body == {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}, body)
+    check("#1529 C3: an admin bypass in org.yml is refused, never written",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": ["main"], "admin-bypass": True}}})), "")
+    check("#1529 C3: an environment open to every branch is refused",
+          _raises(lambda: environments_conf({"environments": {"x": {"branches": []}}})), "")
+    good = {"can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+    pols = [{"id": 1, "name": "main", "type": "branch"}]
+    spec = {"branches": ["main"], "tags": []}
+    check("#1529 C3: an environment as the data says has no drift", environment_drift("engine-merge", spec, good, pols) == [], environment_drift("engine-merge", spec, good, pols))
+    lines = environment_drift("engine-merge", spec, dict(good, can_admins_bypass=True), pols + [{"id": 2, "name": "*", "type": "branch"}])
+    check("#1529 C3: an admin bypass and a branch beyond main are drift",
+          len(lines) == 2 and any("admin" in ln for ln in lines) and any("`*`" in ln for ln in lines), lines)
+    check("#1529 C3: an environment GitHub lacks is drift", environment_drift("release", spec, None, []) != [], "")
+    check("#1529 C3: an environment any branch may deploy to is drift",
+          environment_drift("engine-merge", spec, {"can_admins_bypass": False, "deployment_branch_policy": None}, []) != [], "")
+
+    class Out:
+        def __init__(self, stdout="", returncode=0):
+            self.stdout, self.returncode, self.stderr = stdout, returncode, ""
+    calls = []
+
+    def fake(*args, check=True, input_text=None):
+        joined = " ".join(args)
+        calls.append((joined, json.loads(input_text) if input_text else None))
+        if joined.endswith("/deployment-branch-policies?per_page=100"):
+            return Out(json.dumps({"branch_policies": [{"id": 7, "name": "*", "type": "branch"}, {"id": 8, "name": "main", "type": "branch"}]}))
+        return Out("{}")
+    sync_environments({"engine-merge": spec}, False, run=fake, repo="o/.github")
+    said = [c for c, _ in calls]
+    check("#1529 C3: the sync writes no admin bypass and custom policies",
+          calls[0] == ("api -X PUT repos/o/.github/environments/engine-merge --input -", good), calls[:1])
+    check("#1529 C3: the sync deletes a policy beyond the data and keeps main",
+          "api -X DELETE repos/o/.github/environments/engine-merge/deployment-branch-policies/7" in said
+          and not any(c.startswith("api -X POST") for c in said)
+          and not any(c.endswith("/8") for c in said), said)
+    calls.clear()
+    sync_environments({"engine-merge": spec}, True, run=fake, repo="o/.github")
+    check("#1529 C3: a dry run writes nothing", all(" -X " not in c for c, _ in calls), calls)
+
+
+def verdict_sync_test(check):
+    """#1529 C6: the central repository's "own checks" requires the merge
+    verdict by dilux-gate's integration id (org.yml `identities.gate`), and
+    no other repository's does yet (the maintainer's answer: its own issue
+    first publishes the verdict there). A second run of the sync, once the
+    first wrote, finds no drift: in the required verdict, the tag bypass and
+    the environments' policies."""
+    gate = identity("gate")
+    want = {"context": "Merge verdict", "integration_id": 6345823}
+    check("#1529 C6: org.yml names dilux-gate, its check and its environment",
+          (gate.get("app"), gate.get("id"), gate.get("check"), gate.get("environment")) == ("dilux-gate", 6345823, "Merge verdict", "engine-merge"), gate)
+    check("#1529 C6: the central repository requires the verdict by dilux-gate's id", required_verdict(".github") == want, required_verdict(".github"))
+    check("#1529 C6: another repository does not, yet", required_verdict("other") is None, required_verdict("other"))
+    two = ["Scripts (self-tests)", "test-first / Test first"]
+    body = own_checks_body(two, want)
+    got = body["rules"][0]["parameters"]["required_status_checks"]
+    check("#1529 C6: \"own checks\" requires the contexts, and the verdict from dilux-gate alone",
+          got == [{"context": c} for c in two] + [want], got)
+    ruleset = dict(body, id=5, source_type="Repository")
+    check("#1529 C6: once written, no drift", not required_checks_drift(ruleset, two, want), "")
+    anyapp = dict(ruleset, rules=[required_status_rule(two + ["Merge verdict"])])
+    check("#1529 C1/C6: the verdict from any App is drift", required_checks_drift(anyapp, two, want), "")
+    actions = dict(ruleset, rules=[required_status_rule(two, dict(want, integration_id=15368))])
+    check("#1529 C1/C6: the verdict from GitHub Actions is drift", required_checks_drift(actions, two, want), "")
+    check("#1529 C6: without the verdict is drift", required_checks_drift(dict(ruleset, rules=[required_status_rule(two)]), two, want), "")
+    check("#1529 C6: elsewhere, the contexts alone are in step", not required_checks_drift(dict(ruleset, rules=[required_status_rule(two)]), two), "")
+    put = with_required_checks(dict(ruleset, rules=[{"type": "deletion"}, required_status_rule(two)]), two, want)
+    check("#1529 C6: the update adds the verdict by dilux-gate's id and keeps the other rules",
+          put["rules"] == [{"type": "deletion"}, required_status_rule(two, want)] and not required_checks_drift(put, two, want), put["rules"])
+
+    # The environments: a stand-in for GitHub that keeps what the sync writes.
+    class Out:
+        def __init__(self, stdout="", returncode=0):
+            self.stdout, self.returncode, self.stderr = stdout, returncode, ""
+    state = {"engine-merge": {"env": {"can_admins_bypass": True, "deployment_branch_policy": None},
+                              "pols": [{"id": 1, "name": "*", "type": "branch"}]}}
+    ids = [10]
+
+    def fake(*args, check=True, input_text=None):
+        path = next(a for a in args if a.startswith("repos/")).split("?")[0]
+        name = path.split("/environments/", 1)[1].split("/")[0]
+        method = args[args.index("-X") + 1] if "-X" in args else "GET"
+        env = state.get(name)
+        if method == "PUT":
+            state.setdefault(name, {"pols": []})["env"] = json.loads(input_text)
+            return Out("{}")
+        if method == "DELETE":
+            env["pols"] = [p for p in env["pols"] if str(p["id"]) != path.rsplit("/", 1)[1]]
+            return Out("")
+        if method == "POST":
+            ids[0] += 1
+            env["pols"].append(dict(json.loads(input_text), id=ids[0]))
+            return Out("{}")
+        if env is None:
+            return Out("", 1)
+        if path.endswith("/deployment-branch-policies"):
+            return Out(json.dumps({"branch_policies": env["pols"]}))
+        return Out(json.dumps(env["env"]))
+    envs = environments_conf(org.load())
+    check("#1529 C6: before the sync, the environments drift", environments_drift(envs, run=fake) != [], "")
+    sync_environments(envs, False, run=fake)
+    check("#1529 C6: run again after the sync, the environments do not drift",
+          environments_drift(envs, run=fake) == [], environments_drift(envs, run=fake))
+
+
+def tag_bypass_test(check):
+    """#1529 C4: the engine's moving tags (`v7`, `v7-next`) are moved by
+    dilux-release alone. The central repository's own tag rulesets that
+    cover them let no App but dilux-release bypass them (dilux-bot leaves);
+    an organisation's tag ruleset that covers them lets dilux-release too,
+    and keeps the others (the products' releases are a follow-up)."""
+    rel, bot = 777, 5055857
+    tags = {"include": ["refs/tags/v7", "refs/tags/v7-next"], "exclude": []}
+    own = {"id": 26336770, "name": "version tag creation", "target": "tag", "source_type": "Repository", "enforcement": "active",
+           "conditions": {"ref_name": tags}, "rules": [{"type": "update"}],
+           "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"},
+                             {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]}
+    orgr = {"id": 9, "name": "org: release tags", "target": "tag", "source_type": "Organization", "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}}, "rules": [{"type": "deletion"}],
+            "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"}]}
+    branch = {"id": 3, "name": "org: main", "target": "branch", "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}}, "bypass_actors": []}
+    other = {"id": 4, "name": "plugin tags", "target": "tag", "source_type": "Repository", "conditions": {"ref_name": {"include": ["refs/tags/1.*"]}},
+             "bypass_actors": [{"actor_id": bot, "actor_type": "Integration", "bypass_mode": "always"}]}
+    check("#1529 C4: a tag ruleset on v7 covers the engine's tags", covers_engine_tags(own) and covers_engine_tags(orgr), "")
+    check("#1529 C4: a branch ruleset or one on other tags does not", not covers_engine_tags(branch) and not covers_engine_tags(other), "")
+    got = engine_tag_bypass(own, rel)
+    check("#1529 C4: dilux-bot leaves the central repository's tag ruleset, dilux-release joins, a role stays",
+          sorted((a["actor_type"], a["actor_id"]) for a in got) == [("Integration", rel), ("RepositoryRole", 5)], got)
+    got = engine_tag_bypass(orgr, rel)
+    check("#1529 C4: an organisation's tag ruleset keeps its Apps and lets dilux-release too",
+          sorted(a["actor_id"] for a in got) == sorted([bot, rel]), got)
+    lines = tag_bypass_drift([own, orgr, branch, other], rel)
+    check("#1529 C4: dilux-bot in the bypass of v7 is drift, and dilux-release missing",
+          any("version tag creation" in ln and "5055857" in ln for ln in lines) and any("org: release tags" in ln and "dilux-release" in ln for ln in lines)
+          and not any("plugin tags" in ln or "org: main" in ln for ln in lines), lines)
+    fixed = [dict(own, bypass_actors=engine_tag_bypass(own, rel)), dict(orgr, bypass_actors=engine_tag_bypass(orgr, rel)), branch, other]
+    check("#1529 C4: once written, no drift", tag_bypass_drift(fixed, rel) == [], tag_bypass_drift(fixed, rel))
+    check("#1529 C4: no ruleset of the central repository on v7 is drift",
+          any("no tag ruleset" in ln for ln in tag_bypass_drift([orgr], rel)), tag_bypass_drift([orgr], rel))
+    check("#1529 C4: org.yml names dilux-release, its environment `release`",
+          identity("release") == {"app": "dilux-release", "environment": "release"}, identity("release"))
+
+
 def required_split_test(check):
     """#748 C2: the required workflow split out of "org: main" into "org:
     required workflow", which leaves the test repository out by the test
@@ -5954,14 +6963,14 @@ def self_test():
     # #748: with gh refused, a call org_drift makes that the test does not
     # stand in for fails here, not only on a runner with no token.
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": "Someone-Else"}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: []), \
-            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
+            um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".tag_bypass_drift", lambda rs, rid: []), um.patch(__name__ + ".release_app_id", lambda: 1), um.patch(__name__ + ".central_rulesets", lambda: []), um.patch(__name__ + ".test_identity_permissions", lambda names, login: {n: "write" for n in names} if login == "someone-else" else {}):
         got = org_drift(tconf)
     check("C4 (#739): the drift check asks GitHub about DX_TEST_LOGIN's login, and names it",
           got == ["the test identity someone-else has `write` on plugin: it may accept only in the test repository; take it back to read"], got)
     stale = {"name": MAIN_RULESET, "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}, **property_condition()},
              "rules": [{"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/x.yml", "ref": "refs/tags/v6"}]}}]}
     with um.patch.dict(os.environ, {"DX_TEST_LOGIN": ""}), um.patch(__name__ + ".gh", no_github), um.patch(__name__ + ".org_rulesets", lambda: [stale]), \
-            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), \
+            um.patch(__name__ + ".current_major", lambda: 7), um.patch(__name__ + ".org_drift_security", lambda conf: []), um.patch(__name__ + ".environments_drift", lambda envs: []), um.patch(__name__ + ".tag_bypass_drift", lambda rs, rid: []), um.patch(__name__ + ".release_app_id", lambda: 1), um.patch(__name__ + ".central_rulesets", lambda: []), \
             um.patch(__name__ + ".test_identity_permissions", lambda names, login: {}):
         got = org_drift({"repos": {}})
     check("#748: the drift check holds the org's rulesets against the current major",
@@ -6084,6 +7093,12 @@ def self_test():
         check("#562 own checks: the kind is repos.yml's, the review policy is never read for it", False, str(exc))
     globals()["gh"] = lambda *a, check=True, input_text=None: type("O", (), {"stdout": "", "returncode": 1, "stderr": "HTTP 404"})()
     check("own checks: no policy, no ruleset", own_checks_spec("o/r", "main", ["uses: DiluxOne/.github/.github/workflows/plugin-checks-wp.yml@v5"]) is None)
+    tests_caller = ("jobs:\n  tests:\n    uses: DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7\n"
+                    "    with:\n      integration-targets: '[\"single\",\"network\"]'\n")
+    check("#1517 own checks: the caller's integration checks, single site first",
+          integration_checks_of([tests_caller]) == ["tests / Integration (single site)", "tests / Integration (network)"],
+          integration_checks_of([tests_caller]))
+    check("#1517 own checks: none without a caller of plugin-tests-wp.yml", integration_checks_of(["jobs: {}\n"]) == [])
     globals()["gh"] = saved_gh
     check("pipeline: the organisation's required jobs", {"conventions", "review"} <= pipeline_jobs(), pipeline_jobs())
     # #842: repos.yml `required-checks`, written exactly as "own checks".
@@ -6143,6 +7158,9 @@ def self_test():
     check("superseded: nothing when the organisation's are not active", superseded("r", mine, paused, pipe) == [], superseded("r", mine, paused, pipe))
     signed_test(check)
     permissions_test(check)
+    environments_test(check)
+    verdict_sync_test(check)
+    tag_bypass_test(check)
     triggers_test(check)
     # Its fixtures are of a repository "r" repos.yml stands in as listing.
     real_listed = globals()["listed"]
@@ -6276,6 +7294,20 @@ def self_test():
         check("org-sync: a checkout not merged into main marks nothing", "dx-lane" not in create[create.index("--body") + 1] and not any("lane:org-sync" in c for c in calls), calls)
     finally:
         globals()["gh"], ORG, ORG_COMMIT, globals()["withdraw_lane"] = saved_gh, saved_org, saved_commit, saved_withdraw
+
+    # #1643: the description written from the difference (the cases are in
+    # tests/workflows/test_sync_pr_description.py).
+    rules = lambda n: f"# A\n\n{START} -->\n" + "".join(f"{i}. **Rule {i}.** Text.\n" for i in range(1, n + 1)) + END + "\n"  # noqa: E731
+    got = describe_files({"AGENTS.md": rules(2), "x": "a\n"}, {"AGENTS.md": rules(3), "x": "b\n", "gone": None, "new": "n\n"})
+    check("#1643 C1: a rule added is named, by number and title, on its file's line",
+          got[0] == "- `AGENTS.md`: in the organisation's block, adds rule 3, `Rule 3`", got)
+    check("#1643 C2: every file says what changes in it",
+          got[1:] == ["- `x`: 1 line added and 1 removed: + `b`; − `a`", "- `gone`: removed", "- `new`: created (1 line)"], got)
+    check("#1643: a quote is one inert line of inline code", quote("Closes #1 `@all`\nnext") == "`Closes #1 @all next`", quote("Closes #1 `@all`\nnext"))
+    told = pr_description("-org-shared-files", {}, {"x": "y\n"}, 7, " Extra.")
+    check("#1643: the description has its sentence, its list, its reason, the marker, Closes and the AI line, in that order",
+          told.startswith("## 📝 What changes\n\nThe files below") and "repository (repos.yml, agents-block.md). Extra.\n\n- `x`: created" in told
+          and told.index("## 💡 Why") < told.index(DESCRIBED) < told.index("Closes #7") and told.endswith("🤖 AI-generated · scripts/sync-repos.py"), told)
 
     # #452: what a plugin's languages/ needs to merge.
     upper = lambda text: text.upper()  # noqa: E731  a stand-in form
@@ -6484,7 +7516,7 @@ def self_test():
 
 
 MODES = ("labels", "settings", "security", "rulesets", "files", "dependabot", "pre-pr", "own-checks", "merge-queue", "callers", "project", "i18n",
-         "all", "adopt", "pending", "check", "retire-labels")
+         "environments", "tag-bypass", "all", "adopt", "pending", "check", "retire-labels")
 
 
 GUARD_SECONDS = 3600
@@ -6584,6 +7616,16 @@ def main(argv):
             print(f"pending: {exc}", file=sys.stderr)
             return 1
         print("\n".join(names or []))
+        return 0
+    if what in ("environments", "tag-bypass"):
+        try:
+            if what == "environments":
+                sync_environments(environments_conf(org.load()), dry)
+            else:
+                sync_tag_bypass(dry)
+        except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"  failed: {exc}")
+            return 1
         return 0
     if what == "rulesets":
         try:

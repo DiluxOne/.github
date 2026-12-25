@@ -1,27 +1,27 @@
 name: Pull request
 
-# This repository's own pipeline: the same conventions and review every
-# DiluxOne repository uses, plus a workflow linter. The reusable workflows are
-# called from this commit (./.github/workflows/...), but the review profiles,
-# the policy and the brief script are read from main, so a pull request cannot
-# rewrite the rules that review it. The conventions script comes from the pull
-# request itself: it can change conventions.yml anyway. An autopilot pull
-# request whose review blocks gets its fix round here (autopilot-fix, #504),
-# as org-pull-request.yml gives it everywhere else, and so does one whose
-# gate fails or whose review ends without a verdict (#741); a review an
-# edit or `review:full` starts gets it in pull-request-edited.yml, when that
-# run reviewed it rather than reused this one's verdict (#928), as
-# org-pull-request.yml does on an edit. A merge into main
-# brings the open autopilot pull requests in step with it from issues.yml's
+# This repository's own pipeline: the same conventions every DiluxOne
+# repository uses, plus a workflow linter, the scripts' self-tests, "Test
+# first" and the security gate. The reusable workflows are called from this
+# commit (./.github/workflows/...). The conventions script comes from the
+# pull request itself: it can change conventions.yml anyway.
+# Nothing here holds a secret (#1610): the YAML of a `pull_request` run is
+# the pull request's own. Every job that needs one (the assignee, the review
+# with its second review, the auto-merge decision, the autopilot's fix round
+# (#504, #741), the "What waits" view (#564), the screenshots) runs in
+# pull-request-engine.yml, on `workflow_run` of this run, from main's YAML
+# and main's reusables, and reads the pull request as data: this run's
+# `record` job leaves it the number and the action, and the engine reads
+# this run's gates from its jobs. scripts/pr-secrets.py, in the actionlint
+# job, fails a `pull_request` workflow of this repository that names a
+# secret. A review an edit or `review:full` starts goes the same way from
+# pull-request-edited.yml (#928). A merge into main brings the open
+# autopilot pull requests in step with it from issues.yml's
 # `autopilot-sweep` job, here as in every repository (#561, #669).
-# After the review, whom the pull request waits on goes on its board, with
-# one mention, and into the "What waits" view (waiting, #564).
-# An autopilot pull request of this repository's own branch that changes
-# the browser layer gets its before and after screenshots when it is
-# marked ready (screenshots, pr-screenshots.yml, #564).
 # The three required checks (#842, #956): "Scripts (self-tests)", "test-first /
 # Test first" and "security-gate / Security gate" run on every pull request,
-# with no paths filter and no job condition but the event, and the ruleset
+# with no paths filter and no job condition but the event ("Scripts
+# (self-tests)" gathers its five shards whatever they ended in, #1509), and the ruleset
 # "own checks" (repos.yml `required-checks`, written by `sync-repos.py
 # own-checks`) requires them: a pull request whose tests are red cannot
 # merge, and one with nothing for them to check sees them report success.
@@ -33,10 +33,9 @@ name: Pull request
 # whose branch, title and commits the group's are not), which a required
 # check counts as passed. The ones decided on each pull request ("review /
 # Claude review", "test-first / Test first", "security-gate / Security
-# gate") are skipped here and pass in the group from merge-queue.yml, which
-# runs on a group alone, so no pull request ever has a second check of
-# those names. Nothing else runs on a group: every job that reads a secret
-# runs on a pull request (or a push) only.
+# gate") are skipped here (the review is the engine's, which ignores a
+# group's run) and pass in the group from merge-queue.yml, which runs on a
+# group alone, so no pull request ever has a second check of those names.
 
 on:
   # An edit of the title or description is handled by pull-request-edited.yml.
@@ -108,6 +107,13 @@ jobs:
         # the wake-up of the VM (#154), which cannot wait for the VM it starts,
         # and the "Test first" check (#734), which runs a pull request's tests.
         run: python3 scripts/runner-route.py check
+      - name: No secret in a workflow that starts on pull_request
+        # Its YAML is the pull request's own, so a secret it names reaches the
+        # pull request's code: the jobs that need one run in
+        # pull-request-engine.yml, from main's files (#1610). Names the file
+        # and the job; the jobs not held yet are a list in the script that
+        # only shrinks.
+        run: python3 scripts/pr-secrets.py check
       - name: No merge-conflict markers
         # A rebase resolved by hand can leave a conflict's markers (diff3's
         # base section among them) in a file that still parses (#152).
@@ -116,17 +122,62 @@ jobs:
             echo "::error::merge-conflict markers are committed (above)"; exit 1
           fi
 
-  scripts:
-    name: Scripts (self-tests)
+  # #1445 C2: every `--json` field the scripts ask `gh` for is one the `gh`
+  # of each image the jobs run on knows: GitHub's ubuntu-latest, and the
+  # organisation's runner image (runner/Dockerfile, ghcr.io/diluxone/runner
+  # at :stable, what the VM runs), in a container, its own job below.
+  # scripts/gh-fields.py reads the fields live from `gh <cmd> --json`, so
+  # nothing is committed; either image's `gh` not knowing a field fails its
+  # job. No secret, reads only.
+  gh-fields:
+    name: gh fields (ubuntu-latest)
     runs-on: ubuntu-latest
-    # At least 15 (#852): the required check must not be cancelled by its
-    # own timeout as the suite grows (tests/workflows/test_scripts_job_timeout.py).
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every --json field is one this gh knows
+        run: python3 scripts/gh-fields.py check
+
+  # The same in the organisation's runner image: its `gh` is the one the
+  # VM's jobs run. As root, so the job writes the workspace GitHub mounts
+  # (the image's own user is another uid).
+  gh-fields-runner-image:
+    name: gh fields (runner image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    container:
+      image: ghcr.io/diluxone/runner:stable
+      options: --user root
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every --json field is one this gh knows
+        run: python3 scripts/gh-fields.py check
+
+  # This repository's tests in five shards at once (#1509: in one job they
+  # took 15 to 21 minutes, on the pull request and again in the queue): the
+  # scripts' own `--test`, and tests/ in four
+  # (scripts/self-test-shards.py files). "Scripts (self-tests)", the
+  # required check, gathers them. Each shard's limit is at least 15 and
+  # below the queue's 60 (tests/workflows/test_scripts_job_timeout.py).
+  scripts-1:
+    name: Scripts (self-tests) / shard 1 of 5
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: python3 scripts/self-test-shards.py --test
       - run: python3 scripts/needs-chain.py --test
+      - run: python3 scripts/gh-fields.py --test
       - run: python3 scripts/needs-chain.py
       - run: python3 scripts/agent-keys.py --test
       - run: python3 scripts/agent-keys.py
@@ -154,6 +205,13 @@ jobs:
       - run: bash scripts/release-markers.sh --test
       - run: bash scripts/changelog-fragments.sh --test
       - run: bash scripts/gh-wait.sh --test
+      - run: python3 scripts/read-share.py --test
+      - run: python3 scripts/http_retry.py --test
+      - run: python3 scripts/families.py --test
+      # #1367: the family reader's copy is the one pinned.
+      - run: python3 scripts/families.py verify
+      # #1368: the families the engine proposes, from evidence.
+      - run: python3 scripts/family-proposal.py --test
       - run: bash scripts/accept-guard.sh --test
       - run: bash scripts/steer-guard.sh --test
       - run: bash scripts/runner-room.sh --test
@@ -163,11 +221,13 @@ jobs:
       - run: bash scripts/conventions.sh --test
       - run: python3 scripts/credits.py --test
       - run: python3 scripts/merge-method.py --test
+      - run: python3 scripts/pending-run.py --test
       - run: python3 scripts/engine-ref.py --test
       - run: bash scripts/issue-gate.sh --test
       - run: bash scripts/issue-assignee.sh --test
       - run: bash scripts/weekly-failure.sh --test
       - run: python3 scripts/main-red.py --test
+      - run: python3 scripts/merge-verdict.py --test
       - run: bash scripts/tool.sh --test
       - run: python3 scripts/tool-bumps.py --test
       - run: python3 scripts/wordpress-release.py --test
@@ -204,13 +264,6 @@ jobs:
       - run: python3 scripts/literal-slices.py --test
       - run: python3 scripts/literal-slices.py tests/workflows tests/repro
       - run: python3 scripts/no-widening.py --test
-      # The tests under tests/ (#376): the reproduction ways' examples, the
-      # reproductions kept as regression tests, and the workflows' wiring,
-      # with the pytest the ways install (.github/review-policy.yml).
-      - name: tests/ (pytest)
-        run: |
-          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
-          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -p no:cacheprovider --rootdir=. -q tests
       - run: bash scripts/e2e-run.sh --test
       - run: python3 scripts/flaky.py --test
       - run: python3 scripts/waiting.py --test
@@ -237,12 +290,15 @@ jobs:
       - run: python3 scripts/needed-a-person.py --test
       - run: python3 scripts/claim.py --test
       - run: python3 scripts/fork-pr.py --test
+      - run: python3 scripts/pr-run.py --test
+      - run: python3 scripts/pr-secrets.py --test
       - run: python3 scripts/fork-approve.py --test
       - run: python3 scripts/issue-schema.py --test
       - run: python3 scripts/prd-fit.py --test
       - run: bash scripts/review-type.sh --test
       - run: python3 scripts/issue-schema.py form --check
       - run: python3 scripts/decision.py --test
+      - run: python3 scripts/split.py --test
       - run: python3 scripts/rules.py --test
       - run: python3 scripts/rules.py check
       - run: python3 scripts/org.py --test
@@ -292,6 +348,83 @@ jobs:
       - run: bash scripts/kind.sh --test
       - run: python3 scripts/runner-route.py --test
 
+  scripts-2:
+    name: Scripts (self-tests) / shard 2 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tests under tests/ (#376): the reproduction ways' examples, the
+      # reproductions kept as regression tests, and the workflows' wiring,
+      # with the pytest the ways install (.github/review-policy.yml).
+      - name: tests/ (pytest), part 1 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 1 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  scripts-3:
+    name: Scripts (self-tests) / shard 3 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/ (pytest), part 2 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 2 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  scripts-4:
+    name: Scripts (self-tests) / shard 4 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/ (pytest), part 3 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 3 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  scripts-5:
+    name: Scripts (self-tests) / shard 5 of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/ (pytest), part 4 of 4
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 scripts/self-test-shards.py files --shard 4 --of 4 > "$RUNNER_TEMP/files.txt"
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+
+  # The required check: red, naming each shard, when one failed, was
+  # cancelled or did not run. `always()`: a skipped required check counts as
+  # passed, so it never skips.
+  scripts:
+    name: Scripts (self-tests)
+    needs: [scripts-1, scripts-2, scripts-3, scripts-4, scripts-5]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every shard passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/self-test-shards.py gather
+
   # The scripts a contributor runs on their own machine, on a stock macOS:
   # its bash is 3.2 and its tools are BSD's, so what only works with GNU
   # tools (sha256sum, sed -i without a suffix, …) fails here, not on a
@@ -319,72 +452,15 @@ jobs:
       - run: python3 scripts/policy.py --test
       - run: python3 scripts/surface.py --test
 
-  # The issues it closes go to its author, when a member (#73). The
-  # script is read from main, like the review's: a pull request's own
-  # copy runs only once merged.
-  assignee:
-    if: github.event_name != 'merge_group'
-    permissions: {}
-    uses: ./.github/workflows/pull-request-assignee.yml
-    with:
-      central-ref: main
-    secrets:
-      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-
-  review:
-    # order: the conventions, actionlint and scripts gates pass first, so no
-    # review is paid for a pull request they refuse; and the security gate
-    # (#956), whose result the review reads in its brief.
-    needs: [conventions, actionlint, scripts, security-gate]
-    # #820: not when an autopilot pull request is marked ready: the push
-    # that follows, with the ready commit, starts the one review.
-    # #1080: never in the merge queue's group (merge-queue.yml reports there).
-    if: ${{ github.event_name != 'merge_group' && !(github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN) }}
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-    uses: ./.github/workflows/claude-review.yml
-    with:
-      profile: general
-      central-ref: main
-    secrets: inherit
-
-  # Its scripts and policy are read from main, like the review's (#524): a
-  # pull request's own copy decides whether others merge only once merged.
-  auto-merge:
-    # order: after the "Test first" check too (#842), whose verdict at the
-    # head G7 reads for a criterion's test.
-    needs: [review, test-first]
-    # #888: not on a run whose commit is no longer the head (its review
-    # was skipped); the head's run decides.
-    if: always() && github.event_name != 'merge_group' && needs.review.result != 'skipped' && needs.review.outputs.current != 'false'
-    # Its `repro` job reads the lane issue a reproduced bug's fix closes (#397).
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-      checks: read # the head's check runs, for G7 (#842)
-    uses: ./.github/workflows/auto-merge.yml
-    with:
-      central-ref: main
-      risk: ${{ needs.review.outputs.risk }}
-      complexity: ${{ needs.review.outputs.complexity }}
-      floor: ${{ needs.review.outputs.floor }}
-      trusted: ${{ needs.review.outputs.trusted }}
-      blocking: ${{ needs.review.outputs.blocking }}
-      description-ok: ${{ needs.review.outputs.description-ok }}
-      description-mismatch: ${{ needs.review.outputs.description-mismatch }}
-      enabled: ${{ needs.review.outputs.auto-merge }}
-    secrets: inherit
-
   # One round at a time per branch (#1373): autopilot.yml's concurrency
   # group is the issue the branch works on, so a fix round waits for a
   # round started from the issue (and the other way round). GitHub's
   # expressions cannot cut a branch name, so this job reads it: the
   # autopilot's branch rule `<type>/<issue>-...`, only its digits written
   # out; a branch that does not match gives nothing, and the round keeps
-  # the pull request's own key. No checkout, no secret, no token.
+  # the pull request's own key. No checkout, no secret, no token. The fix
+  # round runs in pull-request-engine.yml (#1610), whose `read` reads the
+  # same rule from the pull request's branch (scripts/pr-run.py, round-of).
   autopilot-key:
     if: github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
     runs-on: ubuntu-latest
@@ -403,104 +479,44 @@ jobs:
             echo "issue=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           fi
 
-  # An autopilot pull request here whose review blocks, or one of whose
-  # gates fails (#741), or whose review says its description does not
-  # match (#924, a round that rewrites it): one round of fixes (#504), as org-pull-request.yml runs it in every other repository, with
-  # the same condition but the repository (that one excludes this one, so
-  # the round never runs twice; scripts/autopilot.py --test keeps the two
-  # the same). Only dilux-bot's own branch matches, never a fork's. The
-  # scripts are read from main, like the review's.
-  autopilot-fix:
-    # #741: after every gate the review waits on, so a gate that fails (the
-    # review is then skipped) starts a check round too, from the failed
-    # jobs' log, rather than leave the pull request to stall; so does a
-    # review that ended without a verdict, whether its verdict step said so
-    # (blocking, "did not finish") or the job died before it (no outputs).
-    # #972: "Test first" too, whose failure the round reads from its summary.
-    # #1286: a gate that ended `cancelled` gets there too: the round runs
-    # only when its time limit cancelled it (`autopilot.py superseded`
-    # says no newer commit nor person did, and the round reads its log).
-    needs: [conventions, actionlint, scripts, security-gate, review, test-first, autopilot-key]
-    # Only dilux-bot's own pull requests, only once ready (a draft's own run
-    # checks its work), and only for a new commit (an edit of the
-    # description keeps the review's verdict and must not spend a round).
-    # #888: nor on a run whose commit is no longer the head: the head's run
-    # starts the round.
-    if: always() && github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.conventions.result == 'failure' || needs.actionlint.result == 'failure' || needs.scripts.result == 'failure' || needs.security-gate.result == 'failure' || needs.test-first.result == 'failure' || needs.review.outputs.description-mismatch == 'true' || needs.conventions.result == 'cancelled' || needs.actionlint.result == 'cancelled' || needs.scripts.result == 'cancelled' || needs.security-gate.result == 'cancelled' || needs.test-first.result == 'cancelled') && needs.review.outputs.current != 'false' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && github.event.action != 'edited'
-    # The agent's jobs read the repository with the job's own token (#287).
-    permissions:
-      contents: read
-    uses: ./.github/workflows/autopilot.yml
-    with:
-      mode: fix
-      pr: ${{ format('{0}', github.event.pull_request.number) }}
-      # #1373: the issue whose branch it is, the concurrency group's key.
-      round-of: ${{ needs.autopilot-key.outputs.issue }}
-      # #924 C3: the review read this description and said it does not
-      # match: the round rewrites it (autopilot.py describe). One edited
-      # since the review is unchecked, not wrong, and asks for no rewrite.
-      description-ok: ${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}
-      central-ref: main
-    secrets: inherit
-
-  # What waits on whom (#564, waiting-update.yml), after the review: whom
-  # the pull request waits on now (a failed check, a thread, a person's
-  # merge), on its board with one mention, and the organisation's view. A
-  # fork's pull request has no secrets here: issues-fork.yml covers it on
-  # workflow_run, by its metadata only (#1043).
-  waiting:
-    # order: after the review, whose verdict and labels the board shows,
-    # and the auto-merge decision, whose failed merge it names (#1267).
-    needs: [review, auto-merge]
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    permissions:
-      contents: read
-    uses: ./.github/workflows/waiting-update.yml
-    with:
-      central-ref: main
-    secrets:
-      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-
-  # The before and after screenshots of an autopilot pull request that
-  # changes the browser layer, when it is marked ready (#564,
-  # pr-screenshots.yml): only dilux-bot's own branch here, never a fork's.
-  screenshots:
-    if: github.event_name == 'pull_request' && github.event.action == 'ready_for_review' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && github.event.pull_request.head.repo.full_name == github.repository
-    permissions:
-      contents: read
-    uses: ./.github/workflows/pr-screenshots.yml
-    with:
-      central-ref: main
-    secrets:
-      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-
-  # #1421 C8: the engine's own change that needed the second review (a
-  # `person-only` path, or a widening) merged with no person's step: on
-  # the push to main, whoever accepted its issue is told once, on the pull
-  # request, what it changed and how to undo it (autopilot.py merged-note;
-  # its marker makes a re-run post nothing). main's own scripts, nothing
-  # of a pull request's.
-  merged-note:
-    if: github.event_name == 'push' && github.repository == 'DiluxOne/.github'
+  # A fork's pull request and the family list (#1367): a fork's code never
+  # gets a token that reads `.families`, and its checks never wait or fail
+  # for it; they go on with the repository's own rules, and say so here.
+  families-fork:
+    name: The family rules (a fork's pull request)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: App token
-        id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: write
-          permission-issues: read
-      - name: Tell whoever accepted it
+      - run: echo "family rules are checked by the engine's own run, not this one" >> "$GITHUB_STEP_SUMMARY"
+
+  # #1610: the pull request engine's record. Every job that holds a secret
+  # (the assignee, the review with its second review, the merge decision,
+  # the fix round, the waiting view, the screenshots) runs in
+  # pull-request-engine.yml, on `workflow_run` of this run, from main's
+  # YAML: this job leaves it the pull request's number and the event's
+  # action, two lines through env:, in the artifact `pull-request-event`.
+  # No secret, no token, no checkout.
+  record:
+    name: Pull request · record
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Its number and action
         env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
-          SHA: ${{ github.sha }}
-        run: python3 scripts/autopilot.py merged-note
+          NUMBER: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pull-request-event"
+          printf '%s\n%s\n' "$NUMBER" "$ACTION" > "$RUNNER_TEMP/pull-request-event/pull-request.txt"
+      - name: The artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pull-request-event
+          path: ${{ runner.temp }}/pull-request-event/pull-request.txt
+          retention-days: 7
+          if-no-files-found: error

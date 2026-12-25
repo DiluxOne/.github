@@ -62,7 +62,7 @@ def test_c2_a_test_that_reads_the_workflow_through_yaml_passes(tmp_path):
 
 
 def test_c2_the_scripts_job_runs_it_over_the_tests_and_its_self_test():
-    job = yaml.safe_load((ROOT / ".github" / "workflows" / "pull-request.yml").read_text())["jobs"]["scripts"]
+    job = yaml.safe_load((ROOT / ".github" / "workflows" / "pull-request.yml").read_text())["jobs"]["scripts-1"]
     runs = [step.get("run") for step in job["steps"]]
     assert "python3 scripts/literal-slices.py --test" in runs
     assert "python3 scripts/literal-slices.py tests/workflows tests/repro" in runs

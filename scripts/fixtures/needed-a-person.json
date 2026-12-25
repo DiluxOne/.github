@@ -406,6 +406,48 @@
       ]
     },
     {
+      "name": "more checks than were read (#1440: a next page that could not be read, never judged on the first)",
+      "pr": {
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "dilux-bot"
+              },
+              "body": "<!-- dx-review -->\n### Claude review · risk **low**\n\n<!-- dx-review-record {\"risk\":\"low\",\"complexity\":\"low\",\"floor\":\"low\",\"blocking\":false,\"findings\":[]} -->"
+            }
+          ]
+        },
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "contexts": {
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "Claude review",
+                        "conclusion": "SUCCESS"
+                      }
+                    ],
+                    "pageInfo": {
+                      "hasNextPage": true,
+                      "endCursor": "k1"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "want": [
+        "checks-unread"
+      ]
+    },
+    {
       "name": "size cap (its failing conventions check is not a gate of its own)",
       "pr": {
         "author": {

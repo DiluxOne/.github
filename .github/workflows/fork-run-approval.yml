@@ -103,6 +103,12 @@ jobs:
           set -euo pipefail
           git init -q .dx-central && git -C .dx-central fetch -q --depth 1 "$SERVER/$REPOSITORY" "$REF" && git -C .dx-central checkout -q FETCH_HEAD
 
+      # GitHub's API rate limit and its 5xx answers (#925, #1437).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 15
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
       # Which repositories are read, before any App token: the adopted ones
       # (repos.yml) that are public, read with this run's own token, that
       # sees public data and nothing else. The App token is then minted for
@@ -128,7 +134,7 @@ jobs:
       - name: App token (read, those repositories alone)
         id: bot
         if: steps.repos.outputs.names != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -151,10 +157,14 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/briefs"; mkdir -p "$out"
           : > "$RUNNER_TEMP/items.jsonl"
+          # #1437: each repository and pull request tried, and each one it
+          # could not read, for the job's check.
+          touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
           while read -r repo <&3; do
             [ -n "$repo" ] || continue
-            gh api "repos/$repo/actions/runs?status=action_required&per_page=100" > "$RUNNER_TEMP/runs.json" || { echo "::warning::$repo: its waiting runs could not be read."; continue; }
-            gh pr list --repo "$repo" --state open --limit 200 --json number,headRefOid,isCrossRepository > "$RUNNER_TEMP/pulls.json" || { echo "::warning::$repo: its pull requests could not be read."; continue; }
+            echo "$repo" >> "$RUNNER_TEMP/read-seen.txt"
+            gh api "repos/$repo/actions/runs?status=action_required&per_page=100" > "$RUNNER_TEMP/runs.json" || { echo "::warning::$repo: its waiting runs could not be read."; echo "$repo" >> "$RUNNER_TEMP/read-unread.txt"; continue; }
+            gh pr list --repo "$repo" --state open --limit 200 --json number,headRefOid,isCrossRepository > "$RUNNER_TEMP/pulls.json" || { echo "::warning::$repo: its pull requests could not be read."; echo "$repo" >> "$RUNNER_TEMP/read-unread.txt"; continue; }
             REPO="$repo" RUNS="$RUNNER_TEMP/runs.json" PULLS="$RUNNER_TEMP/pulls.json" python3 .dx-central/scripts/fork-approve.py pending >> "$RUNNER_TEMP/items.jsonl"
           done 3< "$RUNNER_TEMP/repos.txt"
           ask='[]'; items='[]'; any=false
@@ -163,11 +173,12 @@ jobs:
             repo=$(jq -r .repo <<<"$item"); pr=$(jq -r .pr <<<"$item"); key="${repo#*/}-$pr"
             [[ $key =~ ^[A-Za-z0-9._-]+-[0-9]+$ ]] || continue
             d="$out/$key"; mkdir -p "$d"; printf '%s\n' "$item" > "$d/item.json"; any=true
+            echo "$repo#$pr" >> "$RUNNER_TEMP/read-seen.txt"
             # A "no" for this head is on its board already: the model is not
             # asked again until a new push (#1237); a board that cannot be
             # read asks nothing either, and the next run tries again.
             head=$(jq -r .head "$d/item.json")
-            board=$(GITHUB_REPOSITORY="$repo" NUMBER="$pr" ITEM=pr python3 .dx-central/scripts/receipts.py state get fork_approval 2>/dev/null) || { echo "::warning::$repo#$pr: its board could not be read."; rm -rf "$d"; continue; }
+            board=$(GITHUB_REPOSITORY="$repo" NUMBER="$pr" ITEM=pr python3 .dx-central/scripts/receipts.py state get fork_approval 2>/dev/null) || { echo "::warning::$repo#$pr: its board could not be read."; echo "$repo#$pr" >> "$RUNNER_TEMP/read-unread.txt"; rm -rf "$d"; continue; }
             if [ "$(BOARD="$board" HEAD="$head" python3 .dx-central/scripts/fork-approve.py remembered)" = true ]; then
               echo "$repo#$pr: already held at $head; a new push is read again."; rm -rf "$d"; continue
             fi
@@ -178,6 +189,7 @@ jobs:
             if ! gh pr view "$pr" --repo "$repo" --json closingIssuesReferences,headRefOid,isCrossRepository,changedFiles > "$d/view.json" \
               || ! gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" --jq '.[].filename' > "$d/files.txt" \
               || ! gh pr diff "$pr" --repo "$repo" > "$d/diff.txt"; then
+              echo "::warning::$repo#$pr could not be read."; echo "$repo#$pr" >> "$RUNNER_TEMP/read-unread.txt"
               echo '{"ok": false, "why": "the pull request could not be read", "issue": null}' > "$d/check.json"; continue
             fi
             # The head again, after the files and the diff: what was read is
@@ -215,6 +227,29 @@ jobs:
           name: fork-briefs
           path: ${{ runner.temp }}/briefs
           retention-days: 7
+
+      # #1437: more than half of what its loop tried unread fails the job,
+      # with their names (scripts/read-share.py); the release watch rolls
+      # v7 back on this step's name. One unread warns and the loop goes on.
+      - name: The items it could not read (#1437)
+        if: always()
+        run: |
+          test -f .dx-central/scripts/read-share.py || exit 0
+          test -f "$RUNNER_TEMP/read-seen.txt" || test -f "$RUNNER_TEMP/read-unread.txt" || exit 0
+          python3 .dx-central/scripts/read-share.py check "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt" --what "repositories and pull requests"
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   judge:
     name: Does it do what its issue asks
@@ -346,7 +381,7 @@ jobs:
 
       - name: App token (comment and board, this repository alone)
         id: comment-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -381,7 +416,7 @@ jobs:
       - name: App token (approve runs, this repository alone)
         id: approve-token
         if: steps.verdict.outputs.approve == 'true' && steps.still.outputs.same == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}

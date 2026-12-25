@@ -72,11 +72,12 @@ spec:
     required: true
   - id: files
     heading: "Spec: files"
-    description: The files it touches.
+    description: "The files it touches, one per line. For a file of the engine's core (org.yml `core`) in Python, the top-level functions it changes, one per line as `path::function` (`scripts/autopilot.py::core_busy`, #1512); the path alone means the whole file."
     required: true
+    format: files
   - id: tests
     heading: "Spec: tests"
-    description: "One line per criterion: C1 → the test that proves it."
+    description: "One line per criterion: C1 → the test that proves it. A criterion of behaviour that already exists and that the change keeps may name its unchanged test with `(existing behaviour)` after it (#1639): G6 then asks a required check that runs it (its `test-first:` entry's `check:`, never Test first, which runs only the changed files) to have concluded success at the head; a criterion of new or changed behaviour never carries it."
     required: true
     format: covers-criteria
   # A feature's phases (#193): what it touches and can break, its threats,
@@ -134,7 +135,9 @@ claim:
 
 # The release issue (#82): publishing a version is a person's decision, and
 # accepting this issue is it. It is not a PRD: its title is the version,
-# exactly "Release X.Y.Z", and its label is the release lane's
+# exactly "Release X.Y.Z" (or "Release next", #1442: the version of what
+# merged, which dilux-bot writes in the title when the release pull request
+# opens), and its label is the release lane's
 # (policy/autonomy.yml), which is never accepted by policy. Accepting it
 # opens the release pull request; the release workflow publishes only a
 # version whose issue a person with the admin or maintain role accepted

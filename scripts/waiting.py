@@ -23,7 +23,9 @@ What blocks a pull request, read from GitHub, the first that applies:
                        theirs after it, here or on the issue)
   an acceptance        an issue it closes is not `accepted`   the maintainer
                        and no lane accepts it (a decision's
-                       sub-issue, autonomy.lane_accepts, #1110)
+                       sub-issue, a `lane:` issue such as
+                       dependabot-red's, autonomy.lane_accepts,
+                       #1110, #1487)
   a failed check       a check of its head failed             its author
                        Dependabot's, in a product (#1392 C8,
                        the `dependabot-red` lane): the
@@ -56,6 +58,12 @@ What blocks a pull request, read from GitHub, the first that applies:
                        run of its issue); else the autopilot's
                        next sweep (#1392 C9)                   the autopilot
   unresolved threads   a review conversation is open          its author
+                       a bot's other than dilux-bot (#1469,
+                       other_bot): a check of its head is
+                       queued or running: the review at that
+                       head resolves what it no longer raises the autopilot
+                       none running: the review still raises
+                       it                                     the maintainer
   the autopilot's work an autopilot draft                     the autopilot
   a draft              someone else's draft                   its author
   its description      the autopilot's own, ready: the merge
@@ -65,6 +73,11 @@ What blocks a pull request, read from GitHub, the first that applies:
                        the autopilot's round that corrects it  the autopilot
                        its rounds are spent, or the same
                        description after that round            the maintainer
+  the required         the hourly sweep could not start the
+  workflow did not     required workflow at its head (#1500,
+  start at its head    `required_unstarted_head`: its run ended
+                       in startup_failure, or there is none)  the maintainer
+                       on someone else's pull request          its author
   the merge's failure  the auto-merge could not turn on at its
                        head (#1267: scripts/merge-method.py,
                        `merge_failed` on its board): its method
@@ -88,9 +101,22 @@ And an issue (#564), the first that applies:
   its question         the autopilot asked (`asked` on its board) the maintainer
                        and no maintainer answered it yet (#1346)
   the claimed work     a person claimed it (`claimed`)         the claimant
+  its answers          `accepted` and `incomplete` (#1459):     the maintainer
+                       the fit check found it incomplete
+                       after its acceptance; whoever decides
+                       answers the G1 comment in one comment
   completing it        `incomplete`: the G1 comment says what  its author
   the answer           `needs-info`: the triage asked          its author
-  an acceptance        complete, not `accepted` yet            the maintainer
+  an acceptance        complete, not `accepted` yet, and no    the maintainer
+                       lane accepts it (a sub-issue, a `lane:`
+                       issue, autonomy.lane_accepts, #1487)
+  its closed pull      accepted, and a person closed its        the maintainer
+  request              autopilot pull request unmerged with no
+                       later `accepted` or answer of someone
+                       who decides (#1538, `closed_hold` on its
+                       board, written and cleared by the hourly
+                       sweep; never once a pull request closes
+                       it)
   its dependency       accepted, and the start found another
                        open issue its PRD depends on (#1347,
                        `dependency` on its board, cleared by
@@ -136,6 +162,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -150,6 +177,9 @@ DEPENDENCY, DEPENDS = "its dependency", "the issue it depends on"
 # no name, number or link (depends.py PRIVATE); unread ones are the other.
 PRIVATE_DEP = "an issue in a private repository"
 DEPENDENCY_KEY = re.compile(r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?#\d+|an issue in a private repository|its dependencies|whoever decides here")
+# #1538: an accepted issue a person closed the autopilot's pull request of,
+# unmerged (its board's `closed_hold`, {pr, at}, written by the hourly sweep).
+CLOSED_HOLD = "its closed pull request"
 LABEL = "run:waiting"
 
 FIELDS = """__typename
@@ -159,19 +189,20 @@ FIELDS = """__typename
         repository { name nameWithOwner isPrivate }
         labels(first: 30) { nodes { name } }
         assignees(first: 5) { nodes { login } }
+        parent { number }
         comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         timelineItems(itemTypes: [LABELED_EVENT], last: 30) { nodes { ... on LabeledEvent { createdAt label { name } } } }
         closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
       }
       ... on PullRequest {
         number title url createdAt isDraft
-        author { login }
+        author { login __typename }
         repository { name nameWithOwner isPrivate }
         labels(first: 30) { nodes { name } }
         reviewThreads(first: 100) { nodes { isResolved } }
         comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
-          pageInfo { hasNextPage }
+          pageInfo { hasNextPage endCursor }
           nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } }
         closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } labels(first: 30) { nodes { name } } parent { number }
           comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } } } }
@@ -245,8 +276,8 @@ def checks_state(rollup):
 # gate's (#956) and "Test first"'s jobs (#972, an organisation check in
 # every repository), and in the central repository (its own
 # pull-request.yml) actionlint and the scripts too. A repository's own workflow is not among them: nothing re-runs it.
-FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)")
-CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)")
+FIX_CHECKS = ("conventions /", "review /", "security-gate /", "test-first /", "actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
+CENTRAL_ONLY = ("actionlint", "Scripts (self-tests)", "Scripts (self-tests) /")
 FIX_ROUND, ROUNDS_SPENT = "the autopilot's fix round", "its checks fail after its rounds"
 # #1392 C9: a check of the repository's own that failed on an autopilot
 # pull request is the hourly sweep's (autopilot.py head-checks: run again,
@@ -260,7 +291,29 @@ NEXT_SWEEP = "the autopilot's next sweep"
 DEPENDABOT_RED = "the autopilot's take of this red Dependabot update"
 DEPENDABOT_CENTRAL = "a red Dependabot update, which no lane takes here"
 DEPENDABOT_LOGINS = ("dependabot", "dependabot[bot]", "app/dependabot")
+# #1469: the review's threads on a pull request of a bot other than
+# dilux-bot, which cannot answer them: while a check of its head runs, the
+# review at that head resolves what it no longer raises; after it, what is
+# still open is a finding it still raises, whoever decides.
+THREADS_SETTLE = "which the review at this head settles"
+THREADS_RAISED = "the review still raises"
 BOARD_EDITED = "its board edited by hand"
+# #1500 C4: a required workflow GitHub did not start at the head, which the
+# hourly sweep could not start again (`required_unstarted_head`).
+REQUIRED_UNSTARTED = "the required workflow did not start at its head"
+
+
+def other_bot(author):
+    """#1469: whether AUTHOR (a pull request's `author`, or its login) is
+    a bot other than dilux-bot: Dependabot, a `[bot]` or `app/` login, or
+    GraphQL's `__typename` Bot. Pure."""
+    login = str((author.get("login") if isinstance(author, dict) else author) or "")
+    if not login or login in BOT_LOGINS:
+        return False
+    typename = author.get("__typename") if isinstance(author, dict) else None
+    return login.lower() in DEPENDABOT_LOGINS or login.endswith("[bot]") or login.startswith("app/") or typename == "Bot"
+
+
 # #1179: an autopilot pull request the merge queue kept dropping on one
 # check waits on that check's bug (autopilot.py queue-bug, `queue_bug` on
 # its board), a role: nobody is mentioned.
@@ -282,6 +335,19 @@ OWN_SAME = "its own check fails the same way after its round"
 # autopilot's round that corrects it; the same description after that round
 # (`description_fix_text` at `description_fix_head`), on a person.
 DESCRIPTION_SAME = "its description still does not match after its round"
+# #1377: a ready one a round of the autopilot works on (`round_running` on
+# its board, merge-method.py merge_hold), or whose lost round is being made up
+# (`lost_round`, count 1), waits on the autopilot, ahead of its checks and of
+# a person's merge; two lost in a row (count 2) are a person's.
+# #1533: one whose merge decision or review GitHub's API rate limit stopped
+# at its head (`rate_limited` at `rate_limited_head` on its board, not re-run
+# yet: `rate_limited_rerun`) waits on that limit, a role: nobody is
+# mentioned; the hourly sweep runs the job again once the limit reset.
+RATE_LIMIT_WHO = "GitHub's API rate limit"
+RATE_LIMIT_WAIT = "GitHub's API rate limit, until {when}: the engine runs its {job} again on its own then"
+ROUND_UNDER_WAY = "a round under way"
+LOST_MAKEUP = "a lost round being made up"
+LOST_TWICE = "two rounds lost in a row"
 
 
 def body_text(body):
@@ -387,6 +453,19 @@ def bug_open(url):
     return _BUGS[url]
 
 
+def rate_limit_wait(board, head):
+    """The reset (epoch seconds) for which the pull request at HEAD waits
+    on GitHub's API rate limit (#1533), 0 when it does not: `rate_limited`
+    (a number of 12 digits at most) at `rate_limited_head` = HEAD, and no
+    `rate_limited_rerun` of that reset. Pure."""
+    board = board if isinstance(board, dict) else {}
+    value = board.get("rate_limited")
+    text = "" if value is None or isinstance(value, bool) else str(value)
+    if not re.fullmatch(r"[0-9]{1,12}", text) or not head or str(board.get("rate_limited_head") or "") != head:
+        return 0
+    return int(text) if str(board.get("rate_limited_rerun") or "") != text else 0
+
+
 def blocker_of(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
@@ -426,6 +505,14 @@ def blocker_of(pr, rounds=None, deciders=None):
         return "its question", MAINTAINER
     if any("accepted" not in names(i.get("labels")) and i.get("laneAccepted") is not True for i in issues):
         return "an acceptance", MAINTAINER
+    # #1533: its decision or review was stopped by GitHub's API rate limit
+    # at this head: the engine runs it again once the limit reset, ahead of
+    # the failed check that left.
+    reset = rate_limit_wait(board, head)
+    if reset:
+        job = "review" if board.get("rate_limited_job") == "review" else "merge decision"
+        when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset))
+        return RATE_LIMIT_WAIT.format(when=when, job=job), RATE_LIMIT_WHO
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
     state = checks_state(rollup)
@@ -459,7 +546,14 @@ def blocker_of(pr, rounds=None, deciders=None):
         return FIX_ROUND, AUTOPILOT
     open_threads = sum(1 for t in ((pr.get("reviewThreads") or {}).get("nodes") or []) if not t.get("isResolved"))
     if open_threads:
-        return f"{open_threads} unresolved thread{'s' if open_threads > 1 else ''}", AUTOPILOT if autopilot else AUTHOR
+        count = f"{open_threads} unresolved thread{'s' if open_threads > 1 else ''}"
+        # #1469: a bot's pull request never waits on its author: the review
+        # at this head while one of its checks runs, else whoever decides.
+        if not autopilot and other_bot(pr.get("author")):
+            if state in ("PENDING", "EXPECTED") and not checks_idle(rollup):
+                return f"{count}, {THREADS_SETTLE}", AUTOPILOT
+            return f"{count} {THREADS_RAISED}", MAINTAINER
+        return count, AUTOPILOT if autopilot else AUTHOR
     if pr.get("isDraft"):
         return ("the autopilot's work", AUTOPILOT) if autopilot else ("a draft", AUTHOR)
     # #1267: the auto-merge could not turn on at this head (its method
@@ -486,6 +580,21 @@ def blocker_of(pr, rounds=None, deciders=None):
             if done >= (rounds_cap() if rounds is None else rounds):
                 return ROUNDS_SPENT, MAINTAINER
             return FIX_ROUND, AUTOPILOT
+    lost = board.get("lost_round")
+    if lost:
+        count = lost.get("count") if isinstance(lost, dict) else None
+        return (LOST_MAKEUP, AUTOPILOT) if count in (None, 1) else (LOST_TWICE, MAINTAINER)
+    hold = _merge_method().merge_hold({"round_running": board.get("round_running")}, now_()) if board.get("round_running") else ""
+    if hold:
+        run = board.get("round_running")
+        url = str(run.get("url") or "") if isinstance(run, dict) else ""
+        return (f"{ROUND_UNDER_WAY}: {url}" if url.startswith("https://github.com/") else ROUND_UNDER_WAY), AUTOPILOT
+    # #1500 C4: the hourly sweep could not start the required workflow at
+    # this head (autopilot.py sweep required-start: a re-run or push GitHub
+    # refused, a branch it may not push, or a second time): its checks
+    # never come, so no merge and no "checks running".
+    if head and board.get("required_unstarted_head") == head:
+        return REQUIRED_UNSTARTED, MAINTAINER if autopilot else AUTHOR
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
@@ -555,25 +664,29 @@ _LANE_ACCEPTED = {}
 
 
 def lane_accepted(item, read=None, judge=None):
-    """#1110 C2: each issue the pull request closes that lacks `accepted`
-    but has a parent (a decision's sub-issue) is read whole as G2 reads it
-    (autonomy.read_issue) and judged with the function the gates use
-    (autonomy.lane_accepts, the delegated lane included); the answer is
-    set on its node as `laneAccepted`, for blocker. Once per issue and
-    run; a read or judgement that fails leaves it unaccepted. read and
-    judge are for the self-test."""
-    if not is_pr(item):
-        return item
-    for node in ((item.get("closingIssuesReferences") or {}).get("nodes") or []):
-        if not node or "accepted" in names(node.get("labels")) or not node.get("parent"):
+    """#1110 C2, #1487: each issue that lacks `accepted` but has a parent
+    (a decision's sub-issue) or a `lane:<name>` label (a policy lane's
+    issue, dependabot-red's among them), the pull request's closing issues
+    or the issue itself, is read whole as G2 reads it (autonomy.read_issue)
+    and judged with the function the gates use (autonomy.lane_accepts), with
+    the run that opened it (#1546: bugfix-reproduced needs it);
+    the answer is set on its node as `laneAccepted`, for blocker and
+    issue_blocker. Once per issue and run; a read or judgement that fails,
+    or a lane that refuses, leaves it unaccepted. An issue with neither is
+    never read. read and judge are for the self-test."""
+    nodes = ((item.get("closingIssuesReferences") or {}).get("nodes") or []) if is_pr(item) else [item]
+    for node in nodes:
+        if not node or "accepted" in names(node.get("labels")):
+            continue
+        if not node.get("parent") and not any(n.startswith("lane:") for n in names(node.get("labels"))):
             continue
         repo = (node.get("repository") or {}).get("nameWithOwner") or ((item.get("repository") or {}).get("nameWithOwner") or "")
         key = f"{repo}#{node.get('number')}"
         if key not in _LANE_ACCEPTED:
             try:
-                import autonomy  # noqa: E402  only for a closing sub-issue
+                import autonomy  # noqa: E402  only for a lane's issue
                 issue = (read or autonomy.read_issue)(repo, node.get("number"))
-                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, None, r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
+                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, autonomy.read_run(i, r), r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:  # fails closed: today's board
                 print(f"::warning::{key}'s acceptance could not be read: {err}")
                 ok = False
@@ -590,6 +703,28 @@ def started(issue):
     return bool(refs.get("totalCount") or refs.get("nodes"))
 
 
+def closed_hold(board):
+    """The closed pull request that holds the issue, from its board's
+    `closed_hold` (#1538), or None when it names none. Pure."""
+    hold = board.get("closed_hold")
+    return hold if isinstance(hold, dict) and isinstance(hold.get("pr"), int) else None
+
+
+def hold_after_question(board):
+    """Whether the board's `closed_hold` (#1538) came after its `asked`
+    (#1563): both ISO 8601 UTC time strings, compared as strings, as
+    answered_after does. A question asked before a person closed the pull
+    request can no longer be answered usefully, so the hold goes first; a
+    question asked after it, a hold with no `at` or an `asked` with no time
+    (the legacy label) leave the question first. Pure."""
+    at, when = (closed_hold(board) or {}).get("at"), board.get("asked")
+    return isinstance(at, str) and isinstance(when, str) and bool(at) and bool(when) and at > when
+
+
+# #1459: an accepted issue the fit check found incomplete.
+ANSWERS = "its answers"
+
+
 def issue_blocker(issue, deciders=None):
     """(what blocks it, on whom it waits) for one issue, or None when
     nothing waits on anyone (the triage has not answered yet, or it is one
@@ -602,22 +737,34 @@ def issue_blocker(issue, deciders=None):
     board, intact = board_of(issue)
     if not intact:
         return BOARD_EDITED, MAINTAINER
+    # #1487: a lane's acceptance (lane_accepted) is an acceptance.
+    accepted = "accepted" in labels or issue.get("laneAccepted") is True
+    # #1563: a question asked before a person closed its pull request
+    # unmerged gives way to the hold, which says what moves the issue.
+    if accepted and hold_after_question(board) and not started(issue):
+        return CLOSED_HOLD, MAINTAINER
     if asked(issue, board, deciders):
         return "its question", MAINTAINER
     if "claimed" in labels:
         return "the claimed work", CLAIMANT
     if "incomplete" in labels:
+        # #1459: accepted, then found incomplete: its answers are a
+        # decider's, sealed again with the PRD, never its author's alone.
+        if "accepted" in labels:
+            return ANSWERS, MAINTAINER
         return "completing it", AUTHOR
     if "needs-info" in labels:
         return "the answer", AUTHOR
-    if "accepted" not in labels and "awaiting-acceptance" in labels:
+    if not accepted and "awaiting-acceptance" in labels:
         return "an acceptance", MAINTAINER
+    if accepted and closed_hold(board) and not started(issue):
+        return CLOSED_HOLD, MAINTAINER
     dep = str(board.get("dependency") or "")
     # #1363: `#7` (#1347's), `owner/repo#7` (another repository), or a
     # name that names nothing (a private blocker, unread ones).
-    if "accepted" in labels and DEPENDENCY_KEY.fullmatch(dep) and not started(issue):
+    if accepted and DEPENDENCY_KEY.fullmatch(dep) and not started(issue):
         return DEPENDENCY, DEPENDS
-    if "accepted" in labels:
+    if accepted:
         return "the autopilot's work", AUTOPILOT
     return None
 
@@ -634,6 +781,7 @@ ACTIONS = {
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed: the autopilot's next sweep runs it again, or starts a fix round from its output",
     NEXT_SWEEP: "nothing runs for it now: the autopilot's next sweep runs its red or missing checks again, or starts its fix round",
+    REQUIRED_UNSTARTED: "find why GitHub could not start the required workflow at this head (its run ended in startup_failure, or there is none, and the sweep could not start it again), then push to start it",
     "its required checks have not run": "find why its required checks did not start (a workflow that does not trigger on it, or one cancelled before its jobs)",
     OWN_SAME: "its own check fails the same way after the autopilot's round: read it and decide (take it over, or close it)",
     DESCRIPTION_SAME: "the review still finds its description does not match the code after the autopilot's round: correct it, or take it over",
@@ -641,12 +789,18 @@ ACTIONS = {
     "a person's merge": "review it and merge it",
     "the claimed work": "open the pull request for the claimed issue",
     "completing it": "complete the issue: the G1 comment says what is missing",
+    ANSWERS: "answer the G1 comment's questions in one comment: the bot writes them into the PRD, seals it again, and the autopilot starts",
     "the answer": "answer what the triage asked",
     DEPENDENCY: "the issue it depends on is done and closed: then it starts on its own",
+    CLOSED_HOLD: "to start it again, add `accepted` again or answer on this issue (a person who may decide); the hourly sweep then starts it",
 }
 
 
 def action(what):
+    if what.endswith(THREADS_SETTLE):
+        return "wait for the review at this head, which resolves what it no longer raises"
+    if what.endswith(THREADS_RAISED):
+        return f"decide on the review's findings still raised ({what}): fix them, or settle them in their conversations"
     if what.endswith("unresolved thread") or what.endswith("unresolved threads"):
         return f"resolve the review's open conversations ({what})"
     return ACTIONS.get(what, what)
@@ -668,7 +822,8 @@ def people(item, who, maintainers):
         found = [a.get("login") for a in ((item.get("assignees") or {}).get("nodes") or []) if a] or [author]
     else:
         found = []
-    return [p for p in found if p and p not in BOT_LOGINS and not p.endswith("[bot]")]
+    return [p for p in found if p and p not in BOT_LOGINS and not p.endswith("[bot]")
+            and p.lower() not in DEPENDABOT_LOGINS and not p.startswith("app/")]
 
 
 def step_of(item, what):
@@ -681,7 +836,10 @@ def step_of(item, what):
     if isinstance(when, str) and when:
         # #802: when the question was asked, on the board.
         return f"{what}@{when}"
-    label = {"needs-human": "needs-human", "its question": "autopilot:waiting", "the claimed work": "claimed", "completing it": "incomplete",
+    if what == CLOSED_HOLD:
+        hold = closed_hold(board_of(item)[0]) or {}
+        return f"{what}@{hold.get('at') or hold.get('pr') or ''}"
+    label = {"needs-human": "needs-human", "its question": "autopilot:waiting", "the claimed work": "claimed", "completing it": "incomplete", ANSWERS: "incomplete",
              "the answer": "needs-info", "an acceptance": "awaiting-acceptance", "the autopilot's work": "accepted"}.get(what, "")
     times = [e.get("createdAt") for e in ((item.get("timelineItems") or {}).get("nodes") or []) if (e.get("label") or {}).get("name") == label]
     return f"{what}@{times[-1] if times else ''}"
@@ -711,6 +869,11 @@ def waits_of(item, maintainers):
         if m and (m.group(1) or repo):
             url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if what == CLOSED_HOLD:
+        # #1538: which one was closed, and what lifts the hold.
+        shut, repo = (closed_hold(board_of(item)[0]) or {}).get("pr"), (item.get("repository") or {}).get("nameWithOwner")
+        out["what"] = f"a person closed its autopilot pull request #{shut} unmerged: {out['what']}"
+        out["url"] = f"https://github.com/{repo}/pull/{shut}" if repo else url
     if what == "needs-human" and is_pr(item):
         # #1196 C4: the agent's stop that could not be compared with main.
         board = board_of(item)[0]
@@ -720,9 +883,9 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        note = passed_second_note(item)
-        if note:
-            out["what"] += f"; {note}"
+        for note in (passed_second_note(item), reran_runs_note(item), too_old_note(item)):
+            if note:
+                out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
@@ -743,6 +906,55 @@ def passed_second_note(item):
              f"(failed: {p.get('failed_url') or 'unread'}, passed: {p.get('url') or 'unread'})"
              for p in got if isinstance(p, dict) and str(p.get("failed_url") or "").startswith("https://github.com/")
              and str(p.get("url") or "").startswith("https://github.com/")]
+    return "; ".join(parts)
+
+
+# #1549: how the checks of a run too old to re-run start in a new run
+# (`rerun_too_old.how` on the pull request's board), in the words the board
+# says; autopilot.py's too_old_start reads them from here.
+TOO_OLD_HOW = {"update-branch": "the default branch merged in", "empty-commit": "one empty commit"}
+
+
+def too_old_note(item):
+    """#1549: the run GitHub refused to re-run for its age (`rerun_too_old`
+    on the pull request's board) and how its checks run again: in a new run
+    (the default branch merged in, or one empty commit), or, at the same
+    head, nothing could start one and a push starts it; "" when none, or
+    its link is not GitHub's. Pure."""
+    board = board_of(item)[0]
+    got = board.get("rerun_too_old")
+    if not isinstance(got, dict) or not str(got.get("url") or "").startswith("https://github.com/"):
+        return ""
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    url = str(got["url"]).split()[0]
+    checks = ", ".join(f"`{' '.join(str(c).replace('`', '').split())[:120]}`" for c in got.get("checks") or [] if str(c).strip())
+    said = TOO_OLD_HOW.get(got.get("how"))
+    if said:
+        return f"{checks or 'a check'}'s run {url} was too old for GitHub to run again: its checks run in a new run ({said})"
+    if not head or got.get("head") != head:
+        return ""
+    return f"{checks or 'a check'}'s run {url} was too old for GitHub to run again: nothing could start a new run, a push starts it"
+
+
+def reran_runs_note(item):
+    """#1448 C4: the runs whose failed jobs the sweep re-ran whole, as a job
+    their red jobs need did not succeed (`reran_runs` on the pull request's
+    board, at `reran_runs_head`), each with its link and its red jobs; ""
+    when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    got = board.get("reran_runs")
+    if not head or board.get("reran_runs_head") != head or not isinstance(got, list):
+        return ""
+    parts = []
+    for r in got:
+        if not isinstance(r, dict) or not str(r.get("url") or "").startswith("https://github.com/"):
+            continue
+        url = str(r["url"]).split()[0]
+        jobs = ", ".join(f"`{' '.join(str(j).replace('`', '').split())[:120]}`" for j in r.get("jobs") or [] if str(j).strip())
+        parts.append(f"the sweep re-ran the failed jobs of the whole run {url} (red: {jobs or 'unread'}), as a job they need did not succeed")
     return "; ".join(parts)
 
 
@@ -804,6 +1016,60 @@ def gh(*args):
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip()[:300])
     return res.stdout
+
+
+# #1440: the next pages of one pull request's head checks, after FIELDS'
+# first; at most CHECKS_CAP of them.
+CHECKS_REST = """query($o: String!, $n: String!, $pr: Int!, $after: String) {
+  repository(owner: $o, name: $n) { pullRequest(number: $pr) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } } } }
+}"""
+CHECKS_CAP = 1000
+
+
+def follow_contexts(item, read=None):
+    """Every page of a pull request's head checks (#1440): while ITEM's
+    `contexts` has a next page, CHECKS_REST reads it through READ (gh's
+    stand-in) and its nodes are added, up to CHECKS_CAP. One that cannot be
+    read, or a head that moved, leaves `hasNextPage` true, so the view
+    keeps GitHub's state and says more checks exist than were read instead
+    of judging on the first page; that is said on stderr. Returns ITEM."""
+    if not isinstance(item, dict) or not is_pr(item):
+        return item
+    commits = (item.get("commits") or {}).get("nodes") or []
+    commit = ((commits[-1] if commits else {}) or {}).get("commit") or {}
+    contexts = (commit.get("statusCheckRollup") or {}).get("contexts")
+    if not isinstance(contexts, dict) or not (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return item
+    read = read or gh
+    owner, _, name = str((item.get("repository") or {}).get("nameWithOwner") or "").partition("/")
+    got, page, why = list(contexts.get("nodes") or []), contexts.get("pageInfo") or {}, ""
+    while page.get("hasNextPage"):
+        if not page.get("endCursor") or len(got) >= CHECKS_CAP:
+            why = f"read {len(got)}, the cap" if page.get("endCursor") else "its next page has no cursor"
+            break
+        try:
+            data = json.loads(read("api", "graphql", "-f", f"query={CHECKS_REST}", "-f", f"o={owner}", "-f", f"n={name}",
+                                   "-F", f"pr={int(item.get('number'))}", "-f", f"after={page['endCursor']}") or "{}")
+            at = data["data"]["repository"]["pullRequest"]["commits"]["nodes"][-1]["commit"]
+            more = at["statusCheckRollup"]["contexts"]
+        except (RuntimeError, ValueError, TypeError, KeyError, IndexError) as err:
+            why = f"its next page could not be read ({str(err)[:200]})"
+            break
+        if commit.get("oid") and at.get("oid") and at["oid"] != commit["oid"]:
+            why = "its head moved while its checks were read"
+            break
+        if not more.get("nodes") and (more.get("pageInfo") or {}).get("hasNextPage"):
+            why = "a page of it was empty and said more follow"
+            break
+        got += list(more.get("nodes") or [])
+        page = more.get("pageInfo") or {}
+    contexts["nodes"] = got
+    contexts["pageInfo"] = dict(page, hasNextPage=bool(why) or bool(page.get("hasNextPage")))
+    if why:
+        print(f"{owner}/{name}#{item.get('number')}: more checks than were read: {why}.", file=sys.stderr)
+    return item
 
 
 # #966: the search's page sizes. 50 per page took more than GitHub's 10 s
@@ -870,7 +1136,7 @@ def fetch(owner):
                                        f"({', '.join(map(str, tried))} per page): {err}") from None
                 size += 1
         page = json.loads(text)["data"]["search"]
-        out += [n for n in page["nodes"] if n]
+        out += [follow_contexts(n) for n in page["nodes"] if n]
         if not page["pageInfo"]["hasNextPage"]:
             return out
         after = page["pageInfo"]["endCursor"]
@@ -981,7 +1247,7 @@ def update(repo, number, maintainers, read=None, put=None, red=None, own=None, d
     own_fix_own and describe_fix_own. Returns the waits."""
     if read is None:
         owner, name = repo.split("/", 1)
-        read = lambda: json.loads(gh("api", "graphql", "-f", f"query={ONE}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))["data"]["repository"]["issueOrPullRequest"]
+        read = lambda: follow_contexts(json.loads(gh("api", "graphql", "-f", f"query={ONE}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))["data"]["repository"]["issueOrPullRequest"])
     item = read()
     if item and item.get("state") == "OPEN":
         lane_accepted(item)
@@ -1072,6 +1338,11 @@ def self_test():
     lone = next(p for p in fx["prs"] if p["title"] == "the autopilot's, only the view cancelled")
     roll = lone["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
     check("C1 (#713) a cancelled check run is not a failed one", (failed_checks(roll), checks_state(roll)), ([], "SUCCESS"))
+    rc = _merge_method()
+    t0 = datetime.datetime(2026, 12, 19, 8, 0, tzinfo=datetime.timezone.utc)
+    check("#1377 a round under way holds the merge; a round older than a round runs does not; a lost one does",
+          (bool(rc.merge_hold({"round_running": {"at": "2026-12-19T07:30:00Z"}}, t0)), rc.merge_hold({"round_running": {"at": "2026-12-18T07:30:00Z"}}, t0),
+           bool(rc.merge_hold({"lost_round": {"count": 1}}, t0))), (True, "", True))
     check("C1 (#713) its board does not say fix the failed check", waits_of(lone, boss)["what"], "review it and merge it")
     check("C1 (#713) a failed run, a timed-out one and an erroring status still fail",
           failed_checks({"contexts": {"nodes": [{"__typename": "CheckRun", "name": "a", "conclusion": "FAILURE"}, {"__typename": "CheckRun", "name": "b", "conclusion": "TIMED_OUT"},
@@ -1144,6 +1415,11 @@ def self_test():
     wi = waits_of(inc, boss)
     check("C3 an outside contributor's incomplete issue waits on them, never on the maintainer", wi["who"], ["outsider"])
     check("C3 the step is when it began: the label's last time", wi["step"], "completing it@2026-10-29T10:00:00Z")
+    ans = next(i for i in fx["issues"] if i["title"] == "accepted, then found incomplete")
+    wa = waits_of(ans, boss)
+    check("#1459 an accepted issue found incomplete waits on whoever decides for its answers, in one comment, never on its author",
+          (wa["who"], wa["what"].startswith("answer the G1 comment's questions in one comment"), wa["step"]),
+          (["boss"], True, "its answers@2026-10-29T12:00:00Z"))
     pr_ready = next(p for p in fx["prs"] if p["want"] == ["a person's merge", "the maintainer"])
     check("C3 a pull request's step is its head commit", waits_of(pr_ready, boss)["step"].startswith("a person's merge@"), True)
     dep = next(i for i in fx["issues"] if i["title"] == "accepted, its dependency open")
@@ -1184,6 +1460,26 @@ def self_test():
     orphan["closingIssuesReferences"]["nodes"][0].pop("parent")
     check("#1110 C2 an issue with no parent is never read", blocker(lane_accepted(orphan, read=broken))[0], "an acceptance")
     check("#1110 C2 the query asks each closing issue for its parent", "labels(first: 30) { nodes { name } } parent { number }" in FIELDS, True)
+    _LANE_ACCEPTED.clear()
+    # #1487: a `lane:` issue (dependabot-red's) the lane accepts is accepted,
+    # on its pull request and on its own board; one with no lane is not read.
+    laned = orphan
+    laned["closingIssuesReferences"]["nodes"][0]["labels"] = {"nodes": [{"name": "lane:dependabot-red"}]}
+    check("#1487 C1 a closing `lane:` issue the lane accepts: accepted on the board",
+          blocker(lane_accepted(laned, read=lambda r, n: {"number": n}, judge=lambda i, r: (True, "dependabot-red")))[0] != "an acceptance", True)
+    _LANE_ACCEPTED.clear()
+    own = {"__typename": "Issue", "number": 8, "repository": {"nameWithOwner": "o/r"}, "comments": {"nodes": []},
+           "labels": {"nodes": [{"name": "lane:dependabot-red"}, {"name": "awaiting-acceptance"}]}}
+    check("#1487 C1 a `lane:` issue the lane accepts waits on the autopilot, never an acceptance",
+          issue_blocker(lane_accepted(dict(own), read=lambda r, n: {"number": n}, judge=lambda i, r: (True, "dependabot-red"))), ("the autopilot's work", AUTOPILOT))
+    _LANE_ACCEPTED.clear()
+    check("#1487 a `lane:` issue the lane refuses still waits on the acceptance",
+          issue_blocker(lane_accepted(dict(own), read=lambda r, n: {"number": n}, judge=lambda i, r: (False, "a person's label")))[0], "an acceptance")
+    _LANE_ACCEPTED.clear()
+    plain = dict(own, labels={"nodes": [{"name": "awaiting-acceptance"}]})
+    check("#1487 C2 an issue with no lane nor parent is never read, and waits on the acceptance",
+          issue_blocker(lane_accepted(plain, read=broken)), ("an acceptance", MAINTAINER))
+    check("#1487 the query asks an issue for its parent", "assignees(first: 5) { nodes { login } }\n        parent { number }" in FIELDS, True)
     _LANE_ACCEPTED.clear()
     puts = []
     got = update("o/r", 5, boss, read=lambda: dict(acc, state="OPEN"), put=lambda *a: puts.append(a))
@@ -1301,11 +1597,62 @@ def self_test():
         check("#1282 a person's merge the decision said, at its head, ahead of checks running",
               (blocker(pend("h1")), blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]}))),
               (("a person's merge: risk is high", MAINTAINER), ("checks running", CHECKS)))
+        globals()["board_of"] = lambda item, read_all=None: ({"required_unstarted_head": "h1"}, True)
+        check("#1500 C4 a required workflow the sweep could not start at the head, ahead of checks running; not at a later head",
+              (blocker(pend("h1")), blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]}))),
+              ((REQUIRED_UNSTARTED, AUTHOR), ("checks running", CHECKS)))
         globals()["board_of"] = lambda item, read_all=None: (dict(held), True)
         check("#1267 at a later head, it is its checks' again", blocker(dict(pend("h2"), commits={"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING"}}}]})),
               ("checks running", CHECKS))
     finally:
         globals()["board_of"] = real_board
+    # #1469: a bot's pull request (not dilux-bot) with open threads never
+    # waits on its author: on the review at its head while a check runs,
+    # else on whoever decides; a person's is asked as today.
+    check("#1469 other_bot: Dependabot, a [bot] or app/ login, a Bot; not dilux-bot nor a person",
+          [other_bot(a) for a in ("dependabot", {"login": "renovate[bot]"}, "app/x", {"login": "x", "__typename": "Bot"},
+                                  {"login": "dilux-bot", "__typename": "Bot"}, {"login": "alice", "__typename": "User"}, None)],
+          [True, True, True, True, False, False, False])
+    thr = lambda author, state: {"number": 1, "isDraft": False, "author": {"login": author}, "labels": {"nodes": []},  # noqa: E731
+                                 "reviewThreads": {"nodes": [{"isResolved": False}, {"isResolved": False}]},
+                                 "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": state, "contexts": {"nodes": [
+                                     {"__typename": "CheckRun", "name": "review", "status": "IN_PROGRESS" if state == "PENDING" else "COMPLETED",
+                                      "conclusion": None if state == "PENDING" else "SUCCESS"}]}}}}]}}
+    real_board, globals()["board_of"] = board_of, (lambda item, read_all=None: ({}, True))
+    try:
+        check("#1469 a bot's threads, a check running: the review at this head settles them",
+              blocker(thr("dependabot[bot]", "PENDING")), (f"2 unresolved threads, {THREADS_SETTLE}", AUTOPILOT))
+        check("#1469 a bot's threads, no check running: whoever decides",
+              blocker(thr("dependabot[bot]", "SUCCESS")), (f"2 unresolved threads {THREADS_RAISED}", MAINTAINER))
+        check("#1469 a person's threads: its author, as today", blocker(thr("alice", "SUCCESS")), ("2 unresolved threads", AUTHOR))
+    finally:
+        globals()["board_of"] = real_board
+    check("#1469 each text its own action, never 'resolve the conversations'",
+          [action(f"2 unresolved threads, {THREADS_SETTLE}").startswith("wait for the review"),
+           action(f"2 unresolved threads {THREADS_RAISED}").startswith("decide on the review's findings"),
+           action("2 unresolved threads").startswith("resolve the review's open conversations")], [True, True, True])
+    check("#1469 people() never names Dependabot nor an app",
+          people({"author": {"login": "app/x"}, "assignees": {"nodes": []}}, AUTHOR, ["boss"]) + people({"author": {"login": "dependabot"}}, AUTHOR, ["boss"]), [])
+
+    # #1440: a head's checks past the first page are followed; a page that
+    # cannot be read keeps "more than were read", never judged on the first.
+    def paged(ok):
+        item = {"__typename": "PullRequest", "number": 4, "isDraft": False, "repository": {"nameWithOwner": "o/r"},
+                "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "FAILURE", "contexts": {
+                    "pageInfo": {"hasNextPage": True, "endCursor": "k1"},
+                    "nodes": [{"__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+
+        def read(*args):
+            if not ok:
+                raise RuntimeError("HTTP 502")
+            assert "after=k1" in args
+            return json.dumps({"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"contexts": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"__typename": "CheckRun", "name": "b", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}}}})
+        rollup = follow_contexts(item, read)["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+        return failed_checks(rollup), rollup["contexts"]["pageInfo"]["hasNextPage"], checks_idle(rollup)
+    check("#1440 the next page of a head's checks is read: its failure counts", paged(True), (["b"], False, True))
+    check("#1440 a next page that cannot be read stays unread: nothing judged idle on the first", paged(False), ([], True, False))
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 
@@ -1342,6 +1689,16 @@ def _module(name, file):
 
 def _receipts():
     return _module("receipts", "receipts.py")
+
+
+_MERGE_METHOD = []
+
+
+def _merge_method():
+    """merge-method.py (#1377: merge_hold, the merge's hold), loaded once."""
+    if not _MERGE_METHOD:
+        _MERGE_METHOD.append(_module("merge_method", "merge-method.py"))
+    return _MERGE_METHOD[0]
 
 
 def main(argv):

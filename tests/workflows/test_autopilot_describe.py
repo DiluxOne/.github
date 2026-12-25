@@ -13,7 +13,9 @@ import re
 import subprocess
 from pathlib import Path
 
+from engine import engine_ctx
 from steps import ROOT, evaluate, run, step, workflow
+from steps import evaluate as steps_evaluate
 
 BOT = "dilux-bot[bot]"
 HEAD = "h" * 40
@@ -28,7 +30,7 @@ def event(repo, mismatch, blocking="false", description_ok=None):
     return {
         "github.event_name": "pull_request", "github.repository": repo, "github.event.action": "synchronize",
         "needs.review.outputs.blocking": blocking, "needs.review.result": "success", "needs.conventions.result": "success",
-        "needs.actionlint.result": "success", "needs.scripts.result": "success", "needs.security-gate.result": "success", "needs.test-first.result": "success", "needs.review.outputs.current": "true", "needs.review.outputs.fresh": "",
+        "needs.actionlint.result": "success", "needs.scripts.result": "success", "needs.security-gate.result": "success", "needs.test-first.result": "success", "needs.review.outputs.current": "true", "needs.review.outputs.rate-limited": "", "needs.review.outputs.fresh": "",
         "needs.review.outputs.description-mismatch": mismatch,
         "needs.review.outputs.description-ok": description_ok or ("false" if mismatch == "true" else "true"),
         "github.event.pull_request.draft": False,
@@ -38,8 +40,11 @@ def event(repo, mismatch, blocking="false", description_ok=None):
 
 
 def test_the_fix_round_starts_when_the_review_says_the_description_does_not_match():
-    for name, repo in (("pull-request.yml", "DiluxOne/.github"), ("org-pull-request.yml", "DiluxOne/site")):
+    # #1610: this repository's round runs in pull-request-engine.yml, over
+    # its `read` job's outputs (tests/workflows/engine.py).
+    for name, repo in (("pull-request-engine.yml", "DiluxOne/.github"), ("org-pull-request.yml", "DiluxOne/site")):
         cond = fix_if(name)
+        evaluate = (lambda c, ctx: steps_evaluate(c, engine_ctx(ctx))) if name == "pull-request-engine.yml" else steps_evaluate
         assert evaluate(cond, event(repo, "true")) is True, name
         assert evaluate(cond, event(repo, "false")) is False, name
         # A description edited since the review (a reused verdict on a new

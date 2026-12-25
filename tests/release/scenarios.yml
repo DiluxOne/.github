@@ -18,7 +18,8 @@
 # `identity`), and every issue and pull request a scenario opens is closed
 # after it (`cleanup: after-run`).
 #
-# The lane plays every scenario at once, each in its own job
+# The lane plays every scenario, each in its own job, eight at a time at
+# most (#1632)
 # (release-lane.yml `play`; release-scenarios.py groups, #694). Each writes
 # only under its own directory of the test repository, scenarios/<id>/ (its
 # fixed change too), and only core-one-at-a-time's is the core
@@ -587,6 +588,31 @@ scenarios:
     steps: [{until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}},
             {until: {pull: {closes: true, body: "\\[x\\] \\*\\*C1\\*\\*"}}}, {push: behind}]
     expect: {pull: {closes: true}}
+  # #1445: the sweep, played through its called path. The draft is left
+  # behind main by a pull request of the scenario that merges, so the test
+  # repository's issues.yml `autopilot-sweep` (at v7-next) asks the central
+  # repository to sweep it. Only the sweep brings the draft in step
+  # (`pull.behind: false`), and its run for the test repository must end
+  # green (`sweep: success`): a sweep that reads no pull request fails its
+  # read step (#1437) or leaves the draft behind, and, a gate, stops the
+  # release (#1621 set it aside until #1652 repaired it). #1629: its draft
+  # is read against the commit its own `push: behind` landed. #1652: its issue is accepted by a person, so its draft
+  # may merge on its own (the `human-issue` lane, which no risk holds,
+  # #1344) before this row is read: the row reads it whether or not it
+  # merged (the pull request it saw, by its number, once the issue lists it
+  # no more), its last head, or, merged by the queue on top of the landed
+  # commit, its merge commit; one merged before the landing fails, saying so.
+  # #1666: so `push: behind` lands as soon as the draft exists, while the
+  # autopilot still works (a draft cannot merge), never after an `until` on
+  # its ticked criteria: by then the draft could merge before the landing,
+  # with nothing left to sweep (`behind_order_problems`).
+  - id: sweep-in-step
+    gate: true
+    minutes: 15
+    opens: {issue: {title: "feat: a greeting, swept", body: complete-feature}}
+    steps: [{until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}},
+            {until: {pull: {closes: true}}}, {push: behind}]
+    expect: {pull: {closes: true, behind: false}, sweep: success}
 
   # The review, the required checks and the merge queue.
   - id: review-changes-asked

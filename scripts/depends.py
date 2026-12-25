@@ -29,6 +29,8 @@ a private repository", never its name, number or link.
                         [{ref, why, name}] (why: open, pull request,
                         release, unreadable, changed, not planned,
                         reverted); exit 2 when the relation cannot be read
+  (milestone_blockers, #1442: the open issues of a release issue's
+  milestone, read by `release-issue.py waits`)
   depends.py repos      the organisation's other repositories the relation
                         of NUMBER (and BODY's `Depends on`, when given; on
                         a public issue, its public repositories alone)
@@ -264,6 +266,7 @@ WHY = {
     "pull request": "closed, but the autopilot's pull request for it is not merged: it starts once that one merges",
     "release": "merged, but no published release of the engine carries it yet: it starts once that release is out",
     "unreadable": "could not be read: it waits, and the sweep reads it again",
+    "milestone": "still open on its milestone: it starts on its own once {n} closes",
     "not planned": "closed as not planned: whoever decides here says whether it goes on without it or is dropped",
     "reverted": "reverted (reopened, or its change undone): whoever decides here says whether it goes on without it or is dropped",
 }
@@ -649,6 +652,40 @@ def blockers(reader, repo, number, sealed=None):
     return out
 
 
+def milestone_blockers(reader, repo, number, lane_label="lane:release"):
+    """The open issues on the milestone of REPO#NUMBER (a release issue,
+    #1442), as `blockers`' entries (why: milestone), never the issue itself,
+    a pull request, or another issue labelled LANE_LABEL; [] when it is on
+    no milestone. Read again at every check, so an issue added to the
+    milestone later is waited for too. Raises when a read fails."""
+    me = reader.api(f"repos/{repo}/issues/{number}", repo) or {}
+    ms = (me.get("milestone") or {}).get("number")
+    if not ms:
+        return []
+    got, page = [], 1
+    while True:
+        path = f"repos/{repo}/issues?milestone={int(ms)}&state=open&per_page=100" + (f"&page={page}" if page > 1 else "")
+        chunk = reader.api(path, repo) or []
+        if not isinstance(chunk, list):
+            raise RuntimeError(f"the milestone's page {page} is not a list")
+        got += chunk
+        if len(chunk) < 100:
+            break
+        if page >= MAX_PAGES:
+            raise RuntimeError(f"the milestone has more than {MAX_PAGES * 100} open issues: it was not read whole")
+        page += 1
+    out = []
+    for i in got:
+        n = i.get("number")
+        names = [str((x or {}).get("name") if isinstance(x, dict) else x) for x in i.get("labels") or []]
+        if not n or int(n) == int(number) or "pull_request" in i or lane_label in names:
+            continue
+        r = ref(repo, n)
+        if r not in [e["ref"] for e in out]:
+            out.append({"ref": r, "why": "milestone", "name": short(r, repo)})
+    return out
+
+
 # --- the self-test -------------------------------------------------------------
 
 def self_test():
@@ -701,6 +738,15 @@ def self_test():
     check_("the question names no private blocker and says both answers",
            ("o/p" not in ask_text(wait_words([{"ref": "o/p#1", "why": "not planned", "name": PRIVATE}], h)[1], "x"),
             "`go on`" in ask_text("w", "x"), ask_text("w", "x").startswith(STOP)), (True, True, True))
+    class _R:
+        def api(self, path, repo=None):
+            return {"repos/o/r/issues/5": {"milestone": {"number": 2}},
+                    "repos/o/r/issues?milestone=2&state=open&per_page=100": [
+                        {"number": 5}, {"number": 6, "labels": [{"name": "bug"}]}, {"number": 8, "labels": [{"name": "lane:release"}]},
+                        {"number": 9, "pull_request": {}}]}[path]
+    check_("#1442 milestone: its open issues, never itself, a pull request or another release issue",
+           milestone_blockers(_R(), h, 5), [{"ref": "o/r#6", "why": "milestone", "name": "#6"}])
+    check_("#1442 milestone: its words name it by its URL", "https://github.com/o/r/issues/6" in wait_words([{"ref": "o/r#6", "why": "milestone", "name": "#6"}], h)[1], True)
     check_("marks", (marks("<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\ntext", h), strip_marks("a\n<!-- dx-depends: #7 -->\nb")), (["o/r#7"], "a\nb"))
     return 1 if failed else 0
 

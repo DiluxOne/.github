@@ -2,7 +2,10 @@
 """The release issue (#82): publishing X.Y.Z is a person's decision, and
 accepting the issue "Release X.Y.Z" is it.
 
-A release issue is titled exactly `Release X.Y.Z` and carries the label
+A release issue is titled exactly `Release X.Y.Z` (or `Release next`,
+#1442: `plan` takes the version the labels of what merged give, and the
+release job renames it `Release X.Y.Z` as dilux-bot, the one rename after
+the acceptance `judge` lets through) and carries the label
 `lane:release` (the Release form, .github/ISSUE_TEMPLATE/release.yml, sets
 both; policy/issue-schema.yml writes the form). The release lane of
 policy/autonomy.yml is never accepted by policy: only a person's `accepted`
@@ -28,6 +31,19 @@ counts, read from the issue's timeline, never from its text.
                             or confirm (confirm while DX_AUTOPILOT is off),
                             which the release job reads before it waits for
                             a plan's decision on the receipts (#804)
+  release-issue.py waits    what an accepted release issue NUMBER waits for
+                            (#1442), as JSON [{ref, why, name}]: its blockers
+                            not done (scripts/depends.py) and the other open
+                            issues of its milestone; [] when nothing;
+                            exit 2 when a read fails (it waits)
+  release-issue.py accepter the person whose acceptance of NUMBER stands,
+                            from its timeline (a person, no rename since):
+                            the login, exit 0; why not, exit 1; exit 2 when
+                            the issues could not be read (RELEASE_ISSUES_JSON
+                            replaces the call, as for verify)
+  release-issue.py wait-words
+                            the `dx-release` comment's words for WAITS (that
+                            JSON): each blocker by its full URL
   release-issue.py tried-on FILE
                             the release notes' quoted "Tried on" lines, from
                             FILE (verify's answer), for a kind whose pack says
@@ -68,6 +84,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import org  # noqa: E402  the organisation's App, from org.yml (#191, #197)
 TITLE = re.compile(r"^Release (\d+\.\d+\.\d+)$")
+# #1442: a release issue may be titled `Release next`: its version is the
+# one the labels of what merged give, worked out when the release pull
+# request is prepared, and dilux-bot then renames it `Release X.Y.Z`.
+NEXT_TITLE = "Release next"
 AI_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
 # Who may approve a release: the roles that administer or maintain the
 # repository, read at verify time. Triage and write may accept an ordinary
@@ -86,6 +106,11 @@ def version_of(title):
     """X.Y.Z from a title that is exactly `Release X.Y.Z`, else None."""
     m = TITLE.match((title or "").strip())
     return m.group(1) if m else None
+
+
+def is_next(title):
+    """Whether a title is exactly `Release next` (#1442)."""
+    return (title or "").strip() == NEXT_TITLE
 
 
 def engine_issue(version, why, lane_run=""):
@@ -170,8 +195,15 @@ def prepare_argv(release, inputs, version, central_path):
 def plan(title, number, nxt, kind, release, inputs, central_path):
     """What the release pull request is, or why there is none (pure)."""
     version = version_of(title)
+    if not version and is_next(title):
+        # #1442: the version is the one the labels of what merged give.
+        if not nxt.get("pending"):
+            return {"ok": False, "why": f"nothing merged since {nxt.get('last')} asks for a version (no `type:breaking`, `type:feat`, `type:fix` or `type:perf` label, no `version:*` label), so there is no next version to release"}
+        version = version_of(f"Release {nxt.get('next')}")
+        if not version:
+            return {"ok": False, "why": "the next version could not be worked out from what merged"}
     if not version:
-        return {"ok": False, "why": f"the title must be exactly `Release X.Y.Z` (three numbers), and it is `{shown(title)}`: a person corrects it and accepts the issue again"}
+        return {"ok": False, "why": f"the title must be exactly `Release X.Y.Z` (three numbers) or `{NEXT_TITLE}`, and it is `{shown(title)}`: a person corrects it and accepts the issue again"}
     if not kind:
         return {"ok": False, "version": version, "why": "this repository declares no kind of project (`kind:` in `.github/review-policy.yml`), so nothing says where a version goes"}
     if not release or not release.get("prepare") or not release.get("workflow"):
@@ -201,7 +233,7 @@ Closes #{number}. The release issue was accepted, by a person or by the plan a m
 
 {AI_LINE}"""
     return {"ok": True, "version": version, "branch": branch, "title": pr_title, "body": body, "argv": argv,
-            "publishes_to": where, "kind": kind}
+            "publishes_to": where, "kind": kind, "rename": f"Release {version}" if is_next(title) else ""}
 
 
 # --- verify: the approval before publishing --------------------------------
@@ -239,6 +271,15 @@ def shown(title):
     return " ".join(str(title or "").split()).replace("`", "'")[:80]
 
 
+def bot_rename(e):
+    """Whether a RenamedTitleEvent is dilux-bot's rename of `Release next`
+    to `Release X.Y.Z` (#1442), the one the release job makes."""
+    actor = e.get("actor") or {}
+    login = str(actor.get("login") or "")
+    bot = actor.get("__typename") == "Bot" and bool(login) and (login in BOT_LOGINS or f"{login}[bot]" == org.BOT)
+    return bot and is_next(e.get("previousTitle")) and bool(version_of(e.get("currentTitle")))
+
+
 def judge(node, label):
     """(ok, why, by, at) for one issue whose title names the version."""
     n = node.get("number")
@@ -260,11 +301,15 @@ def judge(node, label):
     if actor.get("__typename") != "User":
         return False, f"#{n} got `{label}` from {actor.get('login') or 'an unknown actor'}, not a person: only a person accepts a release", None, None
     at = last.get("createdAt") or ""
-    for e in events:
-        # The same second counts as after: the timeline cannot order them.
-        if e.get("__typename") == "RenamedTitleEvent" and (e.get("createdAt") or "") >= at:
-            was, now_ = (shown(e.get("previousTitle")), shown(e.get("currentTitle")))
-            return False, f"#{n}'s title changed after it was accepted (`{was}` → `{now_}`): a person accepts it again (remove and add `{label}`)", None, None
+    # The same second counts as after: the timeline cannot order them.
+    renames = [e for e in events if e.get("__typename") == "RenamedTitleEvent" and (e.get("createdAt") or "") >= at]
+    for i, e in enumerate(renames):
+        # #1442: the one rename let through, the first after the
+        # acceptance: dilux-bot's, from `Release next` to its version.
+        if i == 0 and bot_rename(e):
+            continue
+        was, now_ = (shown(e.get("previousTitle")), shown(e.get("currentTitle")))
+        return False, f"#{n}'s title changed after it was accepted (`{was}` → `{now_}`): a person accepts it again (remove and add `{label}`)", None, None
     return True, f"#{n}", actor.get("login"), at
 
 
@@ -432,6 +477,59 @@ def role(repo, login):
     return name if out.returncode == 0 and name and name != "null" else None
 
 
+# --- waits: what an accepted release issue waits for (#1442) ----------------
+
+def _depends():
+    spec = importlib.util.spec_from_file_location("depends", os.path.join(HERE, "depends.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def waits(reader, repo, number, sealed=None):
+    """What the release issue REPO#NUMBER waits for, as depends.py's
+    entries ({ref, why, name}): its blockers not done (GitHub's "blocked
+    by"), then the other open issues of its milestone (but release issues),
+    each once. Raises when a read fails: the caller waits (fails closed)."""
+    dep = _depends()
+    out = dep.blockers(reader, repo, number, sealed)
+    seen = {e.get("ref") for e in out}
+    out += [e for e in dep.milestone_blockers(reader, repo, number, LANE_LABEL) if e["ref"] not in seen]
+    return out
+
+
+def accepter(answer, number, label="accepted"):
+    """(ok, login or why) of the person whose acceptance of the release
+    issue NUMBER stands, read from its timeline as `judge` reads it: a
+    person, not a bot, and no title change after it (but the bot's own
+    rename of `Release next`). ok is None when the issues could not be
+    read. Never the event's sender (#1442)."""
+    if not isinstance(answer, dict) or answer.get("errors") or not isinstance(((answer.get("data") or {}).get("repository") or {}).get("issues"), dict):
+        return None, "the release issues could not be read"
+    nodes = [x for x in answer["data"]["repository"]["issues"].get("nodes") or [] if x.get("number") == number]
+    if not nodes:
+        return False, f"#{number} is not among the release issues"
+    ok, why, by, _ = judge(nodes[0], label)
+    if not ok or not by:
+        return False, why
+    return True, by
+
+
+def wait_words(entries, home):
+    """The `dx-release` comment's words for a release issue that waits on
+    ENTRIES: one line per blocker, each with its full URL (rule 7), a
+    private one never named (depends.wait_words). Pure."""
+    dep = _depends()
+    if not entries:
+        return ""
+    lines = []
+    for e in entries:
+        _, why = dep.wait_words([e], home)
+        lines.append(f"- {why[:1].upper() + why[1:]}.")
+    return ("**No release pull request yet:** this release waits for what it depends on, and the hourly sweep opens it "
+            "once nothing is left, with no step of anyone's:\n\n" + "\n".join(lines))
+
+
 # --- the command line -------------------------------------------------------
 
 def release_argv(root, version, central, central_path=None):
@@ -490,6 +588,48 @@ def main(argv):
         return 0
     if argv[:1] == ["planned-mode"]:
         print(planned_mode())
+        return 0
+    if argv[:1] == ["waits"]:
+        # #1442: what NUMBER waits for; a read that fails waits (exit 2).
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        number = int(os.environ.get("NUMBER", "0") or 0)
+        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo) or not number:
+            print("release-issue.py waits: GITHUB_REPOSITORY and NUMBER are needed", file=sys.stderr)
+            return 64
+        dep = _depends()
+        try:
+            rec = dep.receipts()
+            got = waits(dep.Reader(repo), repo, number, rec.sealed_depends(repo, number))
+        except (RuntimeError, ValueError, OSError, KeyError) as err:
+            print(f"::warning::{repo}#{number}: what it waits for could not be read ({str(err)[:200]}): it waits, and the sweep reads it again.", file=sys.stderr)
+            print(json.dumps([{"ref": "", "why": "unreadable", "name": dep.UNREAD}]))
+            return 2
+        print(json.dumps(got))
+        return 0
+    if argv[:1] == ["accepter"]:
+        # #1442: the person whose acceptance stands, from the timeline, for
+        # the bot's continue that starts a release that waited.
+        number = int(os.environ.get("NUMBER", "0") or 0)
+        fixture = os.environ.get("RELEASE_ISSUES_JSON")
+        if fixture:
+            try:
+                with open(fixture, encoding="utf-8") as fh:
+                    answer = json.load(fh)
+            except (OSError, ValueError):
+                answer = None
+        else:
+            answer = fetch(os.environ.get("GITHUB_REPOSITORY", "/"), os.environ.get("LABEL") or "accepted")
+        ok, why = accepter(answer, number, os.environ.get("LABEL") or "accepted")
+        print(why)
+        return 0 if ok else (2 if ok is None else 1)
+    if argv[:1] == ["wait-words"]:
+        try:
+            entries = json.loads(os.environ.get("WAITS") or "[]")
+        except ValueError:
+            entries = []
+        if not isinstance(entries, list) or not entries:
+            entries = [{"ref": "", "why": "unreadable", "name": _depends().UNREAD}]
+        print(wait_words(entries, os.environ.get("GITHUB_REPOSITORY", "")))
         return 0
     if argv[:1] == ["verify"]:
         version = os.environ.get("VERSION", "")
@@ -584,7 +724,10 @@ def self_test():
     check("plan: a version the labels do not give is refused, saying what they give", (p["ok"], "give 1.2.0" in p["why"], "version:major" in p["why"]), (False, True, True))
     p = plan("Release 1.2.0", "7", dict(nxt, pending=False), "wordpress-plugin", release, inputs, "c")
     check("plan: nothing pending, nothing to release", (p["ok"], "asks for a version" in p["why"]), (False, True))
-    check("plan: a title that is not a version", plan("Release next", "7", nxt, "wordpress-plugin", release, inputs, "c")["ok"], False)
+    check("plan: a title that is not a version", plan("Release soon", "7", nxt, "wordpress-plugin", release, inputs, "c")["ok"], False)
+    p = plan("Release next", "7", nxt, "wordpress-plugin", release, inputs, "c")
+    check("#1442 plan: `Release next` takes the version of what merged, and is renamed to it", (p["ok"], p["version"], p["rename"]), (True, "1.2.0", "Release 1.2.0"))
+    check("#1442 plan: `Release next` with nothing pending is no release", plan("Release next", "7", dict(nxt, pending=False), "wordpress-plugin", release, inputs, "c")["ok"], False)
     check("plan: a title quoted back cannot close its code span", "`x` @all" in plan("Release `x` @all", "7", nxt, "", None, None, "c")["why"], False)
     check("plan: no kind declared", "declares no kind" in plan("Release 1.2.0", "7", nxt, "", None, None, "c")["why"], True)
     check("plan: a kind that publishes nothing", "publishes nothing" in plan("Release 1.2.0", "7", nxt, "node-app", None, None, "c")["why"], True)
@@ -674,6 +817,12 @@ def self_test():
     odd = node(events=[ev("LabeledEvent", "2026-10-02T10:00:00Z"), ev("RenamedTitleEvent", "2026-10-03T10:00:00Z", previousTitle="a `b`\nc", currentTitle="Release 1.2.0")])
     check("C5: a former title quoted back cannot close its code span", "`b`" in vfy(answer(odd), "1.2.0")["why"], False)
     check("C5: a title changed in the same second as the acceptance approves nothing", vfy(answer(node(events=[ev("LabeledEvent", "2026-10-02T10:00:00Z"), ev("RenamedTitleEvent", "2026-10-02T10:00:00Z", previousTitle="Release 1.1.9", currentTitle="Release 1.2.0")])), "1.2.0")["ok"], False)
+    nxt_rename = lambda who="Bot", login=None, was="Release next", now_="Release 1.2.0": ev("RenamedTitleEvent", "2026-10-03T10:00:00Z", who=who, previousTitle=was, currentTitle=now_, **({"actor": {"__typename": who, "login": login}} if login else {}))
+    check("#1442: the bot's rename of `Release next` to its version after the acceptance approves",
+          vfy(answer(node(events=[ev("LabeledEvent", "2026-10-02T10:00:00Z"), nxt_rename(login=org.APP or "dilux-bot")])), "1.2.0")["ok"], bool(org.APP))
+    check("#1442: a person's rename of `Release next`, or the bot's from another title, approves nothing",
+          [vfy(answer(node(events=[ev("LabeledEvent", "2026-10-02T10:00:00Z"), r])), "1.2.0")["ok"] for r in
+           (nxt_rename(who="User"), nxt_rename(login=org.APP or "dilux-bot", was="Release 1.1.0"))], [False, False])
     check("C5: a title changed before it was accepted is fine", vfy(answer(node(events=[ev("RenamedTitleEvent", "2026-10-01T10:00:00Z", previousTitle="Release ", currentTitle="Release 1.2.0"), ev("LabeledEvent", "2026-10-02T10:00:00Z")])), "1.2.0")["ok"], True)
     import tempfile
     with tempfile.TemporaryDirectory() as root:
@@ -787,6 +936,15 @@ def self_test():
     spec_.loader.exec_module(post)
     ri = engine_issue("7.15.0", "feat!: x", "https://github.com/O/.github/actions/runs/1")
     check("C7: the release issue the lane opens has the Release form's title and label (engine-post.py)", post.release(ri["title"], ri["labels"]), [])
+    # #1442: the words of a release that waits, one line and URL per blocker.
+    said = wait_words([{"ref": "o/r#3", "why": "open", "name": "#3"}, {"ref": "o/p#4", "why": "open", "name": "an issue in a private repository"}], "o/r")
+    check("#1442 waits: each blocker on its line, by its URL; a private one never named",
+          ("https://github.com/o/r/issues/3" in said, "o/p" in said, said.count("\n- ")), (True, False, 2))
+    check("#1442 waits: nothing to wait for says nothing", wait_words([], "o/r"), "")
+    check("#1442 accepter: the person on the timeline, a bot's acceptance none, unread none",
+          (accepter(answer(node(number=5)), 5), accepter(answer(node(number=5, events=[ev("LabeledEvent", "2026-10-02T10:00:00Z", who="Bot")])), 5)[0],
+           accepter(answer(node(number=5)), 6)[0], accepter({"errors": [{}]}, 5)[0]),
+          ((True, "soydiloreto"), False, False, None))
     print("all tests passed" if not failed else f"{failed} failed")
     return 1 if failed else 0
 

@@ -17,7 +17,19 @@ name: Auto-merge
 # scripts/merge-method.py person (#1282): it prints "A human merges this
 # one: <why>." and writes `person_merges` at the head on the board, which the
 # waiting view shows as "a person's merge: <why>" on the maintainer, not
-# "checks running"; turning auto-merge on clears it. On the autopilot's own
+# "checks running"; turning auto-merge on clears it. Both read the pull
+# request's board first (#1377): while a round of the autopilot works on it
+# (`round_running`) or a lost round is not made up for (`lost_round`), or the
+# board cannot be read, neither merges nor asks a person; each says why,
+# and the hourly sweep decides that head again once it is over. The decide
+# job puts scripts/gh-wait.sh first on its PATH (#1533): gh waits on GitHub's
+# API rate limit within the job's time, and a reset past it is noted
+# (DX_RATE_NOTE); a decision the limit stopped is no decision: `person` and
+# `failed` write nothing (nor does the step print "A human merges this
+# one"), the `rate-limited` job writes `rate_limited=<reset>`
+# on the board once the limit reset (no `needs-human`, no label), and the
+# hourly sweep decides it again once. GitHub's 5xx, given up after its
+# tries, ends the same way (DX_SERVER_NOTE=1). On the autopilot's own
 # pull request, a refusal a round can fix (#1345 C3, C4: a criterion the
 # review does not find met, a description the review found not to match
 # the code, a criterion's test no required check runs) asks for that round
@@ -121,6 +133,19 @@ name: Auto-merge
 # Auto-merge is switched off before that decision, so a failure leaves
 # nothing set to merge.
 #
+# Dependabot's pull request of a product (#1467: any repository but
+# DiluxOne/.github, from its own `dependabot/` branch) is decided on
+# evidence too, whatever the policy floor and the risk (scripts/autopilot.py
+# dependabot-decide): the review not blocking and its description true, a
+# second review and the reason's test when a reason holds, and the required
+# checks, which GitHub waits for. Its update type is read from Dependabot's
+# own commits, each one signed by GitHub, on a branch only Dependabot
+# pushed to, never from the pull request's text. A person merges a major, a
+# type that cannot be read, a commit or a push that is not Dependabot's, and a change to a workflow or to the engine's controls;
+# nothing is ever pushed to its branch, so what is missing is a person's
+# too, named on the board. With DX_AUTOPILOT off, and in DiluxOne/.github,
+# the usual decision applies.
+#
 # A revert dilux-bot opened when a merge turned the default branch red
 # (gate G8, revert-on-red.yml: label `revert`, a `revert/` branch) is decided
 # by scripts/revert.py decide: only within the `platform` lane of
@@ -139,6 +164,11 @@ name: Auto-merge
 # changes its permissions or the secrets it passes (high risk: a person);
 # the review does not block, its description is true, and risk and
 # complexity are within the lane's caps. Its merge decision goes on the receipts.
+# First the lane's verdict on the issue is read again (autonomy.py
+# lane-settle, #1532): an issue it accepts now, with no lane decision in
+# force, is accepted on the receipts (DECIDED=policy), so the maintainer is
+# not asked to accept it; a compare that cannot be read, after read_org's
+# tries, writes nothing and says so, never "not merged".
 # Never in DiluxOne/.github, and nothing while DX_AUTOPILOT is off.
 #
 # A release pull request (#247: it closes one issue `Release X.Y.Z` with
@@ -163,6 +193,13 @@ name: Auto-merge
 #   Called by org-pull-request.yml, the organisation's required pipeline,
 #   for every repository, and by this repository's own pull-request.yml;
 #   read either for the call and its permissions.
+#
+# The job's own token (#1631): `decide` pass github.token to the waiting
+# gh's `--install` step (DX_JOB_TOKEN), so their reads of this repository's
+# issues, pull requests, checks and runs use the job's token instead of the
+# App's shared budget (scripts/gh-wait.sh, docs/workflows.md); no permission
+# is wider. The `rate-limited` job, granted nothing, stays on the App's
+# token.
 
 on:
   workflow_call:
@@ -198,6 +235,59 @@ on:
         description: "`true` when the review read the description and found it does not match the code (#1318), from the review's outputs; `description-ok` false without it is a description edited after the review. On the autopilot's own pull request, a mismatch is written on its board (`description_mismatch_head`), and the autopilot's fix round corrects it."
         type: string
         default: ''
+      # #1610: the pull request as data, for a caller that runs on
+      # `workflow_run` (this repository's pull-request-engine.yml), where
+      # `github.event.pull_request` is empty. Empty (the default), the event's
+      # own pull request is read, as before: org-pull-request.yml and every
+      # other caller pass none of them.
+      pr:
+        description: The pull request's number (#1610); empty reads the event's pull request.
+        type: string
+        default: ''
+      head-sha:
+        description: The pull request's head commit, with `pr` (#1610).
+        type: string
+        default: ''
+      action:
+        description: The pull request event's action (opened, synchronize, edited, …), with `pr` (#1610).
+        type: string
+        default: ''
+      base-sha:
+        description: The pull request's base commit, with `pr` (#1610).
+        type: string
+        default: ''
+      base-ref:
+        description: The pull request's base branch, with `pr` (#1610).
+        type: string
+        default: ''
+      head-ref:
+        description: The pull request's head branch, with `pr` (#1610).
+        type: string
+        default: ''
+      author:
+        description: The pull request's author's login, with `pr` (#1610).
+        type: string
+        default: ''
+      author-type:
+        description: The pull request's author's type (User, Bot), with `pr` (#1610).
+        type: string
+        default: ''
+      author-association:
+        description: The pull request's author's association, with `pr` (#1610).
+        type: string
+        default: ''
+      labels:
+        description: The pull request's labels, joined by commas, with `pr` (#1610).
+        type: string
+        default: ''
+      draft:
+        description: "`true` when the pull request is a draft, with `pr` (#1610)."
+        type: string
+        default: ''
+      title:
+        description: The pull request's title, with `pr` (#1610).
+        type: string
+        default: ''
     secrets:
       DILUX_BOT_PRIVATE_KEY:
         required: true
@@ -224,9 +314,9 @@ jobs:
   # network but the machine's. A unit test's lane issue runs nothing here.
   repro:
     name: The reproduction test, again (no secrets)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')
+    if: (github.event_name == 'pull_request' || inputs.pr != '') && (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository) && (contains(github.event.pull_request.labels.*.name, 'autopilot') || contains(format(',{0},', inputs.labels), ',autopilot,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN && contains((inputs.head-ref || github.event.pull_request.head.ref), '/') && contains((inputs.head-ref || github.event.pull_request.head.ref), '-the-bug-reproduced-from-')
     # The lane's branch, by dilux-bot: the route always gives GitHub's runner.
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: a test written from a report, never on a shared runner (#287)
     timeout-minutes: 45
     permissions:
       contents: read
@@ -239,35 +329,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           persist-credentials: false
-      # The one issue it closes, and whether its PRD names a way at all.
-      - name: The issue it closes
-        id: issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
-          if [ "$(wc -w <<<"$issues")" -ne 1 ]; then echo "It closes ${issues:-no issue}, not exactly one: G7 leaves it to a person."; exit 0; fi
-          echo "issue=$issues" >> "$GITHUB_OUTPUT"
-          gh issue view "$issues" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
-          if grep -q '^Reproduction way: ' "$RUNNER_TEMP/body.md"; then echo "way=yes" >> "$GITHUB_OUTPUT"; fi
       # Nothing of the repository's runs in this job but the way's own
       # setup, from the sealed PRD (the commands the reproduction ran,
       # written in the base's configuration), as the pull request's own
       # checks run its tools, and then the test, confined.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.issue.outputs.issue != ''
         with:
           repository: DiluxOne/.github
           ref: ${{ inputs.central-ref || job.workflow_sha }}
           path: .dx-central
           persist-credentials: false
       - name: The organisation's configuration (#197)
-        if: steps.issue.outputs.issue != ''
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+      # The one issue it closes, and whether its PRD names a way at all.
+      - name: The issue it closes
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+        run: |
+          set -euo pipefail
+          issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
+          # #1605: the one GitHub did not link it to.
+          if [ -z "$issues" ]; then issues=$(python3 .dx-central/scripts/autopilot.py closing-issue); fi
+          if [ "$(wc -w <<<"$issues")" -ne 1 ]; then echo "It closes ${issues:-no issue}, not exactly one: G7 leaves it to a person."; exit 0; fi
+          echo "issue=$issues" >> "$GITHUB_OUTPUT"
+          gh issue view "$issues" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          if grep -q '^Reproduction way: ' "$RUNNER_TEMP/body.md"; then echo "way=yes" >> "$GITHUB_OUTPUT"; fi
       # The way, from the PRD of the one issue it closes (scripts/repro-lane.py
       # evidence). G7 checks that PRD against its seal and the test's
       # SHA-256 at the head itself; this job only runs the test.
@@ -310,7 +400,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.run.outcome == 'success'
         with:
-          name: repro-junit-${{ github.event.pull_request.head.sha }}
+          name: repro-junit-${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           path: ${{ runner.temp }}/repro/junit.xml
           retention-days: 3
           if-no-files-found: ignore
@@ -318,21 +408,31 @@ jobs:
 
   decide:
     name: Auto-merge decision
-    runs-on: ${{ vars.DX_RUNNER_HEAVY != '' && !((github.event.pull_request.user.login == vars.DX_BOT_LOGIN && (startsWith(github.event.pull_request.head.ref, 'test/repro-issue-') || (contains(github.event.pull_request.head.ref, '/') && contains(github.event.pull_request.head.ref, '-the-bug-reproduced-from-')))) || (github.event.issue.user.login == vars.DX_BOT_LOGIN && (github.event.issue.pull_request || startsWith(github.event.issue.title, 'The bug reproduced from ')))) && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 5
+    # #1533: GitHub's 5xx that gh-wait.sh gave up on is noted as its rate
+    # limit is (DX_RATE_NOTE): the `rate-limited` job and the sweep run
+    # this job again, and no person is asked.
+    env:
+      DX_SERVER_NOTE: "1"
     # After the optional `repro` job, skipped for every other pull request
     # (#257, scripts/needs-chain.py).
     needs: repro
-    if: "!cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+    if: "!cancelled() && (github.event_name == 'pull_request' || inputs.pr != '') && (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository)"
     # checks: the head's check runs, which G7 reads with the job's own token
     # (#842): a criterion's test counts once its required check passed.
     permissions:
       contents: read
       checks: read
+    # #1533: a reset of GitHub's API rate limit past this job's time, for
+    # the `rate-limited` job; the engine it ran under, for that job's scripts.
+    outputs:
+      rate-limited: ${{ steps.rate.outputs.reset }}
+      engine: ${{ steps.engine.outputs.ref }}
     steps:
       - name: App token
         id: bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -349,9 +449,9 @@ jobs:
       # (rereview: `review:full` and an edit of its body).
       - name: App token (a round or a review, #1345)
         id: round-bot
-        if: contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+        if: (contains(github.event.pull_request.labels.*.name, 'autopilot') || contains(format(',{0},', inputs.labels), ',autopilot,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -387,12 +487,26 @@ jobs:
           echo "The engine's scripts: $ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
+      # GitHub's API rate limit (#1533, as #925 for the autopilot's jobs): gh
+      # waits for its reset within this job's time (scripts/gh-wait.sh),
+      # before the job's first gh, the Python scripts' calls included; a
+      # reset past it is noted in DX_RATE_NOTE, and merge-method.py `person`
+      # and `failed` then write nothing: a run the limit stopped is no
+      # decision.
+      - name: The waiting gh (#1533)
+        env:
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+          TIMEOUT: 5
+        run: |
+          if test -f "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh"; then bash "$RUNNER_TEMP/dx-engine-own/scripts/gh-wait.sh" --install "$TIMEOUT"
+          else echo "::warning::The engine's scripts could not be fetched: this job's calls do not wait on the API's rate limit."; fi
+
       # The JUnit report of the repro job's run (#397): data, read below.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.repro.outputs.ran == 'yes'
         continue-on-error: true
         with:
-          name: repro-junit-${{ github.event.pull_request.head.sha }}
+          name: repro-junit-${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           path: ${{ runner.temp }}/repro-junit
 
       # A pull request the autopilot opened is decided by the autonomy
@@ -407,12 +521,12 @@ jobs:
         id: autopilot
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          LABELS: ${{ (inputs.labels || join(github.event.pull_request.labels.*.name, ',')) }}
+          AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
+          BASE: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
@@ -429,8 +543,8 @@ jobs:
           # #842: the head's check runs (the job's token, `checks: read`),
           # the base branch's rules, and the title's type.
           CHECKS_TOKEN: ${{ github.token }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          TITLE: ${{ (inputs.title || github.event.pull_request.title) }}
           # #1421 C6: the engine-merge App, whose check main's ruleset must
           # require before G7 here turns on the merge of a control change.
           ENGINE_MERGE_APP_ID: ${{ vars.DX_ENGINE_MERGE_APP_ID }}
@@ -460,10 +574,15 @@ jobs:
           person() {
             mismatch=false
             [ "$1" != "the description does not match the code" ] || mismatch=${DESCRIPTION_MISMATCH:-false}
-            DESCRIPTION_MISMATCH="$mismatch" WHY="$1" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."
+            DESCRIPTION_MISMATCH="$mismatch" WHY="$1" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $1."
             exit 0
           }
           issues=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(" ")')
+          # #1605: GitHub may not have linked the autopilot's own to its
+          # issue: then the one its body and its branch both name.
+          if [ -z "$issues" ]; then
+            issues=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" closing-issue) || person "the issue it closes could not be read"
+          fi
           if [ "$(wc -w <<<"$issues")" -ne 1 ]; then person "it closes ${issues:-no issue}, not exactly one"; fi
           issue=$issues
           gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
@@ -681,8 +800,8 @@ jobs:
       # a token of its own, since that needs issues: write.
       - name: App token (a revert's issue)
         id: revert-bot
-        if: contains(github.event.pull_request.labels.*.name, 'revert') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'revert/') && steps.autopilot.outputs.handled != 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: (contains(github.event.pull_request.labels.*.name, 'revert') || contains(format(',{0},', inputs.labels), ',revert,')) && (inputs.author || github.event.pull_request.user.login) == vars.DX_BOT_LOGIN && startsWith((inputs.head-ref || github.event.pull_request.head.ref), 'revert/') && steps.autopilot.outputs.handled != 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
@@ -697,13 +816,13 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           ISSUE_TOKEN: ${{ steps.revert-bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
+          PR_URL: ${{ (inputs.pr != '' && format('{0}/{1}/pull/{2}', github.server_url, github.repository, inputs.pr) || github.event.pull_request.html_url) }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
@@ -754,7 +873,7 @@ jobs:
             PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           else
-            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $why."
           fi
           # The issue's one comment: the action and its URL while the revert
           # waits for a person; once it no longer does, it says so.
@@ -778,10 +897,10 @@ jobs:
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true'
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
         run: |
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
@@ -807,7 +926,7 @@ jobs:
           echo "label=$held" >> "$GITHUB_OUTPUT"
           if [ -n "$held" ]; then
             gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
-            WHY="it closes an issue labelled $held" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central-held/scripts/merge-method.py" person 2>/dev/null || echo "A human merges this one: it closes an issue labelled $held."
+            WHY="it closes an issue labelled $held" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central-held/scripts/merge-method.py" person 2>/dev/null || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: it closes an issue labelled $held."
           fi
 
       # A release pull request (#247): the decision to publish was taken when
@@ -824,10 +943,10 @@ jobs:
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.held.outputs.label == ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          PR_AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           BLOCKING: ${{ inputs.blocking }}
@@ -855,7 +974,7 @@ jobs:
           export POLICY_REF; POLICY_REF=$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)
           DECIDED=withdrawn HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null \
             || { echo "::error::#$PR's merge decision could not be withdrawn on the receipts; a human merges this one."; exit 1; }
-          person() { WHY="$1" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $1."; exit 0; }
+          person() { WHY="$1" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $1."; exit 0; }
           [ "$(tr '[:upper:]' '[:lower:]' <<<"${DX_AUTOPILOT:-}")" != off ] || person "DX_AUTOPILOT is off"
           [ "$PR_AUTHOR" = "$DX_BOT_LOGIN" ] || person "the release pull request was not opened by $DX_BOT_LOGIN"
           [ "$BLOCKING" = false ] || person "the review is blocking"
@@ -904,18 +1023,22 @@ jobs:
       # DiluxOne/.github its issue names holds, no job changes its
       # permissions or secrets, the review does not block and its
       # description is true, within the lane's caps. Any other pull request
-      # goes on to the usual decision.
+      # goes on to the usual decision. Before that, the lane's verdict on
+      # the issue is read again (autonomy.py lane-settle, #1532): an issue
+      # the lane accepts now is accepted on the receipts (DECIDED=policy,
+      # as issue-accepted.yml writes it), so no maintainer is asked for it;
+      # a compare that cannot be read writes nothing.
       - name: A sync run's pull request
         id: lane
         if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.held.outputs.label == ''
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
-          PR: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          PR_AUTHOR: ${{ (inputs.author || github.event.pull_request.user.login) }}
+          HEAD_REF: ${{ (inputs.head-ref || github.event.pull_request.head.ref) }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
+          BASE_SHA: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
           RISK: ${{ inputs.risk }}
@@ -942,6 +1065,39 @@ jobs:
           else
             rc=1; why="the repository's .github/autonomy.yml could not be read"
           fi
+          # #1532: the lane's verdict on the issue, read again now: an issue
+          # the lane refused when it was labelled (its commit's compare not
+          # yet readable) and accepts now is accepted on the receipts, so no
+          # maintainer is asked to accept it by hand. A compare that cannot
+          # be read writes nothing and is never said "not merged"; a lane
+          # decision already in force is not written again; a central-ref
+          # without lane-settle skips this.
+          if [ "$rc" = 0 ] && grep -q '^def settle' "$RUNNER_TEMP/central/scripts/autonomy.py"; then
+            settled=$(NUMBER=$issues REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 "$RUNNER_TEMP/central/scripts/autonomy.py" lane-settle) || settled='{"act":"unread","why":"the lane could not be asked"}'
+            act=$(jq -r '.act // ""' <<<"$settled" 2>/dev/null) || act=""
+            settle_why=$(jq -r '.why // ""' <<<"$settled" 2>/dev/null) || settle_why=""
+            if [ "$act" = accept ]; then
+              lane_rc=0
+              NUMBER=$issues python3 "$RUNNER_TEMP/central/scripts/receipts.py" lane >/dev/null 2>&1 || lane_rc=$?
+              if [ "$lane_rc" = 1 ]; then
+                evidence=$(jq -c --arg label "lane:$lane" --arg pr "$PR" '{label: $label, pull_request: ($pr | tonumber), verdict: .act, why: .why}' <<<"$settled")
+                if NUMBER=$issues LANE="$lane" DECIDED=policy POLICY_REF="$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)" EVIDENCE_JSON="$evidence" \
+                     python3 "$RUNNER_TEMP/central/scripts/receipts.py" lane-decision >/dev/null; then
+                  echo "#$issues: $settle_why; the lane's decision is on the receipts now."
+                else
+                  echo "::warning::#$issues: $settle_why, but the lane's decision could not be written on the receipts; the next decision tries again."
+                fi
+              elif [ "$lane_rc" = 0 ]; then
+                echo "#$issues: the lane's decision is already in force."
+              else
+                echo "::warning::#$issues: the receipts could not be read; the lane's decision is not written, the next decision tries again."
+              fi
+            elif [ "$act" = unread ]; then
+              echo "::warning::#$issues: the commit it names could not be read; the next decision tries again ($settle_why)."
+            elif [ "$act" = refuse ]; then
+              echo "#$issues: the lane does not accept it: $settle_why."
+            fi
+          fi
           if [ "$rc" = 0 ]; then
             why=$(NUMBER=$issues REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 "$RUNNER_TEMP/central/scripts/autonomy.py" lane-merge) || rc=$?
           fi
@@ -964,20 +1120,131 @@ jobs:
             PR="$PR" HEAD="$HEAD_SHA" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
             echo "Auto-merge enabled by policy: $why."
           elif [ "$rc" = 1 ]; then
-            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $why."
           else
             echo "::error::The lane's decision failed (exit $rc); a human merges this one."; exit 1
           fi
 
-      - name: Enable or disable
-        if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.lane.outputs.handled != 'true' && steps.held.outputs.label == ''
+      # Dependabot's pull request of a product (#1467), decided on evidence
+      # as the autopilot's is (scripts/autopilot.py dependabot-decide, the
+      # header): its type from its own signed commits, read from GitHub's
+      # API with the token this job already has. Nothing of the pull request
+      # runs here: git objects are only read. Exit 2, not decided here (the
+      # autopilot is off): the usual decision below. A read that fails
+      # leaves the merge to a person or stops the step, auto-merge off.
+      - name: A Dependabot pull request
+        id: dependabot
+        if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.lane.outputs.handled != 'true' && steps.held.outputs.label == '' && github.repository != 'DiluxOne/.github' && github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.event.pull_request.head.ref, 'dependabot/') && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+          SWITCH: ${{ inputs.enabled }}
+          TRUSTED: ${{ inputs.trusted }}
+          BLOCKING: ${{ inputs.blocking }}
+          DESCRIPTION_OK: ${{ inputs.description-ok }}
+          DESCRIPTION_MISMATCH: ${{ inputs.description-mismatch }}
+          CHECKS_TOKEN: ${{ github.token }} # the head's check runs, `checks: read`
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          # Off first: if anything below fails, nothing stays set to merge.
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
+          { git init -q "$RUNNER_TEMP/central" && dx_retry git -C "$RUNNER_TEMP/central" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central"/scripts/config-overlay.sh "$RUNNER_TEMP/central"; }; }
+          # #804: a decision in force is withdrawn before this is decided again.
+          export POLICY_REF; POLICY_REF=$(git -C "$RUNNER_TEMP/central" rev-parse HEAD)
+          DECIDED=withdrawn python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null \
+            || { echo "::error::#$PR's merge decision could not be withdrawn on the receipts; a human merges this one."; exit 1; }
+          # No round of the autopilot corrects Dependabot's description, so
+          # the board never waits on one (DESCRIPTION_MISMATCH=false).
+          person() {
+            echo "handled=true" >> "$GITHUB_OUTPUT"
+            DESCRIPTION_MISMATCH=false WHY="$1" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $1."
+            exit 0
+          }
+          d="$RUNNER_TEMP/dependabot"; mkdir -p "$d"
+          # The repository's own autonomy policy: none only when it is not there.
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$d/autonomy.yml" 2>"$d/err"; then
+            grep -qE '404|Not Found' "$d/err" || person "the repository's .github/autonomy.yml could not be read"
+            : > "$d/autonomy.yml"
+          fi
+          # Its commits, whose authors, signatures and update types decide:
+          # unread is no commit, a person's.
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits?per_page=100" --paginate --jq '.[] | {sha, author: {login: .author.login}, committer: {login: .committer.login}, commit: {message: .commit.message, verification: {verified: .commit.verification.verified}}} | tojson' > "$d/commits" || : > "$d/commits"
+          # Who pushed its branch: a commit's author is written by whoever
+          # commits, a push's actor by GitHub. Unread is a person's too.
+          gh api "repos/$GITHUB_REPOSITORY/activity?per_page=100&ref=$(jq -rn --arg r "refs/heads/$HEAD_REF" '$r | @uri')" --jq '.[] | {after, actor: {login: .actor.login}} | tojson' > "$d/pushes" || : > "$d/pushes"
+          # Every file, a renamed one's old path too.
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > "$d/files"
+          if [ "$(wc -l < "$d/files")" -ge 3000 ]; then person "the file list may be cut at the API's 3000"; fi
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$d/labels"
+          # What it widens (scripts/no-widening.py) and the sensitive code of
+          # its kind it touches (scripts/surface.py --sensitive), read from
+          # git objects as the autopilot's step reads them: not knowing holds.
+          echo unknown > "$d/widening"; echo unknown > "$d/sensitive"
+          if dx_retry git clone -q --filter=blob:none --no-checkout "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$d/repo" \
+             && git -C "$d/repo" fetch -q origin "$BASE" "$HEAD"; then
+            # Exit 0 is nothing, 1 the lines it says, anything else unknown.
+            read_git() { local out=$1 rc=0; shift; (cd "$d/repo" && REPO_AUTONOMY="$d/autonomy.yml" python3 "$@") > "$out" || rc=$?; case $rc in 0) : > "$out" ;; 1) [ -s "$out" ] || echo unknown > "$out" ;; *) echo unknown > "$out" ;; esac; }
+            read_git "$d/widening" "$RUNNER_TEMP/central/scripts/no-widening.py" check "$BASE" "$HEAD" human-issue
+            kinds=$(yq -r ".repos[\"${GITHUB_REPOSITORY#*/}\"] | select(. != null) | (.kinds // []) | map(.kind) | join(\" \")" "$RUNNER_TEMP/central/repos.yml" 2>/dev/null || echo "?")
+            listed=$(yq -r ".repos | has(\"${GITHUB_REPOSITORY#*/}\")" "$RUNNER_TEMP/central/repos.yml" 2>/dev/null || echo false)
+            if [ "$listed" = true ] && [ "$(wc -w <<<"$kinds")" -le 1 ] && [ "$kinds" != "?" ]; then
+              if [ -z "$kinds" ] || [ ! -f "$RUNNER_TEMP/central/kinds/$kinds/surface.yml" ]; then : > "$d/sensitive"
+              else read_git "$d/sensitive" "$RUNNER_TEMP/central/scripts/surface.py" --sensitive "$kinds" "$BASE" "$HEAD"; fi
+            fi
+          fi
+          # The first review's record and the second's (#1391), at this head.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --paginate > "$d/comments.json"
+          record() {
+            jq -r --arg mark "<!-- $1 -->" '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith($mark))) | .body' "$d/comments.json" \
+              | grep -oP "<!-- $1-record \K.*(?= -->)" | tail -1 | jq -c --arg head "$HEAD" 'select(.sha == $head)' 2>/dev/null || true
+          }
+          record dx-review > "$d/review.json"; record dx-second-review > "$d/second.json"
+          # The head's checks and the base's required ones (#842): unread is none.
+          GH_TOKEN="$CHECKS_TOKEN" gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs?per_page=100" --paginate 2>/dev/null \
+            | jq -c '.check_runs[] | {name, status, conclusion, id, started_at, check_suite: {id: .check_suite.id}}' > "$d/checks" || : > "$d/checks"
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/$(jq -rn --arg b "$BASE_REF" '$b | @uri')?per_page=100" --paginate 2>/dev/null | jq -c '.[]' > "$d/required" || : > "$d/required"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&per_page=100" --paginate 2>/dev/null | jq -c '.workflow_runs[] | {path, check_suite_id}' > "$d/runs" || : > "$d/runs"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/review-policy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$d/review-policy.yml" 2>/dev/null || : > "$d/review-policy.yml"
+          rc=0
+          why=$(REPO_AUTONOMY="$d/autonomy.yml" COMMITS="$d/commits" PUSHES="$d/pushes" FILES="$d/files" PR_LABELS="$d/labels" WIDENING="$d/widening" SENSITIVE="$d/sensitive" \
+                CRITERIA_VERDICT="$d/review.json" SECOND_REVIEW="$d/second.json" HEAD_CHECKS="$d/checks" REQUIRED_CHECKS="$d/required" HEAD_RUNS="$d/runs" \
+                TEST_FIRST_POLICY="$d/review-policy.yml" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" dependabot-decide) || rc=$?
+          case $rc in
+            0) ;;
+            1)
+              # A description edited after the review is not a wrong one (#1318).
+              [ "$why" != "the description does not match the code" ] || [ "$DESCRIPTION_MISMATCH" = true ] || why="the description changed after the review"
+              person "${why:-the decision could not be made}" ;;
+            2) echo "handled=false" >> "$GITHUB_OUTPUT"; echo "$why"; exit 0 ;;
+            *) echo "::error::The decision on Dependabot's pull request failed (exit $rc); a human merges this one."; exit 1 ;;
+          esac
+          echo "handled=true" >> "$GITHUB_OUTPUT"
+          # The decision on the receipts first (#804): a write that fails
+          # enables nothing.
+          DECIDED=policy RULE="scripts/autopilot.py#dependabot-decide" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null
+          body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
+          # Tied to the head decided on: a later push merges nothing until it is decided again.
+          PR="$PR" HEAD="$HEAD" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
+          echo "Auto-merge enabled: $why."
+
+      - name: Enable or disable
+        if: steps.autopilot.outputs.handled != 'true' && steps.revert.outputs.handled != 'true' && steps.release.outputs.handled != 'true' && steps.lane.outputs.handled != 'true' && steps.dependabot.outputs.handled != 'true' && steps.held.outputs.label == ''
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          HEAD_SHA: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
           CENTRAL_REF: ${{ steps.engine.outputs.ref || inputs.central-ref || job.workflow_sha }}
           SWITCH: ${{ inputs.enabled }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_REF: ${{ (inputs.base-ref || github.event.pull_request.base.ref) }}
           RISK: ${{ inputs.risk }}
           COMPLEXITY: ${{ inputs.complexity }}
           FLOOR: ${{ inputs.floor }}
@@ -1018,5 +1285,89 @@ jobs:
             # #1282: the board says a person merges it (merge-method.py person); a
             # central that cannot be fetched leaves only the line.
             test -f "$RUNNER_TEMP/central/scripts/merge-method.py" || { git init -q "$RUNNER_TEMP/central" && dx_retry git -C "$RUNNER_TEMP/central" fetch -q --depth 1 https://github.com/DiluxOne/.github "$CENTRAL_REF" && git -C "$RUNNER_TEMP/central" checkout -q FETCH_HEAD && { test ! -f "$RUNNER_TEMP/central"/scripts/config-overlay.sh || bash "$RUNNER_TEMP/central"/scripts/config-overlay.sh "$RUNNER_TEMP/central"; }; } || true
-            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || echo "A human merges this one: $why."
+            WHY="$why" HEAD="$HEAD_SHA" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" person || [ -s "${DX_RATE_NOTE:-}" ] || echo "A human merges this one: $why."
+          fi
+
+      # GitHub's API rate limit (#1533): a reset past this job's time, for
+      # the `rate-limited` job, kept to 12 digits.
+      - name: The rate limit's reset (#1533)
+        id: rate
+        if: always()
+        run: |
+          f="${DX_RATE_NOTE:-}"
+          if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
+
+  # --- GitHub's API rate limit: the board, once the limit reset (#1533) -----
+  # The decision gave up on a reset past its own time: scripts/gh-wait.sh
+  # noted it with no API call, and merge-method.py wrote no person's merge
+  # and no failure. This job sleeps until that reset, then, with a fresh
+  # limit and a fresh token, writes `rate_limited=<reset>`,
+  # `rate_limited_head` and `rate_limited_job=decision` on the pull
+  # request's board (merge-method.py rate-limited), and nothing else: no
+  # `needs-human`, no label. The hourly sweep (autopilot-sweep.yml, `sweep
+  # pr-rate-limited`) runs the decision again once.
+  rate-limited:
+    name: Auto-merge decision · left to the rate limit
+    needs: decide
+    if: ${{ always() && (github.event_name == 'pull_request' || inputs.pr != '') && (inputs.pr != '' || github.event.pull_request.head.repo.full_name == github.repository) && needs.decide.outputs.rate-limited != '' }}
+    runs-on: ubuntu-latest # fresh: it holds the key, and sleeps on no shared runner (#287)
+    timeout-minutes: 80
+    permissions: {}
+    steps:
+      - name: The organisation's scripts
+        env:
+          REF: ${{ needs.decide.outputs.engine || inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      # No API call before the reset.
+      - name: Until the limit resets
+        id: reset
+        env:
+          RESETS: ${{ needs.decide.outputs.rate-limited }}
+        run: |
+          set -euo pipefail
+          at=0
+          for r in $RESETS; do case $r in *[!0-9]*|?????????????*) ;; *) [ "$r" -le "$at" ] || at=$r ;; esac; done
+          echo "at=$at" >> "$GITHUB_OUTPUT"
+          bash .dx-central/scripts/gh-wait.sh --until "$at"
+
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read # the board's seal row (receipts branch)
+          permission-pull-requests: write # the pull request's board
+
+      - name: The waiting gh (#1533)
+        env:
+          TIMEOUT: 80
+        run: bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      - name: The pull request's board
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ (inputs.pr || github.event.pull_request.number) }}
+          HEAD: ${{ (inputs.head-sha || github.event.pull_request.head.sha) }}
+          RESET: ${{ steps.reset.outputs.at }}
+          JOB: decision
+        run: python3 .dx-central/scripts/merge-method.py rate-limited
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
           fi

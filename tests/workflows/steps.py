@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -27,7 +28,8 @@ EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 TOKEN = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|,|'[^']*'|[A-Za-z_][A-Za-z0-9_.*-]*)")
 
 
-FUNCS = {"contains": lambda seq, x: x in seq, "startsWith": lambda s, p: s.startswith(p),
+FUNCS = {"format": lambda f, *a: re.sub(r"\{(\d+)\}", lambda m: str(a[int(m.group(1))]), f),
+         "contains": lambda seq, x: x in seq, "startsWith": lambda s, p: s.startswith(p),
          "toJSON": lambda v: json.dumps(v), "fromJSON": json.loads, "cancelled": lambda: False, "always": lambda: True}
 
 
@@ -53,9 +55,11 @@ def evaluate(expr, ctx):
     return eval("".join(out), {"__builtins__": {}, **FUNCS})
 
 # The stub every recorded command is: it writes its argv as one JSON line,
-# then runs the body the test gave it, with the same arguments.
+# then runs the body the test gave it, with the same arguments. It writes
+# with this Python by its path: a stub of `python3` is first on PATH, and one
+# that looked `python3` up would call itself without end.
 STUB = """#!/usr/bin/env bash
-python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "{name}" "$@" >> "$DX_CALLS"
+"{python}" -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "{name}" "$@" >> "$DX_CALLS"
 {body}
 """
 
@@ -117,9 +121,32 @@ def step(wf, key, job=None):
     return found[0]
 
 
+# #1610: a reusable's field of the pull request, from its input or its event.
+INPUT_OR_EVENT = re.compile(r"\(inputs\.[A-Za-z0-9_-]+ \|\| [A-Za-z0-9_.*-]+\)")
+
+
+class _Absent(dict):
+    """EXPRS as `evaluate`'s context: a path it does not name is ''."""
+    def __contains__(self, key):
+        return True
+
+    def __missing__(self, key):
+        return ""
+
+
 def expand(text, exprs):
-    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent)."""
-    return EXPR.sub(lambda m: str(exprs.get(m.group(1), "")), str(text))
+    """TEXT with each `${{ expr }}` replaced by EXPRS[expr] ('' when absent);
+    one of a reusable's fields of the pull request (#1610: `(inputs.pr ||
+    github.event.pull_request.number)`) that EXPRS does not name is read from
+    the paths it names."""
+    def one(m):
+        if m.group(1) in exprs:
+            return str(exprs[m.group(1)])
+        if not INPUT_OR_EVENT.fullmatch(m.group(1)):
+            return ""
+        got = evaluate(m.group(1), _Absent(exprs))
+        return "" if got is None or got == "" else str(got)
+    return EXPR.sub(one, str(text))
 
 
 class Ran:
@@ -168,7 +195,7 @@ def run(s, tmp_path, env=None, stubs=None, exprs=None, files=None, central=True)
         (work / rel).write_text(text, encoding="utf-8")
     for name, body in (stubs or {}).items():
         path = bin_dir / name
-        path.write_text(STUB.format(name=name, body=body), encoding="utf-8")
+        path.write_text(STUB.format(name=name, body=body, python=sys.executable), encoding="utf-8")
         path.chmod(0o755)
     calls, output = tmp_path / "calls.jsonl", tmp_path / "output"
     calls.write_text("")

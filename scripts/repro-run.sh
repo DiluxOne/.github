@@ -49,7 +49,8 @@
 #                              the working tree's vendor/ when REF has none
 #                              (installed by the caller, as the run job of
 #                              issue-repro.yml does) and its .dx-central/
-#                              (#409); SPEC or REPRO_SPEC,
+#                              (#409), and beside it each folder of BESIDE
+#                              (#1506, the plugins it requires); SPEC or REPRO_SPEC,
 #                              THEME or REPRO_THEME; TEST_REF (default REF),
 #                              the ref the test file is read from, placed at
 #                              its own path over REF's copy: the "Test
@@ -440,6 +441,23 @@ overlay_support() {
   [ "${#paths[@]}" -eq 0 ] || git archive --format=tar "$TEST_REF" -- "${paths[@]}" | tar -x -C "$tree"
 }
 
+# The plugins the plugin requires (#1506, `requires-plugins-from`), which
+# the caller fetched into BESIDE (scripts/required-plugins.sh beside: one
+# folder per repository): each copied into the tree's temporary parent,
+# beside the tree, so `../<repo>` (a Pro plugin's .wp-env.json) is there when
+# the way's setup starts wp-env. Never over the tree's own folder; nothing
+# when BESIDE is empty or unset.
+beside() {
+  local parent=$1 own=$2 f name
+  [ -n "${BESIDE:-}" ] && [ -d "$BESIDE" ] || return 0
+  for f in "$BESIDE"/*/; do
+    [ -d "$f" ] || continue
+    name=$(basename -- "$f")
+    [ "$name" != "$own" ] && [ ! -e "$parent/$name" ] || continue
+    cp -a "$f" "$parent/$name"
+  done
+}
+
 run_ref() {
   local ref=$1 path=$2 dir=${3:-} tmp base tree rc=0 work=$PWD keep=yes
   case "$path" in /* | *..* | "") echo "::error::Not a test path: $path" >&2; return 2 ;; esac
@@ -460,6 +478,7 @@ run_ref() {
   # The organisation's files a way's setup reads (the browser way copies its
   # Playwright configuration from them): left out by git archive (#409).
   if [ -d "$work/.dx-central" ] && [ ! -e "$tree/.dx-central" ]; then cp -a "$work/.dx-central" "$tree/.dx-central"; fi
+  beside "$base" "${tree##*/}"
   (cd "$tree" && TEST=$path run "$tmp" "$dir") || rc=$?
   discard "$tmp" "$base"
   [ "$keep" = yes ] || discard "$dir"
@@ -545,6 +564,12 @@ self_test() {
   if [ "$got" = "outcome=passed" ]; then echo "ok   #1136 run-ref runs the way in the folder TREE_NAME names"; else echo "FAIL #1136 run-ref's TREE_NAME folder ($got)"; fail=1; fi
   got=$(RUNNER_TEMP=$rt TREE_NAME='../x' DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.run = ("[ \"$(basename \"$PWD\")\" = repo ] && " + .run)' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
   if [ "$got" = "outcome=passed" ]; then echo "ok   #1136 a TREE_NAME that is no plain name keeps the checkout's"; else echo "FAIL #1136 an unsafe TREE_NAME ($got)"; fail=1; fi
+  # #1506: BESIDE's folders beside the tree (never over it), none without it.
+  mkdir -p "$d/beside/free-plugin" "$d/beside/repo" && printf 'f\n' > "$d/beside/free-plugin/free.php" && printf 'p\n' > "$d/beside/repo/planted"
+  got=$(RUNNER_TEMP=$rt BESIDE="$d/beside" DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.setup += ["test -f ../free-plugin/free.php && test ! -e planted"]' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
+  if [ "$got" = "outcome=passed" ]; then echo "ok   #1506 run-ref puts BESIDE's folders beside the tree, never over it"; else echo "FAIL #1506 run-ref with BESIDE ($got)"; fail=1; fi
+  got=$(RUNNER_TEMP=$rt BESIDE= DX_REPRO_UNCONFINED=1 SPEC=$(jq -c '.setup += ["[ \"$(ls -A ..)\" = repo ]"]' <<<"$spec_ref") GITHUB_OUTPUT='' run_ref HEAD tests/repro/issue-1.spec.ts 2>/dev/null | grep '^outcome=' | tail -1)
+  if [ "$got" = "outcome=passed" ]; then echo "ok   #1506 run-ref with no BESIDE: the tree alone in its parent"; else echo "FAIL #1506 run-ref with no BESIDE ($got)"; fail=1; fi
   if [ "$(tree_name /x/diluxone-users)|$(tree_name /)" = "diluxone-users|tree" ]; then echo "ok   #1072 the tree's folder takes the checkout's name, or tree"; else echo "FAIL #1072 tree_name"; fail=1; fi
   # #734: TEST_REF, the test of another commit (the head) against REF's
   # tree (the base), placed at its own path over REF's copy.
