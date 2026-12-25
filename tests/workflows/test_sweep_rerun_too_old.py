@@ -67,7 +67,7 @@ class GitHub:
         return [a for a in self.asked if any(what in str(x) for x in a)]
 
 
-def apply(gh, steps, state={}, renew=True):
+def apply(gh, steps, state={}, renew=True, head=HEAD):
     """head_checks_apply with a board writer and STATE, the board it read
     (an empty one by default; None, a writer passed without a board read)."""
     writes = []
@@ -76,7 +76,7 @@ def apply(gh, steps, state={}, renew=True):
     extra = dict({"state": state} if state is not None else {}, **({} if renew else {"renew": False}))
     takes = inspect.signature(ap.head_checks_apply).parameters
     assert all(k in takes for k in extra), f"head_checks_apply takes no {sorted(set(extra) - set(takes))}"
-    failed = ap.head_checks_apply("o/r", 5, 7, HEAD, steps, call=gh, board=lambda *a, **k: writes.append((a, k)), **extra)
+    failed = ap.head_checks_apply("o/r", 5, 7, head, steps, call=gh, board=lambda *a, **k: writes.append((a, k)), **extra)
     return failed, writes
 
 
@@ -165,7 +165,7 @@ def test_c1_never_a_push_when_the_board_is_unknown(monkeypatch, capsys):
 
 def test_c1_the_empty_commit_only_on_the_head_that_was_read():
     gh = GitHub({"actions/jobs/2/rerun": TOO_OLD, "update-branch": UP_TO_DATE})
-    failed = ap.head_checks_apply("o/r", 5, 7, "c" * 40, steps_of(red("unit", 2)), call=gh, board=lambda *a, **k: None, state={})
+    failed, writes = apply(gh, steps_of(red("unit", 2)), head="c" * 40)
     assert failed == [] and not gh.posted("git/commits") and not gh.posted("git/refs"), gh.asked
 
 
