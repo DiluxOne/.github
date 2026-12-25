@@ -147,11 +147,12 @@ runs:
         # The CLI, installed here into a home of its own and called by its
         # full path: never a `claude` the checkout or an earlier step put on
         # PATH. When it cannot be had, no call is made and the job goes on
-        # with the first token, as before.
+        # with the first token, as before. The installer is downloaded code:
+        # it runs with no token in its environment.
         cli="$work/home/.local/bin/claude"
         if [ "${#loaded[@]}" -gt 0 ] && [ ! -x "$cli" ]; then
           for t in 1 2 3; do
-            if HOME="$work/home" PATH=/usr/bin:/bin timeout 120 /bin/bash -c "set -o pipefail; /usr/bin/curl -fsSL https://claude.ai/install.sh | /bin/bash -s -- $CLI_VERSION" > /dev/null 2>&1 \
+            if env -i HOME="$work/home" PATH=/usr/bin:/bin timeout 120 /bin/bash -c "set -o pipefail; /usr/bin/curl -fsSL https://claude.ai/install.sh | /bin/bash -s -- $CLI_VERSION" > /dev/null 2>&1 \
               && [ -x "$cli" ]; then break; fi
             sleep $((5 * t))
           done

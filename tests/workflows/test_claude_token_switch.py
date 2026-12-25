@@ -119,6 +119,22 @@ def resolve(text, ctx):
     return steps.EXPR.sub(one, str(text))
 
 
+def test_c3_a_job_the_next_token_finished_is_not_reported_as_failed():
+    """Its first model step failed, so the job ends `failure`: the run's end
+    names it only when no repeat finished its work."""
+    wf = steps.workflow("autopilot.yml")
+    for job in ("spec", "work"):
+        assert wf["jobs"][job]["outputs"]["repeated"] == f"${{{{ steps.{job}-next.outcome == 'success' }}}}"
+    failed = [s["env"]["FAILED"] for s in wf["jobs"]["apply"]["steps"] if "FAILED" in (s.get("env") or {})]
+    assert len(failed) == 1
+    base = {"needs.spec.result": "success", "needs.draft.result": "success", "needs.work.result": "success", "needs.work.outputs.outcome": "success",
+            "needs.spec.outputs.repeated": "", "needs.work.outputs.repeated": ""}
+    said = lambda **kw: steps.evaluate(failed[0].strip()[3:-2].strip(), {**base, **{k.replace("__", "."): v for k, v in kw.items()}})
+    for job in ("spec", "work"):
+        assert said(**{f"needs__{job}__result": "failure"}) == job
+        assert said(**{f"needs__{job}__result": "failure", f"needs__{job}__outputs__repeated": "true"}) == ""
+
+
 def test_c4_the_review_goes_on_with_the_next_token(tmp_path):
     assert (ROOT / ".github/actions/claude-token/action.yml").is_file(), "the chooser is a composite action"
     ss = job_steps("claude-review.yml", "review")

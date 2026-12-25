@@ -110,7 +110,7 @@ def test_a_token_that_answers_again_is_used_again_with_nothing_stored(tmp_path):
     assert code == 0 and (out["verdict"], out["name"]) == ("use", NAMES[0])
     # The script writes nowhere but its output and summary: nothing carries over.
     assert sorted(p.name for p in one.iterdir()) == ["out", "probes", "summary"]
-    assert "--state" not in SCRIPT.read_text(encoding="utf-8") and "open(" not in tool().choose.__code__.co_names
+    assert "--state" not in SCRIPT.read_text(encoding="utf-8") and "open" not in tool().choose.__code__.co_names
 
 
 def test_a_refused_credential_is_skipped_and_named_to_replace(tmp_path):

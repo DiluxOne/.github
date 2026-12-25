@@ -57,6 +57,21 @@ def run_action(tmp_path, tokens, api_key=""):
     return ran, (envs.read_text(encoding="utf-8") if envs.exists() else ""), (tmp_path / "summary")
 
 
+def test_c11_the_installer_runs_with_no_token(tmp_path):
+    """The CLI's installer is downloaded code: none of the loaded values, nor
+    the API key, is in its environment."""
+    s, seen, curl = action()["runs"]["steps"][0], tmp_path / "seen.txt", tmp_path / "curl"
+    curl.write_text(f"#!/bin/bash\necho 'env > {seen}'\n", encoding="utf-8")
+    curl.chmod(0o755)
+    assert s["run"].count("/usr/bin/curl") == 1
+    s = dict(s, run=s["run"].replace("/usr/bin/curl", str(curl)).replace("sleep ", "true "))
+    env = {f"TOKEN_{i}": f"sk-ant-oat-{i}" if i < 4 else "" for i in range(1, 11)}
+    env.update(API_KEY="sk-ant-api-key", MODEL="claude-opus-5-5", SKIP="", ACTION_PATH=str(ACTION.parent))
+    ran = steps.run(s, tmp_path, env=env, central=False)
+    assert "PATH=" in seen.read_text(encoding="utf-8"), ran.stdout + ran.stderr
+    assert "sk-ant" not in seen.read_text(encoding="utf-8")
+
+
 def test_c11_no_value_is_printed_and_the_model_gets_one_token(tmp_path):
     a = action()
     run = a["runs"]["steps"][0]["run"]

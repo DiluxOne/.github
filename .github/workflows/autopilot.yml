@@ -1850,6 +1850,9 @@ jobs:
       contents: read
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
+      # The next token finished what the first was refused (#1400): the job
+      # still ends `failure` for its first step, and it is not one.
+      repeated: ${{ steps.spec-next.outcome == 'success' }}
       # The fixed change's Spec was queued by prep (#563): no model ran.
       outcome: ${{ needs.prep.outputs.fixed == 'true' && 'success' || (steps.spec-next.outcome == 'success' || steps.spec-next.outcome == 'failure') && steps.spec-next.outcome || steps.spec.outcome }}
       # #1400: the model's limit with too little time left to go on with
@@ -2778,6 +2781,7 @@ jobs:
       contents: read
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
+      repeated: ${{ steps.work-next.outcome == 'success' }} # as the Spec's (#1400)
       outcome: ${{ needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || (steps.work-next.outcome == 'success' || steps.work-next.outcome == 'failure') && steps.work-next.outcome || steps.work.outcome }}
       # #1400: the model's limit with too little time left to go on with
       # the next token: the end writes a wait that has already passed.
@@ -3884,7 +3888,7 @@ jobs:
           # accepted could not be read and nothing was pushed.
           WHY: ${{ needs.draft.outputs.why || steps.applied.outputs.why }}
           # A job that failed is reported as itself (#561), not as silence.
-          FAILED: ${{ needs.spec.result == 'failure' && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '') && 'work' || '' }}
+          FAILED: ${{ (needs.spec.result == 'failure' && needs.spec.outputs.repeated != 'true') && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '' && needs.work.outputs.repeated != 'true') && 'work' || '' }}
           HELD: ${{ needs.draft.outputs.held || steps.applied.outputs.held }}
           # #1357: the issue is split into parts: no draft, and no stop.
           SPLIT: ${{ needs.draft.outputs.split }}
