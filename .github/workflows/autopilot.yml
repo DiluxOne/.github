@@ -189,7 +189,10 @@ name: Autopilot
 #                   a person (`needs-human`, with a summary).
 #                   Called on `dequeued` (#479, org-pull-request.yml's
 #                   autopilot-queue), for a pull request the merge queue
-#                   dropped: one round, within the same cap, only when a
+#                   dropped, or by the continue the hourly sweep asks for
+#                   on such a drop (#1706, `queue_fix` on its board: GitHub
+#                   never runs a ruleset's required workflow on `dequeued`,
+#                   so in the products it is the sweep's): one round, within the same cap, only when a
 #                   check failed in its last merge group, from the failed
 #                   jobs' log (`autopilot.py queue-failed`, .dx-io/queue.md).
 #                   Each drop is kept on the pull request's board first
@@ -199,7 +202,8 @@ name: Autopilot
 #                   for the check opens in the repository, or its open one
 #                   gets a comment (`autopilot.py queue-bug`), and the
 #                   board says the pull request waits on that bug.
-#                   What the drop was is read from the event (#1348,
+#                   What the drop was is read from the event, or from
+#                   the board the sweep wrote it on (#1348, #1706,
 #                   `autopilot.py queue-back`: its reason, sender and
 #                   head): one with no failed check of its own (another
 #                   pull request's failure, the queue cleared), at the head
@@ -810,20 +814,35 @@ jobs:
             lost_round=$(jq -r '.lost_round.count? // 0 | numbers' <<<"$board_json" 2>/dev/null) || lost_round=0
             [[ "$lost_round" =~ ^[0-9]+$ ]] || lost_round=0
             lost_since=$(jq -r '.lost_round.since? // "" | strings' <<<"$board_json" 2>/dev/null) || lost_since=""
+            # #1706: the merge queue dropped it at this head on a check of
+            # its own, and the hourly sweep asked for this continue
+            # (`queue_fix`, autopilot.py queue-answer): next-step answers
+            # the queue's round, as on `dequeued`.
+            queue_fix=$(jq -c --arg head "$head" '.queue_fix | if type == "object" and .head == $head then . else null end' <<<"$board_json" 2>/dev/null) || queue_fix=null
+            jq -e . >/dev/null 2>&1 <<<"$queue_fix" || queue_fix=null
+            queue_drops=$(jq -c '.queue_drops | arrays' <<<"$board_json" 2>/dev/null) || queue_drops=""
             jq -n --argjson draft "$is_draft" --arg head "$head" --arg merge "$merge_state" --arg labels "$labels" \
               --slurpfile record "$RUNNER_TEMP/record.json" --rawfile body "$RUNNER_TEMP/pr-body.md" --argjson answered "$answered" \
               --argjson checks_failed "$checks_failed" --argjson description_mismatch "$description_mismatch" --arg silent_retry "$silent_retry" \
               --arg refusal_fix_head "$refusal_fix_head" --arg respec_head "$respec_head" \
               --argjson lost_round "$lost_round" --arg lost_since "$lost_since" \
+              --argjson queue_fix "$queue_fix" --argjson queue_drops "${queue_drops:-[]}" \
               '{issue: {state: "OPEN", labels: []}, lane: "checked below", runs: 0,
-                pr: {author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
+                pr: ({author_is_bot: true, draft: $draft, head: $head, merge: ($merge | ascii_downcase), record: ($record[0] // null),
                      labels: ($labels | split(",")), body: $body, answered: $answered, checks_failed: $checks_failed,
                      description_mismatch: $description_mismatch, silent_retry: $silent_retry,
-                     refusal_fix_head: $refusal_fix_head, respec_head: $respec_head, lost_round: $lost_round, lost_since: $lost_since}}' > "$RUNNER_TEMP/state.json"
+                     refusal_fix_head: $refusal_fix_head, respec_head: $respec_head, lost_round: $lost_round, lost_since: $lost_since}
+                    + (if $queue_fix then {dequeued: true, queue_failed: true, queue_drops: $queue_drops} else {} end))}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
                 as=fix; echo "#$PR: $(jq -r .why <<<"$step")"
+                case $(jq -r .action <<<"$step") in queue|queue-bug)
+                  # What the drop was, on one line each, for the steps below.
+                  jq -r '"queue=true", "queue_reason=\(.reason // "" | strings | gsub("[^A-Za-z_]"; ""))",
+                    "queue_sender=\(.sender // "" | strings | gsub("[^A-Za-z0-9\\[\\]_-]"; ""))", "queue_head=\(.head | gsub("[^0-9a-f]"; ""))"' \
+                    <<<"$queue_fix" >> "$GITHUB_OUTPUT" ;;
+                esac
                 [ "$(jq -r '.answered // false' <<<"$step")" != true ] || echo "answered=true" >> "$GITHUB_OUTPUT"
                 # #1377: the round that makes up a lost one reads what was
                 # asked of it, from the lost round's anchor on.
@@ -1059,13 +1078,20 @@ jobs:
           # for a pull request the merge queue dropped. Read from the event,
           # not an input, so the caller on main never names an input the
           # released major lacks.
-          QUEUE: ${{ github.event_name == 'pull_request' && github.event.action == 'dequeued' }}
+          # #1706: or a continue the hourly sweep asked for on such a drop
+          # (`queue_fix` on the pull request's board, the step `what`).
+          QUEUE: ${{ (github.event_name == 'pull_request' && github.event.action == 'dequeued') || steps.what.outputs.queue == 'true' }}
           # #1348: what the drop was, from the `dequeued` event (GitHub's
           # reason, who sent it, the head it dropped), read by
           # `autopilot.py queue-back`; untrusted text, only through env.
           QUEUE_REASON: ${{ github.event.reason }}
           QUEUE_SENDER: ${{ github.event.sender.login }}
           QUEUE_HEAD: ${{ github.event.pull_request.head.sha }}
+          # #1706: the same three from the board, in place of the event's.
+          SWEPT_QUEUE: ${{ steps.what.outputs.queue }}
+          SWEPT_REASON: ${{ steps.what.outputs.queue_reason }}
+          SWEPT_SENDER: ${{ steps.what.outputs.queue_sender }}
+          SWEPT_HEAD: ${{ steps.what.outputs.queue_head }}
           # #820: the commit the calling run checked, so a fix round knows
           # when a newer run superseded it.
           RUN_HEAD: ${{ inputs.head-sha || github.event.pull_request.head.sha }}
@@ -1076,6 +1102,10 @@ jobs:
         run: |
           set -euo pipefail
           export BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
+          # #1706: the event here is the continue's, not the drop's.
+          if [ "${SWEPT_QUEUE:-}" = true ]; then
+            export QUEUE_REASON="$SWEPT_REASON" QUEUE_SENDER="$SWEPT_SENDER" QUEUE_HEAD="$SWEPT_HEAD"
+          fi
           # #1304 C5: every way out that starts no round says why on the
           # item's board (the pull request's, else the issue's; "" as the
           # third argument for the issue's) and what the next step is,
@@ -1393,7 +1423,9 @@ jobs:
               no_round "No continue: $why" "$([[ "$why" == *"cap is"* ]] && echo "a maintainer gives more runs (\`/autopilot more\`), or someone claims the issue" || echo "the autopilot goes on at its next event")"
             fi
           fi
-          if [ "$MODE" = fix ]; then
+          # #1706: the queue's round the sweep's continue asked for passes
+          # the same steps as the one `dequeued` starts.
+          if [ "$MODE" = fix ] || [ "${QUEUE:-}" = true ]; then
             # #820: a run a newer one superseded (the pull request's head
             # moved, or its review was cancelled by a newer run) is no failed
             # review: it waits for the newer run's review, whose own round
@@ -1518,6 +1550,12 @@ jobs:
               fi
             fi
           fi
+          # #1706: this run is that drop's round: a later continue at the
+          # same head is not one.
+          if [ "${SWEPT_QUEUE:-}" = true ]; then
+            ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set queue_fix= >/dev/null \
+              || echo "::warning::#$PR's board: the merge queue's drop could not be cleared."
+          fi
           echo "go=true" >> "$GITHUB_OUTPUT"
       - name: When it starts
         id: when
@@ -1614,7 +1652,8 @@ jobs:
           # of the pipeline that failed at the head, or a review that ended
           # without a verdict (#741: `inputs fix` reads the calling run's
           # jobs, and writes checks.md, which `prompt fix` points at).
-          QUEUE: ${{ github.event_name == 'pull_request' && github.event.action == 'dequeued' }}
+          # #1706: or the drop the hourly sweep read (the step `what`).
+          QUEUE: ${{ (github.event_name == 'pull_request' && github.event.action == 'dequeued') || steps.what.outputs.queue == 'true' }}
           # #924 C3: a review that said the description does not match;
           # #1318 C5: or a continue's round for it, from the review's record.
           DESCRIPTION_OK: ${{ steps.what.outputs.description_mismatch == 'true' && 'false' || inputs.description-ok }}
