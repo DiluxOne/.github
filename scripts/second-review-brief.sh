@@ -127,7 +127,7 @@ for m in re.finditer(r"<!-- dx-second-review-record (\{.*?\}) -->", text):
     if (r.get("blocking") is not False and not str(r.get("summary") or "").strip()
             and not any(v for v in tests.values()) and not any(v is True for v in proves.values())):
         continue
-    lines = [f"Head {line(r["sha"], 40)[:7]}: " + ("does not block" if r.get("blocking") is False else "blocks")]
+    lines = ["Head " + line(r["sha"], 40)[:7] + ": " +("does not block" if r.get("blocking") is False else "blocks")]
     asked = r.get("asked") if isinstance(r.get("asked"), dict) else {}
     lines += [f"- asked: {line(a, 300)}: {line(v, 10)}" for a, v in list(asked.items())[:40]]
     widens = r.get("widens") if isinstance(r.get("widens"), list) else []
