@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.61.0](https://github.com/DiluxOne/.github/releases/tag/v7.61.0) · 2026-12-26
+
+### Features
+
+- a PRD is split among the repositories of a family ([#1700](https://github.com/DiluxOne/.github/pull/1700))
+
 ## [7.60.0](https://github.com/DiluxOne/.github/releases/tag/v7.60.0) · 2026-12-26
 
 ### Features
@@ -15,6 +21,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.60.0 ([#1739](https://github.com/DiluxOne/.github/pull/1739))
 - release v7.59.0 ([#1737](https://github.com/DiluxOne/.github/pull/1737))
 
 ## [7.59.0](https://github.com/DiluxOne/.github/releases/tag/v7.59.0) · 2026-12-25
