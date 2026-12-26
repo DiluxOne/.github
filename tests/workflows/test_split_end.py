@@ -190,7 +190,7 @@ def test_the_sweep_gives_the_end_the_row_s_repository_limits():
     line = next(x for x in sweep.split("\n") if "split.py end" in x and "python3" in x)
     assert 'REPO_AUTONOMY="$conf/autonomy.yml"' in line
     before = sweep[:sweep.index(line)]
-    assert before.rindex('repo_conf "$repo"') > before.rindex("jq '.split.parts?")
+    assert before.rindex('repo_conf "$repo"') > before.rindex("jq -e '.split | type")
 
 
 class PagedReader:

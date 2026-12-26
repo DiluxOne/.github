@@ -360,6 +360,15 @@ def test_only_the_two_reads_are_added_on_the_sweeps_token():
     assert _permissions(app_tokens(jobs["dispatch"])["bot"]) == {"permission-actions": "write", "permission-metadata": "read"}
     assert _permissions(app_tokens(jobs["repos"])["bot"]) == {
         "permission-issues": "read", "permission-pull-requests": "read", "permission-metadata": "read"}
-    # One token per job, the repository it sweeps alone.
-    assert {n: list(app_tokens(j)) for n, j in jobs.items() if app_tokens(j)} == {"dispatch": ["bot"], "repos": ["bot"], "sweep": ["bot"]}
+    # One token per job, the repository it sweeps alone; and, for a split
+    # among a family (#1369), the list read, every repository's metadata
+    # read, and one scoped to the family that orders its parts.
+    assert {n: list(app_tokens(j)) for n, j in jobs.items() if app_tokens(j)} == {
+        "dispatch": ["bot"], "repos": ["bot"], "sweep": ["bot", "famlist", "fammeta", "famsweep"]}
+    fam = app_tokens(jobs["sweep"])
+    assert _permissions(fam["famlist"]) == {"permission-contents": "read"} and fam["famlist"]["repositories"] == ".families"
+    assert _permissions(fam["fammeta"]) == {"permission-metadata": "read"} and "repositories" not in fam["fammeta"]
+    assert _permissions(fam["famsweep"]) == {"permission-issues": "write", "permission-contents": "read", "permission-pull-requests": "read",
+                                             "permission-checks": "read", "permission-actions": "read"}
+    assert fam["famsweep"]["repositories"] == "${{ steps.famnames.outputs.names }}"
     assert app_tokens(jobs["sweep"])["bot"]["repositories"] == "${{ steps.where.outputs.name }}"

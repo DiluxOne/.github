@@ -1,6 +1,7 @@
 """Fixtures of the split's tests (#1357): the draft job's step run as the
 runner does, the real scripts/split.py and its readers, every other helper
 and `gh` stood in. Not a test file: pytest collects only `test_*.py`."""
+import inspect
 import json
 import os
 
@@ -63,3 +64,76 @@ def draft_step(tmp_path, body, board=None, type_="Feature", lane="human-issue"):
 
 
 __all__ = ["draft_step", "central", "os"]
+
+
+# --- a family of repositories (#1369) -------------------------------------------
+
+def family(*repos, private=()):
+    """The family as `families.py members` writes it: each repository's
+    name, whether it is private, and its `## Repo family` section."""
+    return [{"repo": r, "private": r in private, "section": f"{r} offers what its name says."} for r in repos]
+
+
+def family_prd(n=2):
+    """A small PRD (fewer criteria than #1357's limits): in a family, it is
+    split whatever its size."""
+    crit = "\n".join(f"- C{i}: Given the date format, when step {i} runs, then it works." for i in range(1, n + 1))
+    return (f"### Problem\n\nDates show in two formats.\n\n### Scope\n\n- One date format.\n\n### Out of scope\n\n- Time zones.\n\n"
+            f"### Acceptance criteria\n\n{crit}\n\n### Criticality\n\nNormal\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n")
+
+
+def offer_and_use(lib="o/lib", app="o/app", others=()):
+    """A proposal where LIB offers `fmt_date` and APP uses it; OTHERS are
+    family repositories it does not affect."""
+    return {
+        "repositories": [{"repo": lib, "affected": True, "by": "fmt_date changes its format"},
+                         {"repo": app, "affected": True, "by": "its pages call fmt_date"}]
+        + [{"repo": r, "affected": False, "why": f"{r} shows no date"} for r in others],
+        "parts": [
+            {"id": "P1", "repo": lib, "title": "one date format in the library", "slice": "fmt_date gives ISO dates",
+             "criteria": ["C1"], "depends_on": [], "offers": ["fmt_date"], "uses": []},
+            {"id": "P2", "repo": app, "title": "the pages show the one format", "slice": "every page shows ISO dates",
+             "criteria": ["C2"], "depends_on": ["P1"], "offers": [], "uses": ["fmt_date"]}],
+        "contracts": [{"name": "fmt_date", "shape": "fmt_date(d) -> str, ISO 8601", "owner": "P1", "test": "tests/test_fmt_date.py"}],
+        "carrier": "P2", "flow_test": "tests/test_dates_flow.py"}
+
+
+def github(home="o/app", accepts=None):
+    """open_parts' IO standing in for GitHub, the calls in CALLS: issues
+    numbered from 21 in whatever repository they open."""
+    calls, boards, made = [], [], {}
+
+    def create(title, body):
+        return create_in(home, title, body)
+
+    def create_in(repo, title, body):
+        n = 21 + len(made)
+        made[f"{repo}#{n}"] = {"repo": repo, "title": title, "body": body, "labels": []}
+        calls.append(("create", repo, n))
+        return n
+
+    io = {"board": lambda s: boards.append(json.loads(json.dumps(s))), "create": create, "create_in": create_in,
+          "link": lambda n: calls.append(("link", home, n)), "link_in": lambda repo, n: calls.append(("link", repo, n)),
+          "block": lambda n, by: calls.append(("block", f"{home}#{n}", f"{home}#{by}")),
+          "block_in": lambda repo, n, by: calls.append(("block", f"{repo}#{n}", by))}
+    if accepts is not None:
+        io["accepts"] = accepts
+        io["ask_accept"] = lambda repo, n: (made[f"{repo}#{n}"]["labels"].append("awaiting-acceptance"), calls.append(("ask", repo, n)))
+    return io, calls, boards, made
+
+
+__all__ += ["family", "family_prd", "offer_and_use", "github"]
+
+
+def requires(mod, name, *params):
+    """MOD's function NAME, asserted to exist and to take PARAMS (#1369): a
+    test of what the change adds fails on this assertion where it is not
+    there, never on a TypeError or an AttributeError."""
+    fn = getattr(mod, name, None)
+    assert callable(fn), f"#1369: {name} is missing"
+    missing = [p for p in params if p not in inspect.signature(fn).parameters]
+    assert not missing, f"#1369: {name} takes no {', '.join(missing)}"
+    return fn
+
+
+__all__ += ["requires"]
