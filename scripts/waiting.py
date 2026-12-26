@@ -705,7 +705,10 @@ def lane_accepted(item, read=None, judge=None):
             try:
                 import autonomy  # noqa: E402  only for a lane's issue
                 issue = (read or autonomy.read_issue)(repo, node.get("number"))
-                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, autonomy.read_run(i, r), r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
+                # #1748: with the reads the gates give the lane (a sync
+                # lane's compare, the carry's advisory), the issue alone.
+                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, autonomy.read_run(i, r), r, os.environ.get("DX_AUTOPILOT", ""),
+                                                                                   autonomy.issue_reads(r))))(issue, repo)[0]
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:  # fails closed: today's board
                 print(f"::warning::{key}'s acceptance could not be read: {err}")
                 ok = False
