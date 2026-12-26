@@ -2,7 +2,9 @@
 the organisation waits for that repository's release. When the other part
 merges and no published vX.Y.Z release of its repository carries its merge
 commit, the part waits (`release`); once the release is published, it
-starts. A blocker that is no part, a part in the same repository, and a
+starts. Only a part merged with a type that brings a release (feat, fix,
+perf or a `!`) waits; one of any other type never brings one, and its merge
+is enough. A blocker that is no part, a part in the same repository, and a
 repository that never published a vX.Y.Z release keep the rule of #1363:
 the merge is enough.
 
@@ -20,7 +22,7 @@ AUTOPILOT = ROOT / "scripts" / "autopilot.py"
 PART = "This part, P1 of o/r#9: the API's export.\n\n### Problem\n\nx\n"
 
 
-def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, releases=True, title="refactor(api): x", unread=False, failed=""):
+def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, releases=True, title="feat(api): x", unread=False, failed=""):
     blocker = {"number": 4, "state": "closed", "state_reason": "completed", "body": body,
                "repository_url": f"https://api.github.com/repos/{where}"}
     api = {f"repos/{home}": {"private": False}, f"repos/{where}": {"private": False},
@@ -59,8 +61,17 @@ def test_c3_it_starts_once_the_release_is_published(tmp_path):
     assert blockers(tmp_path, released=True) == []
 
 
-def test_c3_any_type_of_part_waits_for_the_release(tmp_path):
-    assert [e["why"] for e in blockers(tmp_path, title="docs: x")] == ["release"]
+def test_c3_a_released_type_of_part_waits_for_the_release(tmp_path):
+    for i, title in enumerate(["fix(api): x", "perf: x", "refactor!: x"]):
+        assert [e["why"] for e in blockers(tmp_path / str(i), title=title)] == ["release"], title
+
+
+def test_a_part_of_a_type_that_never_releases_starts_on_its_merge(tmp_path):
+    """A release is cut only for feat, fix, perf or a `!` (next-version.py):
+    a part merged as docs, refactor, test, chore or ci never brings one, so
+    it is done on its merge, never held forever (review of #1754)."""
+    for i, title in enumerate(["docs: x", "refactor(api): x", "chore: x"]):
+        assert blockers(tmp_path / str(i), title=title) == [], title
 
 
 def test_a_repository_with_no_release_keeps_the_merge(tmp_path):

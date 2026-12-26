@@ -12,7 +12,7 @@ the engine's own repository (org.CENTRAL) that merged a released type
 only once the newest published release carries its merge commit; inside the
 engine's repository the merge is enough. So is a part of a split (#1370:
 split.part_of its body) in another repository of the organisation, merged
-with any type: done for the part it blocks once the newest published vX.Y.Z
+with a released type too: done for the part it blocks once the newest published vX.Y.Z
 release of its repository carries its merge commit; a repository that never
 published one, and a part in the same repository, wait for the merge alone. A blocker closed as not planned,
 or reverted (reopened, or its merged pull request reverted by a merged
@@ -245,7 +245,7 @@ def judge(b, home, central=None):
         if any(p.get("merged") and released_type(p.get("title")) for p in prs) and not b.get("released"):
             return "wait", "release"
     if b.get("part") and (home or "").lower() != str((got or ("",))[0]).lower() \
-            and any(p.get("merged") for p in prs) and not b.get("released"):
+            and any(p.get("merged") and released_type(p.get("title")) for p in prs) and not b.get("released"):
         return "wait", "release"
     return "done", ""
 
@@ -589,11 +589,14 @@ class Reader:
             if repo.lower() == central.lower() and self.home.lower() != central.lower() \
                     and any(released_type(p.get("title")) for p in merged):
                 b["released"] = all(self.released(repo, p.get("sha")) for p in merged if released_type(p.get("title")))
-            elif repo.lower() != self.home.lower() and merged and split_part_of(issue.get("body")) and self.publishes(repo):
+            elif repo.lower() != self.home.lower() and any(released_type(p.get("title")) for p in merged) \
+                    and split_part_of(issue.get("body")) and self.publishes(repo):
                 # #1370: a part of another repository that publishes
-                # releases: done once its release carries the merge.
+                # releases, merged with a type a release carries: done once
+                # its release carries the merge. Any other type never
+                # brings a release, and its merge is enough.
                 b["part"] = True
-                b["released"] = all(self.released(repo, p.get("sha")) for p in merged)
+                b["released"] = all(self.released(repo, p.get("sha")) for p in merged if released_type(p.get("title")))
         except (RuntimeError, ValueError, KeyError) as err:
             return {"ref": r, "private": b.get("private"), "unreadable": str(err)[:200]}
         return b
@@ -754,10 +757,11 @@ def self_test():
            (judge(feat, h, "o/.github"), judge({**feat, "released": True}, h, "o/.github"), judge(feat, "o/.github", "o/.github"),
             judge({**feat, "prs": [{"merged": True, "title": "docs: x"}]}, h, "o/.github")),
            (("wait", "release"), ("done", ""), ("done", ""), ("done", "")))
-    part = {"ref": "o/x#4", "state": "closed", "state_reason": "completed", "part": True, "prs": [{"merged": True, "title": "docs: a"}]}
-    check_("#1370 a part of another repository waits for its release, not at home",
-           (judge(part, h), judge({**part, "released": True}, h), judge(part, "o/x"), judge({**part, "part": False}, h)),
-           (("wait", "release"), ("done", ""), ("done", ""), ("done", "")))
+    part = {"ref": "o/x#4", "state": "closed", "state_reason": "completed", "part": True, "prs": [{"merged": True, "title": "fix: a"}]}
+    check_("#1370 a part of another repository waits for its release, not at home, nor of a type no release carries",
+           (judge(part, h), judge({**part, "released": True}, h), judge(part, "o/x"), judge({**part, "part": False}, h),
+            judge({**part, "prs": [{"merged": True, "title": "docs: a"}]}, h)),
+           (("wait", "release"), ("done", ""), ("done", ""), ("done", ""), ("done", "")))
     check_("released types", [released_type(t) for t in ("feat: a", "fix(x): a", "docs!: a", "docs: a", "chore: a")], [True, True, True, False, False])
     check_("a circle named in order", check("o/r#3", ["o/x#4"], {"o/x#4": {"exists": True, "blocked_by": ["o/r#3"]}}, "o"),
            ["a circle: #3 → o/x#4 → #3"])
