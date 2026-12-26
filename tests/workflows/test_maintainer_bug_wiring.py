@@ -214,6 +214,38 @@ def test_c3_an_unreproduced_admins_bug_gets_no_lane_without_a_person(monkeypatch
     assert autopilot.which_lane(pol, issue, None, "DiluxOne/x", "")[0] == autopilot.LANE
 
 
+def test_c3_the_one_acceptance_by_who_decides_is_the_one_the_merge_verdict_reads(monkeypatch):
+    """The maintainer's answer on #1568: a maintainer's Bug not reproduced
+    waits for one acceptance by who-decides, and that same `accepted` is the
+    one #1421's merge verdict reads when the change touches the engine's
+    controls; nobody takes it off and puts it back. Nothing adds a bot's
+    `accepted` before it (the retired own-Bug path did), so the person's
+    label is the last added."""
+    autonomy = load("autonomy_1508v", "autonomy.py")
+    autopilot = load_autopilot()
+    pol = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {})
+    issue = {"number": 7, "body": PRD, "author": {"login": "boss"},
+             "labels": {"nodes": [{"name": "awaiting-acceptance"}, {"name": "accepted"}]},
+             "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"},
+                                          "actor": {"__typename": "User", "login": "carol"}}]}}
+    head = "c" * 40
+    pr = {"number": 8, "state": "open", "base": {"ref": "main"}, "head": {"sha": head},
+          "user": {"login": next(iter(autopilot.BOT_LOGINS))}, "labels": [{"name": "autopilot"}]}
+    files = [".github/workflows/issue-triage.yml"]
+    assert autonomy.engine_asks(pol, files, []), "the change must touch a control for the verdict's rule to apply"
+    assert autopilot.person_accepted(issue)
+    assert autopilot.decision_lane(dict(pol, engine=True, where="DiluxOne/.github"), autopilot.LANE, issue) == autopilot.LANE
+    verdict, why = autopilot.engine_verdict(pol, pr, head, "main", files, [], issue, True, [], [], None)
+    assert not why.startswith(autopilot.ACCEPT_ASKED), why
+    assert verdict == "review", (verdict, why)
+    # The acceptance the retired path wrote (dilux-bot's `accepted`) is the
+    # one the verdict refuses: it would have had to be taken off and added
+    # again by a person.
+    bot = dict(issue, timelineItems={"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"},
+                                                 "actor": {"__typename": "Bot", "login": "dilux-bot"}}]})
+    assert autopilot.engine_verdict(pol, pr, head, "main", files, [], bot, True, [], [], None)[1].startswith(autopilot.ACCEPT_ASKED)
+
+
 def test_c4_an_admins_feature_follows_todays_path(tmp_path):
     # G1 on opening: complete, it goes to the fit check, as before.
     ran = g1_on_opening(tmp_path, "admin", typ="Feature")
