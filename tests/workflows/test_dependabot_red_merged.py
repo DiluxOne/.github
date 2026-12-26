@@ -44,12 +44,20 @@ def mine_pr(number, closes, state="OPEN"):
             "closingIssuesReferences": [{"number": closes}]}
 
 
-def fake_gh(issues, mine, calls, states):
+def fake_gh(issues, mine, calls, states, queued=None):
     """STATES: Dependabot's pull request number -> its state, or an
     exception to raise when it is read, or None for an answer with no
-    state."""
+    state. QUEUED: the autopilot's pull request number -> whether it is in
+    the merge queue, or an exception to raise (default: not queued)."""
+    queued = queued or {}
     def read(*args):
         calls.append(args)
+        if args[:2] == ("api", "graphql"):
+            n = int(args[-1].split("=", 1)[1])
+            got = queued.get(n, False)
+            if isinstance(got, Exception):
+                raise got
+            return json.dumps({"data": {"repository": {"pullRequest": {"id": "P", "headRefOid": "h", "isInMergeQueue": got}}}})
         if args[:2] == ("pr", "list") and "app/dependabot" in args:
             return "[]"
         if args[:2] == ("issue", "list"):
@@ -89,7 +97,7 @@ def test_c1_an_open_lane_issue_whose_dependabot_pull_request_merged_closes_as_co
     got = ap.dependabot_red_landed(issues, [], {n: {"state": s, "url": dep_url(n)} for n, s in states.items()})
     assert [(i["number"], url) for i, url, _ in got["close"]] == [(336, dep_url(332))] and got["unread"] == []
     # A Dependabot pull request closed unmerged gives nothing (out of scope).
-    assert ap.dependabot_red_landed(issues[:1], [], {332: {"state": "CLOSED", "url": dep_url(332)}}) == {"close": [], "unread": []}
+    assert ap.dependabot_red_landed(issues[:1], [], {332: {"state": "CLOSED", "url": dep_url(332)}}) == {"close": [], "unread": [], "queued": []}
     calls = []
     failed, held = ap.dependabot_red_merged(PRODUCT, True, fake_gh(issues, [], calls, states))
     assert failed == [] and held == [336]
@@ -165,7 +173,7 @@ def test_c3_a_held_issue_or_one_whose_autopilot_pull_request_merged_is_left(monk
         (lane_issue(ap, 336, 332), [mine_pr(333, 336, state="MERGED"), mine_pr(335, 336)]),
     ]
     for issue, mine in cases:
-        assert ap.dependabot_red_landed([issue], mine, merged) == {"close": [], "unread": []}, (issue["labels"], issue["assignees"], mine)
+        assert ap.dependabot_red_landed([issue], mine, merged) == {"close": [], "unread": [], "queued": []}, (issue["labels"], issue["assignees"], mine)
         calls = []
         assert ap.dependabot_red_merged(PRODUCT, True, fake_gh([issue], mine, calls, {332: "MERGED"})) == ([], [])
         assert not closes(calls, "issue") and not closes(calls, "pr")
@@ -183,8 +191,8 @@ def test_c4_an_unread_state_closes_nothing_and_the_run_says_so(monkeypatch, caps
     offline(ap, monkeypatch)
     lane = {"name": "lane:dependabot-red"}
     issues = [lane_issue(ap, 336, 332)]
-    assert ap.dependabot_red_landed(issues, [mine_pr(335, 336)], {332: None}) == {"close": [], "unread": [(issues[0], 332)]}
-    assert ap.dependabot_red_landed(issues, [], {}) == {"close": [], "unread": [(issues[0], 332)]}
+    assert ap.dependabot_red_landed(issues, [mine_pr(335, 336)], {332: None}) == {"close": [], "unread": [(issues[0], 332)], "queued": []}
+    assert ap.dependabot_red_landed(issues, [], {}) == {"close": [], "unread": [(issues[0], 332)], "queued": []}
     for states in ({332: RuntimeError("HTTP 502")}, {332: None}, {332: ValueError("not JSON")}):
         calls = []
         assert ap.dependabot_red_merged(PRODUCT, True, fake_gh(issues, [mine_pr(335, 336)], calls, states)) == ([], [336])
@@ -197,3 +205,29 @@ def test_c4_an_unread_state_closes_nothing_and_the_run_says_so(monkeypatch, caps
     assert ap.dependabot_red_apply(PRODUCT, True, fake_gh(stopped, [], calls, {332: RuntimeError("HTTP 502")})) == []
     assert not closes(calls, "issue") and not closes(calls, "pr")
     assert "nothing is closed" in capsys.readouterr().out
+
+
+def test_a_queued_autopilot_pull_request_is_not_closed_and_its_issue_stays_open(monkeypatch, capsys):
+    """The review of #1752: as the #1718 pass, never close an autopilot pull
+    request in the merge queue; one whose queue state cannot be read counts
+    as queued. Its issue stays open, and the leftover path leaves it too."""
+    ap = load("autopilot_1684_queued")
+    offline(ap, monkeypatch)
+    lane = {"name": "lane:dependabot-red"}
+    for queued in ({335: True}, {335: RuntimeError("HTTP 502")}, {335: ValueError("not JSON")}):
+        for labels in ([lane], [lane, {"name": "needs-human"}]):
+            issues = [lane_issue(ap, 336, 332, labels=labels)]
+            calls = []
+            assert ap.dependabot_red_merged(PRODUCT, True, fake_gh(issues, [mine_pr(335, 336)], calls, {332: "MERGED"}, queued)) == ([], [336])
+            assert not closes(calls, "issue") and not closes(calls, "pr")
+            assert [c[-1] for c in calls if c[:2] == ("api", "graphql")] == ["p=335"]
+            assert "merge queue" in capsys.readouterr().out
+            calls = []
+            assert ap.dependabot_red_apply(PRODUCT, True, fake_gh(issues, [mine_pr(335, 336)], calls, {332: "MERGED"}, queued)) == []
+            assert not closes(calls, "issue") and not closes(calls, "pr")
+    # Read as not queued, it closes; an issue with no open pull request reads no queue.
+    issues = [lane_issue(ap, 336, 332), lane_issue(ap, 340, 338)]
+    calls = []
+    assert ap.dependabot_red_merged(PRODUCT, True, fake_gh(issues, [mine_pr(335, 336)], calls, {332: "MERGED", 338: "MERGED"}, {335: False})) == ([], [336, 340])
+    assert [c[2] for c in closes(calls, "pr")] == ["335"] and [c[2] for c in closes(calls, "issue")] == ["336", "340"]
+    assert [c[-1] for c in calls if c[:2] == ("api", "graphql")] == ["p=335"]

@@ -13420,7 +13420,10 @@ Clamp the value in Sum::add.
            "https://github.com/o/r/pull/20" in dependabot_red_merged_comment("https://github.com/o/r/pull/20", 20),
            "#20" in dependabot_red_merged_comment("javascript:x", 20)],
           [[(30, "https://github.com/o/r/pull/20", []), (34, "https://github.com/o/r/pull/24", [35])], [(40, 30)],
-           {"close": [], "unread": []}, True, True])
+           {"close": [], "unread": [], "queued": []}, True, True])
+    land_q = dependabot_red_landed(dup_i[1:2], [dict(dup_mine[0], isInMergeQueue=True)], land_s)
+    check("#1684 dependabot_red_landed: an issue whose open autopilot pull request is in the merge queue is queued, never closed",
+          [land_q["close"], [(i["number"], [p["number"] for p in ps]) for i, ps in land_q["queued"]]], [[], [(34, [35])]])
     lane_i ={"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
     check("#1429 C1 dependabot_red_accept_step: accept an unsealed one, start a sealed one once; never one taken or unread",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (True, "open"))[0],
@@ -17173,8 +17176,11 @@ def dependabot_red_landed(issues, mine, states):
     C2); one whose state could not be read is unread (C4). A Dependabot
     pull request closed unmerged or still open gives nothing. Never one a
     person holds (held_by: a claim, a person assigned) nor one whose
-    autopilot pull request merged (C3). Pure."""
-    out = {"close": [], "unread": []}
+    autopilot pull request merged (C3). An issue whose open autopilot pull
+    request is in the merge queue (isInMergeQueue true, or not read as
+    false once Dependabot's merged: the #1718 pass's rule) is "queued":
+    nothing of it is closed, and its own merge closes it. Pure."""
+    out = {"close": [], "unread": [], "queued": []}
     for i in sorted(issues or [], key=lambda i: int((i or {}).get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search((i or {}).get("body") or "")
         if not m or m.group(1) != DEPENDABOT_LANE or str(i.get("state") or "").upper() != "OPEN":
@@ -17191,7 +17197,11 @@ def dependabot_red_landed(issues, mine, states):
         if not isinstance(got, dict) or not got.get("state"):
             out["unread"].append((i, number))
         elif str(got.get("state")).upper() == "MERGED":
-            out["close"].append((i, str(got.get("url") or ""), [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]))
+            open_prs = [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]
+            if any(p.get("isInMergeQueue") for p in open_prs):
+                out["queued"].append((i, [p for p in open_prs if p.get("isInMergeQueue")]))
+            else:
+                out["close"].append((i, str(got.get("url") or ""), open_prs))
     return out
 
 
@@ -17231,7 +17241,28 @@ def dependabot_red_merged(repo, apply=False, read=None):
         except (RuntimeError, OSError, ValueError) as err:
             print(f"{repo}: Dependabot's #{n} could not be read ({str(err)[:200]})")
             states[n] = None
+    # `gh pr list` has no isInMergeQueue: as the #1718 pass does, it is
+    # read from GraphQL (QUEUED_QUERY) for each open autopilot pull request
+    # this pass would close, and one that cannot be read counts as queued,
+    # so it and its issue are left (the queue's merge closes the issue).
+    owner, _, name = str(repo).partition("/")
+    wanted = {int(p.get("number") or 0) for _, _, prs in dependabot_red_landed(issues, mine, states)["close"] for p in prs}
+    for p in mine if isinstance(mine, list) else []:
+        if isinstance(p, dict) and int(p.get("number") or 0) in wanted:
+            try:
+                data = json.loads(read("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}",
+                                       "-F", f"p={p['number']}"))
+                p["isInMergeQueue"] = bool(data["data"]["repository"]["pullRequest"]["isInMergeQueue"])
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::{repo}#{p['number']}: whether it is in the merge queue could not be read ({str(err)[:200]}); it is left open.")
+                p["isInMergeQueue"] = True
     got = dependabot_red_landed(issues, mine, states)
+    for issue, prs in got["queued"]:
+        # Its own pull request is in the merge queue: nothing is closed
+        # under the queue, here or on the other paths.
+        held.append(issue.get("number"))
+        print(f"{repo}#{issue.get('number')}: Dependabot's pull request merged, but "
+              + ", ".join(f"#{p.get('number')}" for p in prs) + " is in the merge queue: nothing is closed; its merge closes the issue.")
     for issue, dep in got["unread"]:
         # C4: an unread state closes nothing, here or on the other paths.
         held.append(issue.get("number"))
