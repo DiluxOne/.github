@@ -23,7 +23,8 @@ name: Issues
 # pull requests a merge leaves behind or in conflict back in step, and an
 # issue waiting on the core that the close frees started. Most of this repository is a protected path
 # of policy/autonomy.yml, and an autopilot pull request that touches one is
-# never merged by policy.
+# never merged by policy. Its one job of its own, `verdict-again` (#1749):
+# a person's `accepted` decides again the `Merge verdict` that asked for it.
 
 on:
   issues:

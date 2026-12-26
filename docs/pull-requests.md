@@ -211,7 +211,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    [`merge-verdict.yml`](../.github/workflows/merge-verdict.yml) writes
    with dilux-gate's App from `main` with `main`'s scripts, the engine's
    rule and the second review inside, and until `main`'s ruleset requires
-   it G7 waits, `decided from main`), it adds no
+   it G7 waits, `decided from main`; what that verdict waits for is
+   followed, #1749: a refusal with "accept asked" asks the issue once, a
+   person's `accepted` then decides the verdict again at that head with no
+   push, and a pass at a head the engine's own rule had stopped takes
+   `needs-human` off and decides the merge again), it adds no
    public surface of its kind (`surface.yml`) unless its issue is a Feature
    (escalation, #193; what cannot be told, in a repository `repos.yml` does
    not list or with several kinds, counts as surface; an unclassified

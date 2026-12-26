@@ -43,6 +43,16 @@ name: Merge verdict
 # (engine-carry). Every other pull request's verdict is the gates' alone.
 # No second verdict, App or environment: dilux-gate's key is created after
 # the second review, for the publish alone.
+#
+# #1749: what follows the verdict runs in the job `follow`, after it, from
+# main's files, never in the job that holds dilux-gate's key: no
+# environment, and a dilux-bot token of its own. A failure with "accept
+# asked: …" asks the pull request's issue once for `accepted`
+# (autopilot.py verdict-follow); a pass at a head whose `needs-human` only
+# the engine's rule put there, refusing that same head, takes it off and
+# runs the head's merge decision again, whose end decides the verdict
+# again. A person's `accepted` on that issue does the same from issues.yml
+# (its job `verdict-again`), with no push.
 
 on:
   workflow_run:
