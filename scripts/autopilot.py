@@ -2801,6 +2801,108 @@ def pr_rate_limit_step(board, head, now=None):
     return "rerun", f"GitHub's API rate limit has reset ({model_when(reset)}): its {job} runs again"
 
 
+# #1542: a stop the bot wrote before #1533 retried such jobs, whose reason
+# or log names GitHub's API rate limit.
+STALE_STOP = re.compile(r"API rate limit exceeded", re.I)
+
+
+def last_stop_of(comments):
+    """The whole body of the last stop the bot wrote (STOP) in COMMENTS (the
+    REST API's), as stop_reason_of finds it (#1542), or "". Pure."""
+    bots = {b.lower().removesuffix("[bot]") for b in BOT_LOGINS}
+    for c in reversed(comments or []):
+        body = str((c or {}).get("body") or "") if isinstance(c, dict) else ""
+        if body.startswith(STOP) and str(((c.get("user") or {}).get("login")) or "").lower().removesuffix("[bot]") in bots:
+            return body
+    return ""
+
+
+def stale_stop(body):
+    """Whether a stop's BODY (its reason and its `> Log:` line) names what
+    the engine now retries (#1542). Pure."""
+    return bool(STALE_STOP.search(body or ""))
+
+
+def stale_stop_step(body, board, head, failed_job):
+    """What the sweep does for an open pull request with `needs-human`
+    whose last stop is BODY (#1542): `retry` when it names what the engine
+    now retries (stale_stop), FAILED_JOB (`review` or `decision`) of HEAD
+    failed, and its BOARD has no `stale_stop_head` = HEAD; "" otherwise.
+    Pure. Returns (what, why)."""
+    board = board if isinstance(board, dict) else {}
+    if not body:
+        return "", "no stop by the bot"
+    if not stale_stop(body):
+        return "", "its last stop names another reason: it stays with a person"
+    if failed_job not in ("review", "decision"):
+        return "", "no review or decision of its head failed: nothing to run again"
+    if head and str(board.get("stale_stop_head") or "") == head:
+        return "", "its stop was already retried at this head: it stays with a person"
+    return "retry", f"its last stop names what the engine now retries: its {failed_job} runs again"
+
+
+def stopped_job(runs, jobs_of):
+    """Which job failed at the head (#1542): in the head's last completed
+    run (RUNS newest first) that holds the review (REVIEW_JOB_NAME) or the
+    decision (DECISION_JOB), `review` when the review's conclusion is
+    `failure`, else `decision` when the decision's is, else "". Pure but
+    for jobs_of."""
+    for run in runs or []:
+        if not isinstance(run, dict) or run.get("status") != "completed":
+            continue
+        jobs = [j for j in jobs_of(run.get("id")) or [] if isinstance(j, dict)]
+        newest = lambda end: max((j for j in jobs if str(j.get("name") or "").endswith(end)),  # noqa: E731
+                                 key=lambda j: int(j.get("id") or 0), default=None)
+        review, decision = newest(REVIEW_JOB_NAME), newest(DECISION_JOB)
+        if review is None and decision is None:
+            continue
+        if review is not None and review.get("conclusion") == "failure":
+            return "review"
+        if decision is not None and decision.get("conclusion") == "failure":
+            return "decision"
+        return ""
+    return ""
+
+
+def sweep_stale_stop(repo, n, head, st, now):
+    """The first step of sweep_pr_rate_limited for pull request N (#1542),
+    with `needs-human` and no `rate_limited` on its intact board ST: its
+    last stop by the bot, stale_stop_step; on `retry`, the #1533 keys and
+    `stale_stop_head` = HEAD on the board (and in ST), then `needs-human`
+    off. Returns whether it failed."""
+    try:
+        body = last_stop_of(issue_comments(repo, n))
+    except (RuntimeError, ValueError, TypeError) as err:
+        print(f"::warning::#{n}: its comments could not be read ({str(err)[:200]}); the next sweep tries again.")
+        return True
+    job = ""
+    if stale_stop(body):
+        try:
+            runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
+            job = stopped_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
+        except (RuntimeError, ValueError, AttributeError) as err:
+            print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return True
+    what, why = stale_stop_step(body, st, head, job)
+    if not body:
+        return False
+    print(f"#{n}: needs-human {'comes off' if what else 'stays'}: {why}")
+    if what != "retry":
+        return False
+    keys = {"rate_limited": int(now), "rate_limited_head": head, "rate_limited_job": job, "stale_stop_head": head}
+    try:
+        set_board(repo, n, "pr", **keys)
+    except RuntimeError as err:
+        print(f"::warning::#{n}: its board could not note the re-run ({str(err)[:200]}): needs-human stays.")
+        return True
+    st.update(keys)
+    left = remove_needs_human(repo, n)
+    if left:
+        print(f"::warning::#{n}: needs-human could not come off ({left}).")
+        return True
+    return False
+
+
 def sweep_pr_rate_limited(repo, now=None):
     """`sweep pr-rate-limited` (#1533): for each open pull request of REPO
     from a branch of REPO (a person's as well as the autopilot's: the
@@ -2811,10 +2913,14 @@ def sweep_pr_rate_limited(repo, now=None):
     runs again (`POST …/jobs/{id}/rerun`, its dependents with it, with the
     sweep's actions: write), and `rate_limited_rerun` = the reset goes on
     the board, so it runs once; a re-run GitHub refuses is marked too, said
-    in the log, and left to a push. A board edited by hand re-runs nothing
-    (#802). Returns the pull requests it could not handle."""
+    in the log, and left to a push. Before it, one with `needs-human` and
+    no `rate_limited` goes through sweep_stale_stop (#1542): a stop that
+    names what the engine now retries gets those keys, and `needs-human`
+    comes off. A board edited by hand re-runs nothing (#802). Returns the
+    pull requests it could not handle."""
     failed = []
-    for p in open_prs(gh, repo, fields="number,headRefOid,isCrossRepository"):
+    now = time.time() if now is None else now
+    for p in open_prs(gh, repo, fields="number,headRefOid,isCrossRepository,labels"):
         if not isinstance(p, dict) or not p.get("number") or p.get("isCrossRepository"):
             continue
         n, head = p["number"], str(p.get("headRefOid") or "")
@@ -2824,6 +2930,13 @@ def sweep_pr_rate_limited(repo, now=None):
             print(f"::warning::#{n}: {str(err)[:200]}")
             failed.append(n)
             continue
+        labels = {str((lb or {}).get("name") if isinstance(lb, dict) else lb) for lb in p.get("labels") or []}
+        if "needs-human" in labels and not st.get("rate_limited") and head:
+            if not intact:
+                print(f"#{n}: its board was edited by hand: needs-human stays.")
+                continue
+            if sweep_stale_stop(repo, n, head, st, now):
+                failed.append(n)
         if not st.get("rate_limited"):
             continue
         if not intact:
