@@ -116,3 +116,29 @@ def test_c1_the_board_shows_what_the_verdict_refused_at_its_head_only(monkeypatc
     assert "Merge verdict" in note and "widening not asked" in note, note
     item["commits"]["nodes"][0]["commit"]["oid"] = "1" * 40
     assert w.verdict_refused_note(item) == ""
+
+
+def test_c2_with_the_rounds_spent_its_issue_asks_in_words_and_nobody_to_merge(monkeypatch):
+    fake = Fake(monkeypatch, board={"rounds": 3}, cap=3)
+    got, _ = fake.ask()
+    assert got == "stopped", got
+    assert not fake.continues(), fake.calls
+    comments = fake.comments()
+    assert len(comments) == 1 and str(ISSUE) in comments[0], fake.calls
+    body = comments[0][comments[0].index("--body") + 1]
+    assert body.count("wanted for this issue? Answer yes or no here.") == 2, body
+    assert "a search without its filter" in body, body
+    assert "merge" not in body.lower().replace("does not merge", ""), body
+    assert fake.stops == ["g7"], fake.stops
+    assert any(c[:2] == ("pr", "edit") and "needs-human" in c for c in fake.calls), fake.calls
+    assert fake.board["verdict_refused_head"] == HEAD, fake.board
+    # The stop is written once at a head.
+    fake.calls.clear()
+    again, _ = fake.ask()
+    assert again == "" and not fake.comments() and fake.stops == ["g7"], fake.calls
+
+
+def test_c2_the_round_that_ran_at_this_head_with_rounds_left_stops_nothing(monkeypatch):
+    fake = Fake(monkeypatch, board={"rounds": 2, "refusal_fix_head": HEAD, "refusal_fix_rounds": 1}, cap=3)
+    got, _ = fake.ask()
+    assert got == "" and not fake.comments() and not fake.continues() and not fake.stops, fake.calls
