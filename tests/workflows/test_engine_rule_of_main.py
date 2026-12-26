@@ -318,9 +318,9 @@ def test_c6_the_second_review_runs_once_the_engine_has_reviewed():
     rule = job["steps"][overlay]
     assert rule["env"]["ENGINE_RUN"] == "${{ github.event.workflow.name == 'Pull request engine' }}"
     # #1749: after the publish, only what was published, for `follow`.
-    publish = names.index("The verdict, on the head")
-    assert names[publish + 1:] == ["What was published"], names
-    last = job["steps"][publish]
+    assert names[-2:] == ["The verdict, on the head", "What was published"], names
+    assert names.count("The verdict, on the head") == 1, names
+    last = job["steps"][-2]
     assert last["env"]["SHA"] == "${{ steps.head.outputs.sha }}", last
 
 

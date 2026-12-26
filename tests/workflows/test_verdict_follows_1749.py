@@ -11,6 +11,7 @@ The workflows are read with yaml.safe_load; the script's commands run with
 GitHub replaced by fixtures, never against GitHub."""
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -166,7 +167,7 @@ def again(monkeypatch, prs, checks_at):
             return json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": prs}}}}})
         path = next((a for a in args if "/check-runs" in a), "")
         if path:
-            head = path.split("/commits/")[1].split("/")[0]
+            head = re.search(r"/commits/([^/]+)", path).group(1)
             return json.dumps([{"check_runs": checks_at.get(head, [])}])
         return ""
     fake = Fake(answer)
