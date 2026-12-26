@@ -176,3 +176,24 @@ def test_c3_a_held_issue_or_one_whose_autopilot_pull_request_merged_is_left(monk
     calls = []
     assert ap.dependabot_red_merged(PRODUCT, True, fake_gh([issue], [], calls, {332: "MERGED"})) == ([], [336])
     assert [c[2] for c in closes(calls, "issue")] == ["336"]
+
+
+def test_c4_an_unread_state_closes_nothing_and_the_run_says_so(monkeypatch, capsys):
+    ap = load("autopilot_1684_c4")
+    offline(ap, monkeypatch)
+    lane = {"name": "lane:dependabot-red"}
+    issues = [lane_issue(ap, 336, 332)]
+    assert ap.dependabot_red_landed(issues, [mine_pr(335, 336)], {332: None}) == {"close": [], "unread": [(issues[0], 332)]}
+    assert ap.dependabot_red_landed(issues, [], {}) == {"close": [], "unread": [(issues[0], 332)]}
+    for states in ({332: RuntimeError("HTTP 502")}, {332: None}, {332: ValueError("not JSON")}):
+        calls = []
+        assert ap.dependabot_red_merged(PRODUCT, True, fake_gh(issues, [mine_pr(335, 336)], calls, states)) == ([], [336])
+        assert not closes(calls, "issue") and not closes(calls, "pr")
+        out = capsys.readouterr().out
+        assert "::warning::" in out and "#336" in out and "#332" in out and "nothing is closed" in out
+    # A stopped issue whose Dependabot state could not be read is not closed as not planned by the leftover path either.
+    stopped = [lane_issue(ap, 336, 332, labels=[lane, {"name": "needs-human"}])]
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh(stopped, [], calls, {332: RuntimeError("HTTP 502")})) == []
+    assert not closes(calls, "issue") and not closes(calls, "pr")
+    assert "nothing is closed" in capsys.readouterr().out

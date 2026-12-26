@@ -13411,6 +13411,16 @@ Clamp the value in Sum::add.
            "https://github.com/o/r/issues/30" in dependabot_red_duplicate_comment(dup_i[0]),
            "#30" in dependabot_red_duplicate_comment(dict(dup_i[0], url="javascript:x"))],
           [[(30, [(34, [35])])], [], True, True])
+    land_s = {n: {"state": s, "url": f"https://github.com/o/r/pull/{n}"} for n, s in ((20, "MERGED"), (24, "MERGED"), (26, "MERGED"), (28, "CLOSED"), (32, "OPEN"))}
+    land = dependabot_red_landed(dup_i, dup_mine, {**land_s, 30: None})
+    check("#1684 dependabot_red_landed: an open issue whose Dependabot pull request merged closes with its open pull request; "
+          "an unread one is unread; never a held one, nor one closed unmerged or open, nor one whose own pull request merged",
+          [[(i["number"], u, [p["number"] for p in ps]) for i, u, ps in land["close"]], [(i["number"], n) for i, n in land["unread"]],
+           dependabot_red_landed(dup_i[1:2], [dict(dup_mine[0], state="MERGED")], land_s),
+           "https://github.com/o/r/pull/20" in dependabot_red_merged_comment("https://github.com/o/r/pull/20", 20),
+           "#20" in dependabot_red_merged_comment("javascript:x", 20)],
+          [[(30, "https://github.com/o/r/pull/20", []), (34, "https://github.com/o/r/pull/24", [35])], [(40, 30)],
+           {"close": [], "unread": []}, True, True])
     lane_i ={"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
     check("#1429 C1 dependabot_red_accept_step: accept an unsealed one, start a sealed one once; never one taken or unread",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (True, "open"))[0],
@@ -17201,7 +17211,8 @@ def dependabot_red_merged(repo, apply=False, read=None):
     merged (#1684, dependabot_red_landed): Dependabot's state read with
     `gh pr view` for each open lane issue; each one's open autopilot pull
     request first, never its branch (no --delete-branch), then the issue,
-    as completed, with the merged pull request's link. One line per act on
+    as completed, with the merged pull request's link; a state that could
+    not be read closes nothing and says so in a warning (C4). One line per act on
     stdout; returns (failed, held): the acts that failed, and the numbers
     of the lane issues it closed, would close or could not read, which the
     sweep's other paths leave. Raised when a list cannot be read."""
@@ -17221,6 +17232,11 @@ def dependabot_red_merged(repo, apply=False, read=None):
             print(f"{repo}: Dependabot's #{n} could not be read ({str(err)[:200]})")
             states[n] = None
     got = dependabot_red_landed(issues, mine, states)
+    for issue, dep in got["unread"]:
+        # C4: an unread state closes nothing, here or on the other paths.
+        held.append(issue.get("number"))
+        print(f"::warning::{repo}#{issue.get('number')}: the state of Dependabot's #{dep} could not be read: nothing is closed, "
+              "and the next sweep reads it again.")
     for issue, url, prs in got["close"]:
         n = issue.get("number")
         held.append(n)

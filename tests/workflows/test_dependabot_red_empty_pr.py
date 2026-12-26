@@ -69,6 +69,9 @@ def sweep(ap, monkeypatch, mine):
         if args[:2] == ("pr", "list"):
             fields = args[args.index("--json") + 1].split(",")
             return json.dumps([{k: v for k, v in dict(mine, closingIssuesReferences=[{"number": 30}]).items() if k in fields}])
+        if args[:2] == ("pr", "view") and "state,url" in args:
+            # #1684: Dependabot's pull request, still open.
+            return json.dumps({"state": "OPEN", "url": dependabot_pr()["url"]})
         if args[0] == "api":
             return "[]"
         return ""
