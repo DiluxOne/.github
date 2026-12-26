@@ -3206,6 +3206,51 @@ def stale_rereview(repo, n, head, board, digest):
     return True
 
 
+class DecisionUnread(RuntimeError):
+    """The runs of a head could not be read (decision_redo)."""
+
+
+def decision_redo(repo, pr, head, latest_ref=None, whole=False, done=None, ran=None, mark_refused=True):
+    """The merge decision of pull request PR at HEAD run again (#1274,
+    #1749): the decision job of the head's last run that holds one
+    (decision_job), or the engine's own job it mirrors (mirrored_job), or,
+    with WHOLE, that whole run; then `decision_rerun_head` on its board,
+    with `decision_rerun_ref` = LATEST_REF when one is given (None leaves
+    the board's), DONE, and RAN only when it re-ran. Once that run of the
+    decision ends, `Merge verdict` decides the head again. A re-run GitHub
+    refuses (a run too old) is still marked, so nothing asks again every
+    hour, unless MARK_REFUSED is False. Returns ("rerun", run id), ("none",
+    "") when no completed run of HEAD holds the decision, or ("refused",
+    why). Raises DecisionUnread when the runs cannot be read, RuntimeError
+    when the board cannot be written."""
+    try:
+        runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
+        found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
+        found = found and mirrored_job(repo, head, *found)
+    except (RuntimeError, ValueError, AttributeError) as err:
+        raise DecisionUnread(str(err)[:200]) from err
+    if not found:
+        return "none", ""
+    run_id, job_id = found
+    marks = dict(done or {})
+    try:
+        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
+        print(f"#{pr}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{pr}: the decision of run {run_id} runs again.")
+        marks.update(ran or {})
+        status, detail = "rerun", str(run_id)
+    except RuntimeError as err:
+        status, detail = "refused", f"run {run_id}: {str(err)[:200]}"
+        if not mark_refused:
+            return status, detail
+        # Refused (a run too old to re-run, say): tried once for this head
+        # and release all the same; the board still says what waits.
+        print(f"::warning::#{pr}: GitHub refused to re-run the decision of {detail}; a person or a new push decides it.")
+    if latest_ref is not None:
+        marks["decision_rerun_ref"] = latest_ref or None
+    set_board(repo, pr, "pr", decision_rerun_head=head, **marks)
+    return status, detail
+
+
 def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
@@ -3302,43 +3347,29 @@ def sweep_decision_rerun(repo, latest_ref):
         print(f"#{n}: {what or 'nothing'}: {why}")
         if what != "rerun":
             continue
-        try:
-            runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
-            found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
-            found = found and mirrored_job(repo, head, *found)
-        except (RuntimeError, ValueError, AttributeError) as err:
-            print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
-            failed.append(n)
-            continue
-        if found is None:
-            print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
-            continue
-        run_id, job_id = found
         # #1641: the sweep's hour, for the once-per-sweep re-run.
         done = {"elsewhere_rerun_at": elsewhere_rerun_key()} if why == ELSEWHERE_RERUN else {}
         try:
-            gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
-            print(f"#{n}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{n}: the decision of run {run_id} runs again.")
-            if stale:
-                done["verdict_rerun_policy"] = digest
-        except RuntimeError as err:
-            if stale:
-                # A stale verdict whose run is too old to re-run: a full
-                # review asks for a new decision instead; marked only when
-                # it was asked for.
-                print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}): a full review is asked for instead.")
-                if not stale_rereview(repo, n, head, st, digest):
-                    failed.append(n)
-                continue
-            # Refused (a run too old to re-run, say): tried once for this
-            # head and release all the same, so the sweep never asks again
-            # every hour; the board still says what waits.
-            print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}); a person or a new push decides it.")
-        try:
-            set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None, **done)
+            status, detail = decision_redo(repo, n, head, latest_ref, whole=whole, done=done,
+                                           ran={"verdict_rerun_policy": digest} if stale else None, mark_refused=not stale)
+        except DecisionUnread as err:
+            print(f"::warning::#{n}: its runs could not be read ({err}); the next sweep tries again.")
+            failed.append(n)
+            continue
         except RuntimeError as err:
             print(f"::warning::{str(err)[:200]}")
             failed.append(n)
+            continue
+        if status == "none":
+            print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
+            continue
+        if status == "refused" and stale:
+            # A stale verdict whose run is too old to re-run: a full
+            # review asks for a new decision instead; marked only when
+            # it was asked for.
+            print(f"::warning::#{n}: GitHub refused to re-run its decision ({detail}): a full review is asked for instead.")
+            if not stale_rereview(repo, n, head, st, digest):
+                failed.append(n)
     return list(dict.fromkeys(failed))
 
 
@@ -7504,6 +7535,58 @@ def accept_ask_apply(repo, pr, why):
         return True, f"#{pr}: its issue #{number} was asked for `accepted` already."
     gh("issue", "comment", str(number), "--repo", repo, "--body", accept_ask_text(why, repo, number, pr))
     return True, f"#{pr}: its issue #{number} is asked for `accepted`; nobody is asked to merge it."
+
+
+def accept_asked_verdict(checks, gate_id):
+    """#1749 C2: of a head's CHECKS (the REST check runs), the latest
+    `Merge verdict` of dilux-gate's App (GATE_ID) when it failed with
+    "accept asked: …", else None: a later verdict, or another App's check
+    of the same name, never counts. Pure."""
+    mine = [c for c in checks or [] if isinstance(c, dict) and c.get("name") == ENGINE_MERGE_CHECK
+            and str((c.get("app") or {}).get("id") or "") == str(gate_id or "") and gate_id]
+    if not mine:
+        return None
+    last = max(mine, key=lambda c: (str(c.get("completed_at") or c.get("started_at") or ""), int(c.get("id") or 0)))
+    summary = str((last.get("output") or {}).get("summary") or "")
+    return last if last.get("conclusion") == "failure" and summary.startswith(ACCEPT_ASKED) else None
+
+
+VERDICT_AGAIN_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: 20, includeClosedPrs: false) { nodes { number state headRefOid } }
+    }
+  }
+}"""
+
+
+def verdict_again(repo, number):
+    """#1749 C2: once a person added `accepted` to issue NUMBER, each open
+    pull request that closes it whose head's latest verdict of dilux-gate's
+    asked for it (accept_asked_verdict) has its merge decision of that head
+    run again (decision_redo), with no push: once that run ends the
+    verdict, its second review included, is decided again there, by
+    person_accepted. Returns the pull requests it re-decided. Raises when
+    GitHub cannot be read."""
+    owner, _, name = repo.partition("/")
+    data = json.loads(gh("api", "graphql", "-f", f"query={VERDICT_AGAIN_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
+                         "-F", f"number={number}") or "{}")
+    nodes = ((((data.get("data") or {}).get("repository") or {}).get("issue") or {}).get("closedByPullRequestsReferences") or {}).get("nodes") or []
+    gate, redone = gate_app_id(), []
+    for node in nodes:
+        n, head = (node or {}).get("number"), str((node or {}).get("headRefOid") or "")
+        if not n or not head or (node or {}).get("state") != "OPEN":
+            continue
+        pages = json.loads(gh("api", f"repos/{repo}/commits/{head}/check-runs?check_name={urllib.parse.quote(ENGINE_MERGE_CHECK)}&per_page=100",
+                              "--paginate", "--slurp") or "[]")
+        if accept_asked_verdict([r for page in pages for r in (page or {}).get("check_runs") or []], gate) is None:
+            print(f"#{n}: its verdict at {head[:12]} asks nothing of `accepted`.")
+            continue
+        status, detail = decision_redo(repo, n, head)
+        print(f"#{n}: its verdict at {head[:12]} asked for `accepted`: " + ("its decision runs again." if status == "rerun" else f"nothing re-ran ({status} {detail}).".strip()))
+        if status == "rerun":
+            redone.append(n)
+    return redone
 
 
 WIDENING_NOT_ASKED = "widening not asked: "
@@ -18988,6 +19071,19 @@ def main(argv):
             return 1
         print(said)
         return 0 if asked else 1
+    if argv[:1] == ["verdict-again"]:
+        # #1749 C2, for issues.yml's job `verdict-again`, when a person
+        # added `accepted` to issue NUMBER (verdict_again). Exit 1 when
+        # GitHub could not be read or written.
+        if not number.isdigit():
+            print("verdict-again needs NUMBER", file=sys.stderr)
+            return 64
+        try:
+            verdict_again(repo, int(number))
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{number}: its pull requests' verdict could not be decided again ({str(err)[:300]}).")
+            return 1
+        return 0
     if argv[:1] == ["verdict-follow"]:
         # #1749, for merge-verdict.yml's job `follow`, after the verdict on
         # PR's HEAD was published (CONCLUSION, SUMMARY): an "accept asked:

@@ -133,3 +133,103 @@ def test_c1_the_follow_job_runs_after_the_verdict_with_the_text_through_env():
     env = steps[0].get("env") or {}
     assert "needs.verdict.outputs.summary" in str(env.get("SUMMARY")), env
     assert "needs.verdict.outputs.conclusion" in str(env.get("CONCLUSION")), env
+
+
+# C2 ------------------------------------------------------------------------
+
+GATE = 6345823
+
+
+def check(conclusion, summary, app=GATE, at="2026-12-26T05:00:00Z", cid=1, name="Merge verdict"):
+    return {"id": cid, "name": name, "status": "completed", "conclusion": conclusion, "completed_at": at,
+            "app": {"id": app}, "output": {"summary": summary}}
+
+
+def test_c2_the_latest_verdict_of_dilux_gate_that_asks_for_accepted_is_picked():
+    pick = getattr(ap, "accept_asked_verdict", None)
+    assert callable(pick), "autopilot.accept_asked_verdict is missing"
+    asked = check("failure", ASKED, at="2026-12-26T05:00:00Z", cid=2)
+    assert pick([asked], GATE) == asked
+    # Another App's check of the same name never counts.
+    assert pick([check("failure", ASKED, app=15368)], GATE) is None
+    # The latest decides: a later pass, or a later other refusal, is not asked.
+    assert pick([asked, check("success", "ok", at="2026-12-26T06:00:00Z", cid=3)], GATE) is None
+    assert pick([asked, check("failure", "Gates failed", at="2026-12-26T06:00:00Z", cid=3)], GATE) is None
+    assert pick([check("failure", "Gates failed", at="2026-12-26T04:00:00Z"), asked], GATE) == asked
+    assert pick([check("failure", ASKED, name="Other")], GATE) is None
+    assert pick([], GATE) is None
+
+
+def again(monkeypatch, prs, checks_at):
+    def answer(args):
+        if args[:2] == ["api", "graphql"]:
+            return json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": prs}}}}})
+        path = next((a for a in args if "/check-runs" in a), "")
+        if path:
+            head = path.split("/commits/")[1].split("/")[0]
+            return json.dumps([{"check_runs": checks_at.get(head, [])}])
+        return ""
+    fake = Fake(answer)
+    monkeypatch.setattr(ap, "gh", fake)
+    redone = []
+    monkeypatch.setattr(ap, "decision_redo", lambda repo, pr, head, *a, **k: redone.append((pr, head)) or ("rerun", "1"), raising=False)
+    for k, v in {"GITHUB_REPOSITORY": REPO, "NUMBER": "7"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("PR", raising=False)
+    code = ap.main(["verdict-again"])
+    return code, redone, fake.calls
+
+
+def test_c2_a_persons_accepted_decides_the_verdict_again_at_that_head(monkeypatch):
+    other = "b" * 40
+    prs = [{"number": 9, "state": "OPEN", "headRefOid": HEAD}, {"number": 10, "state": "OPEN", "headRefOid": other},
+           {"number": 11, "state": "CLOSED", "headRefOid": "c" * 40}]
+    code, redone, calls = again(monkeypatch, prs, {HEAD: [check("failure", ASKED)], other: [check("failure", "Gates failed")],
+                                                   "c" * 40: [check("failure", ASKED)]})
+    assert code == 0 and redone == [(9, HEAD)], (redone, calls)
+    # Nothing pushed, no run of the verdict started by hand: only the decision.
+    assert not any("rerun" in " ".join(c) or "dispatches" in " ".join(c) or c[:1] == ["push"] for c in calls), calls
+
+
+def test_c2_nothing_is_decided_again_without_an_accept_asked_verdict(monkeypatch):
+    code, redone, _ = again(monkeypatch, [{"number": 9, "state": "OPEN", "headRefOid": HEAD}], {HEAD: [check("success", "ok")]})
+    assert code == 0 and redone == []
+
+
+def test_c2_decision_redo_reruns_the_heads_decision_and_marks_the_board(monkeypatch):
+    assert callable(getattr(ap, "decision_redo", None)), "autopilot.decision_redo is missing"
+    calls, boards = [], []
+
+    def answer(args):
+        calls.append(args)
+        if "actions/runs?head_sha=" in args[1]:
+            return json.dumps({"workflow_runs": [{"id": 5, "status": "completed"}]})
+        if args[1].endswith("/runs/5/jobs?filter=latest&per_page=100"):
+            return json.dumps({"jobs": [{"id": 77, "name": "auto-merge / " + ap.DECISION_JOB}]})
+        return "{}"
+    monkeypatch.setattr(ap, "gh", lambda *a, input_text=None: answer(list(a)))
+    monkeypatch.setattr(ap, "all_pages", lambda read, path, key=None: json.loads(read("api", path))[key])
+    monkeypatch.setattr(ap, "mirrored_job", lambda repo, head, run_id, job_id, read=None: (run_id, job_id))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **keys: boards.append((n, item, keys)))
+    status, _ = ap.decision_redo(REPO, 9, HEAD)
+    assert status == "rerun", calls
+    assert ["api", "-X", "POST", f"repos/{REPO}/actions/jobs/77/rerun"] in calls, calls
+    assert boards == [(9, "pr", {"decision_rerun_head": HEAD})], boards
+
+
+def test_c2_the_issues_workflow_asks_it_on_accepted():
+    jobs = workflow("issues.yml")["jobs"]
+    job = jobs.get("verdict-again")
+    assert job, "issues.yml has no job `verdict-again`"
+    cond = str(job.get("if") or "")
+    assert "github.event_name == 'issues'" in cond and "github.event.action == 'labeled'" in cond, cond
+    assert "github.event.label.name == 'accepted'" in cond, cond
+    perms = job.get("permissions") or {}
+    assert perms.get("actions") == "write" and perms.get("checks") == "read", perms
+    assert all(v in ("read", "none") for k, v in perms.items() if k != "actions"), perms
+    run = [s for s in job.get("steps") or [] if "verdict-again" in str(s.get("run") or "")]
+    assert len(run) == 1 and "${{" not in run[0]["run"], run
+    assert "github.event.issue.number" in str((run[0].get("env") or {}).get("NUMBER")), run
+    checkout = [s for s in job.get("steps") or [] if str(s.get("uses") or "").startswith("actions/checkout")]
+    assert checkout and (checkout[0].get("with") or {}).get("persist-credentials") is False, checkout
+    assert not job.get("environment") and "secrets." not in yaml.safe_dump(job), job

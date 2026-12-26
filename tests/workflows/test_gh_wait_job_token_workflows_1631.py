@@ -45,7 +45,7 @@ SNAPSHOT = {
     ".github/workflows/issue-accepted.yml": "44ec45bc7e36d8e5",
     ".github/workflows/issue-repro.yml": "d14ed440b94fe449",
     ".github/workflows/issue-triage.yml": "48384d5d68cf67fc",
-    ".github/workflows/issues.yml": "9acac011943d7932",
+    ".github/workflows/issues.yml": "d51e625bd5bfe68c",  # #1749: verdict-again, actions: write
     ".github/workflows/org-pull-request.yml": "f36d8f72aab0583e",
     ".github/workflows/pull-request-comments.yml": "dabaa08febbfc7ff",
     ".github/workflows/pull-request-edited.yml": "1fcaae0f3ba6e1f4",
