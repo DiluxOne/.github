@@ -11,6 +11,7 @@ private part, a sub-issue of the record issue, from the public parent's
 acceptance."""
 import importlib.util
 import json
+import re
 
 import pytest
 from split_fx import requires, family, family_prd, github, offer_and_use
@@ -193,9 +194,72 @@ def test_a_record_edited_by_a_person_is_refused(monkeypatch):
     assert not ok and "could not be read" in why
 
 
-def test_the_query_reads_the_parents_edit_history():
-    parent = autonomy.ISSUE_QUERY.split("parent {", 1)[1]
-    assert "lastEditedAt" in parent and "userContentEdits" in parent
+def selection(query):
+    """The fields a GraphQL query asks for, as a tree of names (arguments
+    dropped, inline fragments merged into their field)."""
+    tokens = re.findall(r"\.\.\.|[A-Za-z_]\w*|[{}]", re.sub(r"\([^()]*\)", "", query))
+    stack, last = [{}], None
+    while tokens:
+        tok = tokens.pop(0)
+        if tok == "...":
+            tokens.pop(0), tokens.pop(0)
+            last = None
+            stack.append(stack[-1])
+            tokens.pop(0)
+        elif tok == "{":
+            stack[-1][last] = stack[-1].get(last) or {}
+            stack.append(stack[-1][last])
+        elif tok == "}":
+            stack.pop()
+        else:
+            stack[-1].setdefault(tok, None)
+            last = tok
+    return stack[0]
+
+
+def test_the_reader_asks_for_the_parents_edit_history(monkeypatch):
+    # Review of #1700: read_issue run against a fake GitHub that answers,
+    # for the parent, only the fields the query names; what it read then
+    # goes to the delegated lane.
+    requires(autonomy, "read_issue", "repository", "number")
+    requires(autonomy, "delegated_accepts", "may_accept", "read_origin")
+    requires(split, "record_body")
+    monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot[bot]")
+    origin = {"number": 7, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/app"},
+              "labels": {"nodes": [{"name": "accepted"}]},
+              "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "boss"}}]}}
+    lane = {"origin": {"parent": True, "app": "dilux-bot"}}
+    asked = []
+
+    def github(record):
+        def gh_bytes(*args):
+            query = next(a[len("query="):] for a in args if a.startswith("query="))
+            asked.append(query)
+            fields = selection(query)["query"]["repository"]["issue"]["parent"]
+            part = {"number": 21, "authorAssociation": "NONE", "author": {"login": "dilux-bot"}, "lastEditedAt": None,
+                    "labels": {"nodes": []}, "userContentEdits": {"nodes": []},
+                    "timelineItems": {"nodes": [{"__typename": "ParentIssueAddedEvent", "createdAt": "2026-12-01T10:00:00Z"}]},
+                    "parent": {k: v for k, v in record.items() if k in fields}}
+            return json.dumps({"data": {"repository": {"issue": part}}})
+        return gh_bytes
+
+    def record(edits):
+        return {"number": 90, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/tickets"},
+                "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"),
+                "lastEditedAt": "2026-12-02T10:00:00Z" if edits else None,
+                "userContentEdits": {"nodes": [{"createdAt": "2026-12-02T10:00:00Z", "editor": {"login": w}} for w in edits]},
+                "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
+
+    def accepts(edits):
+        monkeypatch.setattr(autonomy, "gh_bytes", github(record(edits)))
+        issue = autonomy.read_issue("o/vault", 21)
+        return autonomy.delegated_accepts("delegated", lane, issue, "o/vault", lambda r, w, n: True,
+                                          lambda ref: origin if ref == "o/app#7" else None)
+
+    ok, why = accepts(["mallory"])
+    assert not ok and "edited" in why
+    assert accepts([])[0]
+    assert asked and all("parent" in selection(q)["query"]["repository"]["issue"] for q in asked)
 
 
 def test_the_record_marker_is_defined_once():
