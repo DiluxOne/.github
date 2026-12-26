@@ -305,3 +305,32 @@ def test_c4_the_follow_token_can_take_the_label_off_and_rerun_the_decision():
     assert "DILUX_BOT_PRIVATE_KEY" in str(w.get("private-key")), w
     for perm in ("issues", "pull-requests", "actions"):
         assert w.get(f"permission-{perm}") == "write", w
+
+
+# C5 ------------------------------------------------------------------------
+
+OTHERS = {
+    "a person's own": (["needs-human"], G7_BOARD, True, False),
+    "a question": (["needs-human"], {"stop_kind": "agent", "stop_head": HEAD}, True, True),
+    "an issue labelled security": (["needs-human", "security"], G7_BOARD, True, True),
+    "spent rounds": (["needs-human"], {"stop_kind": "rounds", "stop_head": HEAD}, True, True),
+    "a stop of another kind": (["needs-human"], {"stop_kind": "g6", "stop_head": HEAD}, True, True),
+    "a stop at another head": (["needs-human"], {"stop_kind": "g7", "stop_head": "b" * 40}, True, True),
+    "a board edited by hand": (["needs-human"], G7_BOARD, False, True),
+    "a cause with a pass of its own": (["needs-human"], {**G7_BOARD, "rate_limited": True}, True, True),
+    "no needs-human": (["autopilot"], G7_BOARD, True, True),
+}
+
+
+def test_c5_engine_unstop_ok_leaves_any_other_needs_human():
+    fn = getattr(ap, "engine_unstop_ok", None)
+    assert callable(fn), "autopilot.engine_unstop_ok is missing"
+    for cause, (labels, board, intact, by_bot) in OTHERS.items():
+        assert fn(labels, board, intact, HEAD, by_bot) is False, cause
+
+
+def test_c5_the_label_stays_and_nothing_is_merged(monkeypatch):
+    for cause, (labels, board, intact, by_bot) in OTHERS.items():
+        ok, done = unstop(monkeypatch, labels, board, intact, by_bot)
+        assert ok is False, cause
+        assert done == {"removed": [], "boards": [], "redone": []}, (cause, done)
