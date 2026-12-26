@@ -169,3 +169,20 @@ def test_the_wiring_reads_before_the_agent_and_checks_after():
     names = [x.get("name") for x in verify["steps"]]
     assert names.index("make pre-pr") < names.index("The family's contracts (#1370)") < names.index("Its verdict")
     assert "verdict != 'fail'" in next(x for x in wf["jobs"]["apply"]["steps"] if x.get("id") == "end")["env"]["PREPR_PASSED"]
+
+
+def test_make_pre_pr_runs_unless_verify_need_is_false(tmp_path):
+    # VERIFY_NEED unset (a caller of the step that predates it) or empty
+    # runs `make pre-pr`; only false skips it for the family check alone.
+    script = step("autopilot.yml", "make pre-pr", job="verify")["run"]
+    assert '"${VERIFY_NEED:-true}" = false' in script
+    probe = script.replace("python3 .dx-central/scripts/autopilot.py verify run .dx-verify", "echo RAN")
+    for env, ran in (({}, True), ({"VERIFY_NEED": ""}, True), ({"VERIFY_NEED": "true"}, True), ({"VERIFY_NEED": "false"}, False)):
+        work = tmp_path / f"w{len(env)}{env.get('VERIFY_NEED', 'unset')}"
+        work.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], cwd=work, check=True)
+        done = subprocess.run(["bash", "-c", probe], cwd=work, capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", **env})
+        assert done.returncode == 0, done.stderr
+        assert ("RAN" in done.stdout) is ran, (env, done.stdout)

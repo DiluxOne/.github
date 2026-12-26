@@ -3635,11 +3635,12 @@ jobs:
           PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
           BRANCH: ${{ needs.draft.outputs.branch || needs.prep.outputs.branch }}
           # #1370: false when the agent's own check passed at this head and
-          # the job runs for the family check alone.
+          # the job runs for the family check alone. Unset or empty, it runs
+          # `make pre-pr`: only a stated false skips it.
           VERIFY_NEED: ${{ needs.work.outputs.verify }}
         run: |
           set -euo pipefail
-          if [ "$VERIFY_NEED" != true ]; then
+          if [ "${VERIFY_NEED:-true}" = false ]; then
             mkdir -p .dx-verify
             head=$(git rev-parse HEAD)
             jq -cn --arg head "$head" '{head: $head, rc: 0}' > .dx-verify/verify.json
