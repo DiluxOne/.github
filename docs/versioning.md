@@ -14,6 +14,24 @@ Every version is a tag `vX.Y.Z` (on `main`, or on an older major's line for a pa
 
 A breaking change is said in its commit (`!`), so the changelog lists it first; a minor before it announces it when it can.
 
+## How the number is held to that question
+
+A number is only worth what a caller can trust in it (#1732): a minor or a patch that asks for something, or a major that asks for nothing, teaches callers to read every release by hand.
+
+- **The check "Engine API (callers)"** ([`engine-api.yml`](../.github/workflows/engine-api.yml), [`scripts/engine-api.py`](../scripts/engine-api.py)), on every pull request of this repository, compares what a caller uses with the last release, the highest `vX.Y.Z` tag: each reusable workflow's inputs, outputs, secrets and the permissions its jobs ask of the calling job (a job's own `permissions:`, else its workflow's), and each composite action's inputs and outputs. A workflow or action removed or renamed, an input, output or secret removed, an input or a secret that becomes required, or a permission it did not ask for at the tag (or a higher level of one) is breaking: the check fails, naming each change and what a caller would have to do, unless the pull request is marked as breaking (a `!` before the `:` of its title, or `type:breaking`), and then the next version is a major. An optional input or secret, an output, a new workflow or action passes, listed as an addition. Only what the pull request itself breaks fails it (its changes against its base, the merge commit's first parent, that still break against the release): a breaking change already merged on main since the release, marked as breaking when it merged, is listed but fails no later pull request. A tree it cannot read fails the check rather than pass for empty. It runs on `edited` and on the labels too, so adding the `!` re-runs it alone. It is not a required check of the ruleset: that is a maintainer's setting.
+- **What an installation asks of the organisation** is one file, [`policy/installation.yml`](../policy/installation.yml) ([installing](installing.md#what-it-asks-for-in-one-file)): the App, its permissions, the secrets, the variables and the ruleset, each `required`, `optional` or `own-repo`. The same check compares it with the last release's copy: a new `required` item, one that becomes `required`, or a permission of the App asked at a higher access is breaking; an `optional` or `own-repo` item is not, and a release with no copy of the file has nothing to compare.
+- **A pull request that closes only Bugs and adds nothing a caller can use** counts as a patch, whatever its `type:*` label but `type:breaking`, which stays a major ([`scripts/next-version.py`](../scripts/next-version.py), in this repository alone): the release lane reads the Types of the issues it closes and, when every one is a Bug, whether `engine-api.py` finds an addition between its merge commit and that commit's first parent. A `version:*` label a person set still wins, and a pull request whose issues or commit could not be read counts by its labels.
+- **The review never suggests `version:major` here** for a large capability: in a product it still does, since there a big new flow is a major by the organisation's choice (CONTRIBUTING.md); in the engine a major means only that a caller must change something.
+
+## Past releases that asked callers for more
+
+Two minors asked callers for a permission they did not ask for in the release before; with the check above they would have been majors. The source is the workflows' own `permissions:` at each tag, compared with the release before (`engine-api.py` against the tags; no other document records it). A caller that pins a version adds, to the `permissions:` of the job that calls the workflow:
+
+- **v7.9.0** (compared with v7.8.0): `pull-requests: read` on the jobs that call `issue-triage.yml`, `issue-claim.yml` and `autopilot.yml`.
+- **v7.19.0** (compared with v7.18.0): `checks: read` on the job that calls `auto-merge.yml`.
+
+This is said of those releases alone: a later one may ask for less, and what the version a caller pins asks is in its workflows' `permissions:`. `dilux-gate` (v7.54.0), the App that gives the merge verdict, is this repository's alone (`own-repo` in `policy/installation.yml`): no caller and no other organisation sets it up.
+
 ## Which version a caller runs
 
 - **This organisation's repositories** call `@v7`: a moving tag that points at the last `v7.Y.Z`. Their callers are kept in step by `scripts/sync-repos.py`, so a change their callers need ships with the callers changed. Moving it is a release to every repository at once: it moves only once every release scenario passed in the organisation's test repository (below), and always as a lightweight tag (an annotated one breaks the organisation's required workflow).

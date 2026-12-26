@@ -67,19 +67,22 @@ import org  # noqa: E402  the engine's organisation, from org.yml (#191)
 
 BRANCH = "chore/install-engine"
 
-# What the organisation's App needs for the engine's workflows: the one
-# list the creation link and the steps are written from.
-APP_PERMISSIONS = {
-    "actions": "write",
-    "checks": "read",
-    "contents": "write",
-    "issues": "write",
-    "metadata": "read",
-    "organization_administration": "read",
-    "organization_projects": "write",
-    "pull_requests": "write",
-    "repository_projects": "write",
-}
+# What an installation asks of the organisation (#1732): one data file,
+# policy/installation.yml, each item required, optional or own-repo.
+INSTALLATION = os.path.join(ENGINE, "policy", "installation.yml")
+
+
+def installation(path=INSTALLATION):
+    """The items of policy/installation.yml."""
+    import yaml
+    with open(path, encoding="utf-8") as fh:
+        return (yaml.safe_load(fh) or {}).get("items") or []
+
+
+# What the organisation's App needs for the engine's workflows, read from
+# policy/installation.yml: the one list the creation link and the steps are
+# written from.
+APP_PERMISSIONS = {i["id"]: i["access"] for i in installation() if i.get("kind") == "permission" and i.get("level") == "required"}
 
 
 def app_url(owner, name=None):
@@ -378,6 +381,7 @@ def steps(owner, app):
 3. Organisation variables: DILUX_BOT_CLIENT_ID (the App's client ID), DX_BOT_LOGIN ({app}[bot]), DX_BOT_APP ({app}), DX_BOT_ID (the App's bot user id: gh api users/{app}%5Bbot%5D --jq .id). https://github.com/organizations/{owner}/settings/variables/actions
 4. An organisation ruleset on every repository's default branch that requires the workflow {owner}/.github/.github/workflows/org-pull-request.yml (GitHub Team; on Free, each repository adds a copy of it as .github/workflows/pull-request.yml). https://github.com/organizations/{owner}/settings/rules
 5. The test identity (#563): a machine user, its login the owner of its token (#739: written nowhere; set the organisation variable DX_TEST_LOGIN to it, which the release lane checks before it plays), whose fine-grained token (write on the test repository only) is the secret {org.test_pack({"org": owner})["identity"].get("secret", "DX_TEST_TOKEN")} of the `release` environment of {owner}/.github, which only main may use; then `install.py test-repo --org {owner}` plays every release scenario once more. https://github.com/{owner}/.github/settings/environments
+6. Optional (policy/installation.yml): DX_RUNNER_HEAVY, the labels of private runners as JSON (without it every job runs on GitHub's runners); DX_TEST_FORK_TOKEN, a token of the test identity that may fork the test repository, beside DX_TEST_TOKEN (without it the one scenario from a fork fails). DX_MERGE_QUEUE is written by `sync-repos.py merge-queue`, never by hand.
 """
 
 

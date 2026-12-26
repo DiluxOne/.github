@@ -105,7 +105,10 @@ product did not have) as a major, but that is the maintainer's call, made
 with the `version:major` label (CONTRIBUTING.md, "How a change becomes a
 version"): when a `feat` looks like one, say so in one line of the summary
 ("looks like a new capability: `version:major` if the maintainer agrees"),
-and never set that label or change the type for it.
+and never set that label or change the type for it. But never make that
+suggestion in the engine (org.yml `central`, `<org>/.github`): there a major
+means only that a caller must change something (docs/versioning.md), and a
+large capability that breaks no caller is a minor.
 
 ## Whether the description matches
 

@@ -124,7 +124,7 @@ Two rules come with it:
 - **A breaking change ships only in a major**, and a minor before it announces it ("this is going away in the next major"). Breaking means a user, a site or a caller has to change something to keep working: a new minimum requirement, a removed option, a setting that changes meaning, a renamed hook, data that cannot go back to the previous version.
 - **Every major says in its changelog** `Breaking changes: none`, or lists them with what to do.
 
-"Big" is a person's call: the review suggests `version:major` when a pull request looks like a new capability, and never sets it. A big `feat` is still a `feat`, not a breaking change.
+"Big" is a person's call: the review suggests `version:major` when a pull request looks like a new capability, and never sets it. Not in the engine, DiluxOne/.github, where a major means only that a caller must change something ([docs/versioning.md](docs/versioning.md)): the review never suggests it there. A big `feat` is still a `feat`, not a breaking change.
 
 Nobody types a version number. The `type:*` label the review sets on each merged pull request decides the next one (`type:breaking` → major, `type:feat` → minor, `type:fix` or `type:perf` → patch; a maintainer's `version:major|minor|patch` label wins). `main` names a real version in its files: the last one released, or, from the moment the pull request that releases the next one merges, that next one; the checks hold every pull request to it. In a repository that publishes (a WordPress plugin):
 
