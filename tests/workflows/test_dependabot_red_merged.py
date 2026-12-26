@@ -120,3 +120,34 @@ def test_c1_a_stopped_issue_whose_dependabot_pull_request_merged_closes_as_compl
     assert ap.dependabot_red_apply(PRODUCT, True, fake_gh(issues, [], calls, {332: "MERGED"})) == []
     done = closes(calls, "issue")
     assert [(c[2], c[c.index("--reason") + 1]) for c in done] == [("336", "completed")]
+
+
+def test_c2_its_open_autopilot_pull_request_closes_with_the_same_link_and_its_branch_stays(monkeypatch):
+    ap = load("autopilot_1684_c2")
+    offline(ap, monkeypatch)
+    issues = [lane_issue(ap, 336, 332)]
+    # The open one closes; a closed one, and another issue's, are left.
+    mine = [mine_pr(335, 336), mine_pr(333, 336, state="CLOSED"), mine_pr(341, 340)]
+    got = ap.dependabot_red_landed(issues, mine, {332: {"state": "MERGED", "url": dep_url(332)}})
+    assert [(i["number"], [p["number"] for p in prs]) for i, _, prs in got["close"]] == [(336, [335])]
+    calls = []
+    assert ap.dependabot_red_merged(PRODUCT, True, fake_gh(issues, mine, calls, {332: "MERGED"})) == ([], [336])
+    prs, done = closes(calls, "pr"), closes(calls, "issue")
+    assert [c[2] for c in prs] == ["335"] and [c[2] for c in done] == ["336"]
+    # The same link, and its branch left as it is.
+    assert comment(prs[0]) == comment(done[0]) and dep_url(332) in comment(prs[0])
+    assert not any("--delete-branch" in c or "-d" in c for c in prs)
+    assert not any(c[:2] == ("api", "-X") and "DELETE" in c for c in calls)
+    assert not any("git/refs" in " ".join(map(str, c)) for c in calls)
+    # The pull request closes before its issue.
+    assert calls.index(prs[0]) < calls.index(done[0])
+    # A pull request that fails to close is a warning, counted, and nothing more for that issue.
+    def failing(*args):
+        if args[:2] == ("pr", "close"):
+            calls.append(args)
+            raise RuntimeError("HTTP 502")
+        return base(*args)
+    calls = []
+    base = fake_gh(issues, mine, calls, {332: "MERGED"})
+    assert ap.dependabot_red_merged(PRODUCT, True, failing) == ([336], [336])
+    assert not closes(calls, "issue")
