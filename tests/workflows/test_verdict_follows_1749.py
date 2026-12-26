@@ -233,3 +233,26 @@ def test_c2_the_issues_workflow_asks_it_on_accepted():
     checkout = [s for s in job.get("steps") or [] if str(s.get("uses") or "").startswith("actions/checkout")]
     assert checkout and (checkout[0].get("with") or {}).get("persist-credentials") is False, checkout
     assert not job.get("environment") and "secrets." not in yaml.safe_dump(job), job
+
+
+# C3 ------------------------------------------------------------------------
+
+def accepted_by(actor_type):
+    return {"labels": {"nodes": [{"name": "accepted"}, {"name": "lane:platform"}]},
+            "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"},
+                                         "actor": {"__typename": actor_type, "login": "someone" if actor_type == "User" else ap.BOT}}]}}
+
+
+def test_c3_a_bots_accepted_starts_nothing():
+    job = workflow("issues.yml")["jobs"].get("verdict-again")
+    assert job, "issues.yml has no job `verdict-again`"
+    cond = str(job.get("if") or "")
+    assert "github.event.sender.type != 'Bot'" in cond, cond
+
+
+def test_c3_a_bots_accepted_leaves_the_verdict_refusing():
+    import autonomy
+    policy = autonomy.merge(autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {}, autonomy.CENTRAL)
+    assert ap.decision_lane(policy, "platform", accepted_by("Bot")) == "platform", "a bot's accepted keeps the policy's lane"
+    assert ap.decision_lane(policy, "platform", accepted_by("User")) == ap.LANE, "a person's carries it"
+    assert not ap.person_accepted(accepted_by("Bot")) and ap.person_accepted(accepted_by("User"))
