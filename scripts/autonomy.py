@@ -1717,6 +1717,16 @@ def sync_from_env(repository, issue_only):
     return {"issue_only": issue_only, "pr": pr, "change": change, "org": org}
 
 
+def issue_reads(repository, issue_only=True):
+    """What a lane reads from GitHub to judge an issue of `repository`
+    (#1748): the security-carry lane's (carry_from_env) and a sync lane's
+    (sync_from_env), each read once and only when needed; dependabot-red
+    reads its pull request with lane_accepts' default. The gate's
+    lane-accept and the board (scripts/waiting.py lane_accepted) judge
+    with these same reads; the board judges the issue alone."""
+    return {**carry_from_env(repository), **sync_from_env(repository, issue_only)}
+
+
 def maintainer_of(repository):
     """login -> whether that person has the admin or maintain role in the
     repository, read from GitHub."""
@@ -2689,8 +2699,8 @@ def main():
         if not issue:
             print("the issue could not be read")
             return 1
-        sync = sync_from_env(repository, os.environ.get("LANE_SCOPE") == "issue")
-        ok, why = lane_accepts(policy_in_force(), issue, read_run(issue, repository), repository, var, {**carry_from_env(repository), **sync})
+        ok, why = lane_accepts(policy_in_force(), issue, read_run(issue, repository), repository, var,
+                               issue_reads(repository, os.environ.get("LANE_SCOPE") == "issue"))
         print(why)
         return 0 if ok else 1
     if mode == "lane-announce":
