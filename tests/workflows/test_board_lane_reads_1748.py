@@ -82,3 +82,12 @@ def test_c1_an_issue_the_lane_accepts_asks_for_no_acceptance(tmp_path, monkeypat
     # Nobody is mentioned for an acceptance: the board's wait is another.
     assert not (waits or {}).get("step", "").startswith("an acceptance")
     assert "accept it" not in (waits or {}).get("what", "")
+
+
+@pytest.mark.parametrize("issue", [sync_issue(edited="2026-12-26T09:30:00Z"), sync_issue(actor="someone")],
+                         ids=["edited", "label-by-someone-else"])
+def test_c2_an_issue_the_lane_refuses_asks_the_maintainer(tmp_path, monkeypatch, issue):
+    org_fixture(tmp_path, monkeypatch, True)
+    (what, who), waits = board(issue)
+    assert (what, who) == ("an acceptance", waiting.MAINTAINER)
+    assert waits["step"].startswith("an acceptance") and waits["who"] == BOSS
