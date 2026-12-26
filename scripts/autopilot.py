@@ -3569,7 +3569,8 @@ def verdict_unstop(repo, pr, head):
         raise RuntimeError(f"#{pr}'s stop could not come off its board ({str(err)[:200]}); its label is back") from err
     print(f"#{pr}: its verdict passed at {head[:12]}, which the engine's rule had stopped: needs-human came off.")
     try:
-        status, detail = decision_redo(repo, pr, head)
+        # A refused re-run writes nothing: the board goes back as it was.
+        status, detail = decision_redo(repo, pr, head, mark_refused=False)
     except DecisionUnread as err:
         status, detail = "unread", str(err)
     if status == "rerun":

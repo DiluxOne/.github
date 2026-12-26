@@ -32,6 +32,7 @@ def load():
 
 
 ap = load()
+REAL_DECISION_REDO = ap.decision_redo
 
 
 def workflow(name):
@@ -581,3 +582,28 @@ def test_c6_the_follow_job_holds_the_writing_token_and_not_the_key():
     assert (follow_job.get("permissions") or {}) == {"contents": "read"}, follow_job.get("permissions")
     again = workflow("issues.yml")["jobs"].get("verdict-again") or {}
     assert again and "secrets." not in yaml.safe_dump(again) and writes(again) == set(), again
+
+
+def test_c4_a_refused_rerun_leaves_no_rerun_mark_on_the_restored_board(monkeypatch):
+    # GitHub refuses the re-run of the head's decision: the board goes back
+    # as it was, with no `decision_rerun_head` left by the refused re-run.
+    b = Board(monkeypatch, G7_BOARD)
+    monkeypatch.setattr(ap, "decision_redo", REAL_DECISION_REDO)
+    monkeypatch.setattr(ap, "all_pages", lambda *a, **k: [])
+    monkeypatch.setattr(ap, "decision_job", lambda runs, jobs: (1, 2))
+    monkeypatch.setattr(ap, "mirrored_job", lambda repo, head, run, job: (run, job))
+
+    def refuse(*args, input_text=None):
+        if args[:3] == ("api", "-X", "POST"):
+            raise RuntimeError("run too old")
+        return b.gh(*args, input_text=input_text)
+
+    monkeypatch.setattr(ap, "gh", refuse)
+    try:
+        ap.verdict_unstop(REPO, 9, HEAD)
+    except RuntimeError as err:
+        assert "its stop is back" in str(err), err
+    else:
+        raise AssertionError("verdict_unstop did not say the decision did not run again")
+    assert "needs-human" in b.labels and b.board.get("decision_rerun_head") is None, b.board
+    assert all("decision_rerun_head" not in w for w in b.writes), b.writes
