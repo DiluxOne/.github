@@ -264,7 +264,8 @@ def test_c3_a_bots_accepted_leaves_the_verdict_refusing():
 
 # C4 ------------------------------------------------------------------------
 
-G7_BOARD = {"stop_kind": "g7", "stop_head": HEAD, "stop_ref": "r1"}
+# The engine's widening stop of HEAD, as widening_stop_apply records it.
+G7_BOARD = {"stop_kind": "g7", "stop_head": HEAD, "stop_ref": "r1", "stop_refusal": "widening"}
 
 
 def unstop(monkeypatch, labels, board, intact=True, by_bot=True):
@@ -324,10 +325,15 @@ OTHERS = {
     "a cause with a pass of its own": (["needs-human"], {**G7_BOARD, "rate_limited": True}, True, True),
     "no needs-human": (["autopilot"], G7_BOARD, True, True),
     # A g7 stop is also G7's own rules, which `Merge verdict` does not read.
-    "G7 refusing it for evidence at the head": (["needs-human"], {**G7_BOARD, "refusal_fix_head": HEAD, "refusal_fix_kind": "evidence"}, True, True),
-    "G7 refusing it as untested at the head": (["needs-human"], {**G7_BOARD, "refusal_fix_head": HEAD, "refusal_fix_kind": "untested"}, True, True),
+    "G7 refusing it for evidence at the head": (["needs-human"], {**G7_BOARD, "stop_refusal": "evidence", "refusal_fix_head": HEAD, "refusal_fix_kind": "evidence"}, True, True),
+    "G7 refusing it as untested at the head": (["needs-human"], {**G7_BOARD, "stop_refusal": "untested", "refusal_fix_head": HEAD, "refusal_fix_kind": "untested"}, True, True),
     "G7 refusing it for evidence, its rounds spent at an older head": (
-        ["needs-human"], {**G7_BOARD, "refusal_fix_head": "c" * 40, "refusal_fix_kind": "evidence"}, True, True),
+        ["needs-human"], {**G7_BOARD, "stop_refusal": "evidence", "refusal_fix_head": "c" * 40, "refusal_fix_kind": "evidence"}, True, True),
+    # What the stop at this head records decides it, never refusal_fix_kind.
+    "a g7 stop that records no kind for this head": (
+        ["needs-human"], {**G7_BOARD, "stop_refusal": None, "refusal_fix_head": "c" * 40, "refusal_fix_kind": "widening"}, True, True),
+    "a g7 stop of evidence at the head, an older head's widening on the board": (
+        ["needs-human"], {**G7_BOARD, "stop_refusal": "evidence", "refusal_fix_head": "c" * 40, "refusal_fix_kind": "widening"}, True, True),
 }
 
 
@@ -336,9 +342,71 @@ def test_c4_a_widening_refused_at_the_head_still_comes_off():
     assert ap.engine_unstop_ok(["needs-human"], board, True, HEAD, True) is True
 
 
+OLD = "c" * 40
+
+
+def stopped_at(monkeypatch, board, stop):
+    """BOARD after STOP (a callable given the repository) recorded the stop
+    at HEAD, GitHub replaced by fixtures: the board it leaves."""
+    board = dict(board)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), True))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **keys: board.update(keys))
+    monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"headRefOid": HEAD})
+    monkeypatch.setattr(ap, "gh", Fake())
+    stop(REPO)
+    return board
+
+
+def test_c5_an_older_heads_widening_then_g7s_own_refusal_at_the_new_head_stays(monkeypatch):
+    # The last round fixed a widening at OLD; the new HEAD is refused for
+    # evidence (or untested) with the rounds spent, so refusal_fix_kind is
+    # still OLD's widening. The verdict passes: the label stays, nothing runs.
+    spent = {"rounds": 3, "refusal_fix_head": OLD, "refusal_fix_kind": "widening", "refusal_fix_why": "widening not asked: x",
+             "refusal_fix_rounds": 2}
+    stops = {
+        "evidence": lambda repo: ap.evidence_stop_apply(repo, 9, 7, ap.EVIDENCE_MISSING + " a test"),
+        "untested, recorded with its kind": lambda repo: ap.record_stop(repo, 9, "g7", HEAD, refusal="untested"),
+        "untested, recorded with no kind": lambda repo: ap.record_stop(repo, 9, "g7", HEAD),
+        "untested, the agent's stop": lambda repo: ap.record_stop(repo, 9, "agent", HEAD),
+    }
+    for name, stop in stops.items():
+        board = stopped_at(monkeypatch, spent, stop)
+        assert board.get("stop_head") == HEAD and board.get("refusal_fix_kind") == "widening", (name, board)
+        assert board.get("stop_refusal") != "widening", (name, board)
+        assert ap.engine_unstop_ok(["needs-human"], board, True, HEAD, True) is False, name
+        for _ in range(2):
+            ok, done = unstop(monkeypatch, ["autopilot", "needs-human"], board)
+            assert ok is False and done == {"removed": [], "boards": [], "redone": []}, (name, done)
+
+
+def test_c4_the_widening_stop_records_its_own_kind_and_head(monkeypatch):
+    why = ap.WIDENING_NOT_ASKED + " Widens: x"
+    board = stopped_at(monkeypatch, {"refusal_fix_head": OLD, "refusal_fix_kind": "evidence"},
+                       lambda repo: ap.widening_stop_apply(repo, 9, 7, why))
+    assert board.get("stop_kind") == "g7" and board.get("stop_head") == HEAD and board.get("stop_refusal") == "widening", board
+    assert ap.engine_unstop_ok(["needs-human"], board, True, HEAD, True) is True
+
+
+def test_c5_a_g7_stop_takes_only_the_refusal_of_its_own_head(monkeypatch):
+    at_head = stopped_at(monkeypatch, {"refusal_fix_head": HEAD, "refusal_fix_kind": "untested"},
+                         lambda repo: ap.record_stop(repo, 9, "g7", HEAD))
+    assert at_head.get("stop_refusal") == "untested", at_head
+    older = stopped_at(monkeypatch, {"refusal_fix_head": OLD, "refusal_fix_kind": "widening"},
+                       lambda repo: ap.record_stop(repo, 9, "g7", HEAD))
+    assert older.get("stop_refusal") is None, older
+
+
+def test_c5_the_sweep_keeps_a_stops_refusal_only_at_its_head():
+    pr = {"head": HEAD, "labels": ["needs-human"], "by_bot": True, "merge": "CLEAN"}
+    same = ap.engine_stop_step(pr, {**G7_BOARD}, {"accepted": True}, "r2", 5, "g7")[2]
+    assert same.get("stop_refusal") == "widening", same
+    moved = ap.engine_stop_step(dict(pr, head="b" * 40), {**G7_BOARD}, {"accepted": True}, "r2", 5, "g7")[2]
+    assert moved.get("stop_refusal") is None, moved
+
+
 def test_c5_a_g7_stop_of_g7s_own_rules_is_left_on_every_pass(monkeypatch):
     # The loop guard: a pass after the decision stopped it again writes nothing.
-    board = {**G7_BOARD, "refusal_fix_head": HEAD, "refusal_fix_kind": "evidence"}
+    board = {**G7_BOARD, "stop_refusal": "evidence", "refusal_fix_head": HEAD, "refusal_fix_kind": "evidence"}
     for _ in range(2):
         ok, done = unstop(monkeypatch, ["autopilot", "needs-human"], board)
         assert ok is False and done == {"removed": [], "boards": [], "redone": []}, done

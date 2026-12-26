@@ -3389,7 +3389,9 @@ def sweep_decision_rerun(repo, latest_ref):
 # person with no `needs-human` has its own record (`decision_ref`, #1477).
 ENGINE_STOPS = ("g6", "g7", "cap")
 STOP_KINDS = ENGINE_STOPS + ("test", "agent", "rounds", "other")
-STOP_RECORD = ("stop_kind", "stop_ref", "stop_head", "stop_redecide_ref", "stop_confirmed_ref")
+# `stop_refusal` (#1749): the kind of G7's refusal (fixable_refusal) the
+# stop itself was for, at its `stop_head`, or None when it records none.
+STOP_RECORD = ("stop_kind", "stop_ref", "stop_head", "stop_redecide_ref", "stop_confirmed_ref", "stop_refusal")
 # The causes with a sweep's pass of their own: a key that holds it, and
 # those that hold it only at the head they name.
 STOP_ELSEWHERE = ("rate_limited", "model_limited", "main_red_stop")
@@ -3402,14 +3404,16 @@ STOP_WAIT_ROLE = "the maintainer"
 STOP_WAIT_WHAT = "a person takes it from here (`needs-human`): read why and decide"
 
 
-def stop_pairs(kind, ref, head, wait=False):
-    """The board's record of a stop (#1546), its answers cleared. With WAIT
+def stop_pairs(kind, ref, head, wait=False, refusal=None):
+    """The board's record of a stop (#1546), its answers cleared, with the
+    kind of G7's refusal it was for at HEAD (REFUSAL, #1749). With WAIT
     (#1641 C4, the stop itself, record_stop), its `waits` replaced by the
     needs-human wait, so a fix round written before it is never shown on
     a stopped pull request; with no `step` and no `who`, the next update
     still mentions the maintainer once. The sweep's record of a stop it
     looks at again passes none: its waits stay the update's. Pure."""
-    pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None}
+    pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None,
+             "stop_refusal": refusal or None}
     if wait:
         pairs["waits"] = {"role": STOP_WAIT_ROLE, "what": STOP_WAIT_WHAT}
     return pairs
@@ -3448,16 +3452,23 @@ def stop_kind_of(comments, board, head):
     return "agent" if cause == "the agent's stop" else "other"
 
 
-def record_stop(repo, pr, kind, head=""):
+def record_stop(repo, pr, kind, head="", refusal=""):
     """`stop_pairs` on pull request PR's board (#1546), under this engine's
-    commit; an `agent` stop where G7 refused the head is `g7`. Best effort:
-    the stop stands when it cannot be written."""
+    commit; an `agent` stop where G7 refused the head is `g7`. A `g7` stop
+    records the kind of its own refusal (#1749): REFUSAL, given by the stop
+    that knows it, or else the refusal the board holds of that same head
+    (refusal_of), never one of an older head; none when neither. Best
+    effort: the stop stands when it cannot be written."""
     try:
         head = head or pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
-        if kind == "agent" and g7_refused(board_state(repo, pr, "pr")[0], head):
-            kind = "g7"
+        if kind == "agent" or (kind == "g7" and not refusal):
+            at_head = (refusal_of(board_state(repo, pr, "pr")[0], head) or {}).get("kind") or ""
+            if kind == "agent" and at_head in G7_OWN_REFUSALS:
+                kind = "g7"
+            refusal = refusal or (at_head if kind == "g7" else "")
         with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True))
+            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True,
+                                                    refusal=refusal if kind == "g7" else None))
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
         print(f"::warning::#{pr}'s board could not record its stop ({kind}): {str(err)[:200]}", file=sys.stderr)
 
@@ -3491,8 +3502,10 @@ def engine_unstop_ok(labels, board, intact, head, by_bot):
     """#1749 C4, C5: whether a `Merge verdict` that passed at HEAD lifts
     the pull request's stop: it carries `needs-human` (LABELS), and no
     `security`; its BOARD, INTACT, records the engine's rule refusing that
-    same head (`stop_kind` g7 at `stop_head` HEAD), not G7's own rules
-    (G7_OWN_REFUSALS), and no cause with a pass of its own; and the bot added the label last (BY_BOT). A person's own
+    same head (`stop_kind` g7 at `stop_head` HEAD, recorded by the stop
+    itself as a `widening`, `stop_refusal`: never G7's own rules,
+    G7_OWN_REFUSALS, nor a stop that records no kind for this head), and
+    no cause with a pass of its own; and the bot added the label last (BY_BOT). A person's own
     `needs-human`, a question, spent rounds or any other stop is left. Pure."""
     labels = [str(l) for l in labels or []]
     board = board if isinstance(board, dict) else {}
@@ -3504,9 +3517,10 @@ def engine_unstop_ok(labels, board, intact, head, by_bot):
         return False
     # A g7 stop is also G7's own rules refusing the head (a test no required
     # check runs, evidence: evidence_stop_apply, record_stop's g7_refused),
-    # which `Merge verdict` does not read: it stays. Its last refusal, at
-    # any head, tells it, as a stop whose rounds ran out writes none anew.
-    if (refusal_of(board, head) or {}).get("kind") != "widening" and board.get("refusal_fix_kind") in G7_OWN_REFUSALS:
+    # which `Merge verdict` does not read: it stays. What the stop at this
+    # head records decides it, never `refusal_fix_kind`, which a stop whose
+    # rounds ran out leaves as an older head's.
+    if board.get("stop_refusal") != "widening":
         return False
     return by_bot is True
 
@@ -3579,7 +3593,9 @@ def engine_stop_step(pr, board, issue, latest_ref, policy_cap, kind):
     PR: labels, head, body, merge, green (no check red), by_bot; ISSUE:
     accepted, labels, busy. Pure."""
     head = pr.get("head") or ""
-    done = {**stop_pairs(kind, latest_ref, head), "stop_swept_ref": latest_ref, "stop_swept_head": head}
+    # #1749: the stop's refusal holds only at the head it was recorded at.
+    refusal = board.get("stop_refusal") if isinstance(board, dict) and board.get("stop_head") == head else None
+    done = {**stop_pairs(kind, latest_ref, head, refusal=refusal), "stop_swept_ref": latest_ref, "stop_swept_head": head}
     if kind not in ENGINE_STOPS:
         return "record", f"its stop ({kind}) is no rule of the engine's: nothing runs again", done
     if not pr.get("by_bot"):
@@ -9849,7 +9865,7 @@ def evidence_stop_apply(repo, pr, issue, why):
         return False
     gh("issue", "comment", str(issue), "--repo", repo, "--body", evidence_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
-    record_stop(repo, pr, "g7")
+    record_stop(repo, pr, "g7", refusal="evidence")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     return True
 
@@ -9901,7 +9917,7 @@ def widening_stop_apply(repo, pr, issue, why):
     # log line it quotes and its one action.
     gh("issue", "comment", str(issue), "--repo", repo, "--body", widening_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
-    record_stop(repo, pr, "g7")
+    record_stop(repo, pr, "g7", refusal="widening")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     return True
 
