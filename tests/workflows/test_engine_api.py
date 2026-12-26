@@ -231,7 +231,7 @@ def test_c1_the_check_runs_on_the_engines_pull_requests_with_the_tags_and_untrus
     import yaml
     wf = yaml.safe_load((ROOT / ".github/workflows/engine-api.yml").read_text(encoding="utf-8"))
     on = wf.get(True, wf.get("on"))
-    assert set(on["pull_request"]["types"]) >= {"opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"}
+    assert set(on["pull_request"]["types"]) >= {"opened", "synchronize", "reopened"}
     assert "pull_request_target" not in on
     assert wf["permissions"] == {"contents": "read"}
     job = next(iter(wf["jobs"].values()))
@@ -243,6 +243,18 @@ def test_c1_the_check_runs_on_the_engines_pull_requests_with_the_tags_and_untrus
     assert "${{" not in run["run"]
     # Its own changes alone: the base is the merge commit's first parent.
     assert "--pr-base HEAD^1" in run["run"]
+
+
+def test_c1_a_label_or_an_edit_starts_no_run_of_the_check():
+    """#1740: a run started by a label or an edit supersedes the check suite
+    the published review went in, and GitHub stops counting it: the pull
+    request stays blocked with every check green."""
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/engine-api.yml").read_text(encoding="utf-8"))
+    on = wf.get(True, wf.get("on"))
+    types = set(on["pull_request"]["types"])
+    assert not types & {"labeled", "unlabeled", "edited"}, sorted(types)
+    assert types == {"opened", "synchronize", "reopened"}
 
 
 def _merged_breaking(repo):
