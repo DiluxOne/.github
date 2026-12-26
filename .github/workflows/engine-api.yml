@@ -9,9 +9,8 @@ name: Engine API (callers)
 # breaks a caller and the pull request is not marked as breaking (`!` in its
 # title, or `type:breaking`): scripts/engine-api.py, docs/versioning.md. A
 # breaking change main already holds since the release fails no later pull
-# request. It
-# runs on `edited` and on the labels too, so a `!` added to the title or a
-# `type:breaking` label re-runs it alone. No secret, `contents: read`; the
+# request. It runs on `edited` and on the labels too, so a `!` added to the
+# title or a `type:breaking` label re-runs it alone. No secret, `contents: read`; the
 # title and the labels are untrusted and travel through `env:` only.
 
 on:
