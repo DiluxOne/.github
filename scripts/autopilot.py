@@ -8687,10 +8687,38 @@ DROP_QUERY = """query($o: String!, $n: String!, $p: Int!) {
 DROP_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
 
 
-def queue_drop_read(node, board):
+# #1729: how long after its round was asked for a drop no round took is asked
+# for again (the sweep's own hour, less its drift), and how many times.
+DROP_ASK_AGAIN = 55 * 60
+DROP_ASKS = 5
+
+
+def drop_asks(done):
+    """How many times the round of the drop DONE (`queue_answered`) was asked
+    for. Pure."""
+    n = done.get("asked") if isinstance(done, dict) else None
+    return n if isinstance(n, int) and n > 0 else 1
+
+
+def drop_untaken(done, fix, head, when, now):
+    """Whether the round asked for the drop at HEAD, WHEN, never took it
+    (#1729): the run that takes it clears `queue_fix` (FIX), so one still
+    there DROP_ASK_AGAIN after it was asked for was lost (an older released
+    engine, a refusal, a run that died); never past DROP_ASKS. Pure."""
+    if not isinstance(fix, dict) or fix.get("head") != head or str(fix.get("at") or "") != when or drop_asks(done) >= DROP_ASKS:
+        return False
+    try:
+        asked_at = datetime.datetime.strptime(str(done.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        return False
+    return (time.time() if now is None else now) - asked_at >= DROP_ASK_AGAIN
+
+
+def queue_drop_read(node, board, now=None):
     """(the drop, why): the merge queue's drop of a pull request (DROP_QUERY's
     node) that nothing answered yet, as {at, reason, sender, head}, or None
-    with why there is none to answer (#1706). Pure."""
+    with why there is none to answer (#1706); one whose round never took it
+    is answered again (drop_untaken). Pure but for the clock."""
     node, board = node or {}, board or {}
     if node.get("state") != "OPEN" or node.get("isDraft") is not False:
         return None, "not an open, ready pull request"
@@ -8708,7 +8736,8 @@ def queue_drop_read(node, board):
     if len(items) > at + 1 or str(last.get("committedDate") or "") > when:
         return None, "its head moved since the merge queue dropped it: the new head is decided on its own"
     done = board.get("queue_answered")
-    if isinstance(done, dict) and done.get("head") == head and str(done.get("at") or "") >= when:
+    if isinstance(done, dict) and done.get("head") == head and str(done.get("at") or "") >= when \
+            and not drop_untaken(done, board.get("queue_fix"), head, when, now):
         return None, "the merge queue's drop at this head was already answered"
     state = str(node.get("mergeStateStatus") or "UNKNOWN").upper()
     if state not in DROP_STATES:
@@ -8749,7 +8778,8 @@ def queue_answer(repo, pr, issue, bot):
     event gives it; a failed check of its own is a continue on its issue,
     whose run reads the drop from the board (`queue_fix`) and is the queue's
     round. The drop is marked answered last, so whatever fails before
-    leaves it for the next sweep. Raises RuntimeError when a read or a
+    leaves it for the next sweep; how many times it was asked for goes with
+    it (#1729). Raises RuntimeError when a read or a
     write failed."""
     drop, why = queue_dropped(repo, pr)
     if not drop:
@@ -8757,6 +8787,9 @@ def queue_answer(repo, pr, issue, bot):
     rc, step = queue_back(repo, pr, drop["reason"], drop["sender"], drop["head"], bot, later=True)
     if rc != 1:
         return rc == 0, step.get("why") or step.get("next") or step["action"]
+    st = board_state(repo, pr, "pr")[0]
+    done = st.get("queue_answered")
+    again = isinstance(done, dict) and done.get("head") == drop["head"] and str(done.get("at") or "") >= drop["at"]
     with contextlib.redirect_stdout(sys.stderr):
         # The step is decided: the run reads it as the failed check it is,
         # never as a conflict that is over, which would ask for another run.
@@ -8769,10 +8802,13 @@ def queue_answer(repo, pr, issue, bot):
                 gh("issue", "edit", str(issue), "--repo", repo, "--remove-label", "autopilot:continue")
             gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
         except RuntimeError:
-            set_board(repo, pr, "pr", queue_fix=None)
+            # A drop asked for again keeps the drop its lost round left, so
+            # the next sweep tries once more (#1729).
+            set_board(repo, pr, "pr", queue_fix=st.get("queue_fix") if again else None)
             set_board(repo, issue, swept=None)
             raise
-        set_board(repo, pr, "pr", queue_answered={"head": drop["head"], "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        set_board(repo, pr, "pr", queue_answered={"head": drop["head"], "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                  "asked": drop_asks(done) + 1 if again else 1})
     return True, f"{step['why']}: asked for on #{issue}"
 
 
@@ -10941,6 +10977,12 @@ A class on html.
               ({}, {"queue_answered": {"head": "h", "at": "2026-12-25T08:00:00Z"}}), ({"isInMergeQueue": True}, {}), ({"mergeStateStatus": "BLOCKED"}, {}),
               ({"timelineItems": {"nodes": dnode["timelineItems"]["nodes"] + [{"__typename": "PullRequestCommit"}]}}, {}), ({"timelineItems": {"nodes": []}}, {}))]),
           ({"at": "2026-12-25T07:08:31Z", "reason": "failed_checks", "sender": "q", "head": "h"}, [None] * 5))
+    dwhen, dask = "2026-12-25T07:08:31Z", {"head": "h", "at": "2026-12-25T08:00:00Z"}
+    dfix, dnow = {"head": "h", "at": dwhen}, datetime.datetime(2026, 12, 25, 9, 0, tzinfo=datetime.timezone.utc).timestamp()
+    check("#1729: a round that never took its drop is asked for again after the hour, five times at most; one that took it, or another drop's, is not",
+          [drop_untaken(*a) for a in ((dask, dfix, "h", dwhen, dnow), (dask, dfix, "h", dwhen, dnow - 1800), (dask, None, "h", dwhen, dnow),
+                                      (dask, dict(dfix, at="x"), "h", dwhen, dnow), (dict(dask, asked=4), dfix, "h", dwhen, dnow),
+                                      (dict(dask, asked=5), dfix, "h", dwhen, dnow))], [True, False, False, False, True, False])
     qlog = queue_log_text(8, [(qruns[1], "\n".join(f"line {i}" for i in range(1000)) + "\nghp_" + "a" * 30 + "\n```")])
     check("#479 C6: the agent reads the failed jobs' log: the run, its link, the end of the log, scrubbed, no fence broken",
           ("## Plugin tests (u2)" in qlog, "line 999" in qlog, "line 1\n" in qlog, "ghp_" in qlog, qlog.count("```"), len(qlog) < QUEUE_CHARS + 2000), (True, True, False, False, 2, True))
