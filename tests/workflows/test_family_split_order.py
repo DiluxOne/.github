@@ -55,3 +55,15 @@ def test_a_user_that_does_not_wait_on_the_owner_is_refused():
     proposal["parts"][1]["depends_on"] = []
     reasons = split.check(proposal, ["C1", "C2"], family=FAMILY, own="o/app")
     assert any("P2 uses fmt_date" in r and "P1" in r for r in reasons), reasons
+
+
+def test_a_contract_of_the_carrier_that_another_part_uses_says_to_move_it():
+    # Review of #1700: the carrier merges last, so a part cannot wait on
+    # it; the refusal says to move the contract, not two rules at odds.
+    requires(split, "check", "family", "own")
+    proposal = offer_and_use()
+    proposal["carrier"] = "P1"
+    proposal["parts"][1]["depends_on"] = []
+    reasons = split.check(proposal, ["C1", "C2"], family=FAMILY, own="o/app")
+    assert any("a contract of the carrier P1" in r and "move fmt_date to a part other than the carrier" in r for r in reasons), reasons
+    assert not any("does not depend on it" in r for r in reasons), reasons

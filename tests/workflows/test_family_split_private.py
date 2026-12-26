@@ -140,8 +140,8 @@ def test_the_lane_accepts_the_private_part_from_the_public_parents_acceptance():
               "labels": {"nodes": [{"name": "accepted"}]},
               "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "boss"}}]}}
     record = {"number": 90, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/tickets"},
-              "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"),
-              "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
+              "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"), "lastEditedAt": None,
+              "userContentEdits": {"nodes": []}, "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
     part = {"number": 21, "authorAssociation": "NONE", "author": {"login": "dilux-bot"}, "lastEditedAt": None,
             "labels": {"nodes": []}, "userContentEdits": {"nodes": []},
             "timelineItems": {"nodes": [{"__typename": "ParentIssueAddedEvent", "createdAt": "2026-12-01T10:00:00Z"}]}, "parent": record}
@@ -153,6 +153,54 @@ def test_the_lane_accepts_the_private_part_from_the_public_parents_acceptance():
     assert not autonomy.delegated_accepts("delegated", lane, forged, "o/vault", lambda r, w, n: True, lambda ref: origin)[0]
     # An origin that cannot be read is no yes.
     assert not autonomy.delegated_accepts("delegated", lane, part, "o/vault", lambda r, w, n: True, lambda ref: None)[0]
+
+
+def test_a_record_edited_by_a_person_is_refused(monkeypatch):
+    # Review of #1700: the record's body names the origin whose acceptance
+    # its parts inherit, so only the organisation's bot may have edited it.
+    requires(autonomy, "delegated_accepts", "may_accept", "read_origin")
+    requires(split, "record_body")
+    monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot[bot]")
+    accepted = lambda n: {"number": n, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/app"},
+                          "labels": {"nodes": [{"name": "accepted"}]},
+                          "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "boss"}}]}}
+    read = lambda ref: accepted(int(ref.split("#")[1]))
+    lane = {"origin": {"parent": True, "app": "dilux-bot"}}
+
+    def part(origin="o/app#7", edits=None, edited="2026-12-02T10:00:00Z", history=True):
+        record = {"number": 90, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/tickets"},
+                  "author": {"login": "dilux-bot[bot]"}, "body": split.record_body(origin, "boss"),
+                  "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
+        if history:
+            record["lastEditedAt"] = edited if edits else None
+            record["userContentEdits"] = {"nodes": [{"createdAt": edited, "editor": {"login": w} if w else None} for w in edits or []]}
+        return {"number": 21, "authorAssociation": "NONE", "author": {"login": "dilux-bot"}, "lastEditedAt": None,
+                "labels": {"nodes": []}, "userContentEdits": {"nodes": []},
+                "timelineItems": {"nodes": [{"__typename": "ParentIssueAddedEvent", "createdAt": "2026-12-01T10:00:00Z"}]}, "parent": record}
+
+    accepts = lambda p: autonomy.delegated_accepts("delegated", lane, p, "o/vault", lambda r, w, n: True, read)
+    # Never edited, or edited by the bot alone: accepted.
+    assert accepts(part())[0]
+    assert accepts(part(edits=["dilux-bot[bot]"]))[0]
+    # A person edited it, whether origin= changed or not: refused.
+    for origin in ("o/app#7", "o/app#8"):
+        ok, why = accepts(part(origin=origin, edits=["dilux-bot[bot]", "mallory"]))
+        assert not ok and "edited" in why
+    # An edit with no editor (a deleted account) is no yes.
+    assert not accepts(part(edits=[None]))[0]
+    # An edit history that could not be read fails closed.
+    ok, why = accepts(part(history=False))
+    assert not ok and "could not be read" in why
+
+
+def test_the_query_reads_the_parents_edit_history():
+    parent = autonomy.ISSUE_QUERY.split("parent {", 1)[1]
+    assert "lastEditedAt" in parent and "userContentEdits" in parent
+
+
+def test_the_record_marker_is_defined_once():
+    assert split.RECORD is autonomy.RECORD or split.RECORD.pattern == autonomy.RECORD.pattern
+    assert "RECORD = re.compile" not in (ROOT / "scripts" / "split.py").read_text()
 
 
 def test_a_private_split_left_half_open_reopens_from_its_record_and_opens_nothing_twice():

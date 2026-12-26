@@ -778,8 +778,9 @@ def record_origin(parent, lane, read_origin):
     """A record issue's origin (#1369 C4): when PARENT is the record of a
     split (split.py record_body's marker), the public parent it names, read
     live (READ_ORIGIN(ref)), as (origin, None); (None, why) when it is a
-    record that does not hold: not opened by the lane's App, or its origin
-    unread; (PARENT, None) when it is no record. Pure but for READ_ORIGIN."""
+    record that does not hold: not opened by the lane's App, not open,
+    edited by anyone but the organisation's bot (or its edit history
+    unread), or its origin unread; (PARENT, None) when it is no record. Pure but for READ_ORIGIN."""
     m = RECORD.search(str(parent.get("body") or ""))
     if not m:
         return parent, None
@@ -788,6 +789,12 @@ def record_origin(parent, lane, read_origin):
         return None, "its parent is a split's record not opened by the lane's App"
     if parent.get("state") != "OPEN":
         return None, "its parent, a split's record, is not open"
+    # Its body names the origin whose acceptance the part inherits: an edit
+    # by anyone but the organisation's bot could point it at another issue.
+    if "lastEditedAt" not in parent:
+        return None, "its parent, a split's record, has an edit history that could not be read"
+    if parent.get("lastEditedAt") and not bot_edits_only(parent, ""):
+        return None, "its parent, a split's record, was edited by someone other than the organisation's bot"
     try:
         origin = read_origin(m.group(1)) if read_origin else None
     except (RuntimeError, OSError, ValueError):
@@ -1612,7 +1619,8 @@ ISSUE_QUERY = """query($o: String!, $n: String!, $i: Int!) {
         }
       }
       parent {
-        number state stateReason repository { nameWithOwner } body author { login }
+        number state stateReason repository { nameWithOwner } body lastEditedAt author { login }
+        userContentEdits(last: 100) { nodes { createdAt editor { login } } }
         labels(first: 50) { nodes { name } }
         timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
           nodes {

@@ -603,10 +603,15 @@ def check(proposal, ids, lim=None, family=None, own=""):
             out.append(f"contract {plain(name, 60)}'s owner is no part")
         if name:
             offered[name] = str(c.get("owner") or "")
+    carrier = str(proposal.get("carrier") or "")
     for p in parts:
         for u in p.get("uses") or []:
             if str(u) not in offered:
                 out.append(f"part {p.get('id')} uses {plain(u, 60)}, which no contract offers")
+            elif offered[str(u)] == carrier and carrier in known and carrier != str(p.get("id")):
+                # The carrier merges last, so no part may wait on it: a
+                # contract another part uses belongs to another part.
+                out.append(f"part {p.get('id')} uses {plain(u, 60)}, a contract of the carrier {carrier}, which merges last: move {plain(u, 60)} to a part other than the carrier")
             elif offered[str(u)] in known and offered[str(u)] != str(p.get("id")) and offered[str(u)] not in reach(edges, str(p.get("id"))):
                 # #1369 C1: what is offered merges first, so its owner
                 # blocks the part that uses it ("blocked by").
@@ -614,7 +619,6 @@ def check(proposal, ids, lim=None, family=None, own=""):
         for o in p.get("offers") or []:
             if offered.get(str(o)) not in (None, str(p.get("id"))) or str(o) not in offered:
                 out.append(f"part {p.get('id')} offers {plain(o, 60)}, which is not a contract it owns")
-    carrier = str(proposal.get("carrier") or "")
     if carrier not in known:
         out.append("the carrier of the whole flow's test is no part")
     else:
@@ -915,7 +919,8 @@ def public_view(rec, home, private):
     return out
 
 
-RECORD = re.compile(r"<!-- dx-split-record origin=([A-Za-z0-9-]+/[A-Za-z0-9._-]+#\d+) acceptor=([A-Za-z0-9-]*) -->")
+# The record's marker: one definition, autonomy.py's, which the lane reads.
+RECORD = _load("autonomy_split", "autonomy.py").RECORD
 
 
 def record_body(origin, acceptor):
