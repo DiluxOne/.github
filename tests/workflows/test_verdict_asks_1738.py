@@ -142,3 +142,16 @@ def test_c2_the_round_that_ran_at_this_head_with_rounds_left_stops_nothing(monke
     fake = Fake(monkeypatch, board={"rounds": 2, "refusal_fix_head": HEAD, "refusal_fix_rounds": 1}, cap=3)
     got, _ = fake.ask()
     assert got == "" and not fake.comments() and not fake.continues() and not fake.stops, fake.calls
+
+
+def test_c3_a_blocking_second_review_asks_one_round_with_its_summary(monkeypatch):
+    fake = Fake(monkeypatch, board={"rounds": 0})
+    got, _ = fake.ask(why=EVIDENCE)
+    assert got == "asked", got
+    assert len(fake.continues()) == 1, fake.calls
+    assert fake.board["refusal_fix_kind"] == "evidence", fake.board
+    assert "the test does not reach the code it names" in fake.board["refusal_fix_why"], fake.board
+    assert "the test does not reach the code it names" in fake.board["verdict_refused_why"], fake.board
+    fake.calls.clear()
+    fake.ask(why=EVIDENCE)
+    assert not fake.continues() and not fake.comments(), fake.calls
