@@ -1156,9 +1156,10 @@ jobs:
           set -euo pipefail
           : > "$RUNNER_TEMP/records.txt"
           grep -qs '^def model_view' .dx-central/scripts/split.py || exit 0
-          # The records held here: open, opened by the bot, with its marker.
+          # The records held here: open, opened by the bot, with its marker;
+          # an issue with no author (a deleted account) is not the bot's.
           if gh issue list --repo "$REPO" --state open --search 'in:title "among its family"' --limit 100 --json number,body,author > "$RUNNER_TEMP/records.json"; then
-            jq -r --arg bot "$DX_BOT_APP" '.[] | select((.author.login | test("^(app/)?" + $bot + "(\\[bot\\])?$")) and (.body | test("<!-- dx-split-record origin=[^ ]+#[0-9]+ ")))
+            jq -r --arg bot "$DX_BOT_APP" '.[] | select(((.author.login // "") | test("^(app/)?" + $bot + "(\\[bot\\])?$")) and (.body | test("<!-- dx-split-record origin=[^ ]+#[0-9]+ ")))
               | "\(.number) \(.body | capture("<!-- dx-split-record origin=(?<o>[A-Za-z0-9-]+/[A-Za-z0-9._-]+)#").o)"' "$RUNNER_TEMP/records.json" > "$RUNNER_TEMP/records.txt"
           else
             echo "::warning::$REPO: the records of its splits could not be listed; the next sweep asks again."

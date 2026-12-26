@@ -263,7 +263,7 @@ def section_text(agents_md):
 
 def members(list_token, repos_token, owner, repo, opener=None, api=API, sections=True):
     """(ok, doc): REPO's family (#1369), for split.py's FAMILY: {members:
-    [{repo, private, section}], tickets}. Its members [] when REPO is in no
+    [{repo, id, private, section}], tickets}. Its members [] when REPO is in no
     family. Not ok when the list, a repository's metadata or its AGENTS.md
     could not be read: the split waits, never splits as if there were no
     family. DOC names repositories: it goes to a file, never to a log.
@@ -284,14 +284,17 @@ def members(list_token, repos_token, owner, repo, opener=None, api=API, sections
     out = []
     for r in fam["repos"]:
         status, meta = get_json(repos_token, f"/repos/{r}", opener, api)
-        if status != 200 or not isinstance(meta, dict) or not isinstance(meta.get("private"), bool):
+        if status != 200 or not isinstance(meta, dict) or not isinstance(meta.get("private"), bool) \
+                or not isinstance(meta.get("id"), int) or isinstance(meta.get("id"), bool):
             return False, {}
         agents = ""
         if sections is True or (sections and not isinstance(sections, bool) and r.lower() in sections):
             kind, agents = get_file(repos_token, r, "AGENTS.md", opener=opener, api=api)
             if kind == "failed":
                 return False, {}
-        out.append({"repo": r, "private": meta["private"], "section": section_text(agents)})
+        # Its numeric id: what split.py's family_sha hashes, never a name
+        # (review of #1700).
+        out.append({"repo": r, "id": meta["id"], "private": meta["private"], "section": section_text(agents)})
     return True, {"members": out, "tickets": fam.get("tickets") or ""}
 
 
@@ -314,7 +317,7 @@ def with_sections(doc, repos_token, only, opener=None, api=API):
             kind, agents = get_file(repos_token, m["repo"], "AGENTS.md", opener=opener, api=api)
             if kind == "failed":
                 return False, {}
-        out.append({"repo": m["repo"], "private": m["private"], "section": section_text(agents)})
+        out.append({"repo": m["repo"], **({"id": m["id"]} if isinstance(m.get("id"), int) else {}), "private": m["private"], "section": section_text(agents)})
     return True, {"members": out, "tickets": doc.get("tickets") or ""}
 
 
@@ -415,7 +418,7 @@ def _test():
             if url.endswith("/repos/o/x") or url.endswith("/repos/o/y"):
                 if fail and url.endswith(fail):
                     raise urllib.error.HTTPError(url, 500, "x", {}, io.BytesIO())
-                return io.BytesIO(json.dumps({"private": url.endswith("/y")}).encode())
+                return io.BytesIO(json.dumps({"id": 2 if url.endswith("/y") else 1, "private": url.endswith("/y")}).encode())
             if url.endswith("/contents/AGENTS.md"):
                 return io.BytesIO(b"## Repo family\nOffers dates.\n")
             raise urllib.error.HTTPError(url, 404, "x", {}, io.BytesIO())
@@ -424,6 +427,13 @@ def _test():
     check("#1369 members: the family, private or not, with its sections", (ok_, [(m["repo"], m["private"], m["section"]) for m in doc["members"]]),
           (True, [("o/x", False, "Offers dates."), ("o/y", True, "Offers dates.")]))
     check("#1369 members: in no family, none", members("t", "t", "o", "o/q", opener=fam_world())[1]["members"], [])
+    check("#1700 members: each repository's numeric id", [m["id"] for m in doc["members"]], [1, 2])
+
+    def no_id(req, timeout=30):
+        if req.full_url.endswith("/repos/o/y"):
+            return io.BytesIO(json.dumps({"private": True}).encode())
+        return fam_world()(req, timeout)
+    check("#1700 members: a metadata with no id is no family", members("t", "t", "o", "o/x", opener=no_id)[0], False)
     ok_, doc = members("t", "t", "o", "o/x", opener=fam_world("/contents/AGENTS.md"), sections=False)
     check("#1369 names: no AGENTS.md read, no section", (ok_, [m["section"] for m in doc["members"]]), (True, ["", ""]))
     check("#1369 names: the private ones masked, by owner/name and name", masks(doc), ["::add-mask::o/y", "::add-mask::y"])
@@ -442,6 +452,8 @@ def _test():
     check("#1700 members --from: a token that cannot see the private one still reads the family",
           with_sections(base, "t", {"o/x"}, opener=scoped), (True, {"members": [{"repo": "o/x", "private": False, "section": "Offers dates."},
                                                                                {"repo": "o/y", "private": True, "section": ""}], "tickets": ""}))
+    check("#1700 members --from: the ids `names` wrote are kept", [m.get("id") for m in with_sections(
+        {"members": [dict(base["members"][0], id=1), dict(base["members"][1], id=2)]}, "t", {"o/x"}, opener=scoped)[1]["members"]], [1, 2])
     check("#1700 members: without --from, the same token fails", members("t", "t", "o", "o/x", opener=scoped, sections={"o/x"})[0], False)
     check("#1700 members --from: a file that is no family fails", with_sections({}, "t", {"o/x"}, opener=scoped)[0], False)
     check("#1369 members: a metadata unread is no family", members("t", "t", "o", "o/x", opener=fam_world("/repos/o/y"))[0], False)

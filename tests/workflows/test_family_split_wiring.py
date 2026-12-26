@@ -176,6 +176,27 @@ def test_the_sweep_lists_only_the_repositories_of_records_the_bot_opened(tmp_pat
     assert json.loads(ran.output["list"]) == [], ran.output
 
 
+MARK = "<!-- dx-split-record origin=o/web#7 acceptor=ann -->"
+RECORDS = [{"number": 3, "author": None, "body": MARK},
+           {"number": 4, "author": {"login": "mallory"}, "body": MARK},
+           {"number": 5, "author": {"login": "app/dilux-bot"}, "body": MARK}]
+
+
+def test_the_sweep_reads_the_bots_records_and_an_issue_with_no_author_is_not_its(tmp_path):
+    # Review of #1700: a deleted account's issue (its author null) must
+    # not make the step fail; it is not the bot's, and neither is one
+    # someone else opened.
+    (tmp_path / "records.json").write_text(json.dumps(RECORDS), encoding="utf-8")
+    gh = f'case "$*" in *"issue list"*) cat {str(tmp_path / "records.json")!r} ;; esac\n'
+    ran = run(step("autopilot-sweep.yml", "famwhere", job="sweep"), tmp_path, central=False, stubs={"gh": gh},
+              files={".dx-central/scripts/split.py": "def model_view(doc, own):\n    pass\n",
+                     ".dx-central/scripts/families.py": "print('no')\n"},
+              env={"GH_TOKEN": "t", "REPO": "o/tickets", "DX_BOT_APP": "dilux-bot"})
+    assert ran.code == 0, ran.stderr
+    assert (ran.temp / "records.txt").read_text() == "5 o/web\n"
+    assert ran.output.get("read") == "yes"
+
+
 FAKE_FAMILIES = """import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("families_real", {real!r})
 mod = importlib.util.module_from_spec(spec)

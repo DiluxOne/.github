@@ -257,7 +257,10 @@ def family_repos(family):
         if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", r) or r.lower() in seen:
             continue
         seen.add(r.lower())
-        out.append({"repo": r, "private": f.get("private") is not False, "section": str(f.get("section") or "")})
+        row = {"repo": r, "private": f.get("private") is not False, "section": str(f.get("section") or "")}
+        if isinstance(f.get("id"), int) and not isinstance(f.get("id"), bool):
+            row["id"] = f["id"]
+        out.append(row)
     return out if len(out) >= 2 else []
 
 
@@ -292,8 +295,10 @@ def model_view(doc, own):
 def family_sha(doc):
     """What the alias of each private repository rests on: the family's
     repositories and visibility, in order. The `parts` job maps the model's
-    aliases back only when its own read gives the same. Pure."""
-    return sha([[f["repo"].lower(), f["private"]] for f in family_repos((doc or {}).get("members"))])
+    aliases back only when its own read gives the same. It is printed in a
+    public log, so it hashes each repository's numeric GitHub id (families.py
+    members), never a name a guess could confirm (review of #1700). Pure."""
+    return sha([[f.get("id"), f["private"]] for f in family_repos((doc or {}).get("members"))])
 
 
 def unalias(answer, doc, own):
@@ -1393,9 +1398,13 @@ def _pass_io(repo, number, start_with, workflow_ref, flow_test, origin=None, par
     done = f"Every criterion of this issue holds on `main`, and the whole flow's test passed across its parts.\n\n{AI}"
 
     def close():
-        gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment", done)
-        if origin:
+        # The public origin first, the record last (review of #1700): the
+        # sweep lists open records alone, so a record still open is work
+        # left. An origin a pass already closed is not closed (nor
+        # commented) again.
+        if origin and gh("issue", "view", str(origin[1]), "--repo", origin[0], "--json", "state", "--jq", ".state").strip() != "CLOSED":
             gh("issue", "close", str(origin[1]), "--repo", origin[0], "--reason", "completed", "--comment", done)
+        gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment", done)
     create, link, home = gio["create"], gio["link"], repo
     if origin and part_home:
         home = part_home
@@ -1707,6 +1716,17 @@ def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, re
     return rec
 
 
+def bot_opened(issue):
+    """Whether the organisation's bot (DX_BOT_LOGIN, else org.BOT) opened
+    ISSUE, its author as `gh` gives it (`app/<slug>`, `<slug>[bot]` or
+    `<slug>`); no author (a deleted account) is not. Pure but for the
+    environment."""
+    auto = _load("autonomy_split", "autonomy.py")
+    who = auto.login(((issue or {}).get("author") or {}).get("login"))
+    bot = auto.login(os.environ.get("DX_BOT_LOGIN") or auto.org.BOT)
+    return bool(who) and bool(bot) and who.removeprefix("app/") == bot.removeprefix("app/")
+
+
 def _gh_io(repo, number, record_repo=""):
     def create(title, body):
         _load("engine_post_split", "engine-post.py").refuse("issue", body)
@@ -1736,11 +1756,13 @@ def _gh_io(repo, number, record_repo=""):
     rec_at = {}
 
     def find_record(title):
-        # #1369 C4: the record of this split, by its title and its marker.
+        # #1369 C4: the record of this split, by its title and its marker,
+        # opened by the organisation's bot (review of #1700): anyone who
+        # writes in the record's home could open one first.
         found = json.loads(gh("issue", "list", "--repo", record_repo or "", "--state", "open", "--search", f"in:title {title}",
-                              "--json", "number,title,body", "--limit", "20") or "[]")
+                              "--json", "number,title,body,author", "--limit", "20") or "[]")
         mine = ref_of(repo, number).lower()
-        return next((int(i["number"]) for i in found if i.get("title") == title
+        return next((int(i["number"]) for i in found if i.get("title") == title and bot_opened(i)
                      and (RECORD.search(str(i.get("body") or "")) or [None, ""])[1].lower() == mine), 0)
 
     def record_split():
@@ -2233,7 +2255,10 @@ def self_test():
     ok("unalias: the aliases back", ([p["repo"] for p in back["parts"]], [e["repo"] for e in back["repositories"]]),
        (["o/vault", "o/app"], ["o/vault", "o/app"]))
     ok("unalias: candidates too", [c["repo"] for c in unalias([{"repo": "o/a-private-repository-1"}], doc, "o/app")], ["o/vault"])
-    ok("family sha: changes with the family", family_sha(doc) != family_sha({"members": doc["members"][::-1]}), True)
+    ided = {"members": [dict(m, id=i) for i, m in enumerate(doc["members"], 1)]}
+    ok("family sha: changes with the order", family_sha(ided) != family_sha({"members": ided["members"][::-1]}), True)
+    ok("family sha: changes with a repository", family_sha(ided) != family_sha({"members": [*ided["members"][:-1], dict(ided["members"][-1], id=99)]}), True)
+    ok("family sha: from the ids, never the names", family_sha(ided) == family_sha({"members": [dict(m, repo=f"x/n{i}") for i, m in enumerate(ided["members"])]}), True)
     ok("write repos: the parts' and the record's home", write_repos(back, doc, "o/app"), [".families", "vault"])
     ok("write repos: one repository alone, none", write_repos({"parts": [{"id": "P1"}]}, doc, "o/app"), [])
     ok("reopen scope: a private split half open, the family and the record's home",

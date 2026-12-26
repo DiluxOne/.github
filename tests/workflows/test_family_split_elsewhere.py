@@ -147,7 +147,90 @@ def test_the_parent_closes_from_its_record_only_once_every_part_is_done(monkeypa
     assert closed == []
     state[keys[1]] = "merged"
     split.sweep_pass(got, BODY, io, parent_ref="o/tickets#90")
-    assert closed == ["o/tickets#90", "o/web#7"]
+    # The public origin first, the record last (review of #1700).
+    assert closed == ["o/web#7", "o/tickets#90"]
+
+
+def closing_io(monkeypatch, fail):
+    """The record's `close` (split.py `_pass_io`) over a GitHub that keeps
+    each issue's state and comments; FAIL, the issues whose first close
+    fails."""
+    state = {"o/web#7": "OPEN", "o/tickets#90": "OPEN"}
+    comments = {k: 0 for k in state}
+    failing = set(fail)
+
+    def gh(*args, **_):
+        ref = f"{args[args.index('--repo') + 1]}#{args[2]}" if "--repo" in args else ""
+        if args[:2] == ("issue", "view"):
+            return state[ref] + "\n"
+        if args[:2] == ("issue", "close"):
+            if ref in failing:
+                failing.discard(ref)
+                raise RuntimeError("gh: 502")
+            if state[ref] == "CLOSED":
+                raise RuntimeError(f"{ref} is already closed")
+            state[ref] = "CLOSED"
+            comments[ref] += "--comment" in args
+        return ""
+    monkeypatch.setattr(split, "gh", gh)
+    monkeypatch.setattr(split, "_gh_io", lambda *a, **k: {"create": None, "link": None, "create_in": None, "link_in": None,
+                                                          "existing": lambda: {}, "board": lambda s: None})
+    monkeypatch.setattr(split, "reader", lambda r: None)
+    io = split._pass_io("o/tickets", 90, "none", "", "", ("o/web", 7), "o/vault")
+    return io["close"], state, comments
+
+
+def test_a_record_whose_close_fails_is_closed_with_its_origin_on_the_next_pass(monkeypatch):
+    # Review of #1700: the origin closes, the record's close fails; the
+    # record stays open, so the next pass closes it, and the origin
+    # already closed is neither closed nor commented again.
+    close, state, comments = closing_io(monkeypatch, ["o/tickets#90"])
+    with pytest.raises(RuntimeError):
+        close()
+    assert state == {"o/web#7": "CLOSED", "o/tickets#90": "OPEN"}
+    close()
+    assert state == {"o/web#7": "CLOSED", "o/tickets#90": "CLOSED"}
+    assert comments == {"o/web#7": 1, "o/tickets#90": 1}
+
+
+def test_a_record_stays_open_while_its_origins_close_fails(monkeypatch):
+    close, state, comments = closing_io(monkeypatch, ["o/web#7"])
+    with pytest.raises(RuntimeError):
+        close()
+    assert state == {"o/web#7": "OPEN", "o/tickets#90": "OPEN"}
+    close()
+    assert state == {"o/web#7": "CLOSED", "o/tickets#90": "CLOSED"} and comments == {"o/web#7": 1, "o/tickets#90": 1}
+
+
+def test_a_record_is_found_only_when_the_bot_opened_it(monkeypatch):
+    # Review of #1700: an issue with the record's title and marker that
+    # someone else opened is no record; the bot's is, whichever form of
+    # its login GitHub gives.
+    title = split.record_title("o/web#7")
+    mark = "<!-- dx-split-record origin=o/web#7 acceptor=ann -->"
+    listed = []
+
+    def gh(*args, **_):
+        return json.dumps(listed) if args[:2] == ("issue", "list") else ""
+    monkeypatch.setattr(split, "gh", gh)
+    monkeypatch.delenv("DX_BOT_LOGIN", raising=False)
+    find = split._gh_io("o/web", 7, "o/.families")["record_issue"]
+    listed[:] = [{"number": 4, "title": title, "body": mark, "author": {"login": "mallory"}},
+                 {"number": 3, "title": title, "body": mark, "author": None}]
+    opened = []
+    monkeypatch.setattr(split, "gh", lambda *a, **k: (opened.append(a), "https://github.com/o/.families/issues/9")[1]
+                        if a[:2] == ("issue", "create") else gh(*a, **k))
+    monkeypatch.setattr(split, "_load", lambda name, f: type("E", (), {"refuse": staticmethod(lambda *a: None)})
+                        if f == "engine-post.py" else REAL_LOAD(name, f))
+    assert find(title, mark) == ("o/.families", 9) and len(opened) == 1
+    for form in ("app/dilux-bot", "dilux-bot[bot]", "dilux-bot"):
+        opened.clear()
+        listed[:] = [{"number": 4, "title": title, "body": mark, "author": {"login": "mallory"}},
+                     {"number": 5, "title": title, "body": mark, "author": {"login": form}}]
+        assert find(title, mark) == ("o/.families", 5) and opened == [], form
+
+
+REAL_LOAD = split._load
 
 
 def test_a_refused_public_text_has_its_own_exception():
