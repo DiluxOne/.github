@@ -82,8 +82,13 @@ def test_c6_a_branch_of_the_repository_is_read_from_the_api(tmp_path):
 def test_c6_every_job_of_the_engine_that_holds_a_secret_waits_on_go():
     jobs = yaml.safe_load((WF / "pull-request-engine.yml").read_text(encoding="utf-8"))["jobs"]
     held = [n for n, j in jobs.items() if "secrets" in j or "secrets." in yaml.safe_dump(j)]
-    assert set(held) == {"assignee", "review", "auto-merge", "autopilot-fix", "waiting", "screenshots"}, held
+    assert set(held) == {"assignee", "review", "auto-merge", "autopilot-fix", "waiting", "screenshots", "merged-note"}, held
     for name in held:
+        if name == "merged-note":
+            # #1421 C8: the run of a push to main, never a pull request's.
+            cond = str(jobs[name]["if"])
+            assert "workflow_run.event == 'push'" in cond and "workflow_run.head_branch == 'main'" in cond, cond
+            continue
         assert "needs.read.outputs.go == 'true'" in str(jobs[name]["if"]), name
     # The jobs that run on a fork's run hold none and run none of its code.
     for name in ("read", "mirror"):

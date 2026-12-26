@@ -198,7 +198,8 @@ def test_the_edited_trigger_widens_no_permission_environment_or_runner():
     assert "Pull request edited" in triggers(data)["workflow_run"]["workflows"]
     assert data.get("permissions") == {}, data.get("permissions")
     job = publish_job()
-    assert job.get("permissions") == {"contents": "read", "checks": "read"}, job.get("permissions")
+    # #1421 C6: the engine's rule reads the pull request and its issue, read only.
+    assert job.get("permissions") == {"contents": "read", "checks": "read", "pull-requests": "read", "issues": "read"}, job.get("permissions")
     assert env_name(job) == "engine-merge"
     assert job.get("runs-on") == "ubuntu-latest"
     cond = " ".join(str(job.get("if", "")).split())

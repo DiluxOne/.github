@@ -200,7 +200,18 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    [`scripts/no-widening.py`](../scripts/no-widening.py), #397; and in
    DiluxOne/.github, for an issue a person accepted, within the lane's
    `constitution-merge` when it widens nothing and touches no
-   `person-only` path, #1229), it adds no
+   `person-only` path, #1229, or, when it does, once a second review by
+   another model does not block and finds the accepted issue asks for each
+   control and widening, #1421: one it does not ask for goes back to the
+   autopilot as a round, `widening not asked`, then is asked in words on
+   the issue; an issue of a policy lane asks for `accepted` instead; and
+   on the push to main whoever accepted it is told what it changed and how
+   to undo it; the change never judges itself: it merges only on the
+   check `Merge verdict` that
+   [`merge-verdict.yml`](../.github/workflows/merge-verdict.yml) writes
+   with dilux-gate's App from `main` with `main`'s scripts, the engine's
+   rule and the second review inside, and until `main`'s ruleset requires
+   it G7 waits, `decided from main`), it adds no
    public surface of its kind (`surface.yml`) unless its issue is a Feature
    (escalation, #193; what cannot be told, in a repository `repos.yml` does
    not list or with several kinds, counts as surface; an unclassified
