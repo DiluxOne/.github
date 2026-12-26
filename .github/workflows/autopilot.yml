@@ -160,13 +160,14 @@ name: Autopilot
 # pre-pr` once, whole, at the head the agent left (up to 350 minutes),
 # then Test first as `check` does (#1149), and `apply` marks the pull
 # request ready only on their pass. When the agent's own
-# check passed at that head, `verify` is skipped, unless the draft job read
-# a family (#1370, in the round that drafts the part, with the draft job's
-# reads and tokens alone, the Spec's option A): then it runs the family
-# check alone
+# check passed at that head, `verify` is skipped. When the draft job read a
+# family (#1370, in the round that drafts the part, with the draft job's
+# reads and tokens alone, the Spec's option A), the family check
 # (scripts/family-compat.py: no name another repository of the family
-# uses in its newest published release or on its `main` is removed),
-# which turns a pass into a fail like any red check. On a failure or a time-out
+# uses in its newest published release or on its `main` is removed) is
+# part of that check: run by the engine after the agent, a failure means
+# the agent's check did not pass, and `verify` runs it again after `make
+# pre-pr`, turning a pass into a fail like any red check. On a failure or a time-out
 # the pull request stays a draft: dilux-bot comments what failed (make's
 # failure lines and those before them, wherever they are in the log, #679)
 # and the output's last lines (dx-autopilot-prepr), the run is free on the pull request's board (#802), and the
@@ -3329,6 +3330,37 @@ jobs:
           REPEAT: "false"
         run: python3 .dx-central/scripts/claude-token.py after
 
+      # #1370: the family's contracts are part of the agent's own check. A
+      # part of a family removes no name another member uses in its newest
+      # published release or on its `main` (the view the draft job read
+      # before the agent ran, the Spec's option A). Run here by the engine
+      # after the agent, on the committed head: when it fails, the agent's
+      # own `make pre-pr` no longer counts as passed at this head, so
+      # `verify` runs as for any check that did not pass (#673), and its
+      # own family step sends the work back to a fix round. No job runs
+      # that would not run for a red check, and no token is read here.
+      - name: The family's contracts (#1370)
+        if: always() && needs.draft.outputs.family-read == 'yes'
+        env:
+          VIEW: ${{ needs.draft.outputs.family-compat }}
+          DX_BASE: ${{ steps.task.outputs.base }}
+        run: |
+          set -uo pipefail
+          mark=.dx-io/pre-pr.json
+          [ -f .dx-central/scripts/family-compat.py ] && [ -f "$mark" ] || exit 0
+          printf '%s' "$VIEW" > "$RUNNER_TEMP/family-compat.json"
+          base="$RUNNER_TEMP/agents-base.md"
+          if [ -n "$DX_BASE" ] && git cat-file -e "$DX_BASE^{commit}" 2>/dev/null; then
+            git show "$DX_BASE:AGENTS.md" > "$base" 2>/dev/null || : > "$base"
+          else
+            printf '%s\n' "## Repo family" "The base could not be read." > "$base"; : > "$RUNNER_TEMP/family-compat.json"
+          fi
+          git show HEAD:AGENTS.md > "$RUNNER_TEMP/agents-head.md" 2>/dev/null || : > "$RUNNER_TEMP/agents-head.md"
+          if out=$(python3 .dx-central/scripts/family-compat.py check --base "$base" --head "$RUNNER_TEMP/agents-head.md" --family "$RUNNER_TEMP/family-compat.json"); then echo "$out"; exit 0; fi
+          echo "$out"
+          echo "::warning::The family check (#1370) failed: the agent's own make pre-pr does not count as passed, and verify runs."
+          if jq -c '.rc = 1' "$mark" > "$RUNNER_TEMP/pre-pr.json"; then mv "$RUNNER_TEMP/pre-pr.json" "$mark"; else rm -f "$mark"; fi
+
       - name: What the agent left
         id: left
         if: always()
@@ -3502,10 +3534,7 @@ jobs:
   verify:
     name: Autopilot · make pre-pr in full
     needs: [where, prep, draft, work]
-    # #1370: also after a check the agent passed, for the family check
-    # alone, when the draft job read a family (the Spec's option A: the
-    # reads the draft job already makes, no other job holds a token for it).
-    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && (needs.work.outputs.verify == 'true' || (needs.work.outputs.checked == 'true' && needs.draft.outputs.family-read == 'yes')) }}
+    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.work.outputs.verify == 'true' }}
     runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 360
     permissions:
@@ -3637,19 +3666,8 @@ jobs:
           NUMBER: ${{ needs.prep.outputs.issue }}
           PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
           BRANCH: ${{ needs.draft.outputs.branch || needs.prep.outputs.branch }}
-          # #1370: false when the agent's own check passed at this head and
-          # the job runs for the family check alone. Unset or empty, it runs
-          # `make pre-pr`: only a stated false skips it.
-          VERIFY_NEED: ${{ needs.work.outputs.verify }}
         run: |
           set -euo pipefail
-          if [ "${VERIFY_NEED:-true}" = false ]; then
-            mkdir -p .dx-verify
-            head=$(git rev-parse HEAD)
-            jq -cn --arg head "$head" '{head: $head, rc: 0}' > .dx-verify/verify.json
-            echo "\`make pre-pr\` passed at ${head:0:7} in the agent's own check (#673): this job runs the family check alone (#1370)." | tee .dx-verify/pre-pr.log
-            exit 0
-          fi
           DX_DEADLINE=$(( $(date +%s) + (350 - 5) * 60 )); export DX_DEADLINE
           python3 .dx-central/scripts/autopilot.py verify run .dx-verify
 
@@ -3675,7 +3693,8 @@ jobs:
           else
             printf '%s\n' "## Repo family" "The base could not be read." > "$base"; : > "$RUNNER_TEMP/family-compat.json"
           fi
-          if out=$(python3 .dx-central/scripts/family-compat.py check --base "$base" --head AGENTS.md --family "$RUNNER_TEMP/family-compat.json"); then echo "$out"; exit 0; fi
+          git show HEAD:AGENTS.md > "$RUNNER_TEMP/agents-head.md" 2>/dev/null || : > "$RUNNER_TEMP/agents-head.md"
+          if out=$(python3 .dx-central/scripts/family-compat.py check --base "$base" --head "$RUNNER_TEMP/agents-head.md" --family "$RUNNER_TEMP/family-compat.json"); then echo "$out"; exit 0; fi
           echo "$out"
           printf '\nThe family check (#1370) failed:\n%s\n' "$out" >> .dx-verify/pre-pr.log
           jq -c 'if .rc == 0 then .rc = 1 else . end' .dx-verify/verify.json > "$RUNNER_TEMP/verify.json"

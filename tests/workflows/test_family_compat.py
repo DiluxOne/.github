@@ -127,6 +127,9 @@ def _repo(tmp_path, base_md, head_md):
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
     (work / "AGENTS.md").write_text(head_md, encoding="utf-8")
+    # The head is read as committed, never from the working tree that
+    # `make pre-pr` ran the part's code in.
+    git("commit", "-qam", "head", "--allow-empty")
     (work / ".dx-verify").mkdir()
     (work / ".dx-verify" / "verify.json").write_text(json.dumps({"head": "abc", "rc": 0}), encoding="utf-8")
     (work / ".dx-verify" / "pre-pr.log").write_text("make pre-pr passed\n", encoding="utf-8")
@@ -165,7 +168,6 @@ def test_the_wiring_reads_before_the_agent_and_checks_after():
     assert "families.py members --at release" in read and "family-compat.py view" in read
     verify = wf["jobs"]["verify"]
     assert verify["permissions"] == {"contents": "read"}
-    assert "needs.draft.outputs.family-read == 'yes'" in verify["if"]
     names = [x.get("name") for x in verify["steps"]]
     assert names.index("make pre-pr") < names.index("The family's contracts (#1370)") < names.index("Its verdict")
     passed = next(x for x in wf["jobs"]["apply"]["steps"] if x.get("id") == "end")["env"]["PREPR_PASSED"]
@@ -175,23 +177,6 @@ def test_the_wiring_reads_before_the_agent_and_checks_after():
     # family check fails closed (review of #1754).
     assert "(needs.work.outputs.checked == 'true' && needs.verify.result == 'skipped')" in passed
     assert "verdict != 'fail'" not in passed
-
-
-def test_make_pre_pr_runs_unless_verify_need_is_false(tmp_path):
-    # VERIFY_NEED unset (a caller of the step that predates it) or empty
-    # runs `make pre-pr`; only false skips it for the family check alone.
-    script = step("autopilot.yml", "make pre-pr", job="verify")["run"]
-    assert '"${VERIFY_NEED:-true}" = false' in script
-    probe = script.replace("python3 .dx-central/scripts/autopilot.py verify run .dx-verify", "echo RAN")
-    for env, ran in (({}, True), ({"VERIFY_NEED": ""}, True), ({"VERIFY_NEED": "true"}, True), ({"VERIFY_NEED": "false"}, False)):
-        work = tmp_path / f"w{len(env)}{env.get('VERIFY_NEED', 'unset')}"
-        work.mkdir()
-        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], cwd=work, check=True)
-        done = subprocess.run(["bash", "-c", probe], cwd=work, capture_output=True, text=True,
-                              env={"PATH": "/usr/bin:/bin", **env})
-        assert done.returncode == 0, done.stderr
-        assert ("RAN" in done.stdout) is ran, (env, done.stdout)
 
 
 def _if(expr, ctx):
@@ -208,11 +193,14 @@ def test_no_job_but_the_draft_reads_the_family_for_the_check():
     s = step("autopilot.yml", "The family's contracts (#1370)", job="verify")
     assert s["if"] == "needs.draft.outputs.family-read == 'yes'"
     assert s["env"]["VIEW"] == "${{ needs.draft.outputs.family-compat }}"
-    ctx = {"needs.prep.outputs.go": "true", "needs.work.outputs.verify": "false", "needs.work.outputs.checked": "true",
-           "needs.draft.outputs.family-read": "yes"}
-    assert _if(verify["if"], ctx) is True
-    assert _if(verify["if"], {**ctx, "needs.draft.outputs.family-read": ""}) is False
-    assert _if(verify["if"], {**ctx, "needs.draft.outputs.family-read": "", "needs.work.outputs.verify": "true"}) is True
+    # `verify` runs only when the agent's own check did not pass, as on main
+    # (G7 on #1754): the family check widens no job's condition.
+    assert verify["if"] == "${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.work.outputs.verify == 'true' }}"
+    w = step("autopilot.yml", "The family's contracts (#1370)", job="work")
+    assert w["if"] == "always() && needs.draft.outputs.family-read == 'yes'"
+    assert w["env"]["VIEW"] == "${{ needs.draft.outputs.family-compat }}"
+    names = [x.get("name") for x in wf["jobs"]["work"]["steps"]]
+    assert names.index("Claude works") < names.index("The family's contracts (#1370)") < names.index("What the agent left")
 
 
 def test_prepr_passed_marks_ready_only_on_a_pass_when_verify_ran():
@@ -226,3 +214,47 @@ def test_prepr_passed_marks_ready_only_on_a_pass_when_verify_ran():
         assert (got == "abc") is ready, (result, verdict, got)
     got = _if(passed, {**base, "needs.work.outputs.checked": "", "needs.verify.result": "skipped", "needs.verify.outputs.verdict": ""})
     assert got in ("", None, False), got
+
+
+def _work_step(tmp_path, head, family=None, rc=0):
+    work, base = _repo(tmp_path, "# API\n\n## Repo family\n\n" + BASE, "# API\n\n## Repo family\n\n" + head)
+    git = lambda *a: subprocess.run(["git", "-C", str(work), *a], check=True, capture_output=True, text=True).stdout.strip()
+    (work / ".dx-io").mkdir()
+    mark = {"head": git("rev-parse", "HEAD"), "rc": rc}
+    (work / ".dx-io" / "pre-pr.json").write_text(json.dumps(mark), encoding="utf-8")
+    s = step("autopilot.yml", "The family's contracts (#1370)", job="work")
+    ran = run(s, tmp_path, env={"VIEW": json.dumps(family if family is not None else view(SHOP)) if family != "" else "", "DX_BASE": base})
+    path = work / ".dx-io" / "pre-pr.json"
+    return ran, mark, (json.loads(path.read_text()) if path.exists() else None)
+
+
+def test_c1_the_work_job_unmarks_the_agents_pass_on_a_removal(tmp_path):
+    """A removal the release uses: the agent's own pass no longer counts, so
+    `verify need` says true and `verify` runs as for any red check."""
+    ran, mark, after = _work_step(tmp_path, section(["import_row"], []))
+    assert ran.code == 0
+    assert after == dict(mark, rc=1)
+    assert "`export_row`" in ran.stdout and "o/shop" in ran.stdout
+
+
+def test_c2_the_work_job_keeps_the_agents_pass_with_the_old_one_kept(tmp_path):
+    ran, mark, after = _work_step(tmp_path, section(["export_row", "export_rows", "import_row"], []))
+    assert ran.code == 0 and after == mark
+
+
+def test_c1_the_work_job_fails_closed_with_no_view(tmp_path):
+    ran, mark, after = _work_step(tmp_path, section(["export_row", "import_row"], []), family="")
+    assert ran.code == 0 and after == dict(mark, rc=1)
+
+
+def test_the_head_is_read_as_committed_not_from_the_working_tree(tmp_path):
+    """Review of #1754: the part's code ran in the working tree, so the
+    check reads AGENTS.md at HEAD; an edit left uncommitted changes nothing."""
+    ran, mark, after = _work_step(tmp_path, section(["import_row"], []))
+    work = tmp_path / "work"
+    (work / "AGENTS.md").write_text("# API\n\n## Repo family\n\n" + BASE, encoding="utf-8")
+    (work / ".dx-io" / "pre-pr.json").write_text(json.dumps(mark), encoding="utf-8")
+    again = run(step("autopilot.yml", "The family's contracts (#1370)", job="work"), tmp_path,
+                env={"VIEW": json.dumps(view(SHOP)), "DX_BASE": subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD~1"], capture_output=True, text=True).stdout.strip()})
+    assert again.code == 0
+    assert json.loads((work / ".dx-io" / "pre-pr.json").read_text())["rc"] == 1
