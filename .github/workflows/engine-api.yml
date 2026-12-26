@@ -4,9 +4,12 @@ name: Engine API (callers)
 # version and trusts that a minor or a patch asks nothing of it: this compares
 # what a caller uses (the reusable workflows, their inputs, outputs, secrets
 # and the permissions they ask of the calling job, and the composite actions)
-# with the last release, the highest vX.Y.Z tag, and fails when a change
+# with the last release, the highest vX.Y.Z tag, and fails when a change of
+# this pull request (against its base, HEAD^1 of the merge commit checked out)
 # breaks a caller and the pull request is not marked as breaking (`!` in its
-# title, or `type:breaking`): scripts/engine-api.py, docs/versioning.md. It
+# title, or `type:breaking`): scripts/engine-api.py, docs/versioning.md. A
+# breaking change main already holds since the release fails no later pull
+# request. It
 # runs on `edited` and on the labels too, so a `!` added to the title or a
 # `type:breaking` label re-runs it alone. No secret, `contents: read`; the
 # title and the labels are untrusted and travel through `env:` only.
@@ -39,4 +42,5 @@ jobs:
         env:
           TITLE: ${{ github.event.pull_request.title }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: python3 scripts/engine-api.py check
+        # The merge commit's first parent is the pull request's base.
+        run: python3 scripts/engine-api.py check --pr-base HEAD^1

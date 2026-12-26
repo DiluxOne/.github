@@ -30,10 +30,15 @@ A pull request marked as breaking (a `!` before the `:` of its title, or the
 `type:breaking` label) passes: its next version is a major
 (next-version.py). One that breaks a caller and is not marked fails.
 
-  engine-api.py check [--root DIR] [--base TAG] [--title T] [--labels L]
+  engine-api.py check [--root DIR] [--base TAG] [--pr-base REF]
+                      [--title T] [--labels L]
                       every change, one per line; exit 1 when one breaks a
-                      caller and the pull request is not marked, or when
-                      no vX.Y.Z tag is found. TITLE and LABELS (a JSON list
+                      caller and the pull request is not marked, when no
+                      vX.Y.Z tag is found, or when a tree cannot be read.
+                      With --pr-base (the pull request's base), only what
+                      breaks against it and against the release fails: a
+                      breaking change main already holds since the release
+                      fails no later pull request. TITLE and LABELS (a JSON list
                       or comma-separated) come from the environment.
   engine-api.py adds [--root DIR] OLD NEW
                       exit 0 when NEW adds to the surface of OLD (two
@@ -85,21 +90,32 @@ class Disk:
 
 
 class Git:
-    """The files of a commit or tag, read with git."""
+    """The files of a commit or tag, read with git. The commit's whole list
+    of paths is read once, so a file it does not hold is None, and a read
+    that fails (a ref not fetched, a broken repository) raises instead of
+    passing for "nothing there"."""
 
     def __init__(self, root, ref):
         self.root, self.ref = root, ref
+        self._paths = None
 
     def _git(self, *args):
         out = subprocess.run(["git", "-C", self.root, *args], capture_output=True, text=True)
-        return out.stdout if out.returncode == 0 else None
+        if out.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)}: {out.stderr.strip()[:200]}")
+        return out.stdout
+
+    def paths(self):
+        if self._paths is None:
+            self._paths = set(self._git("ls-tree", "-r", "--name-only", "-z", f"{self.ref}^{{commit}}").split("\0")) - {""}
+        return self._paths
 
     def list(self, directory):
-        out = self._git("ls-tree", "--name-only", f"{self.ref}:{directory}")
-        return sorted(out.split()) if out else []
+        prefix = directory.rstrip("/") + "/"
+        return sorted({p[len(prefix):].split("/")[0] for p in self.paths() if p.startswith(prefix)})
 
     def read(self, rel):
-        return self._git("show", f"{self.ref}:{rel}")
+        return self._git("show", f"{self.ref}:{rel}") if rel in self.paths() else None
 
 
 def _yaml(text):
@@ -299,14 +315,40 @@ def last_release(root):
     return max(tags)[1] if tags else None
 
 
-def report(changes, base, is_marked):
-    """The lines the check prints, and whether it fails."""
-    broken = breaking(changes)
+def subject(change):
+    """What a change is about (a workflow, an input, a permission scope, an
+    item of the installation), whatever it now says of it: the same subject
+    against the pull request's base and against the release."""
+    what = change[1]
+    head = re.split(r" (?:was removed|is new|became required|now asks for|is now asked at)\b", what)[0]
+    scope = re.search(r"now asks for `([^:`]+):", what)
+    return head + (f" {scope.group(1)}" if scope else "")
+
+
+def own(changes, since_base):
+    """The breaking changes this pull request makes: breaking against its
+    base (`since_base`), and still breaking against the release (`changes`).
+    One already on main since the release is not this pull request's, and
+    neither is one that takes back what main added since the release."""
+    released = {subject(c) for c in breaking(changes)}
+    return [c for c in breaking(since_base) if subject(c) in released]
+
+
+def report(changes, base, is_marked, since_base=None, pr_base=None):
+    """The lines the check prints, and whether it fails. `changes` are
+    against the release `base`; with `since_base` (the changes against the
+    pull request's base `pr_base`) only what this pull request breaks fails
+    it, and what main already broke since the release is said, not failed."""
+    broken = breaking(changes) if since_base is None else own(changes, since_base)
     lines = [f"The engine's surface against {base}, the last release:"]
     if not changes:
         lines.append("  nothing a caller uses changed.")
     for kind, what, do in changes:
         lines.append(f"  - {kind}: {what}" + (f": {do}." if do else "."))
+    if since_base is not None:
+        before = len(breaking(changes)) - len(broken)
+        lines.append(f"This pull request against its base ({pr_base}): {len(broken)} breaking change(s)"
+                     + (f"; {before} other(s) were already on main, merged as breaking, so the next version is a major." if before > 0 else "."))
     fails = bool(broken) and not is_marked
     if broken and is_marked:
         lines.append(f"{len(broken)} breaking change(s), and the pull request is marked as breaking: the next version is a major.")
@@ -315,7 +357,7 @@ def report(changes, base, is_marked):
                      "put `!` before the `:` of its title (it then carries `type:breaking`, and the next version is a major), "
                      "or keep what a caller uses.")
     else:
-        lines.append("No change breaks a caller.")
+        lines.append("No change breaks a caller." if since_base is None else "No change of this pull request breaks a caller.")
     return lines, fails
 
 
@@ -376,6 +418,22 @@ def self_test():
             self.assertIn("major", lines[-1])
             self.assertFalse(report([], "v1.0.0", False)[1])
 
+        def test_own_breaking_changes(self):
+            tag = {"workflows": {"w.yml": workflow(_yaml("on:\n  workflow_call:\n    inputs: {a: {required: false}}\njobs: {}\n"))}}
+            main_ = {"workflows": {"w.yml": workflow(_yaml("on:\n  workflow_call:\n    inputs: {b: {required: false}}\njobs: {}\n"))}}
+            self.assertEqual(own(diff(tag, main_), diff(main_, main_)), [], "main's own removal is not this pull request's")
+            back = {"workflows": {"w.yml": workflow(_yaml("on: workflow_call\njobs: {}\n"))}}
+            self.assertEqual(own(diff(tag, back), diff(main_, back)), [], "taking back what main added since the release breaks no pinned caller")
+            req = {"workflows": {"w.yml": workflow(_yaml("on:\n  workflow_call:\n    inputs: {b: {required: true}}\njobs: {}\n"))}}
+            self.assertEqual(len(own(diff(tag, req), diff(main_, req))), 1, "required against both, whatever each one says of it")
+            lines, fails = report(diff(tag, main_), "v1.0.0", False, diff(main_, main_), "abc")
+            self.assertFalse(fails)
+            self.assertIn("already on main", "\n".join(lines))
+
+        def test_git_read_fails_loudly(self):
+            with self.assertRaises(RuntimeError):
+                Git(ROOT, "refs/no/such/ref").read(INSTALLATION)
+
         def test_installation(self):
             old = installation("items:\n  - {id: A, kind: secret, level: optional}\n  - {id: issues, kind: permission, access: read, level: required}\n")
             self.assertEqual(installation_changes(None, old), [])
@@ -403,6 +461,8 @@ def main(argv):
     c.add_argument("--base", default=None, help="the release to compare with (default: the highest vX.Y.Z tag)")
     c.add_argument("--title", default=os.environ.get("TITLE", ""))
     c.add_argument("--labels", default=os.environ.get("LABELS", ""))
+    c.add_argument("--pr-base", default=None, help="the pull request's base commit (the workflow: HEAD^1 of the merge commit it checks out); "
+                   "only what breaks against it fails the check")
     a2 = sub.add_parser("adds")
     a2.add_argument("--root", default=ROOT)
     a2.add_argument("old")
@@ -419,8 +479,14 @@ def main(argv):
     if not base:
         print("No vX.Y.Z tag in this repository: nothing to compare with. Fetch the tags (checkout with `fetch-depth: 0`).")
         return 1
-    changes = diff(surface(Git(a.root, base)), surface(Disk(a.root)))
-    lines, fails = report(changes, base, marked(a.title, labels_of(a.labels)))
+    try:
+        head = surface(Disk(a.root))
+        changes = diff(surface(Git(a.root, base)), head)
+        since_base = diff(surface(Git(a.root, a.pr_base)), head) if a.pr_base else None
+    except RuntimeError as e:
+        print(f"Could not read the surface to compare with: {e}")
+        return 1
+    lines, fails = report(changes, base, marked(a.title, labels_of(a.labels)), since_base, a.pr_base)
     print("\n".join(lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

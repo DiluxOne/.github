@@ -241,6 +241,50 @@ def test_c1_the_check_runs_on_the_engines_pull_requests_with_the_tags_and_untrus
     assert run["env"]["TITLE"] == "${{ github.event.pull_request.title }}"
     assert "github.event.pull_request.labels" in run["env"]["LABELS"]
     assert "${{" not in run["run"]
+    # Its own changes alone: the base is the merge commit's first parent.
+    assert "--pr-base HEAD^1" in run["run"]
+
+
+def _merged_breaking(repo):
+    """Main after a pull request marked `!` removed gone.yml, merged after
+    the release: the pull request's base already differs from the tag."""
+    write(repo, {".github/workflows/gone.yml": None})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "feat!: drop gone.yml")
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def test_c1_a_breaking_change_already_on_main_fails_no_later_unrelated_pull_request(repo):
+    base = _merged_breaking(repo)
+    write(repo, {"README.md": "an unrelated change\n"})
+    out = check(repo, "docs: readme", '["type:docs"]', "--pr-base", base)
+    assert out.returncode == 0, out.stdout + out.stderr
+    # Still said, against the release: the next version is a major.
+    assert "gone.yml" in out.stdout
+    assert "already on main" in out.stdout
+
+
+def test_c1_a_new_breaking_change_on_a_base_that_differs_from_the_tag_still_fails(repo):
+    base = _merged_breaking(repo)
+    write(repo, {".github/actions/claude-token/action.yml": None})
+    out = check(repo, "feat: drop the action", '["type:feat"]', "--pr-base", base)
+    assert out.returncode == 1
+    assert "claude-token" in out.stdout
+
+
+def test_c1_taking_back_what_main_added_since_the_release_breaks_no_pinned_caller(repo):
+    write(repo, {".github/workflows/new.yml": GONE})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "feat: new.yml")
+    base = git(repo, "rev-parse", "HEAD").strip()
+    write(repo, {".github/workflows/new.yml": None})
+    assert check(repo, "fix: drop new.yml", '["type:fix"]', "--pr-base", base).returncode == 0
+
+
+def test_c1_a_base_that_cannot_be_read_fails_rather_than_pass_for_empty(repo):
+    out = check(repo, "feat: x", "[]", "--pr-base", "refs/no/such/ref")
+    assert out.returncode == 1
+    assert "Could not read" in out.stdout
 
 
 def _break(repo):
