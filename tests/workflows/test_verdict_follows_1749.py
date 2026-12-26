@@ -256,3 +256,52 @@ def test_c3_a_bots_accepted_leaves_the_verdict_refusing():
     assert ap.decision_lane(policy, "platform", accepted_by("Bot")) == "platform", "a bot's accepted keeps the policy's lane"
     assert ap.decision_lane(policy, "platform", accepted_by("User")) == ap.LANE, "a person's carries it"
     assert not ap.person_accepted(accepted_by("Bot")) and ap.person_accepted(accepted_by("User"))
+
+
+# C4 ------------------------------------------------------------------------
+
+G7_BOARD = {"stop_kind": "g7", "stop_head": HEAD, "stop_ref": "r1"}
+
+
+def unstop(monkeypatch, labels, board, intact=True, by_bot=True):
+    done = {"removed": [], "boards": [], "redone": []}
+    monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"labels": [{"name": n} for n in labels]})
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), intact))
+    monkeypatch.setattr(ap, "stopped_by_bot", lambda repo, n: by_bot)
+    monkeypatch.setattr(ap, "remove_needs_human", lambda repo, n, run=None: done["removed"].append(n) or "")
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **keys: done["boards"].append((n, item, keys)))
+    monkeypatch.setattr(ap, "decision_redo", lambda repo, pr, head, *a, **k: done["redone"].append((pr, head)) or ("rerun", "1"), raising=False)
+    monkeypatch.setattr(ap, "gh", Fake())
+    fn = getattr(ap, "verdict_unstop", None)
+    assert callable(fn), "autopilot.verdict_unstop is missing"
+    return fn(REPO, 9, HEAD), done
+
+
+def test_c4_the_engines_own_stop_of_that_head_comes_off_and_the_merge_is_decided_again(monkeypatch):
+    ok, done = unstop(monkeypatch, ["autopilot", "needs-human"], G7_BOARD)
+    assert ok is True, done
+    assert done["removed"] == [9], done
+    assert done["boards"] == [(9, "pr", ap.stop_over())], done
+    assert done["redone"] == [(9, HEAD)], done
+
+
+def test_c4_engine_unstop_ok_decides_it():
+    fn = getattr(ap, "engine_unstop_ok", None)
+    assert callable(fn), "autopilot.engine_unstop_ok is missing"
+    assert fn(["needs-human"], G7_BOARD, True, HEAD, True) is True
+
+
+def test_c4_a_passed_verdict_calls_verdict_unstop(monkeypatch):
+    code, calls, unstops = follow(monkeypatch, "success", "Every required check passed", [])
+    assert code == 0 and unstops == [(REPO, "9", HEAD)], unstops
+    assert comments_of(calls) == [], calls
+
+
+def test_c4_the_follow_token_can_take_the_label_off_and_rerun_the_decision():
+    job = workflow("merge-verdict.yml")["jobs"].get("follow") or {}
+    token = [s for s in job.get("steps") or [] if str(s.get("uses") or "").startswith("actions/create-github-app-token")]
+    assert len(token) == 1, "follow creates its own dilux-bot token"
+    w = token[0].get("with") or {}
+    assert "DILUX_BOT_PRIVATE_KEY" in str(w.get("private-key")), w
+    for perm in ("issues", "pull-requests", "actions"):
+        assert w.get(f"permission-{perm}") == "write", w

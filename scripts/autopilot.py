@@ -3479,6 +3479,46 @@ def stop_clear(repo, pr, kind):
     return True
 
 
+def engine_unstop_ok(labels, board, intact, head, by_bot):
+    """#1749 C4, C5: whether a `Merge verdict` that passed at HEAD lifts
+    the pull request's stop: it carries `needs-human` (LABELS), and no
+    `security`; its BOARD, INTACT, records the engine's rule refusing that
+    same head (`stop_kind` g7 at `stop_head` HEAD) and no cause with a pass
+    of its own; and the bot added the label last (BY_BOT). A person's own
+    `needs-human`, a question, spent rounds or any other stop is left. Pure."""
+    labels = [str(l) for l in labels or []]
+    board = board if isinstance(board, dict) else {}
+    if not intact or not head or "needs-human" not in labels or "security" in labels:
+        return False
+    if board.get("stop_kind") != "g7" or board.get("stop_head") != head:
+        return False
+    if any(board.get(k) for k in STOP_ELSEWHERE) or any(board.get(k) == head for k in STOP_ELSEWHERE_AT):
+        return False
+    return by_bot is True
+
+
+def verdict_unstop(repo, pr, head):
+    """#1749 C4: once `Merge verdict` passed at HEAD, pull request PR's
+    `needs-human` comes off, its stop off the board (stop_over) and the
+    merge decision of that head runs again (decision_redo), only for the
+    engine's own stop of that head (engine_unstop_ok). True when it did.
+    Raises when GitHub cannot be read or written."""
+    labels = [l.get("name") for l in pr_json(repo, pr, "labels").get("labels") or [] if isinstance(l, dict)]
+    board, intact = board_state(repo, pr, "pr")
+    # Who added the label last is read only once the rest holds.
+    if not engine_unstop_ok(labels, board, intact, head, True) or not stopped_by_bot(repo, pr):
+        print(f"#{pr}: its verdict passed at {head[:12]}; no stop of the engine's rule at this head to lift.")
+        return False
+    err = remove_needs_human(repo, pr)
+    if err:
+        raise RuntimeError(f"needs-human could not come off #{pr}: {err}")
+    set_board(repo, pr, "pr", **stop_over())
+    print(f"#{pr}: its verdict passed at {head[:12]}, which the engine's rule had stopped: needs-human came off.")
+    status, detail = decision_redo(repo, pr, head)
+    print(f"#{pr}: its merge decision " + ("runs again." if status == "rerun" else f"did not run again ({status} {detail}).".strip()))
+    return True
+
+
 def engine_stop_left(pr, board, intact, latest_ref):
     """Why the sweep decides no stop of the pull request again (#1546), ""
     when it does: PR, its labels and head; BOARD, INTACT, its board. Pure."""
@@ -19087,7 +19127,8 @@ def main(argv):
     if argv[:1] == ["verdict-follow"]:
         # #1749, for merge-verdict.yml's job `follow`, after the verdict on
         # PR's HEAD was published (CONCLUSION, SUMMARY): an "accept asked:
-        # …" failure asks its issue once (accept_ask_apply, C1).
+        # …" failure asks its issue once (accept_ask_apply, C1); a pass
+        # lifts the engine's own stop of that head (verdict_unstop, C4).
         # Exit 0 when done or nothing to do, 1 when GitHub failed it.
         conclusion, summary, head = (os.environ.get(k, "") for k in ("CONCLUSION", "SUMMARY", "HEAD"))
         if not pr or not head:
@@ -19096,6 +19137,8 @@ def main(argv):
         try:
             if conclusion == "failure" and summary.startswith(ACCEPT_ASKED):
                 print(accept_ask_apply(repo, pr, summary)[1])
+            elif conclusion == "success":
+                verdict_unstop(repo, pr, head)
             else:
                 print(f"#{pr}: its verdict ({conclusion or 'none'}) asks nothing of what follows it.")
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:

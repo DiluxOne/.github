@@ -330,7 +330,10 @@ jobs:
   # that holds dilux-gate's key: no environment, so the `engine-merge`
   # secrets never reach it, and its own dilux-bot token, the bot's so its
   # marker and its stops count as the bot's (BOT_LOGINS). An "accept asked:
-  # …" failure asks the issue once (accept_ask_apply).
+  # …" failure asks the issue once (accept_ask_apply); a pass at a head
+  # whose `needs-human` only the engine's rule put there, refusing that same
+  # head, takes it off and runs the head's merge decision again
+  # (verdict_unstop).
   follow:
     name: Merge verdict · follow
     needs: verdict
