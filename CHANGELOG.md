@@ -2,7 +2,22 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
-## [7.59.0](https://github.com/DiluxOne/.github/releases/tag/v7.59.0) · 2026-12-26
+## [7.60.0](https://github.com/DiluxOne/.github/releases/tag/v7.60.0) · 2026-12-26
+
+### Features
+
+- the engine's version follows SemVer by what a caller must change ([#1733](https://github.com/DiluxOne/.github/pull/1733))
+- the engine merges its own accepted changes: green checks and a se… ([#1434](https://github.com/DiluxOne/.github/pull/1434))
+
+### Fixes
+
+- a label on a pull request leaves it blocked with every check green ([#1741](https://github.com/DiluxOne/.github/pull/1741))
+
+### Maintenance
+
+- release v7.59.0 ([#1737](https://github.com/DiluxOne/.github/pull/1737))
+
+## [7.59.0](https://github.com/DiluxOne/.github/releases/tag/v7.59.0) · 2026-12-25
 
 ### Features
 
