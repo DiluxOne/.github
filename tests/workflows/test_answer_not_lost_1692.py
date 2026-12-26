@@ -37,7 +37,7 @@ def sweep(monkeypatch, comments, may=0, mine=(), draft=True, apply=True, starts=
     inner = fake_gh([dependabot_pr()], [issue], list(mine), calls)
 
     def read(*args):
-        if args[:2] == ("pr", "view"):
+        if args[:2] == ("pr", "view") and "state,url" not in args:
             calls.append(args)
             return json.dumps({"isDraft": draft, "labels": [{"name": "autopilot"}, {"name": "needs-human"}]})
         if not starts and "autopilot:continue" in args and args[0] == "issue":
