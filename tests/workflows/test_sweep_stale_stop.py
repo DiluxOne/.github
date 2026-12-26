@@ -143,3 +143,26 @@ def test_c1_a_board_write_that_fails_leaves_needs_human_on():
     ap.board_state = lambda repo, n, item="issue": ({}, True)
     assert ap.sweep_pr_rate_limited("o/r", now=NOW) == [9]
     assert removed == [] and posted == [], "the label comes off only once the board says the re-run is owed"
+
+
+SERVER = [stop("The review could not run.", "gh: HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/pulls/9)"),
+          stop("GitHub answered 503 Service Unavailable."),
+          stop("The decision failed.", "HTTP/2 500"),
+          stop("The decision failed.", "504 Gateway Timeout")]
+
+
+def test_c2_the_step_retries_a_stop_on_github_s_5xx():
+    ap = load()
+    need(ap, "stale_stop_step")
+    for c in SERVER:
+        assert ap.stale_stop_step(c["body"], {}, HEAD, "review")[0] == "retry", c["body"]
+        assert ap.stale_stop_step(c["body"], {"stale_stop_head": HEAD}, HEAD, "review")[0] == "", "once per head"
+
+
+def test_c2_the_sweep_takes_needs_human_off_and_reruns_the_job():
+    ap = load()
+    need(ap, "stale_stop_step", "stopped_job")
+    st = {}
+    failed, posted, _, removed = sweep(ap, [SERVER[0]], FAILED_DECISION, st)
+    assert failed == [] and removed == ["repos/o/r/issues/9/labels/needs-human"]
+    assert posted == ["repos/o/r/actions/jobs/6/rerun"] and st["stale_stop_head"] == HEAD

@@ -2802,8 +2802,11 @@ def pr_rate_limit_step(board, head, now=None):
 
 
 # #1542: a stop the bot wrote before #1533 retried such jobs, whose reason
-# or log names GitHub's API rate limit.
-STALE_STOP = re.compile(r"API rate limit exceeded", re.I)
+# or log names GitHub's API rate limit or GitHub's HTTP 5xx: TRANSIENT's
+# 5xx alone (500, 502, 503, 504), not its time-outs and resets, which are
+# no answer of GitHub's and stay with a person.
+STALE_STOP = re.compile(r"API rate limit exceeded|\bHTTP[ /]*(?:1\.[01] |2 )?(?:500|502|503|504)\b|\b(?:500|502|503|504) "
+                        r"(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)\b", re.I)
 
 
 def last_stop_of(comments):
