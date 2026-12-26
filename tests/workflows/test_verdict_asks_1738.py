@@ -155,3 +155,22 @@ def test_c3_a_blocking_second_review_asks_one_round_with_its_summary(monkeypatch
     fake.calls.clear()
     fake.ask(why=EVIDENCE)
     assert not fake.continues() and not fake.comments(), fake.calls
+
+
+def test_c4_a_head_that_moved_or_a_pull_request_not_the_autopilots_asks_nothing(monkeypatch):
+    cases = (dict(head="2" * 40), dict(author="someone"), dict(labels=()), dict(draft=True))
+    for case in cases:
+        fake = Fake(monkeypatch, board={"rounds": 0}, **case)
+        got, said = fake.ask()
+        assert got == "", (case, got)
+        assert not fake.calls and not fake.stops and not fake.board.get("verdict_refused_head"), (case, fake.calls, fake.board)
+    # The same with the rounds spent: no stop either.
+    fake = Fake(monkeypatch, board={"rounds": 3}, head="2" * 40, cap=3)
+    assert fake.ask()[0] == "" and not fake.calls and not fake.stops
+
+
+def test_c4_a_refusal_no_round_fixes_asks_nothing(monkeypatch):
+    for why in ("a required check is red: Lint", "accept asked: x", "second review missing", ""):
+        fake = Fake(monkeypatch, board={"rounds": 0})
+        assert fake.ask(why=why)[0] == "", why
+        assert not fake.calls and fake.board == {"rounds": 0}, (why, fake.calls)
