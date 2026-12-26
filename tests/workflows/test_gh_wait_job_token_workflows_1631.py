@@ -44,7 +44,9 @@ SNAPSHOT = {
     ".github/workflows/claude-review.yml": "6fa828859060b743",
     ".github/workflows/issue-accepted.yml": "44ec45bc7e36d8e5",
     ".github/workflows/issue-repro.yml": "d14ed440b94fe449",
-    ".github/workflows/issue-triage.yml": "48384d5d68cf67fc",
+    # #1508: the `own` job (no `permissions:` of its own, dilux-bot's token
+    # with contents: write for the seal) is gone; nothing else changed.
+    ".github/workflows/issue-triage.yml": "2310628168120f25",
     ".github/workflows/issues.yml": "d51e625bd5bfe68c",  # #1749: verdict-again, actions: write
     ".github/workflows/org-pull-request.yml": "f36d8f72aab0583e",
     ".github/workflows/pull-request-comments.yml": "dabaa08febbfc7ff",
