@@ -342,8 +342,9 @@ jobs:
   # marker and its stops count as the bot's (BOT_LOGINS). An "accept asked:
   # …" failure asks the issue once (accept_ask_apply); a pass at a head
   # whose `needs-human` only the engine's rule put there, refusing that same
-  # head, takes it off and runs the head's merge decision again
-  # (verdict_unstop).
+  # head (not G7's own rules: an untested criterion, missing evidence),
+  # takes it off and runs the head's merge decision again, or puts it back
+  # when that cannot run (verdict_unstop).
   follow:
     name: Merge verdict · follow
     needs: verdict

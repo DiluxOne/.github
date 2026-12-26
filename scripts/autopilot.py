@@ -3421,11 +3421,15 @@ def stop_over():
     return {k: None for k in STOP_RECORD}
 
 
+# What G7 refuses by its own rules, which `Merge verdict` does not read.
+G7_OWN_REFUSALS = ("untested", "evidence")
+
+
 def g7_refused(board, head):
     """Whether G7 refused the pull request at HEAD for what its own rules
     ask (a test no required check runs, evidence): an agent's stop there is
     G7's. A finding of the review is not. Pure."""
-    return (refusal_of(board, head) or {}).get("kind") in ("untested", "evidence")
+    return (refusal_of(board, head) or {}).get("kind") in G7_OWN_REFUSALS
 
 
 def stop_kind_of(comments, board, head):
@@ -3487,8 +3491,8 @@ def engine_unstop_ok(labels, board, intact, head, by_bot):
     """#1749 C4, C5: whether a `Merge verdict` that passed at HEAD lifts
     the pull request's stop: it carries `needs-human` (LABELS), and no
     `security`; its BOARD, INTACT, records the engine's rule refusing that
-    same head (`stop_kind` g7 at `stop_head` HEAD) and no cause with a pass
-    of its own; and the bot added the label last (BY_BOT). A person's own
+    same head (`stop_kind` g7 at `stop_head` HEAD), not G7's own rules
+    (G7_OWN_REFUSALS), and no cause with a pass of its own; and the bot added the label last (BY_BOT). A person's own
     `needs-human`, a question, spent rounds or any other stop is left. Pure."""
     labels = [str(l) for l in labels or []]
     board = board if isinstance(board, dict) else {}
@@ -3498,6 +3502,12 @@ def engine_unstop_ok(labels, board, intact, head, by_bot):
         return False
     if any(board.get(k) for k in STOP_ELSEWHERE) or any(board.get(k) == head for k in STOP_ELSEWHERE_AT):
         return False
+    # A g7 stop is also G7's own rules refusing the head (a test no required
+    # check runs, evidence: evidence_stop_apply, record_stop's g7_refused),
+    # which `Merge verdict` does not read: it stays. Its last refusal, at
+    # any head, tells it, as a stop whose rounds ran out writes none anew.
+    if (refusal_of(board, head) or {}).get("kind") != "widening" and board.get("refusal_fix_kind") in G7_OWN_REFUSALS:
+        return False
     return by_bot is True
 
 
@@ -3506,7 +3516,9 @@ def verdict_unstop(repo, pr, head):
     `needs-human` comes off, its stop off the board (stop_over) and the
     merge decision of that head runs again (decision_redo), only for the
     engine's own stop of that head (engine_unstop_ok). True when it did.
-    Raises when GitHub cannot be read or written."""
+    When the decision cannot run again, the label and the stop go back and
+    it raises, so a re-run of `follow` tries again. Raises when GitHub
+    cannot be read or written."""
     labels = [l.get("name") for l in pr_json(repo, pr, "labels").get("labels") or [] if isinstance(l, dict)]
     board, intact = board_state(repo, pr, "pr")
     # Who added the label last is read only once the rest holds.
@@ -3518,9 +3530,19 @@ def verdict_unstop(repo, pr, head):
         raise RuntimeError(f"needs-human could not come off #{pr}: {err}")
     set_board(repo, pr, "pr", **stop_over())
     print(f"#{pr}: its verdict passed at {head[:12]}, which the engine's rule had stopped: needs-human came off.")
-    status, detail = decision_redo(repo, pr, head)
-    print(f"#{pr}: its merge decision " + ("runs again." if status == "rerun" else f"did not run again ({status} {detail}).".strip()))
-    return True
+    try:
+        status, detail = decision_redo(repo, pr, head)
+    except DecisionUnread as err:
+        status, detail = "unread", str(err)
+    if status == "rerun":
+        print(f"#{pr}: its merge decision runs again.")
+        return True
+    # Nothing decides it again: the stop goes back as it was, so the next
+    # passed verdict at this head (a re-run of `follow`) tries once more.
+    set_board(repo, pr, "pr", **{k: board.get(k) for k in STOP_RECORD})
+    # #1062 C5: the stop already posted, its label put back.
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    raise RuntimeError(f"its merge decision did not run again ({status} {detail}".strip() + "); its stop is back")
 
 
 def engine_stop_left(pr, board, intact, latest_ref):

@@ -323,7 +323,51 @@ OTHERS = {
     "a board edited by hand": (["needs-human"], G7_BOARD, False, True),
     "a cause with a pass of its own": (["needs-human"], {**G7_BOARD, "rate_limited": True}, True, True),
     "no needs-human": (["autopilot"], G7_BOARD, True, True),
+    # A g7 stop is also G7's own rules, which `Merge verdict` does not read.
+    "G7 refusing it for evidence at the head": (["needs-human"], {**G7_BOARD, "refusal_fix_head": HEAD, "refusal_fix_kind": "evidence"}, True, True),
+    "G7 refusing it as untested at the head": (["needs-human"], {**G7_BOARD, "refusal_fix_head": HEAD, "refusal_fix_kind": "untested"}, True, True),
+    "G7 refusing it for evidence, its rounds spent at an older head": (
+        ["needs-human"], {**G7_BOARD, "refusal_fix_head": "c" * 40, "refusal_fix_kind": "evidence"}, True, True),
 }
+
+
+def test_c4_a_widening_refused_at_the_head_still_comes_off():
+    board = {**G7_BOARD, "refusal_fix_head": HEAD, "refusal_fix_kind": "widening"}
+    assert ap.engine_unstop_ok(["needs-human"], board, True, HEAD, True) is True
+
+
+def test_c5_a_g7_stop_of_g7s_own_rules_is_left_on_every_pass(monkeypatch):
+    # The loop guard: a pass after the decision stopped it again writes nothing.
+    board = {**G7_BOARD, "refusal_fix_head": HEAD, "refusal_fix_kind": "evidence"}
+    for _ in range(2):
+        ok, done = unstop(monkeypatch, ["autopilot", "needs-human"], board)
+        assert ok is False and done == {"removed": [], "boards": [], "redone": []}, done
+
+
+def test_c4_a_decision_that_cannot_run_again_puts_the_stop_back(monkeypatch):
+    for outcome in (("none", ""), ("refused", "run 1: too old"), ap.DecisionUnread("runs unread")):
+        def redo(repo, pr, head, *a, outcome=outcome, **k):
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        done = {"removed": [], "boards": []}
+        fake = Fake()
+        monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"labels": [{"name": "needs-human"}]})
+        monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(G7_BOARD), True))
+        monkeypatch.setattr(ap, "stopped_by_bot", lambda repo, n: True)
+        monkeypatch.setattr(ap, "remove_needs_human", lambda repo, n, run=None: done["removed"].append(n) or "")
+        monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", body=None, **keys: done["boards"].append(keys))
+        monkeypatch.setattr(ap, "decision_redo", redo)
+        monkeypatch.setattr(ap, "gh", fake)
+        try:
+            ap.verdict_unstop(REPO, 9, HEAD)
+        except RuntimeError as err:
+            assert "its stop is back" in str(err), err
+        else:
+            raise AssertionError(f"{outcome}: verdict_unstop did not say the decision did not run again")
+        back = {k: G7_BOARD.get(k) for k in ap.STOP_RECORD}
+        assert done["boards"] == [ap.stop_over(), back], (outcome, done)
+        assert ["pr", "edit", "9", "--repo", REPO, "--add-label", "needs-human"] in fake.calls, (outcome, fake.calls)
 
 
 def test_c5_engine_unstop_ok_leaves_any_other_needs_human():
