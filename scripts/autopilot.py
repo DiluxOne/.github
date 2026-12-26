@@ -9728,6 +9728,65 @@ def widening_stop_apply(repo, pr, issue, why):
     return True
 
 
+def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None):
+    """#1738: what merge-verdict.yml's `asks` job writes once main's rule
+    failed `Merge verdict` of the bot's own autopilot pull request PR at
+    HEAD for WHY, a refusal a round fixes (fixable_refusal): the refusal
+    on the board (`verdict_refused_head`, `_why`), then the fix round as
+    refusal-fix asks it (refusal_fix_apply: once per head, while rounds
+    are left), and with the rounds spent the stop auto-merge.yml asks
+    (widening_stop_apply, evidence_stop_apply), once per head. Returns
+    `asked`, `stopped` or "" (nothing more: the round already ran at this
+    head, or a stop is already written there). Raises when a write fails."""
+    board = board if isinstance(board, dict) else {}
+    kind = fixable_refusal(why)
+    if not kind or not head:
+        return ""
+    said = one_line(why, 500)
+    if board.get("verdict_refused_head") != head or board.get("verdict_refused_why") != said:
+        set_board(repo, pr, "pr", verdict_refused_head=head, verdict_refused_why=said)
+    got = refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap)
+    if got:
+        return got
+    if rounds_left(board, cap) or (board.get("stop_head") == head and board.get("stop_kind")):
+        return ""
+    if kind == "widening" and widening_stop_apply(repo, pr, issue, why):
+        return "stopped"
+    if kind == "evidence" and evidence_stop_apply(repo, pr, issue, why):
+        return "stopped"
+    return ""
+
+
+def verdict_ask(repo, pr, head, why):
+    """#1738, `verdict-ask`: (what verdict_ask_apply did, the line to log).
+    Nothing when WHY is not a refusal a round fixes, PR is not the bot's
+    own ready `autopilot` pull request, its head is no longer HEAD, or its
+    board was edited by hand. Raises when a read or a write fails."""
+    if not fixable_refusal(why):
+        return "", f"not a refusal a round fixes: {one_line(why, 200)}"
+    if not pr or not head:
+        return "", "no pull request or head"
+    info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences")
+    labels = [l.get("name") for l in info.get("labels") or []]
+    if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+        return "", f"#{pr} is not a ready autopilot pull request of the bot's: nothing asked"
+    if info.get("headRefOid") != head:
+        return "", f"#{pr}'s head moved past {head[:12]}: the new head is decided again"
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        return "", f"#{pr}'s board was edited by hand: nothing asked"
+    issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    issue = issues[0]["number"] if issues else None
+    issue_labels = json.loads(gh("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")) if issue else []
+    with contextlib.redirect_stdout(sys.stderr):
+        got = verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, board_rounds_cap())
+    if got == "asked":
+        return got, f"#{pr}: a fix round for the verdict's refusal is asked for: {one_line(why, 300)}"
+    if got == "stopped":
+        return got, f"#{pr}: its rounds are spent and the verdict still refuses it: its issue asks, in words."
+    return "", f"#{pr}: nothing more asked at this head (its round ran, or its stop is written)"
+
+
 def respec_apply(repo, pr, head, board, issue, issue_labels):
     """#1391 C8, for auto-merge.yml: the Spec on the issue pull request
     `pr` closes no longer matches its seal (receipts.py verify-spec):
@@ -18977,6 +19036,17 @@ def main(argv):
             print(f"the ask could not be written ({str(err)[:300]})")
             return 1
         print(f"#{pr}: its issue is asked for `accepted`; nobody is asked to merge it.")
+        return 0
+    if argv[:1] == ["verdict-ask"]:
+        # #1738, for merge-verdict.yml's `asks` job: main's rule failed
+        # `Merge verdict` of PR at HEAD for WHY. verdict_ask; exit 0 when it
+        # asked, stopped or had nothing to ask, 1 when a write failed.
+        try:
+            _, said = verdict_ask(repo, pr, os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the verdict's refusal could not be asked about ({str(err)[:300]})")
+            return 1
+        print(said)
         return 0
     if argv[:1] == ["widening-stop"]:
         # #1421 C5, for auto-merge.yml once refusal-fix asked no round (the
