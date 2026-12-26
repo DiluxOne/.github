@@ -408,7 +408,7 @@ def problems(policy):
     return out
 
 
-def constitution_merge(policy, lane_name, protected, widening):
+def constitution_merge(policy, lane_name, protected, widening, second=False):
     """(may it merge, the caps or why not) for a pull request of LANE_NAME
     that touches the protected paths PROTECTED (the golden rule, #397).
     Nothing protected: the lane's own `merge`. Otherwise only a lane with
@@ -416,12 +416,17 @@ def constitution_merge(policy, lane_name, protected, widening):
     organisation's own repository, `engine`, and never with a `person-only`
     path), and only when WIDENING (scripts/no-widening.py's
     lines, ["unknown"] when it could not tell) is empty: a change that widens
-    a permission, a lane or a limit is always a person's. Pure."""
+    a permission, a lane or a limit is always a person's. #1421: SECOND
+    (the caller asks the second review for every engine_asks) lets a
+    person's issue in the engine through with a `person-only` path or a
+    widening, with its lane's caps; nothing else changes. Pure."""
     lane = (policy.get("lanes") or {}).get(lane_name) or {}
     if not protected:
         return True, lane.get("merge") or {}
     shown = ", ".join(protected[:3])
     caps = lane.get("constitution-merge") if lane_name in CONSTITUTION_LANES else None
+    if second and caps and lane_name in PERSON_LANES and policy.get("engine"):
+        return True, caps
     if caps and lane_name in PERSON_LANES:
         # #1229: a person's accepted issue, only in the organisation's own
         # repository, and never a path that defines the controls. #1344:
@@ -618,6 +623,43 @@ def asks_of(reasons, answered):
     for name, where, why in list(answered or []):
         said = str(why).startswith("the review says so")
         out.append({"reason": name, "file": where, "why": why, "second": True, "test": REASON_TEST.get(name) if said else None})
+    return out
+
+
+# #1421: in the organisation's own repository (`engine`), what a pull
+# request of an issue a person accepted asks of the second review instead
+# of a person: each control it changes and each widening, by name.
+ENGINE_CONTROLS = "Controls: "
+ENGINE_WIDENS = "Widens: "
+ENGINE_UNKNOWN = "unknown: whether it widens a permission, a secret, a lane or a limit could not be told"
+
+
+def engine_asks(policy, files, widening, sensitive=(), answered=()):
+    """What the second review is asked for (#1421), one line each, in the
+    engine: "Controls: <file>" for each file of `person-only` in FILES,
+    "Widens: <line>" for each line of WIDENING (scripts/no-widening.py's;
+    None, "unknown" or "could not tell …" is a widening it cannot name,
+    C12), and the reasons the second review reads, as #1344 named them: SENSITIVE's lines about
+    access ("Access: …") and the first review's ANSWERED (review_reasons'
+    tuples, a `yes`, an `unsure` or no answer). [] when nothing holds: no
+    second review is paid for (C7). Only git, the policy and the records'
+    structured keys are read, never free text (C11). Pure."""
+    out = []
+    add = lambda line: out.append(line) if line not in out else None
+    patterns = policy.get("person-only") or PERSON_ONLY_ALWAYS
+    for f in files or []:
+        if any(fnmatch.fnmatch(f, p) for p in patterns):
+            add(ENGINE_CONTROLS + f)
+    for line in ["unknown"] if widening is None else list(widening):
+        line = str(line).strip()
+        if not line:
+            continue
+        if line == "unknown" or line.startswith("could not tell") or line.startswith("unknown"):
+            add(ENGINE_WIDENS + ENGINE_UNKNOWN)
+        else:
+            add(ENGINE_WIDENS + line[:300])
+    for reason, path, why in person_reasons(policy, [], [], [], sensitive) + list(answered or []):
+        add(f"{reason}: {path}: {why}"[:300] if path else f"{reason}: {why}"[:300])
     return out
 
 
@@ -2157,6 +2199,18 @@ def self_test():
           constitution_merge(merge(org, {"person-only": ["scripts/x.py"]}, central), "human-issue", ["scripts/x.py"], [])[0], False)
     check("#1229 the reproduced bug's lane keeps its rule: a person-only path, widening nothing",
           constitution_merge(here_pol, CONSTITUTION_LANE, ["policy/autonomy.yml"], [])[0], True)
+    # #1421: no lane merges a person-only path but a person's issue in the
+    # engine, and that one only with the second review (second=True).
+    check("#1421 a person's issue in the engine passes the golden rule only with the second review",
+          [constitution_merge(here_pol, lane, ["policy/autonomy.yml"], ["x: widens"], second=s)[0]
+           for lane in PERSON_LANES for s in (False, True)], [False, True, False, True])
+    check("#1421 the second review lets no other lane nor a product through",
+          (constitution_merge(here_pol, "platform", ["policy/autonomy.yml"], [], second=True)[0],
+           constitution_merge(there_pol, "human-issue", [".github/autonomy.yml"], [], second=True)[0]), (False, False))
+    check("#1421 engine_asks: each control and each widening, unknown included; nothing asks nothing",
+          (engine_asks(here_pol, ["policy/autonomy.yml", "scripts/x.py"], ["a: b"]), engine_asks(here_pol, ["scripts/x.py"], None),
+           engine_asks(here_pol, ["scripts/x.py"], [])),
+          (["Controls: policy/autonomy.yml", "Widens: a: b"], ["Widens: " + ENGINE_UNKNOWN], []))
 
     # The golden rule: every protected path is high risk, so it never merges on its own.
     default = load(os.path.join(HERE, "..", "policy", "review-policy.default.yml"))

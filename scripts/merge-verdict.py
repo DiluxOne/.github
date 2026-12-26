@@ -17,14 +17,27 @@ from dilux-gate's App.
                else to decide on (fails closed)
   in_progress  one of them has not ended yet, or has not reported
 
+On the autopilot's pull request of this repository that touches a control
+or widens (#1421 C6), the verdict also carries the engine's rule, from
+main: merge-verdict.yml runs scripts/autopilot.py engine-verdict (and the
+second review, at the end of "Pull request engine") once the gates passed,
+and `engine` lays its state over the gates' verdict (with_engine). No
+second verdict, App or environment: this check is the one main requires.
+
   merge-verdict.py decide RULES CHECKS
                      {status, conclusion, title, summary} (JSON): RULES is
                      the branch's rules (a JSON list), CHECKS the commit's
                      check runs (a JSON list, or {check_runs: [...]}, or a
                      list of such pages)
+  merge-verdict.py engine VERDICT
+                     the verdict of VERDICT (decide's JSON) with the
+                     engine's rule: STATE and WHY (engine-verdict's, or a
+                     merge group's carried one) and ENGINE_RUN (`true` in
+                     the run where the second review runs)
   merge-verdict.py --test   self-test
 """
 import json
+import os
 import sys
 
 VERDICT = "Merge verdict"
@@ -88,6 +101,34 @@ def decide(rules, checks):
     return {"status": "completed", "conclusion": "success", "title": "Every required check passed", "summary": summary}
 
 
+def with_engine(verdict, state, why, engine_run):
+    """#1421 C6: VERDICT (decide's) with the engine's rule laid over it.
+    The gates decide first: a verdict that did not pass stays as it is.
+    STATE "" or "skip" (nothing of the engine's to say) leaves it; "success"
+    keeps it, saying why; "failure" fails it with WHY; "review" (only the
+    second review is missing) waits for the engine's run (ENGINE_RUN false),
+    and in that run, where the second review ran and gave no answer, fails
+    (its next run asks again); anything else fails closed. Pure."""
+    verdict = dict(verdict or {})
+    if verdict.get("status") != "completed" or verdict.get("conclusion") != "success":
+        return verdict
+    state, why = str(state or "").strip(), str(why or "").strip()
+    gates = str(verdict.get("summary") or "")
+    if state in ("", "skip"):
+        return verdict
+    if state == "success":
+        return dict(verdict, summary=f"{gates}\n- engine's rule: {why}".strip())
+    if state == "review" and not engine_run:
+        return {"status": "in_progress", "conclusion": None, "title": "Waiting on the second review",
+                "summary": f"{why}\n\n{gates}".strip()}
+    if state == "review":
+        why = f"the second review gave no answer at this head: the engine's next run asks again ({why})"
+    elif state != "failure":
+        why = f"no verdict could be reached: {why or 'nothing was decided'}"
+    return {"status": "completed", "conclusion": "failure", "title": "The engine's rule refuses it",
+            "summary": f"{why}\n\n{gates}".strip()}
+
+
 def self_test():
     ok = True
 
@@ -116,6 +157,15 @@ def self_test():
     check("pages", runs_of([{"check_runs": [run("a")]}, {"check_runs": [run("b")]}]), [run("a"), run("b")])
     check("one page", runs_of({"check_runs": [run("a")]}), [run("a")])
     check("required once", required(rule(s, s, v) + [{"type": "deletion"}]), [("Scripts (self-tests)", None)])
+    green = decide(rule(s), [run("Scripts (self-tests)")])
+    red = decide(rule(s), [run("Scripts (self-tests)", "failure")])
+    check("engine: the gates decide first", with_engine(red, "success", "x", True), red)
+    check("engine: nothing to say", [with_engine(green, "", "", False), with_engine(green, "skip", "x", True)], [green, green])
+    check("engine: success keeps it", with_engine(green, "success", "asked", True)["conclusion"], "success")
+    check("engine: failure fails", with_engine(green, "failure", "widening not asked: Widens: a", False)["conclusion"], "failure")
+    check("engine: review waits outside the engine's run", with_engine(green, "review", "x", False)["status"], "in_progress")
+    check("engine: review with no answer fails in it", with_engine(green, "review", "x", True)["conclusion"], "failure")
+    check("engine: unknown fails closed", with_engine(green, "weird", "", False)["conclusion"], "failure")
     print("merge-verdict.py: all tests passed" if ok else "merge-verdict.py: FAILED")
     return 0 if ok else 1
 
@@ -129,6 +179,12 @@ def main(argv):
         with open(argv[2], encoding="utf-8") as f:
             checks = json.load(f)
         print(json.dumps(decide(rules, checks)))
+        return 0
+    if len(argv) == 2 and argv[0] == "engine":
+        with open(argv[1], encoding="utf-8") as f:
+            verdict = json.load(f)
+        print(json.dumps(with_engine(verdict, os.environ.get("STATE", ""), os.environ.get("WHY", ""),
+                                     os.environ.get("ENGINE_RUN", "") == "true")))
         return 0
     print(__doc__, file=sys.stderr)
     return 2
