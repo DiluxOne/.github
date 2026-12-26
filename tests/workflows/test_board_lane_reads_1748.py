@@ -91,3 +91,27 @@ def test_c2_an_issue_the_lane_refuses_asks_the_maintainer(tmp_path, monkeypatch,
     (what, who), waits = board(issue)
     assert (what, who) == ("an acceptance", waiting.MAINTAINER)
     assert waits["step"].startswith("an acceptance") and waits["who"] == BOSS
+
+
+def test_c3_a_compare_that_cannot_be_read_leaves_it_unaccepted(tmp_path, monkeypatch):
+    org_fixture(tmp_path, monkeypatch, None)
+    assert board(sync_issue())[0] == ("an acceptance", waiting.MAINTAINER)
+
+
+def test_c3_gh_failing_on_the_compare_leaves_it_unaccepted(monkeypatch):
+    monkeypatch.delenv("LANE_ORG", raising=False)
+    monkeypatch.setattr(autonomy, "ORG_COMPARE_PAUSE", 0)
+    monkeypatch.setattr(autonomy, "gh_bytes", lambda *a, **k: "")
+    assert board(sync_issue())[0] == ("an acceptance", waiting.MAINTAINER)
+
+
+def test_c3_a_read_that_raises_leaves_it_unaccepted(monkeypatch):
+    monkeypatch.delenv("LANE_ORG", raising=False)
+
+    def broken(*a, **k):
+        raise RuntimeError("HTTP 502")
+    monkeypatch.setattr(autonomy, "read_org", broken)
+    assert board(sync_issue())[0] == ("an acceptance", waiting.MAINTAINER)
+    waiting._LANE_ACCEPTED.clear()
+    item = waiting.lane_accepted(sync_pr(), read=broken)
+    assert waiting.blocker(item) == ("an acceptance", waiting.MAINTAINER)
