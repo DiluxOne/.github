@@ -54,3 +54,13 @@ def test_c1_the_same_line_with_backticks_in_both_lists_answered_yes_is_not_refus
     other = {"sha": HEAD, "blocking": False, "widens": [LINE.replace("`", '"')],
              "asked": {CONTROL: "yes", "WIDENS:  " + LINE.replace("`", "’").upper(): "yes"}}
     assert ap.engine_refusal([CONTROL], other, HEAD) == ""
+
+
+def test_c2_the_same_line_answered_no_or_unsure_is_refused_by_name():
+    for answer in ("no", "unsure"):
+        rec = record([(CONTROL, "yes"), (ASK, answer)])
+        said = ap.engine_refusal([CONTROL, ASK], rec, HEAD)
+        assert said.startswith(ap.WIDENING_NOT_ASKED), said
+        assert ".families" in said and CONTROL not in said, said
+        # The same widening written two ways is named once.
+        assert said.count(".families") == 1, said
