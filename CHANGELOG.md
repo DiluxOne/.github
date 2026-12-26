@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.62.0](https://github.com/DiluxOne/.github/releases/tag/v7.62.0) · 2026-12-26
+
+### Features
+
+- a maintainer's Bug gets the same triage and reproduction as anyon… ([#1568](https://github.com/DiluxOne/.github/pull/1568))
+
 ## [7.61.0](https://github.com/DiluxOne/.github/releases/tag/v7.61.0) · 2026-12-26
 
 ### Features
 
 - a PRD is split among the repositories of a family ([#1700](https://github.com/DiluxOne/.github/pull/1700))
+
+### Maintenance
+
+- release v7.61.0 ([#1756](https://github.com/DiluxOne/.github/pull/1756))
 
 ## [7.60.0](https://github.com/DiluxOne/.github/releases/tag/v7.60.0) · 2026-12-26
 
