@@ -161,8 +161,10 @@ def edited_workflows():
         pr = on.get("pull_request") if isinstance(on, dict) else None
         types = (pr.get("types") or []) if isinstance(pr, dict) else []
         # org-pull-request.yml is the other repositories' pipeline: every
-        # job of it skips in this one.
-        if "edited" in types and path.name not in (WORKFLOW.name, "org-pull-request.yml"):
+        # job of it skips in this one. engine-api.yml (#1732) publishes no
+        # required check, so the verdict, which reads only those, has nothing
+        # to decide again after it.
+        if "edited" in types and path.name not in (WORKFLOW.name, "org-pull-request.yml", "engine-api.yml"):
             names.append(data.get("name"))
     return sorted(names)
 
